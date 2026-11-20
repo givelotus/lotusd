@@ -473,11 +473,11 @@ BOOST_AUTO_TEST_CASE(mempool_reason_labels) {
     BOOST_CHECK_EQUAL(reject[node::MempoolRejectSeries(99)], "unknown");
 
     const auto &removal{node::metric_labels::MempoolRemovalReasons()};
-    for (size_t r = 0; r <= size_t(MemPoolRemovalReason::MANUAL); ++r) {
+    for (size_t r = 0; r <= size_t(MemPoolRemovalReason::FEE_FLOOR); ++r) {
         BOOST_CHECK_EQUAL(removal.at(r),
                           RemovalReasonToString(MemPoolRemovalReason(r)));
     }
-    BOOST_CHECK_EQUAL(removal.size(), size_t(MemPoolRemovalReason::MANUAL) + 1);
+    BOOST_CHECK_EQUAL(removal.size(), size_t(MemPoolRemovalReason::FEE_FLOOR) + 1);
 }
 
 BOOST_AUTO_TEST_CASE(utxo_cache_lookups) {

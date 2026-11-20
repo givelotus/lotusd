@@ -4,6 +4,7 @@
 
 #include <blockindex.h>
 #include <chainparams.h>
+#include <chainparamsbase.h>
 #include <coins.h>
 #include <consensus/amount.h>
 #include <lotus_v2/mempool_overlay.h>
@@ -89,6 +90,27 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
 
 // Set A (issuance calibration note) and the owner's fee, dust, stake, E_0,
 // E_min and cleaning-crew values.
+BOOST_AUTO_TEST_CASE(indexed_regtest_uses_a_separate_genesis_and_storage) {
+    using Options = CChainParams::ChainOptions;
+    const auto compatibility = CChainParams::RegTest(Options{});
+    const auto indexed = CChainParams::RegTest(Options{.indexed_v2_regtest = true});
+    BOOST_CHECK(!compatibility->GetConsensus().enableV2IndexedFee);
+    BOOST_CHECK(indexed->GetConsensus().enableV2IndexedFee);
+    BOOST_CHECK(!indexed->GetConsensus().allowNullStateRoot);
+    BOOST_CHECK(!indexed->GetConsensus().allowLegacyCoinbase);
+    BOOST_CHECK(compatibility->V2ChainId() != indexed->V2ChainId());
+    BOOST_CHECK(compatibility->NetMagic() != indexed->NetMagic());
+    BOOST_CHECK(compatibility->DiskMagic() != indexed->DiskMagic());
+    BOOST_CHECK(compatibility->GetConsensus().hashGenesisBlock != indexed->GetConsensus().hashGenesisBlock);
+    BOOST_CHECK(!V2NetworkStartupError(*indexed));
+    const auto profile = ResolveMonetaryProfile(indexed->V2Monetary());
+    BOOST_CHECK_EQUAL(profile.ema_min, uint64_t{1} << 34);
+    BOOST_CHECK_EQUAL(profile.linear_shift, 32U);
+    const auto base = CreateBaseChainParams(ChainType::REGTEST, true);
+    BOOST_CHECK_EQUAL(base->DataDir(), "regtest-v2-indexed");
+    BOOST_CHECK_THROW(CreateBaseChainParams(ChainType::MAIN, true), std::invalid_argument);
+}
+
 BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
     for (const NetworkMonetaryConstants *c :
          {&MainnetMonetaryConstants, &TestnetMonetaryConstants}) {
@@ -281,6 +303,75 @@ BOOST_AUTO_TEST_CASE(fee_index_follows_header_ancestry_after_maturity_lag) {
     BOOST_CHECK_EQUAL(unlagged.byte_fee_state_height, 3U);
     BOOST_CHECK_EQUAL(unlagged.byte_index.subsidy, 102U);
     BOOST_CHECK(unlagged.byte_index.parent_work == WorkFromU64(2));
+}
+
+BOOST_AUTO_TEST_CASE(byte_fee_window_prices_six_heights_on_the_candidate_branch) {
+    NetworkMonetaryConstants constants = RegtestMonetaryConstants;
+    constants.boot_shift = 2;
+    constants.bootstrap_reserve = 20;
+    constants.genesis_tail = 100;
+    const ScopedV2MonetaryNetwork scoped(constants);
+    constexpr uint64_t maturity = 100;
+    constexpr uint64_t bytes = 1000;
+    constexpr uint32_t work2_bits = 0x207fffff;
+    constexpr uint32_t work4_bits = 0x203fffff;
+    constexpr uint32_t work8_bits = 0x201fffff;
+
+    CBlockIndex genesis;
+    const auto genesis_context = ::node::GetV2FeeContext(
+        genesis, GetInitialV2MonetaryState(), maturity);
+    const auto genesis_index = ::node::V2NextByteFeeIndex(genesis, maturity);
+    BOOST_CHECK_EQUAL(genesis_index.subsidy, 105U);
+    BOOST_CHECK(genesis_index.parent_work == WorkFromU64(2));
+    BOOST_CHECK_EQUAL(::node::V2WindowByteFee(genesis, genesis_context, bytes,
+                                              maturity), 1025U);
+
+    auto link = [](auto &branch, CBlockIndex *previous, auto bits_at) {
+        for (auto &block : branch) {
+            block.pprev = previous;
+            block.nHeight = previous->nHeight + 1;
+            block.nBits = bits_at(block.nHeight);
+            block.BuildSkip();
+            previous = &block;
+        }
+    };
+    std::array<CBlockIndex, 5> prefix;
+    link(prefix, &genesis, [=](int) { return work8_bits; });
+    std::array<CBlockIndex, 101> left, right;
+    link(left, &prefix.back(), [=](int height) {
+        if (height == 7) return work4_bits;
+        if (height == 11) return work2_bits;
+        return work8_bits;
+    });
+    link(right, &prefix.back(), [=](int height) {
+        return height == 8 ? work2_bits : work8_bits;
+    });
+
+    // Parents at 105 quote lag heights 5 through 10. The branches share the
+    // first lagged header but peak at different interior heights (7 and 8).
+    const MonetaryState state{0, 200, WorkFromU64(8), 65'536};
+    const CBlockIndex &left_parent = left[left.size() - 2];
+    const CBlockIndex &right_parent = right[right.size() - 2];
+    const auto left_context = ::node::GetV2FeeContext(left_parent, state, maturity);
+    const auto right_context = ::node::GetV2FeeContext(right_parent, state, maturity);
+    BOOST_CHECK_EQUAL(left_context.byte_fee_state_height, 5U);
+    BOOST_CHECK_EQUAL(right_context.byte_fee_state_height, 5U);
+    const auto next = ::node::V2NextByteFeeIndex(left_parent, maturity);
+    BOOST_CHECK_EQUAL(next.subsidy, 201U);
+    BOOST_CHECK_EQUAL(next.subsidy, left_context.byte_index.subsidy);
+    BOOST_CHECK(next.parent_work == left_context.byte_index.parent_work);
+    BOOST_CHECK_EQUAL(::node::V2WindowByteFee(left_parent, left_context, bytes,
+                                              maturity), 843U);
+    BOOST_CHECK_EQUAL(::node::V2WindowByteFee(right_parent, right_context, bytes,
+                                              maturity), 1005U);
+
+    // The higher price at height 11 is excluded above. Advancing the first
+    // parent one block brings that header in as the last candidate's index.
+    const auto advanced = ::node::GetV2FeeContext(left.back(), state, maturity);
+    BOOST_CHECK_EQUAL(::node::V2WindowByteFee(left.back(), advanced, bytes,
+                                              maturity), 1000U);
+    BOOST_CHECK_THROW(::node::V2WindowByteFee(left_parent, left_context, bytes, 4),
+                      V2StateCacheError);
 }
 
 BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
