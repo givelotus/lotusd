@@ -82,7 +82,7 @@ BOOST_FIXTURE_TEST_CASE(ban_fork_prior_to_and_at_checkpoints, RegTestingSetup) {
 
     CBlockHeader headerG = Assert(m_node.chainman)->GetParams().GenesisBlock();
     BOOST_CHECK(headerG.GetHash() ==
-                uint256S("1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff96739339917afe"));
+                uint256S("fe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0a1fd031af7419"));
 
     {
         BlockValidationState state;

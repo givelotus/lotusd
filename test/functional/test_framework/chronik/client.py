@@ -80,10 +80,29 @@ class ChronikScriptClient:
         )
 
 
+def legacy_hash_hex(rpc_hex: str) -> str:
+    """Chronik's protobuf routes, inherited from eCash, still name a txid,
+    token id or block hash in byte-reversed hex. The node's RPC (and
+    Chronik's /v2 routes) use digest order, so the client reverses it."""
+    if len(rpc_hex) != 64:
+        return rpc_hex
+    try:
+        digest = bytes.fromhex(rpc_hex)
+    except ValueError:
+        return rpc_hex
+    return digest[::-1].hex() if len(digest) == 32 else rpc_hex
+
+
+def _legacy_hash_or_height(hash_or_height):
+    if isinstance(hash_or_height, str) and len(hash_or_height) == 64:
+        return legacy_hash_hex(hash_or_height)
+    return hash_or_height
+
+
 class ChronikTokenIdClient:
     def __init__(self, client: "ChronikClient", token_id: str) -> None:
         self.client = client
-        self.token_id = token_id
+        self.token_id = legacy_hash_hex(token_id)
 
     def confirmed_txs(self, page=None, page_size=None):
         query = _page_query_params(page, page_size)
@@ -265,7 +284,7 @@ class ChronikWs:
         self.send_bytes(sub.SerializeToString())
 
     def sub_txid(self, txid: str, *, is_unsub=False) -> None:
-        sub = pb.WsSub(is_unsub=is_unsub, txid=pb.WsSubTxId(txid=txid))
+        sub = pb.WsSub(is_unsub=is_unsub, txid=pb.WsSubTxId(txid=legacy_hash_hex(txid)))
         self.send_bytes(sub.SerializeToString())
 
     def sub_script(self, script_type: str, payload: bytes, *, is_unsub=False) -> None:
@@ -278,7 +297,7 @@ class ChronikWs:
     def sub_token_id(self, token_id: str, *, is_unsub=False) -> None:
         sub = pb.WsSub(
             is_unsub=is_unsub,
-            token_id=pb.WsSubTokenId(token_id=token_id),
+            token_id=pb.WsSubTokenId(token_id=legacy_hash_hex(token_id)),
         )
         self.send_bytes(sub.SerializeToString())
 
@@ -369,14 +388,17 @@ class ChronikClient:
         return self._request_get("/blockchain-info", pb.BlockchainInfo)
 
     def block(self, hash_or_height: Union[str, int]) -> ChronikResponse:
-        return self._request_get(f"/block/{hash_or_height}", pb.Block)
+        return self._request_get(
+            f"/block/{_legacy_hash_or_height(hash_or_height)}", pb.Block
+        )
 
     def block_txs(
         self, hash_or_height: Union[str, int], page=None, page_size=None
     ) -> ChronikResponse:
         query = _page_query_params(page, page_size)
         return self._request_get(
-            f"/block-txs/{hash_or_height}{query}", pb.TxHistoryPage
+            f"/block-txs/{_legacy_hash_or_height(hash_or_height)}{query}",
+            pb.TxHistoryPage,
         )
 
     def blocks(self, start_height: int, end_height: int) -> ChronikResponse:
@@ -391,7 +413,7 @@ class ChronikClient:
             else ""
         )
         return self._request_get(
-            f"/block-header/{hash_or_height}{query}", pb.BlockHeader
+            f"/block-header/{_legacy_hash_or_height(hash_or_height)}{query}", pb.BlockHeader
         )
 
     def block_headers(
@@ -416,13 +438,13 @@ class ChronikClient:
         return self._request_get("/chronik-info", pb.ChronikInfo)
 
     def tx(self, txid: str) -> ChronikResponse:
-        return self._request_get(f"/tx/{txid}", pb.Tx)
+        return self._request_get(f"/tx/{legacy_hash_hex(txid)}", pb.Tx)
 
     def raw_tx(self, txid: str) -> bytes:
-        return self._request_get(f"/raw-tx/{txid}", pb.RawTx)
+        return self._request_get(f"/raw-tx/{legacy_hash_hex(txid)}", pb.RawTx)
 
     def token_info(self, txid: str) -> bytes:
-        return self._request_get(f"/token/{txid}", pb.TokenInfo)
+        return self._request_get(f"/token/{legacy_hash_hex(txid)}", pb.TokenInfo)
 
     def validate_tx(self, raw_tx: bytes) -> ChronikResponse:
         return self._request(
