@@ -46,7 +46,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid)[::-1],
+                    txid=bytes.fromhex(txid),
                 )
             )
 
@@ -276,7 +276,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
         slp_utxos = [
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_slp.txid)[::-1], out_idx=2
+                    txid=bytes.fromhex(genesis_slp.txid), out_idx=2
                 ),
                 block_height=-1,
                 sats=10000,
@@ -293,7 +293,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
         alp_utxos = [
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_alp.txid)[::-1], out_idx=2
+                    txid=bytes.fromhex(genesis_alp.txid), out_idx=2
                 ),
                 block_height=-1,
                 sats=10000,
@@ -302,7 +302,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
             ),
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_alp.txid)[::-1], out_idx=3
+                    txid=bytes.fromhex(genesis_alp.txid), out_idx=3
                 ),
                 block_height=-1,
                 sats=10000,
@@ -313,7 +313,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
             ),
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_alp.txid)[::-1], out_idx=1
+                    txid=bytes.fromhex(send_alp.txid), out_idx=1
                 ),
                 block_height=-1,
                 sats=546,
@@ -322,7 +322,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
             ),
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_alp.txid)[::-1], out_idx=2
+                    txid=bytes.fromhex(send_alp.txid), out_idx=2
                 ),
                 block_height=-1,
                 sats=546,
@@ -338,7 +338,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
         alp2_utxos = [
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis2_alp.txid)[::-1], out_idx=2
+                    txid=bytes.fromhex(genesis2_alp.txid), out_idx=2
                 ),
                 block_height=-1,
                 sats=10000,
@@ -347,7 +347,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
             ),
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_alp.txid)[::-1], out_idx=3
+                    txid=bytes.fromhex(send_alp.txid), out_idx=3
                 ),
                 block_height=-1,
                 sats=546,
@@ -356,7 +356,7 @@ class ChronikTokenBurn(BitcoinTestFramework):
             ),
             pb.Utxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_alp.txid)[::-1], out_idx=4
+                    txid=bytes.fromhex(send_alp.txid), out_idx=4
                 ),
                 block_height=-1,
                 sats=546,

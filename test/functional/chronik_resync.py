@@ -19,6 +19,8 @@ class ChronikResyncTest(BitcoinTestFramework):
     requires = {"chronik"}
 
     def run_test(self):
+        from test_framework.chronik.client import legacy_hash_hex
+
         node = self.nodes[0]
         chronik = node.get_chronik_client()
 
@@ -30,7 +32,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         # Restart with Chronik: syncs blocks from genesis
         with node.assert_debug_log(
             [
-                f"Chronik database empty, syncing to block {block_hashes[100]} "
+                f"Chronik database empty, syncing to block {legacy_hash_hex(block_hashes[100])} "
                 + "at height 100.",
             ]
         ):
@@ -38,7 +40,7 @@ class ChronikResyncTest(BitcoinTestFramework):
 
         for i in range(0, 101):
             proto_block = chronik.block(i).ok()
-            assert_equal(proto_block.block_info.hash[::-1].hex(), block_hashes[i])
+            assert_equal(proto_block.block_info.hash.hex(), block_hashes[i])
 
         chronik.block(101).err(404)
 
@@ -55,7 +57,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         chronik.block(100).err(404)
         assert_equal(
             chronik.block(invalidated_tip_hash).err(404).msg,
-            f"404: Block not found: {invalidated_tip_hash}",
+            f"404: Block not found: {legacy_hash_hex(invalidated_tip_hash)}",
         )
 
         # Restore height 100 so the following deep-reorg case stays unchanged
@@ -76,10 +78,10 @@ class ChronikResyncTest(BitcoinTestFramework):
         # Restart with Chronik: Undoes last 50 blocks, then adds node's next 100
         with node.assert_debug_log(
             [
-                f"Node and Chronik diverged, node is on block {block_hashes[149]} "
-                + f"at height 149, and Chronik is on block {chronik_hash} at height"
+                f"Node and Chronik diverged, node is on block {legacy_hash_hex(block_hashes[149])} "
+                + f"at height 149, and Chronik is on block {legacy_hash_hex(chronik_hash)} at height"
                 " 100.",
-                f"The last common block is {block_hashes[49]} at height 49.",
+                f"The last common block is {legacy_hash_hex(block_hashes[49])} at height 49.",
                 "Reverting Chronik blocks 50 to 100",
             ]
         ):
@@ -87,7 +89,7 @@ class ChronikResyncTest(BitcoinTestFramework):
 
         for i in range(0, 150):
             proto_block = chronik.block(i).ok()
-            assert_equal(proto_block.block_info.hash[::-1].hex(), block_hashes[i])
+            assert_equal(proto_block.block_info.hash.hex(), block_hashes[i])
 
         chronik.block(150).err(404)
 
@@ -101,7 +103,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         # Chronik cannot sync because the node doesn't have the old blocks anymore
         # It needs the node's block data to undo the stale blocks.
         init_error_msg = (
-            f"Error: Cannot rewind Chronik, it contains block {block_hashes[149]} "
+            f"Error: Cannot rewind Chronik, it contains block {legacy_hash_hex(block_hashes[149])} "
             + "that the node doesn't have. You may need to use -reindex/"
             + "-chronikreindex, or delete indexes/chronik and restart"
         )
