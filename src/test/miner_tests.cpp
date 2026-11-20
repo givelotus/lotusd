@@ -37,6 +37,7 @@
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+#include <algorithm>
 #include <stdexcept>
 
 #include <memory>
@@ -1608,9 +1609,21 @@ BOOST_FIXTURE_TEST_CASE(indexed_template_checks_concentration_and_parent_coins,
     BOOST_REQUIRE(child->GetId() < parent->GetId());
 
     const Amount expensive_fee = 10'000'000 * SATOSHI;
-    std::vector<CTxOut> outputs(2'000, OpTrueOutput(546 * SATOSHI));
+    // Each large output contributes 525 wire bytes. A valid output count
+    // still gives at least 168,000 linear CU from the transaction bytes alone.
+    constexpr size_t large_output_count = 160;
+    lotus::v2::Output large_output;
+    large_output.value = 546;
+    for (uint8_t value = 1; value <= lotus::v2::MAX_OUTPUT_BRANCHES; ++value) {
+        const uint8_t script[]{0x01, value, 0x79, V2_OP_TRUE}; // PUSH, DROP, TRUE
+        large_output.branches.push_back(lotus::v2::BranchLeaf(script));
+    }
+    std::sort(large_output.branches.begin(), large_output.branches.end());
+    large_output.paths = {{0}};
+    std::vector<CTxOut> outputs(large_output_count,
+                                CTxOut::FromV2Output(large_output));
     outputs.push_back(OpTrueOutput(
-        funding_value - expensive_fee - 2'000 * 546 * SATOSHI));
+        funding_value - expensive_fee - int64_t(large_output_count) * 546 * SATOSHI));
     const auto expensive = spend(COutPoint(funding->GetId(), 1), std::move(outputs));
     auto &chainman = *m_node.chainman;
     auto &chainstate = chainman.ActiveChainstate();
@@ -1647,6 +1660,8 @@ BOOST_FIXTURE_TEST_CASE(indexed_template_checks_concentration_and_parent_coins,
     const auto spent = WITH_LOCK(cs_main, return chainstate.CoinsTip().GetCoin(
                                                   expensive->vin[0].prevout));
     BOOST_REQUIRE(spent);
+    BOOST_REQUIRE(spent->IsCoinBase());
+    BOOST_REQUIRE(tip.nHeight + 1 - spent->GetHeight() >= COINBASE_MATURITY);
     undo.vtxundo.resize(1);
     undo.vtxundo.front().vprevout.push_back(*spent);
     const auto prices = node::PriceV2Block(unaffordable, undo, fees, tip,
