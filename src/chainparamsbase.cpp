@@ -24,6 +24,10 @@ void SetupChainParamsBaseOptions(ArgsManager &argsman) {
         "testing tools and app development. Equivalent to -chain=regtest.",
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-v2indexedfees",
+                   "Use the separate native V2 indexed-fee regtest profile",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-testnet", "Use the test chain. Equivalent to -chain=test.",
                    ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
 }
@@ -39,7 +43,11 @@ const CBaseChainParams &BaseParams() {
  * Port numbers for incoming Tor connections (8334, 18334, 38334, 18445) have
  * been chosen arbitrarily to keep ranges of used ports tight.
  */
-std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ChainType chain) {
+std::unique_ptr<CBaseChainParams> CreateBaseChainParams(
+    const ChainType chain, bool indexed_v2_regtest) {
+    if (indexed_v2_regtest && chain != ChainType::REGTEST) {
+        throw std::invalid_argument("-v2indexedfees requires regtest.");
+    }
     switch (chain) {
         case ChainType::MAIN:
             return std::make_unique<CBaseChainParams>(
@@ -54,7 +62,8 @@ std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ChainType chain) {
                 /*chronik_electrum_port=*/60002);
         case ChainType::REGTEST:
             return std::make_unique<CBaseChainParams>(
-                "regtest", /*rpc_port=*/12604, 18445,
+                indexed_v2_regtest ? "regtest-v2-indexed" : "regtest",
+                /*rpc_port=*/12604, 18445,
                 /*chronik_port=*/18442,
                 /*chronik_electrum_port=*/60103);
     }
@@ -63,6 +72,7 @@ std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ChainType chain) {
 }
 
 void SelectBaseParams(const ChainType chain) {
-    globalChainBaseParams = CreateBaseChainParams(chain);
     gArgs.SelectConfigNetwork(ChainTypeToString(chain));
+    globalChainBaseParams =
+        CreateBaseChainParams(chain, gArgs.GetBoolArg("-v2indexedfees", false));
 }
