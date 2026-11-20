@@ -56,12 +56,16 @@ VmCostUnits RawMul(VmCostUnits a, VmCostUnits b) {
     VmCostUnits result;
     return __builtin_mul_overflow(a, b, &result) ? ~VmCostUnits(0) : result;
 }
+enum class StaticPricing { Legacy, Approved };
+
 VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                    std::span<const size_t> results,
-                   const VmCostProfile &profile, bool enforce = true) {
+                   const VmCostProfile &profile, bool enforce = true,
+                   StaticPricing pricing = StaticPricing::Legacy) {
     const auto &formula = IsVmExt2(op) ? profile.ext_opcode[op & 0xff]
                                        : profile.opcode[op & 0xff];
-    VmCostUnits cost = formula.base;
+    const bool per_kib = pricing == StaticPricing::Approved;
+    VmCostUnits cost = per_kib ? 0 : formula.base;
     for (size_t bound : operands)
         cost = enforce
                    ? CostAdd(cost,
@@ -74,10 +78,16 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                              CostMul(formula.per_result_byte, bound, profile),
                              profile)
                    : RawAdd(cost, RawMul(formula.per_result_byte, bound));
-    return cost;
+    if (!per_kib) return cost;
+    // Round the combined weighted sum once. Quotient and remainder avoid
+    // overflow from adding 1023 to a checked numerator.
+    constexpr VmCostUnits KIB = 1024;
+    const VmCostUnits sized = cost / KIB + (cost % KIB != 0);
+    return enforce ? CostAdd(formula.base, sized, profile)
+                   : RawAdd(formula.base, sized);
 }
 VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
-                        const VmCostProfile &profile) {
+                        const VmCostProfile &profile, StaticPricing pricing) {
     std::vector<size_t> operands(6, limit);
     if (op == 0xeb) // ENFORCEOUTPUT: claim, template, value, 16 roots,
                     // state root and output index
@@ -96,7 +106,7 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
     }
     std::array<size_t, 4> results;
     results.fill(limit);
-    return OpCost(op, operands, results, profile, false);
+    return OpCost(op, operands, results, profile, false, pricing);
 }
 void CheckCostProfile(const VmCostProfile &cost, const VmProfile &vm_profile) {
     if (!cost.max_invocation_cost || !cost.structural_byte_cost)
@@ -215,6 +225,49 @@ std::optional<Int> LiteralValue(const Instruction *previous) {
     return std::nullopt;
 }
 
+const VmCostProfile &ApprovedEstimateSchedule() {
+    static const auto schedule = [] {
+        VmCostProfile out;
+        out.structural_byte_cost = 1;
+        // Only the approved static estimator reads these coefficients in cu/KiB.
+        out.opcode.fill({1, 1, 1});
+        for (const auto op : {0x98, 0x99, 0x9a, 0x9b, 0x9e, 0x9f, 0xad, 0xae})
+            out.opcode[op] = {2, 20, 20};
+        for (const auto op : {0x9c, 0x9d, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+                              0xaa, 0xab, 0xac, 0xaf})
+            out.opcode[op] = {2, 25, 1};
+        out.opcode[0x88] = {1, 0, 1}; // CAT
+        out.opcode[0x8a] = {2, 25, 4}; // NUM2BIN
+        out.opcode[0x8b] = {2, 17, 17}; // BIN2NUM
+        out.opcode[0x94] = {1, 11, 1}; // RAWLEFTBITSHIFT
+        out.opcode[0xa0] = {2, 7, 7}; // MUL
+        out.opcode[0xa1] = out.opcode[0xa2] = {2, 24, 24}; // DIV, MOD
+        out.opcode[0xa3] = {2, 25, 25}; // MULPOW2
+        out.opcode[0xb0] = out.opcode[0xb1] = {2, 9, 9}; // ADDCARRY, SUBCARRY
+        out.opcode[0xb2] = {2, 8, 8}; // MUL128_WIDE
+        out.opcode[0xb3] = {3, 175, 1}; // LOG
+        out.opcode[0xb4] = {4, 34, 1}; // SQRT
+        out.opcode[0xb8] = {3, 5, 0}; // SHA256
+        out.opcode[0xb9] = {4, 5, 0}; // HASH256
+        out.opcode[0xba] = out.opcode[0xc3] = {2, 11, 0}; // BLAKE3, STATEHASH
+        out.opcode[0xbb] = out.opcode[0xbc] = {210, 0, 0}; // CHECKSIG, CHECKSIGVERIFY
+        out.opcode[0xbe] = {2, 14, 0}; // LEAFHASH
+        out.opcode[0xbf] = {3, 0, 0}; // NODEHASH
+        out.opcode[0xc0] = out.opcode[0xc1] = {3, 0, 0}; // MERKLEROOT, plus priced proof steps
+        out.opcode[0xc2] = {4, 0, 1}; // SIGHASH
+        out.opcode[0xeb] = {2, 0, 0, 1}; // ENFORCEOUTPUT, per output
+        return out;
+    }();
+    return schedule;
+}
+
+VmCostUnits ApprovedSelectorPrice(const std::array<VmCostUnits, 4> &prices,
+                                 std::optional<Int> selector) {
+    if (selector && *selector >= 0 && *selector < Int(prices.size()))
+        return prices[size_t(*selector)];
+    return *std::max_element(prices.begin(), prices.end());
+}
+
 class SizePass {
     const std::vector<Instruction> &code;
     const VmCostProfile &schedule;
@@ -223,23 +276,45 @@ class SizePass {
     uint16_t input_count;
     uint16_t output_count;
     size_t limit;
+    StaticPricing pricing;
+
+    VmCostUnits Price(VmOpcode op, std::span<const size_t> operands,
+                      std::span<const size_t> results,
+                      bool enforce = true) const {
+        return OpCost(op, operands, results, schedule, enforce, pricing);
+    }
+
+    VmCostUnits DataSigPrice(const Instruction *previous) const {
+        return ApprovedSelectorPrice({210, 620, 49400, 210},
+                                    LiteralValue(previous));
+    }
+
     VmCostUnits ScanCost(VmOpcode op) const {
         // A flat charge per transaction output, identical to the meter.
         return op == 0xeb ? CostMul(schedule.opcode[0xeb].per_tx_output,
                                     output_count, schedule)
                           : 0;
     }
-    VmCostUnits Worst(VmOpcode op) const {
-        VmCostUnits cost =
-            CostAdd(WorstOpCost(op, limit, schedule), ScanCost(op), schedule);
-        if (op == 0xc0 || op == 0xc1)
-            cost = CostAdd(cost, CostMul(
-                MerkleStepCost(std::nullopt),
-                op == 0xc0 ? 64 : std::min<size_t>(256, limit / 32),
-                schedule), schedule);
+    VmCostUnits Worst(VmOpcode op, const Instruction *previous = nullptr) const {
+        if (pricing == StaticPricing::Approved && op == 0xbd)
+            return DataSigPrice(previous);
+        VmCostUnits cost = CostAdd(WorstOpCost(op, limit, schedule, pricing),
+                                    ScanCost(op), schedule);
+        if (op == 0xc0 || op == 0xc1) {
+            const size_t cap = op == 0xc0 ? 64 : 256;
+            const bool approved = pricing == StaticPricing::Approved;
+            const auto selector = approved ? LiteralValue(previous) : std::nullopt;
+            const size_t steps = !approved && op == 0xc0 ? cap
+                                                       : std::min(cap, limit / 32);
+            cost = CostAdd(cost,
+                           CostMul(MerkleStepCost(selector), steps, schedule),
+                           schedule);
+        }
         return cost;
     }
     VmCostUnits MerkleStepCost(std::optional<Int> selector) const {
+        if (pricing == StaticPricing::Approved)
+            return ApprovedSelectorPrice({2, 2, 2, 4}, selector);
         // Tagged nodes include their domain prefix and marker; 96 bytes is a
         // conservative bound for both branch and indexed-node preimages.
         const std::array<size_t, 1> tagged{96}, pair{64};
@@ -262,7 +337,7 @@ class SizePass {
     TransferResult Transfer(const Instruction &ins, SizeState state,
                             const Instruction *previous) const {
         const VmOpcode op = ins.op;
-        if (!state.known) return {UnknownSizes(), Worst(op)};
+        if (!state.known) return {UnknownSizes(), Worst(op, previous)};
         auto &main = state.main;
         auto &alt = state.alt;
         std::vector<size_t> operands, results;
@@ -512,7 +587,7 @@ class SizePass {
                         ParseOutputTemplate(pushed.data, t, error))
                         parsed = std::move(t);
                 }
-                if (!parsed) return {UnknownSizes(), Worst(op)};
+                if (!parsed) return {UnknownSizes(), Worst(op, previous)};
                 pop(); // claim
                 pop(); // template
                 if (parsed->value_mode == OutputTemplate::VALUE_FROM_STACK)
@@ -525,7 +600,7 @@ class SizePass {
             } else if (op == 0xc3) { // STATEHASH
                 const auto k = LiteralValue(previous);
                 if (!k || *k < 0 || *k > Int(VM_STATEHASH_MAX_ITEMS))
-                    return {UnknownSizes(), Worst(op)};
+                    return {UnknownSizes(), Worst(op, previous)};
                 pop();
                 size_t framing = CompactSizeBytes(uint64_t(*k));
                 for (Int i = 0; i < *k; ++i)
@@ -596,11 +671,13 @@ class SizePass {
                 }
                 push(16);
             } else
-                return {UnknownSizes(), Worst(op)};
+                return {UnknownSizes(), Worst(op, previous)};
         } catch (const std::out_of_range &) {
-            return {UnknownSizes(), Worst(op)};
+            return {UnknownSizes(), Worst(op, previous)};
         }
-        VmCostUnits charged = CostAdd(OpCost(op, operands, results, schedule),
+        if (pricing == StaticPricing::Approved && op == 0xbd)
+            return {std::move(state), DataSigPrice(previous)};
+        VmCostUnits charged = CostAdd(Price(op, operands, results),
                                       ScanCost(op), schedule);
         if (op == 0xc0 || op == 0xc1) {
             const size_t cap = op == 0xc0 ? 64 : 256;
@@ -640,17 +717,17 @@ class SizePass {
                 else
                     right.state = arm_start;
                 const std::array<size_t, 1> condition_bound{condition};
-                part = CostAdd(OpCost(op, condition_bound, {}, schedule),
-                               OpCost(0x64, {}, {}, schedule), schedule);
+                part = CostAdd(Price(op, condition_bound, {}),
+                               Price(0x64, {}, {}), schedule);
                 if (has_else)
                     part =
-                        CostAdd(part, OpCost(0x63, {}, {}, schedule), schedule);
+                        CostAdd(part, Price(0x63, {}, {}), schedule);
                 part = CostAdd(part, std::max(left.cost, right.cost), schedule);
                 worst =
-                    RawAdd(Worst(op), OpCost(0x64, {}, {}, schedule, false));
+                    RawAdd(Worst(op, previous), Price(0x64, {}, {}, false));
                 if (has_else)
                     worst =
-                        RawAdd(worst, OpCost(0x63, {}, {}, schedule, false));
+                        RawAdd(worst, Price(0x63, {}, {}, false));
                 worst = RawAdd(worst, std::max(left.worst, right.worst));
                 if (out.state) out.state = MergeSizes(left.state, right.state);
                 for (size_t d = 1; d <= 2; ++d)
@@ -713,13 +790,13 @@ class SizePass {
                 }
                 const size_t bound = LoopBound(previous);
                 const std::array<size_t, 1> loop_operand{16};
-                part = OpCost(op, loop_operand, {}, schedule);
-                VmCostUnits iter = CostAdd(OpCost(0x6a, {}, {}, schedule),
+                part = Price(op, loop_operand, {});
+                VmCostUnits iter = CostAdd(Price(0x6a, {}, {}),
                                            body.cost, schedule);
                 part = CostAdd(part, CostMul(bound, iter, schedule), schedule);
                 worst = RawAdd(
-                    Worst(op),
-                    RawMul(bound, RawAdd(OpCost(0x6a, {}, {}, schedule, false),
+                    Worst(op, previous),
+                    RawMul(bound, RawAdd(Price(0x6a, {}, {}, false),
                                          body.worst)));
                 if (out.state) out.state = post;
                 for (size_t d = 2; d <= 2; ++d)
@@ -756,7 +833,7 @@ class SizePass {
                     }
                     const std::array<size_t, 2> operands{depth_bound,
                                                          cond_bound};
-                    part = OpCost(op, operands, {}, schedule);
+                    part = Price(op, operands, {});
                     if (out.state) out.state = after;
                 } else if (op == 0x65) {
                     SizeState after = starting;
@@ -768,14 +845,14 @@ class SizePass {
                     else
                         after = UnknownSizes();
                     const std::array<size_t, 1> operand{bound};
-                    part = OpCost(op, operand, {}, schedule);
+                    part = Price(op, operand, {});
                     if (out.state) out.state = after;
                 } else {
                     auto changed = Transfer(ins, starting, previous);
                     part = changed.cost;
                     if (out.state) out.state = changed.state;
                 }
-                worst = Worst(op);
+                worst = Worst(op, previous);
                 previous = &ins;
             }
             out.cost = CostAdd(out.cost, part, schedule);
@@ -802,10 +879,11 @@ public:
     SizePass(const std::vector<Instruction> &code, const VmProfile &vm,
              const VmCostProfile &schedule, size_t script_length,
              uint16_t input_count, uint16_t output_count,
-             const PreparedVmTransaction *prepared = nullptr)
+             const PreparedVmTransaction *prepared = nullptr,
+             StaticPricing pricing = StaticPricing::Legacy)
         : code(code), schedule(schedule), prepared(prepared), script_length(script_length),
           input_count(input_count), output_count(output_count),
-          limit(vm.max_element_bytes) {}
+          limit(vm.max_element_bytes), pricing(pricing) {}
     VmCostUnits Charge(const std::vector<VmBytes> &arguments, bool mint) const {
         SizeState initial;
         for (const auto &arg : arguments)
