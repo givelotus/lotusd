@@ -160,7 +160,7 @@ BOOST_AUTO_TEST_CASE(depth8_shard_roots_export_fold_and_adaptive_subshards) {
     }
     BOOST_CHECK(saw_deeper_subshard);
 
-    // Assemble full pivot UtxoSet and import into DiskStateStore.
+    // Assemble the full pivot UtxoSet.
     UtxoSet assembled;
     MonetaryState assembled_monetary{};
     BOOST_REQUIRE(AssembleAndVerifyFastSyncPivot(
@@ -169,23 +169,8 @@ BOOST_AUTO_TEST_CASE(depth8_shard_roots_export_fold_and_adaptive_subshards) {
     BOOST_CHECK(assembled.Root() == utxo.Root());
     BOOST_CHECK_EQUAL(assembled.Size(), utxo.Size());
 
-    const auto temp_dir = m_args.GetDataDirNet() / "fast_sync_disk_test";
-    std::filesystem::create_directories(temp_dir);
-    DiskStateOptions opts{};
-    opts.identity = chain_id;
-    opts.profile_digest.fill(0x33);
-    DiskStateStore store;
-    DiskStateError disk_err{};
-    BOOST_REQUIRE(
-        DiskStateStore::Open(temp_dir.string(), opts, {}, store, disk_err));
-    BOOST_REQUIRE(ImportVerifiedFastSyncPivotToDisk(
-        pivot_header, chain_id, {}, decoded_roots, shards, store, error));
-    BOOST_CHECK(store.Root() == utxo.Root());
-
-    UtxoRootsMessage exported_from_disk{};
-    BOOST_REQUIRE(
-        ExportDiskUtxoRoots(store, chain_id, exported_from_disk, error));
-    BOOST_CHECK(exported_from_disk == decoded_roots);
+    // The disk import needs the pivot block, which this synthetic pivot
+    // doesn't have; imported_disk_pivot_connects_forward covers it.
 }
 
 BOOST_AUTO_TEST_CASE(adversarial_hole_11_13_14_15_defenses) {
@@ -330,7 +315,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
 
     auto read_store_state = [&](UtxoSet &out_utxo, Header &out_hdr,
                                 MonetaryState &out_mon,
-                                std::vector<uint8_t> &out_hdr_bytes) {
+                                std::vector<uint8_t> &out_hdr_bytes,
+                                HeaderHistoryFrontier &out_frontier) {
         std::vector<lotus::v2::Coin> coins;
         DiskStateError derr{};
         BOOST_REQUIRE(home.store.ExportCoins(coins, derr));
@@ -342,8 +328,19 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         out_hdr_bytes = meta.header;
         BOOST_REQUIRE(
             ParseHeader(meta.header.data(), meta.header.size(), out_hdr));
-        BOOST_REQUIRE_EQUAL(meta.monetary.size(), 56U);
+        // 56 monetary bytes, then the history root after genesis.
+        BOOST_REQUIRE_EQUAL(meta.monetary.size(), out_hdr.height == 0 ? 56U : 88U);
         out_mon = DecodeMonetaryState(meta.monetary);
+        // The store keeps the tip's header history frontier with its recent
+        // headers.
+        std::vector<Header> stored_history;
+        std::vector<uint8_t> stored_block;
+        std::string context_error;
+        BOOST_REQUIRE_MESSAGE(
+            ReadDiskChainContext(meta, p.header, stored_history, stored_block,
+                                 context_error, &out_frontier),
+            context_error);
+        BOOST_REQUIRE_EQUAL(out_frontier.count, out_hdr.height);
     };
 
     // B0 (genesis)
@@ -351,7 +348,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
     Header hdr_0{};
     MonetaryState mon_0{};
     std::vector<uint8_t> hdr_bytes_0;
-    read_store_state(utxo_0, hdr_0, mon_0, hdr_bytes_0);
+    HeaderHistoryFrontier frontier_0{};
+    read_store_state(utxo_0, hdr_0, mon_0, hdr_bytes_0, frontier_0);
 
     // B1 (funding block)
     auto b1_mined = assembler_fixture::Mine(
@@ -368,7 +366,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
     Header hdr_1{};
     MonetaryState mon_1{};
     std::vector<uint8_t> hdr_bytes_1;
-    read_store_state(utxo_1, hdr_1, mon_1, hdr_bytes_1);
+    HeaderHistoryFrontier frontier_1{};
+    read_store_state(utxo_1, hdr_1, mon_1, hdr_bytes_1, frontier_1);
 
     // B2 (second block to mature B1 coinbase)
     auto b2_mined = assembler_fixture::Mine(
@@ -385,7 +384,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
     Header hdr_2{};
     MonetaryState mon_2{};
     std::vector<uint8_t> hdr_bytes_2;
-    read_store_state(utxo_2, hdr_2, mon_2, hdr_bytes_2);
+    HeaderHistoryFrontier frontier_2{};
+    read_store_state(utxo_2, hdr_2, mon_2, hdr_bytes_2, frontier_2);
 
     // B3: intra-block parent-child spend!
     // parent spends B1 coinbase (in I_3^prior); child spends parent output[0] (in I_3^intra).
@@ -444,7 +444,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
     Header hdr_3{};
     MonetaryState mon_3{};
     std::vector<uint8_t> hdr_bytes_3;
-    read_store_state(utxo_3, hdr_3, mon_3, hdr_bytes_3);
+    HeaderHistoryFrontier frontier_3{};
+    read_store_state(utxo_3, hdr_3, mon_3, hdr_bytes_3, frontier_3);
 
     // Export fast-sync pivot at B3 and import into both in-memory UtxoSet and fresh DiskStateStore.
     UtxoRootsMessage pivot_roots{};
@@ -472,7 +473,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         derr.message);
     BOOST_REQUIRE(ImportVerifiedFastSyncPivotToDisk(
         hdr_3, p.header.chain_id, {hdr_3, hdr_2, hdr_1, hdr_0},
-        pivot_roots, pivot_shards, peel_store, error));
+        pivot_roots, pivot_shards, frontier_3, b3_mined.wire, p.header,
+        p.ordinary.transaction, peel_store, error));
     BOOST_CHECK(peel_store.Root() == utxo_3.Root());
 
     const std::vector<Header> history_b3 = {hdr_2, hdr_1, hdr_0};
@@ -486,7 +488,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         MonetaryState tmp_mon = peel_mon;
         BlockUndoMessage bad_undo = undo_3;
         bad_undo.prior_spent_coins.push_back(intermediate_coin);
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_undo, hdr_2, history_b3,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_undo, hdr_2, frontier_2, history_b3,
                                       p.header, p.ordinary, p.monetary, p.cost,
                                       tmp_utxo, tmp_mon, error));
     }
@@ -496,7 +498,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         MonetaryState tmp_mon = peel_mon;
         BlockUndoMessage bad_undo = undo_3;
         bad_undo.prior_spent_coins[0].output.value += 1;
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_undo, hdr_2, history_b3,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_undo, hdr_2, frontier_2, history_b3,
                                       p.header, p.ordinary, p.monetary, p.cost,
                                       tmp_utxo, tmp_mon, error));
     }
@@ -510,7 +512,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         BOOST_REQUIRE(EncodeBlockWire(bad_b3.header, bad_b3.transactions,
                                       p.ordinary.transaction, bad_b3_wire,
                                       error));
-        BOOST_CHECK(!PeelBlockReverse(bad_b3_wire, undo_3, hdr_2, history_b3,
+        BOOST_CHECK(!PeelBlockReverse(bad_b3_wire, undo_3, hdr_2, frontier_2, history_b3,
                                       p.header, p.ordinary, p.monetary, p.cost,
                                       tmp_utxo, tmp_mon, error));
     }
@@ -522,11 +524,11 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         MonetaryState tmp_mon = peel_mon;
         BlockCostProfile bad_cost = p.cost;
         bad_cost.hash_base = 1000000000ULL; // Triggers StageCompleteBlock failure & InMemoryBlockStateTx::Abort()
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, history_b3,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2, history_b3,
 
                                       p.header, p.ordinary, p.monetary,
                                       bad_cost, tmp_utxo, tmp_mon, error));
-        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2,
+        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2,
                                           history_b3, p.header, p.ordinary,
                                           p.monetary, bad_cost, peel_store,
                                           error));
@@ -534,7 +536,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // Mismatched undo block_id
         BlockUndoMessage bad_id_undo = undo_3;
         bad_id_undo.block_id[0] ^= 0xFF;
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_id_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_id_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
@@ -542,22 +544,22 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // Mismatched parent_header height
         Header bad_parent_hdr = hdr_2;
         bad_parent_hdr.height = 99;
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, bad_parent_hdr,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, bad_parent_hdr, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
 
         // Mismatched starting state_at_h root
         UtxoSet empty_utxo;
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, history_b3,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2, history_b3,
                                       p.header, p.ordinary, p.monetary, p.cost,
                                       empty_utxo, tmp_mon, error));
 
         // Empty history (ParentMedianTime failure)
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, {},
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2, {},
                                       p.header, p.ordinary, p.monetary, p.cost,
                                       tmp_utxo, tmp_mon, error));
-        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, {},
+        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2, {},
                                           p.header, p.ordinary, p.monetary,
                                           p.cost, peel_store, error));
 
@@ -569,7 +571,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         BOOST_CHECK(!BuildBlockUndoMessage(b3_mined.wire, p.header.chain_id,
                                            p.ordinary.transaction, mon_2,
                                            empty_utxo, dummy_undo, error));
-        BOOST_CHECK(!PeelDiskBlockReverse({0x01, 0x02}, undo_3, hdr_2,
+        BOOST_CHECK(!PeelDiskBlockReverse({0x01, 0x02}, undo_3, hdr_2, frontier_2,
                                           history_b3, p.header, p.ordinary,
                                           p.monetary, p.cost, peel_store,
                                           error));
@@ -578,11 +580,11 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // a) missing prior spent coin
         BlockUndoMessage empty_undo = undo_3;
         empty_undo.prior_spent_coins.clear();
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, empty_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, empty_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
-        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, empty_undo, hdr_2,
+        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, empty_undo, hdr_2, frontier_2,
                                           history_b3, p.header, p.ordinary,
                                           p.monetary, p.cost, peel_store,
                                           error));
@@ -590,7 +592,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // b) outpoint mismatch in prior_spent_coins
         BlockUndoMessage bad_op_undo = undo_3;
         bad_op_undo.prior_spent_coins[0].outpoint.index = 999;
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_op_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_op_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
@@ -598,7 +600,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // c) creation_height >= block.header.height
         BlockUndoMessage bad_ht_undo = undo_3;
         bad_ht_undo.prior_spent_coins[0].creation_height = 3;
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_ht_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_ht_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
@@ -607,7 +609,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         BlockUndoMessage burn_undo = undo_3;
         burn_undo.prior_spent_coins[0].output.flags = 0x02;
         burn_undo.prior_spent_coins[0].output.paths.clear();
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, burn_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, burn_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
@@ -615,7 +617,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // e) invalid UtxoLeaf (empty branches on non-burn output) in prior_spent_coins
         BlockUndoMessage zero_val_undo = undo_3;
         zero_val_undo.prior_spent_coins[0].output.branches.clear();
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, zero_val_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, zero_val_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
@@ -623,7 +625,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         // f) invalid parent_monetary_state (zero work) in undo_msg
         BlockUndoMessage bad_mon_undo = undo_3;
         bad_mon_undo.parent_monetary_state.fill(0);
-        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_mon_undo, hdr_2,
+        BOOST_CHECK(!PeelBlockReverse(b3_mined.wire, bad_mon_undo, hdr_2, frontier_2,
                                       history_b3, p.header, p.ordinary,
                                       p.monetary, p.cost, tmp_utxo, tmp_mon,
                                       error));
@@ -660,7 +662,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
             UtxoSet missing_net_utxo;
             auto [cwire, cundo] =
                 make_custom_b3(b3_framed.transactions, missing_net_utxo);
-            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, history_b3,
+            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, frontier_2, history_b3,
                                           p.header, p.ordinary, p.monetary,
                                           p.cost, missing_net_utxo, tmp_mon,
                                           error));
@@ -674,7 +676,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
             }
             auto [cwire, cundo] =
                 make_custom_b3(b3_framed.transactions, mismatch_net_utxo);
-            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, history_b3,
+            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, frontier_2, history_b3,
                                           p.header, p.ordinary, p.monetary,
                                           p.cost, mismatch_net_utxo, tmp_mon,
                                           error));
@@ -685,7 +687,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
             BOOST_REQUIRE(has_prior_utxo.Insert(undo_3.prior_spent_coins[0]));
             auto [cwire, cundo] =
                 make_custom_b3(b3_framed.transactions, has_prior_utxo);
-            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, history_b3,
+            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, frontier_2, history_b3,
                                           p.header, p.ordinary, p.monetary,
                                           p.cost, has_prior_utxo, tmp_mon,
                                           error));
@@ -699,7 +701,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
             BOOST_REQUIRE(key_collision_utxo.Insert(colliding_coin));
             auto [cwire, cundo] =
                 make_custom_b3(b3_framed.transactions, key_collision_utxo);
-            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, history_b3,
+            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, frontier_2, history_b3,
                                           p.header, p.ordinary, p.monetary,
                                           p.cost, key_collision_utxo, tmp_mon,
                                           error));
@@ -711,18 +713,23 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
             extra_tx.outputs[0].value -= 1;
             dup_in_txs.push_back(extra_tx);
             auto [cwire, cundo] = make_custom_b3(dup_in_txs, utxo_3);
-            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, history_b3,
+            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, frontier_2, history_b3,
                                           p.header, p.ordinary, p.monetary,
                                           p.cost, tmp_utxo, tmp_mon, error));
         }
         {
-            // Intra-block spend references later transaction (lines 1122-1124)
+            // A block resolves its inputs in two phases, so a spend of a
+            // later transaction's output peels like any intra-block spend.
             auto reverse_intra_txs = b3_framed.transactions;
             std::swap(reverse_intra_txs[1], reverse_intra_txs[2]);
             auto [cwire, cundo] = make_custom_b3(reverse_intra_txs, utxo_3);
-            BOOST_CHECK(!PeelBlockReverse(cwire, cundo, hdr_2, history_b3,
-                                          p.header, p.ordinary, p.monetary,
-                                          p.cost, tmp_utxo, tmp_mon, error));
+            UtxoSet later_utxo = tmp_utxo;
+            MonetaryState later_mon = tmp_mon;
+            BOOST_CHECK_MESSAGE(PeelBlockReverse(cwire, cundo, hdr_2, frontier_2,
+                                                 history_b3, p.header, p.ordinary,
+                                                 p.monetary, p.cost, later_utxo,
+                                                 later_mon, error),
+                                error);
         }
         // Closed DiskStateStore and corrupted metadata checks
         DiskStateStore closed_store;
@@ -731,20 +738,24 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
                                          closed_roots, error));
         BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
             hdr_3, p.header.chain_id, history_b3, pivot_roots, pivot_shards,
+            frontier_3, b3_mined.wire, p.header, p.ordinary.transaction,
             closed_store, error));
         BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
-            hdr_3, p.header.chain_id, history_b3, pivot_roots, {}, closed_store,
+            hdr_3, p.header.chain_id, history_b3, pivot_roots, {}, frontier_3,
+            b3_mined.wire, p.header, p.ordinary.transaction, closed_store,
             error));
-        // Re-importing into non-empty peel_store fails store.ImportFastSyncPivot (lines 1015-1016)
+        // Re-importing into a store that isn't empty fails.
         BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
             hdr_3, p.header.chain_id, history_b3, pivot_roots, pivot_shards,
+            frontier_3, b3_mined.wire, p.header, p.ordinary.transaction,
             peel_store, error));
-        // Invalid history (> 11 headers) in ImportVerifiedFastSyncPivotToDisk (lines 1008-1010)
+        // A history that isn't the pivot's linked window is refused.
         std::vector<Header> long_history(12, hdr_2);
         BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
             hdr_3, p.header.chain_id, long_history, pivot_roots, pivot_shards,
+            frontier_3, b3_mined.wire, p.header, p.ordinary.transaction,
             peel_store, error));
-        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2,
+        BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2,
                                           history_b3, p.header, p.ordinary,
                                           p.monetary, p.cost, closed_store,
                                           error));
@@ -752,7 +763,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         {
             DiskStateTransaction active_tx;
             BOOST_REQUIRE(peel_store.Begin(active_tx, derr));
-            BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2,
+            BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2,
                                               history_b3, p.header, p.ordinary,
                                               p.monetary, p.cost, peel_store,
                                               error));
@@ -771,7 +782,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
                                                {}, bm_store, bm_err));
             BOOST_CHECK(!ExportDiskUtxoRoots(bm_store, p.header.chain_id,
                                              closed_roots, error));
-            BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2,
+            BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2,
                                               history_b3, p.header, p.ordinary,
                                               p.monetary, p.cost, bm_store,
                                               error));
@@ -817,7 +828,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
                                                bm_err));
             BOOST_CHECK(!ExportDiskUtxoRoots(cc_store, p.header.chain_id,
                                              closed_roots, error));
-            BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2,
+            BOOST_CHECK(!PeelDiskBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2,
                                               history_b3, p.header, p.ordinary,
                                               p.monetary, p.cost, cc_store,
                                               error));
@@ -825,38 +836,38 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
     }
 
     // Peel B3 -> B2
-    BOOST_REQUIRE_MESSAGE(PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, history_b3,
+    BOOST_REQUIRE_MESSAGE(PeelBlockReverse(b3_mined.wire, undo_3, hdr_2, frontier_2, history_b3,
                                    p.header, p.ordinary, p.monetary, p.cost,
                                    peel_utxo, peel_mon, error), error);
     BOOST_CHECK(peel_utxo.Root() == utxo_2.Root());
     BOOST_CHECK(EncodeMonetaryState(peel_mon) == EncodeMonetaryState(mon_2));
 
     BOOST_REQUIRE(PeelDiskBlockReverse(
-        b3_mined.wire, undo_3, hdr_2, history_b3, p.header, p.ordinary,
+        b3_mined.wire, undo_3, hdr_2, frontier_2, history_b3, p.header, p.ordinary,
         p.monetary, p.cost, peel_store, error));
     BOOST_CHECK(peel_store.Root() == utxo_2.Root());
 
     // Peel B2 -> B1
-    BOOST_REQUIRE(PeelBlockReverse(b2_mined.wire, undo_2, hdr_1, history_b2,
+    BOOST_REQUIRE(PeelBlockReverse(b2_mined.wire, undo_2, hdr_1, frontier_1, history_b2,
                                    p.header, p.ordinary, p.monetary, p.cost,
                                    peel_utxo, peel_mon, error));
     BOOST_CHECK(peel_utxo.Root() == utxo_1.Root());
     BOOST_CHECK(EncodeMonetaryState(peel_mon) == EncodeMonetaryState(mon_1));
 
     BOOST_REQUIRE(PeelDiskBlockReverse(
-        b2_mined.wire, undo_2, hdr_1, history_b2, p.header, p.ordinary,
+        b2_mined.wire, undo_2, hdr_1, frontier_1, history_b2, p.header, p.ordinary,
         p.monetary, p.cost, peel_store, error));
     BOOST_CHECK(peel_store.Root() == utxo_1.Root());
 
     // Peel B1 -> B0 (genesis)
-    BOOST_REQUIRE(PeelBlockReverse(b1_mined.wire, undo_1, hdr_0, history_b1,
+    BOOST_REQUIRE(PeelBlockReverse(b1_mined.wire, undo_1, hdr_0, frontier_0, history_b1,
                                    p.header, p.ordinary, p.monetary, p.cost,
                                    peel_utxo, peel_mon, error));
     BOOST_CHECK(peel_utxo.Root() == utxo_0.Root());
     BOOST_CHECK(EncodeMonetaryState(peel_mon) == EncodeMonetaryState(mon_0));
 
     BOOST_REQUIRE(PeelDiskBlockReverse(
-        b1_mined.wire, undo_1, hdr_0, history_b1, p.header, p.ordinary,
+        b1_mined.wire, undo_1, hdr_0, frontier_0, history_b1, p.header, p.ordinary,
         p.monetary, p.cost, peel_store, error));
     BOOST_CHECK(peel_store.Root() == utxo_0.Root());
     BOOST_CHECK(peel_store.Metadata().tip == p.header.genesis_id);
@@ -873,11 +884,12 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         derr.message);
     BOOST_REQUIRE(ImportVerifiedFastSyncPivotToDisk(
         hdr_3, p.header.chain_id, {hdr_3, hdr_2, hdr_1, hdr_0}, pivot_roots,
-        pivot_shards, window_store, error));
+        pivot_shards, frontier_3, b3_mined.wire, p.header,
+        p.ordinary.transaction, window_store, error));
     const std::vector<ReversePeelBlockStep> window_steps = {
-        {b3_mined.wire, undo_3, hdr_2, history_b3},
-        {b2_mined.wire, undo_2, hdr_1, history_b2},
-        {b1_mined.wire, undo_1, hdr_0, history_b1},
+        {b3_mined.wire, undo_3, hdr_2, frontier_2, history_b3},
+        {b2_mined.wire, undo_2, hdr_1, frontier_1, history_b2},
+        {b1_mined.wire, undo_1, hdr_0, frontier_0, history_b1},
     };
     BOOST_REQUIRE(PeelDiskBlockWindowReverse(
         window_steps, p.header, p.ordinary, p.monetary, p.cost, window_store,
@@ -1301,6 +1313,8 @@ BOOST_AUTO_TEST_CASE(parallel_smt_batch_import_and_circulating_supply) {
     const BlockHash pivot_hash{raw_hash};
 
     ImportV2BlockStateCoinsAndMonetary(pivot_hash, utxo.Coins(), mon,
+                                       lotus::v2::HeaderHistoryFrontier{},
+                                       /*pending_coinbase=*/{},
                                        /*is_tip=*/true);
 
     std::vector<lotus::v2::Coin> exported_coins;

@@ -737,10 +737,16 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         b_dup_2 = self.next_block("dup_2")
         b_dup_2 = self.update_block("dup_2", [])
         self.send_blocks([b_spend_dup_cb, b_dup_2], success=True)
-        assert_equal(
-            self.nodes[0].gettxout(txid=b_dup_2.vtx[0].txid_hex, n=0)["confirmations"],
-            1,
-        )
+        node = self.nodes[0]
+        # The tip's coinbase is in the block but enters the V2 UTXO tree
+        # with the next block. Check its confirmation in the block itself.
+        accepted = node.getblock(b_dup_2.hash_hex)
+        assert_equal(accepted["confirmations"], 1)
+        assert_equal(accepted["tx"], [b_dup_2.vtx[0].txid_hex])
+        assert_equal(node.gettxout(b_dup_cb.vtx[0].txid_hex, 0, False), None)
+        prior_coinbase = node.gettxout(b_spend_dup_cb.vtx[0].txid_hex, 0, False)
+        assert_equal(prior_coinbase["confirmations"], 2)
+        assert_equal(prior_coinbase["coinbase"], True)
 
         # Test tx.isFinal is properly rejected (not an exhaustive tx.isFinal test, that should be in data-driven transaction tests)
         #
