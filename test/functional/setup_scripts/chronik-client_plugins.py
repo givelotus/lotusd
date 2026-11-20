@@ -24,7 +24,7 @@ from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.script import OP_RETURN, CScript
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, chronik_sub_plugin
+from test_framework.util import assert_equal, chronik_sub_plugin, hash_numeric_sort_key
 
 
 class ChronikClientPlugins(SetupFramework):
@@ -54,7 +54,7 @@ class ChronikClientPlugins(SetupFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid)[::-1],
+                    txid=bytes.fromhex(txid),
                 )
             )
 
@@ -257,7 +257,7 @@ class MyPluginPlugin(Plugin):
         block1 = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[-1]
 
         # Lexicographic order
-        txids = sorted([tx1.txid_hex, tx2.txid_hex])
+        txids = sorted([tx1.txid_hex, tx2.txid_hex], key=hash_numeric_sort_key)
         assert_equal(ws1.recv(), ws_msg(txids[0], pb.TX_CONFIRMED))
         assert_equal(ws1.recv(), ws_msg(txids[1], pb.TX_CONFIRMED))
         assert_equal(ws2.recv(), ws_msg(tx2.txid_hex, pb.TX_CONFIRMED))
