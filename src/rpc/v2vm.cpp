@@ -4,19 +4,24 @@
 
 // V2 VM introspection for compilers, wallets and indexers:
 //   getv2vmprofile          the opcode allocation, VM limits and costs
+//   getv2requiredfee       the indexed standalone relay fee for a v7 tx
 //   testv2transaction       strict, non-mutating VM evaluation of a v7 tx
 //   simulatev2transaction   the non-consensus simulation evaluator
 
+#include <blockindex.h>
 #include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
+#include <consensus/consensus.h>
 #include <core_io.h>
+#include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/output_template.h>
 #include <lotus_v2/transaction.h>
 #include <lotus_v2/vm.h>
 #include <lotus_v2/vm_simulation.h>
 #include <node/context.h>
+#include <node/v2_fee_context.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <rpc/register.h>
@@ -30,7 +35,7 @@
 #include <univalue.h>
 
 #include <algorithm>
-
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -115,6 +120,99 @@ lotus::v2::ResolvedCoins ResolveCoins(const NodeContext &node,
         resolved.emplace_back(coin->GetTxOut().ToV2Output());
     }
     return resolved;
+}
+
+struct RequiredFeeSnapshot {
+    BlockHash parent_hash;
+    int parent_height;
+    node::V2FeeContext pricing;
+    lotus::v2::ChainId chain_id;
+    std::vector<lotus::v2::Coin> resolved_spends;
+};
+
+RequiredFeeSnapshot CaptureRequiredFeeSnapshot(const NodeContext &node,
+                                               const CMutableTransaction &tx) {
+    ChainstateManager &chainman = EnsureChainman(node);
+    const CTxMemPool &mempool = EnsureMemPool(node);
+    LOCK2(cs_main, mempool.cs);
+    const CBlockIndex *parent = chainman.ActiveTip();
+    if (!parent) {
+        throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD,
+                           "The active parent is unavailable");
+    }
+
+    const BlockHash parent_hash = parent->GetBlockHash();
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    if (!GetV2BlockStateSnapshot(parent_hash, root, monetary)) {
+        throw V2StateCacheError("The active V2 parent state is unavailable");
+    }
+    RequiredFeeSnapshot snapshot{
+        parent_hash,
+        parent->nHeight,
+        node::GetV2FeeContext(*parent, lotus::v2::SmtRoot(root), monetary,
+                              COINBASE_MATURITY),
+        GetActiveV2ChainId(),
+        {}};
+    snapshot.resolved_spends.reserve(tx.vin.size());
+    const auto candidate_height = uint64_t(parent->nHeight) + 1;
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const auto &input = tx.vin[i];
+        if (input.nFlags == 3) continue;
+        if (input.nFlags != 1) {
+            throw JSONRPCError(
+                RPC_INVALID_PARAMETER,
+                "The indexed V2 fee profile requires native inputs");
+        }
+        const auto &prevout = input.prevout;
+        if (mempool.isSpent(prevout)) {
+            throw JSONRPCError(
+                RPC_VERIFY_ERROR,
+                strprintf("Input %u conflicts with a mempool spend", i));
+        }
+        if (mempool.exists(prevout.GetTxId())) {
+            throw JSONRPCError(
+                RPC_VERIFY_ERROR,
+                strprintf("Input %u has an unconfirmed parent", i));
+        }
+        lotus::v2::Outpoint outpoint{};
+        std::copy(prevout.GetTxId().begin(), prevout.GetTxId().end(),
+                  outpoint.tx_id.begin());
+        outpoint.index = prevout.GetN();
+        const auto *coin = lotus::v2::SmtFindBorrowed(root.get(), outpoint);
+        if (!coin || coin->creation_height > candidate_height ||
+            lotus::v2::IsUtxoExpired(*coin, candidate_height) ||
+            (coin->coinbase &&
+             candidate_height - coin->creation_height < COINBASE_MATURITY)) {
+            throw JSONRPCError(
+                RPC_VERIFY_ERROR,
+                strprintf("Input %u is missing, spent, expired or immature",
+                          i));
+        }
+        snapshot.resolved_spends.push_back(*coin);
+    }
+    return snapshot;
+}
+
+UniValue FeeIndexJson(const lotus::v2::FeeIndex &index) {
+    lotus::v2::MonetaryInteger work{0};
+    for (auto it = index.parent_work.rbegin(); it != index.parent_work.rend();
+         ++it) {
+        work <<= 8;
+        work += *it;
+    }
+    UniValue json(UniValue::VOBJ);
+    json.pushKV("subsidy_atoms", std::to_string(index.subsidy));
+    json.pushKV("parent_work", work.str());
+    return json;
+}
+
+RPCResult FeeIndexResult(std::string name, std::string description) {
+    return {RPCResult::Type::OBJ,
+            std::move(name),
+            std::move(description),
+            {{RPCResult::Type::STR, "subsidy_atoms", "Subsidy in atoms"},
+             {RPCResult::Type::STR, "parent_work", "Parent per-block work"}}};
 }
 
 std::optional<lotus::v2::PositiveDelta>
@@ -379,6 +477,107 @@ RPCHelpMan getv2vmprofile() {
                           gArgs.GetBoolArg("-v2simulationrpc",
                                            DefaultV2SimulationRpc()));
             return result;
+        },
+    };
+}
+
+RPCHelpMan getv2requiredfee() {
+    return RPCHelpMan{
+        "getv2requiredfee",
+        "Prices the supplied native version 7 transaction for standalone "
+        "indexed relay against one active parent. Inputs other than mints "
+        "must spend confirmed native coins. Supply the intended witnesses "
+        "and argument sizes. The transaction may have an unfunded fee. "
+        "The quote does not execute scripts or predict mempool admission.\n",
+        {
+            {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
+             "The serialized native version 7 transaction"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ,
+            "",
+            "Atom and compute unit values are exact decimal strings.",
+            {
+                {RPCResult::Type::STR_HEX, "parent_hash",
+                 "Active parent block hash in digest order"},
+                {RPCResult::Type::NUM, "parent_height", "Active parent height"},
+                {RPCResult::Type::NUM, "byte_fee_state_height",
+                 "Height of the ancestor supplying the byte fee index"},
+                {RPCResult::Type::NUM, "serialized_bytes",
+                 "Count of canonical wire bytes"},
+                FeeIndexResult("candidate_fee_index",
+                               "Candidate compute index"),
+                FeeIndexResult("byte_fee_index", "Lagged byte fee index"),
+                {RPCResult::Type::STR, "ema_block_cost_cu",
+                 "Parent average block cost"},
+                {RPCResult::Type::STR, "transaction_cost_cu",
+                 "Effective transaction cost including the knee surcharge"},
+                {RPCResult::Type::STR, "base_cost_cu",
+                 "Already selected block cost, zero for standalone pricing"},
+                {RPCResult::Type::BOOL, "includes_block_framing",
+                 "Whether the quote includes the per-transaction block "
+                 "envelope"},
+                {RPCResult::Type::STR, "byte_fee_atoms", "Indexed byte fee"},
+                {RPCResult::Type::STR, "token_burn_atoms",
+                 "Mandatory burn for token outputs"},
+                {RPCResult::Type::STR, "cu_share_atoms",
+                 "Standalone compute cost share"},
+                {RPCResult::Type::STR, "consensus_fee_floor_atoms",
+                 "Per-transaction consensus floor"},
+                {RPCResult::Type::STR, "required_fee_atoms",
+                 "Standalone indexed relay fee floor"},
+            }},
+        RPCExamples{HelpExampleCli("getv2requiredfee", "\"hex\"")},
+        [](const RPCHelpMan &, const Config &config,
+           const JSONRPCRequest &request) -> UniValue {
+            if (!config.GetChainParams().GetConsensus().enableV2IndexedFee) {
+                throw JSONRPCError(RPC_MISC_ERROR,
+                                   "Indexed V2 fee policy is inactive");
+            }
+            const auto tx = DecodeV7(request.params[0].get_str());
+            const NodeContext &node = EnsureAnyNodeContext(request.context);
+            try {
+                const auto snapshot = CaptureRequiredFeeSnapshot(node, tx);
+                const auto quote = node::QuoteV2TransactionFee(
+                    snapshot.pricing, tx.ToV2Transaction(), snapshot.chain_id,
+                    snapshot.resolved_spends);
+                if (quote.fees.required_fee > MAX_MONEY / SATOSHI) {
+                    throw JSONRPCError(RPC_VERIFY_ERROR,
+                                       "Required fee exceeds MAX_MONEY");
+                }
+
+                UniValue result(UniValue::VOBJ);
+                result.pushKV("parent_hash", snapshot.parent_hash.GetHex());
+                result.pushKV("parent_height", snapshot.parent_height);
+                result.pushKV("byte_fee_state_height",
+                              snapshot.pricing.byte_fee_state_height);
+                result.pushKV("serialized_bytes", quote.serialized_bytes);
+                result.pushKV("candidate_fee_index",
+                              FeeIndexJson(snapshot.pricing.candidate_index));
+                result.pushKV("byte_fee_index",
+                              FeeIndexJson(snapshot.pricing.byte_index));
+                result.pushKV("ema_block_cost_cu",
+                              std::to_string(snapshot.pricing.ema_block_cost));
+                result.pushKV("transaction_cost_cu",
+                              std::to_string(quote.transaction_cost));
+                result.pushKV("base_cost_cu", "0");
+                result.pushKV("includes_block_framing", false);
+                result.pushKV("byte_fee_atoms",
+                              std::to_string(quote.fees.byte_fee));
+                result.pushKV("token_burn_atoms", quote.fees.token_burn.str());
+                result.pushKV("cu_share_atoms", quote.fees.cu_share.str());
+                result.pushKV("consensus_fee_floor_atoms",
+                              quote.consensus_floor.str());
+                result.pushKV("required_fee_atoms",
+                              quote.fees.required_fee.str());
+                return result;
+            } catch (const V2StateCacheError &error) {
+                throw JSONRPCError(RPC_DATABASE_ERROR, error.what());
+            } catch (const std::domain_error &error) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+            } catch (const std::invalid_argument &error) {
+                throw JSONRPCError(RPC_VERIFY_ERROR, error.what());
+            }
         },
     };
 }
@@ -719,6 +918,7 @@ void RegisterV2VmRPCCommands(CRPCTable &t) {
         //  category            actor (function)
         //  ------------------  ----------------------
         { "rawtransactions",    getv2vmprofile,          },
+        { "rawtransactions",    getv2requiredfee,       },
         { "rawtransactions",    testv2transaction,       },
         { "rawtransactions",    simulatev2transaction,   },
     };
