@@ -57,6 +57,7 @@ struct NetworkMonetaryConstants {
     // the stake a usable quorum needs, atoms.
     uint64_t stake_dust;
     uint64_t min_quorum_stake;
+    bool p05_costs{false};
 };
 
 constexpr Hash WorkFromU64(uint64_t work) {
@@ -134,6 +135,19 @@ inline constexpr NetworkMonetaryConstants RegtestMonetaryConstants{
     /*min_quorum_stake=*/1'000'000'000'000, // 1,000,000 XPI
 };
 
+// The private native-only preview shares regtest issuance. Its monetary
+// accounting uses the approved P05 curve rather than development burn shifts.
+inline constexpr NetworkMonetaryConstants IndexedRegtestMonetaryConstants = [] {
+    auto profile = RegtestMonetaryConstants;
+    profile.network = "regtest-v2-indexed";
+    profile.initial_ema = uint64_t{1} << 34;
+    profile.ema_min = profile.initial_ema;
+    profile.linear_shift = 32;
+    profile.cost_stand_ins = false;
+    profile.p05_costs = true;
+    return profile;
+}();
+
 /** Names of the consensus constants this network leaves unset. */
 inline std::vector<std::string>
 UnsetMonetaryConstants(const NetworkMonetaryConstants &c) {
@@ -144,7 +158,7 @@ UnsetMonetaryConstants(const NetworkMonetaryConstants &c) {
     if (!c.ema_min) unset.emplace_back("E_min");
     if (!c.linear_shift) unset.emplace_back("S_linear");
     if (!c.quad_shift) unset.emplace_back("S_quad");
-    if (!c.cost_stand_ins) {
+    if (!c.cost_stand_ins && !c.p05_costs) {
         unset.emplace_back("cu weights");
         unset.emplace_back("C_envelope");
     }

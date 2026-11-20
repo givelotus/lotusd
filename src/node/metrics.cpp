@@ -98,7 +98,7 @@ namespace metric_labels {
     const std::vector<std::string> &MempoolRemovalReasons() {
         static const std::vector<std::string> labels{
             "expiry",   "sizelimit", "reorg", "block",
-            "conflict", "avalanche", "manual"};
+            "conflict", "avalanche", "manual", "fee_floor"};
         return labels;
     }
     const std::vector<std::string> &TxPools() {
