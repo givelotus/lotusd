@@ -186,6 +186,10 @@ Hash OrdinaryValidationProfileDigest(const OrdinaryCandidateProfile &op) {
         for (auto value : sizes)
             put(value);
     }
+    // Keep the legacy cache key while separating deferred results, which have
+    // no byte-fee verdict and may be reused across fee indices.
+    if (op.byte_fee_check == OrdinaryByteFeeCheck::Deferred)
+        put(1, 1);
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
     constexpr char domain[] = "Lotus/v2/ordinary-validation-profile";
@@ -363,7 +367,9 @@ CandidateCheckResult VerifyOrdinaryUncached(
             return CandidateCheckResult::Invalid;
         }
         const Wide byte_floor = byte_numerator / 1000;
-        if (native_fee < byte_floor || native_fee < token_floor) {
+        if ((profile.byte_fee_check != OrdinaryByteFeeCheck::Deferred &&
+             native_fee < byte_floor) ||
+            native_fee < token_floor) {
             error = "native fee below byte or token-output floor";
             return CandidateCheckResult::Invalid;
         }

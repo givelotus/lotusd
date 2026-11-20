@@ -17,6 +17,10 @@ namespace lotus::v2 {
 // must replace it with an authenticated, persistent view and undo support.
 using DevelopmentUtxoView = std::map<Outpoint, Coin, OutpointLess>;
 
+// An indexed block enforces its ancestry-dependent byte floor after
+// validation. Token burns remain checked in both modes.
+enum class OrdinaryByteFeeCheck { Fixed, Deferred };
+
 struct OrdinaryCandidateProfile {
     TxProfile transaction;
     VmProfile vm;
@@ -26,6 +30,7 @@ struct OrdinaryCandidateProfile {
     uint64_t coinbase_maturity;
     uint64_t dust_limit;
     VmCostUnits max_total_invocation_cost;
+    OrdinaryByteFeeCheck byte_fee_check{OrdinaryByteFeeCheck::Fixed};
 };
 
 struct OrdinaryCandidateEffects {
@@ -45,7 +50,9 @@ struct OrdinaryCandidateEffects {
 
 // Checks only this candidate's transaction framing, value and fee arithmetic and mint
 // coverage, contextual locks/maturity, selected path execution and explicit
-// byte/token fee floors. This is not a full V2 consensus validity result:
+// token fee floor. The fixed byte fee is checked unless the caller selects
+// Deferred and checks the indexed byte floor separately.
+// This is not a full V2 consensus validity result:
 // transaction-wide resource cost L(tx), parabolic block burn, block ordering and state
 // commitments require separate checks. On failure both effects and view stay
 // unchanged. Unknown or unsupported VM behavior rejects.
