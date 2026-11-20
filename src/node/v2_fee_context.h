@@ -24,6 +24,13 @@ struct V2FeeContext {
 V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
                             const lotus::v2::MonetaryState &parent_state,
                             uint64_t coinbase_maturity);
+
+// Authenticate a locally loaded snapshot against the same parent header
+// before deriving a quote. Indexed previews require a committed state root.
+V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
+                            const lotus::v2::Hash &utxo_root,
+                            const lotus::v2::MonetaryState &parent_state,
+                            uint64_t coinbase_maturity);
 } // namespace node
 
 #endif // BITCOIN_NODE_V2_FEE_CONTEXT_H
