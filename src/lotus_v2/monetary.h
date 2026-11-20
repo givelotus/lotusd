@@ -146,11 +146,13 @@ WalletFeeQuote QuoteIndexedWalletFee(
 
 // This adapter derives output counts and explicit burn values from the native
 // transaction. effects must come from a successful CheckOrdinaryCandidate;
-// this function does not repeat authorization or UTXO resolution.
+// this function does not repeat authorization or UTXO resolution. With
+// Deferred, the caller must enforce the indexed byte floor independently.
 MonetaryOrdinaryTx AccountValidatedOrdinary(
     const Transaction &tx, const OrdinaryCandidateEffects &effects,
     const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes = nullptr);
+    const uint64_t *precomputed_wire_bytes = nullptr,
+    OrdinaryByteFeeCheck byte_fee_check = OrdinaryByteFeeCheck::Fixed);
 
 // Costs and frame byte counts are supplied by an independent block verifier.
 // account_block_cost drives EMA; enforce_block_cost drives the burn floor.
