@@ -249,7 +249,7 @@ BOOST_AUTO_TEST_CASE(fee_index_follows_header_ancestry_after_maturity_lag) {
     // Reserve sequence starts 20, 15, 12, 9; maturity 2 keeps block 3
     // on the genesis anchor and first advances the lagged index at block 4.
     const MonetaryState second{12, 100, WorkFromU64(2), 7};
-    const auto early = node::GetV2FeeContext(first[1], second, 2);
+    const auto early = ::node::GetV2FeeContext(first[1], second, 2);
     BOOST_CHECK_EQUAL(early.byte_fee_state_height, 0U);
     BOOST_CHECK_EQUAL(early.byte_index.subsidy, 105U);
     BOOST_CHECK(early.byte_index.parent_work == WorkFromU64(2));
@@ -257,8 +257,8 @@ BOOST_AUTO_TEST_CASE(fee_index_follows_header_ancestry_after_maturity_lag) {
     BOOST_CHECK_EQUAL(early.ema_block_cost, 7U);
 
     const MonetaryState third{9, 100, WorkFromU64(2), 8};
-    const auto current = node::GetV2FeeContext(first[2], third, 2);
-    const auto alternate = node::GetV2FeeContext(fork[2], third, 2);
+    const auto current = ::node::GetV2FeeContext(first[2], third, 2);
+    const auto alternate = ::node::GetV2FeeContext(fork[2], third, 2);
     BOOST_CHECK_EQUAL(current.byte_fee_state_height, 1U);
     BOOST_CHECK_EQUAL(alternate.byte_fee_state_height, 1U);
     BOOST_CHECK_EQUAL(current.byte_index.subsidy, 144U);
@@ -271,9 +271,9 @@ BOOST_AUTO_TEST_CASE(fee_index_follows_header_ancestry_after_maturity_lag) {
     auto mismatch = third;
     mismatch.prev_work = WorkFromU64(4);
     mismatch.tail_subsidy = 141;
-    BOOST_CHECK_THROW(node::GetV2FeeContext(first[2], mismatch, 2),
+    BOOST_CHECK_THROW(::node::GetV2FeeContext(first[2], mismatch, 2),
                       V2StateCacheError);
-    const auto unlagged = node::GetV2FeeContext(first[2], third, 0);
+    const auto unlagged = ::node::GetV2FeeContext(first[2], third, 0);
     BOOST_CHECK_EQUAL(unlagged.byte_fee_state_height, 3U);
     BOOST_CHECK_EQUAL(unlagged.byte_index.subsidy, 102U);
     BOOST_CHECK(unlagged.byte_index.parent_work == WorkFromU64(2));
