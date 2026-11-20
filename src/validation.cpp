@@ -86,6 +86,8 @@
 #include <deque>
 #include <numeric>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -1404,6 +1406,15 @@ private:
                         size_t txid_mask, bool mempool_nonempty)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
+    static bool UsesIndexedV2Fee(const ATMPArgs &args, const CTransaction &tx) {
+        return tx.nVersion == 7 &&
+               args.m_config.GetChainParams().GetConsensus().enableV2IndexedFee;
+    }
+
+    bool CheckIndexedV2Fee(const ATMPArgs &args, Workspace &ws,
+                          std::span<const Coin> spent)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
+
     bool FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
@@ -1491,12 +1502,107 @@ private:
     CTxMemPool &m_pool;
     CCoinsViewCache m_view;
     CCoinsViewMemPool m_viewmempool;
+    // Unmodified fees per spendable output for the preceding members of the
+    // current package or topologically sorted raw batch.
+    std::map<TxId, uint64_t> m_indexed_package_output_fees;
     //! Chain coins plus a body's given ancestors, while validating outside
     CCoinsView *m_outside_view{nullptr};
     CCoinsView m_dummy;
 
     Chainstate &m_active_chainstate;
 };
+
+bool MemPoolAccept::CheckIndexedV2Fee(const ATMPArgs &args, Workspace &ws,
+                                     std::span<const Coin> spent) {
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_pool.cs);
+    const CTransaction &tx = *ws.m_ptx;
+    if (!UsesIndexedV2Fee(args, tx)) return true;
+
+    const CBlockIndex &parent = *Assert(m_active_chainstate.m_chain.Tip());
+    try {
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary{};
+        if (!GetV2BlockStateSnapshot(parent.GetBlockHash(), root, monetary)) {
+            throw V2StateCacheError("native state of the active tip is unavailable");
+        }
+        const auto context = node::GetV2FeeContext(
+            parent, lotus::v2::SmtRoot(root), monetary, COINBASE_MATURITY);
+
+        std::vector<Coin> projected;
+        if (std::any_of(spent.begin(), spent.end(), [](const Coin &coin) {
+                return coin.GetHeight() == MEMPOOL_HEIGHT;
+            })) {
+            // Only pricing needs the would-be block metadata. Keep live
+            // mempool heights, sequence locks and cached script inputs intact.
+            projected.assign(spent.begin(), spent.end());
+            const uint32_t height = uint32_t(parent.nHeight) + 1;
+            for (size_t i = 0; i < projected.size(); ++i) {
+                Coin &coin = projected[i];
+                if (coin.GetHeight() != MEMPOOL_HEIGHT) continue;
+                uint64_t per_output = coin.GetFeePerOutput();
+                if (!args.m_outside) {
+                    const TxId &id = tx.vin[i].prevout.GetTxId();
+                    const auto it = m_indexed_package_output_fees.find(id);
+                    if (it != m_indexed_package_output_fees.end()) {
+                        per_output = it->second;
+                    } else {
+                        const bool found = m_pool.withEntry(
+                            id, [&](const CTxMemPoolEntry &entry) {
+                                per_output = node::V2FeePerSpendableOutput(
+                                    entry.GetTx(), entry.GetFee());
+                            });
+                        if (!found) {
+                            throw V2StateCacheError(
+                                "unconfirmed input producer is unavailable");
+                        }
+                    }
+                }
+                coin = Coin(coin.GetTxOut(), height, false, per_output,
+                            lotus::v2::ComputeUtxoExpirationHeight(
+                                height, false, per_output));
+            }
+            spent = projected;
+        }
+        const auto resolved = node::V2ResolvedSpendCoins(tx, spent, parent);
+        const auto quote = node::QuoteV2TransactionFee(
+            context, tx.ToV2Transaction(),
+            m_active_chainstate.m_chainman.GetParams().V2ChainId(), resolved);
+        const lotus::v2::MonetaryInteger paid{ws.m_base_fees / SATOSHI};
+        if (paid < quote.consensus_floor) {
+            // The indexed floor is contextual. A future tip may make this
+            // particular fee payable without changing the transaction.
+            return ws.m_state.Invalid(TxValidationResult::TX_PREMATURE_SPEND,
+                                      "bad-txns-fee-floor",
+                                      quote.consensus_floor.str());
+        }
+        if (!args.m_bypass_limits) {
+            const auto window_fee = node::V2WindowByteFee(
+                parent, context, quote.serialized_bytes, COINBASE_MATURITY);
+            if (paid < window_fee) {
+                return ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                          "min indexed fee window not met",
+                                          std::to_string(window_fee));
+            }
+        }
+        if (!args.m_bypass_limits && !args.m_outside &&
+            paid < quote.fees.required_fee) {
+            return ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                      "min indexed relay fee not met",
+                                      quote.fees.required_fee.str());
+        }
+        return true;
+    } catch (const std::domain_error &error) {
+        return ws.m_state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                  "bad-txns-v2-fee-legacy-bridge", error.what());
+    } catch (const std::invalid_argument &error) {
+        return ws.m_state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                  "bad-txns-v2-fee-pricing", error.what());
+    } catch (const std::runtime_error &error) {
+        return ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                  "indexed-v2-fee-unavailable", error.what());
+    }
+}
 
 bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                               bool defer_script_checks) {
@@ -1582,6 +1688,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         if (all_matched) {
             ws.m_has_mempool_parents = has_mempool_parents;
             ws.m_base_fees = native.BaseFee();
+            if (!CheckIndexedV2Fee(args, ws, prepared_coins)) return false;
             ws.m_modified_fees = ws.m_base_fees;
             m_pool.ApplyDelta(txid, ws.m_modified_fees);
             ws.m_lock_points = LockPoints{};
@@ -1738,7 +1845,20 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                              "bad-txns-nonstandard-inputs");
     }
 
-    // ws.m_modified_fess includes any fee deltas from PrioritiseTransaction
+    if (defer_script_checks || UsesIndexedV2Fee(args, tx)) {
+        ws.m_resolved_inputs.resize(tx.vin.size());
+        for (size_t i = 0; i < tx.vin.size(); ++i) {
+            if (tx.vin[i].nFlags == 3) {
+                ws.m_resolved_inputs[i] =
+                    MintInputCoin();
+            } else {
+                ws.m_resolved_inputs[i] = m_view.AccessCoin(tx.vin[i].prevout);
+            }
+        }
+        if (!CheckIndexedV2Fee(args, ws, ws.m_resolved_inputs)) return false;
+    }
+
+    // ws.m_modified_fees includes any fee deltas from PrioritiseTransaction
     ws.m_modified_fees = ws.m_base_fees;
     m_pool.ApplyDelta(txid, ws.m_modified_fees);
     ws.m_lock_points = lock_points;
@@ -1749,18 +1869,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                              SCRIPT_CHARGE_REJECT_REASON);
     }
 
-    if (defer_script_checks) {
-        ws.m_resolved_inputs.resize(tx.vin.size());
-        for (size_t i = 0; i < tx.vin.size(); ++i) {
-            if (tx.vin[i].nFlags == 3) {
-                ws.m_resolved_inputs[i] =
-                    MintInputCoin();
-            } else {
-                ws.m_resolved_inputs[i] = m_view.AccessCoin(tx.vin[i].prevout);
-            }
-        }
-        return true;
-    }
+    if (defer_script_checks) return true;
 
     // Validate input scripts against standard script flags.
     const uint32_t scriptVerifyFlags =
@@ -1934,6 +2043,8 @@ bool MemPoolAccept::PreChecksBatch(
         return false;
     }
 
+    if (!CheckIndexedV2Fee(args, ws, ws.m_resolved_inputs)) return false;
+
     if (m_pool.m_opts.require_standard && !is_v2_native_tx &&
         !AreInputsStandardFromResolvedCoins(tx, ws.m_resolved_inputs)) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD,
@@ -1965,13 +2076,16 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
                              "bad-txns-vout-dust");
     }
 
-    // No block may hold a transaction paying less than the consensus fee
-    // floor, so the mempool doesn't take one either, whatever its priority.
-    if (const Amount floor{V2OrdinaryFeeFloor(tx)}; ws.m_base_fees < floor) {
-        return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-fee-floor",
-                             strprintf("%d < %d", ws.m_base_fees / SATOSHI,
-                                       floor / SATOSHI));
+    // Indexed native transactions already passed the contextual fee floor
+    // before any scripts ran. Keep the original floor for other admissions.
+    if (!UsesIndexedV2Fee(args, tx)) {
+        const Amount floor = V2OrdinaryFeeFloor(tx);
+        if (ws.m_base_fees < floor) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-fee-floor",
+                                 strprintf("%d < %d", ws.m_base_fees / SATOSHI,
+                                           floor / SATOSHI));
+        }
     }
 
     // Set entry_sequence to 0 when bypass_limits is used; this allows txs from
@@ -2285,7 +2399,8 @@ class AncestorCoinsView final : public CCoinsViewBacked {
 public:
     explicit AncestorCoinsView(CCoinsView *chain) : CCoinsViewBacked(chain) {}
     void Add(const std::vector<CTransactionRef> &ancestors,
-             const CTxMemPool &pool) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+             const CTxMemPool &pool, std::optional<int> indexed_height)
+        EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
         std::vector<const CTransaction *> pending;
         for (const CTransactionRef &ancestor : ancestors) {
             if (!Confirmed(*ancestor)) pending.push_back(ancestor.get());
@@ -2305,9 +2420,35 @@ public:
                                 [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
                                     return in.nFlags == 3 || resolves(in.prevout);
                                 })) {
+                    uint64_t per_output{0};
+                    if (indexed_height) {
+                        std::vector<Coin> spent;
+                        spent.reserve(tx.vin.size());
+                        for (const auto &input : tx.vin) {
+                            if (input.nFlags == 3) {
+                                spent.push_back(MintInputCoin());
+                            } else if (auto coin = GetCoin(input.prevout)) {
+                                spent.push_back(std::move(*coin));
+                            } else {
+                                // resolves() verified the live parent's output.
+                                const auto live = pool.get(input.prevout.GetTxId());
+                                spent.emplace_back(Assert(live)->vout[input.prevout.GetN()],
+                                                   MEMPOOL_HEIGHT, false);
+                            }
+                        }
+                        TxValidationState state;
+                        Amount base_fee = Amount::zero();
+                        if (!Consensus::CheckTxInputsFromSpentCoins(
+                                tx, spent, state, *indexed_height, base_fee)) {
+                            ++it;
+                            continue;
+                        }
+                        per_output = node::V2FeePerSpendableOutput(tx, base_fee);
+                    }
                     for (uint32_t n = 0; n < tx.vout.size(); ++n) {
                         m_added.emplace(COutPoint(tx.GetId(), n),
-                                        Coin(tx.vout[n], MEMPOOL_HEIGHT, false));
+                                        Coin(tx.vout[n], MEMPOOL_HEIGHT, false,
+                                             per_output));
                     }
                     it = pending.erase(it);
                     progress = true;
@@ -2340,7 +2481,9 @@ MemPoolAccept::ValidateOutsideMempool(const CTransactionRef &ptx,
                  GetNextBlockScriptFlags(tip, m_active_chainstate.m_chainman));
     const std::vector<TxId> single_txid{ptx->GetId()};
     AncestorCoinsView ancestor_view{&m_active_chainstate.CoinsTip()};
-    ancestor_view.Add(outside.ancestors, m_pool);
+    const std::optional<int> indexed_height = UsesIndexedV2Fee(args, *ptx)
+        ? std::optional<int>{tip->nHeight + 1} : std::nullopt;
+    ancestor_view.Add(outside.ancestors, m_pool, indexed_height);
     m_outside_view = &ancestor_view;
     args.m_outside = &outside;
     if (!PreChecks(args, ws) || !ConsensusScriptChecks(args, ws)) {
@@ -2529,6 +2672,11 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(
         // Make the coins created by this transaction available for subsequent
         // transactions in the package to spend.
         m_viewmempool.PackageAddTransaction(ws.m_ptx);
+        if (args.m_config.GetChainParams().GetConsensus().enableV2IndexedFee) {
+            m_indexed_package_output_fees.emplace(
+                ws.m_ptx->GetId(),
+                node::V2FeePerSpendableOutput(*ws.m_ptx, ws.m_base_fees));
+        }
         valid_txids.push_back(ws.m_ptx->GetId());
     }
 
@@ -2767,6 +2915,11 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
                             MempoolAcceptResult::Failure(ws.m_state));
             return PackageMempoolAcceptResult(package_state,
                                               std::move(results));
+        }
+        if (args.m_config.GetChainParams().GetConsensus().enableV2IndexedFee) {
+            m_indexed_package_output_fees.emplace(
+                ws.m_ptx->GetId(),
+                node::V2FeePerSpendableOutput(*ws.m_ptx, ws.m_base_fees));
         }
     }
 
@@ -3076,6 +3229,7 @@ MemPoolAccept::AcceptSubPackage(const std::vector<CTransactionRef> &subpackage,
     }
     // This deletes the temporary and mempool coins.
     m_viewmempool.Reset();
+    m_indexed_package_output_fees.clear();
     return result;
 }
 
@@ -3675,6 +3829,7 @@ bool PrepareNativeCryptoFromSnapshot(
         snapshot->mempool_ptr != expected_pool || !snapshot->chain_valid ||
         !snapshot->mempool_valid || !snapshot->has_utxo_snapshot ||
         !snapshot->entry_tree || !snapshot->consensus_params ||
+        snapshot->consensus_params->enableV2IndexedFee ||
         !snapshot->next_script_flags || snapshot->mempool_has_fee_deltas ||
         snapshot->height < 0 || snapshot->height == std::numeric_limits<int>::max()) {
         return false;
