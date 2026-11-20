@@ -78,6 +78,8 @@ struct Params {
      * after genesis is version 7.
      */
     bool allowLegacyCoinbase{false};
+    /** Select the indexed fee rules for the private native V2 profile. */
+    bool enableV2IndexedFee{false};
     bool fPowNoRetargeting;
     int64_t nDAAHalfLife;
     int64_t nPowTargetSpacing;
