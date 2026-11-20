@@ -144,7 +144,7 @@ static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
 
     return CreateGenesisBlock(
         coinbaseScriptSig, satoshiGenesisScript, nTime, nNonce, nBits,
-        lotus::v2::kHeaderVersion, int64_t(5'000'000'000) * SATOSHI,
+        lotus::v2::kHeaderVersion, /*genesisReward=*/Amount::zero(),
         {MakeTransactionRef(std::move(returnToSender))});
 }
 
@@ -450,18 +450,18 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedV2MonetaryNetwork scoped_monetary(
                 *m_v2_monetary);
-            // Nonce 0 is the first that meets the target.
-            genesis = CreateGenesisBlock(1296688602, 0, 0x207fffff,
+            // Nonce 2 is the first that meets the target.
+            genesis = CreateGenesisBlock(1296688602, 2, 0x207fffff,
                                          lotus::v2::kHeaderVersion,
-                                         int64_t(5'000'000'000) * SATOSHI);
+                                         /*genesisReward=*/Amount::zero());
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("0x3fa7795d046315a0513f8536a6d59f84bd7c76055449bddad9f"
-                        "b54953656f2b8"));
+               uint256S("0x1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff9"
+                        "6739339917afe"));
         assert(genesis.hashMerkleRoot ==
-               uint256S("0xcddb75091a09734ba4234b209d1a2d21a8cd56f26e6d221941a1"
-                        "68f58d0a338b"));
+               uint256S("0xd86beda111bd93324dfc040250695a631a1f4c58bcfc2b6cfc9e"
+                        "0e63e4cf156b"));
 
         //! Regtest mode doesn't have any fixed seeds.
         vFixedSeeds.clear();
@@ -478,20 +478,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x153c8b642869b27e1f35a6bc7ee5a9f775846210062a6420b6ff9c52d95c37a1")},
+                 AssumeutxoHash{uint256S("0x9f41ce5346967a32a7f973fe7251a9b1c91bcab34ce946ab544f5a15b846b96b")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x49d2dfce80f82197db613d051dba3ccd30a66b1371428fcbaaa8ee5071042647")},
+                 BlockHash{uint256S("0x63c7c0802e933c874f5c395cb7b1784e5afd917808418aa17ab4affd3d3725b4")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 58912}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x5cf5aa41cb9cf097f97ab84e8d3db20bb3de"
-                                         "176b6694d6567930c2347c42cf85")},
+                 AssumeutxoHash{uint256S("0xe3592bbdfc2553ff452de159b71ea0b7967f"
+                                         "592f743f96abc7112af58da4ec5d")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x77da4c6738aec02ca27b0abcd9e03544140c"
-                                    "2294fde7be55168bd2699a4e18d8")},
+                 BlockHash{uint256S("0x70b402cfa26aa48c092adf6e46b0cf24864f"
+                                    "d291e75c739c0ebc08b682227bd1")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 49064}},
         };
 

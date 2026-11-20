@@ -12,6 +12,7 @@
 #include <consensus/tx_verify.h>
 #include <crypto/muhash.h>
 #include <logging.h>
+#include <lotus_v2/node_profile.h>
 #include <node/blockstorage.h>
 #include <primitives/blockhash.h>
 #include <serialize.h>
@@ -64,6 +65,19 @@ static bool OutputFeeShare(const CTransaction &tx, const CTxUndo *undo,
     fee_share = lotus::v2::ComputeTxFeePerSpendableOutput(
         static_cast<uint64_t>(fee / SATOSHI), spendable_outputs);
     return true;
+}
+
+// The fee a transaction's token outputs must burn, which the cleaning-crew
+// bounty can't draw on.
+static uint64_t TokenOutputBurn(const CTransaction &tx) {
+    if (tx.IsCoinBase()) {
+        return 0;
+    }
+    uint64_t tokens = 0;
+    for (const CTxOut &out : tx.vout) {
+        tokens += (out.nFlags & lotus::v2::OUTPUT_FLAG_HAS_TOKEN) != 0;
+    }
+    return 2 * NodeV2MonetaryProfile().dust_limit * tokens;
 }
 
 // CTOR can spend an output before its creator is visited. Such a Coin never
@@ -179,8 +193,17 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
     CBlockUndo block_undo;
     const auto intra_block_spent = IntraBlockSpent(block);
     Amount block_fees = Amount::zero();
-    const Amount block_subsidy{
-        GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
+    uint64_t block_token_burn = 0;
+    Amount block_subsidy;
+    try {
+        block_subsidy = GetBlockSubsidy(pindex->pprev);
+    } catch (const V2StateCacheError &error) {
+        LogErrorEvent(BCLog::ALL, "coinstats_native_state_unavailable",
+                      "{source_function}: {error}")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::Error, std::string{error.what()});
+        return false;
+    }
     m_total_subsidy += block_subsidy;
 
     // Ignore genesis block
@@ -244,6 +267,7 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
                 return false;
             }
             block_fees += fee;
+            block_token_burn += TokenOutputBurn(*tx);
             for (uint32_t j = 0; j < tx->vout.size(); ++j) {
                 const CTxOut &out{tx->vout[j]};
                 Coin coin{out, static_cast<uint32_t>(pindex->nHeight),
@@ -317,7 +341,8 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
     m_total_cleaning_bounty +=
         static_cast<int64_t>(lotus::v2::ComputeCleaningCrewBounty(
             block_undo.vexpired.size(),
-            static_cast<uint64_t>(block_fees / SATOSHI))) *
+            static_cast<uint64_t>(block_fees / SATOSHI),
+            block_token_burn)) *
         SATOSHI;
 
     // If spent prevouts + block subsidy are still a higher amount than
@@ -594,10 +619,19 @@ bool CoinStatsIndex::ReverseBlock(const CBlock &block,
     CBlockUndo block_undo;
     const auto intra_block_spent = IntraBlockSpent(block);
     Amount block_fees = Amount::zero();
+    uint64_t block_token_burn = 0;
     std::pair<BlockHash, DBVal> read_out;
 
-    const Amount block_subsidy{
-        GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
+    Amount block_subsidy;
+    try {
+        block_subsidy = GetBlockSubsidy(pindex->pprev);
+    } catch (const V2StateCacheError &error) {
+        LogErrorEvent(BCLog::ALL, "coinstats_native_state_unavailable",
+                      "{source_function}: {error}")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::Error, std::string{error.what()});
+        return false;
+    }
     m_total_subsidy -= block_subsidy;
 
     // Ignore genesis block
@@ -642,6 +676,7 @@ bool CoinStatsIndex::ReverseBlock(const CBlock &block,
             return false;
         }
         block_fees += fee;
+        block_token_burn += TokenOutputBurn(*tx);
         for (uint32_t j = 0; j < tx->vout.size(); ++j) {
             const CTxOut &out{tx->vout[j]};
             COutPoint outpoint{tx->GetId(), j};
@@ -708,7 +743,8 @@ bool CoinStatsIndex::ReverseBlock(const CBlock &block,
     m_total_cleaning_bounty -=
         static_cast<int64_t>(lotus::v2::ComputeCleaningCrewBounty(
             block_undo.vexpired.size(),
-            static_cast<uint64_t>(block_fees / SATOSHI))) *
+            static_cast<uint64_t>(block_fees / SATOSHI),
+            block_token_burn)) *
         SATOSHI;
 
     const Amount unclaimed_rewards{
