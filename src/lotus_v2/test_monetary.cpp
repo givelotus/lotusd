@@ -235,6 +235,10 @@ void NativeTransactionAdapter() {
     effects.native_fee = wire.size() - 1;
     Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
            "adapter byte fee floor");
+    const auto deferred = AccountValidatedOrdinary(
+        tx, effects, tx_profile, P, nullptr, OrdinaryByteFeeCheck::Deferred);
+    Check(deferred.native_inputs - deferred.native_outputs == wire.size() - 1,
+          "adapter preserves the below-fixed fee for indexed enforcement");
     effects.native_fee = 1000;
     effects.token_output_burn_floor = 1;
     Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
