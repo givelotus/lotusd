@@ -8,6 +8,7 @@ from decimal import Decimal
 import io
 
 from test_framework.messages import XEC, CTransaction
+from test_framework.blocktools import COINBASE_MATURITY, coinbase_reward
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -36,10 +37,14 @@ class TxnMallTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 2)
 
     def run_test(self):
-        # All nodes should start with 125,000 XPI:
-        starting_balance = 125000
-        for i in range(3):
-            assert_equal(self.nodes[i].getbalance(), starting_balance)
+        # Each node starts with the rewards of its 25 mature coinbases. The
+        # next two blocks mature node 0's coinbases at these heights.
+        starting_balance = self.nodes[0].getbalance()
+        tip = self.nodes[0].getblockcount()
+        next_matured = [
+            coinbase_reward(self.nodes[0], tip + i - COINBASE_MATURITY)
+            for i in (1, 2)
+        ]
 
         self.nodes[0].settxfee(Decimal("0.1"))
 
@@ -117,7 +122,7 @@ class TxnMallTest(BitcoinTestFramework):
         # matured block, minus tx1 and tx2 amounts, and minus transaction fees:
         expected = starting_balance + node0_tx1["fee"] + node0_tx2["fee"]
         if self.options.mine_block:
-            expected += 5000
+            expected += next_matured[0]
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -153,11 +158,11 @@ class TxnMallTest(BitcoinTestFramework):
         assert_equal(tx1_clone["confirmations"], 2)
         assert_equal(tx2["confirmations"], 1)
 
-        # Check node0's total balance; should be same as before the clone, +
-        # 10,000 XPI for 2 matured, less possible orphaned matured subsidy
-        expected += 10000
+        # Check node0's total balance; should be same as before the clone, plus
+        # 2 matured rewards, less a possible orphaned matured reward
+        expected += sum(next_matured)
         if self.options.mine_block:
-            expected -= 5000
+            expected -= next_matured[0]
         assert_equal(self.nodes[0].getbalance(), expected)
 
 

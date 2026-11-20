@@ -493,6 +493,10 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
         OpTrueOutput(cached_tmpl->block_reward)};
     node::SetCoinbaseOutputs(coinbaseTx, coinbase_outputs);
     node::PadCoinbaseToMinSize(coinbaseTx);
+    // getblocktemplate leaves the block's required underclaim unclaimed.
+    node::FitCoinbaseToClaimLimit(coinbaseTx, 0, cached_tmpl->non_coinbase_txs,
+                                  cached_tmpl->tx_fees, cached_tmpl->nBits,
+                                  cached_tmpl->tip_mon_state);
 
     CBlockHeader header;
     header.nHeaderVersion =
