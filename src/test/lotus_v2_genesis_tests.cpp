@@ -29,11 +29,9 @@ static void CheckPlaceholderGenesis(ChainType type) {
     BOOST_CHECK_EQUAL(genesis.GetHash(),
                       params->GetConsensus().hashGenesisBlock);
 
-    // Valid proof of work on its own, without CheckProofOfWork's genesis
-    // exemption.
-    Consensus::Params consensus = params->GetConsensus();
-    consensus.hashGenesisBlock = BlockHash{};
-    BOOST_CHECK(CheckProofOfWork(genesis.GetHash(), genesis.nBits, consensus));
+    // Not mined yet: framing changed its size field and so its hash. The
+    // nonce is found once the launch constants are final.
+    BOOST_CHECK_EQUAL(genesis.nNonce, 0U);
 
     DataStream stream{};
     stream << genesis;
