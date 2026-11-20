@@ -16,12 +16,15 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <node/blockfitter.h>
+#include <node/v2_fee_context.h>
+#include <lotus_v2/node_profile.h>
 #include <pow/pow.h>
 #include <policy/policy.h>
 #include <primitives/v2_outputs.h>
 #include <script/standard.h>
 #include <timedata.h>
 #include <txmempool.h>
+#include <undo.h>
 #include <uint256.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
@@ -34,6 +37,7 @@
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+#include <algorithm>
 #include <stdexcept>
 
 #include <memory>
@@ -1570,6 +1574,141 @@ BOOST_FIXTURE_TEST_CASE(bounty_draws_on_fees_net_of_token_burns,
     BOOST_CHECK_EQUAL(plain.limit, plain.share_basis);
     BOOST_CHECK_EQUAL(swept.share_basis, plain.share_basis);
     BOOST_CHECK_EQUAL(swept.limit - plain.limit, 954 * SATOSHI);
+}
+
+BOOST_FIXTURE_TEST_CASE(indexed_template_checks_concentration_and_parent_coins,
+                        TestChain100Setup) {
+    const Amount funding_value = 100'000'000 * SATOSHI;
+    const auto funding =
+        MineV2Coinbase({OpTrueOutput(funding_value), OpTrueOutput(funding_value)});
+    auto spend = [](const COutPoint &outpoint, std::vector<CTxOut> outputs) {
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        tx.vin.emplace_back(outpoint);
+        tx.vin[0].nFlags = 1;
+        lotus::v2::BranchWitness witness;
+        witness.script = {V2_OP_TRUE};
+        tx.vin[0].vWitnesses.push_back(std::move(witness));
+        tx.vout = std::move(outputs);
+        return MakeTransactionRef(std::move(tx));
+    };
+
+    const Amount parent_fee = 5'000 * SATOSHI;
+    const auto parent = spend(COutPoint(funding->GetId(), 0),
+                              {OpTrueOutput(funding_value - parent_fee)});
+
+    CTransactionRef child;
+    Amount child_fee;
+    for (int64_t atoms = 20'000; atoms < 20'064; ++atoms) {
+        child_fee = atoms * SATOSHI;
+        child = spend(COutPoint(parent->GetId(), 0),
+                      {OpTrueOutput(funding_value - parent_fee - child_fee)});
+        if (child->GetId() < parent->GetId()) break;
+    }
+    BOOST_REQUIRE(child);
+    BOOST_REQUIRE(child->GetId() < parent->GetId());
+
+    const Amount expensive_fee = 10'000'000 * SATOSHI;
+    // Each large output contributes 525 wire bytes. A valid output count
+    // still gives at least 168,000 linear CU from the transaction bytes alone.
+    constexpr size_t large_output_count = 160;
+    lotus::v2::Output large_output;
+    large_output.value = 546;
+    for (uint8_t value = 1; value <= lotus::v2::MAX_OUTPUT_BRANCHES; ++value) {
+        const uint8_t script[]{0x01, value, 0x79, V2_OP_TRUE}; // PUSH, DROP, TRUE
+        large_output.branches.push_back(lotus::v2::BranchLeaf(script));
+    }
+    std::sort(large_output.branches.begin(), large_output.branches.end());
+    large_output.paths = {{0}};
+    std::vector<CTxOut> outputs(large_output_count,
+                                CTxOut::FromV2Output(large_output));
+    outputs.push_back(OpTrueOutput(
+        funding_value - expensive_fee - int64_t(large_output_count) * 546 * SATOSHI));
+    const auto expensive = spend(COutPoint(funding->GetId(), 1), std::move(outputs));
+    auto &chainman = *m_node.chainman;
+    auto &chainstate = chainman.ActiveChainstate();
+    auto &pool = *m_node.mempool;
+    const auto &config = GetConfig();
+    const auto payout = OpTrueOutput(Amount::zero());
+
+    // Show that the independent large transaction passes the ordinary floor
+    // and would be selected by ordinary mining but cannot fund indexed burn.
+    {
+        LOCK2(cs_main, pool.cs);
+        TestMemPoolEntryHelper entry;
+        pool.addUnchecked(entry.Fee(expensive_fee).FromTx(expensive));
+        pool.addUnchecked(entry.Fee(parent_fee).FromTx(parent));
+        pool.addUnchecked(entry.Fee(child_fee).FromTx(child));
+    }
+    node::BlockAssembler::Options preview;
+    preview.test_block_validity = false;
+    const auto legacy = BlockAssembler(BlockFitter(config), chainstate, &pool,
+                                        preview).CreateNewBlock(payout);
+    BOOST_REQUIRE_EQUAL(legacy->block.vtx.size(), 4U);
+
+    const auto &tip = *WITH_LOCK(cs_main, return chainman.ActiveTip());
+    std::shared_ptr<const lotus::v2::SmtNode> parent_root;
+    lotus::v2::MonetaryState parent_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(tip.GetBlockHash(), parent_root,
+                                          parent_state));
+    const auto context = node::GetV2FeeContext(
+        tip, lotus::v2::SmtRoot(parent_root), parent_state, COINBASE_MATURITY);
+    CBlock unaffordable = legacy->block;
+    unaffordable.vtx = {legacy->block.vtx.front(), expensive};
+    const std::vector<Amount> fees{expensive_fee};
+    CBlockUndo undo;
+    const auto spent = WITH_LOCK(cs_main, return chainstate.CoinsTip().GetCoin(
+                                                  expensive->vin[0].prevout));
+    BOOST_REQUIRE(spent);
+    BOOST_REQUIRE(spent->IsCoinBase());
+    BOOST_REQUIRE(tip.nHeight + 1 - spent->GetHeight() >= COINBASE_MATURITY);
+    undo.vtxundo.resize(1);
+    undo.vtxundo.front().vprevout.push_back(*spent);
+    const auto prices = node::PriceV2Block(unaffordable, undo, fees, tip,
+                                         NodeV2VmProfile(), NodeV2VmCost());
+    const V2IndexedBlockPricing pricing{context.byte_index, prices};
+    BOOST_CHECK(
+        expensive_fee / SATOSHI >= lotus::v2::IndexedOrdinaryFeeFloor(
+            prices[1].serialized_bytes, 0, context.byte_index, NodeV2MonetaryProfile()));
+    BOOST_CHECK_EXCEPTION(
+        V2CoinbaseClaimOf(*unaffordable.vtx[0],
+                          std::span(unaffordable.vtx).subspan(1), fees,
+                          unaffordable.nBits, parent_state, 0, &pricing),
+        std::invalid_argument, [](const std::invalid_argument &e) {
+            return std::string_view(e.what()) == "insufficient entitlement";
+        });
+
+    auto &params = const_cast<Consensus::Params &>(chainman.GetConsensus());
+    struct ResetIndexed {
+        bool &flag;
+        ~ResetIndexed() { flag = false; }
+    } reset{params.enableV2IndexedFee};
+    BOOST_REQUIRE(!params.enableV2IndexedFee);
+    params.enableV2IndexedFee = true;
+
+    const auto tmpl = BlockAssembler(config, chainstate, &pool).CreateNewBlock(payout);
+    BOOST_REQUIRE_EQUAL(tmpl->block.vtx.size(), 3U);
+    BOOST_CHECK(tmpl->block.vtx[1]->GetId() == child->GetId());
+    BOOST_CHECK(tmpl->block.vtx[2]->GetId() == parent->GetId());
+    BOOST_CHECK_EQUAL(tmpl->entries[1].fees, child_fee);
+    BOOST_CHECK_EQUAL(tmpl->entries[2].fees, parent_fee);
+    BOOST_CHECK_EQUAL(tmpl->block.vtx[0]->GetValueOut(),
+                      tmpl->coinbaseShares.claim.limit);
+    BOOST_CHECK(!tmpl->block.hashStateRoot.IsNull());
+
+    CBlock block = tmpl->block;
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) {
+        ++block.nNonce;
+    }
+    BOOST_REQUIRE(chainman.ProcessNewBlock(std::make_shared<const CBlock>(block),
+                                           true, true, nullptr));
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(chainman.ActiveTip()->GetBlockHash() == block.GetHash());
+        BOOST_CHECK(chainstate.CoinsTip().HaveCoin(COutPoint(child->GetId(), 0)));
+        BOOST_CHECK(!chainstate.CoinsTip().HaveCoin(COutPoint(parent->GetId(), 0)));
+        BOOST_CHECK(chainstate.CoinsTip().HaveCoin(COutPoint(funding->GetId(), 1)));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
