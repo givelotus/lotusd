@@ -107,7 +107,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
                     pb.ScriptUtxo(
                         is_legacy=True,
                         outpoint=pb.OutPoint(
-                            txid=bytes.fromhex(cointx)[::-1],
+                            txid=bytes.fromhex(cointx),
                             out_idx=0,
                         ),
                         block_height=1,
@@ -134,7 +134,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
             pb.ScriptUtxo(
                 is_legacy=True,
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(txid)[::-1],
+                    txid=bytes.fromhex(txid),
                     out_idx=i,
                 ),
                 block_height=-1,
@@ -174,7 +174,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
             pb.ScriptUtxo(
                 is_legacy=True,
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(txid2)[::-1],
+                    txid=bytes.fromhex(txid2),
                     out_idx=0,
                 ),
                 block_height=-1,

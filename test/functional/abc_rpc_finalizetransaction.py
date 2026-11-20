@@ -8,7 +8,11 @@ import time
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.messages import AvalancheTxVoteError
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+    hash_numeric_sort_key,
+)
 from test_framework.wallet import NativeMiniWallet
 
 QUORUM_NODE_COUNT = 16
@@ -74,7 +78,7 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
         assert_gbt_transaction_ids([])
 
         def assert_getfinaltransactions(expected_txids):
-            sorted_txids = sorted(expected_txids)
+            sorted_txids = sorted(expected_txids, key=hash_numeric_sort_key)
             assert_equal(node.getfinaltransactions(), sorted_txids)
             assert_equal(
                 node.getfinaltransactions(verbose=True),

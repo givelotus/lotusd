@@ -30,7 +30,7 @@ def genesis_cb_tx():
     from test_framework.chronik.client import pb
 
     return pb.Tx(
-        txid=bytes.fromhex(GENESIS_CB_TXID)[::-1],
+        txid=bytes.fromhex(GENESIS_CB_TXID),
         version=7,
         inputs=[
             pb.TxInput(
@@ -47,7 +47,7 @@ def genesis_cb_tx():
         ],
         lock_time=0,
         block=pb.BlockMetadata(
-            hash=bytes.fromhex(GENESIS_BLOCK_HASH)[::-1],
+            hash=bytes.fromhex(GENESIS_BLOCK_HASH),
             height=0,
             timestamp=TIME_GENESIS_BLOCK,
         ),

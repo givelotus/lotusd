@@ -80,7 +80,7 @@ class V2TokenMintBlockTest(BitcoinTestFramework):
         value = int(cb["vout"][0]["value"] * XEC)
         mint = v7(
             [
-                spend_input(bytes.fromhex(cb_txid)[::-1], 0, OP_TRUE),
+                spend_input(bytes.fromhex(cb_txid), 0, OP_TRUE),
                 mint_input(token_id, MINT_SCRIPT),
             ],
             [output(value - FEE, root), output(MINT_AMOUNT, root, token_id)],

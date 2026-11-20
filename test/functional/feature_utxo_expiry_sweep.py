@@ -154,7 +154,7 @@ class UtxoExpirySweepTest(BitcoinTestFramework):
         target = int(job["network_target"], 16)
         for local_nonce in range(1, 10_000):
             header.nNonce = (job["nonce_prefix"] << 40) | local_nonce
-            if header.hash_int <= target:
+            if header.pow_int <= target:
                 break
         result = node.submitminingshare(job["job_id"], POOL_ADDRESS, header.nNonce)
         assert result["accepted"] and result["block_found"], result

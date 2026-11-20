@@ -830,6 +830,11 @@ def modinv(a, n):
     return t1
 
 
+def hash_numeric_sort_key(digest_hex: str) -> bytes:
+    """Compare digest hex using the protocol's little-endian hash order."""
+    return bytes.fromhex(digest_hex)[::-1]
+
+
 def uint256_hex(hash_int: int) -> str:
     return f"{hash_int:0{64}x}"
 
@@ -859,7 +864,7 @@ def chronik_sub_to_txs(ws, node, *, is_unsub=False) -> None:
 def chronik_sub_txid(ws, node, txid: str, *, is_unsub=False) -> None:
     """Subscribe to txid events and make sure the subscription is active before returning"""
     subscribe_log = "unsubscribe from" if is_unsub else "subscribe to"
-    with node.assert_debug_log([f"WS {subscribe_log} txid {txid}"]):
+    with node.assert_debug_log([f"WS {subscribe_log} txid {bytes.fromhex(txid)[::-1].hex()}"]):
         ws.sub_txid(txid, is_unsub=is_unsub)
 
 
@@ -875,7 +880,7 @@ def chronik_sub_script(
 def chronik_sub_token_id(ws, node, token_id: str, *, is_unsub=False) -> None:
     """Subscribe to token events and make sure the subscription is active before returning"""
     subscribe_log = "unsubscribe from" if is_unsub else "subscribe to"
-    with node.assert_debug_log([f"WS {subscribe_log} token ID {token_id}"]):
+    with node.assert_debug_log([f"WS {subscribe_log} token ID {bytes.fromhex(token_id)[::-1].hex()}"]):
         ws.sub_token_id(token_id, is_unsub=is_unsub)
 
 
