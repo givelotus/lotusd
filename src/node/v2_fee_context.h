@@ -5,6 +5,8 @@
 #ifndef BITCOIN_NODE_V2_FEE_CONTEXT_H
 #define BITCOIN_NODE_V2_FEE_CONTEXT_H
 
+#include <consensus/amount.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/sparse_state.h>
 
@@ -12,7 +14,9 @@
 #include <span>
 #include <vector>
 
+class CBlock;
 class CBlockIndex;
+class CBlockUndo;
 class Coin;
 class COutPoint;
 class CTransaction;
@@ -64,6 +68,16 @@ lotus::v2::Coin ToV2Coin(const COutPoint &outpoint, const Coin &coin,
 std::vector<lotus::v2::Coin>
 V2ResolvedSpendCoins(const CTransaction &tx, std::span<const Coin> spent,
                      const CBlockIndex &parent);
+
+uint64_t V2FeePerSpendableOutput(const CTransaction &tx, Amount fee);
+
+// The caller supplies authenticated undo and checked ordinary fees in block
+// order, excluding coinbase. Undo slots align to vin, including mint slots.
+// Returns transaction prices in body order, including coinbase first.
+std::vector<lotus::v2::P05PricedTransaction> PriceV2Block(
+    const CBlock &block, const CBlockUndo &undo, std::span<const Amount> fees,
+    const CBlockIndex &parent, const lotus::v2::VmProfile &vm_profile,
+    const lotus::v2::VmCostProfile &preparation_cost);
 } // namespace node
 
 #endif // BITCOIN_NODE_V2_FEE_CONTEXT_H
