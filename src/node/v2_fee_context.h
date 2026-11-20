@@ -25,6 +25,23 @@ struct V2FeeContext {
     uint64_t byte_fee_state_height;
 };
 
+struct V2TransactionFeeQuote {
+    uint64_t serialized_bytes;
+    uint64_t transaction_cost;
+    lotus::v2::WalletFeeQuote fees;
+    lotus::v2::MonetaryInteger consensus_floor;
+};
+
+// Standalone indexed relay pricing. The caller selects the active indexed
+// profile and supplies its fee context and authenticated coins in spend order.
+// Mint inputs carry witnesses and do not have a coin. Pricing does not execute
+// scripts and does not depend on the transaction's current paid fee.
+V2TransactionFeeQuote
+QuoteV2TransactionFee(const V2FeeContext &context,
+                      const lotus::v2::Transaction &tx,
+                      const lotus::v2::ChainId &chain_id,
+                      const std::vector<lotus::v2::Coin> &resolved_spends);
+
 // The caller authenticates parent_state to this parent and supplies its fully
 // indexed ancestry. Only that branch's headers are needed for the lagged fee.
 V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
@@ -37,6 +54,20 @@ V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
                             const lotus::v2::Hash &utxo_root,
                             const lotus::v2::MonetaryState &parent_state,
                             uint64_t coinbase_maturity);
+
+// Derive the next block's lagged byte-fee index from the parent branch alone.
+lotus::v2::FeeIndex V2NextByteFeeIndex(const CBlockIndex &parent,
+                                     uint64_t coinbase_maturity);
+
+inline constexpr uint64_t V2_FEE_WINDOW_BLOCKS = 6;
+
+// Maximum exact byte fee across the next six candidate heights. The context
+// must belong to this parent. Maturity must put every lagged index on its
+// known ancestry.
+uint64_t V2WindowByteFee(const CBlockIndex &parent,
+                         const V2FeeContext &context,
+                         uint64_t serialized_bytes,
+                         uint64_t coinbase_maturity);
 
 lotus::v2::Coin ToV2Coin(const COutPoint &outpoint, const Coin &coin,
                         uint64_t creation_parent_mtp);
