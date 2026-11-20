@@ -13,10 +13,13 @@ from test_framework.cdefs import LEGACY_MAX_BLOCK_SIZE
 from test_framework.messages import (
     COIN,
     CBlock,
+    CBlockHeader,
     COutPoint,
     CTransaction,
     CTxIn,
     CTxOut,
+    ser_compact_size,
+    ser_string,
     uint256_from_compact,
     uint256_from_str,
 )
@@ -35,22 +38,23 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal
 
-#  Use this class for tests that require behavior other than normal p2p behavior.
-#  For now, it is used to serialize a bloated varint (b64).
-
 
 class CBrokenBlock(CBlock):
-    def initialize(self, base_block):
-        self.vtx = copy.deepcopy(base_block.vtx)
-        self.hashMerkleRoot = self.calc_merkle_root()
+    """The same block with a non-canonical first transaction frame length."""
 
     def serialize(self):
-        r = b""
-        r += super(CBlock, self).serialize()
-        r += (255).to_bytes(1, "little") + len(self.vtx).to_bytes(8, "little")
-        for tx in self.vtx:
-            r += tx.serialize()
-        return r
+        canonical = self.normal_serialize()
+        first_size = len(self.vtx[0].serialize())
+        first_prefix = ser_compact_size(first_size)
+        assert_equal(len(first_prefix), 1)
+        offset = len(CBlockHeader.serialize(self)) + 4  # u32 transaction count
+        assert_equal(canonical[offset : offset + len(first_prefix)], first_prefix)
+        return (
+            canonical[:offset]
+            + b"\xff"
+            + first_size.to_bytes(8, "little")
+            + canonical[offset + len(first_prefix) :]
+        )
 
     def normal_serialize(self):
         return super().serialize()
@@ -333,11 +337,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         self.log.info("Accept a block of size LEGACY_MAX_BLOCK_SIZE")
         self.move_tip(15)
         b23 = self.next_block(23, spend=out[6])
-        tx = CTransaction()
-        script_length = LEGACY_MAX_BLOCK_SIZE - len(b23.serialize()) - 69
-        script_output = CScript([b"\x00" * script_length])
-        tx.vout.append(CTxOut(0, script_output))
-        tx.vin.append(CTxIn(COutPoint(b23.vtx[1].txid_int, 0)))
+        tx = self.block_padding_spend(b23)
         b23 = self.update_block(23, [tx])
         # Make sure the math above worked out to produce a max-sized block
         assert_equal(len(b23.serialize()), LEGACY_MAX_BLOCK_SIZE)
@@ -784,13 +784,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
             [b63], success=False, reject_reason="bad-txns-nonfinal", reconnect=True
         )
 
-        #  This checks that a block with a bloated VARINT between the block_header and the array of tx such that
-        #  the block is > LEGACY_MAX_BLOCK_SIZE with the bloated varint, but <= LEGACY_MAX_BLOCK_SIZE without the bloated varint,
-        #  does not cause a subsequent, identical block with canonical encoding to be rejected.  The test does not
-        #  care whether the bloated block is accepted or rejected; it only cares that the second block is accepted.
-        #
-        #  What matters is that the receiving node should not reject the bloated block, and then reject the canonical
-        #  block on the basis that it's the same as an already-rejected block (which would be a consensus failure.)
+        # Reject a block with a non-canonical first transaction frame length.
+        # Accept the same block with canonical framing and the same header hash.
         #
         #  -> b_spend_dup_cb (b_dup_cb) -> b_dup_2 () -> b64 (18)
         #                                              \
@@ -807,16 +802,10 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
 
         # make it a "broken_block," with non-canonical serialization
         b64a = CBrokenBlock(regular_block)
-        b64a.initialize(regular_block)
+        b64a.vtx = copy.deepcopy(regular_block.vtx)
         self.blocks["64a"] = b64a
         self.tip = b64a
-        tx = CTransaction()
-
-        # use canonical serialization to calculate size
-        script_length = LEGACY_MAX_BLOCK_SIZE - len(b64a.normal_serialize()) - 69
-        script_output = CScript([b"\x00" * script_length])
-        tx.vout.append(CTxOut(0, script_output))
-        tx.vin.append(CTxIn(COutPoint(b64a.vtx[1].txid_int, 0)))
+        tx = self.block_padding_spend(b64a)
         b64a = self.update_block("64a", [tx])
         assert_equal(len(b64a.serialize()), LEGACY_MAX_BLOCK_SIZE + 8)
         self.send_blocks(
@@ -1120,11 +1109,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         spend = out[32]
         for i in range(89, LARGE_REORG_SIZE + 89):
             b = self.next_block(i, spend=spend)
-            tx = CTransaction()
-            script_length = LEGACY_MAX_BLOCK_SIZE - len(b.serialize()) - 69
-            script_output = CScript([b"\x00" * script_length])
-            tx.vout.append(CTxOut(0, script_output))
-            tx.vin.append(CTxIn(COutPoint(b.vtx[1].txid_int, 0)))
+            tx = self.block_padding_spend(b)
             b = self.update_block(i, [tx])
             assert_equal(len(b.serialize()), LEGACY_MAX_BLOCK_SIZE)
             blocks.append(b)
@@ -1163,6 +1148,23 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
 
     # Helper methods
     ################
+
+    @staticmethod
+    def block_padding_spend(block):
+        tx = CTransaction()
+        tx.vin.append(CTxIn(COutPoint(block.vtx[1].txid_int, 0)))
+
+        # At 64 KiB the push, script, and transaction frame length prefixes
+        # have the same widths as the final payload in these 1 MB blocks.
+        probe_length = 1 << 16
+        tx.vout.append(CTxOut(0, CScript([b"\x00" * probe_length])))
+        frame_overhead = len(ser_string(tx.serialize())) - probe_length
+        script_length = (
+            LEGACY_MAX_BLOCK_SIZE - len(CBlock.serialize(block)) - frame_overhead
+        )
+        assert script_length >= probe_length
+        tx.vout[0].scriptPubKey = CScript([b"\x00" * script_length])
+        return tx
 
     # save the current tip so it can be spent by a later block
     def save_spendable_output(self):
