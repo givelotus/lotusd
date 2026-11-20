@@ -58,4 +58,20 @@ V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
         HeaderWork(*ancestor, profile));
     return {candidate, byte_fee, parent_state.ema_block_cost, lag_height};
 }
+
+V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
+                            const lotus::v2::Hash &utxo_root,
+                            const lotus::v2::MonetaryState &parent_state,
+                            uint64_t coinbase_maturity) {
+    if (parent.nHeight < 0 || parent.hashStateRoot.IsNull()) {
+        throw V2StateCacheError("V2 fee index parent has no committed state");
+    }
+    const auto digest = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), static_cast<uint64_t>(parent.nHeight), utxo_root,
+        parent_state);
+    if (!std::equal(digest.begin(), digest.end(), parent.hashStateRoot.begin())) {
+        throw V2StateCacheError("V2 fee index snapshot does not match parent state root");
+    }
+    return GetV2FeeContext(parent, parent_state, coinbase_maturity);
+}
 } // namespace node
