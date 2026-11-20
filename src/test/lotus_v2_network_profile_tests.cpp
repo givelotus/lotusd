@@ -20,6 +20,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <stdexcept>
@@ -277,6 +278,31 @@ BOOST_AUTO_TEST_CASE(fee_index_follows_header_ancestry_after_maturity_lag) {
     BOOST_CHECK_EQUAL(unlagged.byte_fee_state_height, 3U);
     BOOST_CHECK_EQUAL(unlagged.byte_index.subsidy, 102U);
     BOOST_CHECK(unlagged.byte_index.parent_work == WorkFromU64(2));
+}
+
+BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
+    const ScopedV2MonetaryNetwork scoped(RegtestMonetaryConstants);
+    CBlockIndex genesis;
+    genesis.nBits = 0x207fffff;
+    const MonetaryState snapshot = GetInitialV2MonetaryState();
+    const lotus::v2::Hash utxo_root = SmtRoot(nullptr);
+    BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, utxo_root, snapshot, 100),
+                      V2StateCacheError);
+
+    const auto digest = StateRoot(GetActiveV2ChainId(), 0, utxo_root, snapshot);
+    std::copy(digest.begin(), digest.end(), genesis.hashStateRoot.begin());
+    const auto context = ::node::GetV2FeeContext(genesis, utxo_root, snapshot, 100);
+    BOOST_CHECK_EQUAL(context.byte_fee_state_height, 0U);
+    BOOST_CHECK_EQUAL(context.ema_block_cost, snapshot.ema_block_cost);
+
+    auto altered = snapshot;
+    ++altered.ema_block_cost;
+    BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, utxo_root, altered, 100),
+                      V2StateCacheError);
+    lotus::v2::Hash altered_utxo = utxo_root;
+    altered_utxo[0] ^= 1;
+    BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, altered_utxo, snapshot, 100),
+                      V2StateCacheError);
 }
 
 BOOST_AUTO_TEST_CASE(bootstrap_reserve_is_reconstructed_from_the_profile) {
