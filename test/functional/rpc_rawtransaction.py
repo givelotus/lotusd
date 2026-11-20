@@ -15,6 +15,7 @@ from collections import OrderedDict
 from decimal import Decimal
 from io import BytesIO
 
+from test_framework.blocktools import COINBASE_MATURITY, coinbase_reward
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, ToHex
 from test_framework.script import CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -58,6 +59,11 @@ class RawTransactionsTest(BitcoinTestFramework):
     def setup_network(self):
         super().setup_network()
         self.connect_nodes(0, 2)
+
+    def matured_reward(self):
+        """The coinbase that the tip just matured for node0's wallet."""
+        node = self.nodes[0]
+        return coinbase_reward(node, node.getblockcount() - COINBASE_MATURITY)
 
     def run_test(self):
         self.log.info(
@@ -609,7 +615,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             self.sync_all()
             assert_equal(
                 self.nodes[0].getbalance(),
-                bal + Decimal("5000") + Decimal("219"),
+                bal + self.matured_reward() + Decimal("219"),
             )  # block reward + tx
 
             rawTxBlock = self.nodes[0].getblock(self.nodes[0].getbestblockhash())
@@ -683,7 +689,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             # block reward + tx
             assert_equal(
                 self.nodes[0].getbalance(),
-                bal + Decimal("5000") + Decimal("219"),
+                bal + self.matured_reward() + Decimal("219"),
             )
 
             # Sanity checks on verbose getrawtransaction output

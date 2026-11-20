@@ -64,6 +64,12 @@ struct MonetaryTransition {
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
 uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
 
+// S_n = B_n + T_n for the block after the one whose state is parent: the
+// bootstrap payment from the parent's reserve plus the parent's cached tail.
+// Throws std::invalid_argument for an invalid profile or parent state.
+uint64_t BlockSubsidy(const MonetaryProfile &profile,
+                      const MonetaryState &parent);
+
 // The issuance bound: the whole reserve plus T_max in every block for 1,000
 // years, R_0 + 262,980,000 * T_max, must be below MAX_NATIVE_AMOUNT.
 bool WithinIssuanceBound(const MonetaryProfile &profile,
@@ -109,6 +115,15 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &enforce_block_cost,
     size_t expired_swept_count = 0,
     const MonetaryInteger &expired_burned_atoms = 0);
+
+// The most a block's coinbase may claim: its entitlement S_n + floor(G/2)
+// plus the cleaning-crew bounty, less the required underclaim.
+MonetaryInteger CoinbaseClaimLimit(const MonetaryTransition &transition);
+
+// The amount the coinbase's payouts are split from (miner, staker, treasury):
+// S_n + floor(G/2) - U_required, never below zero. The cleaning-crew bounty is
+// not part of it; it goes to the miner on top of the miner's share.
+MonetaryInteger CoinbaseShareBasis(const MonetaryTransition &transition);
 
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
