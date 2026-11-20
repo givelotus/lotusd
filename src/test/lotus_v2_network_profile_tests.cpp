@@ -430,4 +430,39 @@ BOOST_AUTO_TEST_CASE(node_monetary_state_follows_the_active_network) {
                 results[1].state.ema_block_cost);
 }
 
+BOOST_AUTO_TEST_CASE(indexed_block_transition_and_claim_use_the_same_p05_costs) {
+    const ScopedV2MonetaryNetwork scoped(RegtestMonetaryConstants);
+    const MonetaryProfile profile = ResolveMonetaryProfile(RegtestMonetaryConstants);
+    const auto parent = GetInitialV2MonetaryState();
+    CMutableTransaction coinbase =
+        ::node::CreateCoinbaseShell(7, BlockHash(), /*height=*/1);
+    coinbase.vout = {OpTrueOutput(546 * SATOSHI)};
+    CBlock block;
+    block.nBits = 0x207fffff;
+    block.vtx = {MakeTransactionRef(coinbase)};
+    const auto &tx = *block.vtx.front();
+    const uint64_t size = ::GetSerializeSize(tx);
+    std::array<P05PricedTransaction, 1> prices{{{size, {4096, 8192}}}};
+    const V2IndexedBlockPricing pricing{SubsidyFeeIndex(profile, parent), prices};
+    const auto costs = ComputeP05BlockCosts(prices, profile);
+    const auto expected = AdvanceIndexedMonetary(
+        profile, parent, WorkForBits(block.nBits), {}, 546, 0, size,
+        costs.frame_prefix_bytes, costs.account_cost, costs.enforce_cost,
+        costs.enforce_own_cost, pricing.byte_index);
+    const auto actual = V2BlockMonetaryTransition(
+        block, parent, {}, 0, Amount::zero(), &pricing);
+    BOOST_CHECK(actual.state == expected.state);
+    BOOST_CHECK(actual.required_underclaim == expected.required_underclaim);
+    BOOST_CHECK(actual.state.ema_block_cost !=
+                V2BlockMonetaryTransition(block, parent, {}).state.ema_block_cost);
+    const auto claim = V2CoinbaseClaimOf(tx, {}, {}, block.nBits, parent, 0, &pricing);
+    BOOST_CHECK(claim.limit / SATOSHI == CoinbaseClaimLimit(actual));
+    BOOST_CHECK(claim.share_basis == V2CoinbaseShareBasis(actual));
+
+    ++prices.front().serialized_bytes;
+    BOOST_CHECK_THROW(V2BlockMonetaryTransition(block, parent, {}, 0, Amount::zero(),
+                                                &pricing),
+                      std::invalid_argument);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
