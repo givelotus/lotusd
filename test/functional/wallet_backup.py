@@ -20,7 +20,7 @@ Miner then generates 101 more blocks, so any
 transaction fees paid mature.
 
 Sanity check:
-  Sum(1,2,3,4 balances) == 114*50
+  The combined balance equals the matured coinbase payouts minus fees paid.
 
 1/2/3 are shutdown, and their wallets erased.
 Then restore using wallet.dat backup. And
@@ -32,12 +32,14 @@ and confirm again balances are correct.
 
 import os
 import shutil
-from decimal import Decimal
-from random import randint
 
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    coinbase_reward,
+    coinbase_rewards,
+)
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
 
 
 class WalletBackupTest(BitcoinTestFramework):
@@ -59,27 +61,22 @@ class WalletBackupTest(BitcoinTestFramework):
 
     topology = ((0, 3), (1, 3), (2, 3), (2, 0))
 
-    def one_send(self, from_node, to_address):
-        if randint(1, 2) == 1:
-            amount = Decimal(randint(1, 10)) * Decimal(100000)
-            self.nodes[from_node].sendtoaddress(to_address, amount)
-
     def do_one_round(self):
         a0 = self.nodes[0].getnewaddress()
         a1 = self.nodes[1].getnewaddress()
         a2 = self.nodes[2].getnewaddress()
 
-        self.one_send(0, a1)
-        self.one_send(0, a2)
-        self.one_send(1, a0)
-        self.one_send(1, a2)
-        self.one_send(2, a0)
-        self.one_send(2, a1)
+        self.nodes[0].sendtoaddress(a1, 10)
+        self.nodes[0].sendtoaddress(a2, 10)
+        self.nodes[1].sendtoaddress(a0, 10)
+        self.nodes[1].sendtoaddress(a2, 10)
+        self.nodes[2].sendtoaddress(a0, 10)
+        self.nodes[2].sendtoaddress(a1, 10)
 
         # Have the miner (node3) mine a block.
         # Must sync mempools before mining.
         self.sync_mempools()
-        self.generate(self.nodes[3], 1)
+        return self.generate(self.nodes[3], 1)[0]
 
     # As above, this mirrors the original bash test.
     def start_three(self, args=()):
@@ -201,15 +198,13 @@ class WalletBackupTest(BitcoinTestFramework):
         self.generate(self.nodes[2], 1)
         self.generate(self.nodes[3], COINBASE_MATURITY)
 
-        assert_equal(self.nodes[0].getbalance(), 50000000)
-        assert_equal(self.nodes[1].getbalance(), 50000000)
-        assert_equal(self.nodes[2].getbalance(), 50000000)
+        for height, node in enumerate(self.nodes[:3], start=1):
+            assert_equal(node.getbalance(), coinbase_reward(node, height))
         assert_equal(self.nodes[3].getbalance(), 0)
 
         self.log.info("Creating transactions")
         # Five rounds of sending each other transactions.
-        for _ in range(5):
-            self.do_one_round()
+        transaction_blocks = [self.do_one_round() for _ in range(5)]
 
         self.log.info("Backing up")
         self.nodes[0].backupwallet(os.path.join(self.nodes[0].datadir, "wallet.bak"))
@@ -220,8 +215,7 @@ class WalletBackupTest(BitcoinTestFramework):
         self.nodes[2].dumpwallet(os.path.join(self.nodes[2].datadir, "wallet.dump"))
 
         self.log.info("More transactions")
-        for _ in range(5):
-            self.do_one_round()
+        transaction_blocks.extend(self.do_one_round() for _ in range(5))
 
         # Generate 101 more blocks, so any fees paid mature
         self.generate(self.nodes[3], COINBASE_MATURITY + 1)
@@ -232,9 +226,18 @@ class WalletBackupTest(BitcoinTestFramework):
         balance3 = self.nodes[3].getbalance()
         total = balance0 + balance1 + balance2 + balance3
 
-        # At this point, there are 214 blocks (103 for setup, then 10 rounds, then 101.)
-        # 114 are mature, so the sum of all wallets should be 114 * 50 = 5700.
-        assert_equal(total, 5700000000)
+        miner = self.nodes[3]
+        mature_height = miner.getblockcount() - COINBASE_MATURITY
+        rewards = coinbase_rewards(miner, 1, mature_height)
+        # The matured payouts already include the miner's share of fees.
+        # Subtract all fees spent by the wallets to account for the burn.
+        fees = 0
+        for block in transaction_blocks:
+            stats = miner.getblockstats(block, ["totalfee", "txs"])
+            assert_equal(stats["txs"], 7)  # Coinbase and six wallet transfers.
+            fees += stats["totalfee"]
+        assert_greater_than(fees, 0)
+        assert_equal(total, rewards - fees)
 
         ##
         # Test restoring spender wallets from backups
