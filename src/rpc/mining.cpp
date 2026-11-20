@@ -722,7 +722,8 @@ static RPCHelpMan getchainconfig() {
             mining.pushKV("pow", MiningProofOfWork(params));
             mining.pushKV("testgeneration", params.MineBlocksOnDemand());
             UniValue features(UniValue::VOBJ);
-            features.pushKV("legacytransactions", true);
+            features.pushKV("legacytransactions",
+                            !params.GetConsensus().enableV2IndexedFee);
             features.pushKV("nativetransactions", true);
             features.pushKV("message_signing",
                             "lotus-chain-bound-compact-ecdsa-v1");

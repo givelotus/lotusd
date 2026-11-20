@@ -70,8 +70,9 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
                              "bad-txns-undersize");
     }
 
-    // Restrict version to 1, 2, and V2 (7)
-    if (tx.nVersion != 1 && tx.nVersion != 2 && tx.nVersion != 7) {
+    // Indexed regtest starts with native V2 transactions only.
+    if (tx.nVersion != 7 &&
+        (params.enableV2IndexedFee || (tx.nVersion != 1 && tx.nVersion != 2))) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-version");
     }
