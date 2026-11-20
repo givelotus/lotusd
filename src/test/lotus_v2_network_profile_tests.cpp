@@ -4,6 +4,7 @@
 
 #include <blockindex.h>
 #include <chainparams.h>
+#include <chainparamsbase.h>
 #include <coins.h>
 #include <consensus/amount.h>
 #include <lotus_v2/mempool_overlay.h>
@@ -89,6 +90,27 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
 
 // Set A (issuance calibration note) and the owner's fee, dust, stake, E_0,
 // E_min and cleaning-crew values.
+BOOST_AUTO_TEST_CASE(indexed_regtest_uses_a_separate_genesis_and_storage) {
+    using Options = CChainParams::ChainOptions;
+    const auto compatibility = CChainParams::RegTest(Options{});
+    const auto indexed = CChainParams::RegTest(Options{.indexed_v2_regtest = true});
+    BOOST_CHECK(!compatibility->GetConsensus().enableV2IndexedFee);
+    BOOST_CHECK(indexed->GetConsensus().enableV2IndexedFee);
+    BOOST_CHECK(!indexed->GetConsensus().allowNullStateRoot);
+    BOOST_CHECK(!indexed->GetConsensus().allowLegacyCoinbase);
+    BOOST_CHECK(compatibility->V2ChainId() != indexed->V2ChainId());
+    BOOST_CHECK(compatibility->NetMagic() != indexed->NetMagic());
+    BOOST_CHECK(compatibility->DiskMagic() != indexed->DiskMagic());
+    BOOST_CHECK(compatibility->GetConsensus().hashGenesisBlock != indexed->GetConsensus().hashGenesisBlock);
+    BOOST_CHECK(!V2NetworkStartupError(*indexed));
+    const auto profile = ResolveMonetaryProfile(indexed->V2Monetary());
+    BOOST_CHECK_EQUAL(profile.ema_min, uint64_t{1} << 34);
+    BOOST_CHECK_EQUAL(profile.linear_shift, 32U);
+    const auto base = CreateBaseChainParams(ChainType::REGTEST, true);
+    BOOST_CHECK_EQUAL(base->DataDir(), "regtest-v2-indexed");
+    BOOST_CHECK_THROW(CreateBaseChainParams(ChainType::MAIN, true), std::invalid_argument);
+}
+
 BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
     for (const NetworkMonetaryConstants *c :
          {&MainnetMonetaryConstants, &TestnetMonetaryConstants}) {
