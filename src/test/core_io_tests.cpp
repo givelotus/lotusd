@@ -4,7 +4,13 @@
 
 #include <core_io.h>
 
+#include <lotus_v2/commitment.h>
+#include <lotus_v2/output.h>
+#include <primitives/transaction.h>
 #include <test/util/setup_common.h>
+#include <undo.h>
+#include <univalue.h>
+#include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -160,6 +166,94 @@ BOOST_AUTO_TEST_CASE(format_script_test) {
     TestFormatRoundTrip("0 1 5 CHECKDATASIG CHECKSIG XOR NOP5 NOP10 "
                         "CHECKDATASIGVERIFY DEPTH RETURN VERIFY SPLIT INVERT "
                         "EQUAL HASH256 GREATERTHANOREQUAL RSHIFT");
+}
+
+// A V2 output's scriptPubKey is its wire encoding, not a script. The decoded
+// type names the kind of output the V2 consensus rules define: a spendable
+// native output (C14c: no HAS_TOKEN, no IS_BURN), a token output (C14a:
+// HAS_TOKEN) or a burn output (IS_BURN, with or without a token). The lock
+// itself is an opaque branch root: a keyhash or multisig policy cannot be
+// told from any other root (addresses.md), so it is reported as native.
+BOOST_AUTO_TEST_CASE(v2_output_type_test) {
+    using lotus::v2::Output;
+    // The type-1 keyhash program of the addresses.md vector (public scalar 1).
+    const std::vector<uint8_t> keyhash_program = ParseHex(
+        "7aba20f9f2a0b353f482f415281da3a00929d08a7d9a6498054f5ef6623b5580e607"
+        "f792bb");
+    const auto keyhash_leaf = lotus::v2::BranchLeaf(keyhash_program);
+    BOOST_CHECK_EQUAL(
+        HexStr(keyhash_leaf),
+        "84f3ac422780d391bc9210fa6e19dc8d0fd2bb1acd390e065c6a0acda9f667bb");
+
+    Output keyhash;
+    keyhash.value = 1000000;
+    keyhash.branches = {keyhash_leaf};
+    keyhash.paths = {{0}};
+
+    Output two_branches = keyhash;
+    two_branches.branches.push_back(lotus::v2::BranchLeaf(ParseHex("51")));
+    two_branches.paths = {{0, 1}};
+
+    Output token = keyhash;
+    token.flags = 0x01;
+    token.token_id[0] = 0x42;
+
+    Output burn;
+    burn.flags = 0x02;
+    burn.branches = {keyhash_leaf};
+
+    Output token_burn = burn;
+    token_burn.flags = 0x03;
+    token_burn.token_id[0] = 0x42;
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn input(COutPoint(TxId(uint256{1}), 0));
+    input.nFlags = 1;
+    input.nPathIndex = 0;
+    lotus::v2::BranchWitness witness;
+    witness.script = keyhash_program;
+    input.vWitnesses = {witness};
+    mtx.vin.push_back(input);
+    // The second input spends a legacy coin, which keeps its script type.
+    input.prevout = COutPoint(TxId(uint256{1}), 1);
+    mtx.vin.push_back(input);
+    for (const Output &out : {keyhash, two_branches, token, burn, token_burn}) {
+        mtx.vout.push_back(CTxOut::FromV2Output(out));
+    }
+    const CTransaction tx(mtx);
+
+    Output spent = keyhash;
+    spent.value = 100000000;
+    CTxUndo undo;
+    undo.vprevout.emplace_back(CTxOut::FromV2Output(spent), 1, false);
+    undo.vprevout.emplace_back(
+        CTxOut(100000000 * SATOSHI, CScript() << OP_DUP << OP_HASH160
+                                              << std::vector<uint8_t>(20)
+                                              << OP_EQUALVERIFY << OP_CHECKSIG),
+        1, false);
+
+    UniValue entry(UniValue::VOBJ);
+    TxToUniv(tx, BlockHash(), entry, /*include_hex=*/false, &undo,
+             TxVerbosity::SHOW_DETAILS_AND_PREVOUT);
+
+    const UniValue &vout = entry["vout"];
+    BOOST_REQUIRE_EQUAL(vout.size(), 5U);
+    const std::vector<std::string> expected{"native", "native", "token", "burn",
+                                            "burn"};
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const UniValue &spk = vout[i]["scriptPubKey"];
+        BOOST_CHECK_EQUAL(spk["type"].get_str(), expected[i]);
+        BOOST_CHECK_EQUAL(spk["hex"].get_str(),
+                          HexStr(tx.vout[i].scriptPubKey));
+        BOOST_CHECK(spk["address"].isNull());
+        BOOST_CHECK(spk["addresses"].isNull());
+    }
+    BOOST_CHECK_EQUAL(
+        entry["vin"][0]["prevout"]["scriptPubKey"]["type"].get_str(), "native");
+    BOOST_CHECK_EQUAL(
+        entry["vin"][1]["prevout"]["scriptPubKey"]["type"].get_str(),
+        "pubkeyhash");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
