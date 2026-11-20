@@ -57,9 +57,7 @@ class V2RequiredFeeTest(BitcoinTestFramework):
         def draft(vout, output_amount):
             tx = new_v7_tx()
             # Both the RPC and the framework serialize the digest in order.
-            prevout = COutPoint(
-                int.from_bytes(bytes.fromhex(coinbase["txid"]), "little"), vout
-            )
+            prevout = COutPoint(int(coinbase["txid"], 16), vout)
             tx.vin = [v7_input(prevout, OP_TRUE)]
             tx.vout = [v2_txout(output_amount, branch)]
             return tx.serialize().hex()
