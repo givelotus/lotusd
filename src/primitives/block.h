@@ -451,6 +451,13 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
     const std::vector<lotus::v2::Coin> &pending_coinbase,
     bool is_tip = true);
+// Prices from the authenticated transaction inputs, in block order starting
+// with coinbase. The byte index comes from the same candidate branch.
+struct V2IndexedBlockPricing {
+    lotus::v2::FeeIndex byte_index;
+    std::span<const lotus::v2::P05PricedTransaction> transactions;
+};
+
 /**
  * The block's monetary transition from its real contents: each ordinary
  * transaction's native fee (tx_fees, in block order after the coinbase), size,
@@ -461,7 +468,8 @@ bool ImportV2BlockStateCoinsAndMonetary(
 lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
     const CBlock &block, const lotus::v2::MonetaryState &parent_mon_state,
     std::span<const Amount> tx_fees, size_t expired_swept_count = 0,
-    Amount expired_burned = Amount::zero());
+    Amount expired_burned = Amount::zero(),
+    const V2IndexedBlockPricing *indexed_pricing = nullptr);
 /**
  * The least fee the transaction may pay in a block: the byte fee of its
  * serialization, and at least the burn of its token outputs.
@@ -506,7 +514,8 @@ V2CoinbaseClaim V2CoinbaseClaimOf(const CTransaction &coinbase,
                                   std::span<const Amount> tx_fees,
                                   uint32_t nBits,
                                   const lotus::v2::MonetaryState &parent_mon_state,
-                                  size_t expired_swept_count = 0);
+                                  size_t expired_swept_count = 0,
+                                  const V2IndexedBlockPricing *indexed_pricing = nullptr);
 /** V2CoinbaseClaimOf(...).limit for a block that sweeps no expired coins. */
 Amount V2CoinbaseClaimLimit(const CTransaction &coinbase,
                             std::span<const CTransactionRef> transactions,
