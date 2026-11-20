@@ -23,6 +23,10 @@ constexpr size_t MAX_TX_OUTPUTS = 256;
 constexpr size_t MAX_WIRE_TX_INPUTS = 65535;
 constexpr size_t MAX_WIRE_TX_OUTPUTS = 65535;
 
+constexpr uint64_t CompactSizeWidth(uint64_t v) {
+    return v < 253 ? 1 : v <= 65535 ? 3 : v <= UINT32_MAX ? 5 : 9;
+}
+
 struct TxProfile {
     size_t max_inputs;
     size_t max_outputs;

@@ -28,6 +28,5 @@ bool EncodeBlockWire(const Header &header, const std::vector<Transaction> &txs,
 bool CompleteTransactionRoot(const std::vector<Transaction> &txs,
                              const TxProfile &profile, const ChainId &chain_id,
                              Hash &out, std::string &error);
-uint64_t CompactSizeWidth(uint64_t value);
 } // namespace lotus::v2
 #endif

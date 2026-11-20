@@ -372,6 +372,9 @@ target_link_libraries(test_lotus_v2_header_context PRIVATE lotus_v2_validation)
 add_executable(test_lotus_v2_monetary test_monetary.cpp)
 target_link_libraries(test_lotus_v2_monetary PRIVATE lotus_v2_validation)
 
+add_executable(test_lotus_v2_p05_block_cost test_p05_block_cost.cpp)
+target_link_libraries(test_lotus_v2_p05_block_cost PRIVATE lotus_v2_validation)
+
 add_executable(test_lotus_v2_ordinary_validation test_ordinary_validation.cpp)
 target_link_libraries(test_lotus_v2_ordinary_validation PRIVATE lotus_v2_validation)
 
@@ -441,6 +444,7 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_block_script_rollback
     test_lotus_v2_header_context
     test_lotus_v2_monetary
+    test_lotus_v2_p05_block_cost
     test_lotus_v2_ordinary_validation
     test_lotus_v2_output
     test_lotus_v2_signing
