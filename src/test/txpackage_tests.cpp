@@ -101,7 +101,9 @@ struct NativeTxPackageTest : TestChain100Setup {
 // created within these unit tests.
 static const Amount low_fee_amt{200 * SATOSHI};
 
-// What a coinbase pays.
+// The regtest coinbase pays a flat 5,000 XPI.
+// What a coinbase claims: the subsidy less its block's required underclaim,
+// which varies a little with the coinbase's size.
 static Amount CoinbaseValue(const CTransactionRef &coinbase) {
     return coinbase->vout[0].nValue;
 }

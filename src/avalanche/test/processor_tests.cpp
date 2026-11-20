@@ -2049,7 +2049,7 @@ BOOST_AUTO_TEST_CASE(quorum_detection_parameter_validation) {
             {"1", "0.1", "0", true},
             {"10", "0.5", "0", true},
             {"10", "1", "0", true},
-            {"2100000000.000000", "0", "0", true},
+            {"999999999999.999999", "0", "0", true},
             {"0", "0", "1", true},
             {"0", "0", "100", true},
         };
