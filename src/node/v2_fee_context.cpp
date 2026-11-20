@@ -7,12 +7,15 @@
 #include <arith_uint256.h>
 #include <blockindex.h>
 #include <chain.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/network_profile.h>
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
 #include <uint256.h>
+#include <validation.h>
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace node {
 namespace {
@@ -30,6 +33,32 @@ lotus::v2::Hash HeaderWork(const CBlockIndex &block,
     return bytes;
 }
 } // namespace
+
+V2TransactionFeeQuote
+QuoteV2TransactionFee(const V2FeeContext &context,
+                      const lotus::v2::Transaction &tx,
+                      const lotus::v2::ChainId &chain_id,
+                      const std::vector<lotus::v2::Coin> &resolved_spends) {
+    if (!tx.inputs.empty() && tx.inputs.front().flags == 2) {
+        throw std::invalid_argument("Coinbase has no standalone relay fee");
+    }
+    const auto priced = lotus::v2::PriceP05Transaction(
+        tx, lotus::v2::DefaultTxProfile, chain_id, resolved_spends,
+        NodeV2VmProfile(), NodeV2VmCost());
+    const auto &profile = NodeV2MonetaryProfile();
+    const auto cost = lotus::v2::TransactionEffectiveCost(
+        priced.linear_costs.account_linear, profile);
+    const auto tokens = std::count_if(
+        tx.outputs.begin(), tx.outputs.end(),
+        [](const lotus::v2::Output &output) { return output.HasToken(); });
+    const auto fees = lotus::v2::QuoteIndexedWalletFee(
+        priced.serialized_bytes, uint32_t(tokens), cost, /*base_cost=*/0,
+        context.ema_block_cost, context.byte_index, context.candidate_index,
+        profile);
+    return {
+        priced.serialized_bytes, cost, fees,
+        std::max(lotus::v2::MonetaryInteger(fees.byte_fee), fees.token_burn)};
+}
 
 V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
                             const lotus::v2::MonetaryState &parent_state,
