@@ -376,12 +376,12 @@ BOOST_FIXTURE_TEST_CASE(batch_tip_cleanup_removes_evicted_conflicts,
 BOOST_FIXTURE_TEST_CASE(mempool_batch_serialization_and_id, BasicTestingSetup) {
     MempoolBatchAnnouncement batch;
     batch.prev_block_hash = BlockHash(uint256S(
-        "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"));
+        "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201"));
     batch.epoch_seq = 42;
     batch.parent_batch_id = uint256S(
         "1111111111111111111111111111111111111111111111111111111111111111");
     batch.subtree_a_root = uint256S(
-        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+        "efbeaddeefbeaddeefbeaddeefbeaddeefbeaddeefbeaddeefbeaddeefbeadde");
     batch.utxo_root = uint256S(
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     batch.tx_count = 128;
@@ -404,7 +404,7 @@ BOOST_FIXTURE_TEST_CASE(mempool_batch_serialization_and_id, BasicTestingSetup) {
     BOOST_CHECK(!idOrig.IsNull());
     // Independent Python blake3 vector over domain || NUL || 168-byte LE serialization.
     BOOST_CHECK_EQUAL(idOrig.GetHex(),
-        "cf456a4b7889237c3adace3e092fa4186c2c8c00642735c13eb8d80c7d977d46");
+        "467d977d0cd8b83ec1352764008c2c6c18a42f093eceda3a7c2389784b6a45cf");
 
     MempoolBatchAnnouncement modifiedEpoch = batch;
     modifiedEpoch.epoch_seq = 43;

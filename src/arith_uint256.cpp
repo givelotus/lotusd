@@ -148,7 +148,8 @@ template <unsigned int BITS> double base_uint<BITS>::getdouble() const {
 }
 
 template <unsigned int BITS> std::string base_uint<BITS>::GetHex() const {
-    return ArithToUint256(*this).GetHex();
+    // A number: most significant digit first.
+    return ArithToUint256(*this).GetNumericHex();
 }
 
 template <unsigned int BITS> std::string base_uint<BITS>::ToString() const {
