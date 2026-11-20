@@ -211,9 +211,7 @@ class TransactionOrderingTest(BitcoinTestFramework):
         replay_tx_block = ordered_block(4449, out[21])
         assert_equal(len(replay_tx_block.vtx), 16)
         replay_tx_block.vtx.append(proper_block.vtx[5])
-        replay_tx_block.vtx = [replay_tx_block.vtx[0]] + sorted(
-            replay_tx_block.vtx[1:], key=lambda tx: tx.txid_hex
-        )
+        make_conform_to_ctor(replay_tx_block)
         update_block(4449)
         peer.send_blocks_and_test(
             [self.tip], node, success=False, reject_reason="bad-txns-BIP30"

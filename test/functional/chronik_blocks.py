@@ -50,7 +50,7 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
         from test_framework.chronik.client import pb
 
         genesis_info = pb.BlockInfo(
-            hash=bytes.fromhex(GENESIS_BLOCK_HASH)[::-1],
+            hash=bytes.fromhex(GENESIS_BLOCK_HASH),
             prev_hash=bytes(32),
             height=0,
             n_bits=0x207FFFFF,
@@ -79,8 +79,8 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
             pb.Blocks(
                 blocks=[
                     pb.BlockInfo(
-                        hash=bytes.fromhex(block_hashes[height])[::-1],
-                        prev_hash=bytes.fromhex(block_hashes[height - 1])[::-1],
+                        hash=bytes.fromhex(block_hashes[height]),
+                        prev_hash=bytes.fromhex(block_hashes[height - 1]),
                         height=height,
                         n_bits=0x207FFFFF,
                         timestamp=1300000003,

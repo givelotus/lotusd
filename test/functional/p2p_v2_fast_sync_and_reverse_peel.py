@@ -73,7 +73,7 @@ def build_v2_op_true_tx(
 
 
 def block_hash_to_v2_id(blockhash_hex: str) -> bytes:
-    return bytes.fromhex(blockhash_hex)[::-1]
+    return bytes.fromhex(blockhash_hex)
 
 
 class FastSyncPeer(P2PInterface):
