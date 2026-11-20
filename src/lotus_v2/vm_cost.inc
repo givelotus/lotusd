@@ -814,20 +814,22 @@ class SizePass {
                 i = ins.peer;
                 previous = nullptr;
             } else {
-                if (op == 0x6b) {
-                    // Pops N(depth) then Boolean(cond). A true condition
-                    // exits (recorded per depth below); a false one falls
-                    // through, so the sequence continues after BREAK.
+                if (op == OP_BREAK || op == OP_COND_BREAK) {
+                    const bool conditional = op == OP_COND_BREAK;
+                    const size_t pops = conditional ? 2 : 1;
                     SizeState after = starting;
-                    size_t depth_bound = limit, cond_bound = limit;
-                    if (after.known && after.main.size() >= 2) {
-                        depth_bound = after.main.back();
-                        after.main.pop_back();
-                        cond_bound = after.main.back();
-                        after.main.pop_back();
+                    std::array<size_t, 2> operands{limit, limit};
+                    if (after.known && after.main.size() >= pops) {
+                        operands[0] = after.main.back();
+                        if (conditional) operands[1] = after.main[after.main.size() - 2];
+                        after.main.resize(after.main.size() - pops);
                     } else {
                         after = UnknownSizes();
                     }
+                    // P05 prices a numeric depth at 16 bytes when the stack
+                    // shape is known. The development meter bounds actual widths.
+                    if (pricing == StaticPricing::Approved && starting.known)
+                        operands[0] = VM_MIN_NUMERIC_BYTES;
                     const auto literal = LiteralValue(previous);
                     const bool only_one =
                         literal && *literal == 1 && !entries.empty();
@@ -840,10 +842,12 @@ class SizePass {
                         out.exits[depth] =
                             MergeSizes(out.exits[depth], exit_state);
                     }
-                    const std::array<size_t, 2> operands{depth_bound,
-                                                         cond_bound};
-                    part = Price(op, operands, {});
-                    if (out.state) out.state = after;
+                    part = Price(op, std::span(operands).first(pops), {});
+                    if (conditional) {
+                        if (out.state) out.state = after;
+                    } else {
+                        out.state.reset();
+                    }
                 } else if (op == 0x65) {
                     SizeState after = starting;
                     const size_t bound = after.known && !after.main.empty()
