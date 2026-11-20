@@ -728,6 +728,13 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     if (monetary && block.hashPrevBlock != hashPrevBlock) {
         throw V2StateCacheError("Checked V2 monetary transition has the wrong parent");
     }
+    const auto exact_fees = monetary ? monetary->ordinary_fees : std::nullopt;
+    if (exact_fees &&
+        (block.vtx.empty() || exact_fees->size() != block.vtx.size() - 1 ||
+         std::any_of(exact_fees->begin(), exact_fees->end(),
+                     [](Amount fee) { return !MoneyRange(fee); }))) {
+        throw V2StateCacheError("Checked V2 transaction fees do not match block");
+    }
     const auto chain_id = GetActiveV2ChainId();
     const auto profile = NodeV2MonetaryProfile();
     const auto min_lifespan_blocks = lotus::v2::UtxoMinLifespanBlocks();
@@ -787,20 +794,22 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             throw V2StateCacheError("V2 monetary parent changed before state construction");
         }
 
-        for (const auto &entry : g_v2_candidate_cache) {
-            if (entry.valid && entry.chain_id == chain_id &&
-                entry.monetary_profile == profile &&
-                entry.min_lifespan_blocks == min_lifespan_blocks &&
-                entry.hashPrevBlock == hashPrevBlock &&
-                entry.nHeight == nHeight && entry.nParentMtp == nParentMtp &&
-                entry.nBits == block.nBits &&
-                entry.tx_count == block.vtx.size() &&
-                entry.transaction_commitment == transaction_commitment &&
-                entry.parent_utxo_digest == parent_utxo_digest &&
-                MonetaryStatesEqual(entry.parent_mon_state, parent_mon_state) &&
-                entry.checked_next_monetary == checked_next &&
-                entry.next_history_frontier == next_history_frontier) {
-                return entry.snapshot;
+        if (!exact_fees) {
+            for (const auto &entry : g_v2_candidate_cache) {
+                if (entry.valid && entry.chain_id == chain_id &&
+                    entry.monetary_profile == profile &&
+                    entry.min_lifespan_blocks == min_lifespan_blocks &&
+                    entry.hashPrevBlock == hashPrevBlock &&
+                    entry.nHeight == nHeight && entry.nParentMtp == nParentMtp &&
+                    entry.nBits == block.nBits &&
+                    entry.tx_count == block.vtx.size() &&
+                    entry.transaction_commitment == transaction_commitment &&
+                    entry.parent_utxo_digest == parent_utxo_digest &&
+                    MonetaryStatesEqual(entry.parent_mon_state, parent_mon_state) &&
+                    entry.checked_next_monetary == checked_next &&
+                    entry.next_history_frontier == next_history_frontier) {
+                    return entry.snapshot;
+                }
             }
         }
     }
@@ -835,13 +844,13 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             }
         }
     }
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
+    for (size_t tx_index = 0; tx_index < block.vtx.size(); ++tx_index) {
+        const CTransaction &tx = *block.vtx[tx_index];
         if (!checked_next) {
             tx_linear_costs.push_back(StandInLinearCost(tx));
         }
         uint64_t resolved_in_value = 0;
-        bool all_inputs_resolved = !tx.IsCoinBase();
+        bool all_inputs_resolved = !exact_fees && !tx.IsCoinBase();
         if (!tx.IsCoinBase()) {
             for (const auto &txin : tx.vin) {
                 if (txin.nFlags != 3) {
@@ -883,10 +892,12 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
                 ++spendable_outputs;
             }
         }
-        const uint64_t tx_fee_atoms =
-            (all_inputs_resolved && resolved_in_value >= native_out_value)
-                ? (resolved_in_value - native_out_value)
-                : 0;
+        uint64_t tx_fee_atoms = 0;
+        if (exact_fees && tx_index > 0) {
+            tx_fee_atoms = static_cast<uint64_t>((*exact_fees)[tx_index - 1] / SATOSHI);
+        } else if (all_inputs_resolved && resolved_in_value >= native_out_value) {
+            tx_fee_atoms = resolved_in_value - native_out_value;
+        }
         const uint64_t fee_per_output =
             tx.IsCoinBase() ? 0
                             : lotus::v2::ComputeTxFeePerSpendableOutput(
@@ -967,7 +978,9 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     state.circulating_supply =
         SnapshotSupply(state.utxo_root, state.pending_coinbase);
 
-    {
+    // Exact input fees have their own provenance. Do not serve this state
+    // from the legacy preview cache, or populate that cache with it.
+    if (!exact_fees) {
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
         auto &slot =
             g_v2_candidate_cache[g_v2_candidate_cache_pos++ %
