@@ -18,6 +18,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <protocol.h>
+#include <random.h>
 #include <script/script.h>
 #include <validation.h>
 
@@ -136,7 +137,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
 
     const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
+        GetBlockSubsidy(chaintip);
     const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
     BOOST_CHECK_EQUAL(treasuryReward, (25 * blockSubsidy) / 100);
 
@@ -487,7 +488,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_stake_tally, AvalancheTestChain100Setup) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
     const BlockHash tipHash = chaintip->GetBlockHash();
     const Amount reward = GetTreasuryRewardsAmount(
-        GetBlockSubsidy(chaintip->nHeight + 1, params));
+        GetBlockSubsidy(chaintip));
 
     const CScript scriptA = CScript() << OP_DUP << OP_HASH160
                                       << std::vector<uint8_t>(20, 0xaa)
@@ -602,7 +603,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_proportional_outputs,
     BOOST_REQUIRE(chaintip != nullptr);
 
     const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
+        GetBlockSubsidy(chaintip);
     const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
 
     const CScript scriptA = CScript() << OP_DUP << OP_HASH160
@@ -659,6 +660,193 @@ BOOST_FIXTURE_TEST_CASE(treasury_proportional_outputs,
                                                        treasuryReward)
                         .empty());
     }
+}
+
+static CScript TreasuryTestScript(uint8_t tag) {
+    return CScript() << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20, tag)
+                     << OP_EQUALVERIFY << OP_CHECKSIG;
+}
+
+// A winning slate's committed outputs fix only its proportions: a block pays
+// floor(v_i * share / sum v) to each, the remainder to the first output.
+BOOST_FIXTURE_TEST_CASE(treasury_outputs_scale_to_the_block_share,
+                        BasicTestingSetup) {
+    const CScript a = TreasuryTestScript(0xa1);
+    const CScript b = TreasuryTestScript(0xb2);
+    const Amount dust = 546 * SATOSHI;
+
+    const std::vector<CTxOut> slate{CTxOut(300 * SATOSHI, a),
+                                    CTxOut(100 * SATOSHI, b)};
+    const std::vector<CTxOut> scaled{CTxOut(3'000'001 * SATOSHI, a),
+                                     CTxOut(1'000'000 * SATOSHI, b)};
+    BOOST_CHECK(ScaleTreasuryOutputs(slate, 4'000'001 * SATOSHI, dust) ==
+                scaled);
+    // The committed amounts don't matter, only their ratio.
+    const std::vector<CTxOut> sameRatio{CTxOut(3 * COIN, a),
+                                        CTxOut(1 * COIN, b)};
+    BOOST_CHECK(ScaleTreasuryOutputs(sameRatio, 4'000'001 * SATOSHI, dust) ==
+                scaled);
+}
+
+// An output that would scale below the dust limit is left out and its
+// amount goes to the first output kept; with none kept, the share stays with
+// the miner.
+BOOST_FIXTURE_TEST_CASE(treasury_outputs_below_dust_fold_into_the_first,
+                        BasicTestingSetup) {
+    const CScript a = TreasuryTestScript(0xa1);
+    const CScript b = TreasuryTestScript(0xb2);
+    const CScript c = TreasuryTestScript(0xc3);
+    const Amount dust = 546 * SATOSHI;
+    const Amount share = 100'000 * SATOSHI;
+
+    // b gets floor(100000 / 1001) = 99 atoms: folded into a.
+    BOOST_CHECK(ScaleTreasuryOutputs({CTxOut(1000 * SATOSHI, a),
+                                      CTxOut(1 * SATOSHI, b)},
+                                     share, dust) ==
+                std::vector<CTxOut>{CTxOut(share, a)});
+    // The first output itself is too small: the next one kept takes it.
+    // a gets floor(100000 / 2001) = 49 atoms plus the 1-atom remainder, and
+    // folds into b's 49,975.
+    BOOST_CHECK(ScaleTreasuryOutputs({CTxOut(1 * SATOSHI, a),
+                                      CTxOut(1000 * SATOSHI, b),
+                                      CTxOut(1000 * SATOSHI, c)},
+                                     share, dust) ==
+                (std::vector<CTxOut>{CTxOut(50'025 * SATOSHI, b),
+                                     CTxOut(49'975 * SATOSHI, c)}));
+    // Exactly the dust limit is kept.
+    BOOST_CHECK(ScaleTreasuryOutputs({CTxOut(1 * SATOSHI, a),
+                                      CTxOut(1 * SATOSHI, b)},
+                                     2 * dust, dust) ==
+                (std::vector<CTxOut>{CTxOut(dust, a), CTxOut(dust, b)}));
+    // One atom less: a's 545 and the 1-atom remainder reach the limit, and
+    // b's 545 folds into it.
+    BOOST_CHECK(ScaleTreasuryOutputs({CTxOut(1 * SATOSHI, a),
+                                      CTxOut(1 * SATOSHI, b)},
+                                     2 * dust - SATOSHI, dust) ==
+                std::vector<CTxOut>{CTxOut(2 * dust - SATOSHI, a)});
+    // No output reaches the dust limit: 544 each, and 545 with the remainder.
+    BOOST_CHECK(ScaleTreasuryOutputs({CTxOut(1 * SATOSHI, a),
+                                      CTxOut(1 * SATOSHI, b)},
+                                     2 * dust - 3 * SATOSHI, dust)
+                    .empty());
+    BOOST_CHECK(
+        ScaleTreasuryOutputs({CTxOut(1 * SATOSHI, a)}, Amount::zero(), dust)
+            .empty());
+}
+
+// An empty slate, or one whose values don't sum to a positive amount, never
+// becomes a contender or a winner, so a block never has to scale it.
+BOOST_FIXTURE_TEST_CASE(treasury_slate_without_weight_never_wins,
+                        BasicTestingSetup) {
+    const CScript a = TreasuryTestScript(0xa1);
+    const BlockHash prev(uint256S("03"));
+    const std::vector<std::vector<CTxOut>> invalid{
+        {}, {CTxOut(Amount::zero(), a)}, {CTxOut(Amount::zero(), a),
+                                           CTxOut(Amount::zero(), a)}};
+    for (const std::vector<CTxOut> &slate : invalid) {
+        TreasuryContenderCache cache;
+        BOOST_CHECK(!cache.add(prev, 1, slate));
+        BOOST_CHECK(!cache.setWinner(prev, 1, slate));
+        std::vector<TreasuryContenderId> pollable;
+        cache.setTally(prev, 1, {{slate, 100}}, 8, pollable);
+        BOOST_CHECK(pollable.empty());
+        std::vector<CTxOut> winner;
+        BOOST_CHECK(!cache.getWinner(prev, winner));
+        BOOST_CHECK(
+            ScaleTreasuryOutputs(slate, 1'000'000 * SATOSHI, 546 * SATOSHI)
+                .empty());
+    }
+}
+
+// The builder and the policy run the same split: a coinbase paying
+// ScaleTreasuryOutputs of the share passes TreasuryPolicy for any slate and
+// any share basis R, including R below the subsidy; an atom less does not.
+BOOST_FIXTURE_TEST_CASE(treasury_scaled_outputs_pass_the_policy,
+                        AvalancheTestChain100Setup) {
+    gArgs.ForceSetArg("-avalanchetreasury", "1");
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    Chainstate &active_chainstate = chainman.ActiveChainstate();
+    const Consensus::Params &consensusParams = Params().GetConsensus();
+    CBlockIndex *chaintip =
+        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
+    const Amount subsidy = GetBlockSubsidy(chaintip);
+    const Amount dust = 546 * SATOSHI;
+
+    auto proof = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
+    m_node.avalanche->withPeerManager([&](avalanche::PeerManager &pm) {
+        BOOST_CHECK(pm.registerProof(proof));
+        for (NodeId n = 0; n < 8; n++) {
+            BOOST_CHECK(pm.addNode(n, proof->getId(),
+                                   DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+        }
+    });
+    BOOST_REQUIRE(m_node.avalanche->isQuorumEstablished());
+
+    const BlockHash blockHash(uint256S("04"));
+    CBlockIndex blockIdx;
+    blockIdx.phashBlock = &blockHash;
+    blockIdx.nHeight = chaintip->nHeight + 1;
+    blockIdx.pprev = chaintip;
+    const CScript minerScript = CScript() << OP_TRUE;
+
+    FastRandomContext rng(/*fDeterministic=*/true);
+    for (int round = 0; round < 200; ++round) {
+        const size_t count = 1 + rng.randrange(MAX_TREASURY_OUTPUTS);
+        std::vector<CTxOut> slate;
+        for (size_t i = 0; i < count; ++i) {
+            // Mostly balanced slates, some with tiny outputs.
+            const int64_t value = rng.randbool()
+                                      ? 1 + int64_t(rng.randrange(1'000'000))
+                                      : 1 + int64_t(rng.randrange(10));
+            slate.emplace_back(value * SATOSHI,
+                               TreasuryTestScript(uint8_t(i)));
+        }
+        BOOST_REQUIRE(m_node.avalanche->setTreasuryRewardWinner(chaintip,
+                                                                 slate));
+        // R from a few atoms to twice the subsidy.
+        const Amount R =
+            round % 4 == 0
+                ? int64_t(rng.randrange(4 * 546 * MAX_TREASURY_OUTPUTS)) *
+                      SATOSHI
+                : int64_t(rng.randrange(uint64_t(2 * subsidy / SATOSHI))) *
+                      SATOSHI;
+        const Amount share = GetTreasuryRewardsAmount(R);
+        const std::vector<CTxOut> paid =
+            ScaleTreasuryOutputs(slate, share, dust);
+        BOOST_CHECK(paid == ScaleTreasuryOutputs(slate, share, dust));
+
+        Amount total = Amount::zero();
+        for (const CTxOut &out : paid) {
+            BOOST_CHECK(out.nValue >= dust);
+            total += out.nValue;
+        }
+        BOOST_CHECK(paid.empty() ? share < int64_t(count) * dust
+                                 : total == share);
+
+        CMutableTransaction cb;
+        cb.vin.resize(1);
+        cb.vout.emplace_back(R - total, minerScript);
+        for (const CTxOut &out : paid) {
+            cb.vout.push_back(out);
+        }
+        CBlock block;
+        block.vtx.push_back(MakeTransactionRef(cb));
+        BlockPolicyValidationState state;
+        BOOST_CHECK(TreasuryPolicy(*m_node.avalanche, consensusParams,
+                                   blockIdx, block, R)(state));
+
+        if (!paid.empty()) {
+            const size_t shorted = 1 + rng.randrange(paid.size());
+            cb.vout[shorted].nValue -= SATOSHI;
+            cb.vout[0].nValue += SATOSHI;
+            CBlock shortBlock;
+            shortBlock.vtx.push_back(MakeTransactionRef(cb));
+            BlockPolicyValidationState shortState;
+            BOOST_CHECK(!TreasuryPolicy(*m_node.avalanche, consensusParams,
+                                        blockIdx, shortBlock, R)(shortState));
+        }
+    }
+    gArgs.ClearForcedArg("-avalanchetreasury");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
