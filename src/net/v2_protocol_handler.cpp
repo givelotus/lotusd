@@ -449,6 +449,9 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
         return nullptr;
     }
 
+    // Indexed monetary roots need the resolved body and its checked fees.
+    // Match the transaction root here and let ConnectBlock check state.
+    const bool indexed_fees = m_chainman.GetConsensus().enableV2IndexedFee;
     uint64_t parent_mtp = 0;
     if (!header.hashStateRoot.IsNull()) {
         LOCK(cs_main);
@@ -490,7 +493,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 layer.GetParentBlockId() == prev_block_id &&
                 layer.GetHeight() == static_cast<uint64_t>(header.nHeight) &&
                 layer.GetParentMtp() == parent_mtp;
-            if (!header.hashStateRoot.IsNull() && anchored) {
+            if (!indexed_fees && !header.hashStateRoot.IsNull() && anchored) {
                 const uint256 expected_state_root =
                     ComputeV2StateRootFromOverlay(
                         *coinbase_tx, layer, header.nBits,
@@ -508,7 +511,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 block->vtx.push_back(
                     std::static_pointer_cast<const CTransaction>(oentry.tx_ref));
             }
-            if (!header.hashStateRoot.IsNull() && !anchored) {
+            if (!indexed_fees && !header.hashStateRoot.IsNull() && !anchored) {
                 const uint256 expected_state_root = ComputeV2BlockStateRoot(
                     *block, header.hashPrevBlock,
                     static_cast<uint64_t>(header.nHeight), parent_mtp,
@@ -516,7 +519,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 if (expected_state_root != header.hashStateRoot) {
                     return nullptr;
                 }
-            } else if (!header.hashStateRoot.IsNull() && anchored) {
+            } else if (!indexed_fees && !header.hashStateRoot.IsNull() && anchored) {
                 used_overlay_fastpath = true;
             }
             return block;
@@ -626,7 +629,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
             block->vtx.push_back(tx);
         }
 
-        if (!header.hashStateRoot.IsNull()) {
+        if (!indexed_fees && !header.hashStateRoot.IsNull()) {
             uint64_t parent_mtp = 0;
             {
                 LOCK(cs_main);
