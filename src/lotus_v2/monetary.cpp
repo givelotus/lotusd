@@ -252,6 +252,13 @@ MonetaryInteger BlockEffectiveCost(
     return result;
 }
 
+MonetaryInteger P05EnvelopeCost(uint64_t frame_prefix_bytes, uint32_t count) {
+    Require(count > 0, "empty block cost");
+    // Includes the header/count, transaction tree, and the three header
+    // hashes plus StateRoot. Transaction bytes are charged in L(tx).
+    return Int(286) + 2 * Int(frame_prefix_bytes) + 7 * Int(count);
+}
+
 MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
                                  uint32_t token_outputs,
                                  const MonetaryProfile &profile) {
