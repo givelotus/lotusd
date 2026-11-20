@@ -81,9 +81,13 @@ uint64_t SnapshotSupply(const std::shared_ptr<const lotus::v2::SmtNode> &root,
 
 struct CandidateV2StateCacheEntry {
     bool valid{false};
+    lotus::v2::ChainId chain_id{};
+    lotus::v2::MonetaryProfile monetary_profile{};
+    uint64_t min_lifespan_blocks{0};
     BlockHash hashPrevBlock{};
     lotus::v2::Hash parent_utxo_digest{};
     lotus::v2::MonetaryState parent_mon_state{};
+    std::optional<lotus::v2::MonetaryState> checked_next_monetary;
     lotus::v2::HeaderHistoryFrontier next_history_frontier{};
     uint64_t nHeight{0};
     uint64_t nParentMtp{0};
@@ -704,7 +708,8 @@ std::optional<lotus::v2::HeaderHistoryFrontier> NextHistoryFrontierFromParent(
 V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
                                            const BlockHash &hashPrevBlock,
                                            uint64_t nHeight,
-                                           uint64_t nParentMtp) {
+                                           uint64_t nParentMtp,
+                                           const V2BlockMonetaryCarryForward *monetary = nullptr) {
     V2BlockStateSnapshot state{{}, InitialV2MonetaryState(), hashPrevBlock, {}, {}, 0};
     if (nHeight == 0) {
         // The genesis coinbase's spendable outputs are in the height 0 tree,
@@ -719,6 +724,15 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         state.circulating_supply = SnapshotSupply(state.utxo_root, {});
         return state;
     }
+
+    if (monetary && block.hashPrevBlock != hashPrevBlock) {
+        throw V2StateCacheError("Checked V2 monetary transition has the wrong parent");
+    }
+    const auto chain_id = GetActiveV2ChainId();
+    const auto profile = NodeV2MonetaryProfile();
+    const auto min_lifespan_blocks = lotus::v2::UtxoMinLifespanBlocks();
+    const std::optional<lotus::v2::MonetaryState> checked_next =
+        monetary ? std::optional{monetary->next_state} : std::nullopt;
 
     // Commit every byte of both identities, in block order. The previous
     // two-word mixer ignored 24 bytes of each identity and was not binding.
@@ -768,15 +782,23 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         state.history_frontier = next_history_frontier;
         parent_utxo_digest = SmtRoot(state.utxo_root);
         parent_mon_state = state.mon_state;
+        if (monetary &&
+            !MonetaryStatesEqual(monetary->parent_state, parent_mon_state)) {
+            throw V2StateCacheError("V2 monetary parent changed before state construction");
+        }
 
         for (const auto &entry : g_v2_candidate_cache) {
-            if (entry.valid && entry.hashPrevBlock == hashPrevBlock &&
+            if (entry.valid && entry.chain_id == chain_id &&
+                entry.monetary_profile == profile &&
+                entry.min_lifespan_blocks == min_lifespan_blocks &&
+                entry.hashPrevBlock == hashPrevBlock &&
                 entry.nHeight == nHeight && entry.nParentMtp == nParentMtp &&
                 entry.nBits == block.nBits &&
                 entry.tx_count == block.vtx.size() &&
                 entry.transaction_commitment == transaction_commitment &&
                 entry.parent_utxo_digest == parent_utxo_digest &&
                 MonetaryStatesEqual(entry.parent_mon_state, parent_mon_state) &&
+                entry.checked_next_monetary == checked_next &&
                 entry.next_history_frontier == next_history_frontier) {
                 return entry.snapshot;
             }
@@ -784,7 +806,9 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     }
 
     std::vector<uint64_t> tx_linear_costs;
-    tx_linear_costs.reserve(block.vtx.size());
+    if (!checked_next) {
+        tx_linear_costs.reserve(block.vtx.size());
+    }
     std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher>
         block_spent;
     block_spent.reserve(block.vtx.size() * 2);
@@ -813,7 +837,9 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     }
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
-        tx_linear_costs.push_back(StandInLinearCost(tx));
+        if (!checked_next) {
+            tx_linear_costs.push_back(StandInLinearCost(tx));
+        }
         uint64_t resolved_in_value = 0;
         bool all_inputs_resolved = !tx.IsCoinBase();
         if (!tx.IsCoinBase()) {
@@ -933,7 +959,7 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         state.erased_outpoints.push_back(exp_coin.outpoint);
     }
 
-    state.mon_state = AdvanceV2MonetaryStateForBlock(
+    state.mon_state = checked_next ? *checked_next : AdvanceV2MonetaryStateForBlock(
         state.mon_state, block.nBits, V2BlockCost(tx_linear_costs));
     state.history_frontier = next_history_frontier;
     state.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
@@ -947,9 +973,13 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             g_v2_candidate_cache[g_v2_candidate_cache_pos++ %
                                  g_v2_candidate_cache.size()];
         slot.valid = true;
+        slot.chain_id = chain_id;
+        slot.monetary_profile = profile;
+        slot.min_lifespan_blocks = min_lifespan_blocks;
         slot.hashPrevBlock = hashPrevBlock;
         slot.parent_utxo_digest = parent_utxo_digest;
         slot.parent_mon_state = parent_mon_state;
+        slot.checked_next_monetary = checked_next;
         slot.next_history_frontier = next_history_frontier;
         slot.nHeight = nHeight;
         slot.nParentMtp = nParentMtp;
@@ -1117,6 +1147,12 @@ bool GetV2BlockStateSnapshot(
     return false;
 }
 
+static uint256 V2SnapshotRoot(const V2BlockStateSnapshot &state, uint64_t height) {
+    const auto root = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), height, SmtRoot(state.utxo_root), state.mon_state);
+    return uint256{Span<const uint8_t>(root.data(), root.size())};
+}
+
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
                                 uint64_t nHeight,
@@ -1127,11 +1163,7 @@ uint256 ComputeV2BlockStateRoot(const CBlock &block,
     if (next_state.parent_history_frontier_missing) {
         return uint256{};
     }
-    const lotus::v2::Hash utxo_root = SmtRoot(next_state.utxo_root);
-    const lotus::v2::Hash sroot = lotus::v2::StateRoot(
-        GetActiveV2ChainId(), nHeight, utxo_root, next_state.mon_state);
-    uint256 out;
-    std::memcpy(out.begin(), sroot.data(), 32);
+    const uint256 out = V2SnapshotRoot(next_state, nHeight);
     // Return the computed root to the validation caller even on mismatch: peer
     // input must be rejected through BlockValidationState, not an exception.
     // Only a header that actually commits this state may publish a snapshot.
@@ -1147,6 +1179,18 @@ uint256 ComputeV2BlockStateRoot(const CBlock &block,
     return out;
 }
 
+uint256 ComputeV2BlockStateRoot(const CBlock &block,
+                               const BlockHash &hashPrevBlock,
+                               uint64_t nHeight, uint64_t nParentMtp,
+                               const V2BlockMonetaryCarryForward &monetary) {
+    const auto state = BuildNextV2BlockState(
+        block, hashPrevBlock, nHeight, nParentMtp, &monetary);
+    if (state.parent_history_frontier_missing) {
+        return {};
+    }
+    return V2SnapshotRoot(state, nHeight);
+}
+
 void RecordV2BlockState(const CBlock &block,
                         const BlockHash &blockHash,
                         const BlockHash &hashPrevBlock,
@@ -1155,20 +1199,16 @@ void RecordV2BlockState(const CBlock &block,
     RecordV2BlockState(block, blockHash, hashPrevBlock, nHeight, nParentMtp, false);
 }
 
-void RecordV2BlockState(const CBlock &block,
-                        const BlockHash &blockHash,
-                        const BlockHash &hashPrevBlock,
-                        uint64_t nHeight,
-                        uint64_t nParentMtp,
-                        bool allow_uncommitted_state_root) {
+static void RecordV2BlockStateInternal(
+    const CBlock &block, const BlockHash &blockHash, const BlockHash &hashPrevBlock,
+    uint64_t nHeight, uint64_t nParentMtp, bool allow_uncommitted_state_root,
+    const V2BlockMonetaryCarryForward *monetary) {
     V2BlockStateSnapshot next_state =
-        BuildNextV2BlockState(block, hashPrevBlock, nHeight, nParentMtp);
+        BuildNextV2BlockState(block, hashPrevBlock, nHeight, nParentMtp, monetary);
     if (next_state.parent_history_frontier_missing) {
         throw V2StateCacheError("Parent header history frontier is unavailable");
     }
-    const auto state_root = lotus::v2::StateRoot(
-        GetActiveV2ChainId(), nHeight, SmtRoot(next_state.utxo_root), next_state.mon_state);
-    if (std::memcmp(state_root.data(), block.hashStateRoot.begin(), 32) != 0 &&
+    if (V2SnapshotRoot(next_state, nHeight) != block.hashStateRoot &&
         !(allow_uncommitted_state_root && block.hashStateRoot.IsNull())) {
         throw std::invalid_argument("V2 block header state root mismatch");
     }
@@ -1177,6 +1217,24 @@ void RecordV2BlockState(const CBlock &block,
     if (!CacheV2BlockStateLocked(lock, blockHash, std::move(next_state)))
         throw V2StateCacheError("Unable to persist evicted V2 state");
     g_latest_v2_circulating_supply = supply;
+}
+
+void RecordV2BlockState(const CBlock &block, const BlockHash &blockHash,
+                        const BlockHash &hashPrevBlock, uint64_t nHeight,
+                        uint64_t nParentMtp, bool allow_uncommitted_state_root) {
+    RecordV2BlockStateInternal(block, blockHash, hashPrevBlock, nHeight,
+                               nParentMtp, allow_uncommitted_state_root, nullptr);
+}
+
+void RecordV2BlockState(const CBlock &block, const BlockHash &blockHash,
+                        const BlockHash &hashPrevBlock, uint64_t nHeight,
+                        uint64_t nParentMtp, bool allow_uncommitted_state_root,
+                        const V2BlockMonetaryCarryForward &monetary) {
+    if (block.GetHash() != blockHash) {
+        throw V2StateCacheError("Checked V2 state cannot be recorded under a different block hash");
+    }
+    RecordV2BlockStateInternal(block, blockHash, hashPrevBlock, nHeight,
+                               nParentMtp, allow_uncommitted_state_root, &monetary);
 }
 
 uint64_t GetV2BlockCirculatingSupply(const BlockHash &blockHash) {
@@ -1253,6 +1311,17 @@ uint256 ComputeV2StateRootFromOverlay(
     bool record,
     const BlockHash *pBlockHash,
     const uint256 *declared_state_root) {
+    return ComputeV2StateRootFromOverlay(coinbase_tx, overlay, nBits, nHeight,
+                                       nParentMtp, record, pBlockHash,
+                                       declared_state_root, nullptr);
+}
+
+uint256 ComputeV2StateRootFromOverlay(
+    const CTransaction &coinbase_tx,
+    const lotus::v2::MempoolOverlayLayer &overlay,
+    uint32_t nBits, uint64_t nHeight, uint64_t nParentMtp,
+    bool record, const BlockHash *pBlockHash, const uint256 *declared_state_root,
+    lotus::v2::MonetaryState *preview_monetary_state) {
     if (nHeight == 0) {
         const lotus::v2::Hash utxo_root = lotus::v2::EmptyUtxoRoot();
         const lotus::v2::MonetaryState mon_state = InitialV2MonetaryState();
@@ -1301,6 +1370,9 @@ uint256 ComputeV2StateRootFromOverlay(
     lotus::v2::MonetaryState next_mon_state =
         AdvanceV2MonetaryStateForBlock(overlay.GetBaseMonetaryState(), nBits,
                                        block_cost);
+    if (preview_monetary_state) {
+        *preview_monetary_state = next_mon_state;
+    }
     next_mon_state.history_root = lotus::v2::HeaderHistoryRoot(
         GetActiveV2ChainId(), *next_history_frontier);
 

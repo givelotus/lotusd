@@ -354,11 +354,21 @@ bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
     lotus::v2::MonetaryState &mon_state_out);
+// ConnectBlock's checked monetary transition for this exact body. State
+// construction checks the parent and derives the child's history locally.
+struct V2BlockMonetaryCarryForward {
+    lotus::v2::MonetaryState parent_state;
+    lotus::v2::MonetaryState next_state;
+};
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
                                 uint64_t nHeight,
                                 uint64_t nParentMtp,
                                 bool record = false);
+uint256 ComputeV2BlockStateRoot(const CBlock &block,
+                               const BlockHash &hashPrevBlock,
+                               uint64_t nHeight, uint64_t nParentMtp,
+                               const V2BlockMonetaryCarryForward &monetary);
 void RecordV2BlockState(const CBlock &block,
                         const BlockHash &blockHash,
                         const BlockHash &hashPrevBlock,
@@ -372,6 +382,10 @@ void RecordV2BlockState(const CBlock &block,
                         uint64_t nHeight,
                         uint64_t nParentMtp,
                         bool allow_uncommitted_state_root);
+void RecordV2BlockState(const CBlock &block, const BlockHash &blockHash,
+                        const BlockHash &hashPrevBlock, uint64_t nHeight,
+                        uint64_t nParentMtp, bool allow_uncommitted_state_root,
+                        const V2BlockMonetaryCarryForward &monetary);
 uint64_t GetV2BlockCirculatingSupply(const BlockHash &blockHash);
 void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
                                         uint64_t circulating_supply);
@@ -391,6 +405,13 @@ uint256 ComputeV2StateRootFromOverlay(
     uint32_t nBits, uint64_t nHeight, uint64_t nParentMtp,
     bool record, const BlockHash *pBlockHash,
     const uint256 *declared_state_root);
+uint256 ComputeV2StateRootFromOverlay(
+    const CTransaction &coinbase_tx,
+    const lotus::v2::MempoolOverlayLayer &overlay,
+    uint32_t nBits, uint64_t nHeight, uint64_t nParentMtp,
+    bool record, const BlockHash *pBlockHash,
+    const uint256 *declared_state_root,
+    lotus::v2::MonetaryState *preview_monetary_state);
 bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
                              const CTransactionRef &ptx,
                              int64_t fee_sats = 0,
