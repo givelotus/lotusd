@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <lotus_v2/mempool_overlay.h>
 #include <validation.h>
 
 #include <chainparams.h>
@@ -32,52 +33,18 @@
 
 BOOST_FIXTURE_TEST_SUITE(validation_tests, TestingSetup)
 
-static void TestBlockSubsidyHalvings(const Consensus::Params &consensusParams) {
-    int maxHalvings = 64;
-    Amount nInitialSubsidy = 5'000 * COIN;
-
-    // for height == 0
-    Amount nPreviousSubsidy = 2 * nInitialSubsidy;
-    BOOST_CHECK_EQUAL(nPreviousSubsidy, 2 * nInitialSubsidy);
-    for (int nHalvings = 0; nHalvings < maxHalvings; nHalvings++) {
-        int nHeight = nHalvings * consensusParams.nSubsidyHalvingInterval;
-        Amount nSubsidy = GetBlockSubsidy(nHeight, consensusParams);
-        BOOST_CHECK(nSubsidy <= nInitialSubsidy);
-        BOOST_CHECK_EQUAL(nSubsidy, nPreviousSubsidy / 2);
-        nPreviousSubsidy = nSubsidy;
-    }
-    BOOST_CHECK_EQUAL(
-        GetBlockSubsidy(maxHalvings * consensusParams.nSubsidyHalvingInterval,
-                        consensusParams),
-        Amount::zero());
-}
-
-static void TestBlockSubsidyHalvings(int nSubsidyHalvingInterval) {
-    Consensus::Params consensusParams;
-    consensusParams.nSubsidyHalvingInterval = nSubsidyHalvingInterval;
-    TestBlockSubsidyHalvings(consensusParams);
-}
-
-BOOST_AUTO_TEST_CASE(block_subsidy_test) {
-    const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
-    // As in main
-    TestBlockSubsidyHalvings(chainParams->GetConsensus());
-    // As in regtest
-    TestBlockSubsidyHalvings(150);
-    // Just another interval
-    TestBlockSubsidyHalvings(1000);
-}
-
-BOOST_AUTO_TEST_CASE(subsidy_limit_test) {
-    const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
-    Amount nSum = Amount::zero();
-    for (int nHeight = 0; nHeight < 14000000; nHeight += 1000) {
-        Amount nSubsidy = GetBlockSubsidy(nHeight, chainParams->GetConsensus());
-        BOOST_CHECK(nSubsidy <= 5'000 * COIN);
-        nSum += 1000 * nSubsidy;
-        BOOST_CHECK(MoneyRange(nSum));
-    }
-    BOOST_CHECK_EQUAL(nSum, int64_t(2099999997690000LL) * SATOSHI);
+// The subsidy follows the parent's MonetaryState, not the height; regtest
+// pays a flat 5,000 XPI and has no bootstrap reserve. Set A's issuance is
+// checked against the reference in lotus_v2_network_profile_tests, and the
+// 2^62-atom issuance bound replaces a supply cap.
+BOOST_FIXTURE_TEST_CASE(block_subsidy_test, RegTestingSetup) {
+    BOOST_CHECK(GetBlockSubsidy(nullptr) == Amount::zero());
+    const CBlockIndex *tip =
+        WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    BOOST_REQUIRE(tip != nullptr);
+    BOOST_CHECK(GetBlockSubsidy(tip) == 5000 * COIN);
+    BOOST_CHECK(GetBlockSubsidy(lotus::v2::GetInitialV2MonetaryState()) ==
+                5000 * COIN);
 }
 
 static CBlock makeLargeDummyBlock(const size_t num_tx) {
@@ -147,7 +114,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110 = *params->AssumeutxoForHeight(110);
     BOOST_CHECK_EQUAL(
         out110.hash_serialized.ToString(),
-        "153c8b642869b27e1f35a6bc7ee5a9f775846210062a6420b6ff9c52d95c37a1");
+        "9f41ce5346967a32a7f973fe7251a9b1c91bcab34ce946ab544f5a15b846b96b");
     BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
 
     const auto by_hash = params->AssumeutxoForBlockhash(out110.blockhash);
@@ -155,7 +122,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110_2 = *by_hash;
     BOOST_CHECK_EQUAL(
         out110_2.hash_serialized.ToString(),
-        "153c8b642869b27e1f35a6bc7ee5a9f775846210062a6420b6ff9c52d95c37a1");
+        "9f41ce5346967a32a7f973fe7251a9b1c91bcab34ce946ab544f5a15b846b96b");
     BOOST_CHECK_EQUAL(out110_2.m_chain_tx_count, 111U);
 }
 

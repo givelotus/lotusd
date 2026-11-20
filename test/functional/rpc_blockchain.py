@@ -30,6 +30,7 @@ from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE
 from test_framework.blocktools import (
     MAX_FUTURE_BLOCK_TIME,
     TIME_GENESIS_BLOCK,
+    coinbase_rewards,
     create_block,
     create_coinbase,
 )
@@ -288,7 +289,7 @@ class BlockchainTest(BitcoinTestFramework):
         node = self.nodes[0]
         res = node.gettxoutsetinfo()
 
-        assert_equal(res["total_amount"], Decimal("872500"))
+        assert_equal(res["total_amount"], coinbase_rewards(node, 1, HEIGHT))
         assert_equal(res["transactions"], HEIGHT)
         assert_equal(res["height"], HEIGHT)
         assert_equal(res["txouts"], HEIGHT)
