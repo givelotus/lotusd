@@ -463,6 +463,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     ChainstateManager &chainman = *chainman_ptr;
     const CChainParams &chainparams = config.GetChainParams();
     const Consensus::Params &consensusParams = chainparams.GetConsensus();
+    if (consensusParams.enableV2IndexedFee) {
+        throw std::runtime_error("Mining pool jobs are unavailable with indexed fees");
+    }
 
     ::node::SnapshotPublisher &publisher =
         node.snapshot_publisher ? *node.snapshot_publisher

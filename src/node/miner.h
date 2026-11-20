@@ -224,6 +224,9 @@ private:
     /** Add a tx to the block */
     void AddToBlock(const CTxMemPoolEntryRef &entry);
 
+    void BuildIndexedTemplate(const CTxOut &payout, CBlockIndex &parent)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     // Methods for how to add transactions to a block.
 
     /// Check the transaction for finality and its fee against the consensus
