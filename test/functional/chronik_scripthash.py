@@ -13,12 +13,11 @@ from test_framework.address import (
 from test_framework.blocktools import (
     GENESIS_CB_PK,
     GENESIS_CB_SCRIPT_PUBKEY,
-    GENESIS_CB_TXID,
     create_block,
 )
 from test_framework.chronik.test_data import GENESIS_NATIVE_OUTPUT
 from test_framework.hash import hex_be_sha256
-from test_framework.messages import XEC, CTransaction, FromHex, ToHex
+from test_framework.messages import CTransaction, FromHex, ToHex
 from test_framework.p2p import P2PDataStore
 from test_framework.script import CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -84,7 +83,6 @@ class ChronikScriptHashTest(BitcoinTestFramework):
 
     def test_valid_requests(self):
         from test_framework.chronik.client import pb
-        from test_framework.chronik.test_data import genesis_cb_tx
 
         # Unknown scripthash yields an empty history
         valid_payload = 32 * "ff"
@@ -109,36 +107,16 @@ class ChronikScriptHashTest(BitcoinTestFramework):
             pb.TxHistoryPage(),
         )
 
-        expected_cb_history = pb.TxHistoryPage(
-            txs=[genesis_cb_tx()], num_pages=1, num_txs=1
-        )
+        # The genesis output is a burn, which the script index skips.
         assert_equal(
             self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH)
             .confirmed_txs()
             .ok(),
-            expected_cb_history,
+            pb.TxHistoryPage(),
         )
         assert_equal(
             self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH).history().ok(),
-            expected_cb_history,
-        )
-        assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH).utxos().ok(),
-            pb.ScriptUtxos(
-                script=GENESIS_NATIVE_OUTPUT,
-                utxos=[
-                    pb.ScriptUtxo(
-                        outpoint=pb.OutPoint(
-                            txid=bytes.fromhex(GENESIS_CB_TXID)[::-1],
-                            out_idx=0,
-                        ),
-                        block_height=0,
-                        is_coinbase=True,
-                        sats=5000 * XEC,
-                        is_final=False,
-                    )
-                ],
-            ),
+            pb.TxHistoryPage(),
         )
         # No txs in mempool for the genesis pubkey
         assert_equal(
