@@ -260,46 +260,4 @@ MonetaryInteger AuthenticatedEnvelopeCost(uint64_t frames, uint32_t count,
     return cost;
 }
 
-MonetaryInteger P05EnvelopeCost(uint64_t frame_prefix_bytes, uint32_t count) {
-    Require(count > 0, "empty block cost");
-    // Includes the header/count, transaction tree, and the three header
-    // hashes plus StateRoot. Transaction bytes are charged in L(tx).
-    return Int(286) + 2 * Int(frame_prefix_bytes) + 7 * Int(count);
-}
-
-P05BlockCosts ComputeP05BlockCosts(
-    std::span<const P05PricedTransaction> transactions,
-    const MonetaryProfile &profile) {
-    Require(!transactions.empty(), "empty block cost");
-    Require(transactions.size() <= std::numeric_limits<uint32_t>::max(),
-            "block transaction count width");
-    uint64_t frames = 0;
-    Int account = 0;
-    Int enforce = 0;
-    uint64_t coinbase_enforce = 0;
-    for (size_t i = 0; i < transactions.size(); ++i) {
-        const auto &tx = transactions[i];
-        Require(tx.serialized_bytes != 0, "empty transaction cost");
-        const auto &linear = tx.linear_costs;
-        Require(linear.enforce_linear >= linear.account_linear,
-                "transaction enforcement below accounting");
-        const uint64_t tx_account =
-            TransactionEffectiveCost(linear.account_linear, profile);
-        const uint64_t tx_enforce = linear.enforce_linear == linear.account_linear
-            ? tx_account : TransactionEffectiveCost(linear.enforce_linear, profile);
-        if (i == 0) coinbase_enforce = tx_enforce;
-        frames += CompactSizeWidth(tx.serialized_bytes);
-        account += tx_account;
-        enforce += tx_enforce;
-    }
-    const Int envelope =
-        P05EnvelopeCost(frames, static_cast<uint32_t>(transactions.size()));
-    account += envelope;
-    enforce += envelope;
-    Require(enforce <= std::numeric_limits<uint64_t>::max(), "block cost width");
-    const Int own = coinbase_enforce + P05EnvelopeCost(
-        CompactSizeWidth(transactions.front().serialized_bytes), 1);
-    return {frames, account.convert_to<uint64_t>(), enforce.convert_to<uint64_t>(),
-            own.convert_to<uint64_t>()};
-}
 } // namespace lotus::v2
