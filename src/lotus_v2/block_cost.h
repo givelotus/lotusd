@@ -17,10 +17,6 @@ struct BlockCostProfile {
     uint64_t resolve_byte;
     uint64_t asset_comparison;
 };
-struct TransactionCosts {
-    uint64_t account_linear = 0;
-    uint64_t enforce_linear = 0;
-};
 // Genesis allocation only: authenticated VM charge is shared by both views.
 // Extensions must supply separate authenticated accounting/execution engines
 // before they can use this acceptance boundary (no caller cost override).
@@ -41,5 +37,22 @@ TransactionCosts AuthenticatedTransactionCostsResolved(
 MonetaryInteger AuthenticatedEnvelopeCost(uint64_t frame_prefix_bytes,
                                           uint32_t count,
                                           const BlockCostProfile &cost);
+// An independently computed sum of the frozen P05 script-size bounds,
+// including structural bytes but excluding the 6 cu witness setup. A legacy
+// bridge verification, when present, contributes its own schedule charge
+// to this total. Development VM charges do not satisfy this input contract.
+struct P05InvocationCost {
+    VmCostUnits script_and_bridge{};
+};
+
+// Prices a framed V2 transaction against the approved outer schedule and the
+// supplied invocation bounds. Resolved coins must be authenticated, in spend
+// input order, with mint and coinbase inputs omitted. The length cache, when
+// provided, must come from validation of this transaction's canonical wire.
+uint64_t P05TransactionLinearCost(
+    const Transaction &tx, const TxProfile &profile,
+    const std::vector<Coin> &resolved_spends, P05InvocationCost invocation,
+    const uint64_t *precomputed_wire_bytes = nullptr);
+
 } // namespace lotus::v2
 #endif
