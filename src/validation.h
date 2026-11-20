@@ -1270,10 +1270,19 @@ public:
     void SetReverseSyncEnabled(std::optional<bool> enabled) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         m_reversesync_enabled_override = enabled;
     }
+    /**
+     * Activate an authenticated fast-sync pivot state. The pivot's tree
+     * doesn't hold the pivot block's own coinbase coins, which its child
+     * inserts, so this needs the pivot block: pivot_block when given, or the
+     * stored block. Its transactions must match the header's TxRoot. Without
+     * the block it fails and changes nothing, so the caller can fetch the
+     * block and retry.
+     */
     bool ActivateVerifiedFastSyncPivot(
         CBlockIndex *pindex_pivot,
         const std::vector<lotus::v2::Coin> &coins,
-        const lotus::v2::MonetaryState &monetary_state, std::string &error)
+        const lotus::v2::MonetaryState &monetary_state, std::string &error,
+        const CBlock *pivot_block = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     bool PeelFastSyncBlock(
