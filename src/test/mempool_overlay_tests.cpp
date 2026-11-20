@@ -935,7 +935,8 @@ BOOST_FIXTURE_TEST_CASE(txmempool_speculative_merklix_overlay, TestingSetup) {
 
     // Exercise arena Reserve, UtxoOverlayArena(root) constructor,
     // GetDefaultV2MonetaryProfile, and MerklixOverlayManager::RemoveTransaction
-    BOOST_CHECK_EQUAL(lotus::v2::GetDefaultV2MonetaryProfile().ema_min, 4U);
+    BOOST_CHECK_EQUAL(lotus::v2::GetDefaultV2MonetaryProfile().ema_min,
+                      *lotus::v2::ActiveV2MonetaryNetwork().ema_min);
     lotus::v2::TxOverlayArena tx_arena;
     tx_arena.Reserve(64);
     lotus::v2::UtxoOverlayArena utxo_arena(spec.GetUtxoRoot());
