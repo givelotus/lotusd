@@ -6491,6 +6491,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     std::vector<PendingBlockTxCheck> pending_script_txs;
     std::vector<int> prevalidated_overlay_sigchecks;
     uint256 expectedStateRoot;
+    lotus::v2::MonetaryState overlay_monetary_preview{};
+    V2BlockMonetaryCarryForward checked_monetary{};
     bool used_overlay_state_root = false;
     if (m_mempool && !block.vtx.empty() && pindex->pprev != nullptr) {
         TRY_LOCK(m_mempool->cs, lock_mempool);
@@ -6508,6 +6510,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     uint64_t(pindex->pprev->GetMedianTimePast())) &&
                 (has_snap || pindex->nHeight <= 1) &&
                 spec.GetBaseUtxoRoot() == base_utxo &&
+                spec.GetBaseMonetaryState() == base_mon &&
                 block.vtx.size() == spec.GetTxCount() + 1 &&
                 !block.hashMerkleRoot.IsNull() &&
                 block.hashMerkleRoot ==
@@ -6518,7 +6521,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     expectedStateRoot = ComputeV2StateRootFromOverlay(
                         *block.vtx[0], spec, block.nBits, uint64_t(pindex->nHeight),
                         uint64_t(pindex->pprev->GetMedianTimePast()), false,
-                        &block_hash, &block.hashStateRoot);
+                        &block_hash, &block.hashStateRoot,
+                        &overlay_monetary_preview);
                 } catch (const V2StateCacheError &error) {
                     return state.Error(error.what());
                 }
@@ -6751,17 +6755,17 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         for (auto &[op, coin] : swept) {
             blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
         }
-        lotus::v2::MonetaryState parent_mon_state;
         try {
-            parent_mon_state = ParentMonetaryState(pindex->pprev);
+            checked_monetary.parent_state = ParentMonetaryState(pindex->pprev);
         } catch (const V2StateCacheError &error) {
             return state.Error(error.what());
         }
         const auto monetary_error =
             expired_burned
-                ? CheckBlockMonetary(block, parent_mon_state, tx_fees,
+                ? CheckBlockMonetary(block, checked_monetary.parent_state, tx_fees,
                                      blockundo.vexpired.size(),
-                                     *expired_burned, shareBasis)
+                                     *expired_burned, shareBasis,
+                                     &checked_monetary.next_state)
                 : std::make_optional(std::make_pair(
                       std::string("bad-blk-monetary"),
                       std::string("expired value out of range")));
@@ -7014,14 +7018,16 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         Ticks<MillisecondsDouble>(m_chainman.time_verify) /
             m_chainman.num_blocks_total);
 
-    // The overlay is a local cache of the state the mempool's transactions
-    // reach. A root from it that disagrees with the block's is a local fault,
-    // not evidence against the block: recompute the root from the parent's
-    // state, and let only that result decide.
-    if (used_overlay_state_root && !block.hashStateRoot.IsNull() &&
-        expectedStateRoot != block.hashStateRoot) {
-        LogPrintf("Local fault: the mempool overlay state root disagrees with "
-                  "block %s; recomputing it from the parent state\n",
+    // The overlay may supply UTXO effects only if its monetary result agrees
+    // with the checked transition, including on networks allowing a zero
+    // header state root. A mismatch falls back to whole-body construction.
+    if (used_overlay_state_root &&
+        (expectedStateRoot.IsNull() ||
+         overlay_monetary_preview != checked_monetary.next_state ||
+         (!block.hashStateRoot.IsNull() &&
+          expectedStateRoot != block.hashStateRoot))) {
+        LogPrintf("Local fault: the mempool overlay state disagrees with "
+                  "block %s; rebuilding it from the parent state\n",
                   pindex->GetBlockHash().ToString());
         used_overlay_state_root = false;
     }
@@ -7029,7 +7035,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         try {
             expectedStateRoot = ComputeV2BlockStateRoot(
                 block, hashPrevBlock, uint64_t(pindex->nHeight),
-                uint64_t(pindex->pprev->GetMedianTimePast()), false);
+                uint64_t(pindex->pprev->GetMedianTimePast()), checked_monetary);
         } catch (const V2StateCacheError &error) {
             return state.Error(error.what());
         }
@@ -7071,7 +7077,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         } else {
             RecordV2BlockState(block, pindex->GetBlockHash(), hashPrevBlock,
                 uint64_t(pindex->nHeight), uint64_t(pindex->pprev->GetMedianTimePast()),
-                !requireStateRoot);
+                !requireStateRoot, checked_monetary);
         }
     } catch (const V2StateCacheError &error) {
         return state.Error(error.what());
