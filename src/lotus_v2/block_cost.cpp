@@ -175,6 +175,61 @@ uint64_t P05TransactionLinearCost(
                                  invocation.script_and_bridge, schedule,
                                  precomputed_wire_bytes);
 }
+
+P05PricedTransaction PriceP05Transaction(
+    const Transaction &tx, const TxProfile &profile, const ChainId &chain_id,
+    const std::vector<Coin> &resolved_spends, const VmProfile &vm_profile,
+    const VmCostProfile &preparation_cost) {
+    std::string error;
+    std::vector<uint8_t> wire;
+    if (!EncodeTransaction(tx, profile, wire, error)) {
+        throw std::invalid_argument(error);
+    }
+    const uint64_t bytes = wire.size();
+    VmCostUnits invocation_cost = 0;
+    if (tx.inputs.front().flags != 2) {
+        ResolvedCoins resolved(tx.inputs.size());
+        size_t next_spend = 0;
+        for (size_t i = 0; i < tx.inputs.size(); ++i) {
+            const Input &input = tx.inputs[i];
+            if (input.flags != 1) continue;
+            Require(next_spend < resolved_spends.size(), "cost unresolved coin");
+            const Coin &coin = resolved_spends[next_spend++];
+            Require(coin.outpoint == Outpoint{input.prev_txid, input.prev_index},
+                    "cost resolved outpoint mismatch");
+            if (coin.output.legacy_script) {
+                throw std::domain_error("P05 legacy bridge charge is unavailable");
+            }
+            Require(!coin.output.IsBurn(), "cost resolved burn output");
+            resolved[i] = coin.output;
+        }
+        Require(next_spend == resolved_spends.size(), "cost extra resolved coin");
+
+        PreparedVmTransaction prepared;
+        const auto status = prepared.PrepareChecked(tx, profile, chain_id, resolved,
+                                                    preparation_cost, error);
+        if (status == SigningPreparationStatus::InvalidWitness) {
+            throw std::invalid_argument(error);
+        }
+        if (status != SigningPreparationStatus::Ready) {
+            throw std::runtime_error(error);
+        }
+        for (size_t i = 0; i < tx.inputs.size(); ++i) {
+            for (size_t j = 0; j < tx.inputs[i].witnesses.size(); ++j) {
+                const auto estimate =
+                    EstimateApprovedVmStaticCost(prepared, vm_profile, i, j, error);
+                if (!estimate) throw std::invalid_argument(error);
+                Require(*estimate <= ~VmCostUnits{0} - invocation_cost,
+                        "transaction invocation cost width");
+                invocation_cost += *estimate;
+            }
+        }
+    }
+    const uint64_t linear = P05TransactionLinearCost(
+        tx, profile, resolved_spends, {invocation_cost}, &bytes);
+    return {bytes, {linear, linear}};
+}
+
 TransactionCosts AuthenticatedTransactionCosts(
     const Transaction &tx, const TxProfile &profile,
     const DevelopmentUtxoView &view, uint64_t height, uint64_t mtp,

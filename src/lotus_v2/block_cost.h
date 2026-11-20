@@ -68,6 +68,15 @@ struct P05PricedTransaction {
     TransactionCosts linear_costs;
 };
 
+// Prices a canonical V2 transaction against authenticated spends in input
+// order, omitting mint and coinbase slots. Preparation authenticates the
+// selected witnesses without executing them. A legacy bridge has no approved
+// price here and raises std::domain_error. Both genesis cost views coincide.
+P05PricedTransaction PriceP05Transaction(
+    const Transaction &tx, const TxProfile &profile, const ChainId &chain_id,
+    const std::vector<Coin> &resolved_spends, const VmProfile &vm_profile,
+    const VmCostProfile &preparation_cost);
+
 struct P05BlockCosts {
     uint64_t frame_prefix_bytes;
     uint64_t account_cost;
