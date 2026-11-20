@@ -10,6 +10,7 @@ from test_framework.blocktools import (
     COINBASE_MATURITY,
     GENESIS_BLOCK_HASH,
     TIME_GENESIS_BLOCK,
+    coinbase_atoms,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -41,9 +42,9 @@ class ChronikBlockTest(BitcoinTestFramework):
                 num_inputs=1,
                 num_outputs=1,
                 sum_input_sats=0,
-                sum_coinbase_output_sats=5000000000,
+                sum_coinbase_output_sats=0,
                 sum_normal_output_sats=0,
-                sum_burned_sats=5000000000,
+                sum_burned_sats=0,
             ),
         )
 
@@ -93,7 +94,7 @@ class ChronikBlockTest(BitcoinTestFramework):
                     num_inputs=1,
                     num_outputs=1,
                     sum_input_sats=0,
-                    sum_coinbase_output_sats=5000000000,
+                    sum_coinbase_output_sats=coinbase_atoms(node, i),
                     sum_normal_output_sats=0,
                     sum_burned_sats=0,
                 ),
@@ -139,7 +140,7 @@ class ChronikBlockTest(BitcoinTestFramework):
                     num_inputs=1,
                     num_outputs=1,
                     sum_input_sats=0,
-                    sum_coinbase_output_sats=5000000000,
+                    sum_coinbase_output_sats=coinbase_atoms(node, fork_hash),
                     sum_normal_output_sats=0,
                     sum_burned_sats=0,
                 ),
