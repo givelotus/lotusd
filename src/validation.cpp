@@ -4201,6 +4201,12 @@ std::vector<std::optional<MempoolAcceptResult>> AcceptToMemoryPoolStaged(
     return results;
 }
 
+struct IndexedBlockFeeSource {
+    const CBlockIndex &parent;
+    const CBlockUndo &undo;
+    lotus::v2::Hash parent_utxo_root;
+};
+
 /**
  * The block's monetary rules, as the transition from its parent state decides
  * them: each ordinary transaction's fee floors, the fee burn, and the
@@ -4212,11 +4218,24 @@ CheckBlockMonetary(const CBlock &block,
                    const lotus::v2::MonetaryState &parent_mon_state,
                    std::span<const Amount> tx_fees, size_t expired_swept_count,
                    Amount expired_burned, Amount *share_basis = nullptr,
-                   lotus::v2::MonetaryState *next_state = nullptr) {
+                   lotus::v2::MonetaryState *next_state = nullptr,
+                   const IndexedBlockFeeSource *indexed_source = nullptr) {
     try {
+        std::vector<lotus::v2::P05PricedTransaction> prices;
+        std::optional<V2IndexedBlockPricing> indexed;
+        if (indexed_source) {
+            const auto context = node::GetV2FeeContext(
+                indexed_source->parent, indexed_source->parent_utxo_root,
+                parent_mon_state, COINBASE_MATURITY);
+            prices = node::PriceV2Block(
+                block, indexed_source->undo, tx_fees, indexed_source->parent,
+                NodeV2VmProfile(), NodeV2VmCost());
+            indexed.emplace(V2IndexedBlockPricing{context.byte_index, prices});
+        }
         const lotus::v2::MonetaryTransition transition =
             V2BlockMonetaryTransition(block, parent_mon_state, tx_fees,
-                                      expired_swept_count, expired_burned);
+                                      expired_swept_count, expired_burned,
+                                      indexed ? &*indexed : nullptr);
         if (share_basis) {
             *share_basis = V2CoinbaseShareBasis(transition);
         }
@@ -4238,6 +4257,8 @@ CheckBlockMonetary(const CBlock &block,
             return std::make_pair("bad-blk-burn-floor", rule);
         }
         return std::make_pair("bad-blk-monetary", rule);
+    } catch (const std::domain_error &error) {
+        return std::make_pair("bad-blk-monetary", error.what());
     }
     return std::nullopt;
 }
@@ -5018,14 +5039,26 @@ bool Chainstate::PeelFastSyncBlock(
         // The block's full monetary transition from the peeled parent must
         // reach the state the block committed to going forward.
         lotus::v2::MonetaryState expected_current_mon{};
-        const auto monetary_error =
-            expired_burned
-                ? CheckBlockMonetary(block, parent_mon_state, tx_fees,
-                                     swept_peeled.size(), *expired_burned,
-                                     nullptr, &expected_current_mon)
-                : std::make_optional(std::make_pair(
-                      std::string("bad-blk-monetary"),
-                      std::string("expired value out of range")));
+        std::optional<std::pair<std::string, std::string>> monetary_error;
+        try {
+            std::optional<IndexedBlockFeeSource> indexed;
+            if (consensusParams.enableV2IndexedFee) {
+                indexed.emplace(IndexedBlockFeeSource{
+                    *parent_index, blockundo, parent_utxo.Root()});
+            }
+            monetary_error =
+                expired_burned
+                    ? CheckBlockMonetary(block, parent_mon_state, tx_fees,
+                                         swept_peeled.size(), *expired_burned,
+                                         nullptr, &expected_current_mon,
+                                         indexed ? &*indexed : nullptr)
+                    : std::make_optional(std::make_pair(
+                          std::string("bad-blk-monetary"),
+                          std::string("expired value out of range")));
+        } catch (const std::runtime_error &error) {
+            err_out = error.what();
+            return false;
+        }
         if (monetary_error) {
             err_out = "Monetary rules fail in peeled block: " +
                       monetary_error->first + " (" + monetary_error->second +
@@ -6494,7 +6527,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     lotus::v2::MonetaryState overlay_monetary_preview{};
     V2BlockMonetaryCarryForward checked_monetary{};
     bool used_overlay_state_root = false;
-    if (m_mempool && !block.vtx.empty() && pindex->pprev != nullptr) {
+    if (!consensusParams.enableV2IndexedFee && m_mempool && !block.vtx.empty() &&
+        pindex->pprev != nullptr) {
         TRY_LOCK(m_mempool->cs, lock_mempool);
         if (lock_mempool) {
             lotus::v2::Hash prev_id{};
@@ -6755,20 +6789,34 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         for (auto &[op, coin] : swept) {
             blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
         }
+        std::optional<std::pair<std::string, std::string>> monetary_error;
         try {
-            checked_monetary.parent_state = ParentMonetaryState(pindex->pprev);
-        } catch (const V2StateCacheError &error) {
+            std::optional<IndexedBlockFeeSource> indexed;
+            if (consensusParams.enableV2IndexedFee) {
+                std::shared_ptr<const lotus::v2::SmtNode> parent_root;
+                if (!GetV2BlockStateSnapshot(hashPrevBlock, parent_root,
+                                             checked_monetary.parent_state)) {
+                    throw V2StateCacheError("Indexed block parent state is unavailable");
+                }
+                indexed.emplace(IndexedBlockFeeSource{
+                    *pindex->pprev, blockundo, lotus::v2::SmtRoot(parent_root)});
+                checked_monetary.ordinary_fees = std::span<const Amount>(tx_fees);
+            } else {
+                checked_monetary.parent_state = ParentMonetaryState(pindex->pprev);
+            }
+            monetary_error =
+                expired_burned
+                    ? CheckBlockMonetary(block, checked_monetary.parent_state,
+                                         tx_fees, blockundo.vexpired.size(),
+                                         *expired_burned, shareBasis,
+                                         &checked_monetary.next_state,
+                                         indexed ? &*indexed : nullptr)
+                    : std::make_optional(std::make_pair(
+                          std::string("bad-blk-monetary"),
+                          std::string("expired value out of range")));
+        } catch (const std::runtime_error &error) {
             return state.Error(error.what());
         }
-        const auto monetary_error =
-            expired_burned
-                ? CheckBlockMonetary(block, checked_monetary.parent_state, tx_fees,
-                                     blockundo.vexpired.size(),
-                                     *expired_burned, shareBasis,
-                                     &checked_monetary.next_state)
-                : std::make_optional(std::make_pair(
-                      std::string("bad-blk-monetary"),
-                      std::string("expired value out of range")));
         if (monetary_error) {
             state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                           monetary_error->first, monetary_error->second);
