@@ -19,6 +19,7 @@
 #include <init/common.h>
 #include <interfaces/chain.h>
 #include <logging.h>
+#include <lotus_v2/network_profile.h>
 #include <mempool_args.h>
 #include <net.h>
 #include <node/blockstorage.h>
@@ -79,6 +80,31 @@ static FastRandomContext g_rng_temp_path;
 
 std::vector<const char *> fixture_extra_args{};
 
+namespace {
+/**
+ * Mainnet and testnet leave consensus constants unset, so a node on either
+ * refuses to start. Unit tests still run nodes on them, for their chain
+ * parameters, addresses and network-only rules: those nodes keep the
+ * network's constants, including E_0 and E_min (genesis commits E_0), and
+ * fill only S_linear, S_quad and the cost model with the regtest variant's.
+ * The refusal itself is tested on the constants directly.
+ */
+constexpr lotus::v2::NetworkMonetaryConstants
+WithDevelopmentResources(lotus::v2::NetworkMonetaryConstants c) {
+    const lotus::v2::NetworkMonetaryConstants &dev =
+        lotus::v2::RegtestMonetaryConstants;
+    c.linear_shift = dev.linear_shift;
+    c.quad_shift = dev.quad_shift;
+    c.cost_stand_ins = dev.cost_stand_ins;
+    return c;
+}
+
+constexpr lotus::v2::NetworkMonetaryConstants MainnetForTest =
+    WithDevelopmentResources(lotus::v2::MainnetMonetaryConstants);
+constexpr lotus::v2::NetworkMonetaryConstants TestnetForTest =
+    WithDevelopmentResources(lotus::v2::TestnetMonetaryConstants);
+} // namespace
+
 BasicTestingSetup::BasicTestingSetup(
     const ChainType chainType, const std::vector<const char *> &extra_args)
     : m_path_root{fsbridge::GetTempDirectoryPath() /
@@ -121,6 +147,11 @@ BasicTestingSetup::BasicTestingSetup(
     SeedRandomForTest(SeedRand::SEED);
 
     SelectParams(chainType);
+    if (chainType == ChainType::MAIN) {
+        lotus::v2::SetActiveV2MonetaryNetwork(MainnetForTest);
+    } else if (chainType == ChainType::TESTNET) {
+        lotus::v2::SetActiveV2MonetaryNetwork(TestnetForTest);
+    }
     InitLogging(*m_node.args);
     AppInitParameterInteraction(config, *m_node.args);
     LogInstance().StartLogging();

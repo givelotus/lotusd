@@ -112,15 +112,8 @@ class InvalidTxRequestTest(BitcoinTestFramework):
         ] * 3
         pad_tx(tx_orphan_1)
 
-        # A valid transaction with low fee
-        tx_orphan_2_no_fee = CTransaction()
-        tx_orphan_2_no_fee.vin.append(
-            CTxIn(outpoint=COutPoint(tx_orphan_1.txid_int, 0))
-        )
-        tx_orphan_2_no_fee.vout.append(
-            CTxOut(nValue=8 * COIN, scriptPubKey=SCRIPT_PUB_KEY_OP_TRUE)
-        )
-        pad_tx(tx_orphan_2_no_fee)
+        # Lotus V2 has no low-fee orphan case: a transaction below the fee
+        # floor is consensus-invalid, like the negative-fee one below.
 
         # A valid transaction with sufficient fee
         tx_orphan_2_valid = CTransaction()
@@ -143,7 +136,7 @@ class InvalidTxRequestTest(BitcoinTestFramework):
         self.log.info("Send the orphans ... ")
         # Send valid orphan txs from p2ps[0]
         node.p2ps[0].send_txs_and_test(
-            [tx_orphan_1, tx_orphan_2_no_fee, tx_orphan_2_valid], node, success=False
+            [tx_orphan_1, tx_orphan_2_valid], node, success=False
         )
         # Send invalid tx from p2ps[1]
         node.p2ps[1].send_txs_and_test([tx_orphan_2_invalid], node, success=False)
@@ -168,7 +161,6 @@ class InvalidTxRequestTest(BitcoinTestFramework):
             ]
         }
         # Transactions that do not end up in the mempool
-        # tx_orphan_no_fee, because it has too low fee (p2ps[0] is not disconnected for relaying that tx)
         # tx_orphan_invaid, because it has negative fee (p2ps[1] is
         # disconnected for relaying that tx)
 
