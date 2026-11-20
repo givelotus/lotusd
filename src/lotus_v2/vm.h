@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -257,6 +258,14 @@ VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
                                const VmProfile &profile,
                                const VmExecutionContext &context,
                                BatchSigCollector *batch_sigs = nullptr);
+
+// Estimate the approved schedule from script syntax, argument widths, and
+// transaction counts. This is not an execution or validity result. It includes
+// structural bytes and VM opcodes, excluding the outer invocation setup charge.
+std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
+    std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
+    const VmProfile &, uint16_t input_count, uint16_t output_count, bool mint,
+    std::string &error);
 
 // The genesis accounting/enforcement views currently coincide. This entrypoint
 // charges before executing ordinary bytecode and retains structural-only cost
