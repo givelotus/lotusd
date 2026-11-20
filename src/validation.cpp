@@ -6283,12 +6283,12 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // the issue against nodes during their initial block download.
     bool fEnforceBIP30 = !((pindex->nHeight == 91842 &&
                             pindex->GetBlockHash() ==
-                                uint256S("0x00000000000a4d0a398161ffc163c503763"
-                                         "b1f4360639393e0e4c8e300e0caec")) ||
+                                uint256S("0xeccae000e3c8e4e093936360431f3b7603c"
+                                         "563c1ff6181390a4d0a0000000000")) ||
                            (pindex->nHeight == 91880 &&
                             pindex->GetBlockHash() ==
-                                uint256S("0x00000000000743f190a18c5577a3c2d2a1f"
-                                         "610ae9601ac046a38084ccb7cd721")));
+                                uint256S("0x21d77ccb4c08386a04ac0196ae10f6a1d2c"
+                                         "2a377558ca190f143070000000000")));
 
     // Once BIP34 activated it was not possible to create new duplicate
     // coinbases and thus other than starting with the 2 existing duplicate
