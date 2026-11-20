@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
@@ -3242,7 +3243,8 @@ VmOpcodeClass ClassifyVmOpcode(uint8_t op) {
 }
 bool IsVmExt2Assigned(uint8_t selector) { return AssignedExt(selector); }
 Hash VmProfileDigest(const VmProfile &vm, const VmCostProfile &cost) {
-    std::vector<uint8_t> out;
+    constexpr std::string_view registry{VM_OPCODE_REGISTRY_SHA256};
+    std::vector<uint8_t> out(registry.begin(), registry.end());
     auto le = [&](__uint128_t v, size_t width) {
         for (size_t i = 0; i < width; ++i) out.push_back(uint8_t(v >> (8 * i)));
     };
