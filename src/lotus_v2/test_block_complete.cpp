@@ -204,6 +204,41 @@ void WireChecks() {
     Check(failed, "bare old genesis cannot afford K=240 from entitlement202");
 }
 #ifdef LOTUS_V2_TEST_DISK
+void RegistryProfileChecks() {
+    // Version 2 of the validator fingerprint for the empty synthetic
+    // profiles below. It predates binding the VM opcode registry.
+    constexpr Hash legacy_digest{
+        0x8a, 0x57, 0xd0, 0x05, 0x98, 0xb5, 0xc5, 0x7c,
+        0x32, 0x00, 0xd4, 0xa5, 0x72, 0xbb, 0x92, 0xc3,
+        0x87, 0x54, 0x76, 0x3d, 0xe3, 0x3d, 0x51, 0x85,
+        0xe6, 0x52, 0xad, 0x75, 0x8a, 0x8d, 0x71, 0x1b,
+    };
+    DiskStateOptions legacy;
+    legacy.profile_digest = legacy_digest;
+    auto migrated = legacy;
+    migrated.profile_digest = BlockValidationProfileDigest({}, {}, {}, {});
+    Check(migrated.profile_digest != legacy_digest, "registry profile migration");
+
+    char directory[] = "/tmp/lotus-v2-registry-profile.XXXXXX";
+    Check(mkdtemp(directory) != nullptr, "registry profile test directory");
+    DiskStateMetadata initial;
+    initial.tip[0] = 1;
+    {
+        DiskStateStore store;
+        DiskStateError error;
+        Check(DiskStateStore::Open(directory, legacy, initial, store, error), error.message);
+        store = DiskStateStore{};
+        migrated.existing_only = true;
+        Check(!DiskStateStore::Open(directory, migrated, {}, store, error) &&
+                  error.code == DiskStateErrorCode::ProfileMismatch,
+              "updated validator rejects the legacy profile on reopen");
+        legacy.existing_only = true;
+        Check(DiskStateStore::Open(directory, legacy, {}, store, error), error.message);
+        Check(store.Metadata() == initial, "legacy profile retains its original metadata");
+    }
+    std::filesystem::remove_all(directory);
+}
+
 void DiskHistoryRolloverChecks() {
     // An explicitly trusted synthetic height-ten seed, not a genesis-derived
     // funding history. Subsequent children use actual complete-block
@@ -869,6 +904,7 @@ int main() {
         WireChecks();
         CompleteChecks();
 #ifdef LOTUS_V2_TEST_DISK
+        RegistryProfileChecks();
         DiskHistoryRolloverChecks();
 #endif
         std::cout << "complete block checks passed\n";
