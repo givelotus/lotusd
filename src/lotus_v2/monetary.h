@@ -8,6 +8,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace lotus::v2 {
@@ -89,6 +90,23 @@ struct TransactionCosts {
     uint64_t enforce_linear = 0;
 };
 MonetaryInteger P05EnvelopeCost(uint64_t frame_prefix_bytes, uint32_t count);
+
+struct P05PricedTransaction {
+    uint64_t serialized_bytes;
+    TransactionCosts linear_costs;
+};
+
+struct P05BlockCosts {
+    uint64_t frame_prefix_bytes;
+    uint64_t account_cost;
+    uint64_t enforce_cost;
+    uint64_t enforce_own_cost;
+};
+
+// Aggregate checked transaction prices in block order, with coinbase first.
+P05BlockCosts ComputeP05BlockCosts(
+    std::span<const P05PricedTransaction> transactions,
+    const MonetaryProfile &profile);
 // The least fee an ordinary transaction may pay: the byte fee of its
 // serialization, and at least the burn of its token outputs.
 MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
