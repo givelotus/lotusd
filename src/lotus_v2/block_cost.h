@@ -55,5 +55,14 @@ uint64_t P05TransactionLinearCost(
     const std::vector<Coin> &resolved_spends, P05InvocationCost invocation,
     const uint64_t *precomputed_wire_bytes = nullptr);
 
+// Prices a canonical V2 transaction against authenticated spends in input
+// order, omitting mint and coinbase slots. Preparation authenticates the
+// selected witnesses without executing them. A legacy bridge has no approved
+// price here and raises std::domain_error. Both genesis cost views coincide.
+P05PricedTransaction PriceP05Transaction(
+    const Transaction &tx, const TxProfile &profile, const ChainId &chain_id,
+    const std::vector<Coin> &resolved_spends, const VmProfile &vm_profile,
+    const VmCostProfile &preparation_cost);
+
 } // namespace lotus::v2
 #endif
