@@ -86,5 +86,12 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
     const MonetaryInteger &enforce_block_cost);
 
+// Advance issuance and the accounting EMA from the authenticated parent.
+// The caller performs any coinbase and fee validation on the real block and
+// supplies the next header-history root.
+MonetaryState AdvanceMonetaryRecord(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    const MonetaryInteger &work, const MonetaryInteger &account_block_cost);
+
 } // namespace lotus::v2
 #endif
