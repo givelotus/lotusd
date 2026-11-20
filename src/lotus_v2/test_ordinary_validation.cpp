@@ -155,7 +155,19 @@ void InvalidAccountingAndCoverage() {
                                  boundary, error));
     CHECK(boundary.native_fee == wire.size());
     tx.outputs[0].value++;
+    auto deferred = profile;
+    deferred.byte_fee_check = OrdinaryByteFeeCheck::Deferred;
+    ClearOrdinaryValidationCache();
+    CHECK(CheckOrdinaryCandidate(tx, deferred, fixture.chain, fixture.view,
+                                 boundary, error));
+    CHECK(boundary.native_fee == wire.size() - 1);
+    CHECK(CheckOrdinaryCandidate(tx, deferred, fixture.chain, fixture.view,
+                                 boundary, error));
+    CHECK(GetOrdinaryValidationCacheStats().hits == 1);
     RejectWithoutMutation(tx, profile, fixture.view, fixture.chain);
+    CHECK(GetOrdinaryValidationCacheStats().hits == 1);
+    tx.outputs[0].value = 4999;
+    RejectWithoutMutation(tx, deferred, fixture.view, fixture.chain);
     profile = Profile();
     tx = fixture.tx;
     tx.outputs[0].value = 5001;
