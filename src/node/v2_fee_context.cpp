@@ -15,13 +15,20 @@
 #include <primitives/transaction.h>
 #include <txmempool.h>
 #include <uint256.h>
+#include <undo.h>
 #include <validation.h>
 
 #include <algorithm>
+#include <map>
 #include <stdexcept>
 
 namespace node {
 namespace {
+bool IsV2SpendableOutput(const CTxOut &output) {
+    return !output.scriptPubKey.IsUnspendable() &&
+           (output.nFlags & lotus::v2::OUTPUT_FLAG_IS_BURN) == 0;
+}
+
 lotus::v2::Hash HeaderWork(const CBlockIndex &block,
                            const lotus::v2::MonetaryProfile &profile) {
     if (block.nHeight == 0) {
@@ -201,5 +208,90 @@ V2ResolvedSpendCoins(const CTransaction &tx, std::span<const Coin> spent,
         coins.push_back(ToV2Coin(input.prevout, coin, creation_parent_mtp));
     }
     return coins;
+}
+
+uint64_t V2FeePerSpendableOutput(const CTransaction &tx, Amount fee) {
+    if (!MoneyRange(fee)) {
+        throw std::invalid_argument("V2 spendable output fee out of range");
+    }
+    if (tx.IsCoinBase()) return 0;
+    return lotus::v2::ComputeTxFeePerSpendableOutput(
+        static_cast<uint64_t>(fee / SATOSHI),
+        std::count_if(tx.vout.begin(), tx.vout.end(), IsV2SpendableOutput));
+}
+
+std::vector<lotus::v2::P05PricedTransaction> PriceV2Block(
+    const CBlock &block, const CBlockUndo &undo, std::span<const Amount> fees,
+    const CBlockIndex &parent, const lotus::v2::VmProfile &vm_profile,
+    const lotus::v2::VmCostProfile &preparation_cost) {
+    if (parent.nHeight < 0 || !parent.phashBlock ||
+        block.hashPrevBlock != parent.GetBlockHash()) {
+        throw std::invalid_argument("V2 block pricing parent mismatch");
+    }
+    if (block.vtx.empty() || !block.vtx.front()->IsCoinBase() ||
+        fees.size() != block.vtx.size() - 1 || undo.vtxundo.size() != fees.size()) {
+        throw std::invalid_argument("V2 block prices require aligned undo and fees");
+    }
+
+    std::map<TxId, size_t> creators;
+    std::vector<uint64_t> fee_shares(block.vtx.size());
+    for (size_t i = 0; i < block.vtx.size(); ++i) {
+        const CTransaction &tx = *block.vtx[i];
+        if (tx.nVersion != 7) {
+            throw std::domain_error(
+                "P05 legacy transaction charge is unavailable");
+        }
+        if ((i != 0 && tx.IsCoinBase()) || !creators.emplace(tx.GetId(), i).second) {
+            throw std::invalid_argument(
+                "V2 block pricing transaction order or identity");
+        }
+        if (i != 0) fee_shares[i] = V2FeePerSpendableOutput(tx, fees[i - 1]);
+    }
+
+    const uint64_t height = uint64_t(parent.nHeight) + 1;
+    const auto &chain_id = GetActiveV2ChainId();
+    std::vector<lotus::v2::P05PricedTransaction> prices;
+    prices.reserve(block.vtx.size());
+    for (size_t i = 0; i < block.vtx.size(); ++i) {
+        const CTransaction &tx = *block.vtx[i];
+        std::vector<lotus::v2::Coin> resolved;
+        if (i != 0) {
+            const auto &spent = undo.vtxundo[i - 1].vprevout;
+            resolved = V2ResolvedSpendCoins(tx, spent, parent);
+            size_t spend_index = 0;
+            for (size_t j = 0; j < tx.vin.size(); ++j) {
+                const CTxIn &input = tx.vin[j];
+                if (input.nFlags == 3) continue;
+                auto &coin = resolved[spend_index++];
+                const auto creator = creators.find(input.prevout.GetTxId());
+                if (creator == creators.end()) {
+                    if (coin.creation_height == height) {
+                        throw std::invalid_argument(
+                            "V2 same-block spend has no creator");
+                    }
+                    continue;
+                }
+                const size_t creator_index = creator->second;
+                const auto &outputs = block.vtx[creator_index]->vout;
+                const auto output_index = input.prevout.GetN();
+                if (creator_index == 0 || coin.coinbase ||
+                    coin.creation_height != height ||
+                    output_index >= outputs.size() ||
+                    !IsV2SpendableOutput(outputs[output_index]) ||
+                    outputs[output_index] != spent[j].GetTxOut()) {
+                    throw std::invalid_argument(
+                        "V2 same-block spend disagrees with its creator");
+                }
+                // Outputs may have been staged before the creator was checked.
+                coin.fee_per_output = fee_shares[creator_index];
+                coin.expiration_height = lotus::v2::ComputeUtxoExpirationHeight(
+                    height, coin.coinbase, coin.fee_per_output);
+            }
+        }
+        prices.push_back(lotus::v2::PriceP05Transaction(
+            tx.ToV2Transaction(), lotus::v2::DefaultTxProfile, chain_id,
+            resolved, vm_profile, preparation_cost));
+    }
+    return prices;
 }
 } // namespace node
