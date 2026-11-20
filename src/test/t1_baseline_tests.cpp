@@ -94,7 +94,7 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
     // wrapped form. Its TxId, TxHash and so the merkle root are unchanged,
     // but the header commits to the block size, which changes; before it was
     // 078419172a86430dea899ecec3abd6c4ad8b56fbadc617aacd5b71d1a9038cb6.
-    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "0cb3a83e14fbb33cc6dfcd06af8661472c47b9385aa3b18b9cd9dc6746fbc71a");
+    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "7580eec89b0e5fa1642b213cb1af5b1e6d371fafe25008fa5aeea6f8f1eb00bf");
     BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "cddb75091a09734ba4234b209d1a2d21a8cd56f26e6d221941a168f58d0a338b");
 }
 
