@@ -7,12 +7,16 @@
 #include <arith_uint256.h>
 #include <blockindex.h>
 #include <chain.h>
+#include <coins.h>
 #include <lotus_v2/network_profile.h>
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <txmempool.h>
 #include <uint256.h>
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace node {
 namespace {
@@ -73,5 +77,47 @@ V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
         throw V2StateCacheError("V2 fee index snapshot does not match parent state root");
     }
     return GetV2FeeContext(parent, parent_state, coinbase_maturity);
+}
+
+lotus::v2::Coin ToV2Coin(const COutPoint &outpoint, const Coin &coin,
+                        uint64_t creation_parent_mtp) {
+    lotus::v2::Outpoint v2_outpoint;
+    std::copy_n(outpoint.GetTxId().begin(), v2_outpoint.tx_id.size(),
+                v2_outpoint.tx_id.begin());
+    v2_outpoint.index = outpoint.GetN();
+    return {v2_outpoint, coin.GetTxOut().ToV2Output(), coin.GetHeight(),
+            creation_parent_mtp, coin.IsCoinBase(), coin.GetFeePerOutput(),
+            coin.GetExpirationHeight()};
+}
+
+std::vector<lotus::v2::Coin>
+V2ResolvedSpendCoins(const CTransaction &tx, std::span<const Coin> spent,
+                     const CBlockIndex &parent) {
+    if (tx.nVersion != 7 || tx.IsCoinBase() || spent.size() != tx.vin.size() ||
+        parent.nHeight < 0) {
+        throw std::invalid_argument(
+            "V2 spend projection requires input-aligned coins and a candidate parent");
+    }
+    const uint64_t candidate_height = uint64_t(parent.nHeight) + 1;
+    std::vector<lotus::v2::Coin> coins;
+    coins.reserve(spent.size());
+    for (size_t i = 0; i < spent.size(); ++i) {
+        const CTxIn &input = tx.vin[i];
+        if (input.nFlags == 3) {
+            continue;
+        }
+        const Coin &coin = spent[i];
+        const uint32_t height = coin.GetHeight();
+        if (input.nFlags != 1 || coin.IsSpent() || height == MEMPOOL_HEIGHT ||
+            height > candidate_height) {
+            throw std::invalid_argument(
+                "V2 spend projection requires confirmed or same-block coins");
+        }
+        const uint64_t creation_parent_mtp = height == 0
+            ? 0
+            : uint64_t(parent.GetAncestor(height - 1)->GetMedianTimePast());
+        coins.push_back(ToV2Coin(input.prevout, coin, creation_parent_mtp));
+    }
+    return coins;
 }
 } // namespace node
