@@ -1,6 +1,8 @@
 // Copyright (c) 2026 The Lotus developers
 #include "block_cost.h"
 #include "block_wire.h"
+
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 namespace lotus::v2 {
@@ -17,32 +19,54 @@ namespace {
     Int HashCost(const Int &bytes, const BlockCostProfile &p) {
         return p.hash_base + (bytes + 64) * p.hash_byte;
     }
-    Int Tree(size_t n, const BlockCostProfile &p) {
+    struct OuterSchedule {
+        const BlockCostProfile *development;
+        uint64_t wire_byte;
+        uint64_t invocation_setup;
+        uint64_t coin_read;
+        uint64_t resolved_byte;
+        uint64_t state_key_read;
+        Int path_match;
+        uint64_t mint_lookup;
+
+        Int HashCharge(const Int &bytes) const {
+            if (development) return HashCost(bytes, *development);
+            // Frozen BLAKE3 charge: 64 tag bytes and one CU per 64-byte block.
+            return (bytes + 64 + 63) / 64;
+        }
+
+        Int AssetRecords(const Int &records, size_t spends) const {
+            if (development)
+                return (records * records + records + spends) *
+                       development->asset_comparison;
+            return records + spends;
+        }
+    };
+
+    Int Tree(size_t n, const OuterSchedule &schedule) {
         // At most 2*n internal digests, even with odd-layer padding; empty root
         // and single-leaf cases are conservatively charged as well.
-        return Int(2) * std::max<size_t>(n, 1) * HashCost(66, p);
+        return Int(2) * std::max<size_t>(n, 1) * schedule.HashCharge(66);
     }
     uint64_t Narrow(const Int &v) {
         Require(v >= 0 && v <= std::numeric_limits<uint64_t>::max(),
                 "transaction linear cost width");
         return v.convert_to<uint64_t>();
     }
-    Int StateKey(const Coin &coin, const BlockCostProfile &p) {
+    Int StateKey(const Coin &coin, const OuterSchedule &schedule) {
         std::vector<uint8_t> raw;
         Require(EncodeCoin(coin, raw), "cost coin encoding");
-        return HashCost(36, p) +
-               HashCost(1 + 32 + CompactSizeWidth(raw.size()) + raw.size(), p) +
-               Int(27) * HashCost(67, p);
+        return schedule.state_key_read + schedule.HashCharge(36) +
+               schedule.HashCharge(33 + CompactSizeWidth(raw.size()) +
+                                   raw.size()) +
+               Int(27) * schedule.HashCharge(67);
     }
-} // namespace
-TransactionCosts AuthenticatedTransactionCostsResolved(const Transaction &tx,
-                                               const TxProfile &profile,
-                                               const std::vector<Coin> &resolved_spends,
-                                               uint64_t height, uint64_t mtp,
-                                               VmCostUnits invocation,
-                                               const BlockCostProfile &p,
-                                               const uint64_t *precomputed_wire_bytes) {
-    Profile(p);
+
+uint64_t TransactionLinearCost(
+    const Transaction &tx, const TxProfile &profile,
+    const std::vector<Coin> &resolved_spends, uint64_t height, uint64_t mtp,
+    VmCostUnits invocation, const OuterSchedule &schedule,
+    const uint64_t *precomputed_wire_bytes) {
     std::string error;
     Int total = 0;
     if (precomputed_wire_bytes != nullptr) {
@@ -58,21 +82,22 @@ TransactionCosts AuthenticatedTransactionCostsResolved(const Transaction &tx,
     Int vm = static_cast<uint64_t>(invocation >> 64);
     vm <<= 64;
     vm += static_cast<uint64_t>(invocation);
+    total *= schedule.wire_byte;
     total += vm;
     // All identity and signing commitments are charged even when cached/lazy.
-    total += 2 * HashCost(112, p);
+    total += 2 * schedule.HashCharge(112);
     size_t spends = 0;
     for (const auto &input : tx.inputs) {
         std::vector<uint8_t> core, full;
         Require(EncodeInputCore(input, profile, core, error) &&
                     EncodeInputFull(input, profile, full, error),
                 "cost input encoding");
-        total += HashCost(core.size(), p) + HashCost(full.size(), p);
+        total += schedule.HashCharge(core.size()) + schedule.HashCharge(full.size());
         for (const auto &w : input.witnesses)
-            total += HashCost(1 + CompactSizeWidth(w.script.size()) +
-                                  w.script.size(),
-                              p) +
-                     Int(w.siblings.size()) * HashCost(65, p);
+            total += schedule.invocation_setup +
+                     schedule.HashCharge(1 + CompactSizeWidth(w.script.size()) +
+                                   w.script.size()) +
+                     Int(w.siblings.size()) * schedule.HashCharge(65);
         if (input.flags == 1) {
             Require(spends < resolved_spends.size(), "cost unresolved coin");
             const Coin &coin_record = resolved_spends[spends++];
@@ -82,27 +107,25 @@ TransactionCosts AuthenticatedTransactionCostsResolved(const Transaction &tx,
             Require(EncodeCoinOutput(coin_record.output, output, error) &&
                         EncodeCoin(coin_record, coin),
                     "cost resolved encoding");
-            total += Int(coin.size()) * p.resolve_byte;
-            total +=
-                HashCost(CompactSizeWidth(output.size()) + output.size(), p);
-            total += HashCost(core.size() + CompactSizeWidth(output.size()) +
-                                  output.size(),
-                              p);
-            // Path selection and matching is bounded by the frozen 16x16 caps.
-            total += Int(256) * p.asset_comparison;
-            total += StateKey(coin_record, p);
+            total += schedule.coin_read +
+                     Int(coin.size()) * schedule.resolved_byte;
+            const size_t framed_output =
+                CompactSizeWidth(output.size()) + output.size();
+            total += schedule.HashCharge(framed_output) +
+                     schedule.HashCharge(core.size() + framed_output);
+            total += schedule.path_match + StateKey(coin_record, schedule);
         } else if (input.flags == 3)
-            total += HashCost(0, p); // absent resolved CoinEntry
+            total += schedule.HashCharge(0) + schedule.mint_lookup;
     }
     Require(spends == resolved_spends.size(), "cost extra resolved coin");
     const bool coinbase = tx.inputs.front().flags == 2;
-    total += (coinbase ? 2 : 3) * Tree(tx.inputs.size(), p) +
-             Tree(tx.outputs.size(), p);
+    total += (coinbase ? 2 : 3) * Tree(tx.inputs.size(), schedule) +
+             Tree(tx.outputs.size(), schedule);
     for (size_t j = 0; j < tx.outputs.size(); ++j) {
         const auto &output = tx.outputs[j];
         std::vector<uint8_t> bytes;
         Require(EncodeOutput(output, bytes, error), "cost output encoding");
-        total += HashCost(CompactSizeWidth(bytes.size()) + bytes.size(), p);
+        total += schedule.HashCharge(CompactSizeWidth(bytes.size()) + bytes.size());
         if (!output.IsBurn()) {
             Coin coin;
             coin.output = output;
@@ -110,15 +133,47 @@ TransactionCosts AuthenticatedTransactionCostsResolved(const Transaction &tx,
             coin.creation_height = height;
             coin.creation_parent_mtp = mtp;
             coin.coinbase = tx.inputs.front().flags == 2;
-            total += StateKey(coin, p);
+            total += StateKey(coin, schedule);
         }
     }
-    // Covers native/token additions, ordered asset-map/mint/path lookups and
-    // comparisons. Deliberately conservative development cost, not calibration.
-    Int records = tx.inputs.size() + tx.outputs.size();
-    total += (records * records + records + spends) * p.asset_comparison;
-    uint64_t result = Narrow(total);
+    // Native/token additions and asset-map records are charged once.
+    total += schedule.AssetRecords(Int(tx.inputs.size()) + tx.outputs.size(),
+                                   spends);
+    return Narrow(total);
+}
+} // namespace
+
+TransactionCosts AuthenticatedTransactionCostsResolved(
+    const Transaction &tx, const TxProfile &profile,
+    const std::vector<Coin> &resolved_spends, uint64_t height, uint64_t mtp,
+    VmCostUnits invocation, const BlockCostProfile &p,
+    const uint64_t *precomputed_wire_bytes) {
+    Profile(p);
+    const OuterSchedule schedule{&p, 1, 0, 0, p.resolve_byte, 0,
+                                 Int(256) * p.asset_comparison, 0};
+    const auto result = TransactionLinearCost(
+        tx, profile, resolved_spends, height, mtp, invocation, schedule,
+        precomputed_wire_bytes);
     return {result, result};
+}
+
+uint64_t P05TransactionLinearCost(
+    const Transaction &tx, const TxProfile &profile,
+    const std::vector<Coin> &resolved_spends, P05InvocationCost invocation,
+    const uint64_t *precomputed_wire_bytes) {
+    const OuterSchedule schedule{/*development=*/nullptr,
+                                 /*wire_byte=*/2,
+                                 /*invocation_setup=*/6,
+                                 /*coin_read=*/64,
+                                 /*resolved_byte=*/1,
+                                 /*state_key_read=*/64,
+                                 /*path_match=*/2,
+                                 /*mint_lookup=*/2};
+    // All created-coin metadata has fixed width. Prices depend on output
+    // shape, not on a hypothetical block height or median time.
+    return TransactionLinearCost(tx, profile, resolved_spends, 0, 0,
+                                 invocation.script_and_bridge, schedule,
+                                 precomputed_wire_bytes);
 }
 TransactionCosts AuthenticatedTransactionCosts(
     const Transaction &tx, const TxProfile &profile,
@@ -149,4 +204,5 @@ MonetaryInteger AuthenticatedEnvelopeCost(uint64_t frames, uint32_t count,
     Require(cost < (Int(1) << 128), "envelope cost width");
     return cost;
 }
+
 } // namespace lotus::v2
