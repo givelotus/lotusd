@@ -2,6 +2,9 @@
 #ifndef LOTUS_V2_BLOCK_COST_H
 #define LOTUS_V2_BLOCK_COST_H
 #include "monetary.h"
+
+#include <span>
+
 namespace lotus::v2 {
 // Explicit development schedule, never launch defaults. Hash charges reserve
 // 64 domain bytes per digest, plus base and payload bytes. State update charges
@@ -59,5 +62,22 @@ uint64_t P05TransactionLinearCost(
     const uint64_t *precomputed_wire_bytes = nullptr);
 
 MonetaryInteger P05EnvelopeCost(uint64_t frame_prefix_bytes, uint32_t count);
+
+struct P05PricedTransaction {
+    uint64_t serialized_bytes;
+    TransactionCosts linear_costs;
+};
+
+struct P05BlockCosts {
+    uint64_t frame_prefix_bytes;
+    uint64_t account_cost;
+    uint64_t enforce_cost;
+    uint64_t enforce_own_cost;
+};
+
+// Aggregate checked transaction prices in block order, with coinbase first.
+P05BlockCosts ComputeP05BlockCosts(
+    std::span<const P05PricedTransaction> transactions,
+    const MonetaryProfile &profile);
 } // namespace lotus::v2
 #endif
