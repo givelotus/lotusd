@@ -367,7 +367,7 @@ CandidateCheckResult VerifyOrdinaryUncached(
             return CandidateCheckResult::Invalid;
         }
         const Wide byte_floor = byte_numerator / 1000;
-        if ((profile.byte_fee_check == OrdinaryByteFeeCheck::Fixed &&
+        if ((profile.byte_fee_check != OrdinaryByteFeeCheck::Deferred &&
              native_fee < byte_floor) ||
             native_fee < token_floor) {
             error = "native fee below byte or token-output floor";
