@@ -38,7 +38,7 @@ uint32_t GetNextWorkRequired(const CBlockIndex *pindexPrev,
     // minimum-difficulty exception on any network.
     const CBlockIndex *genesis = pindexPrev->GetAncestor(0);
     assert(genesis != nullptr);
-    const lotus::v2::AsertInteger pow_limit{"0x" + params.powLimit.GetHex()};
+    const lotus::v2::AsertInteger pow_limit{"0x" + params.powLimit.GetNumericHex()};
     const auto genesis_target =
         lotus::v2::DecodeCompactTarget(genesis->nBits, pow_limit);
     assert(genesis_target);

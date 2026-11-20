@@ -39,9 +39,9 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff96739339917afe"
+GENESIS_BLOCK_HASH = "fe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0a1fd031af7419"
 GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d00000200000000000000020000003e0100000000000000000000000000006b15cfe4630e9efc6c2bfcbc584c1f1a635a69500204fc4d3293bd11a1ed6bd859f93977bc549d8581018c8d1ad2b89c0b460f15e6da026ea804d4ba0038c1b3"
-GENESIS_CB_TXID = "86a7223ab145068e7ace7af35520777a74c6c9ad46c6df0134a196fc8709ed78"
+GENESIS_CB_TXID = "78ed0987fc96a13401dfc646adc9c6747a772055f37ace7a8e0645b13a22a786"
 GENESIS_CB_PK = (
     "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38"
     "c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"
@@ -109,7 +109,10 @@ def create_block(
 
 
 def make_conform_to_ctor(block: CBlock):
-    block.vtx = [block.vtx[0]] + sorted(block.vtx[1:], key=lambda tx: tx.txid_hex)
+    # The node orders transactions by TxID read as a little-endian number.
+    block.vtx = [block.vtx[0]] + sorted(
+        block.vtx[1:], key=lambda tx: bytes.fromhex(tx.txid_hex)[::-1]
+    )
 
 
 def script_BIP34_coinbase_height(height: int) -> CScript:

@@ -46,7 +46,7 @@ CMutableTransaction LegacyFixture() {
     CMutableTransaction mtx;
     mtx.nVersion = 2;
     mtx.vin.emplace_back(
-        COutPoint(TxId(uint256S("0000000000000000000000000000000000000000000"
+        COutPoint(TxId(NumericUint256S("0000000000000000000000000000000000000000000"
                                 "000000000000000000001")),
                   1),
         CScript() << std::vector<uint8_t>(72, 0x30)
@@ -92,16 +92,67 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
                                           << genesis.hashMerkleRoot.GetHex());
     // The coinbase is a version 7 transaction whose only output is a burn
     // over the classic genesis script.
-    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff96739339917afe");
-    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "d86beda111bd93324dfc040250695a631a1f4c58bcfc2b6cfc9e0e63e4cf156b");
+    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "fe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0a1fd031af7419");
+    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "6b15cfe4630e9efc6c2bfcbc584c1f1a635a69500204fc4d3293bd11a1ed6bd8");
+}
+
+BOOST_AUTO_TEST_CASE(placeholder_genesis_wires) {
+    // The temporary genesis blocks predate the RPC display change. These
+    // vectors reconstruct their original wire bytes, including the V1
+    // anchor as it was decoded before the change.
+    struct Fixture {
+        ChainType chain;
+        const char *anchor;
+        const char *coinbase_id;
+        const char *coinbase_hash;
+        const char *block_id;
+        const char *wire_hash;
+    };
+    const Fixture fixtures[] = {
+        {ChainType::MAIN,
+         "70f458d989ac4e4bd1d51fdd4a84e683e14d3d9d917eee58de0cbc0a00000000",
+         "06044233cdc50df24700416f5120028e22e0a215bd7a56f4dea90cfa98f92acd",
+         "f1d0c47ee1e7cdf9d1bfbe7921e03d80003fa46d808c36f55b1008a8016a621e",
+         "4460bed52366538fefcd88b1999f19e44f391f062710b4211eb5e7e796efd390",
+         "4e9694de5feb257e98203fd4d582ec5c506dbfe907fe013e88a6315bc567ee8e"},
+        {ChainType::TESTNET,
+         "d1baa78cd198970614a77a8e026b7e0da1cd9a4bd2e9aa33966c0a0800000000",
+         "3d8ab34b7d2c24272fdeb0dda576f3639f267f2fbe81696b489d90ae8638d1c0",
+         "d37c58cbf7c41325fc436ea738e1e9c85d99bd27294888f1ed95316728376082",
+         "ca975b1bc94f0fe562e328c72afc71db85d0806031e0e88edcb1a2f7655677e8",
+         "d76f5850d9aa8c4d57b732975948e0c3f0fc7453b9f1d8ff6757f9ed769cbd32"},
+    };
+    constexpr char LEGACY_TX_ID[] =
+        "aab0549a364feb0ed0cf49eaea8fc7b2d1dcaad866e76f4e1a18b11e2bfd46dd";
+
+    for (const auto &fixture : fixtures) {
+        const auto params = CreateChainParams(*m_node.args, fixture.chain);
+        const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+        const auto &genesis = params->GenesisBlock();
+        BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 2);
+        BOOST_REQUIRE_EQUAL(genesis.vtx[0]->vin.size(), 1);
+        const auto &coinbase_data = genesis.vtx[0]->vin[0].vCoinbaseData;
+        BOOST_REQUIRE_GE(coinbase_data.size(), 33);
+        BOOST_CHECK_EQUAL(coinbase_data[coinbase_data.size() - 33], 32);
+        BOOST_CHECK_EQUAL(HexStr(Span{coinbase_data}.last(32)), fixture.anchor);
+        BOOST_CHECK_EQUAL(genesis.vtx[0]->GetId().GetHex(), fixture.coinbase_id);
+        BOOST_CHECK_EQUAL(genesis.vtx[0]->GetHash().GetHex(), fixture.coinbase_hash);
+        BOOST_CHECK_EQUAL(genesis.vtx[1]->GetId().GetHex(), LEGACY_TX_ID);
+        BOOST_CHECK_EQUAL(genesis.vtx[1]->GetHash().GetHex(), LEGACY_TX_ID);
+        BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), fixture.block_id);
+
+        DataStream wire{};
+        wire << genesis;
+        BOOST_CHECK_EQUAL(Hash(wire).GetHex(), fixture.wire_hash);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(pure_v7_identities) {
     const CTransaction tx(CMutableTransaction::FromV2Transaction(PureV7Fixture()));
     BOOST_TEST_MESSAGE("v7 txid " << tx.GetId().GetHex() << " txhash "
                                   << tx.GetHash().GetHex());
-    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "de22c4a6b33f539a56a5f6c4edfa74ccc6a56f0639e8f8b520be511b61f9e442");
-    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "8c9ea1119c2f9cb5d80c99647d4589124fd4bf6bdf7461629f4777f3c52c348c");
+    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "42e4f9611b51be20b5f8e839066fa5c6cc74faedc4f6a5569a533fb3a6c422de");
+    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "8c342cc5f377479f626174df6bbfd44f1289457d64990cd8b59c2f9c11a19e8c");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {
@@ -115,7 +166,7 @@ BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {
     DataStream node_bytes{};
     node_bytes << mtx;
     BOOST_CHECK_EQUAL(HexStr(node_bytes), kLegacyBytes);
-    BOOST_CHECK_EQUAL(sha256d.GetHex(), "1a9706df1ec40d24c122884a6b651d541a247a71f150691ad2dda1ddd532c368");
+    BOOST_CHECK_EQUAL(sha256d.GetHex(), "68c332d5dda1ddd21a6950f1717a241a541d656b4a8822c1240dc41edf06971a");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_state_coin_encoding) {
