@@ -5,7 +5,9 @@
 
 import concurrent.futures
 import os
+from pathlib import Path
 
+from test_framework.messages import CBlockHeader
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -73,6 +75,84 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         for i in range(3):
             self.restart_node(i, extra_args=["-fastprune", "-prune=1"])
 
+    def block_files(self, node):
+        return sorted((Path(node.datadir) / self.chain / "blocks").glob("blk*.dat"))
+
+    def detect_block_record_format(self, node):
+        genesis = bytes.fromhex(node.getblock(node.getblockhash(0), 0))
+        with self.block_files(node)[0].open("rb") as block_file:
+            first_record = block_file.read(12 + len(genesis))
+        self.block_file_magic = first_record[:4]
+        # Match the whole genesis payload because its first bytes may be zero.
+        widths = [
+            width for width in (4, 8)
+            if int.from_bytes(first_record[4:4 + width], "little") == len(genesis)
+            and first_record[4 + width:4 + width + len(genesis)] == genesis
+        ]
+        assert len(widths) == 1, "Unrecognized genesis disk frame"
+        self.block_file_length_width = widths[0]
+
+    def block_file_ranges(self, node):
+        ranges = {}
+        for path in self.block_files(node):
+            heights = []
+            with path.open("rb") as block_file:
+                file_size = os.fstat(block_file.fileno()).st_size
+                while magic := block_file.read(4):
+                    if magic == bytes(4):  # End of records in a preallocated file.
+                        assert not any(block_file.read()), path
+                        break
+                    assert_equal(magic, self.block_file_magic)
+                    length = block_file.read(self.block_file_length_width)
+                    assert_equal(len(length), self.block_file_length_width)
+                    size = int.from_bytes(length, "little")
+                    next_record = block_file.tell() + size
+                    assert next_record <= file_size, path
+                    header = CBlockHeader()
+                    header.deserialize(block_file)
+                    assert block_file.tell() <= next_record, path
+                    assert_equal(header.nSize, size)
+                    heights.append(header.nHeight)
+                    block_file.seek(next_record)
+            assert heights, path
+            assert_equal(heights, list(range(heights[0], heights[-1] + 1)))
+            ranges[path] = (heights[0], heights[-1])
+        ordered = list(ranges.values())
+        for (_, last), (first, _) in zip(ordered, ordered[1:]):
+            assert_equal(last + 1, first)
+        assert ordered
+        assert_equal(ordered[-1][1], node.getblockcount())
+        return ranges
+
+    def prune(self, node, request_height, *, earliest_retained=None, above=None):
+        ranges = self.block_file_ranges(node)
+        # Manual height pruning still keeps the last 288 blocks.
+        limit = min(request_height, node.getblockcount() - 288)
+        removed = {path for path, (_, last) in ranges.items() if last <= limit}
+        retained = [path for path in ranges if path not in removed]
+        assert removed and retained
+        expected_height = max(ranges[path][1] for path in removed)
+        assert_equal(ranges[retained[0]][0], expected_height + 1)
+        if earliest_retained is not None:
+            assert_equal(expected_height + 1, earliest_retained)
+        if above is not None:
+            assert_greater_than(expected_height, above)
+        assert_equal(node.pruneblockchain(request_height), expected_height)
+        assert_equal(self.block_files(node), retained)
+
+    def advance_indices_to_next_file(self):
+        node = self.nodes[0]
+        last_file = self.block_files(node)[-1]
+        for height in range(node.getblockcount() + 1, 1001):
+            self.generate(node, 1)
+            if self.block_files(node)[-1] != last_file:
+                self.sync_index(height=height)
+                for indexed_node in self.nodes[:3]:
+                    last_range = list(self.block_file_ranges(indexed_node).values())[-1]
+                    assert_equal(last_range[0], height)
+                return height
+        raise AssertionError("No block-file rollover before the next pruning cutoff")
+
     def run_test(self):
         filter_nodes = [self.nodes[0], self.nodes[2]]
         stats_nodes = [self.nodes[1], self.nodes[2]]
@@ -91,17 +171,12 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
 
         self.generate(self.nodes[0], 500)
         self.sync_index(height=700)
+        self.detect_block_record_format(self.nodes[0])
 
         self.log.info("prune some blocks")
         for node in self.nodes[:2]:
             with node.assert_debug_log(["limited pruning to height 689"]):
-                pruneheight_new = node.pruneblockchain(400)
-                # the prune heights used here and below are magic numbers that are determined by the
-                # thresholds at which block files wrap, so they depend on disk serialization and default block file size.
-                # The difference in number of blocks per block file between
-                # Bitcoin ABC and Bitcoin Core is caused by additional witness
-                # data in coinbase transactions for core.
-                assert_equal(pruneheight_new, 345)
+                self.prune(node, 400)
 
         self.log.info(
             "check if we can access the tips blockfilter and coinstats when we have pruned some blocks"
@@ -125,10 +200,8 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
                 "muhash"
             ]
 
-        # mine and sync index up to a height that will later be the pruneheight
-        self.generate(node, 338)
-        # Backport note: 3 blk?????.dat file with 346 blocks each makes 1038.
-        self.sync_index(height=1038)
+        # Keep the file containing the persisted index cursor at the next prune.
+        cursor_height = self.advance_indices_to_next_file()
 
         self.restart_without_indices()
 
@@ -142,16 +215,14 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
                 -8, msg, node.gettxoutsetinfo, "muhash", height_hash
             )
 
-        # Up to height 1038 + 462 = 1500
-        self.generate(self.nodes[0], 462)
+        # Advance to height 1500 with the indices disabled.
+        self.generate(self.nodes[0], 1500 - cursor_height)
 
         self.log.info(
-            "prune exactly up to the indices best blocks while the indices are disabled"
+            "prune up to the block before the indices' best blocks while the indices are disabled"
         )
         for i in range(3):
-            pruneheight_2 = self.nodes[i].pruneblockchain(1000)
-            # 2 * 346 - 1 = 691 blocks
-            assert_equal(pruneheight_2, 691)
+            self.prune(self.nodes[i], 1000, earliest_retained=cursor_height)
             # Restart the nodes again with the indices activated
             self.restart_node(i, extra_args=self.extra_args[i])
 
@@ -167,8 +238,7 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 1000)
 
         for i in range(3):
-            pruneheight_3 = self.nodes[i].pruneblockchain(2000)
-            assert_greater_than(pruneheight_3, pruneheight_2)
+            self.prune(self.nodes[i], 2000, above=1500)
             self.stop_node(i)
 
         self.log.info(
@@ -194,8 +264,7 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
 
         for node in self.nodes[:2]:
             with node.assert_debug_log(["limited pruning to height 2489"]):
-                pruneheight_new = node.pruneblockchain(2500)
-                assert_equal(pruneheight_new, 6 * 346 - 1)
+                self.prune(node, 2500)
 
         self.log.info(
             "ensure that prune locks don't prevent indices from failing in a reorg scenario"

@@ -54,6 +54,14 @@ std::string EncodeHexTx(const CTransaction &tx);
 std::string SighashToStr(uint8_t sighash_type);
 void ScriptPubKeyToUniv(const CScript &scriptPubKey, UniValue &out,
                         bool fIncludeHex);
+/**
+ * Describe an output's scriptPubKey. A legacy output is described by its
+ * script. A V2 output's scriptPubKey is its wire encoding, not a script: its
+ * type is "native" for a spendable native output (no HAS_TOKEN, no IS_BURN),
+ * "token" for a token output (HAS_TOKEN) and "burn" for a burn output
+ * (IS_BURN). Its lock is an opaque branch root, so it has no address.
+ */
+void ScriptPubKeyToUniv(const CTxOut &txout, UniValue &out, bool fIncludeHex);
 void ScriptToUniv(const CScript &script, UniValue &out, bool include_address);
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex = true,

@@ -88,6 +88,15 @@ pub fn sign_command(
                 anyhow::anyhow!("Failed to create proof builder: {}", e)
             })?;
 
+            // Add the treasury vote
+            for payout in &unsigned_proof.treasurypayouts {
+                let script = hex::decode(&payout.script)
+                    .with_context(|| "Invalid treasury payout script hex")?;
+                proof_builder
+                    .add_treasury_payout(&script, payout.weight)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+            }
+
             // Add signed stakes to the proof builder (preserve existing
             // signatures)
             for stake_config in &unsigned_proof.stakes {
