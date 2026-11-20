@@ -28,11 +28,11 @@ class ChronikBlockTest(BitcoinTestFramework):
         node = self.nodes[0]
         chronik = node.get_chronik_client()
 
-        from test_framework.chronik.client import pb
+        from test_framework.chronik.client import legacy_hash_hex, pb
 
         expected_genesis_block = pb.Block(
             block_info=pb.BlockInfo(
-                hash=bytes.fromhex(GENESIS_BLOCK_HASH)[::-1],
+                hash=bytes.fromhex(GENESIS_BLOCK_HASH),
                 prev_hash=bytes(32),
                 height=0,
                 n_bits=0x207FFFFF,
@@ -84,8 +84,8 @@ class ChronikBlockTest(BitcoinTestFramework):
             proto_block = chronik.block(i).ok()
             expected_proto = pb.Block(
                 block_info=pb.BlockInfo(
-                    hash=bytes.fromhex(block_hashes[i])[::-1],
-                    prev_hash=bytes.fromhex(block_hashes[i - 1])[::-1],
+                    hash=bytes.fromhex(block_hashes[i]),
+                    prev_hash=bytes.fromhex(block_hashes[i - 1]),
                     height=i,
                     n_bits=0x207FFFFF,
                     timestamp=proto_block.block_info.timestamp,
@@ -115,7 +115,7 @@ class ChronikBlockTest(BitcoinTestFramework):
             assert_equal(chronik.block(i).err(404).msg, f"404: Block not found: {i}")
             assert_equal(
                 chronik.block(block_hashes[i]).err(404).msg,
-                f"404: Block not found: {block_hashes[i]}",
+                f"404: Block not found: {legacy_hash_hex(block_hashes[i])}",
             )
         # Previous blocks are still fine
         for i in range(0, 50):
@@ -130,8 +130,8 @@ class ChronikBlockTest(BitcoinTestFramework):
             proto_block,
             pb.Block(
                 block_info=pb.BlockInfo(
-                    hash=bytes.fromhex(fork_hash)[::-1],
-                    prev_hash=bytes.fromhex(block_hashes[49])[::-1],
+                    hash=bytes.fromhex(fork_hash),
+                    prev_hash=bytes.fromhex(block_hashes[49]),
                     height=50,
                     n_bits=0x207FFFFF,
                     timestamp=proto_block.block_info.timestamp,

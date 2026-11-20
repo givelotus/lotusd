@@ -195,7 +195,7 @@ ChainstateLoadResult LoadChainstate(ChainstateManager &chainman,
             BCLog::ALL, "chainstate_minimum_work_below_default",
             "Warning: nMinimumChainWork set below default value of {expected_minimum_chain_work_hex}")
             .Field(BCLog::LogField::ExpectedMinimumChainWorkHex,
-                   chainman.GetConsensus().nMinimumChainWork.GetHex());
+                   chainman.GetConsensus().nMinimumChainWork.GetNumericHex());
     }
     if (chainman.m_blockman.GetPruneTarget() ==
         BlockManager::PRUNE_TARGET_MANUAL) {

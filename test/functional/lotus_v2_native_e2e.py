@@ -455,7 +455,7 @@ def main():
         assert len(unspent) >= 3, "Expected at least 3 mature coinbase UTXOs"
 
         def fund_v2_output(utxo, branch_root: bytes, amount_sats: int) -> tuple:
-            txid_le = bytes.fromhex(utxo["txid"])[::-1]
+            txid_le = bytes.fromhex(utxo["txid"])
             vout_n = int(utxo["vout"])
             in_sats = int(round(float(utxo["amount"]) * 100))
             change_sats = in_sats - amount_sats - 2000
@@ -527,10 +527,10 @@ def main():
             bigint_b_32,
         ]
         bad_txin_0 = ser_v2_spend_input(
-            bytes.fromhex(fund_txid_1)[::-1], fund_vout_1, combined_script, bad_args
+            bytes.fromhex(fund_txid_1), fund_vout_1, combined_script, bad_args
         )
         bad_txin_1 = ser_v2_spend_input(
-            bytes.fromhex(fund_txid_2)[::-1], fund_vout_2, combined_script, bad_args
+            bytes.fromhex(fund_txid_2), fund_vout_2, combined_script, bad_args
         )
         introspect_out_val = fund_val_1 + fund_val_2 - 2000
         txout_0 = ser_v2_output(introspect_out_val, op1_root)
@@ -561,10 +561,10 @@ def main():
             bigint_b_32,
         ]
         good_txin_0 = ser_v2_spend_input(
-            bytes.fromhex(fund_txid_1)[::-1], fund_vout_1, combined_script, good_args
+            bytes.fromhex(fund_txid_1), fund_vout_1, combined_script, good_args
         )
         good_txin_1 = ser_v2_spend_input(
-            bytes.fromhex(fund_txid_2)[::-1], fund_vout_2, combined_script, good_args
+            bytes.fromhex(fund_txid_2), fund_vout_2, combined_script, good_args
         )
         good_v7_hex = build_v7_tx([good_txin_0, good_txin_1], [txout_0])
         v7_introspect_txid = nodes[1].send_and_get_txid(good_v7_hex)
@@ -599,7 +599,7 @@ def main():
 
         # Input 0: spend the funded op1_root XPI UTXO (fund_txid_3:0)
         mint_txin_0 = ser_v2_spend_input(
-            bytes.fromhex(fund_txid_3)[::-1], fund_vout_3, op1_script
+            bytes.fromhex(fund_txid_3), fund_vout_3, op1_script
         )
         # Input 1: token mint pseudo-input (nFlags == 3) with prev_txid == token_id_le
         mint_txin_1 = ser_v2_mint_input(token_id_le, mint_script)
@@ -635,10 +635,10 @@ def main():
         # Now spend the minted token output (v7_mint_txid:0) AND the XPI change output (v7_mint_txid:1)
         # in a V2 v7 Token Transfer transaction, splitting 777,000 tokens into 500,000 + 277,000.
         transfer_txin_0 = ser_v2_spend_input(
-            bytes.fromhex(v7_mint_txid)[::-1], 0, op1_script
+            bytes.fromhex(v7_mint_txid), 0, op1_script
         )
         transfer_txin_1 = ser_v2_spend_input(
-            bytes.fromhex(v7_mint_txid)[::-1], 1, op1_script
+            bytes.fromhex(v7_mint_txid), 1, op1_script
         )
         transfer_txout_0 = ser_v2_output(
             value=500_000,
@@ -682,7 +682,7 @@ def main():
             "=== [5/6] Verifying Live In-Process Chronik HTTP Indexing Across All 3 Nodes ==="
         )
         tip_hash_hex = nodes[0].rpc("getblockhash", 109)
-        tip_hash_le = bytes.fromhex(tip_hash_hex)[::-1]
+        tip_hash_le = bytes.fromhex(tip_hash_hex)
 
         for node in nodes:
             # 1. /blockchain-info must contain tip_hash_le and height 109 (varint 0x10 0x6d)
@@ -700,14 +700,14 @@ def main():
                 f"Node {node.idx} Chronik /block/{tip_hash_hex} missing block hash"
             )
             blk_txs_pb = node.chronik_get(f"/block-txs/{tip_hash_hex}")
-            assert bytes.fromhex(v7_transfer_txid)[::-1] in blk_txs_pb, (
+            assert bytes.fromhex(v7_transfer_txid) in blk_txs_pb, (
                 f"Node {node.idx} Chronik /block-txs/{tip_hash_hex} missing transfer txid"
             )
 
             # 3. /tx/<txid> for all three V2 v7 transactions (introspect, mint, transfer)
             for txid_hex in [v7_introspect_txid, v7_mint_txid, v7_transfer_txid]:
                 tx_pb = node.chronik_get(f"/tx/{txid_hex}")
-                assert bytes.fromhex(txid_hex)[::-1] in tx_pb, (
+                assert bytes.fromhex(txid_hex) in tx_pb, (
                     f"Node {node.idx} Chronik /tx/{txid_hex} missing txid bytes"
                 )
                 assert op1_root in tx_pb, (
@@ -737,7 +737,7 @@ def main():
             assert exp_blocks["data"]["items"][0]["block_id"] == tip_wire_hex
 
             for txid_hex in [v7_introspect_txid, v7_mint_txid, v7_transfer_txid]:
-                wire_txid = bytes.fromhex(txid_hex)[::-1].hex()
+                wire_txid = bytes.fromhex(txid_hex).hex()
                 exp_tx = node.chronik_get_json(
                     f"/v2/explorer/v1/transactions/by-id/{wire_txid}"
                 )
@@ -777,7 +777,7 @@ def main():
 
         # Spend the first output of v7_introspect_txid after restart
         post_restart_txin = ser_v2_spend_input(
-            bytes.fromhex(v7_introspect_txid)[::-1], 0, op1_script
+            bytes.fromhex(v7_introspect_txid), 0, op1_script
         )
         post_restart_txout = ser_v2_output(
             value=introspect_out_val - 2000,
@@ -793,12 +793,12 @@ def main():
         )
 
         tip_110_hex = nodes[0].rpc("getblockhash", 110)
-        tip_110_wire_hex = bytes.fromhex(tip_110_hex)[::-1].hex()
-        post_restart_wire_txid = bytes.fromhex(post_restart_txid)[::-1].hex()
+        tip_110_wire_hex = bytes.fromhex(tip_110_hex).hex()
+        post_restart_wire_txid = bytes.fromhex(post_restart_txid).hex()
         for node in nodes:
             assert node.rpc("getblockhash", 110) == tip_110_hex
             tx_pb = node.chronik_get(f"/tx/{post_restart_txid}")
-            assert bytes.fromhex(post_restart_txid)[::-1] in tx_pb
+            assert bytes.fromhex(post_restart_txid) in tx_pb
             exp_st = node.chronik_get_json("/v2/explorer/v1/status")
             assert exp_st["ready"] is True
             assert exp_st["indexed_anchor"]["height"] == "110"

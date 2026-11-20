@@ -20,7 +20,11 @@ from test_framework.hash import hash160
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_EQUAL, OP_HASH160, OP_RESERVED, OP_RETURN, CScript
-from test_framework.util import assert_equal, chronik_sub_lokad_id
+from test_framework.util import (
+    assert_equal,
+    chronik_sub_lokad_id,
+    hash_numeric_sort_key,
+)
 
 
 class ChronikLokadIdGroup(SetupFramework):
@@ -82,7 +86,7 @@ class ChronikLokadIdGroup(SetupFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid)[::-1],
+                    txid=bytes.fromhex(txid),
                 )
             )
 
@@ -137,7 +141,9 @@ class ChronikLokadIdGroup(SetupFramework):
         # Mine tx0, tx1, tx2
         blockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_P2SH_OP_TRUE)[0]
         assert_equal(node.getblockcount(), 102)
-        for txid in sorted([tx0.txid_hex, tx1.txid_hex, tx2.txid_hex]):
+        for txid in sorted(
+            [tx0.txid_hex, tx1.txid_hex, tx2.txid_hex], key=hash_numeric_sort_key
+        ):
             assert_equal(ws1.recv(), ws_msg(txid, pb.TX_CONFIRMED))
         assert_equal(ws2.recv(), ws_msg(tx1.txid_hex, pb.TX_CONFIRMED))
         yield True
