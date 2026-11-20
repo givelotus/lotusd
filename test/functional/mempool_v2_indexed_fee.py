@@ -4,7 +4,12 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Apply the indexed fee to native relay through all mempool entry points."""
 
-from test_framework.messages import COutPoint, lotus_v2_branch_leaf, uint256_from_str
+from test_framework.messages import (
+    COutPoint,
+    lotus_v2_branch_leaf,
+    lotus_v2_compute_tx_identities,
+    uint256_from_str,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.v7tx import new_v7_tx, regtest_native_address, v2_txout, v7_input
@@ -64,6 +69,12 @@ class V2IndexedFeeRelayTest(BitcoinTestFramework):
             assert_equal(result["reject-reason"], "bad-txns-fee-floor")
             return
 
+        config = node.getchainconfig()
+        chain_id = bytes.fromhex(config["chain"]["chainid"])
+
+        def digest(tx):
+            return lotus_v2_compute_tx_identities(tx, chain_id)[0]
+
         quote = node.getv2requiredfee(free)
         required = int(quote["required_fee_atoms"])
         floor = int(quote["consensus_fee_floor_atoms"])
@@ -72,7 +83,7 @@ class V2IndexedFeeRelayTest(BitcoinTestFramework):
         # Local prioritization can adjust a mining bid. The indexed checks
         # require atoms actually relinquished by the transaction.
         below = spend(prev, value - required + 1)
-        node.prioritisetransaction(below.txid_hex, 0, required + 1)
+        node.prioritisetransaction(digest(below).hex(), 0, required + 1)
         [result] = node.testmempoolaccept([raw(below)], 0)
         assert_equal(result["allowed"], False)
         assert_equal(result["reject-reason"], "bad-txns-fee-floor" if required == floor
@@ -80,19 +91,19 @@ class V2IndexedFeeRelayTest(BitcoinTestFramework):
         assert_equal(node.getrawmempool(), [])
         parent = spend(prev, value - required)
         assert_allowed([raw(parent)])
-        assert_equal(node.sendrawtransaction(raw(parent), 0), parent.txid_hex)
+        assert_equal(node.sendrawtransaction(raw(parent), 0), digest(parent).hex())
 
         # An already-admitted producer and a package-only producer have the
         # same priced coin shape as the confirmed input above. The indexed
         # coin record uses fixed widths for its lifetime and height fields.
-        child_prev = COutPoint(parent.txid_int, 0)
+        child_prev = COutPoint(uint256_from_str(digest(parent)), 0)
         child = spend(child_prev, parent.vout[0].nValue - required)
         assert_allowed([raw(child)])
-        assert_equal(node.sendrawtransaction(raw(child), 0), child.txid_hex)
+        assert_equal(node.sendrawtransaction(raw(child), 0), digest(child).hex())
 
         prev, value = coinbase(2)
         parent = spend(prev, value - required)
-        child_prev = COutPoint(parent.txid_int, 0)
+        child_prev = COutPoint(uint256_from_str(digest(parent)), 0)
         child = spend(child_prev, parent.vout[0].nValue - required)
         assert_allowed([raw(parent), raw(child)])
         assert_equal(node.submitpackage([raw(parent), raw(child)])["package_msg"],
@@ -100,7 +111,7 @@ class V2IndexedFeeRelayTest(BitcoinTestFramework):
 
         prev, value = coinbase(3)
         parent = spend(prev, value - required)
-        child_prev = COutPoint(parent.txid_int, 0)
+        child_prev = COutPoint(uint256_from_str(digest(parent)), 0)
         underpaid = spend(child_prev, parent.vout[0].nValue - required + 1)
         before = set(node.getrawmempool())
         rejected = node.submitrawtxbatch([raw(parent), raw(underpaid)], 0)
@@ -111,7 +122,7 @@ class V2IndexedFeeRelayTest(BitcoinTestFramework):
         assert_equal(node.testrawtxbatch(batch, 0)["allowed"], True)
         result = node.submitrawtxbatch(batch, 0)
         assert_equal(result["accepted"], True)
-        assert_equal(result["txids"], [parent.txid_hex, child.txid_hex])
+        assert_equal(result["txids"], [digest(parent).hex(), digest(child).hex()])
 
         # A mint witness incurs a charge and the token output adds its burn
         # floor. The mint input has no outpoint to project as a spent coin.
