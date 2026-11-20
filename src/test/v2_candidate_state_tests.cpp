@@ -3,6 +3,7 @@
 #include <primitives/v2_outputs.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/network_profile.h>
 #include <script/script.h>
 #include <test/util/setup_common.h>
 #include <boost/test/unit_test.hpp>
@@ -45,6 +46,99 @@ BOOST_AUTO_TEST_CASE(key_binds_bytes_ignored_by_old_fingerprint) {
     hash[31] = 0;
     parent[31] = 1;
     BOOST_CHECK(original != key(parent, id, hash));
+}
+BOOST_AUTO_TEST_CASE(candidate_cache_respects_scoped_monetary_profile) {
+    CBlock block;
+    block.nBits = 0x207fffff;
+    block.nHeight = 1;
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 7;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].nFlags = 2;
+    coinbase.vout.push_back(OpTrueOutput(1000 * SATOSHI));
+    block.vtx.push_back(MakeTransactionRef(std::move(coinbase)));
+
+    lotus::v2::MonetaryState parent;
+    uint256 warmed;
+    {
+        const lotus::v2::ScopedV2MonetaryNetwork network(
+            lotus::v2::RegtestMonetaryConstants);
+        parent = lotus::v2::GetInitialV2MonetaryState();
+        warmed = ComputeV2BlockStateRoot(block, BlockHash{}, 1, 0);
+    }
+
+    auto other = lotus::v2::RegtestMonetaryConstants;
+    other.ema_shift = 1;
+    const lotus::v2::ScopedV2MonetaryNetwork network(other);
+    BOOST_REQUIRE(parent == lotus::v2::GetInitialV2MonetaryState());
+    const auto next = V2BlockMonetaryTransition(block, parent, {}).state;
+    const auto root = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), 1, lotus::v2::EmptyUtxoRoot(), next);
+    const uint256 expected(Span<const uint8_t>(root.data(), root.size()));
+    BOOST_REQUIRE(warmed != expected);
+    BOOST_CHECK(ComputeV2BlockStateRoot(block, BlockHash{}, 1, 0) == expected);
+}
+BOOST_AUTO_TEST_CASE(checked_monetary_state_is_separate_from_candidate_preview) {
+    CBlock genesis;
+    genesis.nBits = 0x207fffff;
+    genesis.nNonce = 0x1004;
+    genesis.hashStateRoot = ComputeV2BlockStateRoot(genesis, BlockHash{}, 0, 0);
+    const BlockHash parent = genesis.GetHash();
+    RecordV2BlockState(genesis, parent, BlockHash{}, 0, 0);
+
+    CBlock block;
+    block.hashPrevBlock = parent;
+    block.nHeight = 1;
+    block.nBits = genesis.nBits;
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 7;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].nFlags = 2;
+    coinbase.vout.push_back(OpTrueOutput(1000 * SATOSHI));
+    block.vtx.push_back(MakeTransactionRef(std::move(coinbase)));
+
+    V2BlockMonetaryCarryForward checked;
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(parent, root, checked.parent_state));
+    checked.next_state = V2BlockMonetaryTransition(
+        block, checked.parent_state, {}).state;
+    const auto preview = ComputeV2BlockStateRoot(block, parent, 1, 0);
+    BOOST_CHECK(ComputeV2BlockStateRoot(block, parent, 1, 0, checked) == preview);
+
+    // Model an accounting schedule that produced a different EMA. The
+    // commitment must use that record and derive its history from the parent.
+    ++checked.next_state.ema_block_cost;
+    checked.next_state.history_root.fill(0x5a);
+    auto expected_monetary = checked.next_state;
+    const auto frontier = GetV2NextBlockHistoryFrontier(parent, 1);
+    BOOST_REQUIRE(frontier.has_value());
+    expected_monetary.history_root =
+        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), *frontier);
+    const auto root_bytes = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), 1, lotus::v2::EmptyUtxoRoot(), expected_monetary);
+    const uint256 expected(Span<const uint8_t>(root_bytes.data(), root_bytes.size()));
+    BOOST_REQUIRE(expected != preview);
+    BOOST_CHECK(ComputeV2BlockStateRoot(block, parent, 1, 0, checked) == expected);
+    BOOST_CHECK(ComputeV2BlockStateRoot(block, parent, 1, 0) == preview);
+
+    block.hashStateRoot = preview;
+    BOOST_CHECK_THROW(
+        RecordV2BlockState(block, block.GetHash(), parent, 1, 0, false, checked),
+        std::invalid_argument);
+    lotus::v2::MonetaryState stored;
+    BOOST_CHECK(!GetV2BlockStateSnapshot(block.GetHash(), root, stored));
+
+    block.hashStateRoot = expected;
+    auto wrong_parent = checked;
+    ++wrong_parent.parent_state.ema_block_cost;
+    BOOST_CHECK_THROW(
+        RecordV2BlockState(block, block.GetHash(), parent, 1, 0, false, wrong_parent),
+        V2StateCacheError);
+    BOOST_CHECK(!GetV2BlockStateSnapshot(block.GetHash(), root, stored));
+    BOOST_CHECK_NO_THROW(
+        RecordV2BlockState(block, block.GetHash(), parent, 1, 0, false, checked));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(block.GetHash(), root, stored));
+    BOOST_CHECK(stored == expected_monetary);
 }
 BOOST_AUTO_TEST_CASE(reject_mismatched_header_before_recording_candidate) {
     CBlock block;
