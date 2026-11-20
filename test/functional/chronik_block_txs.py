@@ -119,12 +119,12 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
 
         block_metadata = pb.BlockMetadata(
             height=102,
-            hash=bytes.fromhex(block.hash_hex)[::-1],
+            hash=bytes.fromhex(block.hash_hex),
             timestamp=1300000500,
         )
 
         proto_coinbase_tx = pb.Tx(
-            txid=bytes.fromhex(tx_coinbase.txid_hex)[::-1],
+            txid=bytes.fromhex(tx_coinbase.txid_hex),
             version=1,
             inputs=[
                 pb.TxInput(
@@ -151,12 +151,12 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
         )
 
         proto_tx1 = pb.Tx(
-            txid=bytes.fromhex(tx1.txid_hex)[::-1],
+            txid=bytes.fromhex(tx1.txid_hex),
             version=1,
             inputs=[
                 pb.TxInput(
                     is_legacy=True,
-                    prev_out=pb.OutPoint(txid=bytes.fromhex(cointx)[::-1], out_idx=0),
+                    prev_out=pb.OutPoint(txid=bytes.fromhex(cointx), out_idx=0),
                     input_script=bytes(SCRIPTSIG_OP_TRUE),
                     output_script=bytes(P2SH_OP_TRUE),
                     sats=coinvalue,
@@ -169,7 +169,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
                     sats=coinvalue - 10000,
                     output_script=bytes(P2SH_OP_TRUE),
                     spent_by=pb.SpentBy(
-                        txid=bytes.fromhex(tx2.txid_hex)[::-1],
+                        txid=bytes.fromhex(tx2.txid_hex),
                         input_idx=0,
                     ),
                 ),
@@ -185,13 +185,13 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
         )
 
         proto_tx2 = pb.Tx(
-            txid=bytes.fromhex(tx2.txid_hex)[::-1],
+            txid=bytes.fromhex(tx2.txid_hex),
             version=1,
             inputs=[
                 pb.TxInput(
                     is_legacy=True,
                     prev_out=pb.OutPoint(
-                        txid=bytes.fromhex(tx1.txid_hex)[::-1], out_idx=0
+                        txid=bytes.fromhex(tx1.txid_hex), out_idx=0
                     ),
                     input_script=bytes(SCRIPTSIG_OP_TRUE),
                     output_script=bytes(P2SH_OP_TRUE),
