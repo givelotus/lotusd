@@ -42,9 +42,6 @@ namespace {
                                                                : 4294967296ULL);
     }
 } // namespace
-uint64_t CompactSizeWidth(uint64_t v) {
-    return v < 253 ? 1 : v <= 65535 ? 3 : v <= UINT32_MAX ? 5 : 9;
-}
 namespace {
     bool CompleteTransactionRootImpl(
         const std::vector<Transaction> &txs, const TxProfile &profile,
