@@ -96,6 +96,9 @@ class V2RequiredFeeTest(BitcoinTestFramework):
         node.invalidateblock(next_tip)
         assert_equal(node.getv2requiredfee(tx_hex), quote)
 
+        self.restart_node(0)
+        assert_equal(node.getv2requiredfee(tx_hex), quote)
+
     def check_quote(self, node, quote, tx_hex):
         height = node.getblockcount()
         assert_equal(quote["parent_height"], height)
