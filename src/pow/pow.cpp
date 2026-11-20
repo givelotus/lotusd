@@ -16,6 +16,7 @@
 #include <lotus_v2/header.h>
 
 #include <cstring>
+#include <vector>
 
 uint32_t GetNextWorkRequired(const CBlockIndex *pindexPrev,
                              const CBlockHeader *pblock,
@@ -99,4 +100,29 @@ bool NBitsToTarget(const Consensus::Params &params, uint32_t nBits,
 
     return !(fNegative || target == 0 || fOverflow ||
              target > UintToArith256(params.powLimit));
+}
+
+std::optional<std::string> V2NetworkStartupError(const CChainParams &params) {
+    const std::vector<std::string> unset =
+        lotus::v2::UnsetMonetaryConstants(params.V2Monetary());
+    if (!unset.empty()) {
+        std::string names;
+        for (const std::string &name : unset) {
+            names += (names.empty() ? "" : ", ") + name;
+        }
+        return "Lotus V2 " + params.GetChainTypeString() +
+               " can't run yet: its consensus constants " + names +
+               " are not set.";
+    }
+    // The genesis block id commits to its network's chain id.
+    const ScopedV2ChainId scoped_chain_id(params.V2ChainId());
+    const CBlock &genesis = params.GenesisBlock();
+    // Without CheckProofOfWork's exemption for the genesis block itself.
+    Consensus::Params consensus = params.GetConsensus();
+    consensus.hashGenesisBlock = BlockHash{};
+    if (!CheckProofOfWork(genesis.GetHash(), genesis.nBits, consensus)) {
+        return "Lotus V2 " + params.GetChainTypeString() +
+               " can't run yet: its genesis block has not been mined.";
+    }
+    return std::nullopt;
 }
