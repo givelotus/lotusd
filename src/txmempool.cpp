@@ -16,6 +16,8 @@
 #include <logging.h>
 #include <logging/values.h>
 #include <lotus_v2/fee_hysteresis.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/node_profile.h>
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <policy/fees.h>
@@ -333,7 +335,8 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
     // (one entry is about to leave mapTx)
     node::SetMempoolMetrics(mapTx.size() - 1, totalTxSize);
     if (auto *metrics{node::GetNodeMetrics()}) {
-        static_assert(int(MemPoolRemovalReason::MANUAL) == 6,
+        static_assert(int(MemPoolRemovalReason::MANUAL) == 6 &&
+                          int(MemPoolRemovalReason::FEE_FLOOR) == 7,
                       "update MempoolRemovalReasons() in node/metrics.cpp");
         metrics->mempool_removed.Add(size_t(reason));
     }
@@ -1419,6 +1422,31 @@ void CTxMemPool::RemoveStaged(const setEntries &stage,
     if (!stage.empty()) node::PublishMempoolSnapshot(*this);
 }
 
+void CTxMemPool::RemoveBelowV2FeeFloor(const lotus::v2::FeeIndex &index) {
+    AssertLockHeld(cs);
+    const auto &profile = NodeV2MonetaryProfile();
+    setEntries stage;
+    for (auto it = mapTx.begin(); it != mapTx.end(); ++it) {
+        const CTxMemPoolEntry &entry = **it;
+        const CTransaction &tx = entry.GetTx();
+        if (tx.nVersion != 7) {
+            continue;
+        }
+
+        // Admission already checked the fixed token burn. Only the indexed
+        // byte fee can raise the consensus floor as the tip changes.
+        const auto paid = entry.GetFee() / SATOSHI;
+        const auto byte_fee =
+            lotus::v2::IndexedByteFee(tx.GetTotalSize(), index, profile);
+        if (paid < 0 || uint64_t(paid) < byte_fee) {
+            CalculateDescendants(it, stage);
+        }
+    }
+    if (!stage.empty()) {
+        RemoveStaged(stage, MemPoolRemovalReason::FEE_FLOOR);
+    }
+}
+
 int CTxMemPool::Expire(std::chrono::seconds time,
                        const std::function<bool(const TxId &)> &keep) {
     AssertLockHeld(cs);
@@ -1670,6 +1698,8 @@ std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept {
             return "avalanche";
         case MemPoolRemovalReason::MANUAL:
             return "manual";
+        case MemPoolRemovalReason::FEE_FLOOR:
+            return "fee_floor";
     }
     assert(false);
 }

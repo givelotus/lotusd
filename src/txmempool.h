@@ -66,6 +66,7 @@ class ChainstateManager;
 class ValidationSignals;
 class Config;
 namespace lotus::v2 {
+struct FeeIndex;
 class FeePolicyWorker;
 } // namespace lotus::v2
 
@@ -195,6 +196,8 @@ enum class MemPoolRemovalReason {
     AVALANCHE,
     //! Manual removal via RPC
     MANUAL,
+    //! Below the current indexed consensus fee floor
+    FEE_FLOOR,
 };
 
 std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept;
@@ -528,6 +531,8 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(cs);
     void removeConflicts(const CTransaction &tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
     void updateFeeForBlock() EXCLUSIVE_LOCKS_REQUIRED(cs);
+    void RemoveBelowV2FeeFloor(const lotus::v2::FeeIndex &index)
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
     void
     removeForFinalizedBlock(const std::unordered_set<TxId, SaltedTxIdHasher>
                                 &confirmedTxIdsInNonFinalizedBlocks)
