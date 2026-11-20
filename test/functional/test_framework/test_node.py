@@ -387,6 +387,9 @@ class TestNode:
         """Start the node."""
         extra_args = self.start_args(extra_args)
         self.started_args = list(extra_args)
+        self.cli.chain_options = (
+            ["-v2indexedfees=1"] if self.chain_data_dir == "regtest-v2-indexed" else []
+        )
 
         # Preserve caller args across restarts. The generic JSON sidecar keeps
         # machine-readable records even when a test exercises a different primary
@@ -427,7 +430,7 @@ class TestNode:
         # Delete any existing cookie file -- if such a file exists (eg due to
         # unclean shutdown), it will get overwritten anyway by bitcoind, and
         # potentially interfere with our attempt to authenticate
-        delete_cookie_file(self.datadir, self.chain)
+        delete_cookie_file(self.datadir, self.chain_data_dir)
 
         # add environment variable LIBC_FATAL_STDERR_=1 so that libc errors are
         # written to stderr and not the terminal
@@ -464,7 +467,7 @@ class TestNode:
                 )
             try:
                 rpc = get_rpc_proxy(
-                    rpc_url(self.datadir, self.chain, self.host, self.rpc_port),
+                    rpc_url(self.datadir, self.chain_data_dir, self.host, self.rpc_port),
                     self.index,
                     timeout=self.rpc_timeout,
                     coveragedir=self.coverage_dir,
@@ -539,7 +542,7 @@ class TestNode:
         poll_per_s = 4
         for _ in range(poll_per_s * self.rpc_timeout):
             try:
-                get_auth_cookie(self.datadir, self.chain)
+                get_auth_cookie(self.datadir, self.chain_data_dir)
                 self.log.debug("Cookie credentials successfully retrieved")
                 return
             except ValueError:
@@ -713,8 +716,21 @@ class TestNode:
         assert self.is_node_stopped()
 
     @property
+    def chain_data_dir(self) -> str:
+        if self.chain == "regtest":
+            args = self.__dict__.get("started_args")
+            if args is None:
+                args = self.__dict__.get("extra_args") or []
+            for arg in reversed(args):
+                if arg in ("-v2indexedfees", "-v2indexedfees=1"):
+                    return "regtest-v2-indexed"
+                if arg in ("-nov2indexedfees", "-v2indexedfees=0"):
+                    break
+        return self.chain
+
+    @property
     def chain_path(self) -> Path:
-        return Path(self.datadir) / self.chain
+        return Path(self.datadir) / self.chain_data_dir
 
     @property
     def debug_log_path(self) -> Path:
@@ -1271,6 +1287,7 @@ class TestNodeCLI:
 
     def __init__(self, binary, datadir, emulator=None):
         self.options = []
+        self.chain_options = []
         self.binary = binary
         self.datadir = datadir
         self.input = None
@@ -1280,6 +1297,7 @@ class TestNodeCLI:
     def __call__(self, *options, cli_input=None):
         # TestNodeCLI is callable with bitcoin-cli command-line options
         cli = TestNodeCLI(self.binary, self.datadir, self.emulator)
+        cli.chain_options = self.chain_options
         cli.options = [str(o) for o in options]
         cli.input = cli_input
         return cli
@@ -1302,7 +1320,7 @@ class TestNodeCLI:
         named_args = [
             str(key) + "=" + arg_to_cli(value) for (key, value) in kwargs.items()
         ]
-        p_args = [self.binary, "-datadir=" + self.datadir] + self.options
+        p_args = [self.binary, "-datadir=" + self.datadir] + self.chain_options + self.options
         if named_args:
             p_args += ["-named"]
         if command is not None:

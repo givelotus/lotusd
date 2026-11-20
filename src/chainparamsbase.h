@@ -50,7 +50,8 @@ private:
  * @returns a CBaseChainParams* of the chosen chain.
  * @throws a std::runtime_error if the chain is not supported.
  */
-std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ChainType chain);
+std::unique_ptr<CBaseChainParams> CreateBaseChainParams(
+    const ChainType chain, bool indexed_v2_regtest = false);
 
 /**
  * Set the arguments for chainparams.
