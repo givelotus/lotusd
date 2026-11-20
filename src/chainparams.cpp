@@ -29,6 +29,7 @@ void ReadChainArgs(const ArgsManager &args,
     options.ecash = args.GetBoolArg("-ecash", DEFAULT_ECASH);
     // Only relevant for REGTEST
     options.fastprune = args.GetBoolArg("-fastprune", false);
+    options.indexed_v2_regtest = args.GetBoolArg("-v2indexedfees", false);
     // Only relevant for REGTEST
     if (const auto blocks{args.GetIntArg("-utxominlifespan")}) {
         if (*blocks < 2 ||
@@ -46,6 +47,9 @@ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager &args,
                                                       const ChainType chain) {
     auto opts = CChainParams::ChainOptions{};
     ReadChainArgs(args, opts);
+    if (opts.indexed_v2_regtest && chain != ChainType::REGTEST) {
+        throw std::invalid_argument("-v2indexedfees requires regtest.");
+    }
     switch (chain) {
         case ChainType::MAIN:
             return CChainParams::Main(opts);

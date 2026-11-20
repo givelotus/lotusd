@@ -22,6 +22,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 
 static std::vector<uint8_t> MessageBytes(const char *message) {
     return std::vector<uint8_t>((const uint8_t *)message,
@@ -33,7 +34,8 @@ static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
                                  uint64_t nTime, uint64_t nNonce,
                                  uint32_t nBits, uint32_t nVersion,
                                  const Amount genesisReward,
-                                 std::vector<CTransactionRef> extraTxs = {}) {
+                                 std::vector<CTransactionRef> extraTxs = {},
+                                 bool find_nonce = false) {
     // A V2 coinbase. Its coinbase data is the classic genesis scriptSig and
     // its output is a burn output whose one branch is the V0 leaf over the
     // classic genesis script. Genesis pays nothing spendable, so the height 0
@@ -67,6 +69,24 @@ static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
     genesis.hashStateRoot =
         ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
     genesis.SetSize(GetSerializeSize(genesis));
+    if (find_nonce) {
+        lotus::v2::Hash pow_limit{};
+        pow_limit.fill(0xff);
+        lotus::v2::Hash target{};
+        if (!lotus::v2::DecodeTarget(nBits, pow_limit, target)) {
+            throw std::logic_error("Invalid proof-of-work target for indexed regtest");
+        }
+        for (;;) {
+            const auto hash = genesis.GetHash();
+            lotus::v2::Hash digest{};
+            std::copy(hash.begin(), hash.end(), digest.begin());
+            if (lotus::v2::MeetsTarget(digest, target)) break;
+            if (genesis.nNonce == UINT64_MAX) {
+                throw std::logic_error("Indexed regtest genesis nonce exhausted");
+            }
+            ++genesis.nNonce;
+        }
+    }
     RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
     return genesis;
 }
@@ -77,7 +97,8 @@ static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
  */
 static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
                                  uint32_t nBits, uint32_t nVersion,
-                                 const Amount genesisReward) {
+                                 const Amount genesisReward,
+                                 bool find_nonce = false) {
     const char *pszTimestamp =
         "The Times 03/Jan/2009 Chancellor on brink of second bailout for banks";
     const CScript genesisOutputScript =
@@ -88,7 +109,7 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
     return CreateGenesisBlock(CScript() << 486604799 << CScriptNum(4)
                                         << MessageBytes(pszTimestamp),
                               genesisOutputScript, nTime, nNonce, nBits,
-                              nVersion, genesisReward);
+                              nVersion, genesisReward, {}, find_nonce);
 }
 
 /**
@@ -169,6 +190,13 @@ const lotus::v2::ChainId V2_MAINNET_CHAIN_ID = ChainIdFromHex(
 const lotus::v2::ChainId V2_TESTNET_CHAIN_ID = ChainIdFromHex(
     "5f5e904cc5dfab62a8b62ee22551bca02e47a6d92d0de1f73c150e906bc3851b");
 const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
+// SHA256("Lotus V2 indexed fee regtest").
+const lotus::v2::ChainId V2_INDEXED_REGTEST_CHAIN_ID = ChainIdFromHex(
+    "a5c8254d2ba65c7ccc33ad87cdf6fe39cadfb9428e0afc343ce5b6feeff7c039");
+constexpr CMessageHeader::MessageMagic INDEXED_REGTEST_DISK_MAGIC{
+    0xa5, 0xc8, 0x25, 0x4d};
+constexpr CMessageHeader::MessageMagic INDEXED_REGTEST_NET_MAGIC{
+    0x2b, 0xa6, 0x5c, 0x7c};
 
 } // namespace
 
@@ -412,8 +440,9 @@ public:
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
-        consensus.allowNullStateRoot = true;
-        consensus.allowLegacyCoinbase = true;
+        consensus.enableV2IndexedFee = opts.indexed_v2_regtest;
+        consensus.allowNullStateRoot = !opts.indexed_v2_regtest;
+        consensus.allowLegacyCoinbase = !opts.indexed_v2_regtest;
         consensus.fPowNoRetargeting = true;
 
         // two days
@@ -450,22 +479,31 @@ public:
 
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
         m_v2_monetary = &lotus::v2::RegtestMonetaryConstants;
+        if (opts.indexed_v2_regtest) {
+            m_v2_chain_id = V2_INDEXED_REGTEST_CHAIN_ID;
+            m_v2_monetary = &lotus::v2::IndexedRegtestMonetaryConstants;
+            diskMagic = INDEXED_REGTEST_DISK_MAGIC;
+            netMagic = INDEXED_REGTEST_NET_MAGIC;
+        }
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedV2MonetaryNetwork scoped_monetary(
                 *m_v2_monetary);
-            // Nonce 2 is the first that meets the target.
-            genesis = CreateGenesisBlock(1296688602, 2, 0x207fffff,
-                                         lotus::v2::kHeaderVersion,
-                                         /*genesisReward=*/Amount::zero());
+            // The existing regtest genesis is pinned to nonce 2. The
+            // private profile derives its own genesis in its own domain.
+            genesis = CreateGenesisBlock(
+                1296688602, opts.indexed_v2_regtest ? 0 : 2, 0x207fffff,
+                lotus::v2::kHeaderVersion, Amount::zero(), opts.indexed_v2_regtest);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
-        assert(consensus.hashGenesisBlock ==
-               uint256S("0xfe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0"
-                        "a1fd031af7419"));
-        assert(genesis.hashMerkleRoot ==
-               uint256S("0x6b15cfe4630e9efc6c2bfcbc584c1f1a635a69500204fc4d3293"
-                        "bd11a1ed6bd8"));
+        if (!opts.indexed_v2_regtest) {
+            assert(consensus.hashGenesisBlock ==
+                   uint256S("0xfe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0"
+                            "a1fd031af7419"));
+            assert(genesis.hashMerkleRoot ==
+                   uint256S("0x6b15cfe4630e9efc6c2bfcbc584c1f1a635a69500204fc4d3293"
+                            "bd11a1ed6bd8"));
+        }
 
         //! Regtest mode doesn't have any fixed seeds.
         vFixedSeeds.clear();
@@ -499,6 +537,10 @@ public:
              .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 49064}},
         };
 
+        if (opts.indexed_v2_regtest) {
+            checkpointData = {};
+            m_assumeutxo_data.clear();
+        }
         chainTxData = ChainTxData{0, 0, 0};
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<uint8_t>(1, 111);
@@ -546,7 +588,8 @@ GetNetworkForMagic(const CMessageHeader::MessageMagic &message) {
         return ChainType::MAIN;
     } else if (std::equal(message.begin(), message.end(), testnet_msg.data())) {
         return ChainType::TESTNET;
-    } else if (std::equal(message.begin(), message.end(), regtest_msg.data())) {
+    } else if (std::equal(message.begin(), message.end(), regtest_msg.data()) ||
+               message == INDEXED_REGTEST_NET_MAGIC) {
         return ChainType::REGTEST;
     }
     return std::nullopt;
