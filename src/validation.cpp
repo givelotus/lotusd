@@ -37,6 +37,7 @@
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <node/utxo_snapshot.h>
+#include <node/v2_fee_context.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/preconsensus.h>
 #include <policy/block/rtt.h>
@@ -12212,13 +12213,9 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
             LogPrintf("[snapshot] missing creation header for native coin\n");
             return false;
         }
-        lotus::v2::Outpoint native_outpoint{};
-        std::copy_n(outpoint.GetTxId().begin(), 32, native_outpoint.tx_id.begin());
-        native_outpoint.index = outpoint.GetN();
-        lotus::v2::Coin native_coin{
-            native_outpoint, coin.GetTxOut().ToV2Output(), coin.GetHeight(),
-            creation->pprev ? uint64_t(creation->pprev->GetMedianTimePast()) : 0,
-            coin.IsCoinBase(), coin.GetFeePerOutput(), coin.GetExpirationHeight()};
+        auto native_coin = node::ToV2Coin(
+            outpoint, coin,
+            creation->pprev ? uint64_t(creation->pprev->GetMedianTimePast()) : 0);
         if (coin.IsCoinBase() && int(coin.GetHeight()) == base_height) {
             base_pending.push_back(std::move(native_coin));
             cursor->Next();
