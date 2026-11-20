@@ -84,6 +84,11 @@ MonetaryInteger BlockEffectiveCost(
     const MonetaryProfile &profile);
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
                                   uint64_t ema, const MonetaryProfile &profile);
+struct TransactionCosts {
+    uint64_t account_linear = 0;
+    uint64_t enforce_linear = 0;
+};
+MonetaryInteger P05EnvelopeCost(uint64_t frame_prefix_bytes, uint32_t count);
 // The least fee an ordinary transaction may pay: the byte fee of its
 // serialization, and at least the burn of its token outputs.
 MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
