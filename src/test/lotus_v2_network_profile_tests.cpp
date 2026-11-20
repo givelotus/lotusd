@@ -288,7 +288,7 @@ BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
     CBlockIndex genesis;
     genesis.nBits = 0x207fffff;
     const MonetaryState snapshot = GetInitialV2MonetaryState();
-    const Hash utxo_root = SmtRoot(nullptr);
+    const lotus::v2::Hash utxo_root = SmtRoot(nullptr);
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, utxo_root, snapshot, 100),
                       V2StateCacheError);
 
@@ -302,7 +302,7 @@ BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
     ++altered.ema_block_cost;
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, utxo_root, altered, 100),
                       V2StateCacheError);
-    Hash altered_utxo = utxo_root;
+    lotus::v2::Hash altered_utxo = utxo_root;
     altered_utxo[0] ^= 1;
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, altered_utxo, snapshot, 100),
                       V2StateCacheError);
