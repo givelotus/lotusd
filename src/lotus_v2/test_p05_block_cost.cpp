@@ -5,6 +5,7 @@
 #include <util/strencodings.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -18,6 +19,8 @@ using namespace lotus::v2;
 
 namespace {
 const TxProfile TX{256, 256, 256, 8192, 64, 8192, 64};
+const MonetaryProfile MONETARY{2, 18, 10, 1ULL << 34, 32, 32,
+                              10, 1000, 200, Hash{9}};
 
 void Check(bool ok, const std::string &message) {
     if (!ok) throw std::runtime_error(message);
@@ -41,6 +44,23 @@ void CheckOuterCosts() {
     Check(P05EnvelopeCost(4, 2) == 308 && P05EnvelopeCost(1, 1) == 295,
           "P05 envelope with mixed frame widths");
     Reject([] { P05EnvelopeCost(0, 0); }, "block without coinbase");
+    const std::array<P05PricedTransaction, 2> block{{
+        {103, {389, 389}},
+        {253, {755, 900}},
+    }};
+    const auto costs = ComputeP05BlockCosts(block, MONETARY);
+    Check(costs.frame_prefix_bytes == 4 && costs.account_cost == 1454 &&
+              costs.enforce_cost == 1600 && costs.enforce_own_cost == 684,
+          "P05 block sums effective costs and separates coinbase envelope");
+    Reject([&] { ComputeP05BlockCosts({}, MONETARY); }, "missing coinbase cost");
+    auto invalid = block;
+    invalid[1].linear_costs.enforce_linear = 754;
+    Reject([&] { ComputeP05BlockCosts(invalid, MONETARY); },
+           "enforcement must include accounting");
+    auto flat = MONETARY;
+    flat.tx_knee_shift = 128;
+    invalid[1].linear_costs = {UINT64_MAX, UINT64_MAX};
+    Reject([&] { ComputeP05BlockCosts(invalid, flat); }, "block cost must fit u64");
 
     Transaction tx;
     tx.inputs.emplace_back();
@@ -122,11 +142,14 @@ void CheckVectors() {
         Check(P05TransactionLinearCost(tx, TX, spends, {invocation}, &wire_size) == cost,
               "canonical cached size yields identical cost");
         const auto cb_cost = P05TransactionLinearCost(coinbase, TX, {}, {});
-        const auto cb_frame = CompactSizeWidth(cb_bytes.size());
-        const auto full_frames = cb_frame + CompactSizeWidth(tx_bytes.size());
-        std::cout << tx_bytes.size() << ' ' << cost << ' ' << cb_cost << ' '
-                  << P05EnvelopeCost(cb_frame, 1) << ' '
-                  << P05EnvelopeCost(full_frames, 2) << '\n';
+        const std::array<P05PricedTransaction, 2> block{{
+            {cb_bytes.size(), {cb_cost, cb_cost}},
+            {wire_size, {cost, cost}},
+        }};
+        const auto summary = ComputeP05BlockCosts(block, MONETARY);
+        std::cout << wire_size << ' ' << cost << ' ' << cb_cost << ' '
+                  << summary.frame_prefix_bytes << ' ' << summary.account_cost
+                  << ' ' << summary.enforce_own_cost << '\n';
     }
 }
 } // namespace
