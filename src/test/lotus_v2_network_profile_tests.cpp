@@ -15,6 +15,7 @@
 #include <primitives/block.h>
 #include <primitives/v2_outputs.h>
 #include <txmempool.h>
+#include <undo.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -287,7 +288,7 @@ BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
     CBlockIndex genesis;
     genesis.nBits = 0x207fffff;
     const MonetaryState snapshot = GetInitialV2MonetaryState();
-    const Hash utxo_root = SmtRoot(nullptr);
+    const lotus::v2::Hash utxo_root = SmtRoot(nullptr);
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, utxo_root, snapshot, 100),
                       V2StateCacheError);
 
@@ -301,7 +302,7 @@ BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
     ++altered.ema_block_cost;
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, utxo_root, altered, 100),
                       V2StateCacheError);
-    Hash altered_utxo = utxo_root;
+    lotus::v2::Hash altered_utxo = utxo_root;
     altered_utxo[0] ^= 1;
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, altered_utxo, snapshot, 100),
                       V2StateCacheError);
@@ -388,6 +389,90 @@ BOOST_AUTO_TEST_CASE(fee_spends_project_candidate_branch_coin_records) {
     spent.pop_back();
     BOOST_CHECK_THROW(::node::V2ResolvedSpendCoins(tx, spent, left_parent),
                       std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(p05_block_prices_follow_body_order_with_ctor_spends) {
+    const BlockHash parent_hash(uint256(1));
+    CBlockIndex parent;
+    parent.phashBlock = &parent_hash;
+    parent.nTime = 17;
+
+    const CTxOut funded = OpTrueOutput(25 * COIN);
+    const CTxOut created = OpTrueOutput(6 * COIN);
+    CMutableTransaction cb;
+    cb.nVersion = 7;
+    cb.vin.emplace_back().nFlags = 2;
+    cb.vout = {funded};
+
+    auto spends = [&](const COutPoint &outpoint, const CTxOut &output) {
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        auto &input = tx.vin.emplace_back();
+        input.prevout = outpoint;
+        input.nFlags = 1;
+        input.vWitnesses.emplace_back().script = {0x4e};
+        tx.vout = {output};
+        return tx;
+    };
+    auto creator = spends(COutPoint(TxId(uint256(2)), 0), created);
+    creator.vout.push_back(OpTrueOutput(5 * COIN));
+    auto burn = created.ToV2Output();
+    burn.flags = OUTPUT_FLAG_IS_BURN;
+    burn.paths.clear();
+    burn.value = COIN / SATOSHI;
+    creator.vout.push_back(CTxOut::FromV2Output(std::move(burn)));
+    const auto creator_ref = MakeTransactionRef(creator);
+    const auto child_ref = MakeTransactionRef(spends(
+        COutPoint(creator_ref->GetId(), 0), OpTrueOutput(4 * COIN)));
+
+    CBlock block;
+    block.hashPrevBlock = parent_hash;
+    block.vtx = {MakeTransactionRef(cb), child_ref, creator_ref};
+    const std::array<Amount, 2> ctor_fees{2 * COIN, 13 * COIN};
+    const uint64_t creator_fee_share = (ctor_fees[1] / SATOSHI) / 2;
+    BOOST_CHECK_EQUAL(::node::V2FeePerSpendableOutput(*creator_ref, ctor_fees[1]),
+                      creator_fee_share);
+    CBlockUndo undo;
+    undo.vtxundo.resize(2);
+    undo.vtxundo[0].vprevout.emplace_back(created, 1, false);
+    undo.vtxundo[1].vprevout.emplace_back(funded, 0, false, 7, 1500);
+
+    const auto quote = [&](std::span<const Amount> fees) {
+        return ::node::PriceV2Block(block, undo, fees, parent,
+                                    NodeV2VmProfile(), NodeV2VmCost());
+    };
+    const auto child_first = quote(ctor_fees);
+    BOOST_REQUIRE_EQUAL(child_first.size(), 3U);
+    BOOST_CHECK_EQUAL(child_first[0].serialized_bytes, block.vtx[0]->GetTotalSize());
+    BOOST_CHECK_EQUAL(child_first[1].serialized_bytes, child_ref->GetTotalSize());
+    BOOST_CHECK_EQUAL(child_first[2].serialized_bytes, creator_ref->GetTotalSize());
+    BOOST_CHECK_NE(child_first[1].linear_costs.account_linear,
+                   child_first[2].linear_costs.account_linear);
+
+    // A normal forward spend can already have the checked fee-derived share.
+    // CTOR's earlier spend can hold the placeholder from pre-adding outputs.
+    const uint64_t expiry = ComputeUtxoExpirationHeight(1, false, creator_fee_share);
+    undo.vtxundo[0].vprevout.front() =
+        ::Coin(created, 1, false, creator_fee_share, expiry);
+    std::swap(block.vtx[1], block.vtx[2]);
+    std::swap(undo.vtxundo[0], undo.vtxundo[1]);
+    const std::array<Amount, 2> creator_first_fees{ctor_fees[1], ctor_fees[0]};
+    const auto creator_first = quote(creator_first_fees);
+    BOOST_REQUIRE_EQUAL(creator_first.size(), child_first.size());
+    BOOST_CHECK_EQUAL(creator_first[1].linear_costs.account_linear,
+                      child_first[2].linear_costs.account_linear);
+    BOOST_CHECK_EQUAL(creator_first[2].linear_costs.enforce_linear,
+                      child_first[1].linear_costs.enforce_linear);
+
+    undo.vtxundo[1].vprevout.front().GetTxOut().nValue = COIN;
+    BOOST_CHECK_THROW(quote(creator_first_fees), std::invalid_argument);
+    undo.vtxundo[1].vprevout.front() = ::Coin(created, 0, false);
+    BOOST_CHECK_THROW(quote(creator_first_fees), std::invalid_argument);
+    undo.vtxundo[1].vprevout.front() = ::Coin(created, 1, false);
+    BOOST_CHECK_THROW(quote(std::span(creator_first_fees).first(1)),
+                      std::invalid_argument);
+    block.hashPrevBlock.SetNull();
+    BOOST_CHECK_THROW(quote(creator_first_fees), std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_CASE(bootstrap_reserve_is_reconstructed_from_the_profile) {
