@@ -201,6 +201,9 @@ public:
     const VmCostProfile &Cost() const { return cost_; }
     size_t MaxFieldBound(uint8_t op) const { return field_maxima_[op]; }
     bool TryGetFieldSizeAt(uint8_t op, size_t idx, size_t &out_size) const;
+    // Exact widths from the owned transaction and coins, independent of
+    // caller-supplied hints used by the development schedule.
+    std::optional<size_t> MaxAuthenticatedFieldBound(uint8_t op) const;
     size_t MaxFieldBound() const { return max_field_bound_; }
     size_t MintCount() const { return mint_count_; }
     const VmAssetTotalsMap &AssetTotals() const { return asset_totals_; }
@@ -227,6 +230,12 @@ private:
     VmCostProfile cost_;
     PreparedSigningContext signing_;
     std::array<size_t, 256> field_maxima_{};
+    struct {
+        size_t utxo_path = 0;
+        size_t utxo_output = 0;
+        size_t output_path = 0;
+        size_t output_record = 0;
+    } authenticated_field_maxima_;
     size_t max_field_bound_ = 0;
     size_t mint_count_ = 0;
     VmAssetTotalsMap asset_totals_;
@@ -266,6 +275,12 @@ std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
     std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
     const VmProfile &, uint16_t input_count, uint16_t output_count, bool mint,
     std::string &error);
+
+// Estimate a witness from a ready, owned transaction snapshot. Witness
+// bytes, transaction dimensions and field widths share the same provenance.
+std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
+    const PreparedVmTransaction &prepared, const VmProfile &profile,
+    size_t input_index, size_t witness_index, std::string &error);
 
 // The genesis accounting/enforcement views currently coincide. This entrypoint
 // charges before executing ordinary bytecode and retains structural-only cost
