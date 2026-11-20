@@ -14,7 +14,9 @@
 #include <kernel/disconnected_transactions.h>
 #include <kernel/mempool_entry.h>
 #include <logging.h>
+#include <lotus_v2/node_profile.h>
 #include <policy/settings.h>
+#include <primitives/v2_outputs.h>
 #include <reverse_iterator.h>
 #include <univalue.h>
 #include <util/time.h>
@@ -45,6 +47,58 @@ static CTransactionRef RelaySuffixTx(uint32_t tag) {
     tx.vin.emplace_back(TxId{uint256::ONE}, tag, CScript() << OP_TRUE);
     tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
     return MakeTransactionRef(tx);
+}
+
+BOOST_AUTO_TEST_CASE(indexed_tip_floor_prunes_descendants) {
+    CTxMemPool pool{GetConfig(), CTxMemPool::Options{}};
+    LOCK2(cs_main, pool.cs);
+
+    const auto &profile = NodeV2MonetaryProfile();
+    const lotus::v2::FeeIndex old_index{profile.genesis_tail / 4,
+                                       profile.genesis_work};
+    const lotus::v2::FeeIndex new_index{profile.genesis_tail,
+                                       profile.genesis_work};
+    const auto floor = [&](const CTransactionRef &tx,
+                           const lotus::v2::FeeIndex &index) {
+        return int64_t(lotus::v2::IndexedByteFee(tx->GetTotalSize(), index,
+                                                profile)) * SATOSHI;
+    };
+    const auto spend = [](const COutPoint &prevout, Amount value) {
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        tx.vin.emplace_back(prevout);
+        tx.vin[0].nFlags = 1;
+        lotus::v2::BranchWitness witness;
+        witness.script = {V2_OP_TRUE};
+        tx.vin[0].vWitnesses.push_back(std::move(witness));
+        tx.vout = {OpTrueOutput(value)};
+        return MakeTransactionRef(std::move(tx));
+    };
+
+    const Amount value = 100'000 * SATOSHI;
+    const auto parent = spend(COutPoint(TxId{uint256::ONE}, 0), value);
+    const auto unrelated = spend(COutPoint(TxId{uint256::ONE}, 1), value);
+    const Amount parent_fee = floor(parent, new_index) - SATOSHI;
+    BOOST_REQUIRE(parent_fee >= floor(parent, old_index));
+    const Amount child_fee = floor(parent, new_index) + SATOSHI;
+    const auto child =
+        spend(COutPoint(parent->GetId(), 0), value - child_fee);
+    BOOST_REQUIRE(child_fee > floor(child, new_index));
+
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.Fee(parent_fee).FromTx(parent));
+    pool.addUnchecked(entry.Fee(child_fee).FromTx(child));
+    pool.addUnchecked(entry.Fee(floor(unrelated, new_index)).FromTx(unrelated));
+    pool.PrioritiseTransaction(parent->GetId(), SATOSHI);
+
+    pool.RemoveBelowV2FeeFloor(old_index);
+    BOOST_REQUIRE_EQUAL(pool.size(), 3U);
+
+    pool.RemoveBelowV2FeeFloor(new_index);
+    BOOST_CHECK_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(!pool.exists(parent->GetId()));
+    BOOST_CHECK(!pool.exists(child->GetId()));
+    BOOST_CHECK(pool.exists(unrelated->GetId()));
 }
 
 BOOST_AUTO_TEST_CASE(relay_admission_suffix_initial_incremental_and_metadata) {
