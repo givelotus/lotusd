@@ -23,6 +23,8 @@ def unsigned_decimal(value):
 
 
 class V2RequiredFeeTest(BitcoinTestFramework):
+    variants = {"default": {}, "indexed": {"indexed_fee_node_arg": ["-v2indexedfees=1"]}}
+
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1

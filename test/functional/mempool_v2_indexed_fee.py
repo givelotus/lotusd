@@ -20,6 +20,8 @@ COINBASE_MATURITY = 100
 
 
 class V2IndexedFeeRelayTest(BitcoinTestFramework):
+    variants = {"default": {}, "indexed": {"indexed": True}}
+
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
