@@ -42,6 +42,30 @@ lotus::v2::Hash HeaderWork(const CBlockIndex &block,
     std::copy(work.begin(), work.end(), bytes.begin());
     return bytes;
 }
+
+uint64_t NextByteFeeHeight(const CBlockIndex &parent,
+                           uint64_t coinbase_maturity) {
+    if (parent.nHeight < 0) {
+        throw V2StateCacheError("V2 fee index parent has negative height");
+    }
+    return lotus::v2::FeeIndexAncestorHeight(uint64_t(parent.nHeight) + 1,
+                                             coinbase_maturity);
+}
+
+const CBlockIndex &FeeIndexAncestor(const CBlockIndex &parent, uint64_t height) {
+    const auto *ancestor = parent.GetAncestor(int32_t(height));
+    if (!ancestor) {
+        throw V2StateCacheError("V2 fee index ancestor is unavailable");
+    }
+    return *ancestor;
+}
+
+lotus::v2::FeeIndex HeaderFeeIndex(const CBlockIndex &ancestor,
+                                 const lotus::v2::MonetaryProfile &profile) {
+    return lotus::v2::SubsidyFeeIndex(
+        profile, lotus::v2::GetV2BootstrapReserveAtHeight(ancestor.nHeight),
+        HeaderWork(ancestor, profile));
+}
 } // namespace
 
 V2TransactionFeeQuote
@@ -73,28 +97,18 @@ QuoteV2TransactionFee(const V2FeeContext &context,
 V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
                             const lotus::v2::MonetaryState &parent_state,
                             uint64_t coinbase_maturity) {
-    if (parent.nHeight < 0) {
-        throw V2StateCacheError("V2 fee index parent has negative height");
-    }
+    const uint64_t lag_height = NextByteFeeHeight(parent, coinbase_maturity);
     const auto &profile = NodeV2MonetaryProfile();
     if (parent_state.prev_work != HeaderWork(parent, profile)) {
         throw V2StateCacheError(
             "V2 fee index parent work does not match its header");
     }
-    const uint64_t parent_height = uint64_t(parent.nHeight);
-    const uint64_t lag_height =
-        lotus::v2::FeeIndexAncestorHeight(parent_height + 1, coinbase_maturity);
     const auto candidate = lotus::v2::SubsidyFeeIndex(profile, parent_state);
-    if (lag_height == parent_height) {
+    if (lag_height == uint64_t(parent.nHeight)) {
         return {candidate, candidate, parent_state.ema_block_cost, lag_height};
     }
-    const auto *ancestor = parent.GetAncestor(int32_t(lag_height));
-    if (!ancestor) {
-        throw V2StateCacheError("V2 fee index ancestor is unavailable");
-    }
-    const auto byte_fee = lotus::v2::SubsidyFeeIndex(
-        profile, lotus::v2::GetV2BootstrapReserveAtHeight(ancestor->nHeight),
-        HeaderWork(*ancestor, profile));
+    const auto byte_fee = HeaderFeeIndex(FeeIndexAncestor(parent, lag_height),
+                                         profile);
     return {candidate, byte_fee, parent_state.ema_block_cost, lag_height};
 }
 
@@ -112,6 +126,46 @@ V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
         throw V2StateCacheError("V2 fee index snapshot does not match parent state root");
     }
     return GetV2FeeContext(parent, parent_state, coinbase_maturity);
+}
+
+lotus::v2::FeeIndex V2NextByteFeeIndex(const CBlockIndex &parent,
+                                     uint64_t coinbase_maturity) {
+    const uint64_t height = NextByteFeeHeight(parent, coinbase_maturity);
+    return HeaderFeeIndex(FeeIndexAncestor(parent, height),
+                          NodeV2MonetaryProfile());
+}
+
+uint64_t V2WindowByteFee(const CBlockIndex &parent,
+                         const V2FeeContext &context,
+                         uint64_t serialized_bytes,
+                         uint64_t coinbase_maturity) {
+    if (coinbase_maturity < V2_FEE_WINDOW_BLOCKS - 1) {
+        throw V2StateCacheError("V2 byte-fee window extends beyond known headers");
+    }
+    const uint64_t next_height = NextByteFeeHeight(parent, coinbase_maturity);
+    if (context.byte_fee_state_height != next_height) {
+        throw V2StateCacheError("V2 byte-fee window context height mismatch");
+    }
+    const uint64_t last_height = lotus::v2::FeeIndexAncestorHeight(
+        uint64_t(parent.nHeight) + V2_FEE_WINDOW_BLOCKS, coinbase_maturity);
+    const auto &profile = NodeV2MonetaryProfile();
+    uint64_t fee = lotus::v2::IndexedByteFee(serialized_bytes, context.byte_index,
+                                            profile);
+    if (last_height == next_height) return fee;
+
+    // These lagged heights are consecutive. Price each distinct header once,
+    // excluding the next block's index already supplied by the caller.
+    const CBlockIndex *ancestor = &FeeIndexAncestor(parent, last_height);
+    for (uint64_t height = last_height; height > next_height; --height) {
+        if (!ancestor || ancestor->nHeight != int32_t(height)) {
+            throw V2StateCacheError("V2 fee index ancestor is unavailable");
+        }
+        const auto index = HeaderFeeIndex(*ancestor, profile);
+        fee = std::max(fee, lotus::v2::IndexedByteFee(serialized_bytes, index,
+                                                     profile));
+        ancestor = ancestor->pprev;
+    }
+    return fee;
 }
 
 lotus::v2::Coin ToV2Coin(const COutPoint &outpoint, const Coin &coin,

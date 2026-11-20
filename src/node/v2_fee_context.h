@@ -59,6 +59,20 @@ V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
                             const lotus::v2::MonetaryState &parent_state,
                             uint64_t coinbase_maturity);
 
+// Derive the next block's lagged byte-fee index from the parent branch alone.
+lotus::v2::FeeIndex V2NextByteFeeIndex(const CBlockIndex &parent,
+                                     uint64_t coinbase_maturity);
+
+inline constexpr uint64_t V2_FEE_WINDOW_BLOCKS = 6;
+
+// Maximum exact byte fee across the next six candidate heights. The context
+// must belong to this parent. Maturity must put every lagged index on its
+// known ancestry.
+uint64_t V2WindowByteFee(const CBlockIndex &parent,
+                         const V2FeeContext &context,
+                         uint64_t serialized_bytes,
+                         uint64_t coinbase_maturity);
+
 lotus::v2::Coin ToV2Coin(const COutPoint &outpoint, const Coin &coin,
                         uint64_t creation_parent_mtp);
 

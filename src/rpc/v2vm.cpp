@@ -123,8 +123,8 @@ lotus::v2::ResolvedCoins ResolveCoins(const NodeContext &node,
 }
 
 struct RequiredFeeSnapshot {
-    BlockHash parent_hash;
-    int parent_height;
+    // Block-index ancestry remains available even when the active tip changes.
+    const CBlockIndex &parent;
     node::V2FeeContext pricing;
     lotus::v2::ChainId chain_id;
     std::vector<lotus::v2::Coin> resolved_spends;
@@ -148,8 +148,7 @@ RequiredFeeSnapshot CaptureRequiredFeeSnapshot(const NodeContext &node,
         throw V2StateCacheError("The active V2 parent state is unavailable");
     }
     RequiredFeeSnapshot snapshot{
-        parent_hash,
-        parent->nHeight,
+        *parent,
         node::GetV2FeeContext(*parent, lotus::v2::SmtRoot(root), monetary,
                               COINBASE_MATURITY),
         GetActiveV2ChainId(),
@@ -488,6 +487,8 @@ RPCHelpMan getv2requiredfee() {
         "indexed relay against one active parent. Inputs other than mints "
         "must spend confirmed native coins. Supply the intended witnesses "
         "and argument sizes. The transaction may have an unfunded fee. "
+        "The fee window covers the byte and token consensus floors on the "
+        "quoted branch. Relay compute pricing applies to the next block. "
         "The quote does not execute scripts or predict mempool admission.\n",
         {
             {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
@@ -523,9 +524,24 @@ RPCHelpMan getv2requiredfee() {
                 {RPCResult::Type::STR, "cu_share_atoms",
                  "Standalone compute cost share"},
                 {RPCResult::Type::STR, "consensus_fee_floor_atoms",
-                 "Per-transaction consensus floor"},
+                 "Per-transaction consensus floor for the next block"},
+                {RPCResult::Type::STR, "next_block_required_fee_atoms",
+                 "Indexed relay fee before the forward byte floor"},
+                {RPCResult::Type::OBJ,
+                 "byte_fee_window",
+                 "Consensus fee floors across the candidate heights on this "
+                 "branch",
+                 {{RPCResult::Type::NUM, "from_height",
+                   "First covered candidate height, inclusive"},
+                  {RPCResult::Type::NUM, "through_height",
+                   "Last covered candidate height, inclusive"},
+                  {RPCResult::Type::STR, "max_byte_fee_atoms",
+                   "Highest indexed byte fee across the window"},
+                  {RPCResult::Type::STR, "max_consensus_fee_floor_atoms",
+                   "Higher of the window's byte fee and the token burn"}}},
                 {RPCResult::Type::STR, "required_fee_atoms",
-                 "Standalone indexed relay fee floor"},
+                 "Standalone indexed relay fee including the forward byte "
+                 "floor"},
             }},
         RPCExamples{HelpExampleCli("getv2requiredfee", "\"hex\"")},
         [](const RPCHelpMan &, const Config &config,
@@ -541,14 +557,31 @@ RPCHelpMan getv2requiredfee() {
                 const auto quote = node::QuoteV2TransactionFee(
                     snapshot.pricing, tx.ToV2Transaction(), snapshot.chain_id,
                     snapshot.resolved_spends);
-                if (quote.fees.required_fee > MAX_MONEY / SATOSHI) {
+                const lotus::v2::MonetaryInteger window_byte_fee =
+                    node::V2WindowByteFee(snapshot.parent, snapshot.pricing,
+                                          quote.serialized_bytes,
+                                          COINBASE_MATURITY);
+                const auto required =
+                    std::max(quote.fees.required_fee, window_byte_fee);
+                if (required > MAX_MONEY / SATOSHI) {
                     throw JSONRPCError(RPC_VERIFY_ERROR,
                                        "Required fee exceeds MAX_MONEY");
                 }
 
+                const uint64_t parent_height = snapshot.parent.nHeight;
+                UniValue window(UniValue::VOBJ);
+                window.pushKV("from_height", parent_height + 1);
+                window.pushKV("through_height",
+                              parent_height + node::V2_FEE_WINDOW_BLOCKS);
+                window.pushKV("max_byte_fee_atoms", window_byte_fee.str());
+                window.pushKV(
+                    "max_consensus_fee_floor_atoms",
+                    std::max(window_byte_fee, quote.fees.token_burn).str());
+
                 UniValue result(UniValue::VOBJ);
-                result.pushKV("parent_hash", snapshot.parent_hash.GetHex());
-                result.pushKV("parent_height", snapshot.parent_height);
+                result.pushKV("parent_hash",
+                              snapshot.parent.GetBlockHash().GetHex());
+                result.pushKV("parent_height", parent_height);
                 result.pushKV("byte_fee_state_height",
                               snapshot.pricing.byte_fee_state_height);
                 result.pushKV("serialized_bytes", quote.serialized_bytes);
@@ -568,8 +601,10 @@ RPCHelpMan getv2requiredfee() {
                 result.pushKV("cu_share_atoms", quote.fees.cu_share.str());
                 result.pushKV("consensus_fee_floor_atoms",
                               quote.consensus_floor.str());
-                result.pushKV("required_fee_atoms",
+                result.pushKV("next_block_required_fee_atoms",
                               quote.fees.required_fee.str());
+                result.pushKV("byte_fee_window", std::move(window));
+                result.pushKV("required_fee_atoms", required.str());
                 return result;
             } catch (const V2StateCacheError &error) {
                 throw JSONRPCError(RPC_DATABASE_ERROR, error.what());

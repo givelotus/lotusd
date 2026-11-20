@@ -11,6 +11,7 @@ from test_framework.v7tx import new_v7_tx, regtest_native_address, v2_txout, v7_
 
 OP_TRUE = b"\x4e"
 COINBASE_MATURITY = 100
+FEE_WINDOW_BLOCKS = 6
 
 
 def unsigned_decimal(value):
@@ -119,9 +120,22 @@ class V2RequiredFeeTest(BitcoinTestFramework):
         cu_share = unsigned_decimal(quote["cu_share_atoms"])
         assert_equal(token_burn, 0)
         assert_equal(unsigned_decimal(quote["consensus_fee_floor_atoms"]), byte_fee)
+        next_required = unsigned_decimal(quote["next_block_required_fee_atoms"])
+        assert_equal(next_required, max(byte_fee, token_burn + cu_share))
+
+        window = quote["byte_fee_window"]
+        assert_equal(window["from_height"], height + 1)
+        assert_equal(window["through_height"], height + FEE_WINDOW_BLOCKS)
+        window_byte_fee = unsigned_decimal(window["max_byte_fee_atoms"])
+        # Indexed regtest never retargets and has no bootstrap issuance.
+        assert_equal(window_byte_fee, byte_fee)
+        assert_equal(
+            unsigned_decimal(window["max_consensus_fee_floor_atoms"]),
+            max(window_byte_fee, token_burn),
+        )
         assert_equal(
             unsigned_decimal(quote["required_fee_atoms"]),
-            max(byte_fee, token_burn + cu_share),
+            max(next_required, window_byte_fee),
         )
 
 

@@ -1576,6 +1576,15 @@ bool MemPoolAccept::CheckIndexedV2Fee(const ATMPArgs &args, Workspace &ws,
                                       "bad-txns-fee-floor",
                                       quote.consensus_floor.str());
         }
+        if (!args.m_bypass_limits) {
+            const auto window_fee = node::V2WindowByteFee(
+                parent, context, quote.serialized_bytes, COINBASE_MATURITY);
+            if (paid < window_fee) {
+                return ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                          "min indexed fee window not met",
+                                          std::to_string(window_fee));
+            }
+        }
         if (!args.m_bypass_limits && !args.m_outside &&
             paid < quote.fees.required_fee) {
             return ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
@@ -7663,6 +7672,22 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew) {
     UpdateTipLog(coins_tip, pindexNew, params, __func__, "");
 }
 
+// Remove entries that cannot be included at the new tip. Keep the original
+// admission window intact: an entry need not fund a new full window every block.
+static void RecheckIndexedMempoolFeeFloor(CTxMemPool &pool,
+                                         const CBlockIndex &previous,
+                                         const CBlockIndex &next)
+    EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+    if (pool.size() == 0) return;
+    const auto index = node::V2NextByteFeeIndex(next, COINBASE_MATURITY);
+    const auto old_index =
+        node::V2NextByteFeeIndex(previous, COINBASE_MATURITY);
+    if (index.subsidy != old_index.subsidy ||
+        index.parent_work != old_index.parent_work) {
+        pool.RemoveBelowV2FeeFloor(index);
+    }
+}
+
 /**
  * Disconnect m_chain's tip.
  * After calling, the mempool will be in an inconsistent state, with
@@ -7754,6 +7779,10 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
 
         if (disconnectpool) {
             disconnectpool->addForBlock(block.vtx, *m_mempool);
+        }
+        if (m_chainman.GetParams().GetConsensus().enableV2IndexedFee) {
+            RecheckIndexedMempoolFeeFloor(*m_mempool, *pindexDelete,
+                                         *pindexDelete->pprev);
         }
         m_mempool->ConnectBlockReset(
             pindexDelete->pprev->GetBlockHash(),
@@ -7972,6 +8001,11 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                 BCLog::MEMPOOL, "mempool_upgrade_accepted",
                 "Disconnecting mempool due to acceptance of upgrade block");
             disconnectpool.importMempool(*m_mempool);
+        }
+        if (pindexNew->pprev &&
+            m_chainman.GetParams().GetConsensus().enableV2IndexedFee) {
+            RecheckIndexedMempoolFeeFloor(*m_mempool, *pindexNew->pprev,
+                                         *pindexNew);
         }
         m_mempool->ConnectBlockReset(
             pindexNew->GetBlockHash(),
