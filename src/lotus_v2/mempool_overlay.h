@@ -6,8 +6,9 @@
 #define LOTUS_V2_MEMPOOL_OVERLAY_H
 
 #include "commitment.h"
+#include "header.h"
+#include "monetary.h"
 #include "output.h"
-#include "set_reconciliation.h"
 #include "sparse_state.h"
 #include "tx_merklix.h"
 
@@ -23,18 +24,20 @@
 namespace lotus::v2 {
 
 /**
- * Persistent Sparse Merkle Tree node for UTXO state commitments.
- * Shared across historical block snapshots and mempool overlay layers.
+ * Persistent node of the UTXO state tree, shared across historical block
+ * snapshots and mempool overlay layers. A leaf holds one coin; an interior
+ * node splits at `depth` into two non-empty children. `key` is the leaf's key,
+ * or for an interior node a key in its subtree (its bits below `depth` are
+ * the subtree's common prefix). An interior node's `digest` is its own hash;
+ * SmtRoot() gives the tree root.
  */
 struct SmtNode {
     Hash digest{};
     size_t count{0};
     uint64_t total_value{0};
-    // A leaf's coin key; an interior node's first leaf's key.
     Hash key{};
     std::shared_ptr<const Coin> coin;
     std::array<std::shared_ptr<const SmtNode>, 2> child;
-    // Split depth of an interior node.
     uint16_t depth{UTXO_LEAF_DEPTH};
 
     bool IsLeaf() const noexcept { return coin != nullptr; }
@@ -142,12 +145,12 @@ struct UtxoOverlayNode {
     uint32_t count{0};
     std::array<uint32_t, 2> child{{0, 0}};
     std::array<std::shared_ptr<const SmtNode>, 2> base_child{{nullptr, nullptr}};
-    // Reuse an imported immutable subtree until a logical mutation replaces it.
     std::shared_ptr<const SmtNode> base_self{nullptr};
     Hash key{};
-    Coin coin{};
+    std::shared_ptr<const Coin> coin;
     uint16_t depth{UTXO_LEAF_DEPTH}; // Split depth of an interior node.
     bool is_leaf{false};
+    bool digest_dirty{false};
 };
 
 /**
@@ -155,10 +158,10 @@ struct UtxoOverlayNode {
  * a parent block's SmtNode root and path-copying InsertCoin / EraseOutpoint.
  *
  * [Optimization — Rolls into Patch 020]:
- * Eliminates duplicate per-coin SmtInsert/SmtErase tree walks and SHA-256 hashes
+ * Eliminates duplicate per-coin SmtInsert/SmtErase tree walks and BLAKE3 hashes
  * during InsertCoin/EraseOutpoint. Instead, all mutations operate solely on the
  * contiguous `nodes_` arena and `GetSmtRoot()` lazily exports `current_smt_root_`
- * from `nodes_[root_idx_]` on demand with zero SHA-256 re-hashing.
+ * from `nodes_[root_idx_]` on demand with zero BLAKE3 re-hashing.
  */
 class UtxoOverlayArena {
 public:
@@ -185,15 +188,17 @@ public:
         std::span<const Coin> inserted);
 
     Hash RootDigest() const;
+    Hash RootDigestWithExtraCoins(std::span<const Coin> extra_coins) const;
     uint32_t RootIdx() const noexcept { return root_idx_; }
     const std::shared_ptr<const SmtNode> &GetSmtRoot() const;
+    bool IsSmtRootReady() const noexcept { return !smt_root_dirty_; }
     const std::shared_ptr<const SmtNode> &GetBaseSmtRoot() const noexcept {
         return base_smt_root_;
     }
     size_t ArenaNodeCount() const noexcept { return nodes_.size(); }
 
 private:
-    std::vector<UtxoOverlayNode> nodes_;
+    mutable std::vector<UtxoOverlayNode> nodes_;
     uint32_t root_idx_{kNullIdx};
     std::shared_ptr<const SmtNode> base_smt_root_;
     mutable std::shared_ptr<const SmtNode> current_smt_root_;
@@ -203,8 +208,7 @@ private:
     uint32_t ImportSmtNode(const std::shared_ptr<const SmtNode> &smt_node);
     std::shared_ptr<const SmtNode> ExportSmtNode(uint32_t node_idx) const;
     uint32_t MakeLeaf(const Coin &coin, const Hash &key, const Hash &leaf_hash);
-    uint32_t SplitAbove(uint32_t existing_idx, uint32_t added_idx,
-                        unsigned split);
+    uint32_t SplitAbove(uint32_t existing_idx, uint32_t added_idx, unsigned split);
     uint32_t EnsureChildLoaded(uint32_t node_idx, unsigned bit);
     // Sets *rejected when a different outpoint holds `key`.
     uint32_t InsertAt(uint32_t node_idx, const Coin &coin, const Hash &key,
@@ -213,7 +217,9 @@ private:
                      const Hash &key);
     UtxoSubtree ChildSubtree(const UtxoOverlayNode &node, unsigned bit) const;
     uint32_t ChildCount(const UtxoOverlayNode &node, unsigned bit) const;
-    void RefreshNode(uint32_t idx);
+    void RefreshNode(uint32_t idx) const;
+    // `top`: hash the 16 prefix subtrees in parallel when the tree is large.
+    void EnsureDigest(uint32_t idx, bool top) const;
 };
 
 Hash EmptyTxRoot();
@@ -334,6 +340,9 @@ public:
         EnsureUtxoArenaUpdated();
         return utxo_arena_.GetSmtRoot();
     }
+    bool IsOverlayWarm() const noexcept {
+        return !utxo_arena_dirty_ && utxo_arena_.IsSmtRootReady();
+    }
     const std::shared_ptr<const SmtNode> &GetBaseUtxoRoot() const noexcept {
         return utxo_arena_.GetBaseSmtRoot();
     }
@@ -343,58 +352,11 @@ public:
     uint64_t GetSumNonCbEffectiveCost() const noexcept {
         return sum_non_cb_effective_cost_;
     }
-    int64_t GetTotalFeesSats() const noexcept { return total_fees_sats_; }
-    int64_t GetTotalSigChecks() const noexcept { return total_sigchecks_; }
-    uint64_t GetTotalBytes() const noexcept { return total_bytes_; }
-    bool HasDoubleSpends() const noexcept { return conflict_count_ > 0; }
     size_t GetTxCount() const noexcept { return active_txs_.size(); }
     const Hash &GetParentBlockId() const noexcept { return parent_block_id_; }
     uint64_t GetHeight() const noexcept { return height_; }
     uint64_t GetParentMtp() const noexcept { return parent_mtp_; }
     uint64_t GetLayerId() const noexcept { return layer_id_; }
-
-    void SetCommitStateRootInHeader(bool commit) noexcept {
-        commit_state_root_in_header_ = commit;
-    }
-    bool GetCommitStateRootInHeader() const noexcept {
-        return commit_state_root_in_header_;
-    }
-
-    bool IsSpent(const Outpoint &op) const noexcept {
-        auto it = spent_outpoints_.find(op);
-        return it != spent_outpoints_.end() && it->second > 0;
-    }
-
-    bool FindCreatedCoin(const Outpoint &op, Coin *out = nullptr) const {
-        if (IsSpent(op)) {
-            return false;
-        }
-        auto it = created_coins_.find(op);
-        if (it == created_coins_.end()) {
-            return false;
-        }
-        if (out != nullptr) {
-            *out = it->second;
-        }
-        return true;
-    }
-
-    const Hash &GetNullMerkleRoot() const {
-        EnsurePositionalMerkleUpdated();
-        return null_merkle_root_;
-    }
-
-    const std::vector<Hash> &GetCoinbaseMerkleBranch() const {
-        EnsurePositionalMerkleUpdated();
-        return coinbase_merkle_branch_;
-    }
-
-    Hash ComputePositionalMerkleRoot(const Hash &coinbase_txid) const;
-
-    const BucketSyndrome &GetSyndrome() const noexcept { return syndrome_; }
-    std::pair<uint64_t, uint64_t> GetSipHashKey() const noexcept {
-        return {siphash_k0_, siphash_k1_};
-    }
 
     const std::map<Hash, OverlayTxEntry, CtorTxIdCompare> &
     GetOrderedTxs() const noexcept {
@@ -416,38 +378,22 @@ public:
 
 private:
     void EnsureUtxoArenaUpdated() const;
-    void EnsurePositionalMerkleUpdated() const;
 
     uint64_t layer_id_{0};
     Hash parent_block_id_{};
     uint64_t height_{1};
     uint64_t parent_mtp_{0};
     MonetaryState base_mon_state_{};
-    bool commit_state_root_in_header_{false};
 
     txmerklix::Tree tx_tree_;
     mutable UtxoOverlayArena utxo_arena_;
     mutable bool utxo_arena_dirty_{false};
     uint64_t sum_non_cb_effective_cost_{0};
-    int64_t total_fees_sats_{0};
-    int64_t total_sigchecks_{0};
-    uint64_t total_bytes_{0};
-    size_t conflict_count_{0};
-    uint64_t siphash_k0_{0};
-    uint64_t siphash_k1_{0};
-    BucketSyndrome syndrome_{};
-
-    mutable bool positional_merkle_dirty_{true};
-    mutable Hash null_merkle_root_{};
-    mutable std::vector<Hash> coinbase_merkle_branch_;
 
     std::map<Hash, OverlayTxEntry, CtorTxIdCompare> active_txs_;
     std::unordered_map<Outpoint, Coin, OutpointHasher> created_coins_;
     std::unordered_map<Outpoint, uint32_t, OutpointHasher> spent_outpoints_;
 };
-
-Hash ComputeMerkleRootFromLeftSpine(const Hash &leaf0,
-                                    std::span<const Hash> branch);
 
 /**
  * Manages the progressive stack of frozen pre-consensus epoch overlay layers
@@ -493,14 +439,6 @@ public:
     bool RemoveTransaction(const Hash &tx_id);
 
     /**
-     * O(1) chained UTXO lookup across the overlay stack (Speculative Tip ->
-     * Frozen Epoch Layers L_k..L_1). Sets spent_in_stack = true if spent in
-     * any overlay layer; returns true and populates *out if created and unspent.
-     */
-    bool LookupCoinInStack(const Outpoint &op, Coin *out,
-                           bool &spent_in_stack) const;
-
-    /**
      * Freezes the current speculative state as an immutable epoch overlay
      * snapshot and increments the epoch counter.
      */
@@ -522,8 +460,7 @@ private:
     std::vector<MempoolOverlayLayer> frozen_epochs_;
 };
 
-using MempoolOverlayStack = MerklixOverlayManager;
-
+const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept;
 MonetaryState GetInitialV2MonetaryState();
 
 } // namespace lotus::v2

@@ -4,13 +4,17 @@
 
 #include <chainparams.h>
 #include <config.h>
+#include <lotus_v2/commitment.h>
 #include <node/blockstorage.h>
+#include <streams.h>
 #include <undo.h>
 #include <validation.h>
 
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <cstring>
 
 using node::BlockManager;
 
@@ -19,22 +23,34 @@ BOOST_FIXTURE_TEST_SUITE(blockstorage_tests, TestChain100Setup)
 static void CheckReadTx(const BlockManager &blockman, FlatFilePos pos,
                         const CTransaction &expected) {
     CMutableTransaction tx;
-    BOOST_CHECK(blockman.ReadTxFromDisk(tx, pos));
+    BOOST_REQUIRE(blockman.ReadTxFromDisk(tx, pos));
     BOOST_CHECK_EQUAL(tx.GetId(), expected.GetId());
     BOOST_CHECK_EQUAL(tx.GetHash(), expected.GetHash());
+    DataStream actual_bytes, expected_bytes;
+    actual_bytes << tx;
+    expected_bytes << expected;
+    BOOST_CHECK_EQUAL_COLLECTIONS(actual_bytes.begin(), actual_bytes.end(),
+                                  expected_bytes.begin(), expected_bytes.end());
 }
 
 static void CheckReadTxUndo(const BlockManager &blockman, FlatFilePos pos,
                             const std::vector<Coin> &expected) {
     CTxUndo txundo;
-    BOOST_CHECK(blockman.ReadTxUndoFromDisk(txundo, pos));
-    BOOST_CHECK_EQUAL(txundo.vprevout.size(), expected.size());
+    BOOST_REQUIRE(blockman.ReadTxUndoFromDisk(txundo, pos));
+    BOOST_REQUIRE_EQUAL(txundo.vprevout.size(), expected.size());
     for (size_t idx = 0; idx < expected.size(); ++idx) {
         const Coin &expectedCoin = expected[idx];
         const Coin &actualCoin = txundo.vprevout.at(idx);
         BOOST_CHECK(actualCoin.GetTxOut() == expectedCoin.GetTxOut());
         BOOST_CHECK_EQUAL(actualCoin.GetHeight(), expectedCoin.GetHeight());
         BOOST_CHECK_EQUAL(actualCoin.IsCoinBase(), expectedCoin.IsCoinBase());
+        // Compare the complete codec, including any native lifetime/fee
+        // metadata, without assuming a legacy Coin layout.
+        DataStream actual_bytes, expected_bytes;
+        actual_bytes << actualCoin;
+        expected_bytes << expectedCoin;
+        BOOST_CHECK_EQUAL_COLLECTIONS(actual_bytes.begin(), actual_bytes.end(),
+                                      expected_bytes.begin(), expected_bytes.end());
     }
 }
 
@@ -48,41 +64,70 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
         CBlockIndex *pindex = active_tip->GetAncestor(height);
         CBlock block;
         BOOST_CHECK(chainman.m_blockman.ReadBlock(block, *pindex));
-        // + 135 = 134-byte CBlockHeader + CompactSize
+        const uint32_t header_and_count =
+            uint32_t(::GetSerializeSize(block.GetBlockHeader()) +
+                     GetSizeOfCompactSize(block.vtx.size()));
         CheckReadTx(
             chainman.m_blockman,
-            WITH_LOCK(cs_main,
-                      return FlatFilePos(pindex->nFile, pindex->nDataPos + 135)),
+            WITH_LOCK(cs_main, return FlatFilePos(pindex->nFile,
+                                                  pindex->nDataPos +
+                                                      header_and_count)),
             *block.vtx[0]);
     }
 
     // Test with undo data
-    CBlock coinsBlock = CreateAndProcessBlock({}, CScript() << OP_1,
+    const std::vector<uint8_t> program{0x4e}; // Native OP_1.
+    const CScript destination(program.begin(), program.end());
+    CBlock coinsBlock = CreateAndProcessBlock({}, destination,
                                               &chainman.ActiveChainstate());
+    const COutPoint prevout(coinsBlock.vtx[0]->GetId(), 0);
+    const auto spent_coin = WITH_LOCK(cs_main,
+        return chainman.ActiveChainstate().CoinsTip().GetCoin(prevout));
+    BOOST_REQUIRE(spent_coin.has_value());
+    BOOST_REQUIRE_EQUAL(spent_coin->GetHeight(), 101U);
+    BOOST_REQUIRE(spent_coin->GetTxOut() == coinsBlock.vtx[0]->vout[0]);
+    BOOST_REQUIRE(spent_coin->IsCoinBase());
     mineBlocks(100);
     CMutableTransaction tx;
-    tx.nVersion = 1;
-    tx.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), 0)};
-    tx.vout = {CTxOut(50 * COIN - 10000 * SATOSHI,
-                      CScript() << OP_RETURN << std::vector<uint8_t>(100))};
-    CBlock testBlock = CreateAndProcessBlock({tx}, CScript() << OP_1,
+    tx.nVersion = 7;
+    tx.fHasV2Lock = true;
+    tx.nV2Lock = 0;
+    CTxIn input(prevout);
+    input.nFlags = 1;
+    input.nPathIndex = 0;
+    lotus::v2::BranchWitness witness;
+    witness.script = program;
+    input.vWitnesses = {witness};
+    tx.vin.push_back(std::move(input));
+    lotus::v2::Output output;
+    output.value = (spent_coin->GetTxOut().nValue - 10000 * SATOSHI) / SATOSHI;
+    output.branches = {lotus::v2::BranchLeaf(program)};
+    output.paths = {{0}};
+    tx.vout.push_back(CTxOut::FromV2Output(output));
+    CBlock testBlock = CreateAndProcessBlock({tx}, destination,
                                              &chainman.ActiveChainstate());
 
     CBlockIndex *ptest =
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
-    BOOST_CHECK_EQUAL(ptest->GetBlockHash(), testBlock.GetHash());
+    BOOST_REQUIRE_EQUAL(ptest->GetBlockHash(), testBlock.GetHash());
 
+    const uint32_t header_and_count =
+        uint32_t(::GetSerializeSize(testBlock.GetBlockHeader()) +
+                 GetSizeOfCompactSize(testBlock.vtx.size()));
+    BOOST_CHECK_EQUAL(::GetSerializeSize(testBlock.GetBlockHeader()), 134U);
+    BOOST_REQUIRE_EQUAL(testBlock.vtx.size(), 2U);
     // Check coinbase tx
     CheckReadTx(chainman.m_blockman,
-                WITH_LOCK(cs_main, return FlatFilePos(ptest->nFile,
-                                                      ptest->nDataPos + 135)),
+                WITH_LOCK(cs_main,
+                          return FlatFilePos(ptest->nFile,
+                                             ptest->nDataPos + header_and_count)),
                 *testBlock.vtx[0]);
     // Check 2nd tx
     CheckReadTx(
         chainman.m_blockman,
         WITH_LOCK(cs_main,
                   return FlatFilePos(ptest->nFile,
-                                     ptest->nDataPos + 135 +
+                                     ptest->nDataPos + header_and_count +
                                          ::GetSerializeSize(testBlock.vtx[0]))),
         *testBlock.vtx[1]);
     // Check undo data of 2nd tx
@@ -90,7 +135,7 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
     CheckReadTxUndo(chainman.m_blockman,
                     WITH_LOCK(cs_main, return FlatFilePos(ptest->nFile,
                                                           ptest->nUndoPos + 1)),
-                    {Coin(CTxOut(50 * COIN, CScript() << OP_1), 101, true)});
+                    {*spent_coin});
 }
 
 BOOST_AUTO_TEST_CASE(read_tx_data_from_disk_bad) {
@@ -105,6 +150,87 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk_bad) {
         txundo, FlatFilePos(0x7fffffff, 0)));
     BOOST_CHECK(!chainman.m_blockman.ReadTxUndoFromDisk(
         txundo, FlatFilePos(0, 0x7fffffff)));
+}
+
+// A token mint input resolves no coin. The block undo still holds one record
+// per input, the mint's a placeholder, and disconnecting and reconnecting the
+// block round-trips through it.
+BOOST_AUTO_TEST_CASE(token_mint_block_undo_round_trips) {
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    const std::vector<uint8_t> program{0x4e};         // OP_1
+    const std::vector<uint8_t> mint_script{0x79, 0x4e}; // DROP the delta, OP_1
+    const CScript destination(program.begin(), program.end());
+    CBlock coinsBlock = CreateAndProcessBlock({}, destination,
+                                              &chainman.ActiveChainstate());
+    const COutPoint prevout(coinsBlock.vtx[0]->GetId(), 0);
+    const auto spent_coin = WITH_LOCK(cs_main,
+        return chainman.ActiveChainstate().CoinsTip().GetCoin(prevout));
+    BOOST_REQUIRE(spent_coin.has_value());
+    mineBlocks(100);
+
+    const lotus::v2::Hash token = lotus::v2::BranchLeaf(mint_script);
+    CMutableTransaction tx;
+    tx.nVersion = 7;
+    CTxIn spend(prevout);
+    spend.nFlags = 1;
+    spend.vWitnesses = {lotus::v2::BranchWitness{program, {}, {}}};
+    tx.vin.push_back(std::move(spend));
+    uint256 token_id;
+    std::memcpy(token_id.begin(), token.data(), 32);
+    CTxIn mint(COutPoint(TxId(token_id), 0));
+    mint.nFlags = 3;
+    mint.nSequence = CTxIn::SEQUENCE_FINAL;
+    mint.vWitnesses = {lotus::v2::BranchWitness{mint_script, {}, {}}};
+    tx.vin.push_back(std::move(mint));
+    lotus::v2::Output native;
+    native.value = (spent_coin->GetTxOut().nValue - 100000 * SATOSHI) / SATOSHI;
+    native.branches = {lotus::v2::BranchLeaf(program)};
+    native.paths = {{0}};
+    lotus::v2::Output minted = native;
+    minted.flags = lotus::v2::OUTPUT_FLAG_HAS_TOKEN;
+    minted.value = 1000;
+    minted.token_id = token;
+    tx.vout.push_back(CTxOut::FromV2Output(native));
+    tx.vout.push_back(CTxOut::FromV2Output(minted));
+    const TxId mint_txid = CTransaction(tx).GetId();
+
+    const CBlock block = CreateAndProcessBlock({tx}, destination,
+                                               &chainman.ActiveChainstate());
+    CBlockIndex *tip =
+        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
+    BOOST_REQUIRE_EQUAL(tip->GetBlockHash(), block.GetHash());
+
+    CBlockUndo undo;
+    BOOST_REQUIRE(chainman.m_blockman.ReadBlockUndo(undo, *tip));
+    BOOST_REQUIRE_EQUAL(undo.vtxundo.size(), 1U);
+    BOOST_REQUIRE_EQUAL(undo.vtxundo[0].vprevout.size(), 2U);
+    BOOST_CHECK(undo.vtxundo[0].vprevout[0].GetTxOut() ==
+                spent_coin->GetTxOut());
+    BOOST_CHECK(!undo.vtxundo[0].vprevout[1].IsSpent());
+    BOOST_CHECK(undo.vtxundo[0].vprevout[1].GetTxOut().nValue ==
+                Amount::zero());
+    auto have = [&](const COutPoint &out) {
+        return WITH_LOCK(cs_main,
+                         return chainman.ActiveChainstate().CoinsTip().HaveCoin(
+                             out));
+    };
+    BOOST_CHECK(!have(prevout));
+    BOOST_CHECK(have(COutPoint(mint_txid, 1)));
+
+    BlockValidationState state;
+    BOOST_REQUIRE(chainman.ActiveChainstate().InvalidateBlock(state, tip));
+    BOOST_CHECK(have(prevout));
+    BOOST_CHECK(!have(COutPoint(mint_txid, 1)));
+    BOOST_CHECK(!have(COutPoint(TxId(token_id), 0)));
+
+    WITH_LOCK(cs_main, chainman.ActiveChainstate().ResetBlockFailureFlags(tip));
+    BOOST_REQUIRE(chainman.ActiveChainstate().ActivateBestChain(state));
+    BOOST_CHECK_EQUAL(
+        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())
+            ->GetBlockHash(),
+        block.GetHash());
+    BOOST_CHECK(!have(prevout));
+    BOOST_CHECK(have(COutPoint(mint_txid, 1)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

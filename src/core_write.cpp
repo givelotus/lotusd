@@ -218,6 +218,24 @@ void ScriptPubKeyToUniv(const CScript &scriptPubKey, UniValue &out,
     out.pushKV("addresses", a);
 }
 
+void ScriptPubKeyToUniv(const CTxOut &txout, UniValue &out, bool fIncludeHex) {
+    if (txout.vBranches.empty() && txout.nFlags == 0) {
+        ScriptPubKeyToUniv(txout.scriptPubKey, out, fIncludeHex);
+        return;
+    }
+    out.pushKV("asm", ScriptToAsmStr(txout.scriptPubKey));
+    if (fIncludeHex) {
+        out.pushKV("hex", HexStr(txout.scriptPubKey));
+    }
+    // The output kinds of the V2 consensus rules (C14a, C14c), read from the
+    // flags alone. A token burn is a burn output.
+    lotus::v2::Output kind;
+    kind.flags = txout.nFlags;
+    out.pushKV("type", kind.IsBurn()     ? "burn"
+                       : kind.HasToken() ? "token"
+                                         : "native");
+}
+
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex, const CTxUndo *txundo,
               TxVerbosity verbosity,
@@ -250,7 +268,9 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
             o.pushKV("hex", HexStr(txin.scriptSig));
             in.pushKV("scriptSig", std::move(o));
         }
-        if (have_undo) {
+        // A token mint input (flags 3) spends no coin: its undo record is a
+        // placeholder, so it has no prevout.
+        if (have_undo && txin.nFlags != 3) {
             const Coin &prev_coin = txundo->vprevout[i];
             const CTxOut &prev_txout = prev_coin.GetTxOut();
 
@@ -262,8 +282,8 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
 
                 case TxVerbosity::SHOW_DETAILS_AND_PREVOUT:
                     UniValue o_script_pub_key(UniValue::VOBJ);
-                    ScriptPubKeyToUniv(prev_txout.scriptPubKey,
-                                       o_script_pub_key, /*fIncludeHex=*/true);
+                    ScriptPubKeyToUniv(prev_txout, o_script_pub_key,
+                                       /*fIncludeHex=*/true);
 
                     UniValue p(UniValue::VOBJ);
                     p.pushKV("generated", bool(prev_coin.IsCoinBase()));
@@ -290,7 +310,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
         out.pushKV("n", int64_t(i));
 
         UniValue o(UniValue::VOBJ);
-        ScriptPubKeyToUniv(txout.scriptPubKey, o, true);
+        ScriptPubKeyToUniv(txout, o, true);
         out.pushKV("scriptPubKey", std::move(o));
 
         if (is_change_func && is_change_func(txout)) {

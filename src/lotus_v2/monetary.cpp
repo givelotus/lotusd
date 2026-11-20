@@ -56,6 +56,16 @@ void ValidateState(const MonetaryState &s) {
 uint64_t ShiftU64(uint64_t value, uint32_t shift) {
     return shift >= 64 ? 0 : value >> shift;
 }
+MonetaryState NextMonetaryRecord(const MonetaryProfile &profile,
+                                 const MonetaryState &parent, const Int &work,
+                                 const Int &account_block_cost,
+                                 uint64_t bootstrap) {
+    const uint64_t tail = AbsoluteTail(profile, work);
+    const uint64_t ema = AsU64(Int(parent.ema_block_cost) -
+        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
+        (account_block_cost >> profile.ema_shift), "next EMA width");
+    return {parent.bootstrap_reserve - bootstrap, tail, WorkBytes(work), ema};
+}
 uint64_t ByteFee(uint64_t bytes, const MonetaryProfile &p) {
     return AsU64((Int(bytes) * p.min_fee_per_kb + 999) / 1000,
                  "byte fee width");
@@ -223,7 +233,6 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Int burned_fees = remaining - remaining / 2;
     uint64_t bootstrap = parent.bootstrap_reserve == 0 ? 0 :
         std::max<uint64_t>(1, ShiftU64(parent.bootstrap_reserve, profile.boot_shift));
-    uint64_t reserve = parent.bootstrap_reserve - bootstrap;
     uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
     Int entitlement = Int(subsidy) + remaining / 2;
     Range(entitlement, U128, "coinbase entitlement width");
@@ -240,15 +249,32 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             "coinbase explicit burn exceeds outputs");
     Require(coinbase_native_outputs <= entitlement - required, "coinbase overclaim");
     Int underclaim = entitlement - coinbase_native_outputs;
-    uint64_t tail = AbsoluteTail(profile, work);
-    uint64_t ema = AsU64(Int(parent.ema_block_cost) -
-        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
-        (account_block_cost >> profile.ema_shift), "next EMA width");
+    const auto record =
+        NextMonetaryRecord(profile, parent, work, account_block_cost, bootstrap);
     explicit_burns.insert(explicit_burns.begin(), coinbase_native_burn);
     Int explicit_burn = Sum(explicit_burns, U128, "total explicit burn width");
     Int delta = Int(subsidy) - token_burn - burned_fees - underclaim - explicit_burn;
-    return {{reserve, tail, WorkBytes(work), ema}, bootstrap, subsidy, fee, token_burn,
+    return {record, bootstrap, subsidy, fee, token_burn,
             burned_fees, required, underclaim, delta};
+}
+
+MonetaryState AdvanceMonetaryRecord(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    const MonetaryInteger &work, const MonetaryInteger &account_block_cost) {
+    ValidateProfile(profile);
+    ValidateState(parent);
+    Range(work, U256, "work width");
+    Require(work != 0, "zero work");
+    Range(account_block_cost, U128, "account block cost width");
+    Require(parent.tail_subsidy >= profile.tail_min &&
+            parent.tail_subsidy <= profile.tail_max, "parent tail bounds");
+    const uint64_t paid_tail = AbsoluteTail(profile, WorkInteger(parent.prev_work));
+    Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
+    const uint64_t bootstrap = parent.bootstrap_reserve == 0 ? 0 :
+        std::max<uint64_t>(1, ShiftU64(parent.bootstrap_reserve, profile.boot_shift));
+    const uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
+    return NextMonetaryRecord(profile, parent, work, account_block_cost,
+                              subsidy - parent.tail_subsidy);
 }
 
 } // namespace lotus::v2
