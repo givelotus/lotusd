@@ -27,8 +27,8 @@ def main(exe, fixture_path):
                          coin["coin_output_hex"], coin["coin_record_bytes"]))
         expected.append((vector["size_bytes"], cost["linear_cost_cu"],
                          block["coinbase_linear_cost_cu"],
-                         block["own_cost_cu"] - block["coinbase_transaction_cost_cu"],
-                         block["envelope_cost_cu"]))
+                         block["frame_prefix_bytes"], block["block_cost_cu"],
+                         block["own_cost_cu"]))
     result = subprocess.run(
         [exe, "--vectors"], input="".join(" ".join(map(str, row)) + "\n" for row in rows),
         text=True, capture_output=True, check=True,
