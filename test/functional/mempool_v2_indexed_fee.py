@@ -19,7 +19,7 @@ class V2IndexedFeeRelayTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 1
         self.extra_args = [[
-            "-acceptnonstdtxn=1", "-coinbaseversion=7", "-minrelaytxfee=0"
+            "-acceptnonstdtxn=1", "-coinbaseversion=7", "-minrelaytxfee=0.000001"
         ]]
 
     def add_options(self, parser):
