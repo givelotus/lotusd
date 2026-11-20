@@ -19,6 +19,14 @@ using namespace lotus::v2;
 
 namespace {
 const TxProfile TX{256, 256, 256, 8192, 64, 8192, 64};
+const VmProfile VM{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+const VmCostProfile PREPARATION_COST = [] {
+    VmCostProfile cost;
+    cost.max_invocation_cost = 1000000;
+    cost.structural_byte_cost = 1;
+    for (auto &op : cost.opcode) op.base = 1;
+    return cost;
+}();
 const MonetaryProfile MONETARY{2, 18, 10, 1ULL << 34, 32, 32,
                               10, 1000, 200, Hash{9}};
 
@@ -107,6 +115,66 @@ void CheckOuterCosts() {
            "resolved coin for the wrong spend");
 }
 
+void CheckAuthenticatedPrice() {
+    Transaction tx;
+    auto &spend = tx.inputs.emplace_back();
+    spend.flags = 1;
+    spend.prev_txid[0] = 1;
+    spend.sequence = UINT32_MAX;
+    spend.witnesses = {BranchWitness{{0x4e}, {}, {}}};
+    auto &output = tx.outputs.emplace_back();
+    output.value = 10;
+    output.branches = {BranchLeaf(spend.witnesses[0].script)};
+    output.paths = {{0}};
+    Coin spent;
+    spent.outpoint = {spend.prev_txid, spend.prev_index};
+    spent.output = output;
+    auto check_price = [&](VmCostUnits invocation_cost) {
+        const auto price = PriceP05Transaction(tx, TX, {}, {spent}, VM,
+                                               PREPARATION_COST);
+        std::string error;
+        std::vector<uint8_t> wire;
+        Check(EncodeTransaction(tx, TX, wire, error), error);
+        Check(price.serialized_bytes == wire.size(), "canonical priced width");
+        const auto expected = P05TransactionLinearCost(tx, TX, {spent},
+                                                       {invocation_cost});
+        Check(price.linear_costs.account_linear == expected &&
+                  price.linear_costs.enforce_linear == expected,
+              "approved invocation charge must reach both genesis views: expected " +
+                  std::to_string(expected) + ", got " +
+                  std::to_string(price.linear_costs.account_linear) + " and " +
+                  std::to_string(price.linear_costs.enforce_linear));
+    };
+
+    check_price(3); // TRUE charges one CU each for framing, base, and result.
+    spend.witnesses[0].script = {0x5e, 0x4c, 0xfd};
+    Reject([&] { PriceP05Transaction(tx, TX, {}, {spent}, VM, PREPARATION_COST); },
+           "OP_SUCCESS still requires an authenticated branch");
+    spent.output.branches[0] = BranchLeaf(spend.witnesses[0].script);
+    check_price(3); // OP_SUCCESS charges the full byte length, including suffix.
+
+    auto &mint = tx.inputs.emplace_back();
+    mint.flags = 3;
+    mint.sequence = UINT32_MAX;
+    mint.witnesses = {BranchWitness{{0x79, 0x4e}, {}, {}}};
+    mint.prev_txid = BranchLeaf(mint.witnesses[0].script);
+    auto &issued = tx.outputs.emplace_back(tx.outputs.front());
+    issued.flags = OUTPUT_FLAG_HAS_TOKEN;
+    issued.token_id = mint.prev_txid;
+    check_price(9); // Mint adds DROP(16-byte delta) and TRUE for six CU.
+    Reject([&] { PriceP05Transaction(tx, TX, {}, {}, VM, PREPARATION_COST); },
+           "missing spend cannot supply a mint slot");
+
+    spent.output.legacy_script = VmBytes{0x51};
+    bool bridge_unsupported = false;
+    try {
+        PriceP05Transaction(tx, TX, {}, {spent}, VM, PREPARATION_COST);
+    } catch (const std::domain_error &) {
+        bridge_unsupported = true;
+    }
+    Check(bridge_unsupported, "legacy bridge requires an approved charge");
+}
+
 void CheckVectors() {
     std::string tx_hex, coinbase_hex;
     uint64_t invocation;
@@ -142,6 +210,22 @@ void CheckVectors() {
         Check(P05TransactionLinearCost(tx, TX, spends, {invocation}, &wire_size) == cost,
               "canonical cached size yields identical cost");
         const auto cb_cost = P05TransactionLinearCost(coinbase, TX, {}, {});
+        const auto priced_coinbase = PriceP05Transaction(coinbase, TX, {}, {}, VM,
+                                                        PREPARATION_COST);
+        Check(priced_coinbase.serialized_bytes == cb_bytes.size() &&
+                  priced_coinbase.linear_costs.account_linear == cb_cost &&
+                  priced_coinbase.linear_costs.enforce_linear == cb_cost,
+              "coinbase uses its outer cost without VM preparation");
+        if (std::none_of(spends.begin(), spends.end(), [](const Coin &coin) {
+                return coin.output.legacy_script.has_value();
+            })) {
+            const auto price = PriceP05Transaction(tx, TX, {}, spends, VM,
+                                                   PREPARATION_COST);
+            Check(price.serialized_bytes == wire_size &&
+                      price.linear_costs.account_linear == cost &&
+                      price.linear_costs.enforce_linear == cost,
+                  "native or mint vector must match independently priced VM work");
+        }
         const std::array<P05PricedTransaction, 2> block{{
             {cb_bytes.size(), {cb_cost, cb_cost}},
             {wire_size, {cost, cost}},
@@ -160,6 +244,7 @@ int main(int argc, char **argv) {
             CheckVectors();
         } else {
             CheckOuterCosts();
+            CheckAuthenticatedPrice();
             std::cout << "P05 outer cost checks passed\n";
         }
     } catch (const std::exception &e) {
