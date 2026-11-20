@@ -7,6 +7,7 @@
 #include <node/miner.h>
 
 #include <node/metrics.h>
+#include <node/v2_fee_context.h>
 #include <primitives/v2_outputs.h>
 
 #include <avalanche/avalanche.h>
@@ -21,9 +22,12 @@
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <deploymentstatus.h>
 #include <feerate.h>
 #include <logging.h>
 #include <logging/values.h>
+#include <lotus_v2/block_cost.h>
+#include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/node_profile.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
@@ -32,11 +36,14 @@
 #include <pow/pow.h>
 #include <primitives/transaction.h>
 #include <timedata.h>
+#include <undo.h>
 #include <util/moneystr.h>
 #include <validation.h>
 #include <versionbits.h>
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
@@ -394,6 +401,245 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
     return false;
 }
 
+void BlockAssembler::BuildIndexedTemplate(const CTxOut &payout,
+                                          CBlockIndex &parent) {
+    const auto &params = chainParams.GetConsensus();
+    if (!chainParams.MineBlocksOnDemand() || coinbase_version != 7) {
+        throw std::runtime_error(
+            "Indexed mining requires on-demand mining and a native coinbase");
+    }
+    if (m_avalanche && m_avalanche->isQuorumEstablished()) {
+        throw std::runtime_error(
+            "Indexed mining does not support Avalanche mining policies");
+    }
+
+    auto &block = pblocktemplate->block;
+    std::shared_ptr<const lotus::v2::SmtNode> parent_root;
+    lotus::v2::MonetaryState parent_state;
+    if (!GetV2BlockStateSnapshot(parent.GetBlockHash(), parent_root,
+                                 parent_state)) {
+        throw V2StateCacheError("Indexed mining parent state is unavailable");
+    }
+    const auto fee_context = GetV2FeeContext(
+        parent, lotus::v2::SmtRoot(parent_root), parent_state, COINBASE_MATURITY);
+    const Amount dust = int64_t(NodeV2MonetaryProfile().dust_limit) * SATOSHI;
+
+    CMutableTransaction coinbase =
+        CreateCoinbaseShell(7, parent.GetBlockHash(), nHeight);
+    CTxOut miner_output = payout;
+    miner_output.nValue = dust;
+    SetCoinbaseOutputs(coinbase, {miner_output});
+    PadCoinbaseToMinSize(coinbase);
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+
+    CBlockUndo undo;
+    std::vector<Amount> fees;
+    const auto price = [&] {
+        return PriceV2Block(block, undo, fees, parent, NodeV2VmProfile(),
+                            NodeV2VmCost());
+    };
+    const auto expired = [&] {
+        return V2BlockExpiredSweep(parent_root, block.vtx, nHeight);
+    };
+    const auto claim = [&](const V2IndexedBlockPricing &pricing,
+                           size_t swept_count) {
+        return V2CoinbaseClaimOf(*block.vtx.front(),
+                                 std::span(block.vtx).subspan(1), fees,
+                                 block.nBits, parent_state, swept_count,
+                                 &pricing);
+    };
+
+    if (m_mempool) {
+        LOCK(m_mempool->cs);
+        // Bound the search and repeated exact burn quotes on this private path.
+        constexpr size_t MAX_CANDIDATES = 64;
+        constexpr size_t MAX_ORDINARY = 16;
+        std::vector<CTxMemPoolEntryRef> pending;
+        const auto &by_fee = m_mempool->mapTx.get<modified_feerate>();
+        for (const auto &entry : by_fee) {
+            if (pending.size() == MAX_CANDIDATES ||
+                blockFitter.isBelowBlockMinFeeRate(entry->GetModifiedFeeRate())) {
+                break;
+            }
+            pending.push_back(entry);
+        }
+
+        const auto price_tx = [](const CTransaction &tx,
+                                 const std::vector<lotus::v2::Coin> &resolved) {
+            return lotus::v2::PriceP05Transaction(
+                tx.ToV2Transaction(), lotus::v2::DefaultTxProfile,
+                GetActiveV2ChainId(), resolved, NodeV2VmProfile(), NodeV2VmCost());
+        };
+        std::vector<lotus::v2::P05PricedTransaction> trial_prices{
+            price_tx(*block.vtx.front(), {})};
+
+        CBlockIndex candidate(block.GetBlockHeader());
+        candidate.pprev = &parent;
+        const int lock_flags =
+            DeploymentActiveAfter(&parent, params, Consensus::DEPLOYMENT_CSV)
+                ? LOCKTIME_VERIFY_SEQUENCE
+                : 0;
+        auto &base_coins = m_chainstate.CoinsTip();
+        struct SelectedTx {
+            size_t body_index;
+            uint64_t fee_share;
+        };
+        std::map<TxId, SelectedTx> selected;
+        std::set<COutPoint> spent;
+        bool added;
+        do {
+            added = false;
+            std::erase_if(pending, [&](const CTxMemPoolEntryRef &entry) {
+                if (fees.size() == MAX_ORDINARY) {
+                    return true;
+                }
+                const CTransaction &tx = entry->GetTx();
+                TxValidationState state;
+                if (tx.nVersion != 7 || tx.IsCoinBase() ||
+                    V2NativeOutputBelowMinimum(tx) ||
+                    !blockFitter.testTxFits(entry->GetTxSize(),
+                                            entry->GetSigChecks()) ||
+                    !ContextualCheckTransaction(params, tx, state, nHeight,
+                                                m_lock_time_cutoff)) {
+                    return true;
+                }
+
+                CTxUndo tx_undo;
+                tx_undo.vprevout.resize(tx.vin.size());
+                std::vector<int> heights(tx.vin.size());
+                std::set<COutPoint> inputs;
+                for (size_t i = 0; i < tx.vin.size(); ++i) {
+                    const auto &input = tx.vin[i];
+                    if (input.nFlags == 3) continue;
+                    const auto &outpoint = input.prevout;
+                    if (spent.contains(outpoint) ||
+                        !inputs.insert(outpoint).second) {
+                        return true;
+                    }
+
+                    std::optional<Coin> coin = base_coins.GetCoin(outpoint);
+                    if (auto it = selected.find(outpoint.GetTxId());
+                        it != selected.end()) {
+                        const auto &outputs = block.vtx[it->second.body_index]->vout;
+                        if (outpoint.GetN() >= outputs.size() ||
+                            outputs[outpoint.GetN()].scriptPubKey.IsUnspendable() ||
+                            (outputs[outpoint.GetN()].nFlags &
+                             lotus::v2::OUTPUT_FLAG_IS_BURN) != 0) {
+                            return true;
+                        }
+                        coin.emplace(outputs[outpoint.GetN()], nHeight, false,
+                                     it->second.fee_share);
+                    }
+                    // A mempool parent may qualify later in this pass.
+                    if (!coin) return false;
+                    if (coin->GetTxOut().IsLegacy()) return true;
+                    heights[i] = coin->GetHeight();
+                    tx_undo.vprevout[i] = std::move(*coin);
+                }
+
+                Amount fee;
+                if (!Consensus::CheckTxInputsFromSpentCoins(
+                        tx, tx_undo.vprevout, state, nHeight, fee) ||
+                    fee != entry->GetFee() ||
+                    !SequenceLocks(tx, lock_flags, heights, candidate)) {
+                    return true;
+                }
+                const auto total_fee = blockFitter.nFees.CheckedAdd(fee);
+                if (!total_fee || !MoneyRange(*total_fee)) return true;
+
+                block.vtx.push_back(entry->GetSharedTx());
+                fees.push_back(fee);
+                bool affordable = false;
+                try {
+                    auto resolved = V2ResolvedSpendCoins(tx, tx_undo.vprevout,
+                                                        parent);
+                    trial_prices.push_back(price_tx(tx, resolved));
+                    const V2IndexedBlockPricing pricing{fee_context.byte_index,
+                                                        trial_prices};
+                    affordable = claim(pricing, expired().size()).limit >= dust;
+                } catch (const std::invalid_argument &) {
+                    // Indexed floor, concentration, or invalid witness cost.
+                }
+                if (!affordable) {
+                    block.vtx.pop_back();
+                    fees.pop_back();
+                    if (trial_prices.size() > block.vtx.size()) {
+                        trial_prices.pop_back();
+                    }
+                    return true;
+                }
+
+                undo.vtxundo.push_back(std::move(tx_undo));
+                spent.merge(inputs);
+                selected.emplace(
+                    tx.GetId(), SelectedTx{block.vtx.size() - 1,
+                                           V2FeePerSpendableOutput(tx, fee)});
+                AddToBlock(entry);
+                added = true;
+                return true;
+            });
+        } while (added && !pending.empty());
+
+        // Validation consumes CTOR body order. Align the fees and undo to the
+        // same order even when a child sorts before its selected parent.
+        auto &entries = pblocktemplate->entries;
+        std::sort(entries.begin() + 1, entries.end(),
+                  [](const auto &a, const auto &b) {
+                      return a.tx->GetId() < b.tx->GetId();
+                  });
+        auto unordered_undo = std::move(undo.vtxundo);
+        undo.vtxundo.clear();
+        for (size_t i = 1; i < entries.size(); ++i) {
+            block.vtx[i] = entries[i].tx;
+            fees[i - 1] = entries[i].fees;
+            const auto index = selected.at(entries[i].tx->GetId()).body_index;
+            undo.vtxundo.push_back(std::move(unordered_undo[index - 1]));
+        }
+    }
+
+    const auto swept = expired();
+    const auto prices = price();
+    const V2IndexedBlockPricing pricing{fee_context.byte_index, prices};
+    auto &shares = pblocktemplate->coinbaseShares;
+    shares.claim = claim(pricing, swept.size());
+    shares.miner = shares.claim.limit;
+    if (shares.miner < dust) {
+        throw std::runtime_error("Indexed coinbase claim is below the payout dust limit");
+    }
+    miner_output.nValue = shares.miner;
+    SetCoinbaseOutputs(coinbase, {miner_output});
+    block.vtx.front() = MakeTransactionRef(std::move(coinbase));
+    auto &coinbase_entry = pblocktemplate->entries.front();
+    coinbase_entry.tx = block.vtx.front();
+    coinbase_entry.fees = -blockFitter.nFees;
+    coinbase_entry.sigChecks = 0;
+
+    Amount expiry_burn = Amount::zero();
+    for (const auto &coin : swept) {
+        if (coin.output.HasToken()) continue;
+        const auto next = expiry_burn.CheckedAdd(int64_t(coin.output.value) * SATOSHI);
+        if (!next || !MoneyRange(*next)) {
+            throw std::runtime_error("Indexed mining expired value out of range");
+        }
+        expiry_burn = *next;
+    }
+    // Price the final payout shape and compute the same monetary transition
+    // validation will carry into the state root.
+    const auto final_prices = price();
+    const V2IndexedBlockPricing final_pricing{fee_context.byte_index, final_prices};
+    const auto transition = V2BlockMonetaryTransition(
+        block, parent_state, fees, swept.size(), expiry_burn, &final_pricing);
+    block.SetSize(GetSerializeSize(block));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+    block.hashStateRoot = ComputeV2BlockStateRoot(
+        block, parent.GetBlockHash(), nHeight, m_lock_time_cutoff,
+        V2BlockMonetaryCarryForward{parent_state, transition.state,
+                                     std::span<const Amount>(fees)});
+    if (block.hashStateRoot.IsNull()) {
+        throw V2StateCacheError("Indexed mining parent history unavailable");
+    }
+}
+
 std::unique_ptr<CBlockTemplate>
 BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     if ((coinbase_version == 7) == payout.IsLegacy()) {
@@ -440,6 +686,24 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblock->nHeight = uint64_t(nHeight);
     pblock->hashStateRoot = pindexPrev->hashStateRoot;
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
+
+    if (consensusParams.enableV2IndexedFee) {
+        BuildIndexedTemplate(payout, *pindexPrev);
+        BlockValidationState state;
+        if (test_block_validity &&
+            !TestBlockValidity(
+                state, chainParams, m_chainstate, *pblock, pindexPrev,
+                GetAdjustedTime,
+                BlockValidationOptions(blockFitter.getMaxGeneratedBlockSize())
+                    .withCheckPoW(false)
+                    .withCheckMerkleRoot(false))) {
+            throw std::runtime_error(strprintf("%s: TestBlockValidity failed: %s",
+                                               __func__, state.ToString()));
+        }
+        m_last_block_num_txs = blockFitter.nBlockTx;
+        m_last_block_size = blockFitter.nBlockSize;
+        return std::move(pblocktemplate);
+    }
 
     bool shouldAddFinalizedTxs =
         m_avalanche && add_finalized_txs &&
