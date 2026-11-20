@@ -2933,6 +2933,31 @@ bool PreparedVmTransaction::Prepare(
            SigningPreparationStatus::Ready;
 }
 
+static size_t CheckInvocationFraming(std::span<const uint8_t> script,
+                                     const std::vector<VmBytes> &arguments,
+                                     const VmProfile &profile) {
+    if (!profile.max_script_bytes || !profile.max_element_bytes ||
+        profile.max_element_bytes > VM_HARD_ELEMENT_BYTES ||
+        !profile.max_stack_items || !profile.max_altstack_items ||
+        !profile.max_vm_bytes || !profile.max_ast_depth ||
+        !profile.max_steps)
+        throw VmFailure("invalid explicit VM profile",
+                        VmStatus::OperationalError);
+    if (script.size() > profile.max_script_bytes ||
+        arguments.size() > profile.max_arguments)
+        throw VmFailure("invocation framing limit");
+    size_t bytes = 0;
+    for (const auto &arg : arguments) {
+        if (arg.size() > profile.max_element_bytes ||
+            arg.size() > profile.max_vm_bytes - bytes)
+            throw VmFailure("argument byte limit");
+        bytes += arg.size();
+    }
+    if (arguments.size() > profile.max_stack_items)
+        throw VmFailure("argument count exceeds stack cap");
+    return bytes;
+}
+
 VmResult EvaluateVmImpl(std::span<const uint8_t> script,
                         const std::vector<VmBytes> &arguments,
                         const VmProfile &profile, uint16_t input_count,
@@ -2943,25 +2968,7 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
                         BatchSigCollector *batch_sigs,
                         detail::VmSimulationHooks *simulation = nullptr) {
     try {
-        if (!profile.max_script_bytes || !profile.max_element_bytes ||
-            profile.max_element_bytes > VM_HARD_ELEMENT_BYTES ||
-            !profile.max_stack_items || !profile.max_altstack_items ||
-            !profile.max_vm_bytes || !profile.max_ast_depth ||
-            !profile.max_steps)
-            throw VmFailure("invalid explicit VM profile",
-                            VmStatus::OperationalError);
-        if (script.size() > profile.max_script_bytes ||
-            arguments.size() > profile.max_arguments)
-            throw VmFailure("invocation framing limit");
-        size_t bytes = 0;
-        for (const auto &arg : arguments) {
-            if (arg.size() > profile.max_element_bytes ||
-                arg.size() > profile.max_vm_bytes - bytes)
-                throw VmFailure("argument byte limit");
-            bytes += arg.size();
-        }
-        if (arguments.size() > profile.max_stack_items)
-            throw VmFailure("argument count exceeds stack cap");
+        const size_t bytes = CheckInvocationFraming(script, arguments, profile);
 
         // Copy so a derived size cannot shrink a caller hint, and so the
         // caller's profile is left unchanged. Charging below reads this copy.
@@ -3127,6 +3134,34 @@ VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
         uint16_t(context.tx.outputs.size()), &context, nullptr, nullptr,
         batch_sigs);
 }
+std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
+    std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
+    const VmProfile &profile, uint16_t input_count, uint16_t output_count,
+    bool mint, std::string &error) {
+    error.clear();
+    try {
+        const size_t bytes = CheckInvocationFraming(script, arguments, profile);
+        if (mint && (arguments.size() >= profile.max_stack_items ||
+                     profile.max_element_bytes < 16 ||
+                     profile.max_vm_bytes - bytes < 16))
+            throw VmFailure("mint initial stack bound");
+        const auto &schedule = ApprovedEstimateSchedule();
+        const auto structural = CostMul(script.size(), schedule.structural_byte_cost,
+                                        schedule);
+        std::vector<Instruction> code;
+        if (Scan(script, profile, code, false, false)) return structural;
+        Structure(code, profile);
+        const auto instructions =
+            SizePass(code, profile, schedule, script.size(), input_count,
+                     output_count, nullptr, StaticPricing::Approved)
+                .Charge(arguments, mint);
+        return CostAdd(structural, instructions, schedule);
+    } catch (const std::exception &failure) {
+        error = failure.what();
+        return std::nullopt;
+    }
+}
+
 VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   const std::vector<VmBytes> &arguments,
                                   const VmProfile &profile,
