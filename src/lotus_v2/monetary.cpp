@@ -332,7 +332,8 @@ WalletFeeQuote QuoteIndexedWalletFee(
 MonetaryOrdinaryTx AccountValidatedOrdinary(
     const Transaction &tx, const OrdinaryCandidateEffects &effects,
     const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes) {
+    const uint64_t *precomputed_wire_bytes,
+    OrdinaryByteFeeCheck byte_fee_check) {
     ValidateProfile(profile);
     uint64_t wire_size = 0;
     if (precomputed_wire_bytes != nullptr) {
@@ -367,7 +368,9 @@ MonetaryOrdinaryTx AccountValidatedOrdinary(
     Range(token_burn, U128, "token burn width");
     Require(Int(effects.token_output_burn_floor) == token_burn,
             "ordinary token floor mismatch");
-    Require(fee >= ByteFee(wire_size, profile) && fee >= token_burn,
+    Require(fee >= token_burn &&
+                (byte_fee_check == OrdinaryByteFeeCheck::Deferred ||
+                 fee >= ByteFee(wire_size, profile)),
             "ordinary fee floor");
     return {native_inputs, total_outputs, wire_size,
             static_cast<uint16_t>(tokens), explicit_burn};
