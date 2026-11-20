@@ -28,6 +28,8 @@ struct MonetaryProfile {
     Hash genesis_work;
     // Paid per swept expired coin, within the block's fee limits.
     uint64_t cleaning_crew_reward = CLEANING_CREW_BASE_REWARD_ATOMS;
+
+    bool operator==(const MonetaryProfile &) const noexcept = default;
 };
 
 // The largest valid native amount, 2^62 atoms. It limits amounts, not
