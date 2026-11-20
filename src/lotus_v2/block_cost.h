@@ -2,6 +2,7 @@
 #ifndef LOTUS_V2_BLOCK_COST_H
 #define LOTUS_V2_BLOCK_COST_H
 #include "monetary.h"
+
 namespace lotus::v2 {
 // Explicit development schedule, never launch defaults. Hash charges reserve
 // 64 domain bytes per digest, plus base and payload bytes. State update charges
