@@ -359,6 +359,8 @@ bool GetV2BlockStateSnapshot(
 struct V2BlockMonetaryCarryForward {
     lotus::v2::MonetaryState parent_state;
     lotus::v2::MonetaryState next_state;
+    // In indexed mode the ordered fees also supply each new coin's lifetime.
+    std::optional<std::span<const Amount>> ordinary_fees{};
 };
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
