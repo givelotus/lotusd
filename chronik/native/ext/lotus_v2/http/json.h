@@ -88,7 +88,13 @@ struct JsonNode {
     std::optional<uint64_t> u;
     std::string s;
     std::vector<JsonNode> arr;
-    std::vector<std::pair<std::string, JsonNode>> obj;
+    struct Member;
+    std::vector<Member> obj;
+};
+
+struct JsonNode::Member {
+    std::string key;
+    JsonNode value;
 };
 
 /**
