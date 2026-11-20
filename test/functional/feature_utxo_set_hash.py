@@ -101,7 +101,7 @@ class UTXOSetHashTest(BitcoinTestFramework):
         finalized = muhash.digest()
         node_muhash = node.gettxoutsetinfo("muhash")["muhash"]
 
-        assert_equal(finalized[::-1].hex(), node_muhash)
+        assert_equal(finalized.hex(), node_muhash)
 
     def run_test(self):
         self.test_deterministic_hash_results()

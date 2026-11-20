@@ -55,8 +55,8 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
             chronik.block(tip_hash).ok(),
             pb.Block(
                 block_info=pb.BlockInfo(
-                    hash=bytes.fromhex(tip_hash)[::-1],
-                    prev_hash=bytes.fromhex(prev_hash)[::-1],
+                    hash=bytes.fromhex(tip_hash),
+                    prev_hash=bytes.fromhex(prev_hash),
                     height=102,
                     n_bits=0x207FFFFF,
                     timestamp=1300000018,
@@ -102,8 +102,8 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
             chronik.block(block.hash_hex).ok(),
             pb.Block(
                 block_info=pb.BlockInfo(
-                    hash=bytes.fromhex(block.hash_hex)[::-1],
-                    prev_hash=bytes.fromhex(prev_hash)[::-1],
+                    hash=bytes.fromhex(block.hash_hex),
+                    prev_hash=bytes.fromhex(prev_hash),
                     height=102,
                     n_bits=0x207FFFFF,
                     timestamp=1300000500,
