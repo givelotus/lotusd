@@ -156,12 +156,17 @@ static RPCHelpMan getnetworkhashps() {
 static bool GenerateBlock(ChainstateManager &chainman,
                           avalanche::Processor *const avalanche, CBlock &block,
                           uint64_t &max_tries, BlockHash &block_hash) {
+    const Consensus::Params &params = chainman.GetConsensus();
     block_hash.SetNull();
     const bool had_merkle_root = !block.hashMerkleRoot.IsNull();
     if (!had_merkle_root) {
         block.hashMerkleRoot = BlockMerkleRoot(block);
     }
     if (!had_merkle_root || block.hashStateRoot.IsNull()) {
+        if (params.enableV2IndexedFee) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR,
+                               "Indexed block template lacks its committed roots");
+        }
         LOCK(cs_main);
         const CBlockIndex *pindexPrev =
             chainman.m_blockman.LookupBlockIndex(block.hashPrevBlock);
@@ -173,8 +178,6 @@ static bool GenerateBlock(ChainstateManager &chainman,
     if (block.GetSize() == 0) {
         block.SetSize(GetSerializeSize(block));
     }
-
-    const Consensus::Params &params = chainman.GetConsensus();
 
     while (max_tries > 0 &&
            block.nNonce < std::numeric_limits<uint64_t>::max() &&
@@ -204,6 +207,15 @@ static bool GenerateBlock(ChainstateManager &chainman,
     return true;
 }
 
+static void RequireSupportedIndexedMiningRpc(const Consensus::Params &params,
+                                             const char *method) {
+    if (params.enableV2IndexedFee) {
+        throw JSONRPCError(RPC_MISC_ERROR, strprintf(
+            "%s is unavailable with indexed fees. Use generatetoaddress.",
+            method));
+    }
+}
+
 static constexpr const char *COINBASE_VERSION_ARG_DOC =
     "Version of the coinbase transaction: 7 (V2 coinbase), or 1 or 2 "
     "(legacy coinbase, regtest only).";
@@ -225,7 +237,8 @@ MiningRpcOptions(const UniValue &coinbase_version,
         }
         options.coinbase_version = uint32_t(v);
     }
-    if (options.coinbase_version != 7 && !params.allowLegacyCoinbase) {
+    if (options.coinbase_version != 7 &&
+        (params.enableV2IndexedFee || !params.allowLegacyCoinbase)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
                            strprintf("coinbase version %u is not allowed on "
                                      "this network",
@@ -384,6 +397,8 @@ static RPCHelpMan generatetodescriptor() {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             const CTxMemPool &mempool = EnsureMemPool(node);
             ChainstateManager &chainman = EnsureChainman(node);
+            RequireSupportedIndexedMiningRpc(chainman.GetConsensus(),
+                                             "generatetodescriptor");
 
             const auto options =
                 MiningRpcOptions(request.params[3], chainman.GetConsensus());
@@ -510,6 +525,8 @@ static RPCHelpMan generateblock() {
             const CTxMemPool &mempool = EnsureMemPool(node);
 
             ChainstateManager &chainman = EnsureChainman(node);
+            RequireSupportedIndexedMiningRpc(chainman.GetConsensus(),
+                                             "generateblock");
             const CChainParams &chainparams = config.GetChainParams();
             const auto options =
                 MiningRpcOptions(request.params[2], chainman.GetConsensus());
@@ -1231,6 +1248,8 @@ static RPCHelpMan getblocktemplate() {
             -> boost::asio::awaitable<UniValue> {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             ChainstateManager &chainman = EnsureChainman(node);
+            RequireSupportedIndexedMiningRpc(chainman.GetConsensus(),
+                                             "getblocktemplate");
             ArgsManager &argsman = EnsureArgsman(node);
 
             const CChainParams &chainparams = config.GetChainParams();
@@ -2344,6 +2363,8 @@ static RPCHelpMan getrawunsolvedblock() {
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
             const CChainParams &chainparams = config.GetChainParams();
+            RequireSupportedIndexedMiningRpc(chainparams.GetConsensus(),
+                                             "getrawunsolvedblock");
             const bool isTestnet = chainparams.IsTestChain();
 
             NodeContext &node = EnsureAnyNodeContext(request.context);
@@ -2562,6 +2583,8 @@ static RPCHelpMan getminingjob() {
            boost::asio::any_io_executor executor)
             -> boost::asio::awaitable<UniValue> {
             NodeContext &node = EnsureAnyNodeContext(request.context);
+            RequireSupportedIndexedMiningRpc(config.GetChainParams().GetConsensus(),
+                                             "getminingjob");
             auto pool = EnsureMiningPool(node);
             const std::string worker_id =
                 request.params[0].isNull() ? "default"
