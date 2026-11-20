@@ -8,6 +8,7 @@
 #include "commitment.h"
 #include "header.h"
 #include "monetary.h"
+#include "network_profile.h"
 #include "output.h"
 #include "sparse_state.h"
 #include "tx_merklix.h"
@@ -477,7 +478,10 @@ private:
     std::vector<MempoolOverlayLayer> frozen_epochs_;
 };
 
-const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept;
+// The selected network's profile (network_profile.h). Throws std::logic_error
+// if the network leaves a consensus constant unset.
+const MonetaryProfile &GetDefaultV2MonetaryProfile();
+// The selected network's genesis MonetaryState.
 MonetaryState GetInitialV2MonetaryState();
 
 } // namespace lotus::v2
