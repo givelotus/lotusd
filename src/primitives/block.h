@@ -7,7 +7,6 @@
 #define BITCOIN_PRIMITIVES_BLOCK_H
 
 #include <array>
-#include <lotus_v2/block_cost.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
