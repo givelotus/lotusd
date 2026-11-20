@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 
 namespace lotus::v2 {
@@ -146,7 +147,8 @@ void ClearOrdinaryValidationCache() {
 }
 
 Hash OrdinaryValidationProfileDigest(const OrdinaryCandidateProfile &op) {
-    std::vector<uint8_t> bytes;
+    constexpr std::string_view registry{VM_OPCODE_REGISTRY_SHA256};
+    std::vector<uint8_t> bytes(registry.begin(), registry.end());
     bytes.reserve(8192);
     auto put = [&](VmCostUnits value, unsigned width = 8) {
         for (unsigned i = 0; i < width; ++i)

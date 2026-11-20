@@ -12,6 +12,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 namespace lotus::v2 {
 namespace {
@@ -173,7 +174,10 @@ Hash BlockValidationProfileDigest(const HeaderChainProfile &hp,
     auto hash = [&](const Hash &value) {
         bytes.insert(bytes.end(), value.begin(), value.end());
     };
-    put(2);
+    put(3);
+    // V2 indexed development state must open under the same VM allocation.
+    constexpr std::string_view registry{VM_OPCODE_REGISTRY_SHA256};
+    bytes.insert(bytes.end(), registry.begin(), registry.end());
     hash(hp.chain_id);
     hash(hp.genesis_id);
     put(hp.version);
