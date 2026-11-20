@@ -6,9 +6,17 @@
 
 import copy
 import time
+from collections import deque
 
 from data import invalid_txs
-from test_framework.blocktools import BlockTestMixin, create_coinbase
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    BlockTestMixin,
+    byte_fee,
+    create_coinbase,
+    get_block_subsidy,
+    required_underclaim,
+)
 from test_framework.cdefs import LEGACY_MAX_BLOCK_SIZE
 from test_framework.messages import (
     COIN,
@@ -66,6 +74,7 @@ class CBrokenBlock(CBlock):
 
 # Valid for block at height 120
 DUPLICATE_COINBASE_SCRIPT_SIG = b"\x01\x78"
+TEST_TX_FEE = 1000
 
 
 class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
@@ -329,16 +338,16 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
             reconnect=True,
         )
 
-        # Create a block on either side of LEGACY_MAX_BLOCK_SIZE and make sure its accepted/rejected
+        # Create and accept a block of exactly LEGACY_MAX_BLOCK_SIZE.
         #     genesis -> b1 (0) -> b2 (1) -> b5 (2) -> b6  (3)
         #                                          \-> b12 (3) -> b13 (4) -> b15 (5) -> b23 (6)
         #                                                                           \-> b24 (6) -> b25 (7)
         #                      \-> b3 (1) -> b4 (2)
         self.log.info("Accept a block of size LEGACY_MAX_BLOCK_SIZE")
         self.move_tip(15)
-        b23 = self.next_block(23, spend=out[6])
+        b23 = self.next_block(23, spend=out[6], spend_value=LEGACY_MAX_BLOCK_SIZE)
         tx = self.block_padding_spend(b23)
-        b23 = self.update_block(23, [tx])
+        b23 = self.update_block_with_fees(23, [tx], out[6].vout[0].nValue)
         # Make sure the math above worked out to produce a max-sized block
         assert_equal(len(b23.serialize()), LEGACY_MAX_BLOCK_SIZE)
         self.send_blocks([b23], True)
@@ -616,7 +625,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         # b57 - a good block with 2 txs, don't submit until end
         self.move_tip(55)
         b57 = self.next_block(57)
-        tx = self.create_and_sign_transaction(out[16], 1)
+        tx = self.create_and_sign_transaction(out[16], 1 + TEST_TX_FEE)
         tx1 = self.create_tx(tx, 0, 1)
         b57 = self.update_block(57, [tx, tx1])
 
@@ -637,10 +646,10 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         # b57p2 - a good block with 6 tx'es, don't submit until end
         self.move_tip(55)
         b57p2 = self.next_block("57p2")
-        tx = self.create_and_sign_transaction(out[16], 1)
-        tx1 = self.create_tx(tx, 0, 1)
-        tx2 = self.create_tx(tx1, 0, 1)
-        tx3 = self.create_tx(tx2, 0, 1)
+        tx = self.create_and_sign_transaction(out[16], 1 + 4 * TEST_TX_FEE)
+        tx1 = self.create_tx(tx, 0, 1 + 3 * TEST_TX_FEE)
+        tx2 = self.create_tx(tx1, 0, 1 + 2 * TEST_TX_FEE)
+        tx3 = self.create_tx(tx2, 0, 1 + TEST_TX_FEE)
         tx4 = self.create_tx(tx3, 0, 1)
         b57p2 = self.update_block("57p2", [tx, tx1, tx2, tx3, tx4])
 
@@ -798,7 +807,9 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
             " been sent"
         )
         self.move_tip("dup_2")
-        regular_block = self.next_block("64a", spend=out[18])
+        regular_block = self.next_block(
+            "64a", spend=out[18], spend_value=LEGACY_MAX_BLOCK_SIZE
+        )
 
         # make it a "broken_block," with non-canonical serialization
         b64a = CBrokenBlock(regular_block)
@@ -806,7 +817,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         self.blocks["64a"] = b64a
         self.tip = b64a
         tx = self.block_padding_spend(b64a)
-        b64a = self.update_block("64a", [tx])
+        b64a = self.update_block_with_fees("64a", [tx], out[18].vout[0].nValue)
         assert_equal(len(b64a.serialize()), LEGACY_MAX_BLOCK_SIZE + 8)
         self.send_blocks(
             [b64a], success=False, reject_reason="non-canonical ReadCompactSize()"
@@ -839,7 +850,9 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         )
         self.move_tip(64)
         b65 = self.next_block(65)
-        tx1 = self.create_and_sign_transaction(out[19], out[19].vout[0].nValue)
+        tx1 = self.create_and_sign_transaction(
+            out[19], out[19].vout[0].nValue - TEST_TX_FEE
+        )
         tx2 = self.create_and_sign_transaction(tx1, 0)
         b65 = self.update_block(65, [tx1, tx2])
         self.send_blocks([b65], True)
@@ -873,21 +886,20 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         # -> b64 (18) -> b65 (19) -> b69 (20)
         #                        \-> b68 (20)
         #
-        # b68 - coinbase with an extra 10 satoshis,
-        #       creates a tx that has 9 satoshis from out[20] go to fees
-        #       this fails because the coinbase is trying to claim 1 satoshi too much in fees
-        #
-        # b69 - coinbase with extra 10 satoshis, and a tx that gives a 10 satoshi fee
-        #       this succeeds
+        # Both blocks use the same coinbase claim. The even fee in b69
+        # pays one more atom to the miner than the fee in b68, so only b69
+        # can pay that coinbase. Both transactions clear the byte-fee floor.
         #
         self.log.info(
             "Reject a block trying to claim too much subsidy in the coinbase"
             " transaction"
         )
         self.move_tip(65)
-        b68 = self.next_block(68, additional_coinbase_value=10)
-        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - 9)
-        b68 = self.update_block(68, [tx])
+        self.next_block(68)
+        low_fee = TEST_TX_FEE - 1
+        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - low_fee)
+        assert low_fee >= byte_fee(len(tx.serialize()))
+        b68 = self.update_block_with_fees(68, [tx], low_fee, overclaim=1)
         self.send_blocks(
             [b68], success=False, reject_reason="bad-cb-amount", reconnect=True
         )
@@ -896,9 +908,13 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
             "Accept a block claiming the correct subsidy in the coinbase transaction"
         )
         self.move_tip(65)
-        b69 = self.next_block(69, additional_coinbase_value=10)
-        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - 10)
-        self.update_block(69, [tx])
+        self.next_block(69)
+        tx = self.create_and_sign_transaction(
+            out[20], out[20].vout[0].nValue - TEST_TX_FEE
+        )
+        assert TEST_TX_FEE >= byte_fee(len(tx.serialize()))
+        b69 = self.update_block_with_fees(69, [tx], TEST_TX_FEE)
+        assert_equal(b68.vtx[0].vout[0].nValue, b69.vtx[0].vout[0].nValue)
         self.send_blocks([b69], True)
         self.save_spendable_output()
 
@@ -942,7 +958,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         )
         self.move_tip(69)
         b72 = self.next_block(72)
-        tx1 = self.create_and_sign_transaction(out[21], 2)
+        tx1 = self.create_and_sign_transaction(out[21], 1 + TEST_TX_FEE)
         tx2 = self.create_and_sign_transaction(tx1, 1)
         b72 = self.update_block(72, [tx1, tx2])  # now tip is 72
         b71 = copy.deepcopy(b72)
@@ -1039,7 +1055,9 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         b83 = self.next_block(83)
         op_codes = [OP_IF, OP_INVALIDOPCODE, OP_ELSE, OP_TRUE, OP_ENDIF]
         script = CScript(op_codes)
-        tx1 = self.create_and_sign_transaction(out[28], out[28].vout[0].nValue, script)
+        tx1 = self.create_and_sign_transaction(
+            out[28], out[28].vout[0].nValue - TEST_TX_FEE, script
+        )
 
         tx2 = self.create_and_sign_transaction(tx1, 0, CScript([OP_TRUE]))
         tx2.vin[0].scriptSig = CScript([OP_FALSE])
@@ -1057,10 +1075,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         b84 = self.next_block(84)
         tx1 = self.create_tx(out[29], 0, 0, CScript([OP_RETURN]))
         vout_offset = len(tx1.vout)
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
+        for _ in range(4):
+            tx1.vout.append(CTxOut(TEST_TX_FEE, CScript([OP_TRUE])))
         self.sign_tx(tx1, out[29])
         tx2 = self.create_tx(tx1, vout_offset, 0, CScript([OP_RETURN]))
         tx2.vout.append(CTxOut(0, CScript([OP_RETURN])))
@@ -1105,22 +1121,35 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
 
         self.move_tip(88)
         LARGE_REORG_SIZE = 1088
+        # Seed the padded branch with its own mature coinbases on the shared
+        # prefix. The earlier fork cases save coinbases from different branches.
+        funding_blocks = [
+            self.next_block(f"large-reorg-funding-{offset}")
+            for offset in range(COINBASE_MATURITY)
+        ]
+        self.send_blocks(funding_blocks, True)
+        fork_base = f"large-reorg-funding-{COINBASE_MATURITY - 1}"
+        funding = deque(funding_blocks)
+
         blocks = []
-        spend = out[32]
         for i in range(89, LARGE_REORG_SIZE + 89):
-            b = self.next_block(i, spend=spend)
+            source_block = funding.popleft()
+            spend = source_block.vtx[0]
+            b = self.next_block(
+                i, spend=spend, spend_value=LEGACY_MAX_BLOCK_SIZE
+            )
+            assert_equal(b.nHeight - source_block.nHeight, COINBASE_MATURITY)
             tx = self.block_padding_spend(b)
-            b = self.update_block(i, [tx])
+            b = self.update_block_with_fees(i, [tx], spend.vout[0].nValue)
             assert_equal(len(b.serialize()), LEGACY_MAX_BLOCK_SIZE)
             blocks.append(b)
-            self.save_spendable_output()
-            spend = self.get_spendable_output()
+            funding.append(b)
 
         self.send_blocks(blocks, True, timeout=2440)
         chain1_tip = i
 
         # now create alt chain of same length
-        self.move_tip(88)
+        self.move_tip(fork_base)
         blocks2 = []
         for i in range(89, LARGE_REORG_SIZE + 89):
             blocks2.append(self.next_block(f"alt{i}"))
@@ -1149,6 +1178,32 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
     # Helper methods
     ################
 
+    def next_block(
+        self,
+        number,
+        *,
+        spend=None,
+        spend_value=1,
+        additional_coinbase_value=0,
+        script=None,
+        **kwargs,
+    ):
+        block = super().next_block(
+            number,
+            additional_coinbase_value=(
+                0 if spend is not None else additional_coinbase_value
+            ),
+            script=script,
+            **kwargs,
+        )
+        if spend is None:
+            return block
+        tx = self.create_and_sign_transaction(spend, spend_value, script)
+        fee = spend.vout[0].nValue - spend_value
+        return self.update_block_with_fees(
+            number, [tx], fee, overclaim=additional_coinbase_value
+        )
+
     @staticmethod
     def block_padding_spend(block):
         tx = CTransaction()
@@ -1165,6 +1220,21 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         assert script_length >= probe_length
         tx.vout[0].scriptPubKey = CScript([b"\x00" * script_length])
         return tx
+
+    def update_block_with_fees(self, number, transactions, fees, *, overclaim=0):
+        block = self.blocks[number]
+        block.vtx.extend(transactions)
+        coinbase = block.vtx[0]
+        # This legacy fixture creates no tokens or expired-coin sweeps.
+        miner_share = fees // 2
+        burned_fees = fees - miner_share
+        required = required_underclaim(block, burned_fees=burned_fees)
+        claim = get_block_subsidy(block.nHeight) + miner_share - required
+        coinbase.vout[0].nValue = (
+            claim - sum(out.nValue for out in coinbase.vout[1:]) + overclaim
+        )
+        coinbase._fit_block = None
+        return self.update_block(number, [])
 
     # save the current tip so it can be spent by a later block
     def save_spendable_output(self):
