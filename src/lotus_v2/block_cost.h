@@ -3,8 +3,6 @@
 #define LOTUS_V2_BLOCK_COST_H
 #include "monetary.h"
 
-#include <span>
-
 namespace lotus::v2 {
 // Explicit development schedule, never launch defaults. Hash charges reserve
 // 64 domain bytes per digest, plus base and payload bytes. State update charges
@@ -19,10 +17,6 @@ struct BlockCostProfile {
     uint64_t hash_byte;
     uint64_t resolve_byte;
     uint64_t asset_comparison;
-};
-struct TransactionCosts {
-    uint64_t account_linear = 0;
-    uint64_t enforce_linear = 0;
 };
 // Genesis allocation only: authenticated VM charge is shared by both views.
 // Extensions must supply separate authenticated accounting/execution engines
@@ -61,13 +55,6 @@ uint64_t P05TransactionLinearCost(
     const std::vector<Coin> &resolved_spends, P05InvocationCost invocation,
     const uint64_t *precomputed_wire_bytes = nullptr);
 
-MonetaryInteger P05EnvelopeCost(uint64_t frame_prefix_bytes, uint32_t count);
-
-struct P05PricedTransaction {
-    uint64_t serialized_bytes;
-    TransactionCosts linear_costs;
-};
-
 // Prices a canonical V2 transaction against authenticated spends in input
 // order, omitting mint and coinbase slots. Preparation authenticates the
 // selected witnesses without executing them. A legacy bridge has no approved
@@ -77,16 +64,5 @@ P05PricedTransaction PriceP05Transaction(
     const std::vector<Coin> &resolved_spends, const VmProfile &vm_profile,
     const VmCostProfile &preparation_cost);
 
-struct P05BlockCosts {
-    uint64_t frame_prefix_bytes;
-    uint64_t account_cost;
-    uint64_t enforce_cost;
-    uint64_t enforce_own_cost;
-};
-
-// Aggregate checked transaction prices in block order, with coinbase first.
-P05BlockCosts ComputeP05BlockCosts(
-    std::span<const P05PricedTransaction> transactions,
-    const MonetaryProfile &profile);
 } // namespace lotus::v2
 #endif
