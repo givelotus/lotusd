@@ -79,7 +79,8 @@ class NativeZeroRootStateCacheTest(BitcoinTestFramework):
         fundings, spends = [], []
         for use_schnorr in (False, True):
             parent = parents.pop()
-            value = parent.vout[0].nValue
+            # The funding pays a 1,000-atom fee, above the consensus fee floor.
+            value = parent.vout[0].nValue - 1000
             funding = create_tx_with_script(
                 parent, 0, b"", amount=value, script_pub_key=script
             )

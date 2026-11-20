@@ -29,9 +29,11 @@ static void CheckPlaceholderGenesis(ChainType type) {
     BOOST_CHECK_EQUAL(genesis.GetHash(),
                       params->GetConsensus().hashGenesisBlock);
 
-    // Not mined yet: framing changed its size field and so its hash. The
-    // nonce is found once the launch constants are final.
+    // The Set A genesis target, not yet mined: the node refuses to start on
+    // it (V2NetworkStartupError).
+    BOOST_CHECK_EQUAL(genesis.nBits, 0x1a280830U);
     BOOST_CHECK_EQUAL(genesis.nNonce, 0U);
+    BOOST_CHECK(V2NetworkStartupError(*params).has_value());
 
     DataStream stream{};
     stream << genesis;
@@ -72,6 +74,7 @@ BOOST_AUTO_TEST_CASE(regtest_genesis_is_not_placeholder) {
     const auto params = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
     BOOST_CHECK(!params->IsPlaceholderGenesis());
     BOOST_CHECK_EQUAL(params->GenesisBlock().vtx.size(), 1U);
+    BOOST_CHECK(!V2NetworkStartupError(*params).has_value());
 }
 
 

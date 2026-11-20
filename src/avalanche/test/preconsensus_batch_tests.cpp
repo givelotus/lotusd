@@ -285,6 +285,7 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
             }));
         }
         const CScript script = CScript() << ToByteVector(f.coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        // Pay a fee above the fee floor, or no block may hold it.
         const auto tx = f.CreateValidMempoolTransaction(f.m_coinbase_txns[0], 0,
             1, f.coinbaseKey, script, f.m_coinbase_txns[0]->vout[0].nValue, false);
         const auto ref = MakeTransactionRef(tx);
@@ -843,6 +844,7 @@ BOOST_FIXTURE_TEST_CASE(
     {
         CBlockIndex *parentTip = WITH_LOCK(cs_main, return chainman.ActiveTip());
         const CScript script = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        // Each pays a fee above the fee floor, or no block may hold it.
         const CMutableTransaction parentTx = CreateValidMempoolTransaction(
             m_coinbase_txns[0], 0, 1, coinbaseKey, script,
             m_coinbase_txns[0]->vout[0].nValue, false);
