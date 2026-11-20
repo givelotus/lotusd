@@ -203,9 +203,9 @@ mod tests {
             04d0de0aaeaefad02b8bdc8a01a1b8b11c696bd3d66a2c5f10780d95b7df42645cd\
             85228a6fb29940e858e7e55842ae2bd115d1ed7cc0e82d934e929c97648cb0abd97\
             40c85a05a7d543c3d301273d79ff7054758579e30cc05cdfe1aca3374adfe55104b\
-            409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca89270282500788bac77\
-            505ca17d6d0dcc946ced3990c2857c73743cd74d881fcbcbc8eaaa8d72812ebb9a5\
-            56610687ca592fe907a4af024390e0a9260c4f5ea59e7ac426cc5";
+            409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca8927028250000d1f432\
+            2c6e486d04566a3c71989ffecadc1fc775ac741b9f4d857d09ec2c6b619505330dd\
+            8d384cf301459ac16803a0c29fd0701dabc87f8fbdd36b77ed0e27e";
         let result = process_input_and_detect_type(
             Some(hex_input.to_string()),
             None,
@@ -308,9 +308,9 @@ mod tests {
             04d0de0aaeaefad02b8bdc8a01a1b8b11c696bd3d66a2c5f10780d95b7df42645cd\
             85228a6fb29940e858e7e55842ae2bd115d1ed7cc0e82d934e929c97648cb0abd97\
             40c85a05a7d543c3d301273d79ff7054758579e30cc05cdfe1aca3374adfe55104b\
-            409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca89270282500788bac77\
-            505ca17d6d0dcc946ced3990c2857c73743cd74d881fcbcbc8eaaa8d72812ebb9a5\
-            56610687ca592fe907a4af024390e0a9260c4f5ea59e7ac426cc5  ";
+            409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca8927028250000d1f432\
+            2c6e486d04566a3c71989ffecadc1fc775ac741b9f4d857d09ec2c6b619505330dd\
+            8d384cf301459ac16803a0c29fd0701dabc87f8fbdd36b77ed0e27e  ";
         let result = process_input_and_detect_type(
             Some(hex_input.to_string()),
             None,
@@ -446,9 +446,9 @@ mod tests {
             04D0DE0AAEAEFAD02B8BDC8A01A1B8B11C696BD3D66A2C5F10780D95B7DF42645CD\
             85228A6FB29940E858E7E55842AE2BD115D1ED7CC0E82D934E929C97648CB0ABD97\
             40C85A05A7D543C3D301273D79FF7054758579E30CC05CDFE1ACA3374ADFE55104B\
-            409FFCE4A2F19D8A5981D5F0C79B23EDAC73352AB2898ACA89270282500788BAC77\
-            505CA17D6D0DCC946CED3990C2857C73743CD74D881FCBCBC8EAAA8D72812EBB9A5\
-            56610687CA592FE907A4AF024390E0A9260C4F5EA59E7AC426CC5";
+            409FFCE4A2F19D8A5981D5F0C79B23EDAC73352AB2898ACA8927028250000D1F432\
+            2C6E486D04566A3C71989FFECADC1FC775AC741B9F4D857D09EC2C6B619505330DD\
+            8D384CF301459AC16803A0C29FD0701DABC87F8FBDD36B77ED0E27E";
         let result = process_input_and_detect_type(
             Some(hex_input.to_string()),
             None,
@@ -471,9 +471,9 @@ mod tests {
             04d0de0aaeaefad02b8bdc8a01a1b8b11c696bd3d66a2c5f10780d95b7df42645cd\
             85228a6fb29940e858e7e55842ae2bd115d1ed7cc0e82d934e929c97648cb0abd97\
             40c85a05a7d543c3d301273d79ff7054758579e30cc05cdfe1aca3374adfe55104b\
-            409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca89270282500788bac77\
-            505ca17d6d0dcc946ced3990c2857c73743cd74d881fcbcbc8eaaa8d72812ebb9a5\
-            56610687ca592fe907a4af024390e0a9260c4f5ea59e7ac426cc5  ";
+            409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca8927028250000d1f432\
+            2c6e486d04566a3c71989ffecadc1fc775ac741b9f4d857d09ec2c6b619505330dd\
+            8d384cf301459ac16803a0c29fd0701dabc87f8fbdd36b77ed0e27e  ";
         let result = process_input_and_detect_type(
             Some(hex_input.to_string()),
             None,

@@ -27,6 +27,7 @@ public:
  * @note Parameter indexes start from 0.
  */
 static const CRPCConvertParam vRPCConvertParams[] = {
+    {"setfastsyncpivot", 2, "utxoshards"},
     {"syncutxoshardswarm", 1, "peer_ids"},
     {"syncutxoshardswarm", 2, "auto_peel"},
     {"setmocktime", 0, "timestamp"},
@@ -228,6 +229,7 @@ static const CRPCConvertParam vRPCConvertParams[] = {
     {"buildavalancheproof", 0, "sequence"},
     {"buildavalancheproof", 1, "expiration"},
     {"buildavalancheproof", 3, "stakes"},
+    {"buildavalancheproof", 5, "treasurypayouts"},
     {"getavailabilityscore", 0, "nodeid"},
     {"getremoteproofs", 0, "nodeid"},
     {"getstakingreward", 1, "recompute"},

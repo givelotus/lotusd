@@ -140,9 +140,11 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
             " future"
         )
         utxo = wallet.get_utxo(txid=coinbase_txids[0])
+        # A V2 height lock is satisfied at its own height, so lock to the
+        # height three blocks ahead: final once two more blocks are mined.
         timelock_tx = wallet.create_self_transfer(
             utxo_to_spend=utxo,
-            locktime=self.nodes[0].getblockcount() + 2,
+            locktime=self.nodes[0].getblockcount() + 3,
         )["hex"]
 
         self.log.info("Check that the time-locked transaction is too immature to spend")
