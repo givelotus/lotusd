@@ -100,6 +100,18 @@ class V2RequiredFeeTest(BitcoinTestFramework):
         self.restart_node(0)
         assert_equal(node.getv2requiredfee(tx_hex), quote)
 
+        # Both profiles can use the same base directory without sharing chain
+        # data. Switching back also verifies that the indexed tip survived.
+        indexed_genesis = node.getblockhash(0)
+        self.restart_node(0, extra_args=["-acceptnonstdtxn=1", "-coinbaseversion=7"])
+        assert_equal(node.getblockcount(), 0)
+        assert node.getblockhash(0) != indexed_genesis
+        assert_raises_rpc_error(
+            -1, "Indexed V2 fee policy is inactive", node.getv2requiredfee, tx_hex
+        )
+        self.restart_node(0)
+        assert_equal(node.getv2requiredfee(tx_hex), quote)
+
     def check_quote(self, node, quote, tx_hex):
         height = node.getblockcount()
         assert_equal(quote["parent_height"], height)
