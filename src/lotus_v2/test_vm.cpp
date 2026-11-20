@@ -2675,9 +2675,74 @@ void BigIntAndZeroPadding() {
     CHECK(c64.accounting_cost < c1024.accounting_cost);
     CHECK(c1024.accounting_cost <= c_unk.accounting_cost);
 }
+void ApprovedStaticPricing() {
+    auto wide = PROFILE;
+    wide.max_element_bytes = VM_HARD_ELEMENT_BYTES;
+    wide.max_vm_bytes = 1 << 16;
+    auto estimate = [&](const char *hex, std::initializer_list<size_t> widths,
+                        uint16_t outputs = 0, bool mint = false,
+                        const VmProfile *limits = nullptr) {
+        std::vector<VmBytes> arguments;
+        for (size_t width : widths) arguments.emplace_back(width);
+        std::string error;
+        const auto result = EstimateApprovedVmStaticCost(
+            Hex(hex), arguments, limits ? *limits : wide, 0, outputs, mint, error);
+        if (!result) throw std::runtime_error(std::string(hex) + ": " + error);
+        return *result;
+    };
+
+    // One ceiling includes both operand and result bytes. For DUP(32) it
+    // is ceil((32 + 32) / 1024), not one ceiling for each side.
+    CHECK(estimate("7a", {32}) == 3);
+    CHECK(estimate("ba", {93}) == 4); // 11 * 93 = 1023
+    CHECK(estimate("ba", {94}) == 5); // 11 * 94 = 1034
+    CHECK(estimate("bb", {64, 32}) == 211);
+    CHECK(estimate("eb", {}, 7) == 10); // Base 2, 7 outputs, 1 script byte.
+    CHECK(estimate("79", {}, 0, true) == 3); // Mint delta is a 16-byte N.
+
+    // Each immediate N literal costs 2, then one fixed verification price.
+    CHECK(estimate("00bd", {64, 32, 32}) == 214);
+    CHECK(estimate("4ebd", {64, 32, 33}) == 624);
+    CHECK(estimate("4fbd", {64, 32, 32}) == 49404);
+    CHECK(estimate("50bd", {64, 32, 33}) == 214);
+    CHECK(estimate("51bd", {64, 32, 32}) == 49404);
+    CHECK(estimate("bd", {64, 32, 32, 16}) == 49401);
+
+    // Merkle: fixed base 3 plus proof steps, with caps for each opcode.
+    CHECK(estimate("00c0", {32, 0}) == 7);
+    CHECK(estimate("00c0", {32, 64}) == 11);
+    CHECK(estimate("4ec0", {32, 64}) == 11);
+    CHECK(estimate("4fc1", {32, 1, 95}) == 11);
+    CHECK(estimate("50c0", {32, 64}) == 15);
+    CHECK(estimate("c0", {32, 64, 16}) == 12);
+    CHECK(estimate("00c0", {32, 2080}) == 135);
+    CHECK(estimate("50c1", {32, 32, 8192}) == 1031);
+    CHECK(estimate("c0", {}, 0, false, &PROFILE) == 20);
+    CHECK(estimate("c1", {}, 0, false, &PROFILE) == 20);
+
+    // This body changes stack height, so the loop charges the fallback.
+    // Unknown widths retain the literal selector from the same sequence.
+    CHECK(estimate("4e697900bd6a", {64, 32, 32}, 0, false, &PROFILE) == 227);
+    CHECK(estimate("4e6979c9bd6a", {64, 32, 32}, 0, false, &PROFILE) == 49417);
+    CHECK(estimate("4e697900c06a", {32, 64}, 0, false, &PROFILE) == 28);
+    CHECK(estimate("4e6979c9c06a", {32, 64}, 0, false, &PROFILE) == 36);
+
+    // P05 still charges syntax after an unconditional exit, with unknown
+    // operand sizes on that unreachable path. A conditional has fallthrough.
+    CHECK(estimate("4e69794e6b03616263b8796a4e", {}) == 431);
+    CHECK(estimate("4e69794e4e6d03616263b8796a4e", {}) == 37);
+    // Success scans the script once and charges its full byte length even
+    // when the suffix does not decode.
+    CHECK(estimate("5e4cfd", {}) == 3);
+    std::string error;
+    CHECK(!EstimateApprovedVmStaticCost(Hex("4cfd"), {}, wide, 0, 0, false, error));
+    CHECK(!error.empty());
+}
+
 } // namespace
 int main() {
     CanonicalLoopBreak();
+    ApprovedStaticPricing();
     FramingAndSuccess();
     Ext2Framing();
     RegistryAllocation();
