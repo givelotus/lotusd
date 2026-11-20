@@ -6,10 +6,16 @@
 #define BITCOIN_NODE_V2_FEE_CONTEXT_H
 
 #include <lotus_v2/monetary.h>
+#include <lotus_v2/sparse_state.h>
 
 #include <cstdint>
+#include <span>
+#include <vector>
 
 class CBlockIndex;
+class Coin;
+class COutPoint;
+class CTransaction;
 
 namespace node {
 struct V2FeeContext {
@@ -24,6 +30,16 @@ struct V2FeeContext {
 V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
                             const lotus::v2::MonetaryState &parent_state,
                             uint64_t coinbase_maturity);
+
+lotus::v2::Coin ToV2Coin(const COutPoint &outpoint, const Coin &coin,
+                        uint64_t creation_parent_mtp);
+
+// The caller supplies authenticated coins aligned with the transaction's inputs
+// and a fully indexed candidate parent. Same-block coins must already have their
+// final lifetime metadata. Mint slots are omitted from the result.
+std::vector<lotus::v2::Coin>
+V2ResolvedSpendCoins(const CTransaction &tx, std::span<const Coin> spent,
+                     const CBlockIndex &parent);
 } // namespace node
 
 #endif // BITCOIN_NODE_V2_FEE_CONTEXT_H
