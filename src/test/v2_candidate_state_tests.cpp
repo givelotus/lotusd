@@ -139,6 +139,34 @@ BOOST_AUTO_TEST_CASE(checked_monetary_state_is_separate_from_candidate_preview) 
         RecordV2BlockState(block, block.GetHash(), parent, 1, 0, false, checked));
     BOOST_REQUIRE(GetV2BlockStateSnapshot(block.GetHash(), root, stored));
     BOOST_CHECK(stored == expected_monetary);
+
+    CMutableTransaction ordinary;
+    ordinary.nVersion = 7;
+    auto &input = ordinary.vin.emplace_back();
+    input.nFlags = 1;
+    input.prevout = COutPoint(TxId(uint256(1)), 0);
+    input.vWitnesses.emplace_back().script = {V2_OP_TRUE};
+    ordinary.vout.push_back(OpTrueOutput(1000 * SATOSHI));
+    block.vtx.push_back(MakeTransactionRef(std::move(ordinary)));
+    const auto guessed = ComputeV2BlockStateRoot(block, parent, 1, 0, checked);
+    checked.ordinary_fees = std::span<const Amount>{};
+    BOOST_CHECK_THROW(ComputeV2BlockStateRoot(block, parent, 1, 0, checked),
+                      V2StateCacheError);
+    const std::array<Amount, 1> fees{263 * SATOSHI};
+    checked.ordinary_fees = std::span<const Amount>(fees);
+    block.hashStateRoot = ComputeV2BlockStateRoot(block, parent, 1, 0, checked);
+    BOOST_CHECK(block.hashStateRoot != guessed);
+    BOOST_CHECK_NO_THROW(
+        RecordV2BlockState(block, block.GetHash(), parent, 1, 0, false, checked));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(block.GetHash(), root, stored));
+    lotus::v2::Outpoint created{};
+    const TxId id = block.vtx.back()->GetId();
+    std::copy(id.begin(), id.end(), created.tx_id.begin());
+    const auto *coin = lotus::v2::SmtFindBorrowed(root.get(), created);
+    BOOST_REQUIRE(coin);
+    BOOST_CHECK_EQUAL(coin->fee_per_output, 263U);
+    BOOST_CHECK_EQUAL(coin->expiration_height,
+                      lotus::v2::ComputeUtxoExpirationHeight(1, false, 263));
 }
 BOOST_AUTO_TEST_CASE(reject_mismatched_header_before_recording_candidate) {
     CBlock block;
