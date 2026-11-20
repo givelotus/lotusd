@@ -64,7 +64,7 @@ BOOST_FIXTURE_TEST_SUITE(transaction_tests, BasicTestingSetup)
 
 static COutPoint buildOutPoint(const UniValue &vinput) {
     TxId txid;
-    txid.SetHexDeprecated(vinput[0].get_str());
+    txid.SetNumericHexDeprecated(vinput[0].get_str());
     return COutPoint(txid, vinput[1].getInt<int>());
 }
 
