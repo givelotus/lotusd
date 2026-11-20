@@ -176,6 +176,7 @@ public:
     struct ChainOptions {
         bool ecash{true};
         bool fastprune{false};
+        bool indexed_v2_regtest{false};
         //! Regtest only: shorter minimum UTXO lifespan, in blocks.
         std::optional<uint64_t> utxo_min_lifespan_blocks;
     };
