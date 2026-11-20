@@ -4,6 +4,7 @@
 
 #include <blockindex.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <consensus/amount.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/monetary.h>
@@ -13,6 +14,7 @@
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/v2_outputs.h>
+#include <txmempool.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -303,6 +305,89 @@ BOOST_AUTO_TEST_CASE(fee_context_authenticates_the_parent_state_root) {
     altered_utxo[0] ^= 1;
     BOOST_CHECK_THROW(::node::GetV2FeeContext(genesis, altered_utxo, snapshot, 100),
                       V2StateCacheError);
+}
+
+BOOST_AUTO_TEST_CASE(fee_spends_project_candidate_branch_coin_records) {
+    CBlockIndex genesis;
+    genesis.nTime = 10;
+    CBlockIndex left;
+    left.pprev = &genesis;
+    left.nHeight = 1;
+    left.nTime = 20;
+    CBlockIndex right;
+    right.pprev = &genesis;
+    right.nHeight = 1;
+    right.nTime = 40;
+    CBlockIndex left_parent;
+    left_parent.pprev = &left;
+    left_parent.nHeight = 2;
+    left_parent.nTime = 60;
+    CBlockIndex right_parent;
+    right_parent.pprev = &right;
+    right_parent.nHeight = 2;
+    right_parent.nTime = 80;
+
+    const CTxOut native = V0LeafOutput(3 * COIN, CScript() << OP_TRUE);
+    const CTxOut legacy(4 * COIN, CScript() << OP_TRUE);
+    CMutableTransaction raw;
+    raw.nVersion = 7;
+    for (uint8_t id = 1; id <= 4; ++id) {
+        BranchWitness witness;
+        witness.script = {0x4e};
+        const uint32_t output_index = id == 2 ? 0 : id;
+        CTxIn &input = raw.vin.emplace_back(
+            COutPoint(TxId(uint256(id)), output_index), CScript(),
+            uint32_t{CTxIn::SEQUENCE_FINAL});
+        input.nFlags = id == 2 ? 3 : 1;
+        input.vWitnesses.emplace_back(std::move(witness));
+    }
+    raw.vout.push_back(native);
+    const CTransaction tx(raw);
+    std::vector<::Coin> spent{
+        {native, 2, false, 9, 1500},
+        {},
+        {legacy, 0, true},
+        {native, 3, false, 25, 1800},
+    };
+    const auto coins = ::node::V2ResolvedSpendCoins(tx, spent, left_parent);
+    BOOST_REQUIRE_EQUAL(coins.size(), 3U);
+    BOOST_CHECK(coins[0].outpoint == (Outpoint{lotus::v2::Hash{1}, 1}));
+    BOOST_CHECK_EQUAL(coins[0].creation_height, 2U);
+    BOOST_CHECK_EQUAL(coins[0].creation_parent_mtp, 20U);
+    BOOST_CHECK_EQUAL(coins[0].fee_per_output, 9U);
+    BOOST_CHECK_EQUAL(coins[0].expiration_height, 1500U);
+    BOOST_CHECK(!coins[0].coinbase);
+    BOOST_CHECK(!coins[0].output.legacy_script.has_value());
+    BOOST_CHECK(coins[1].outpoint == (Outpoint{lotus::v2::Hash{3}, 3}));
+    BOOST_CHECK_EQUAL(coins[1].creation_height, 0U);
+    BOOST_CHECK_EQUAL(coins[1].creation_parent_mtp, 0U);
+    BOOST_CHECK_EQUAL(coins[1].expiration_height, UTXO_MAX_LIFESPAN_BLOCKS);
+    BOOST_CHECK(coins[1].coinbase);
+    BOOST_CHECK(coins[1].output.legacy_script.has_value());
+    BOOST_CHECK(coins[2].outpoint == (Outpoint{lotus::v2::Hash{4}, 4}));
+    BOOST_CHECK_EQUAL(coins[2].creation_height, 3U);
+    BOOST_CHECK_EQUAL(coins[2].creation_parent_mtp, 20U);
+    BOOST_CHECK_EQUAL(coins[2].fee_per_output, 25U);
+    BOOST_CHECK_EQUAL(coins[2].expiration_height, 1800U);
+
+    const auto alternate = ::node::V2ResolvedSpendCoins(tx, spent, right_parent);
+    BOOST_REQUIRE_EQUAL(alternate.size(), coins.size());
+    BOOST_CHECK_EQUAL(alternate[0].creation_parent_mtp, 40U);
+    BOOST_CHECK_EQUAL(alternate[1].creation_parent_mtp, 0U);
+    BOOST_CHECK_EQUAL(alternate[2].creation_parent_mtp, 40U);
+
+    spent[3] = ::Coin(native, MEMPOOL_HEIGHT, false);
+    BOOST_CHECK_THROW(::node::V2ResolvedSpendCoins(tx, spent, left_parent),
+                      std::invalid_argument);
+    spent[3] = ::Coin(native, 4, false);
+    BOOST_CHECK_THROW(::node::V2ResolvedSpendCoins(tx, spent, left_parent),
+                      std::invalid_argument);
+    spent[3].Clear();
+    BOOST_CHECK_THROW(::node::V2ResolvedSpendCoins(tx, spent, left_parent),
+                      std::invalid_argument);
+    spent.pop_back();
+    BOOST_CHECK_THROW(::node::V2ResolvedSpendCoins(tx, spent, left_parent),
+                      std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_CASE(bootstrap_reserve_is_reconstructed_from_the_profile) {
