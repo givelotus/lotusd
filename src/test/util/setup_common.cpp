@@ -316,9 +316,7 @@ TestChain100Setup::TestChain100Setup(
 
     {
         LOCK(::cs_main);
-        assert(
-            m_node.chainman->ActiveTip()->GetBlockHash().ToString() ==
-            "1da55bbba081e3d83fb44efbeee7efb5fc0bbef078dede3fe8264548dc430351");
+        assert(m_node.chainman->ActiveTip()->nHeight == COINBASE_MATURITY);
     }
 }
 
@@ -339,7 +337,7 @@ TestChain100Setup::CreateBlock(const std::vector<CMutableTransaction> &txns,
                                Chainstate &chainstate) {
     const Config &config = GetConfig();
     CBlock block = BlockAssembler{config, chainstate, nullptr}
-                       .CreateNewBlock(scriptPubKey)
+                       .CreateNewBlock(NativeCoinbaseScript(scriptPubKey))
                        ->block;
 
     Assert(block.vtx.size() == 1);
@@ -544,27 +542,10 @@ TestMemPoolEntryHelper::FromTx(const CTransactionRef &tx) const {
  * (0000000000013b8ab2cd513b0261a14096412195a72a0c4827d229dcc7e0f7af) with 9
  * txs.
  */
-CBlock ReadLegacyBlock(DataStream &stream, uint64_t height) {
-    int32_t legacy_version{0};
-    uint32_t legacy_time{0}, legacy_nonce{0};
-    CBlock block;
-    stream >> legacy_version >> block.hashPrevBlock >> block.hashMerkleRoot >>
-        legacy_time >> block.nBits >> legacy_nonce;
-    block.nHeaderVersion = 2;
-    block.SetBlockTime(legacy_time);
-    block.nNonce = legacy_nonce;
-    block.nHeight = height;
-    stream >> block.vtx;
-    block.SetSize(::GetSerializeSize(block));
-    return block;
-}
-
 CBlock getBlock13b8a() {
     CBlock block;
     DataStream stream{ParseHex(
-        "0100000090f0a9f110702f808219ebea1173056042a714bad51b916cb680000000"
-        "0000005275289558f51c9966699404ae2294730c3c9f9bda53523ce50e9b95e558"
-        "da2fdb261b4d4c86041b1ab1bf9309010000000100000000000000000000000000"
+        "90f0a9f110702f808219ebea1173056042a714bad51b916cb6800000000000004c86041bdb261b4d00001ab1bf930000000002000000240c000000000000a2860100000000001df665c6b817c0e4c765ff748a89f59f9d74811a9e27d120f50986d17836130b000000000000000000000000000000000000000000000000000000000000000009010000000100000000000000000000000000"
         "00000000000000000000000000000000000000ffffffff07044c86041b0146ffff"
         "ffff0100f2052a01000000434104e18f7afbe4721580e81e8414fc8c24d7cfacf2"
         "54bb5c7b949450c3e997c2dc1242487a8169507b631eb3771f2b425483fb13102c"
@@ -655,7 +636,7 @@ CBlock getBlock13b8a() {
         "fc8a00c96af966ffffffff02c0e1e400000000001976a9144134e75a6fcb604203"
         "4aab5e18570cf1f844f54788ac404b4c00000000001976a9142b6ba7c9d796b75e"
         "ef7942fc9288edd37c32f5c388ac00000000")};
-    block = ReadLegacyBlock(stream);
+    stream >> block;
     return block;
 }
 

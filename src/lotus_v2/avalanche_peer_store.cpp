@@ -42,7 +42,10 @@ void scanProof(const Bytes &b,const PeerStoreLimits &l) {
     Reader r{b}; r.skip(16); auto key=r.compact(); if(key>65)throw std::runtime_error("master key bound"); r.skip(key);
     auto count=r.compact(); if(count>l.locks_per_proof || count>AVALANCHE_MAX_PROOF_STAKES)throw std::runtime_error("stake bound");
     for(uint64_t i=0;i<count;++i) { r.skip(48); key=r.compact(); if(key>65)throw std::runtime_error("stake key bound"); r.skip(key); r.skip(64); }
-    auto payout=r.compact(); if(payout>l.payout_bytes)throw std::runtime_error("payout bound"); r.skip(payout); r.skip(64); if(r.p!=b.size())throw std::runtime_error("proof trailing bytes");
+    auto payout=r.compact(); if(payout>l.payout_bytes)throw std::runtime_error("payout bound"); r.skip(payout);
+    auto treasury=r.compact(); if(treasury>::AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS)throw std::runtime_error("treasury payout bound");
+    for(uint64_t i=0;i<treasury;++i) { payout=r.compact(); if(payout>l.payout_bytes)throw std::runtime_error("treasury payout bound"); r.skip(payout); r.skip(4); }
+    r.skip(64); if(r.p!=b.size())throw std::runtime_error("proof trailing bytes");
 }
 }
 PeerStore::PeerStore(std::filesystem::path p,Profile profile,PeerStoreLimits limits):path_(std::move(p)),profile_(std::move(profile)),limits_(limits) {}
