@@ -2776,6 +2776,28 @@ bool PreparedVmTransaction::TryGetFieldSizeAt(uint8_t op, size_t idx,
     return false;
 }
 
+std::optional<size_t>
+PreparedVmTransaction::MaxAuthenticatedFieldBound(uint8_t op) const {
+    if (!ready_) return std::nullopt;
+    switch (op) {
+    case 0xdb:
+        if (authenticated_field_maxima_.utxo_path != 0)
+            return authenticated_field_maxima_.utxo_path;
+        break;
+    case 0xdc:
+        if (!tx_.inputs.empty()) return authenticated_field_maxima_.utxo_output;
+        break;
+    case 0xe6:
+        if (authenticated_field_maxima_.output_path != 0)
+            return authenticated_field_maxima_.output_path;
+        break;
+    case 0xe7:
+        if (!tx_.outputs.empty()) return authenticated_field_maxima_.output_record;
+        break;
+    }
+    return std::nullopt;
+}
+
 bool AddVmAssetTotal(VmAssetTotalsMap &totals, const Output &output,
                      bool input, std::string &error) {
     auto &entry = totals[output.HasToken() ? output.token_id : Hash32{}];
@@ -2859,38 +2881,38 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
             const VmProfile hard_profile{1, 1, VM_HARD_ELEMENT_BYTES, 1, 1, 1,
                                          1, 1};
             CheckCostProfile(cost_, hard_profile);
-            if (cost_.field_sizes.empty()) {
-                size_t max_db = 0, max_dc = 0, max_e6 = 0, max_e7 = 0;
-                std::string sz_err;
-                for (const Output &output : tx_.outputs) {
-                    size_t sz = 0;
-                    if (!OutputSerializedSize(output, sz, sz_err)) {
-                        throw VmFailure("field-size output encoding",
-                                        VmStatus::OperationalError);
-                    }
-                    max_e7 = std::max(max_e7, sz);
-                    for (const auto &path : output.paths) {
-                        max_e6 = std::max(max_e6, PathSerializedSize(path));
-                    }
+            size_t max_db = 0, max_dc = 0, max_e6 = 0, max_e7 = 0;
+            std::string sz_err;
+            for (const Output &output : tx_.outputs) {
+                size_t sz = 0;
+                if (!OutputSerializedSize(output, sz, sz_err)) {
+                    throw VmFailure("field-size output encoding",
+                                    VmStatus::OperationalError);
                 }
-                for (size_t i = 0; i < tx_.inputs.size(); ++i) {
-                    if (i >= coins_.size() || !coins_[i]) continue;
-                    const Output &coin = *coins_[i];
-                    size_t sz = 0;
-                    if (!ComputeCoinOutputSerializedSize(coin, sz, sz_err)) {
-                        throw VmFailure("field-size output encoding",
-                                        VmStatus::OperationalError);
-                    }
-                    max_dc = std::max(max_dc, sz);
-                    for (const auto &path : coin.paths) {
-                        max_db = std::max(max_db, PathSerializedSize(path));
-                    }
+                max_e7 = std::max(max_e7, sz);
+                for (const auto &path : output.paths) {
+                    max_e6 = std::max(max_e6, PathSerializedSize(path));
                 }
-                field_maxima_[0xdb] = max_db;
-                field_maxima_[0xdc] = max_dc;
-                field_maxima_[0xe6] = max_e6;
-                field_maxima_[0xe7] = max_e7;
-            } else {
+            }
+            for (size_t i = 0; i < tx_.inputs.size(); ++i) {
+                if (i >= coins_.size() || !coins_[i]) continue;
+                const Output &coin = *coins_[i];
+                size_t sz = 0;
+                if (!ComputeCoinOutputSerializedSize(coin, sz, sz_err)) {
+                    throw VmFailure("field-size output encoding",
+                                    VmStatus::OperationalError);
+                }
+                max_dc = std::max(max_dc, sz);
+                for (const auto &path : coin.paths) {
+                    max_db = std::max(max_db, PathSerializedSize(path));
+                }
+            }
+            field_maxima_[0xdb] = max_db;
+            field_maxima_[0xdc] = max_dc;
+            field_maxima_[0xe6] = max_e6;
+            field_maxima_[0xe7] = max_e7;
+            authenticated_field_maxima_ = {max_db, max_dc, max_e6, max_e7};
+            if (!cost_.field_sizes.empty()) {
                 for (const auto &[op, sizes] : cost_.field_sizes) {
                     (void)op;
                     for (auto size : sizes)
@@ -3134,10 +3156,10 @@ VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
         uint16_t(context.tx.outputs.size()), &context, nullptr, nullptr,
         batch_sigs);
 }
-std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
+static std::optional<VmCostUnits> EstimateApprovedVmCost(
     std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
     const VmProfile &profile, uint16_t input_count, uint16_t output_count,
-    bool mint, std::string &error) {
+    bool mint, const PreparedVmTransaction *prepared, std::string &error) {
     error.clear();
     try {
         const size_t bytes = CheckInvocationFraming(script, arguments, profile);
@@ -3153,13 +3175,40 @@ std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
         Structure(code, profile);
         const auto instructions =
             SizePass(code, profile, schedule, script.size(), input_count,
-                     output_count, nullptr, StaticPricing::Approved)
+                     output_count, prepared, StaticPricing::Approved)
                 .Charge(arguments, mint);
         return CostAdd(structural, instructions, schedule);
     } catch (const std::exception &failure) {
         error = failure.what();
         return std::nullopt;
     }
+}
+
+std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
+    std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
+    const VmProfile &profile, uint16_t input_count, uint16_t output_count,
+    bool mint, std::string &error) {
+    return EstimateApprovedVmCost(script, arguments, profile, input_count,
+                                  output_count, mint, nullptr, error);
+}
+
+std::optional<VmCostUnits> EstimateApprovedVmStaticCost(
+    const PreparedVmTransaction &prepared, const VmProfile &profile,
+    size_t input_index, size_t witness_index, std::string &error) {
+    const auto context = prepared.Invocation(input_index, witness_index);
+    const auto &tx = context.tx;
+    if (!prepared.Owns(context) || tx.inputs.size() > UINT16_MAX ||
+        tx.outputs.size() > UINT16_MAX || input_index >= tx.inputs.size() ||
+        witness_index >= tx.inputs[input_index].witnesses.size()) {
+        error = "invalid prepared invocation for static estimate";
+        return std::nullopt;
+    }
+    const auto &input = tx.inputs[input_index];
+    const auto &witness = input.witnesses[witness_index];
+    return EstimateApprovedVmCost(witness.script, witness.arguments, profile,
+                                  uint16_t(tx.inputs.size()),
+                                  uint16_t(tx.outputs.size()),
+                                  input.flags == 3, &prepared, error);
 }
 
 VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,

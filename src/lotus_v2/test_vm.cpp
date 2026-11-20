@@ -2710,9 +2710,74 @@ void ApprovedStaticPricing() {
     CHECK(!error.empty());
 }
 
+void ApprovedPreparedFieldPricing() {
+    auto wide = PROFILE;
+    wide.max_element_bytes = VM_HARD_ELEMENT_BYTES;
+    wide.max_vm_bytes = 1 << 16;
+    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
+    ChainId chain{};
+
+    auto estimate = [&](const char *hex, bool dynamic_index, bool hints) {
+        Transaction tx;
+        Input spend;
+        spend.flags = 1;
+        spend.prev_txid.fill(0x55);
+        spend.sequence = UINT32_MAX;
+        spend.witnesses.push_back({Hex(hex), {}, {}});
+        if (dynamic_index) spend.witnesses[0].arguments = {Number(0)};
+        tx.inputs.push_back(spend);
+        spend.prev_txid[0] = 0x33;
+        tx.inputs.push_back(spend);
+        Output small;
+        small.value = 2000;
+        small.branches = {BranchLeaf(spend.witnesses[0].script)};
+        small.paths = {{0}};
+        Output large = small;
+        for (uint8_t byte : {1, 2, 3, 4}) {
+            Hash32 branch;
+            branch.fill(byte);
+            large.branches.push_back(branch);
+        }
+        tx.outputs = {small, large};
+        auto schedule = IllustrativeCost();
+        if (hints)
+            schedule.field_sizes = {{0xdc, {1024, 1024}},
+                                    {0xe7, {1024, 1024}}};
+        std::string error;
+        PreparedVmTransaction prepared;
+        CHECK(!EstimateApprovedVmStaticCost(prepared, wide, 0, 0, error));
+        CHECK(!error.empty());
+        CHECK(prepared.Prepare(tx, tx_profile, chain, {small, large},
+                               schedule, error));
+        CHECK(!EstimateApprovedVmStaticCost(prepared, wide, 2, 0, error));
+        CHECK(!EstimateApprovedVmStaticCost(prepared, wide, 0, 1, error));
+
+        // The prepared transaction retains the original scripts and amounts.
+        tx.inputs.clear();
+        tx.outputs.clear();
+        const auto result = EstimateApprovedVmStaticCost(prepared, wide, 0, 0, error);
+        if (!result) throw std::runtime_error(error);
+        CHECK(error.empty());
+        return *result;
+    };
+
+    // 45- and 173-byte fields straddle a BLAKE3 price boundary. With a
+    // literal index the static pass picks the slot. A dynamic index sees
+    // the widest authenticated value, even when the provided argument is zero.
+    CHECK(estimate("00e7ba", false, false) == 10);
+    CHECK(estimate("4ee7ba", false, false) == 11);
+    CHECK(estimate("e7ba", true, false) == 8);
+    CHECK(estimate("00dcba", false, false) == 10);
+    CHECK(estimate("4edcba", false, false) == 11);
+    CHECK(estimate("dcba", true, false) == 8);
+    CHECK(estimate("00e7ba", false, true) == 10);
+    CHECK(estimate("dcba", true, true) == 8);
+}
+
 } // namespace
 int main() {
     ApprovedStaticPricing();
+    ApprovedPreparedFieldPricing();
     FramingAndSuccess();
     Ext2Framing();
     RegistryAllocation();
