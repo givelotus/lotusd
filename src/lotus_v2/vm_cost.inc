@@ -611,10 +611,11 @@ class SizePass {
                 pop();
                 pop();
                 pop();
-                // The widest argument in the prepared transaction, else the
-                // element cap.
-                push(prepared ? std::min(limit, prepared->MaxFieldBound(op))
-                              : limit);
+                // The approved reference uses the element cap for witness
+                // argument reads. Retain the development profile's hint.
+                push(prepared && pricing == StaticPricing::Legacy
+                         ? prepared->MaxFieldBound(op)
+                         : limit);
             } else if (op == 0xec) { // TXTOKENBALANCE
                 pop();
                 push(16);
@@ -629,7 +630,15 @@ class SizePass {
                 size_t size = limit;
                 if (op == 0xf0)
                     size = script_length;
-                else {
+                else if (prepared && pricing == StaticPricing::Approved) {
+                    if (const auto widest = prepared->MaxAuthenticatedFieldBound(op)) {
+                        size = *widest;
+                        size_t exact = 0;
+                        if (literal && *literal >= 0 && *literal <= Int(SIZE_MAX) &&
+                            prepared->TryGetFieldSizeAt(op, size_t(*literal), exact))
+                            size = exact;
+                    }
+                } else {
                     auto found = schedule.field_sizes.find(op);
                     if (found != schedule.field_sizes.end() &&
                         !found->second.empty()) {
