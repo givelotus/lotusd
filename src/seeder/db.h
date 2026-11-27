@@ -28,11 +28,6 @@ static inline int GetRequireHeight() {
     return checkpoints.empty() ? 0 : checkpoints.rbegin()->first;
 }
 
-static inline bool HasCheckpoint() {
-    return !Params().Checkpoints().mapCheckpoints.empty() &&
-           GetRequireHeight() > 0;
-}
-
 static inline std::string ToString(const CService &ip) {
     std::string str = ip.ToStringAddrPort();
     while (str.size() < 22) {
@@ -104,7 +99,7 @@ private:
     int total;
     int success;
     std::string clientSubVersion;
-    bool checkpointVerified;
+    bool checkpointVerified{false};
 
 public:
     SeederAddrInfo()
@@ -241,11 +236,8 @@ public:
         if (version >= 5) {
             READWRITE(obj.checkpointVerified);
         } else {
-            // To avoid a sudden drop of all nodes when seeders upgrade,
-            // initially mark all nodes as having their checkpoints verified,
-            // to keep previously considered good nodes live until they are
-            // later proven bad
-            SER_READ(obj, obj.checkpointVerified = true);
+            // Older databases carry no network verification result.
+            SER_READ(obj, obj.checkpointVerified = false);
         }
     }
 };

@@ -2,7 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <seeder/db.h>
+
+#include <array>
 
 #include <boost/test/unit_test.hpp>
 
@@ -96,6 +99,44 @@ BOOST_AUTO_TEST_CASE(seederaddrinfo_test) {
     BOOST_CHECK(!info.IsReliable());
     BOOST_CHECK(info.GetReliabilityStatus() ==
                 ReliabilityStatus::UNVERIFIED_CHECKPOINT);
+}
+
+BOOST_AUTO_TEST_CASE(dns_returns_verified_default_port_peers) {
+    SelectParams(ChainType::REGTEST);
+    const uint16_t port = Params().GetDefaultPort();
+    const CService address{ResolveIP("8.8.8.8"), port};
+    const CService custom_port{ResolveIP("1.1.1.1"),
+                               static_cast<uint16_t>(port + 1)};
+    const CService private_address{ResolveIP("127.0.0.1"), port};
+    CAddrDb db;
+    for (const auto &endpoint : {address, custom_port, private_address}) {
+        db.Add(CAddress(endpoint, NODE_NETWORK), /*fForce=*/true);
+    }
+    std::set<CNetAddr> answer;
+    std::array<bool, NET_MAX> nets{};
+    nets[NET_IPV4] = true;
+    db.GetIPs(answer, NODE_NETWORK, 8, nets.data());
+    BOOST_CHECK(answer.empty());
+
+    std::vector<CServiceResult> results;
+    db.GetMany(results, 3);
+    BOOST_REQUIRE_EQUAL(results.size(), 3);
+    for (auto &result : results) {
+        result.fGood = true;
+        result.nClientV = MIN_PEER_PROTO_VERSION;
+        result.services = NODE_NETWORK;
+        result.checkpointVerified = true;
+    }
+    db.ResultMany(results);
+    db.GetIPs(answer, NODE_NETWORK, 8, nets.data());
+    BOOST_REQUIRE_EQUAL(answer.size(), 1);
+    BOOST_CHECK(*answer.begin() == static_cast<const CNetAddr &>(address));
+
+    constexpr auto bloom_service = ServiceFlags(NODE_NETWORK | NODE_BLOOM);
+    db.Add(CAddress(address, bloom_service));
+    answer.clear();
+    db.GetIPs(answer, bloom_service, 8, nets.data());
+    BOOST_CHECK(answer.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
