@@ -99,10 +99,10 @@ void CAddrDb::Good_(const CService &addr, int clientV, std::string clientSV,
     info.services = services;
     info.checkpointVerified = checkpointVerified;
     info.Update(true);
-    if (info.IsReliable() && goodId.count(id) == 0) {
+    if (info.IsReliable()) {
         goodId.insert(id);
-        //    tfm::format(std::cout, "%s: good; %i good nodes now\n",
-        //    ToString(addr), (int)goodId.size());
+    } else {
+        goodId.erase(id);
     }
     ourId.push_back(id);
 }
@@ -131,11 +131,7 @@ void CAddrDb::Bad_(const CService &addr, int ban) {
         goodId.erase(id);
         idToInfo.erase(id);
     } else {
-        if (/*!info.IsReliable() && */ goodId.count(id) == 1) {
-            goodId.erase(id);
-            //      tfm::format(std::cout, "%s: not good; %i good nodes left\n",
-            //      ToString(addr), (int)goodId.size());
-        }
+        goodId.erase(id);
         ourId.push_back(id);
     }
 }
@@ -157,12 +153,12 @@ void CAddrDb::Add_(const CAddress &addr, bool force) {
     }
     if (ipToId.count(ipp)) {
         SeederAddrInfo &ai = idToInfo[ipToId[ipp]];
-        if (addr.nTime > NodeSeconds{std::chrono::seconds{ai.lastTry}} ||
-            ai.services != addr.nServices) {
+        if (addr.nTime > NodeSeconds{std::chrono::seconds{ai.lastTry}}) {
             ai.lastTry = TicksSinceEpoch<std::chrono::seconds>(addr.nTime);
+        }
+        // Preserve the service flags from a completed probe.
+        if (!ai.ourLastTry) {
             ai.services |= addr.nServices;
-            //      tfm::format(std::cout, "%s: updated\n",
-            //      ToString(addr));
         }
         if (force) {
             ai.ignoreTill = 0;
@@ -187,32 +183,21 @@ void CAddrDb::Add_(const CAddress &addr, bool force) {
 
 void CAddrDb::GetIPs_(std::set<CNetAddr> &ips, uint64_t requestedFlags,
                       uint32_t max, const bool *nets) {
-    if (goodId.size() == 0) {
-        int id = -1;
-        if (ourId.size() == 0) {
-            if (unkId.size() == 0) {
-                return;
-            }
-            id = *unkId.begin();
-        } else {
-            id = *ourId.begin();
-        }
-
-        if (id >= 0 &&
-            (idToInfo[id].services & requestedFlags) == requestedFlags) {
-            ips.insert(idToInfo[id].ip);
-        }
+    if (max == 0) {
         return;
     }
 
     std::vector<int> goodIdFiltered;
-    for (auto &id : goodId) {
-        if ((idToInfo[id].services & requestedFlags) == requestedFlags) {
+    for (const auto id : goodId) {
+        const auto &info = idToInfo.at(id);
+        if (info.ip.GetPort() == Params().GetDefaultPort() &&
+            nets[info.ip.GetNetwork()] &&
+            (info.services & requestedFlags) == requestedFlags) {
             goodIdFiltered.push_back(id);
         }
     }
 
-    if (!goodIdFiltered.size()) {
+    if (goodIdFiltered.empty()) {
         return;
     }
 
@@ -229,10 +214,7 @@ void CAddrDb::GetIPs_(std::set<CNetAddr> &ips, uint64_t requestedFlags,
         ids.insert(goodIdFiltered[rand() % goodIdFiltered.size()]);
     }
 
-    for (auto &id : ids) {
-        CService &ip = idToInfo[id].ip;
-        if (nets[ip.GetNetwork()]) {
-            ips.insert(ip);
-        }
+    for (const auto id : ids) {
+        ips.insert(idToInfo.at(id).ip);
     }
 }
