@@ -15,15 +15,15 @@ To add more `bitcoind` tests, add `BOOST_AUTO_TEST_CASE` functions to the
 existing .cpp files in the `src/test/` directory or add new .cpp files that
 implement new `BOOST_AUTO_TEST_SUITE` sections.
 
-#### bitcoin-seeder unit tests
+#### lotus-seeder unit tests
 
-The `bitcoin-seeder` unit tests can be built with `ninja test-seeder` or
+The `lotus-seeder` unit tests can be built with `ninja test-seeder` or
 built and run in a single command with `ninja check-seeder`.
 
-To run the `bitcoin-seeder` tests manually, launch
+To run the `lotus-seeder` tests manually, launch
 `src/seeder/test/test-seeder`.
 
-To add more `bitcoin-seeder` tests, add `BOOST_AUTO_TEST_CASE` functions to the
+To add more `lotus-seeder` tests, add `BOOST_AUTO_TEST_CASE` functions to the
 existing .cpp files in the `src/seeder/test/` directory or add new .cpp files
 that implement new `BOOST_AUTO_TEST_SUITE` sections.
 
