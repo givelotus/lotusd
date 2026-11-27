@@ -27,7 +27,7 @@ int CDnsSeedOpts::ParseCommandLine(int argc, const char **argv) {
             PACKAGE_NAME " Seeder " + FormatFullVersion() + "\n";
         if (HelpRequested(*argsManager)) {
             strUsage +=
-                "\nUsage: bitcoin-seeder -host=<host> -ns=<ns> "
+                "\nUsage: lotus-seeder -host=<host> -ns=<ns> "
                 "[-mbox=<mbox>] [-threads=<threads>] [-port=<port>]\n\n" +
                 argsManager->GetHelpMessage();
         }
@@ -152,9 +152,11 @@ void CDnsSeedOpts::SetupSeederArgs() {
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsManager->AddArg("-onion=<ip:port>", "Tor proxy IP/Port",
                         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
-    argsManager->AddArg("-overridednsseed",
-                        "If set, only use the specified DNS seed when "
-                        "querying for peer addresses via DNS lookup->",
+    argsManager->AddArg("-seedpeer=<ip[:port]>",
+                        "Initial V2 peer by numeric IP (may be repeated)",
+                        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsManager->AddArg("-overridednsseed=<host>",
+                        "Use this DNS host for periodic peer discovery",
                         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsManager->AddArg("-proxyipv4=<ip:port>", "IPV4 SOCKS5 proxy IP/Port",
                         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);

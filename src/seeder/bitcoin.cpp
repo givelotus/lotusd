@@ -4,344 +4,298 @@
 
 #include <seeder/bitcoin.h>
 
-#include <chainparams.h>
 #include <clientversion.h>
 #include <common/args.h>
-#include <hash.h>
+#include <config.h>
+#include <net.h>
 #include <net_processing.h>
+#include <net_websocket.h>
 #include <netbase.h>
-#include <primitives/blockhash.h>
-#include <seeder/db.h>
-#include <seeder/messagewriter.h>
+#include <netmessagemaker.h>
+#include <node/protocol_version.h>
+#include <primitives/block.h>
 #include <serialize.h>
-#include <uint256.h>
 #include <util/sock.h>
-#include <util/time.h>
-#include <validation.h>
+#include <util/threadinterrupt.h>
 
-#include <algorithm>
+#include <array>
+#include <cerrno>
 
-#define BITCOIN_SEED_NONCE 0x0539a019ca550825ULL
+namespace {
+constexpr uint64_t BITCOIN_SEED_NONCE{0x0539a019ca550825ULL};
+constexpr int BAD_PEER_BAN{100000};
 
-void CSeederNode::Send() {
-    if (!sock) {
-        return;
-    }
-    if (vSend.empty()) {
-        return;
-    }
-    int nBytes = sock->Send(&vSend[0], vSend.size(), 0);
-    if (nBytes > 0) {
-        vSend.erase(vSend.begin(), vSend.begin() + nBytes);
-    } else {
-        sock.reset();
+template <typename... Args>
+void WriteMessage(DataStream &stream, const char *command, Args &&...args) {
+    auto message = NetMsg::Make(command, std::forward<Args>(args)...);
+    std::vector<uint8_t> header;
+    P2PV2TransportSerializer{}.prepareForTransport(GetConfig(), message,
+                                                  header);
+    stream.write(MakeByteSpan(header));
+    if (message.PayloadSize() != 0) {
+        stream.write(MakeByteSpan(message.Payload()));
     }
 }
 
-PeerMessagingState CSeederNode::ProcessMessage(std::string strCommand,
-                                               DataStream &recv) {
+std::unique_ptr<Sock> DialSeederPeer(const CService &peer) {
+    if (!peer.IsValid() || (peer.IsWSS() && !peer.IsDialableWSS())) {
+        return nullptr;
+    }
+    const auto dialer = GetWebSocketDialer();
+    if (!dialer) {
+        return nullptr;
+    }
+    const bool tls = peer.IsRoutable() && !peer.IsTor();
+    const auto url = ParseWebSocketURL(
+        peer.IsWSS() ? WebSocketURLForAddress(peer)
+                     : (tls ? "wss://" : "ws://") + peer.ToStringAddrPort() +
+                           P2P_WEBSOCKET_PATH);
+    if (!url) {
+        return nullptr;
+    }
+
+    Proxy proxy;
+    std::unique_ptr<Sock> tcp;
+    bool proxy_failed{false};
+    if (peer.IsWSS()) {
+        if (GetNameProxy(proxy)) {
+            tcp = ConnectThroughProxy(proxy, url->host, url->port,
+                                      proxy_failed);
+        } else if (const auto address = Lookup(url->host, url->port, fNameLookup)) {
+            if (GetProxy(address->GetNetwork(), proxy)) {
+                tcp = ConnectThroughProxy(proxy, address->ToStringAddr(),
+                                          address->GetPort(), proxy_failed);
+            } else {
+                tcp = ConnectDirectly(*address, false);
+            }
+        }
+    } else if (GetProxy(peer.GetNetwork(), proxy)) {
+        tcp = ConnectThroughProxy(proxy, peer.ToStringAddr(), peer.GetPort(),
+                                  proxy_failed);
+    } else {
+        tcp = ConnectDirectly(peer, false);
+    }
+    if (!tcp) {
+        return nullptr;
+    }
+    CThreadInterrupt interrupt;
+    auto result = dialer(std::move(tcp), *url, interrupt);
+    if (!result || !result->info ||
+        result->info->compression != P2PWebSocketCompression::P2P_V2) {
+        return nullptr;
+    }
+    return std::move(result->sock);
+}
+} // namespace
+
+bool SeederV2GenesisMatches(const CBlockHeader &header,
+                            const BlockHash &expected,
+                            const lotus::v2::ChainId &chain_id) {
+    if (expected.IsNull() ||
+        header.nHeaderVersion != lotus::v2::kHeaderVersion ||
+        header.nHeight != 0 || !header.hashPrevBlock.IsNull()) {
+        return false;
+    }
+    const ScopedV2ChainId use_profile{chain_id};
+    return header.GetHash() == expected;
+}
+
+CSeederNode::CSeederNode(const CService &ip, std::vector<CAddress> *addresses)
+    : vAddr(addresses), you(ip), m_genesis(Params().GetConsensus().hashGenesisBlock),
+      m_chain_id(Params().V2ChainId()) {}
+
+CSeederNode::~CSeederNode() = default;
+
+bool CSeederNode::Send() {
+    if (vSend.empty()) {
+        return true;
+    }
+    const auto sent = sock->Send(vSend.data(), vSend.size(), 0);
+    if (sent < 0) {
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    }
+    if (sent == 0) {
+        return false;
+    }
+    vSend.ignore(sent);
+    return true;
+}
+
+void CSeederNode::PushVersion() {
+    const std::string client_name = gArgs.GetArg("-uaclientname", CLIENT_NAME);
+    const std::string client_version =
+        gArgs.GetArg("-uaclientversion", FormatVersion(CLIENT_VERSION));
+    WriteMessage(vSend, NetMsgType::VERSION, PROTOCOL_VERSION, uint64_t{0},
+                 GetTime(), uint64_t{NODE_NETWORK},
+                 WithParams(CNetAddr::V1, you), uint64_t{0},
+                 WithParams(CNetAddr::V1, CService{}), BITCOIN_SEED_NONCE,
+                 FormatUserAgent(client_name, client_version, {"seeder"}),
+                 int32_t{0}, uint8_t{0});
+}
+
+PeerMessagingState CSeederNode::ProcessMessage(std::string command,
+                                              DataStream &recv) {
     try {
-        // tfm::format(std::cout, "%s: RECV %s\n", ToString(you),
-        // strCommand);
-        if (strCommand == NetMsgType::VERSION) {
-            int64_t nTime;
-            CService addrMe;
-            uint64_t nNonce = 1;
-            uint64_t nServiceInt;
-            recv >> nVersion >> nServiceInt >> nTime;
-            yourServices = ServiceFlags(nServiceInt);
-            // Ignore the addrMe service bits sent by the peer
-            recv.ignore(8);
-            recv >> WithParams(CNetAddr::V1, addrMe);
-
-            // The version message includes information about the sending node
-            // which we don't use:
-            //   - 8 bytes (service bits)
-            //   - 16 bytes (ipv6 address)
-            //   - 2 bytes (port)
-            recv.ignore(26);
-            recv >> nNonce;
-            recv >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
-            recv >> nStartingHeight;
-
-            MessageWriter::WriteMessage(vSend, NetMsgType::VERACK);
-            return PeerMessagingState::AwaitingMessages;
-        }
-
-        if (strCommand == NetMsgType::VERACK) {
-            // tfm::format(std::cout, "\n%s: version %i\n", ToString(you),
-            // nVersion);
-            auto doneAfterDelta{1s};
-            // Note in the current codebase: vAddr is non-nullptr only once per
-            // day for each node we check
-            if (vAddr) {
-                MessageWriter::WriteMessage(vSend, NetMsgType::GETADDR);
-                doneAfterDelta = GetTimeout();
-                needAddrReply = true;
-            }
-
-            // request headers starting after last checkpoint (only if we have
-            // checkpoints for this network)
-            if (checkpoint) {
-                std::vector<BlockHash> locatorHash(1, checkpoint->second);
-                MessageWriter::WriteMessage(
-                    vSend, NetMsgType::GETHEADERS,
-                    CBlockLocator(std::move(locatorHash)), uint256());
-            }
-            doneAfter = Now<NodeSeconds>() + doneAfterDelta;
-            return PeerMessagingState::AwaitingMessages;
-        }
-
-        if (strCommand == NetMsgType::ADDR && vAddr) {
-            needAddrReply = false;
-            std::vector<CAddress> vAddrNew;
-            recv >> WithParams(CAddress::V1_NETWORK, vAddrNew);
-            // tfm::format(std::cout, "%s: got %i addresses\n",
-            // ToString(you),
-            //        (int)vAddrNew.size());
-            auto now = Now<NodeSeconds>();
-            std::vector<CAddress>::iterator it = vAddrNew.begin();
-            if (vAddrNew.size() > 1) {
-                if (checkpointVerified &&
-                    (TicksSinceEpoch<std::chrono::seconds>(doneAfter) == 0 ||
-                     doneAfter > now + 1s)) {
-                    doneAfter = now + 1s;
-                }
-            }
-            while (it != vAddrNew.end()) {
-                CAddress &addr = *it;
-                // tfm::format(std::cout, "%s: got address %s\n",
-                // ToString(you),
-                //        addr.ToString(), (int)(vAddr->size()));
-                it++;
-                if (addr.nTime <= NodeSeconds{100000000s} ||
-                    addr.nTime > now + 10min) {
-                    addr.nTime = now - 5 * 24h;
-                }
-                if (addr.nTime > now - 7 * 24h) {
-                    vAddr->push_back(addr);
-                }
-                // tfm::format(std::cout, "%s: added address %s (#%i)\n",
-                // ToString(you),
-                //        addr.ToString(), (int)(vAddr->size()));
-                if (vAddr->size() > ADDR_SOFT_CAP) {
-                    if (!checkpointVerified) {
-                        // stop processing addresses now since we hit the soft
-                        // cap, but we will continue to await headers
-                        break;
-                    }
-                    // stop processing addresses and since we aren't waiting for
-                    // headers, stop processing immediately
-                    doneAfter = now;
-                    return PeerMessagingState::Finished;
-                }
-            }
-            return PeerMessagingState::AwaitingMessages;
-        }
-
-        if (strCommand == NetMsgType::HEADERS) {
-            uint64_t nCount = ReadCompactSize(recv);
-            if (nCount == 0) {
-                // Empty HEADERS messages can be sent when the peer does not
-                // have enough chainwork.
-                return PeerMessagingState::AwaitingMessages;
-            }
-            if (nCount > MAX_HEADERS_RESULTS) {
-                ban = 100000;
+        if (command == NetMsgType::VERSION) {
+            if (nVersion != 0) {
                 return PeerMessagingState::Finished;
             }
-
+            int64_t time;
+            uint64_t services;
+            CService addr_me;
+            recv >> nVersion >> services >> time;
+            if (nVersion < MIN_PEER_PROTO_VERSION) {
+                return PeerMessagingState::Finished;
+            }
+            yourServices = ServiceFlags(services);
+            recv.ignore(8);
+            recv >> WithParams(CNetAddr::V1, addr_me);
+            recv.ignore(26);
+            uint64_t nonce;
+            recv >> nonce >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
+            recv >> nStartingHeight;
+            WriteMessage(vSend, NetMsgType::VERACK);
+            WriteMessage(vSend, NetMsgType::SENDADDRV2);
+        } else if (command == NetMsgType::VERACK) {
+            if (nVersion == 0 || m_verack_received || !recv.empty()) {
+                return PeerMessagingState::Finished;
+            }
+            m_verack_received = true;
+            // An empty locator asks for the exact stop header itself.
+            WriteMessage(vSend, NetMsgType::GETHEADERS, CBlockLocator{},
+                         m_genesis);
+        } else if (command == NetMsgType::HEADERS && m_verack_received &&
+                   !m_genesis_verified) {
+            const auto count = ReadCompactSize(recv);
+            if (count > MAX_HEADERS_RESULTS) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
+            }
+            if (count != 1) {
+                return PeerMessagingState::AwaitingMessages;
+            }
             CBlockHeader header;
             recv >> header;
-
-            // If the peer has a chain longer than our last checkpoint, we
-            // expect that the first header it will send will be the one just
-            // after that checkpoint, as we claim to have the checkpoint as our
-            // starting height in the version message.
-            if (checkpoint && nStartingHeight > checkpoint->first) {
-                if (header.hashPrevBlock != checkpoint->second) {
-                    // This node is synced higher than the last checkpoint
-                    // height but does not have the checkpoint block in its
-                    // chain. This means it must be on the wrong chain. We treat
-                    // these nodes the same as nodes with the wrong net magic.
-                    // std::fprintf(stdout, "%s: BAD \"%s\" (wrong chain)\n",
-                    //              ToString(you).c_str(), strSubVer.c_str());
-                    ban = 100000;
-                    return PeerMessagingState::Finished;
+            if (!recv.empty()) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
+            }
+            // Peers can announce tip headers before our probe response.
+            if (header.nHeight != 0) {
+                return PeerMessagingState::AwaitingMessages;
+            }
+            if (!SeederV2GenesisMatches(header, m_genesis, m_chain_id)) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
+            }
+            m_genesis_verified = true;
+            if (!vAddr) {
+                return PeerMessagingState::Finished;
+            }
+            WriteMessage(vSend, NetMsgType::GETADDR);
+        } else if ((command == NetMsgType::ADDR || command == NetMsgType::ADDRV2)
+                   && m_genesis_verified && vAddr) {
+            const auto count = ReadCompactSize(recv);
+            if (count > MAX_ADDR_TO_SEND) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
+            }
+            const auto &params = command == NetMsgType::ADDRV2
+                                     ? CAddress::V2_NETWORK
+                                     : CAddress::V1_NETWORK;
+            const auto now = Now<NodeSeconds>();
+            std::vector<CAddress> addresses;
+            addresses.reserve(count);
+            for (uint64_t i = 0; i < count; ++i) {
+                CAddress address;
+                recv >> WithParams(params, address);
+                if (address.nTime <= NodeSeconds{100000000s} ||
+                    address.nTime > now + 10min) {
+                    address.nTime = now - 5 * 24h;
                 }
-                checkpointVerified = true;
-                if (!needAddrReply) {
-                    // we are no longer waiting for headers or addr, so we can
-                    // stop processing this node
-                    doneAfter = Now<NodeSeconds>();
+                if (address.nTime > now - 7 * 24h &&
+                    vAddr->size() + addresses.size() <= ADDR_SOFT_CAP) {
+                    addresses.push_back(std::move(address));
                 }
             }
+            if (!recv.empty()) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
+            }
+            vAddr->insert(vAddr->end(), addresses.begin(), addresses.end());
+            if (count > 1 || vAddr->size() > ADDR_SOFT_CAP) {
+                return PeerMessagingState::Finished;
+            }
         }
-
         return PeerMessagingState::AwaitingMessages;
     } catch (const std::ios_base::failure &) {
-        // Treat malformed/oversized payloads as a rejected peer message so the
-        // probe finishes normally (ban + socket cleanup) instead of unwinding.
-        ban = 100000;
+        ban = BAD_PEER_BAN;
         return PeerMessagingState::Finished;
     }
 }
 
-bool CSeederNode::ProcessMessages() {
-    if (vRecv.empty()) {
-        return false;
-    }
-
-    const CMessageHeader::MessageMagic netMagic = Params().NetMagic();
-
-    do {
-        DataStream::iterator pstart = std::search(
-            vRecv.begin(), vRecv.end(), BEGIN(netMagic), END(netMagic));
-        uint32_t nHeaderSize = GetSerializeSize(CMessageHeader());
-        if (vRecv.end() - pstart < nHeaderSize) {
-            if (vRecv.size() > nHeaderSize) {
-                vRecv.erase(vRecv.begin(), vRecv.end() - nHeaderSize);
+PeerMessagingState CSeederNode::ProcessMessages(TransportDeserializer &decoder,
+                                               Span<const uint8_t> bytes) {
+    while (!bytes.empty()) {
+        if (decoder.Read(GetConfig(), bytes) <= 0) {
+            ban = BAD_PEER_BAN;
+            return PeerMessagingState::Finished;
+        }
+        if (decoder.Complete()) {
+            bool rejected{false};
+            auto message = decoder.GetMessage(NodeClock::now(), rejected);
+            if (rejected) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
             }
-            break;
+            if (ProcessMessage(std::move(message.m_type), message.m_recv) ==
+                PeerMessagingState::Finished) {
+                return PeerMessagingState::Finished;
+            }
         }
-        vRecv.erase(vRecv.begin(), pstart);
-        std::vector<std::byte> vHeaderSave(vRecv.begin(),
-                                           vRecv.begin() + nHeaderSize);
-        CMessageHeader hdr;
-        vRecv >> hdr;
-        if (!hdr.IsMessageTypeValid()) {
-            // tfm::format(std::cout, "%s: BAD (invalid header)\n",
-            // ToString(you));
-            ban = 100000;
-            return true;
-        }
-        std::string strCommand = hdr.GetMessageType();
-        unsigned int nMessageSize = hdr.nMessageSize;
-        if (nMessageSize > MAX_SIZE) {
-            // tfm::format(std::cout, "%s: BAD (message too large)\n",
-            // ToString(you));
-            ban = 100000;
-            return true;
-        }
-        if (nMessageSize > vRecv.size()) {
-            vRecv.insert(vRecv.begin(), vHeaderSave.begin(), vHeaderSave.end());
-            break;
-        }
-        uint256 hash = Hash(Span{vRecv}.first(nMessageSize));
-        if (memcmp(hash.begin(), hdr.pchChecksum,
-                   CMessageHeader::CHECKSUM_SIZE) != 0) {
-            continue;
-        }
-        std::vector<std::byte> vec{vRecv.begin(), vRecv.begin() + nMessageSize};
-        DataStream vMsg{MakeUCharSpan(vec)};
-        vRecv.ignore(nMessageSize);
-        if (ProcessMessage(strCommand, vMsg) == PeerMessagingState::Finished) {
-            return true;
-        }
-        // tfm::format(std::cout, "%s: done processing %s\n",
-        // ToString(you),
-        //        strCommand);
-    } while (1);
-    return false;
-}
-
-CSeederNode::CSeederNode(const CService &ip, std::vector<CAddress> *vAddrIn)
-    : vAddr(vAddrIn), you(ip) {
-    if (HasCheckpoint()) {
-        checkpoint = *Params().Checkpoints().mapCheckpoints.rbegin();
     }
-    checkpointVerified = !checkpoint;
+    return PeerMessagingState::AwaitingMessages;
 }
 
 bool CSeederNode::Run() {
-    // FIXME: This logic is duplicated with CConnman::ConnectNode for no
-    // good reason.
-    Proxy proxy;
-
-    if (you.IsValid()) {
-        bool proxyConnectionFailed = false;
-
-        if (GetProxy(you.GetNetwork(), proxy)) {
-            sock = ConnectThroughProxy(proxy, you.ToStringAddr(), you.GetPort(),
-                                       proxyConnectionFailed);
-        } else {
-            // no proxy needed (none set for target network)
-            sock = ConnectDirectly(you, false);
-        }
-    }
-
+    sock = DialSeederPeer(you);
     if (!sock) {
-        // tfm::format(std::cout, "Cannot connect to %s\n",
-        // ToString(you));
         return false;
     }
-
-    // Write version message
-    // Don't include the time in CAddress serialization. See D14753.
-    uint64_t nLocalServices = 0;
-    uint64_t nLocalNonce = BITCOIN_SEED_NONCE;
-    uint64_t your_services{yourServices};
-    uint64_t my_services{ServiceFlags(NODE_NETWORK)};
-    uint8_t fRelayTxs = 0;
-
-    const std::string clientName = gArgs.GetArg("-uaclientname", CLIENT_NAME);
-    const std::string clientVersion =
-        gArgs.GetArg("-uaclientversion", FormatVersion(CLIENT_VERSION));
-    const std::string userAgent =
-        FormatUserAgent(clientName, clientVersion, {"seeder"});
-
-    MessageWriter::WriteMessage(
-        vSend, NetMsgType::VERSION, PROTOCOL_VERSION, nLocalServices, GetTime(),
-        your_services, WithParams(CNetAddr::V1, you), my_services,
-        WithParams(CNetAddr::V1, CService{}), nLocalNonce, userAgent,
-        checkpoint ? checkpoint->first : 0, fRelayTxs);
-    Send();
-
-    bool res = true;
-    NodeSeconds now;
-    while (now = Now<NodeSeconds>(),
-           ban == 0 &&
-               (TicksSinceEpoch<std::chrono::seconds>(doneAfter) == 0 ||
-                doneAfter > now) &&
-               sock) {
-        char pchBuf[0x10000];
-        struct timeval wa;
-        if (TicksSinceEpoch<std::chrono::seconds>(doneAfter) != 0) {
-            wa.tv_sec = (doneAfter - now).count();
-            wa.tv_usec = 0;
-        } else {
-            wa.tv_sec = GetTimeout().count();
-            wa.tv_usec = 0;
-        }
-        if (sock->WaitReadableOrException(&wa) != 1) {
-            if (TicksSinceEpoch<std::chrono::seconds>(doneAfter) == 0) {
-                res = false;
+    PushVersion();
+    P2PV2TransportDeserializer decoder(GetConfig(), 0);
+    const auto deadline = SteadyClock::now() + GetTimeout();
+    while (SteadyClock::now() < deadline && Send()) {
+        const auto pending = sock->PendingEvents();
+        const auto send_ready = !vSend.empty() && !sock->SendBlockedByTransport()
+                                    ? Sock::SEND : Sock::Event{0};
+        if (!sock->HasBufferedRecv()) {
+            Sock::Event events{0};
+            const auto wait = std::chrono::ceil<std::chrono::milliseconds>(
+                deadline - SteadyClock::now());
+            if (wait <= 0ms || !sock->Wait(wait, Sock::RECV | pending | send_ready, &events)
+                || events == 0) {
+                break;
             }
+            if ((events & pending) && !sock->FlushPending()) {
+                break;
+            }
+            if (!(events & Sock::RECV) && !sock->HasBufferedRecv()) {
+                continue;
+            }
+        }
+        std::array<uint8_t, 64 * 1024> bytes;
+        const auto read = sock->Recv(bytes.data(), bytes.size(), 0);
+        if (read < 0 &&
+            (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            continue;
+        }
+        if (read <= 0 ||
+            ProcessMessages(decoder, Span<const uint8_t>{bytes}.first(read)) ==
+                PeerMessagingState::Finished) {
             break;
         }
-        int nBytes = sock->Recv(pchBuf, sizeof(pchBuf), 0);
-        int nPos = vRecv.size();
-        if (nBytes > 0) {
-            vRecv.resize(nPos + nBytes);
-            memcpy(&vRecv[nPos], pchBuf, nBytes);
-        } else if (nBytes == 0) {
-            // tfm::format(std::cout, "%s: BAD (connection closed
-            // prematurely)\n",
-            //        ToString(you));
-            res = false;
-            break;
-        } else {
-            // tfm::format(std::cout, "%s: BAD (connection error)\n",
-            // ToString(you));
-            res = false;
-            break;
-        }
-        ProcessMessages();
-        Send();
-    }
-    if (!sock) {
-        res = false;
     }
     sock.reset();
-    return (ban == 0) && res;
+    return m_genesis_verified && ban == 0;
 }
