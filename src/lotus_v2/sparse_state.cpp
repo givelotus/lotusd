@@ -3,6 +3,7 @@
 #include "tagged_hash.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cassert>
 #include <stdexcept>
 #include <string>
