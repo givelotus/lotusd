@@ -245,7 +245,8 @@ static RPCHelpMan buildavalancheproof() {
                              "Indicate whether the UTXO is a coinbase"},
                             {"privatekey", RPCArg::Type::STR,
                              RPCArg::Optional::NO,
-                             "private key in base58-encoding"},
+                             "private key in base58-encoding. The UTXO must "
+                             "pay this key's native keyhash address."},
                         },
                     },
                 },
@@ -453,10 +454,15 @@ static RPCHelpMan decodeavalancheproof() {
                 stake.pushKV("height", uint64_t(s.getStake().getHeight()));
                 stake.pushKV("iscoinbase", s.getStake().isCoinbase());
                 stake.pushKV("pubkey", HexStr(s.getStake().getPubkey()));
-                // Only PKHash destination is supported, so this is safe
-                stake.pushKV("address",
-                             EncodeDestination(PKHash(s.getStake().getPubkey()),
-                                               config));
+                // The keyhash address of the stake key, the only lock its
+                // coin can have.
+                const CPubKey &stakeKey = s.getStake().getPubkey();
+                if (stakeKey.IsFullyValid() && stakeKey.IsCompressed()) {
+                    stake.pushKV("address",
+                                 EncodeDestination(
+                                     NativeKeyHashDestination(stakeKey),
+                                     config));
+                }
                 stake.pushKV("signature", EncodeBase64(s.getSignature()));
                 stakes.push_back(stake);
             }

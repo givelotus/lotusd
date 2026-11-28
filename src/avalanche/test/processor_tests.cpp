@@ -205,14 +205,15 @@ struct AvalancheProcessorTestingSetup : public AvalancheTestChain100Setup {
     ProofRef GetProof(CScript payoutScript = UNSPENDABLE_ECREG_PAYOUT_SCRIPT) {
         const CKey key = CKey::MakeCompressedKey();
         const COutPoint outpoint{TxId(GetRandHash()), 0};
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
         const Amount amount = PROOF_DUST_THRESHOLD;
         const uint32_t height = 100;
 
         LOCK(cs_main);
         CCoinsViewCache &coins =
             Assert(m_node.chainman)->ActiveChainstate().CoinsTip();
-        coins.AddCoin(outpoint, Coin(CTxOut(amount, script), height, false),
+        coins.AddCoin(outpoint,
+                      Coin(NativeStakeOutput(amount, key.GetPubKey()), height,
+                           false),
                       false);
 
         ProofBuilder pb(0, 0, masterpriv, payoutScript);
@@ -1776,17 +1777,14 @@ BOOST_AUTO_TEST_CASE(proof_record) {
     const COutPoint conflictingOutpoint{TxId(GetRandHash()), 0};
     const COutPoint immatureOutpoint{TxId(GetRandHash()), 0};
     {
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
+        const CTxOut stake = NativeStakeOutput(PROOF_DUST_THRESHOLD,
+                                               key.GetPubKey());
 
         LOCK(cs_main);
         CCoinsViewCache &coins =
             Assert(m_node.chainman)->ActiveChainstate().CoinsTip();
-        coins.AddCoin(conflictingOutpoint,
-                      Coin(CTxOut(PROOF_DUST_THRESHOLD, script), 10, false),
-                      false);
-        coins.AddCoin(immatureOutpoint,
-                      Coin(CTxOut(PROOF_DUST_THRESHOLD, script), 100, false),
-                      false);
+        coins.AddCoin(conflictingOutpoint, Coin(stake, 10, false), false);
+        coins.AddCoin(immatureOutpoint, Coin(stake, 100, false), false);
     }
 
     auto buildProof = [&](const COutPoint &outpoint, uint64_t sequence,
@@ -1933,9 +1931,8 @@ BOOST_AUTO_TEST_CASE(quorum_detection) {
         LOCK(cs_main);
         CCoinsViewCache &coins = active_chainstate.CoinsTip();
         coins.AddCoin(utxo,
-                      Coin(CTxOut(amount, GetScriptForDestination(
-                                              PKHash(key.GetPubKey()))),
-                           height, isCoinbase),
+                      Coin(NativeStakeOutput(amount, key.GetPubKey()), height,
+                           isCoinbase),
                       false);
     }
     ProofBuilder pb(1, tipTime + 1, key, UNSPENDABLE_ECREG_PAYOUT_SCRIPT);
@@ -2667,13 +2664,13 @@ BOOST_AUTO_TEST_CASE(local_proof_status) {
 
     const COutPoint outpoint{TxId(GetRandHash()), 0};
     {
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
-
         LOCK(cs_main);
         CCoinsViewCache &coins =
             Assert(m_node.chainman)->ActiveChainstate().CoinsTip();
         coins.AddCoin(outpoint,
-                      Coin(CTxOut(PROOF_DUST_THRESHOLD, script), 100, false),
+                      Coin(NativeStakeOutput(PROOF_DUST_THRESHOLD,
+                                             key.GetPubKey()),
+                           100, false),
                       false);
     }
 
@@ -2765,12 +2762,12 @@ BOOST_AUTO_TEST_CASE(reconcileOrFinalize) {
     const CKey key = CKey::MakeCompressedKey();
     const COutPoint outpoint{TxId(GetRandHash()), 0};
     {
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
-
         LOCK(cs_main);
         CCoinsViewCache &coins = activeChainState.CoinsTip();
         coins.AddCoin(outpoint,
-                      Coin(CTxOut(PROOF_DUST_THRESHOLD, script), 100, false),
+                      Coin(NativeStakeOutput(PROOF_DUST_THRESHOLD,
+                                             key.GetPubKey()),
+                           100, false),
                       false);
     }
 

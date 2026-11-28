@@ -136,12 +136,12 @@ namespace {
                         const CKey &key,
                         const Amount amount = PROOF_DUST_THRESHOLD,
                         uint32_t height = 100, bool is_coinbase = false) {
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
-
         LOCK(cs_main);
         CCoinsViewCache &coins = chainstate.CoinsTip();
         coins.AddCoin(outpoint,
-                      Coin(CTxOut(amount, script), height, is_coinbase), false);
+                      Coin(NativeStakeOutput(amount, key.GetPubKey()), height,
+                           is_coinbase),
+                      false);
     }
 
     static COutPoint createUtxo(Chainstate &chainstate, const CKey &key,
@@ -3482,9 +3482,10 @@ BOOST_AUTO_TEST_CASE(dangling_proof_invalidation) {
         LOCK(cs_main);
         CCoinsViewCache &coins = active_chainstate.CoinsTip();
         // Add the utxo back so we can make the proof valid again
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
         coins.AddCoin(utxo,
-                      Coin(CTxOut(PROOF_DUST_THRESHOLD, script), 100, false),
+                      Coin(NativeStakeOutput(PROOF_DUST_THRESHOLD,
+                                             key.GetPubKey()),
+                           100, false),
                       false);
     }
 

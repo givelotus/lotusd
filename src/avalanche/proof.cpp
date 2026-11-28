@@ -9,6 +9,7 @@
 #include <coins.h>
 #include <common/args.h>
 #include <hash.h>
+#include <lotus_v2/address.h>
 #include <lotus_v2/signing.h>
 #include <policy/policy.h>
 #include <script/solver.h>
@@ -279,25 +280,24 @@ bool Proof::verifyUtxos(const Amount &stakeUtxoDustThreshold,
                           out.nValue.ToString()));
         }
 
-        CTxDestination dest;
-        if (!ExtractDestination(out.scriptPubKey, dest)) {
-            // Can't extract destination.
-            return state.Invalid(
-                ProofValidationResult::NON_STANDARD_DESTINATION,
-                "non-standard-destination");
-        }
-
-        PKHash *pkhash = std::get_if<PKHash>(&dest);
-        if (!pkhash) {
-            // Only PKHash are supported.
+        // Only a plain native coin whose single branch is the keyhash leaf
+        // of the stake key can be staked: the lock of that key's type-1
+        // address. Legacy outputs and every other native lock cannot.
+        const CPubKey &pubkey = s.getPubkey();
+        if (out.IsLegacy() || out.nFlags != 0 || !out.tokenId.IsNull() ||
+            !out.stateRoot.IsNull() || out.vBranches.size() != 1 ||
+            out.vPaths != std::vector<std::vector<uint8_t>>{{0}} ||
+            !pubkey.IsCompressed()) {
             return state.Invalid(
                 ProofValidationResult::DESTINATION_NOT_SUPPORTED,
                 "destination-type-not-supported");
         }
 
-        const CPubKey &pubkey = s.getPubkey();
-        if (*pkhash != PKHash(pubkey)) {
-            // Wrong pubkey.
+        const lotus::v2::Hash32 stakeLock =
+            lotus::v2::KeyHashRoot(lotus::v2::NativeKeyHash(
+                std::span<const uint8_t, 32>(pubkey.data() + 1, 32)));
+        if (out.vBranches[0] != stakeLock) {
+            // Locked to another key or script.
             return state.Invalid(ProofValidationResult::DESTINATION_MISMATCH,
                                  "destination-mismatch");
         }

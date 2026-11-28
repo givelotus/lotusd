@@ -8,6 +8,7 @@
 #include <avalanche/proof.h>
 #include <avalanche/proofbuilder.h>
 #include <key.h>
+#include <primitives/transaction.h>
 #include <script/script.h>
 
 #include <cstdint>
@@ -28,6 +29,12 @@ ProofRef buildRandomProof(Chainstate &active_chainstate, uint32_t score,
                           const CKey &masterKey = CKey::MakeCompressedKey());
 
 bool hasDustStake(const ProofRef &proof);
+
+/**
+ * A native output locked to the keyhash leaf of pubkey, the only lock a stake
+ * signed by pubkey can name.
+ */
+CTxOut NativeStakeOutput(const Amount &amount, const CPubKey &pubkey);
 
 struct TestProofBuilder {
     static LimitedProofId getReverseOrderLimitedProofId(ProofBuilder &pb);
