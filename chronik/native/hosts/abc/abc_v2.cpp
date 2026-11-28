@@ -251,8 +251,11 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     // transaction count precede the first transaction.
     size_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
                       GetSizeOfCompactSize(block.vtx.size());
-    out.transactions.reserve(block.vtx.size());
-    for (size_t n = 0; n < block.vtx.size(); ++n) {
+    // Match the legacy Chronik index for symbolic genesis transactions.
+    const size_t indexed_tx_count =
+        height == 0 ? std::min<size_t>(block.vtx.size(), 1) : block.vtx.size();
+    out.transactions.reserve(indexed_tx_count);
+    for (size_t n = 0; n < indexed_tx_count; ++n) {
         const CTransaction &ctx = *block.vtx[n];
         out.transactions.push_back(ConvertV2NativeTx(
             ctx, n == 0, uint32_t(n), file_num, uint32_t(data_pos)));

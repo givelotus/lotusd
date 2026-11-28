@@ -352,9 +352,14 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         undo_pos = GetFirstUndoOffset(block, out.info.undo_pos);
     }
 
+    // Lotus placeholder genesis blocks can carry a symbolic transaction
+    // after the coinbase. The chain never applies it or creates undo for it.
+    const size_t indexed_tx_count =
+        out.info.height == 0 ? std::min<size_t>(block.vtx.size(), 1)
+                             : block.vtx.size();
     static const std::vector<::Coin> NO_COINS;
-    out.txs.reserve(block.vtx.size());
-    for (size_t tx_idx = 0; tx_idx < block.vtx.size(); ++tx_idx) {
+    out.txs.reserve(indexed_tx_count);
+    for (size_t tx_idx = 0; tx_idx < indexed_tx_count; ++tx_idx) {
         const bool is_coinbase = tx_idx == 0;
         const CTransaction &tx = *block.vtx[tx_idx];
         if (!is_coinbase && tx_idx - 1 >= block_undo.vtxundo.size()) {
