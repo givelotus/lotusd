@@ -33,6 +33,7 @@ set_target_properties(chronik_native_proto PROPERTIES
 
 if(COMMAND protobuf_generate)
     protobuf_generate(
+        APPEND_PATH
         LANGUAGE cpp
         TARGET chronik_native_proto
         IMPORT_DIRS "${CHRONIK_NATIVE_PROTO_DIR}"
