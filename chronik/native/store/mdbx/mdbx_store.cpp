@@ -501,6 +501,14 @@ MdbxStore::MdbxStore(const std::filesystem::path &dir,
         throw ChronikError("libmdbx error: Failed to create DB directory " +
                            dir.string() + ": " + ec.message());
     }
+    const auto data_path = dir / "mdbx.dat";
+    // MDBX can treat an unreadably short file as a new database. Its
+    // on-disk format requires three metadata pages, even in an empty DB.
+    constexpr uintmax_t MIN_HEADER_BYTES = 3 * MDBX_MIN_PAGESIZE;
+    if (std::filesystem::exists(std::filesystem::symlink_status(data_path)) &&
+        std::filesystem::file_size(data_path) < MIN_HEADER_BYTES) {
+        throw ChronikError("Truncated MDBX data file: " + data_path.string());
+    }
     m_names.reserve(tables.size());
     for (const TableSpec &spec : tables) {
         m_names.emplace_back(spec.name);
