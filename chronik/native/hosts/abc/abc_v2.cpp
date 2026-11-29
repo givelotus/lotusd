@@ -345,36 +345,44 @@ void AbcV2ServiceExtension::Open(const std::filesystem::path &indexes_dir,
     const std::filesystem::path path = indexes_dir / "chronik" / "v2_index";
     // An env is opened once per process: release any previous service first.
     SetService(nullptr);
-    std::error_code ec;
-    const bool fresh = wipe || !std::filesystem::is_regular_file(
-                                   path / "mdbx.dat", ec);
-    if (fresh && std::filesystem::exists(path, ec)) {
-        std::filesystem::remove_all(path, ec);
+    if (wipe) {
+        std::filesystem::remove_all(path);
     }
-    // Rust nests it in the legacy env's directory, which always exists there.
-    std::filesystem::create_directories(path.parent_path(), ec);
+    const auto dir_type = std::filesystem::symlink_status(path).type();
+    const bool has_directory = dir_type == std::filesystem::file_type::directory;
+    if (!has_directory && dir_type != std::filesystem::file_type::not_found) {
+        throw ChronikError("Invalid V2 index directory: " + path.string());
+    }
+    const auto data_type =
+        std::filesystem::symlink_status(path / "mdbx.dat").type();
+    const bool fresh = data_type == std::filesystem::file_type::not_found;
+    if (!fresh && data_type != std::filesystem::file_type::regular) {
+        throw ChronikError("Invalid V2 index file: " + path.string());
+    }
+    if (fresh && has_directory) {
+        // An interruption may leave an empty directory or only MDBX's lock
+        // file before it creates the database. Leave any other state visible.
+        for (const auto &entry : std::filesystem::directory_iterator(path)) {
+            if (entry.path().filename() != "mdbx.lck" ||
+                !std::filesystem::is_regular_file(entry.symlink_status())) {
+                throw ChronikError("V2 index data is missing: " + path.string());
+            }
+            std::filesystem::remove(entry.path());
+        }
+        std::filesystem::remove(path);
+    }
+    std::filesystem::create_directories(path.parent_path());
     const ffi::Binding binding = GetV2Binding();
     auto sha256 = [this](ByteView data, uint8_t out[32]) {
         m_host.Sha256(data, out);
     };
-    // An index of another schema version is refused with a reindex message;
-    // any other open failure rebuilds the index from scratch.
+    // Report open, identity and schema errors without replacing an existing index.
     const auto source = std::make_shared<AbcTxSource>(m_node);
     try {
         SetService(lotus_v2::V2Service::Open(path.string(), binding, fresh,
                                              V2Limits(), sha256, source));
-    } catch (const lotus_v2::V2SchemaError &e) {
+    } catch (const std::exception &e) {
         throw ChronikError(std::string("V2Service open failed: ") + e.what());
-    } catch (const std::exception &) {
-        std::filesystem::remove_all(path, ec);
-        try {
-            SetService(lotus_v2::V2Service::Open(path.string(), binding,
-                                                 true, V2Limits(), sha256,
-                                                 source));
-        } catch (const std::exception &e) {
-            throw ChronikError(std::string("V2Service open failed: ") +
-                               e.what());
-        }
     }
 }
 

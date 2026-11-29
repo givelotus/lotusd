@@ -443,6 +443,25 @@ void IndexerImpl::Resync() {
         const std::optional<BlockInfo> indexer_tip_info =
             m_host.LookupBlock(indexer_tip->hash);
         if (!indexer_tip_info) {
+            if (node_height >= 0 && indexer_tip->height > node_height) {
+                auto txn = m_store->BeginRead();
+                const BlockReader blocks(*m_store, *txn);
+                const auto node_genesis = m_host.ActiveAtHeight(0);
+                const auto indexed_genesis = blocks.ByHeight(0);
+                const auto indexed_prefix = blocks.ByHeight(node_height);
+                if (node_genesis && indexed_genesis && indexed_prefix &&
+                    node_genesis->hash == indexed_genesis->hash &&
+                    node_tip_info->hash == indexed_prefix->hash) {
+                    for (int32_t height = indexer_tip->height;
+                         height > node_height; --height) {
+                        if (!blocks.ByHeight(height)) {
+                            throw ChronikError(indexer_errors::BlocksBelowMissing(
+                                height, indexer_tip->height));
+                        }
+                    }
+                    throw indexer_errors::MissingAheadBlock(indexer_tip->hash);
+                }
+            }
             throw ChronikError(
                 indexer_errors::CannotRewindChronik(indexer_tip->hash));
         }

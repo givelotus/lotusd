@@ -7321,6 +7321,33 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
         m_chainman.MaybeCompleteSnapshotValidation();
     }
 
+#if ENABLE_CHRONIK
+    if (m_chainman.m_options.signals &&
+        this == &m_chainman.ActiveChainstate() &&
+        gArgs.GetBoolArg("-chronik", false)) {
+        // Chronik may persist this block before the coins cache reaches disk.
+        // Keep its rewind inputs durable even if the persisted tip stays behind.
+        LOG_TIME_MILLIS_WITH_CATEGORY("persist Chronik rewind inputs",
+                                      BCLog::BENCH);
+        try {
+            LOCK(m_blockman.cs_LastBlockFile);
+            const auto &cursor = m_blockman.m_blockfile_cursors[
+                m_blockman.BlockfileTypeForHeight(pindexNew->nHeight)];
+            if (!m_blockman.FlushBlockFile(pindexNew->nFile, false, false) ||
+                (cursor && cursor->file_num != pindexNew->nFile &&
+                 !m_blockman.FlushChainstateBlockFile(pindexNew->nHeight))) {
+                return FatalError(m_chainman.GetNotifications(), state,
+                                  "Failed to flush Chronik rewind data",
+                                  _("Failed to flush Chronik rewind data"));
+            }
+            m_blockman.WriteBlockIndexDB();
+        } catch (const std::runtime_error &error) {
+            return FatalError(m_chainman.GetNotifications(), state,
+                              "System error persisting Chronik rewind data",
+                              Untranslated(error.what()));
+        }
+    }
+#endif
     if (m_chainman.m_options.signals) {
         m_chainman.m_options.signals->BlockConnected(chainstate_role,
                                                      pthisBlock, pindexNew);
