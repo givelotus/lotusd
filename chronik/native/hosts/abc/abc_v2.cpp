@@ -401,63 +401,44 @@ void AbcV2ServiceExtension::Resync() {
         }
         return chainman.ActiveChain()[int(height)];
     };
-    try {
-        while (const std::optional<ffi::Anchor> cp = v2.Checkpoint()) {
-            if (cp->height <= uint64_t(tip->nHeight)) {
-                const CBlockIndex *bindex = active_at(cp->height);
-                if (bindex && HashArray(bindex->GetBlockHash()) ==
-                                  cp->block_id) {
-                    break;
-                }
-            }
-            try {
-                v2.DisconnectBlock(*cp);
-            } catch (const std::exception &) {
+    while (const std::optional<ffi::Anchor> cp = v2.Checkpoint()) {
+        if (m_host.ShutdownRequested()) {
+            return;
+        }
+        if (cp->height <= uint64_t(tip->nHeight)) {
+            const CBlockIndex *bindex = active_at(cp->height);
+            if (bindex && HashArray(bindex->GetBlockHash()) == cp->block_id) {
                 break;
             }
         }
-    } catch (const std::exception &) {
-        return;
+        v2.DisconnectBlock(*cp);
     }
-    int start_height = 0;
-    try {
-        if (const auto cp = v2.Checkpoint()) {
-            start_height = int(cp->height) + 1;
-        }
-    } catch (const std::exception &) {
-        return;
-    }
-    for (int h = start_height; h <= tip->nHeight; ++h) {
+
+    const auto checkpoint = v2.Checkpoint();
+    const int64_t start_height = checkpoint ? int64_t(checkpoint->height) + 1 : 0;
+    for (int64_t h = start_height; h <= tip->nHeight; ++h) {
         if (m_host.ShutdownRequested()) {
             return;
         }
         const CBlockIndex *bindex = active_at(uint64_t(h));
-        if (!bindex) {
-            break;
-        }
         CBlock block;
-        if (!chainman.m_blockman.ReadBlock(block, *bindex)) {
-            break;
+        if (!bindex || !chainman.m_blockman.ReadBlock(block, *bindex)) {
+            throw ChronikError(strprintf("Cannot read V2 resync block at height %d", h));
         }
-        try {
-            ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex);
-            if (h == 0) {
-                v2.InitializeGenesis(native);
-            } else {
-                v2.ConnectBlock(native);
-            }
-        } catch (const std::exception &e) {
-            Log(strprintf("Chronik V2 resync skipped at height %d: %s\n", h,
-                          e.what()));
-            break;
+        ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex);
+        if (h == 0) {
+            v2.InitializeGenesis(native);
+        } else {
+            v2.ConnectBlock(native);
         }
     }
-    try {
-        if (const auto cp = v2.Checkpoint()) {
-            v2.PublishAuthority(*cp);
-        }
-    } catch (const std::exception &) {
+
+    const auto indexed = v2.Checkpoint();
+    if (!indexed || indexed->height != uint64_t(tip->nHeight) ||
+        indexed->block_id != HashArray(tip->GetBlockHash())) {
+        throw ChronikError("V2 resync did not reach the node's active tip");
     }
+    v2.PublishAuthority(*indexed);
 }
 
 void AbcV2ServiceExtension::Connect(const Block &block, WriteTxn *) {
