@@ -1189,7 +1189,8 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-fixedseeds",
         strprintf(
-            "Allow fixed seeds if DNS seeds don't provide peers (default: %u)",
+            "Allow built-in peer addresses, including the Lotus V2 testnet "
+            "bootstrap node (default: %u)",
             DEFAULT_FIXEDSEEDS),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
@@ -3979,6 +3980,18 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     connOptions.nReceiveFloodSize =
         1000 * args.GetIntArg("-maxreceivebuffer", DEFAULT_MAXRECEIVEBUFFER);
     connOptions.m_added_nodes = args.GetArgs("-addnode");
+    const auto &chain_params = config.GetChainParams();
+    if (chain_params.GetChainType() == ChainType::TESTNET &&
+        chain_params.IsPlaceholderGenesis() &&
+        args.GetBoolArg("-fixedseeds", DEFAULT_FIXEDSEEDS) &&
+        args.GetBoolArg("-dns", DEFAULT_NAME_LOOKUP) &&
+        !args.IsArgSet("-connect") && connOptions.m_added_nodes.empty() &&
+        !args.IsArgSet("-seednode") && !args.IsArgSet("-overridednsseed")) {
+        // Keep a full-relay connection to the bootstrap peer even when it
+        // has no other addresses to offer a fresh testnet node.
+        connOptions.m_added_nodes.emplace_back(
+            "wss://testnet.lotus.net:11605/p2p/ws");
+    }
 
     connOptions.nMaxOutboundLimit =
         1024 * 1024 *
