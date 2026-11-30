@@ -1,0 +1,337 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <crypto/sha256.h>
+#include <lotus_v2/tx_merklix.h>
+#include <node/snowstorm_root.h>
+#include <net/snowstorm_net.h>
+#include <node/snowstorm_journal.h>
+#include <node/snowstorm_policy.h>
+#include <script/script.h>
+
+#include <test/util/random.h>
+#include <test/util/setup_common.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <algorithm>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+using node::SnowstormJournal;
+using snowstorm::v2::TxHandle;
+
+namespace {
+
+CTransactionRef RandomTx(FastRandomContext &rng, size_t inputs = 1) {
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    for (size_t i{0}; i < inputs; ++i) {
+        tx.vin.emplace_back(COutPoint(TxId{rng.rand256()}, uint32_t(i)));
+        tx.vin.back().scriptSig = CScript() << OP_TRUE;
+    }
+    tx.vout.emplace_back(Amount::zero(), CScript() << OP_TRUE);
+    return MakeTransactionRef(std::move(tx));
+}
+
+std::array<uint8_t, 32> Bytes32Of(const uint256 &v) {
+    std::array<uint8_t, 32> out;
+    std::memcpy(out.data(), v.begin(), 32);
+    return out;
+}
+
+TxHandle Handle(const CTransactionRef &tx) {
+    return std::make_shared<const node::SnowstormTxBody>(tx);
+}
+
+snowstorm::v2::TxKey KeyOf(const CTransactionRef &tx) {
+    return {Bytes32Of(tx->GetId()), Bytes32Of(tx->GetHash())};
+}
+
+//! The commitment takes keys, ascending, from v5.39.
+std::vector<snowstorm::v2::TxKey> SortedKeys(std::vector<CTransactionRef> txs) {
+    std::vector<snowstorm::v2::TxKey> out;
+    for (const auto &tx : txs) {
+        out.push_back(KeyOf(tx));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+lotus::v2::Hash TransactionSetRoot(const std::vector<CTransactionRef> &txs) {
+    lotus::v2::txmerklix::Tree tree;
+    for (const auto &tx : txs) {
+        tree.Insert(Bytes32Of(tx->GetId()), Bytes32Of(tx->GetHash()));
+    }
+    return tree.RootDigest();
+}
+
+CTransactionRef SomeTx(FastRandomContext &rng) { return RandomTx(rng); }
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(snowstorm_host_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const auto commitment{node::MakeSnowstormCommitment()};
+    std::vector<CTransactionRef> txs;
+    for (int i{0}; i < 300; ++i) {
+        txs.push_back(RandomTx(rng));
+    }
+    const std::vector<CTransactionRef> first(txs.begin(), txs.begin() + 100);
+    const std::vector<CTransactionRef> second(txs.begin() + 100, txs.end());
+
+    const auto a{commitment->apply(commitment->empty(), SortedKeys(first), {})};
+    const auto a_root{a->root()};
+    const auto ab{commitment->apply(a, SortedKeys(second), {})};
+    BOOST_CHECK(ab->root() == TransactionSetRoot(txs));
+
+    // The earlier view keeps its root and size after a later change.
+    BOOST_CHECK(a->root() == a_root);
+    BOOST_CHECK_EQUAL(a->size(), 100U);
+    BOOST_CHECK(a->root() == TransactionSetRoot(first));
+
+    // Removing a delta returns exactly to the root of what remains.
+    const auto back{commitment->apply(ab, {}, SortedKeys(second))};
+    BOOST_CHECK(back->root() == a_root);
+
+    // A view stays readable and droppable on another thread while the owner
+    // writes.
+    auto held{ab};
+    std::thread reader{[&held, expect = ab->root()] {
+        for (int i{0}; i < 1000; ++i) {
+            assert(held->root() == expect);
+        }
+        held.reset();
+    }};
+    auto view{ab};
+    for (const auto &tx : first) {
+        view = commitment->apply(view, {}, std::vector<snowstorm::v2::TxKey>{KeyOf(tx)});
+    }
+    reader.join();
+    BOOST_CHECK(view->root() == TransactionSetRoot(second));
+}
+
+BOOST_AUTO_TEST_CASE(tx_handle_inputs_are_sorted) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const auto handle{Handle(RandomTx(rng, 16))};
+    const auto inputs{handle->spent_inputs()};
+    BOOST_CHECK_EQUAL(inputs.size(), 16U);
+    BOOST_CHECK(std::is_sorted(inputs.begin(), inputs.end()));
+}
+
+BOOST_AUTO_TEST_CASE(journal_orders_records_and_withholds_open_sections) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    int wakes{0};
+    SnowstormJournal journal{100, [&] { ++wakes; }};
+    const auto a{SomeTx(rng)}, b{SomeTx(rng)}, c{SomeTx(rng)};
+
+    journal.OnTxAdded(a, 1);
+    journal.OnTxAdded(b, 2);
+    BOOST_CHECK_EQUAL(wakes, 2);
+
+    journal.BeginTipSection();
+    journal.OnTxRemoved(a, 1, MemPoolRemovalReason::BLOCK);
+    journal.OnTxAdded(c, 3);
+
+    // A reader mid-section sees only what came before it.
+    auto drained{journal.Drain()};
+    BOOST_CHECK_EQUAL(drained.records.size(), 2U);
+    BOOST_CHECK(drained.records[0].entry_id == 1 &&
+                drained.records[0].kind == SnowstormJournal::Kind::ADD);
+    BOOST_CHECK(drained.records[1].seq > drained.records[0].seq);
+    BOOST_CHECK(!drained.mark);
+
+    const BlockHash tip{BlockHash{rng.rand256()}};
+    journal.EndTipSection(/*changed=*/true, tip, 7);
+    drained = journal.Drain();
+    BOOST_CHECK_EQUAL(drained.records.size(), 2U);
+    BOOST_REQUIRE(drained.mark);
+    BOOST_CHECK(drained.mark->hash == tip);
+    BOOST_CHECK_EQUAL(drained.mark->height, 7);
+    // The mark covers all of its section's records.
+    BOOST_CHECK(drained.mark->seq > drained.records.back().seq);
+
+    // A section that didn't change the tip leaves ordinary records, no mark.
+    journal.BeginTipSection();
+    journal.OnTxRemoved(c, 3, MemPoolRemovalReason::EXPIRY);
+    journal.EndTipSection(/*changed=*/false, tip, 7);
+    drained = journal.Drain();
+    BOOST_CHECK_EQUAL(drained.records.size(), 1U);
+    BOOST_CHECK(!drained.mark);
+
+    // Unread marks coalesce to the newest.
+    journal.BeginTipSection();
+    journal.EndTipSection(true, BlockHash{rng.rand256()}, 8);
+    const BlockHash newest{BlockHash{rng.rand256()}};
+    journal.BeginTipSection();
+    journal.EndTipSection(true, newest, 9);
+    drained = journal.Drain();
+    BOOST_REQUIRE(drained.mark);
+    BOOST_CHECK(drained.mark->hash == newest);
+    BOOST_CHECK_EQUAL(drained.mark->height, 9);
+}
+
+BOOST_AUTO_TEST_CASE(journal_overflow_is_bounded_and_keeps_tip_marks) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    SnowstormJournal journal{4, nullptr};
+    for (uint64_t i{1}; i <= 4; ++i) {
+        journal.OnTxAdded(SomeTx(rng), i);
+    }
+    BOOST_CHECK_EQUAL(journal.OverflowCount(), 0U);
+    journal.OnTxAdded(SomeTx(rng), 5);
+    BOOST_CHECK_EQUAL(journal.OverflowCount(), 1U);
+    // Nothing is held after an overflow, however much is written.
+    for (uint64_t i{6}; i <= 1000; ++i) {
+        journal.OnTxAdded(SomeTx(rng), i);
+    }
+    BOOST_CHECK_EQUAL(journal.Size(), 0U);
+    BOOST_CHECK_EQUAL(journal.OverflowCount(), 1U);
+
+    const BlockHash tip{BlockHash{rng.rand256()}};
+    journal.BeginTipSection();
+    journal.EndTipSection(true, tip, 3);
+    auto drained{journal.Drain()};
+    BOOST_CHECK(drained.overflowed);
+    BOOST_CHECK(drained.records.empty());
+    BOOST_REQUIRE(drained.mark);
+    BOOST_CHECK(drained.mark->hash == tip);
+
+    // The flag stands until a capture.
+    journal.OnTxAdded(SomeTx(rng), 1001);
+    BOOST_CHECK(journal.Drain().overflowed);
+    journal.BeginCapture();
+    const auto later{SomeTx(rng)};
+    journal.OnTxAdded(later, 1002);
+    drained = journal.Drain();
+    BOOST_CHECK(!drained.overflowed);
+    BOOST_REQUIRE_EQUAL(drained.records.size(), 1U);
+    BOOST_CHECK(drained.records[0].tx == later);
+}
+
+BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
+    using node::snowstorm_policy::AdmissionVerdict;
+    using node::snowstorm_policy::ClassifyFailure;
+    const auto classify = [](TxValidationResult result, const std::string &reason = "",
+                             bool same = false) {
+        return ClassifyFailure(result, reason, same);
+    };
+    // Only a consensus failure of the matched body makes it invalid.
+    BOOST_CHECK(classify(TxValidationResult::TX_CONSENSUS) == AdmissionVerdict::INVALID);
+    for (const auto result :
+         {TxValidationResult::TX_INPUTS_NOT_STANDARD, TxValidationResult::TX_NOT_STANDARD,
+          TxValidationResult::TX_MEMPOOL_POLICY, TxValidationResult::TX_PACKAGE_RECONSIDERABLE,
+          TxValidationResult::TX_AVALANCHE_RECONSIDERABLE}) {
+        BOOST_CHECK(classify(result) == AdmissionVerdict::REFUSED_POLICY);
+    }
+    BOOST_CHECK(classify(TxValidationResult::TX_MEMPOOL_POLICY, "mempool full") ==
+                AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_NO_MEMPOOL) == AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_UNKNOWN) == AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_RESULT_UNSET) == AdmissionVerdict::REFUSED_RESOURCE);
+    // A conflict with the mempool is the holding set's case, however reported.
+    BOOST_CHECK(classify(TxValidationResult::TX_CONFLICT) == AdmissionVerdict::HOLD_CANDIDATE);
+    BOOST_CHECK(classify(TxValidationResult::TX_AVALANCHE_RECONSIDERABLE, "txn-mempool-conflict") ==
+                AdmissionVerdict::HOLD_CANDIDATE);
+    // Nothing displaces a finalized body.
+    BOOST_CHECK(classify(TxValidationResult::TX_CONFLICT, "finalized-tx-conflict") ==
+                AdmissionVerdict::REFUSED_CONTEXT);
+    BOOST_CHECK(classify(TxValidationResult::TX_PREMATURE_SPEND) == AdmissionVerdict::REFUSED_CONTEXT);
+    // A child that arrives first stays open.
+    BOOST_CHECK(classify(TxValidationResult::TX_MISSING_INPUTS) == AdmissionVerdict::WAIT_FOR_PARENT);
+    BOOST_CHECK(classify(TxValidationResult::TX_CHILD_BEFORE_PARENT) == AdmissionVerdict::WAIT_FOR_PARENT);
+    // A duplicate is an admission only of the very same body.
+    BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", true) == AdmissionVerdict::ADMITTED);
+    BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", false) == AdmissionVerdict::REFUSED_CONTEXT);
+    BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "txn-already-in-mempool", false) ==
+                AdmissionVerdict::REFUSED_CONTEXT);
+}
+
+BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const BlockHash tip{BlockHash{rng.rand256()}};
+    const auto keys{node::snowstorm_policy::DeriveTipKeys(tip, 5)};
+    const auto same{node::snowstorm_policy::DeriveTipKeys(tip, 5)};
+    BOOST_CHECK(keys.context == same.context && keys.k0 == same.k0 && keys.k1 == same.k1);
+    const auto other_height{node::snowstorm_policy::DeriveTipKeys(tip, 6)};
+    BOOST_CHECK(keys.context != other_height.context && keys.k0 != other_height.k0);
+    const auto other_tip{node::snowstorm_policy::DeriveTipKeys(BlockHash{rng.rand256()}, 5)};
+    BOOST_CHECK(keys.context != other_tip.context && keys.k1 != other_tip.k1);
+    uint64_t context_k0;
+    std::memcpy(&context_k0, keys.context.data(), 8);
+    BOOST_CHECK(context_k0 != keys.k0);
+}
+
+BOOST_AUTO_TEST_CASE(body_messages_round_trip_and_reject_bad_frames) {
+    namespace wire = node::snowstorm_net;
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const auto stream = [](const std::vector<uint8_t> &bytes) {
+        return DataStream{MakeByteSpan(bytes)};
+    };
+
+    wire::BodyRequest request;
+    request.context = rng.rand256();
+    request.entries.push_back({7, 9});
+    request.entries.push_back({8, 10});
+    auto encoded{wire::EncodeBodyRequest(request)};
+    auto s1{stream(encoded)};
+    const auto decoded{wire::DecodeBodyRequest(s1)};
+    BOOST_REQUIRE(decoded);
+    BOOST_CHECK(decoded->context == request.context);
+    BOOST_REQUIRE_EQUAL(decoded->entries.size(), 2U);
+    BOOST_CHECK_EQUAL(decoded->entries[1].short_id, 10U);
+
+    // Every truncation and a trailing byte fail, without throwing.
+    for (size_t size{0}; size < encoded.size(); ++size) {
+        auto s{stream({encoded.begin(), encoded.begin() + size})};
+        BOOST_CHECK(!wire::DecodeBodyRequest(s));
+    }
+    auto trailing{encoded};
+    trailing.push_back(0);
+    auto s2{stream(trailing)};
+    BOOST_CHECK(!wire::DecodeBodyRequest(s2));
+
+    // A count above the limit fails before anything is allocated for it.
+    DataStream too_many;
+    too_many << request.context;
+    WriteCompactSize(too_many, wire::MAX_GETBODY_ENTRIES + 1);
+    BOOST_CHECK(!wire::DecodeBodyRequest(too_many));
+    DataStream huge;
+    huge << request.context;
+    WriteCompactSize(huge, uint64_t{1} << 40);
+    BOOST_CHECK(!wire::DecodeBodyRequest(huge));
+
+    const auto tx{RandomTx(rng)};
+    auto s3{stream(wire::EncodeBodyFound(42, *tx))};
+    const auto found{wire::DecodeBodyResponse(s3)};
+    BOOST_REQUIRE(found && found->tx);
+    BOOST_CHECK_EQUAL(found->fetch_id, 42U);
+    BOOST_CHECK(found->tx->GetHash() == tx->GetHash());
+
+    auto s4{stream(wire::EncodeBodyNotFound(43))};
+    const auto missing{wire::DecodeBodyResponse(s4)};
+    BOOST_REQUIRE(missing);
+    BOOST_CHECK(missing->not_found && !missing->tx);
+
+    // Bad transaction bytes still answer the request.
+    auto corrupt{wire::EncodeBodyFound(44, *tx)};
+    corrupt.resize(corrupt.size() - 1);
+    auto s5{stream(corrupt)};
+    const auto bad{wire::DecodeBodyResponse(s5)};
+    BOOST_REQUIRE(bad);
+    BOOST_CHECK(bad->malformed_body && !bad->tx && !bad->not_found);
+    BOOST_CHECK_EQUAL(bad->fetch_id, 44U);
+
+    // A frame with no token can't be attributed to a request.
+    auto s6{stream({1, 2, 3})};
+    BOOST_CHECK(!wire::DecodeBodyResponse(s6));
+    // An unknown status isn't a body.
+    DataStream unknown;
+    unknown << uint64_t{1} << uint8_t{7};
+    BOOST_CHECK(!wire::DecodeBodyResponse(unknown));
+}
+
+BOOST_AUTO_TEST_SUITE_END()
