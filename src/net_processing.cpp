@@ -11541,7 +11541,14 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     // into the chosen peers' inventory, so all peers send at this tick.
     MaybeDrainRelayQueue();
     if (!m_chainman.IsInitialBlockDownload()) {
-        if (const auto next{m_full_recon.Tick(*pto, RelayTickNow())}) {
+        const auto *snowstorm{node::GetSnowstorm()};
+        // Capability alone does not imply that the peer is running
+        // Snowstorm. Keep catch-up offers until both ends report exclusive
+        // Snowstorm, and let existing exchanges finish across mode changes.
+        const bool both_exclusive{snowstorm && snowstorm->ReconcilesExclusively() &&
+                                  (peer->m_txrelay_features & txrelay::TXRELAY_SNOWSTORM) &&
+                                  peer->m_snowstorm_peer_ready && peer->m_snowstorm_peer_exclusive};
+        if (const auto next{m_full_recon.Tick(*pto, RelayTickNow(), !both_exclusive)}) {
             auto deadline{m_full_recon_wake.load(std::memory_order_relaxed)};
             while (next->count() < deadline &&
                    !m_full_recon_wake.compare_exchange_weak(

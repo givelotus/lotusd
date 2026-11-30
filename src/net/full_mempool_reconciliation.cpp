@@ -761,7 +761,7 @@ struct Manager::Impl {
         fetch.retries = 0;
         fetch.next_send = now + EXCHANGE_SPACING;
     }
-    void Tick(CNode &node, Peer &peer, Clock now) {
+    void Tick(CNode &node, Peer &peer, Clock now, bool allow_new_offer) {
         QueueDrained(node, peer);
         if (peer.pending_control &&
             Send(node, peer, NetMsgType::MERKLIXSYNC, *peer.pending_control))
@@ -781,7 +781,9 @@ struct Manager::Impl {
             peer.fetch.reset(); ++stats.expired;
             Cancel(node, peer, header);
         }
-        if (!peer.serve && now >= peer.next_offer && !node.fPauseSend) StartOffer(node, peer, now);
+        if (allow_new_offer && !peer.serve && now >= peer.next_offer && !node.fPauseSend) {
+            StartOffer(node, peer, now);
+        }
         if (!peer.fetch || node.fPauseSend || node.fDisconnect) return;
         auto &fetch{*peer.fetch};
         if (fetch.admitting) {
@@ -893,13 +895,13 @@ void Manager::RemovePeer(int64_t peer) {
     m_impl->peers.erase(peer);
     if (m_impl->peers.empty()) m_impl->cache.snapshot.reset();
 }
-std::optional<Clock> Manager::Tick(CNode &node, Clock now) {
+std::optional<Clock> Manager::Tick(CNode &node, Clock now, bool allow_new_offer) {
     LOCK(m_impl->mutex);
     const auto it{m_impl->peers.find(node.GetId())};
     if (it == m_impl->peers.end()) return std::nullopt;
     m_impl->QueueDrained(node, it->second);
     if (!it->second.enabled) return std::nullopt;
-    try { m_impl->Tick(node, it->second, now); }
+    try { m_impl->Tick(node, it->second, now, allow_new_offer); }
     catch (const std::exception &) {
         ++m_impl->stats.unresolved;
         it->second.fetch.reset();

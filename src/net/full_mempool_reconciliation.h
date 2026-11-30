@@ -230,8 +230,10 @@ public:
     ~Manager();
     void SetPeer(int64_t peer, bool enabled);
     void RemovePeer(int64_t peer);
-    /** Earliest useful continuation, without changing wire pacing or work bounds. */
-    std::optional<std::chrono::microseconds> Tick(CNode &, std::chrono::microseconds now);
+    /** Earliest useful continuation. Suppressing new offers leaves existing
+     * exchanges running at their normal pace. */
+    std::optional<std::chrono::microseconds> Tick(CNode &, std::chrono::microseconds now,
+                                                  bool allow_new_offer);
     bool Handle(CNode &, const std::string &, DataStream &,
                 std::chrono::microseconds now);
     Stats GetStats() const;
