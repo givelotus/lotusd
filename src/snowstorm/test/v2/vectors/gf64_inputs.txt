@@ -1,0 +1,22 @@
+# Shared input rules for the two GF(2^64) known-answer generators. Each generator implements
+# these rules on its own; only the field, decode and peel results are what they compute.
+#
+# rng: SplitMix64 as contract v5.27 §4.2 states it, state starting at SEED = 0x6766363476656374.
+#      nonzero() draws until the output is nonzero.
+# EDGE = 0, 1, 2, 0x1b, 1<<58, 1<<61, 1<<63, 0xffffffffffffffff, 0x8000000000000001
+#
+# MUL a b: every pair a<=b from EDGE (by position), then 24 pairs (rng, rng).
+# INV a:   every nonzero EDGE, then 16 nonzero(); and a=0, which has no inverse.
+# SOLVE d: d=0; d=1<<i for i in 0..63; theta=1<<61 xor 5; 0xffffffffffffffff;
+#          32 times r=nonzero(), d=r^2+r; 8 times r=nonzero(), d=(r^2+r) xor theta.
+# PAIR s1 s3: 12 times x1=nonzero(), x2=nonzero() (redrawn while equal to x1), s1=x1^x2, s3=x1^3 xor x2^3;
+#          then 4 times s1=nonzero(), s3=s1^3*(1 xor theta) (trace-1 D, no pair).
+# DEC: listed in each generator's decode_cases(), with the same order and rule:
+#   zero cell; four singles at index 0; schedule singles; 8 pairs x 4 reference cases at index 0;
+#   a wrong sign sum; 6 legacy count-0 cells with s5 = s1^2*s3; a trace-1 pair cell; one pair at an
+#   index including only one root.
+# PEEL: (difference d, cells m, reference size r) in CASES below; items from nonzero(), first the
+#   r reference items, then d difference items alternating +,-,+,... (a - item is added to the
+#   reference, a + item to the remote set). Cells are remote minus reference over [0,m).
+# CASES = (1,1,0) (1,4,3) (2,1,0) (2,8,4) (3,8,5) (5,16,6) (8,32,8) (12,48,10) (20,96,12)
+#         (8,8,8) (12,12,4) (3,1,2) (30,24,6) (6,6,0)

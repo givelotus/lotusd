@@ -14,6 +14,10 @@ foreach(FEATURE WALLET ZMQ CLI TX QT SEEDER CHAINSTATE IGUANA)
 	deprecate_build_flag("BUILD_BITCOIN_${FEATURE}" "BUILD_${FEATURE}")
 endforeach()
 
+
+# snowstorm-frozen:option:begin
+option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract tests" OFF)
+# snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
 option(BUILD_ZMQ "Activate the ZeroMQ functionalities" ON)
 option(BUILD_CLI "Build bitcoin-cli" ON)
@@ -840,6 +844,12 @@ endif()
 add_subdirectory(test)
 add_subdirectory(avalanche/test)
 add_subdirectory(pow/test)
+
+# snowstorm-frozen:registration:begin
+if(ENABLE_SNOWSTORM)
+	add_subdirectory(snowstorm)
+endif()
+# snowstorm-frozen:registration:end
 
 # Benchmark suite.
 add_subdirectory(bench)
