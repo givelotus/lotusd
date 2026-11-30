@@ -57,48 +57,6 @@ struct MempoolEntrySnapshot {
     bool unbroadcast{false};
 };
 
-/**
- * Snapshot of a single active-chain block header and disk location for
- * getblockhash, getblockheader, and getrawtransaction without chain locks.
- */
-struct BlockHeaderSnapshot {
-    BlockHash hash{};
-    CBlockHeader header{};
-    int height{0};
-    int64_t time{0};
-    int64_t mediantime{0};
-    double difficulty{0.0};
-    uint256 chainwork{};
-    unsigned int nTx{0};
-    FlatFilePos data_pos{};
-    bool has_data{false};
-};
-
-/**
- * Immutable active-chain header index shared across mempool snapshots in O(1)
- * and updated when the active chain tip changes.
- */
-struct ActiveChainSnapshot {
-    std::vector<BlockHeaderSnapshot> by_height;
-    std::unordered_map<BlockHash, int, SaltedBlockHashHasher> height_by_hash;
-
-    const BlockHeaderSnapshot *FindByHeight(int height) const noexcept {
-        if (height < 0 ||
-            static_cast<size_t>(height) >= by_height.size()) {
-            return nullptr;
-        }
-        return &by_height[static_cast<size_t>(height)];
-    }
-
-    const BlockHeaderSnapshot *FindByHash(const BlockHash &hash) const noexcept {
-        const auto it = height_by_hash.find(hash);
-        if (it == height_by_hash.end()) {
-            return nullptr;
-        }
-        return FindByHeight(it->second);
-    }
-};
-
 // Use 1024-slot chunks rather than the transaction allocator's larger default.
 // Slab refills may still allocate, and chunks are retained for process
 // lifetime; steady-state snapshot churn reuses slots, including cross-thread
@@ -202,8 +160,6 @@ struct ChainAndMempoolSnapshot {
     uint256 chainwork{};
     uint64_t size_on_disk{0};
     bool pruned{false};
-    bool has_prune_height{false};
-    int prune_height{0};
     bool automatic_pruning{false};
     uint64_t prune_target_size{0};
     bool fast_sync_active{false};
@@ -219,7 +175,6 @@ struct ChainAndMempoolSnapshot {
     bool staking_rewards_active{false};
     std::optional<Consensus::Params> consensus_params;
     std::array<int64_t, 18> prev_header_received_time{};
-    std::shared_ptr<const ActiveChainSnapshot> active_chain;
 
     // Mempool state
     bool mempool_valid{false};
