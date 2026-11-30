@@ -13,6 +13,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
+
 #include <cstdlib>
 
 using util::ToString;
@@ -75,38 +77,24 @@ BOOST_AUTO_TEST_CASE(get_difficulty_for_very_high_target) {
     TestDifficulty(0x12345678, 5913134931067755359633408.0);
 }
 
-//! Prune chain from height down to genesis block and check that
-//! GetPruneHeight returns the correct value
-static void CheckGetPruneHeight(node::BlockManager &blockman, CChain &chain,
-                                int height)
-    EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-    AssertLockHeld(::cs_main);
-
-    // Emulate pruning all blocks from `height` down to the genesis block
-    // by unsetting the `BLOCK_HAVE_DATA` flag from `nStatus`
-    for (CBlockIndex *it{chain[height]}; it != nullptr && it->nHeight > 0;
-         it = it->pprev) {
-        it->nStatus = it->nStatus.withData(false);
-    }
-
-    const auto prune_height{GetPruneHeight(blockman, chain)};
-    BOOST_REQUIRE(prune_height.has_value());
-    BOOST_CHECK_EQUAL(*prune_height, height);
-}
-
 BOOST_FIXTURE_TEST_CASE(get_prune_height, TestChain100Setup) {
     LOCK(::cs_main);
     auto &chain = m_node.chainman->ActiveChain();
     auto &blockman = m_node.chainman->m_blockman;
 
-    // Fresh chain of 100 blocks without any pruned blocks, so std::nullopt
-    // should be returned
+    // Start with missing data, then supply it as a background chain would.
+    const std::array<int, 3> gaps{1, 99, 100};
+    for (const int h : gaps) {
+        chain[h]->nStatus = chain[h]->nStatus.withData(false);
+    }
+    for (auto it = gaps.rbegin(); it != gaps.rend(); ++it) {
+        const auto prune_height{GetPruneHeight(blockman, chain)};
+        BOOST_REQUIRE(prune_height.has_value());
+        BOOST_CHECK_EQUAL(*prune_height, *it);
+        chain[*it]->nStatus = chain[*it]->nStatus.withData(true);
+    }
     BOOST_CHECK(!GetPruneHeight(blockman, chain).has_value());
-
-    // Start pruning
-    CheckGetPruneHeight(blockman, chain, 1);
-    CheckGetPruneHeight(blockman, chain, 99);
-    CheckGetPruneHeight(blockman, chain, 100);
+    BOOST_CHECK(!GetPruneHeight(blockman, chain).has_value());
 }
 
 BOOST_FIXTURE_TEST_CASE(invalidate_block, TestChain100Setup) {
