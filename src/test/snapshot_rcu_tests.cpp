@@ -184,9 +184,18 @@ struct RobOpts {
     friend typename Tag::type GetOptsPtr(Tag) { return M; }
 };
 template struct RobOpts<OptsTag, &node::BlockManager::m_opts>;
+
+struct PruneCacheTag {
+    friend auto GetPruneCachePtr(PruneCacheTag);
+};
+template <auto Member>
+struct RobPruneCache {
+    friend auto GetPruneCachePtr(PruneCacheTag) { return Member; }
+};
+template struct RobPruneCache<&node::BlockManager::m_prune_height_cache>;
 } // namespace
 
-BOOST_AUTO_TEST_CASE(snapshot_prune_height_and_difficulty_shift_branches) {
+BOOST_AUTO_TEST_CASE(snapshot_prune_target_and_difficulty_shift_branches) {
     LOCK(::cs_main);
     auto &blockman = m_node.chainman->m_blockman;
     auto &chain = m_node.chainman->ActiveChain();
@@ -206,37 +215,18 @@ BOOST_AUTO_TEST_CASE(snapshot_prune_height_and_difficulty_shift_branches) {
     prune_mode = true;
     opts.prune_target = 600'000'000ULL;
 
-    // 1. All blocks have data and undo -> ComputePruneHeight returns std::nullopt (prune_height == 0)
     node::PublishChainTipSnapshot(*m_node.chainman, nullptr);
     auto snap1 = node::GetGlobalSnapshotPublisher().Load();
     BOOST_REQUIRE(snap1 != nullptr);
     BOOST_CHECK(snap1->pruned);
     BOOST_CHECK(snap1->automatic_pruning);
     BOOST_CHECK_EQUAL(snap1->prune_target_size, 600'000'000ULL);
-    BOOST_CHECK_EQUAL(snap1->prune_height, 0);
+    // A pruned tip publication never needs the availability boundary.
+    auto &prune_cache = blockman.*GetPruneCachePtr(PruneCacheTag{});
+    BOOST_CHECK(!prune_cache.has_value());
+    BOOST_CHECK(!blockman.GetPruneHeight(tip).has_value());
+    BOOST_CHECK(prune_cache.has_value());
 
-    // 2. Blocks 1..50 pruned -> ComputePruneHeight returns 50 (snap->prune_height == 51)
-    for (int h = 1; h <= 50; ++h) {
-        chain[h]->nStatus = chain[h]->nStatus.withData(false);
-    }
-    node::PublishChainTipSnapshot(*m_node.chainman, nullptr);
-    auto snap2 = node::GetGlobalSnapshotPublisher().Load();
-    BOOST_REQUIRE(snap2 != nullptr);
-    BOOST_CHECK_EQUAL(snap2->prune_height, 51);
-
-    // 3. Tip itself missing data -> ComputePruneHeight returns tip->nHeight
-    const BlockStatus orig_tip_status = tip->nStatus;
-    tip->nStatus = tip->nStatus.withData(false);
-    node::PublishChainTipSnapshot(*m_node.chainman, nullptr);
-    auto snap3 = node::GetGlobalSnapshotPublisher().Load();
-    BOOST_REQUIRE(snap3 != nullptr);
-    BOOST_CHECK_EQUAL(snap3->prune_height, tip->nHeight + 1);
-
-    // Restore block statuses and options
-    tip->nStatus = orig_tip_status;
-    for (int h = 1; h <= 50; ++h) {
-        chain[h]->nStatus = chain[h]->nStatus.withData(true);
-    }
     tip->nBits = orig_bits;
     prune_mode = orig_prune_mode;
     opts.prune_target = orig_prune_target;
