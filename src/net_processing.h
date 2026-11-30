@@ -270,6 +270,12 @@ public:
      */
     virtual void RelayTransaction(const TxId &txid) = 0;
 
+    /** Announce stalled transactions to every ready relay peer that lacks them. */
+    virtual size_t RelayStalled(std::span<const TxId> txids) = 0;
+    /** Counter incremented when a new transaction relay connection becomes ready. */
+    virtual uint64_t RelayPeersReady() const = 0;
+    virtual void DiscouragePeer(NodeId peer_id, const std::string &reason) = 0;
+
     /** Batch interface; implementations may coalesce peer locking. */
     virtual void
     RelayTransactionBatch(std::span<const CTransactionRef> txs,
