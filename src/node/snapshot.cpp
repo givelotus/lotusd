@@ -95,46 +95,6 @@ ComputeCoinbaseMerkleBranch(const std::vector<CTransactionRef> &non_cb_txs) {
     return branch;
 }
 
-std::optional<int> ComputePruneHeight(const BlockManager &blockman,
-                                      const CChain &chain)
-    EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-    AssertLockHeld(::cs_main);
-    const CBlockIndex *first_block{chain[1]};
-    const CBlockIndex *chain_tip{chain.Tip()};
-    if (!first_block || !chain_tip) {
-        return std::nullopt;
-    }
-    if (!(chain_tip->nStatus.hasData() && chain_tip->nStatus.hasUndo())) {
-        return chain_tip->nHeight;
-    }
-    const CBlockIndex *first_unpruned{
-        blockman.GetFirstBlock(*chain_tip, [](const BlockStatus &status) {
-            return status.hasData() && status.hasUndo();
-        })};
-    if (!first_unpruned || first_unpruned == first_block ||
-        !first_unpruned->pprev) {
-        return std::nullopt;
-    }
-    return first_unpruned->pprev->nHeight;
-}
-
-BlockHeaderSnapshot MakeBlockHeaderSnapshot(const CBlockIndex &blockindex)
-    EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-    AssertLockHeld(::cs_main);
-    BlockHeaderSnapshot hdr{};
-    hdr.hash = blockindex.GetBlockHash();
-    hdr.header = blockindex.GetBlockHeader();
-    hdr.height = blockindex.nHeight;
-    hdr.time = blockindex.GetBlockTime();
-    hdr.mediantime = blockindex.GetMedianTimePast();
-    hdr.difficulty = ComputeDifficultyFromBits(blockindex.nBits);
-    hdr.chainwork = ArithToUint256(blockindex.nChainWork);
-    hdr.nTx = blockindex.nTx;
-    hdr.data_pos = blockindex.GetBlockPos();
-    hdr.has_data = blockindex.nStatus.hasData();
-    return hdr;
-}
-
 void PopulateMempoolScalarsLocked(ChainAndMempoolSnapshot &snap,
                                   const CTxMemPool &mempool)
     EXCLUSIVE_LOCKS_REQUIRED(mempool.cs) {
@@ -264,8 +224,6 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->chainwork = prev->chainwork;
     next->size_on_disk = prev->size_on_disk;
     next->pruned = prev->pruned;
-    next->has_prune_height = prev->has_prune_height;
-    next->prune_height = prev->prune_height;
     next->automatic_pruning = prev->automatic_pruning;
     next->prune_target_size = prev->prune_target_size;
     next->fast_sync_active = prev->fast_sync_active;
@@ -281,7 +239,6 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->staking_rewards_active = prev->staking_rewards_active;
     next->consensus_params = prev->consensus_params;
     next->prev_header_received_time = prev->prev_header_received_time;
-    next->active_chain = prev->active_chain;
     return next;
 }
 
@@ -681,10 +638,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->size_on_disk = chainman.m_blockman.CalculateCurrentUsage();
     next->pruned = chainman.m_blockman.IsPruneMode();
     if (next->pruned) {
-        const auto prune_height =
-            ComputePruneHeight(chainman.m_blockman, active_chainstate.m_chain);
-        next->has_prune_height = true;
-        next->prune_height = prune_height ? prune_height.value() + 1 : 0;
         next->automatic_pruning =
             chainman.m_blockman.GetPruneTarget() !=
             BlockManager::PRUNE_TARGET_MANUAL;
@@ -692,8 +645,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
             next->prune_target_size = chainman.m_blockman.GetPruneTarget();
         }
     } else {
-        next->has_prune_height = false;
-        next->prune_height = 0;
         next->automatic_pruning = false;
         next->prune_target_size = 0;
     }
@@ -730,37 +681,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
             prev_idx->GetHeaderReceivedTime();
         prev_idx = prev_idx->pprev;
     }
-
-    std::shared_ptr<ActiveChainSnapshot> active_chain_snap;
-    const int tip_height = tip->nHeight;
-    if (tip_height >= 1 && tip->pprev && prev && prev->active_chain &&
-        prev->chainman_ptr == &chainman && !next->pruned &&
-        prev->active_chain->by_height.size() ==
-            static_cast<size_t>(tip_height) &&
-        prev->active_chain->by_height.back().hash ==
-            tip->pprev->GetBlockHash()) {
-        active_chain_snap = std::allocate_shared<ActiveChainSnapshot>(
-            SnapshotAllocator<ActiveChainSnapshot>{}, *prev->active_chain);
-        BlockHeaderSnapshot tip_hdr = MakeBlockHeaderSnapshot(*tip);
-        active_chain_snap->height_by_hash.emplace(tip_hdr.hash, tip_height);
-        active_chain_snap->by_height.push_back(std::move(tip_hdr));
-    } else {
-        active_chain_snap = std::allocate_shared<ActiveChainSnapshot>(
-            SnapshotAllocator<ActiveChainSnapshot>{});
-        if (tip_height >= 0) {
-            active_chain_snap->by_height.reserve(
-                static_cast<size_t>(tip_height) + 1);
-            active_chain_snap->height_by_hash.reserve(
-                static_cast<size_t>(tip_height) + 1);
-            for (int h = 0; h <= tip_height; ++h) {
-                const CBlockIndex *pindex = active_chainstate.m_chain[h];
-                BlockHeaderSnapshot hdr = MakeBlockHeaderSnapshot(*pindex);
-                active_chain_snap->height_by_hash.emplace(hdr.hash, h);
-                active_chain_snap->by_height.push_back(std::move(hdr));
-            }
-        }
-    }
-    next->active_chain = std::move(active_chain_snap);
 
     if (mempool) {
         LOCK(mempool->cs);
