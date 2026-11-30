@@ -764,6 +764,16 @@ target_link_libraries(server
 	walletpwa
 )
 
+if(ENABLE_SNOWSTORM)
+	target_sources(server PRIVATE
+		net/snowstorm_net.cpp
+		node/snowstorm_journal.cpp
+		node/snowstorm_policy.cpp
+		node/snowstorm_root.cpp
+	)
+	target_link_libraries(server snowstorm)
+endif()
+
 # The Boost.Beast HTTP/WebSocket server detects TLS on the RPC port and
 # supports zstd content encoding.
 include(BrewHelper)
