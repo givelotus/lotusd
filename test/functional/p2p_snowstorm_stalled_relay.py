@@ -5,12 +5,14 @@
 """A stalled body is announced once to each connection, past its age.
 
 In exclusive mode a node announces what it admits only to peers that don't
-reconcile. Node 37 cuts so rarely here that nothing it admits spreads through
+reconcile. The isolated node cuts so rarely here that nothing it admits spreads through
 rounds, so its reconciling peers learn of a transaction only from the stalled
 relay of contract v5.11, §1.5 item 13. Contract v5.12 makes the once per
 connection: a plain peer, announced to at admission, has had its once and hears
 nothing more, while a new connection hears of it on the next pass. A relay made
-while node 37 was cut off reached nobody, so it relays across when the links heal.
+while the node was cut off reaches nobody. The remaining mesh mines a block
+that omits the payment. Once the links heal, the payment is mineable on the new
+tip without either Merklix walk.
 """
 import time
 
@@ -20,7 +22,8 @@ from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.wallet import MiniWallet
 
-NODES = MESH_SIZE
+# Preserve a Snowstorm quorum on the majority side while SLOW is isolated.
+NODES = MESH_SIZE + 1
 SLOW = NODES - 1
 AFTER = 8
 
@@ -45,7 +48,7 @@ class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
         self.num_nodes = NODES
         self.setup_clean_chain = True
         common = MESH_ARGS + ["-snowstorm=1", "-snowstormidlepollms=100", "-txrelayfanoutmin=0",
-                  "-txrelayfanoutmax=0"]
+                  "-txrelayfanoutmax=0", "-txreconfull=0", "-txreconinterval=0"]
         self.extra_args = [common] * NODES
         self.extra_args[SLOW] = common + ["-snowstormmincutms=3600000",
                                           f"-snowstormstalledrelaysecs={AFTER}"]
@@ -98,9 +101,20 @@ class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
         cut_off_id = slow.sendrawtransaction(cut_off["hex"])
         time.sleep(AFTER + 3)
         assert all(cut_off_id not in n.getrawmempool() for n in self.nodes[:SLOW])
+        majority = range(SLOW)
+        miner = self.nodes[0]
+        tip = self.generateblock(miner, self.wallet.get_address(), [],
+                                 sync_fun=self.no_op)["hash"]
+        self.wait_on_tip(majority)
+        assert cut_off_id not in miner.getblock(tip, 1)["tx"]
+        assert slow.getbestblockhash() != tip
+
         self.connect_mesh()
+        self.wait_until(lambda: slow.getbestblockhash() == tip, timeout=60)
         self.wait_until(lambda: all(cut_off_id in n.getrawmempool()
-                                    for n in self.nodes[:SLOW]), timeout=30)
+                                    for n in self.nodes[:SLOW]), timeout=60)
+        self.wait_until(lambda: cut_off_id in {
+            tx["txid"] for tx in miner.getblocktemplate()["transactions"]}, timeout=150)
 
 
 if __name__ == "__main__":
