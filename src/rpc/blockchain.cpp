@@ -147,8 +147,8 @@ static const CBlockIndex *ParseHashOrHeight(const UniValue &param,
         return pindex;
     }
 }
-UniValue blockheaderToJSON(const CBlockIndex &tip,
-                           const CBlockIndex &blockindex) {
+UniValue blockheaderToJSON(const CBlockIndex &tip, const CBlockIndex &blockindex,
+                           std::optional<unsigned int> tx_count) {
     // Serialize passed information without accessing chain state of the active
     // chain!
     // For performance reasons
@@ -169,7 +169,7 @@ UniValue blockheaderToJSON(const CBlockIndex &tip,
     result.pushKV("bits", strprintf("%08x", blockindex.nBits));
     result.pushKV("difficulty", GetDifficulty(blockindex));
     result.pushKV("chainwork", blockindex.nChainWork.GetHex());
-    result.pushKV("nTx", blockindex.nTx);
+    result.pushKV("nTx", tx_count ? *tx_count : blockindex.nTx);
 
     if (blockindex.pprev) {
         result.pushKV("previousblockhash",
@@ -565,18 +565,6 @@ static RPCHelpMan getblockhash() {
             ChainstateManager &chainman = EnsureAnyChainman(request.context);
             int nHeight = request.params[0].getInt<int>();
 
-            auto snap = LoadOrInitChainSnapshot(request.context, chainman);
-            if (snap && snap->active_chain) {
-                if (nHeight < 0 || nHeight > snap->height) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                       "Block height out of range");
-                }
-                if (const auto *hdr =
-                        snap->active_chain->FindByHeight(nHeight)) {
-                    return hdr->hash.GetHex();
-                }
-            }
-
             LOCK(cs_main);
             const CChain &active_chain = chainman.ActiveChain();
             if (nHeight < 0 || nHeight > active_chain.Height()) {
@@ -660,72 +648,14 @@ static RPCHelpMan getblockheader() {
             }
 
             ChainstateManager &chainman = EnsureAnyChainman(request.context);
-            auto snap = LoadOrInitChainSnapshot(request.context, chainman);
-            if (snap && snap->active_chain) {
-                if (const auto *hdr = snap->active_chain->FindByHash(hash)) {
-                    if (!fVerbose) {
-                        DataStream ssBlock{};
-                        ssBlock << hdr->header;
-                        return HexStr(ssBlock);
-                    }
-                    // A headers-only snapshot can predate background block
-                    // download without an active-tip change. Copy only its
-                    // mutable transaction count while locked; all JSON/header
-                    // serialization below uses immutable snapshot fields.
-                    uint32_t tx_count = hdr->nTx;
-                    if (tx_count == 0) {
-                        LOCK(cs_main);
-                        const auto *index = chainman.m_blockman.LookupBlockIndex(hash);
-                        if (!index) {
-                            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                                               "Block not found");
-                        }
-                        tx_count = index->nTx;
-                    }
-                    UniValue result(UniValue::VOBJ);
-                    result.pushKV("hash", hdr->hash.GetHex());
-                    result.pushKV("confirmations",
-                                  snap->height - hdr->height + 1);
-                    result.pushKV("height", hdr->height);
-                    result.pushKV("version", hdr->header.nVersion);
-                    result.pushKV("versionHex",
-                                  strprintf("%08x", hdr->header.nVersion));
-                    result.pushKV("merkleroot",
-                                  hdr->header.hashMerkleRoot.GetHex());
-                    result.pushKV("time", hdr->time);
-                    result.pushKV("mediantime", hdr->mediantime);
-                    result.pushKV("nonce", uint64_t(hdr->header.nNonce));
-                    result.pushKV("bits",
-                                  strprintf("%08x", hdr->header.nBits));
-                    result.pushKV("difficulty", hdr->difficulty);
-                    result.pushKV("chainwork", hdr->chainwork.GetHex());
-                    result.pushKV("nTx", tx_count);
-                    if (hdr->height > 0) {
-                        if (const auto *prev_hdr =
-                                snap->active_chain->FindByHeight(hdr->height -
-                                                                 1)) {
-                            result.pushKV("previousblockhash",
-                                          prev_hdr->hash.GetHex());
-                        }
-                    }
-                    if (hdr->height < snap->height) {
-                        if (const auto *next_hdr =
-                                snap->active_chain->FindByHeight(hdr->height +
-                                                                 1)) {
-                            result.pushKV("nextblockhash",
-                                          next_hdr->hash.GetHex());
-                        }
-                    }
-                    return result;
-                }
-            }
-
             const CBlockIndex *pblockindex;
             const CBlockIndex *tip;
+            unsigned int tx_count{0};
             {
                 LOCK(cs_main);
                 pblockindex = chainman.m_blockman.LookupBlockIndex(hash);
                 tip = chainman.ActiveTip();
+                if (pblockindex) tx_count = pblockindex->nTx;
             }
 
             if (!pblockindex) {
@@ -740,7 +670,7 @@ static RPCHelpMan getblockheader() {
                 return strHex;
             }
 
-            return blockheaderToJSON(*tip, *pblockindex);
+            return blockheaderToJSON(*tip, *pblockindex, tx_count);
         },
     };
 }
@@ -934,40 +864,7 @@ static RPCHelpMan getblock() {
 
 std::optional<int> GetPruneHeight(const BlockManager &blockman,
                                   const CChain &chain) {
-    AssertLockHeld(::cs_main);
-
-    // Search for the last block missing block data or undo data. Don't let the
-    // search consider the genesis block, because the genesis block does not
-    // have undo data, but should not be considered pruned.
-    const CBlockIndex *first_block{chain[1]};
-    const CBlockIndex *chain_tip{chain.Tip()};
-
-    // If there are no blocks after the genesis block, or no blocks at all,
-    // nothing is pruned.
-    if (!first_block || !chain_tip) {
-        return std::nullopt;
-    }
-
-    // If the chain tip is pruned, everything is pruned.
-    if (!(chain_tip->nStatus.hasData() && chain_tip->nStatus.hasUndo())) {
-        return chain_tip->nHeight;
-    }
-
-    // Get first block with data, after the last block without data.
-    // This is the start of the unpruned range of blocks.
-    const CBlockIndex *first_unpruned{CHECK_NONFATAL(
-        blockman.GetFirstBlock(*chain_tip,
-                               /*status_test=*/[](const BlockStatus &status) {
-                                   return status.hasData() && status.hasUndo();
-                               }))};
-    if (first_unpruned == first_block) {
-        // All blocks between first_block and chain_tip have data, so nothing is
-        // pruned.
-        return std::nullopt;
-    }
-
-    // Block before the first unpruned block is the last pruned block.
-    return CHECK_NONFATAL(first_unpruned->pprev)->nHeight;
+    return blockman.GetPruneHeight(chain.Tip());
 }
 
 static RPCHelpMan pruneblockchain() {
@@ -1523,10 +1420,20 @@ RPCHelpMan getblockchaininfo() {
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
             ChainstateManager &chainman = EnsureAnyChainman(request.context);
-            const auto snap_ptr =
-                LoadOrInitChainSnapshot(request.context, chainman);
-            const node::ChainAndMempoolSnapshot &snap =
-                *CHECK_NONFATAL(snap_ptr);
+            auto snap_ptr = LoadOrInitChainSnapshot(request.context, chainman);
+            int prune_height{0};
+            if (CHECK_NONFATAL(snap_ptr)->pruned) {
+                LOCK(cs_main);
+                // Resolve availability against the same tip as the scalar
+                // snapshot, even if a publisher was deferred.
+                snap_ptr = LoadOrInitChainSnapshot(request.context, chainman);
+                const auto &blockman = chainman.m_blockman;
+                const auto *tip = CHECK_NONFATAL(
+                    blockman.LookupBlockIndex(CHECK_NONFATAL(snap_ptr)->best_block_hash));
+                const auto last_missing = blockman.GetPruneHeight(tip);
+                if (last_missing) prune_height = *last_missing + 1;
+            }
+            const node::ChainAndMempoolSnapshot &snap = *CHECK_NONFATAL(snap_ptr);
 
             UniValue obj(UniValue::VOBJ);
             obj.pushKV("chain", snap.chain_type_string);
@@ -1545,7 +1452,7 @@ RPCHelpMan getblockchaininfo() {
             obj.pushKV("pruned", snap.pruned);
 
             if (snap.pruned) {
-                obj.pushKV("pruneheight", snap.prune_height);
+                obj.pushKV("pruneheight", prune_height);
                 obj.pushKV("automatic_pruning", snap.automatic_pruning);
                 if (snap.automatic_pruning) {
                     obj.pushKV("prune_target_size", snap.prune_target_size);
