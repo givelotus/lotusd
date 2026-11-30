@@ -54,7 +54,7 @@ using node::NodeContext;
 using node::PSBTAnalysis;
 
 static void TxToJSON(const CTransaction &tx, const BlockHash &hashBlock,
-                     UniValue &entry, Chainstate &active_chainstate) {
+                     UniValue &entry, ChainstateManager &chainman, bool block_supplied) {
     // Call into TxToUniv() in bitcoin-common to decode the transaction hex.
     //
     // Blockchain contextual information (confirmations and blocktime) is not
@@ -66,12 +66,14 @@ static void TxToJSON(const CTransaction &tx, const BlockHash &hashBlock,
         LOCK(cs_main);
 
         entry.pushKV("blockhash", hashBlock.GetHex());
-        const CBlockIndex *pindex =
-            active_chainstate.m_blockman.LookupBlockIndex(hashBlock);
+        const CChain &active_chain = chainman.ActiveChain();
+        const CBlockIndex *pindex = chainman.m_blockman.LookupBlockIndex(hashBlock);
+        const bool in_active_chain = pindex && active_chain.Contains(pindex);
+        if (block_supplied) entry.pushKV("in_active_chain", in_active_chain);
         if (pindex) {
-            if (active_chainstate.m_chain.Contains(pindex)) {
+            if (in_active_chain) {
                 entry.pushKV("confirmations",
-                             1 + active_chainstate.m_chain.Height() -
+                             1 + active_chain.Height() -
                                  pindex->nHeight);
                 entry.pushKV("time", pindex->GetBlockTime());
                 entry.pushKV("blocktime", pindex->GetBlockTime());
@@ -208,7 +210,6 @@ static RPCHelpMan getrawtransaction() {
             const NodeContext &node = EnsureAnyNodeContext(request.context);
             ChainstateManager &chainman = EnsureChainman(node);
 
-            bool in_active_chain = true;
             TxId txid = TxId(ParseHashV(request.params[0], "parameter 1"));
             const CBlockIndex *blockindex = nullptr;
 
@@ -274,29 +275,11 @@ static RPCHelpMan getrawtransaction() {
                         g_txindex->BlockUntilSyncedToCurrentChain();
                     CTransactionRef indexed_tx;
                     BlockHash indexed_block;
-                    if (g_txindex->FindTx(txid, indexed_block, indexed_tx) &&
-                        indexed_tx) {
-                        if (!fVerbose) {
-                            return EncodeHexTx(*indexed_tx);
-                        }
-                        if (snap && snap->chain_valid &&
-                            snap->chainman_ptr == &chainman &&
-                            snap->active_chain) {
-                            if (const auto *hdr =
-                                    snap->active_chain->FindByHash(
-                                        indexed_block)) {
-                                UniValue result(UniValue::VOBJ);
-                                TxToUniv(*indexed_tx, BlockHash(), result,
-                                         true);
-                                result.pushKV("blockhash",
-                                              indexed_block.GetHex());
-                                result.pushKV("confirmations",
-                                              1 + snap->height - hdr->height);
-                                result.pushKV("time", hdr->time);
-                                result.pushKV("blocktime", hdr->time);
-                                return result;
-                            }
-                        }
+                    if (g_txindex->FindTx(txid, indexed_block, indexed_tx) && indexed_tx) {
+                        if (!fVerbose) return EncodeHexTx(*indexed_tx);
+                        UniValue result(UniValue::VOBJ);
+                        TxToJSON(*indexed_tx, indexed_block, result, chainman, false);
+                        return result;
                     } else {
                         const std::string errmsg =
                             !f_txindex_ready
@@ -313,51 +296,12 @@ static RPCHelpMan getrawtransaction() {
             } else {
                 BlockHash blockhash(
                     ParseHashV(request.params[2], "parameter 3"));
-                if (snap && snap->chain_valid &&
-                    snap->chainman_ptr == &chainman && snap->active_chain) {
-                    if (const auto *hdr =
-                            snap->active_chain->FindByHash(blockhash)) {
-                        if (!hdr->has_data) {
-                            throw JSONRPCError(RPC_MISC_ERROR,
-                                               "Block not available");
-                        }
-                        CBlock block;
-                        if (chainman.m_blockman.ReadBlock(block,
-                                                          hdr->data_pos)) {
-                            for (const auto &ptx : block.vtx) {
-                                if (ptx->GetId() == txid) {
-                                    if (!fVerbose) {
-                                        return EncodeHexTx(*ptx);
-                                    }
-                                    UniValue result(UniValue::VOBJ);
-                                    result.pushKV("in_active_chain", true);
-                                    TxToUniv(*ptx, BlockHash(), result, true);
-                                    result.pushKV("blockhash",
-                                                  blockhash.GetHex());
-                                    result.pushKV("confirmations",
-                                                  1 + snap->height -
-                                                      hdr->height);
-                                    result.pushKV("time", hdr->time);
-                                    result.pushKV("blocktime", hdr->time);
-                                    return result;
-                                }
-                            }
-                            throw JSONRPCError(
-                                RPC_INVALID_ADDRESS_OR_KEY,
-                                "No such transaction found in the provided "
-                                "block. Use gettransaction for wallet "
-                                "transactions.");
-                        }
-                    }
-                }
-
                 LOCK(cs_main);
                 blockindex = chainman.m_blockman.LookupBlockIndex(blockhash);
                 if (!blockindex) {
                     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
                                        "Block hash not found");
                 }
-                in_active_chain = chainman.ActiveChain().Contains(blockindex);
             }
 
             bool f_txindex_ready = false;
@@ -399,10 +343,7 @@ static RPCHelpMan getrawtransaction() {
             }
 
             UniValue result(UniValue::VOBJ);
-            if (blockindex) {
-                result.pushKV("in_active_chain", in_active_chain);
-            }
-            TxToJSON(*tx, hash_block, result, chainman.ActiveChainstate());
+            TxToJSON(*tx, hash_block, result, chainman, blockindex != nullptr);
             return result;
         },
     };

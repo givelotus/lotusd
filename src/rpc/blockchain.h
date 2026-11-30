@@ -43,8 +43,8 @@ UniValue blockToJSON(node::BlockManager &blockman, const CBlock &block,
                      TxVerbosity verbosity) LOCKS_EXCLUDED(cs_main);
 
 /** Block header to JSON */
-UniValue blockheaderToJSON(const CBlockIndex &tip,
-                           const CBlockIndex &blockindex)
+UniValue blockheaderToJSON(const CBlockIndex &tip, const CBlockIndex &blockindex,
+                           std::optional<unsigned int> tx_count = std::nullopt)
     LOCKS_EXCLUDED(cs_main);
 
 /**

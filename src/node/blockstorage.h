@@ -282,6 +282,12 @@ public:
 
     BlockMap m_block_index GUARDED_BY(cs_main);
 
+    struct PruneHeightCache {
+        BlockHash tip;
+        int last_missing_height;
+    };
+    mutable std::optional<PruneHeightCache> m_prune_height_cache GUARDED_BY(cs_main);
+
     /**
      * The height of the base block of an assumeutxo snapshot, if one is in use.
      *
@@ -423,6 +429,10 @@ public:
     GetFirstBlock(const CBlockIndex &upper_block LIFETIMEBOUND,
                   std::function<bool(BlockStatus)> status_test,
                   const CBlockIndex *lower_block = nullptr) const
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    /** Highest height on this tip's branch lacking block or undo data, excluding genesis. */
+    std::optional<int> GetPruneHeight(const CBlockIndex *tip) const
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** True if any block files have ever been pruned. */
