@@ -95,6 +95,7 @@ CBlockIndex *BlockManager::AddToBlockIndex(const CBlockHeader &block,
 
 void BlockManager::PruneOneBlockFile(const int fileNumber) {
     AssertLockHeld(cs_main);
+    m_prune_height_cache.reset();
     LOCK(cs_LastBlockFile);
 
     for (auto &entry : m_block_index) {
@@ -519,6 +520,35 @@ BlockManager::GetFirstBlock(const CBlockIndex &upper_block,
     }
     assert(last_block != nullptr);
     return last_block;
+}
+
+std::optional<int> BlockManager::GetPruneHeight(const CBlockIndex *tip) const {
+    AssertLockHeld(::cs_main);
+    if (!tip || tip->nHeight == 0) return std::nullopt;
+
+    // Between prunes, block and undo data can only become available. On the
+    // shared part of the old and new chains, skip the verified suffix and
+    // recheck its old boundary in case background validation filled a gap.
+    const CBlockIndex *shared = nullptr;
+    int last_missing = 0;
+    if (m_prune_height_cache) {
+        const CBlockIndex *previous = LookupBlockIndex(m_prune_height_cache->tip);
+        if (previous) {
+            shared = LastCommonAncestor(tip, previous);
+            last_missing = m_prune_height_cache->last_missing_height;
+        }
+    }
+
+    const CBlockIndex *block = tip;
+    while (block->nHeight > 0 && block->nStatus.hasData() && block->nStatus.hasUndo()) {
+        if (block == shared && block->nHeight > last_missing) {
+            block = block->GetAncestor(last_missing);
+        } else {
+            block = block->pprev;
+        }
+    }
+    m_prune_height_cache = PruneHeightCache{tip->GetBlockHash(), block->nHeight};
+    return block->nHeight > 0 ? std::optional<int>(block->nHeight) : std::nullopt;
 }
 
 bool BlockManager::CheckBlockDataAvailability(const CBlockIndex &upper_block,
