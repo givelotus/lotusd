@@ -947,6 +947,14 @@ void SetupServerArgs(NodeContext &node) {
                   "listeners for anyone (default: %d)",
                   DEFAULT_CHRONIK_PUBLIC_ON_RPC_PORT),
         ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
+#if ENABLE_CHRONIK_NATIVE
+    argsman.AddArg(
+        "-chronikwsoutboundbudget",
+        "Enable experimental Chronik WebSocket output limits. A connection "
+        "that exceeds its allowance is disconnected. Reconnect and refresh "
+        "state over HTTP. WebSocket notifications are not replayed (default: 0)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
+#endif
     argsman.AddArg("-chroniktokenindex",
                    "Enable token indexing in Chronik (default: 1)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
