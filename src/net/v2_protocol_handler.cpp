@@ -2606,8 +2606,8 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
-        if (!m_chainman.ActiveChainstate().ExportV2BlockStateCoinsAndMonetary(
-                pindex, block_state, err, /*populate_utxo_set=*/false)) {
+        if (!m_chainman.ActiveChainstate().ExportServableFastSyncBlockState(
+                pindex, block_state, err)) {
             return;
         }
     }
@@ -2827,8 +2827,8 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
-        if (!m_chainman.ActiveChainstate().ExportV2BlockStateCoinsAndMonetary(
-                pindex, block_state, err, /*populate_utxo_set=*/false)) {
+        if (!m_chainman.ActiveChainstate().ExportServableFastSyncBlockState(
+                pindex, block_state, err)) {
             return;
         }
     }
@@ -3005,13 +3005,19 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
+        const auto &chainstate = m_chainman.ActiveChainstate();
+        if (chainstate.UsesDeferredFastSyncTree() &&
+            (!chainstate.DeferredFastSyncTreeReady() ||
+             chainstate.m_chain.Height() - pindex->nHeight >=
+                 int(Chainstate::MAX_CACHED_FAST_SYNC_STATES))) {
+            return;
+        }
         if (!m_chainman.m_blockman.ReadBlock(block, *pindex)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();
-        if (!m_chainman.ActiveChainstate().ExportV2BlockStateCoinsAndMonetary(
-                pindex->pprev, parent_state, err,
-                /*populate_utxo_set=*/false)) {
+        if (!m_chainman.ActiveChainstate().ExportServableFastSyncBlockState(
+                pindex->pprev, parent_state, err)) {
             return;
         }
     }
