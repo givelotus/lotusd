@@ -182,6 +182,14 @@ struct event_base *EventBase();
  */
 std::unique_ptr<HTTPRequest> ParseHTTPRequestForTesting(const std::string &raw);
 
+namespace http2 {
+class ServerSession;
+}
+
+/** Check graceful end with a pending write using an in-memory HTTP/2 tunnel. */
+bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
+                               int32_t stream_id);
+
 /**
  * In-flight HTTP request.
  * Thin C++ wrapper around a Boost.Beast request and its pending response.
