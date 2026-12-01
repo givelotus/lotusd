@@ -1288,6 +1288,21 @@ public:
         bool authenticated_anchor = false;
     };
 
+    /**
+     * Build private compatibility states from a durable ordinary checkpoint,
+     * then advance to a validated descendant and recover recent parent roots.
+     * The caller owns the index lifetime, protects the required block/undo
+     * files from pruning, and rechecks active identity before publication.
+     * The stop callback is polled with no cs_main held, including during DB reads.
+     * A successful result is ordered from the target tip back toward genesis.
+     */
+    static bool BuildFastSyncCheckpoint(
+        DBBackgroundHandle &handle, const node::BlockManager &blockman,
+        const CBlockIndex &checkpoint, const CBlockIndex &target,
+        const std::function<bool()> &stop,
+        std::vector<std::pair<BlockHash, FastSyncBlockState>> &states,
+        std::string &error);
+
     bool IsFastSyncActive() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         return m_fast_sync_active;
     }
