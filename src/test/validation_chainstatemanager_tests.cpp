@@ -1019,6 +1019,21 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_args, BasicTestingSetup) {
         {"-assumevalid="
          "01234567890123456789012345678901234567890123456789012345678901234"}));
 
+    // Deferral needs both fast-sync paths. The ordinary opt-outs stand alone.
+    for (const char *opt_out : {"-snapsync=0", "-reversesync=0",
+                                 "-nosnapsync", "-noreversesync"}) {
+        const auto conflict = get_opts({"-defersnapsynctree=1", opt_out});
+        BOOST_REQUIRE(!conflict);
+        BOOST_CHECK_EQUAL(
+            util::ErrorString(conflict).original,
+            "-defersnapsynctree requires -snapsync=1 and -reversesync=1");
+        BOOST_CHECK(!get_valid_opts({opt_out}).defer_snapsync_tree);
+    }
+    BOOST_CHECK(get_valid_opts({"-defersnapsynctree=1", "-snapsync=1",
+                                "-reversesync=1"}).defer_snapsync_tree);
+    BOOST_CHECK(get_valid_opts({"-defersnapsynctree=1"})
+                    .assumed_valid_block.value().IsNull());
+
     // test -minimumchainwork
     BOOST_CHECK(!get_valid_opts({}).minimum_chain_work.has_value());
     BOOST_CHECK_EQUAL(get_valid_opts({"-minimumchainwork=0"})

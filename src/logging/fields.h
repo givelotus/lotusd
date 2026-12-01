@@ -210,7 +210,18 @@
     X(VoteItemType, vote_item_type, STRING, "", "") \
     X(VoteItemId, vote_item_id, HASH, "", "") \
     X(PeerAddressSuffix, peer_address_suffix, STRING, "", "") \
-    X(TipAgeSeconds, tip_age_seconds, INT, "", "")
+    X(TipAgeSeconds, tip_age_seconds, INT, "", "") \
+    X(CheckpointHeight, checkpoint_height, INT, "", "") \
+    X(Roots, roots, UINT, "", "") \
+    X(CaptureHoldMs, capture_hold_ms, INT, "", "") \
+    X(FlushMs, flush_ms, INT, "", "") \
+    X(ScanMs, scan_ms, INT, "", "") \
+    X(TreeMs, tree_ms, INT, "", "") \
+    X(ForwardMs, forward_ms, INT, "", "") \
+    X(UndoMs, undo_ms, INT, "", "") \
+    X(PublishWaitMs, publish_wait_ms, INT, "", "") \
+    X(PublishHoldMs, publish_hold_ms, INT, "", "") \
+    X(TotalMs, total_ms, INT, "", "")
 
 namespace BCLog {
 
