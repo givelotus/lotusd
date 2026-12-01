@@ -327,7 +327,7 @@ bool CCoinsViewDB::ScanCheckpoint(
 
         // Validate marker presence in the same read transaction as the coins.
         if (seek_key(DB_HEAD_BLOCKS) || seek_key(DB_FAST_SYNC_SNAPSHOT) ||
-            !seek_key(DB_BEST_BLOCK)) {
+            seek_key(DB_FAST_SYNC_PROGRESS) || !seek_key(DB_BEST_BLOCK)) {
             return;
         }
         uint8_t best_key{};
