@@ -204,6 +204,9 @@ BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_rejects_malformed_values_and_transiti
     };
     BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
     db.Erase(uint8_t{'H'});
+    db.Write(uint8_t{'P'}, std::make_pair(first, uint256{303}));
+    BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
+    db.Erase(uint8_t{'P'});
     BOOST_CHECK(CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
 
     // A coin key without its outpoint.
@@ -219,6 +222,69 @@ BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_rejects_malformed_values_and_transiti
     db.Write(coin_key, uint8_t{0});
     BOOST_CHECK_THROW(CCoinsViewDB::ScanCheckpoint(*handle, first, visit),
                       dbwrapper_error);
+}
+
+BOOST_AUTO_TEST_CASE(checkpoint_tree_replays_to_tip_and_recovers_recent_roots) {
+    const CBlockIndex *tip;
+    const CBlockIndex *checkpoint;
+    const auto &blockman = m_node.chainman->m_blockman;
+    auto &active = m_node.chainman->ActiveChainstate();
+    const DBParams params{.path = m_path_root / "checked-checkpoint-tree",
+                          .cache_bytes = 1 << 20, .memory_only = true,
+                          .wipe_data = false, .obfuscate = true};
+    CCoinsViewDB db(params, {});
+    std::string error;
+    {
+        LOCK(cs_main);
+        tip = active.m_chain.Tip();
+        checkpoint = tip->GetAncestor(tip->nHeight - 2);
+        Chainstate::FastSyncBlockState eager;
+        BOOST_REQUIRE_MESSAGE(active.ExportV2BlockStateCoinsAndMonetary(
+                                  checkpoint, eager, error), error);
+        std::vector<std::pair<COutPoint, Coin>> coins;
+        for (const auto &coin : eager.utxo.Coins()) {
+            uint256 id;
+            std::copy(coin.outpoint.tx_id.begin(), coin.outpoint.tx_id.end(), id.begin());
+            coins.emplace_back(COutPoint(TxId(id), coin.outpoint.index),
+                Coin(lotus::v2::LegacyTxOutput(coin.output),
+                     static_cast<uint32_t>(coin.creation_height), coin.coinbase));
+        }
+        db.InstallFastSyncSnapshot(checkpoint->GetBlockHash(), uint256{310}, coins);
+        db.ClearFastSyncSnapshot();
+    }
+
+    const auto handle = db.GetBackgroundHandle();
+    const auto keep_running = [] { return false; };
+    std::vector<std::pair<BlockHash, Chainstate::FastSyncBlockState>> states;
+    BOOST_REQUIRE_MESSAGE(Chainstate::BuildFastSyncCheckpoint(
+                              *handle, blockman, *checkpoint, *tip,
+                              keep_running, states, error), error);
+    BOOST_REQUIRE_EQUAL(states.size(), Chainstate::MAX_CACHED_FAST_SYNC_STATES + 1);
+    {
+        LOCK(cs_main);
+        for (size_t depth = 0; depth < states.size(); ++depth) {
+            const auto *index = tip->GetAncestor(tip->nHeight - int(depth));
+            const auto &[hash, state] = states[depth];
+            BOOST_CHECK(hash == index->GetBlockHash());
+            BOOST_CHECK_EQUAL(state.height, index->nHeight);
+            BOOST_CHECK(!state.authenticated_anchor);
+            Chainstate::FastSyncBlockState eager;
+            BOOST_REQUIRE_MESSAGE(active.ExportV2BlockStateCoinsAndMonetary(
+                                      index, eager, error, /*populate_utxo_set=*/false),
+                                  error);
+            BOOST_CHECK(state.utxo_root == eager.utxo_root);
+            BOOST_CHECK(lotus::v2::EncodeMonetaryState(state.monetary) ==
+                        lotus::v2::EncodeMonetaryState(eager.monetary));
+        }
+    }
+
+    // Failure leaves the previous complete result intact.
+    BOOST_CHECK(!Chainstate::BuildFastSyncCheckpoint(
+        *handle, blockman, *checkpoint, *tip, [] { return true; }, states, error));
+    BOOST_CHECK(!Chainstate::BuildFastSyncCheckpoint(
+        *handle, blockman, *tip->GetAncestor(1), *tip, keep_running, states, error));
+    BOOST_REQUIRE_EQUAL(states.size(), Chainstate::MAX_CACHED_FAST_SYNC_STATES + 1);
+    BOOST_CHECK(states.front().first == tip->GetBlockHash());
 }
 
 BOOST_AUTO_TEST_CASE(reverse_cache_is_not_an_authenticated_parent_anchor) {
