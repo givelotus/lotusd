@@ -29,6 +29,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 using namespace chronik::native;
@@ -232,37 +233,84 @@ void WriteMsg(WsClient &ws, const std::string &msg) {
 BOOST_AUTO_TEST_SUITE(transport_tests)
 
 BOOST_AUTO_TEST_CASE(websocket_outbound_reservation_follows_the_owner) {
-    using Admission = WsOutboundBudget::Admission;
     WsOutboundBudget::Limits limits{4, 8, 1, 10, 3};
     auto ledger = std::make_shared<WsOutboundBudget::Ledger>(limits);
     WsOutboundBudget first(ledger);
     WsOutboundBudget sibling(ledger);
+    int rejects{0};
+    auto post = [&](WsOutboundBudget &budget, size_t size, size_t capacity) {
+        std::optional<WsOutboundBudget::Charge> posted;
+        budget.PostBinary(
+            size, capacity,
+            [&](WsOutboundBudget::Charge charge) {
+                posted.emplace(std::move(charge));
+            },
+            [&] { ++rejects; });
+        return posted;
+    };
     {
-        auto posted = first.Reserve(4, 4);
-        BOOST_REQUIRE(posted.admission == Admission::Accepted);
-        auto queued = std::move(posted.charge);
+        auto posted = post(first, 4, 4);
+        BOOST_REQUIRE(posted);
+        auto queued = std::move(*posted);
         auto writing = std::move(queued);
 
-        BOOST_CHECK(first.Reserve(1, 1).admission == Admission::Rejected);
-        BOOST_CHECK(first.Reserve(1, 1).admission == Admission::Closed);
-        auto other_write = sibling.Reserve(4, 4);
-        BOOST_REQUIRE(other_write.admission == Admission::Accepted);
+        BOOST_CHECK(!post(first, 1, 1));
+        BOOST_CHECK(!post(first, 1, 1));
+        BOOST_CHECK_EQUAL(rejects, 1);
+        first.PostClose([] { BOOST_ERROR("overload already posted"); });
+        auto other_write = post(sibling, 4, 4);
+        BOOST_REQUIRE(other_write);
 
         // Both owners together retain exactly ten bytes including terminators.
         WsOutboundBudget another(ledger);
-        BOOST_CHECK(another.Reserve(1, 1).admission == Admission::Rejected);
+        BOOST_CHECK(!post(another, 1, 1));
+        BOOST_CHECK_EQUAL(rejects, 2);
     }
 
-    // Dropping the actual out item releases both its session row and its
-    // aggregate charge. The rejected session stays closed.
-    BOOST_CHECK(first.Reserve(1, 1).admission == Admission::Closed);
-    auto next = sibling.Reserve(4, 4);
-    BOOST_CHECK(next.admission == Admission::Accepted);
+    BOOST_CHECK(!post(first, 1, 1));
+    auto next = post(sibling, 4, 4);
+    BOOST_CHECK(next);
     sibling.Stop();
-    BOOST_CHECK(sibling.Reserve(1, 1).admission == Admission::Closed);
+    BOOST_CHECK(!post(sibling, 1, 1));
+    BOOST_CHECK_EQUAL(rejects, 2);
 
     WsOutboundBudget disabled(false);
-    BOOST_CHECK(disabled.Reserve(5, 9).admission == Admission::Accepted);
+    BOOST_CHECK(post(disabled, 5, 9));
+}
+
+BOOST_AUTO_TEST_CASE(websocket_outbound_activity_and_close_posts_are_gated) {
+    WsOutboundBudget budget(true);
+    std::optional<WsOutboundBudget::Activity> activity;
+    std::optional<WsOutboundBudget::Charge> binary;
+    int activity_posts{0};
+    const auto post_activity = [&](WsOutboundBudget::Activity token) {
+        ++activity_posts;
+        activity.emplace(std::move(token));
+    };
+    budget.PostActivity(post_activity);
+    budget.PostActivity(post_activity);
+    BOOST_REQUIRE_EQUAL(activity_posts, 1);
+    activity.reset(); // Simulate an executor discarding the handler.
+    budget.PostActivity(post_activity);
+    BOOST_REQUIRE_EQUAL(activity_posts, 2);
+
+    std::string order;
+    const auto post_binary = [&](WsOutboundBudget::Charge charge) {
+        order += 'b';
+        binary.emplace(std::move(charge));
+    };
+    const auto post_close = [&] { order += 'c'; };
+    const auto abort = [] { BOOST_ERROR("unexpected overload"); };
+    budget.PostBinary(1, 1, post_binary, abort);
+    budget.PostClose(post_close);
+    budget.PostClose(post_close);
+    budget.PostBinary(1, 1, post_binary, abort);
+    budget.PostActivity(post_activity);
+    activity->RunIfOpen([] { BOOST_ERROR("activity ran after close"); });
+
+    BOOST_CHECK_EQUAL(order, "bc");
+    BOOST_CHECK_EQUAL(activity_posts, 2);
+    BOOST_CHECK(binary);
 }
 
 BOOST_AUTO_TEST_CASE(http_routes_and_keep_alive) {
@@ -521,7 +569,7 @@ BOOST_AUTO_TEST_CASE(websocket_echo_text_and_close) {
 
 BOOST_AUTO_TEST_CASE(websocket_outbound_budget_preserves_fifo_and_close) {
     auto opts = Fixture::DefaultOpts();
-    opts.ws_outbound_budget = true;
+    opts.ws_outbound_budget = WsOutboundBudget::DefaultLedger();
     Fixture fx(opts);
     asio::io_context ioc;
     auto ws = ConnectWs(ioc, fx.port);
@@ -537,6 +585,32 @@ BOOST_AUTO_TEST_CASE(websocket_outbound_budget_preserves_fifo_and_close) {
     BOOST_CHECK(ws->reason().code == websocket::close_code::normal);
     fx.counters->WaitClosed(1);
     BOOST_CHECK_EQUAL(fx.counters->closed.load(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(websocket_outbound_rejection_only_closes_its_session) {
+    auto opts = Fixture::DefaultOpts();
+    opts.ws_outbound_budget = std::make_shared<WsOutboundBudget::Ledger>(
+        WsOutboundBudget::Limits{4, 128, 8, 256, 16});
+    Fixture fx(opts);
+    asio::io_context ioc;
+    auto first = ConnectWs(ioc, fx.port);
+    auto sibling = ConnectWs(ioc, fx.port);
+
+    WriteMsg(*first, "four");
+    BOOST_CHECK_EQUAL(ReadMsg(*first), "four");
+    WriteMsg(*first, "hello");
+    beast::flat_buffer buffer;
+    beast::error_code ec;
+    first->read(buffer, ec);
+    BOOST_CHECK(ec == asio::error::eof || ec == asio::error::connection_reset);
+    fx.counters->WaitClosed(1);
+    BOOST_CHECK_EQUAL(fx.counters->closed.load(), 1);
+
+    WriteMsg(*sibling, "okay");
+    BOOST_CHECK_EQUAL(ReadMsg(*sibling), "okay");
+    sibling->close(websocket::close_code::normal);
+    fx.counters->WaitClosed(2);
+    BOOST_CHECK_EQUAL(fx.counters->closed.load(), 2);
 }
 
 BOOST_AUTO_TEST_CASE(websocket_ping_pong) {

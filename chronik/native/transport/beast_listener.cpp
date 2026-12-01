@@ -109,31 +109,35 @@ public:
 
     // ---- WsSession ----
     void SendBinary(Bytes msg) override {
-        using Admission = WsOutboundBudget::Admission;
-        auto reservation = m_outbound.Reserve(msg.size(), msg.capacity());
-        if (reservation.admission == Admission::Closed) {
-            return;
-        }
         auto self = shared_from_this();
-        if (reservation.admission == Admission::Rejected) {
-            asio::post(m_strand, [self] { self->DisconnectOverBudget(); });
-            return;
-        }
-        asio::post(m_strand, [self, out = OutMsg{OutMsg::Kind::Binary,
-                                               std::move(reservation.charge),
-                                               std::move(msg)}]() mutable {
-            self->Enqueue(std::move(out));
-        });
+        m_outbound.PostBinary(
+            msg.size(), msg.capacity(),
+            [&](WsOutboundBudget::Charge charge) {
+                OutMsg out{OutMsg::Kind::Binary, std::move(charge),
+                           std::move(msg)};
+                asio::post(m_strand, [self, out = std::move(out)]() mutable {
+                    self->Enqueue(std::move(out));
+                });
+            },
+            [&] {
+                asio::post(m_strand, [self] { self->DisconnectOverBudget(); });
+            });
     }
     void Close() override {
-        asio::post(m_strand, [self = shared_from_this()] {
-            self->Enqueue(OutMsg{OutMsg::Kind::Close, {}, {}});
+        m_outbound.PostClose([&] {
+            asio::post(m_strand, [self = shared_from_this()] {
+                self->Enqueue(OutMsg{OutMsg::Kind::Close, {}, {}});
+            });
         });
     }
     const std::string &PeerIp() const override { return m_peer_ip; }
     void NotifyActivity() override {
-        asio::post(m_strand,
-                   [self = shared_from_this()] { self->ResetIdleTimer(); });
+        m_outbound.PostActivity([&](WsOutboundBudget::Activity activity) {
+            asio::post(m_strand, [self = shared_from_this(),
+                                  activity = std::move(activity)]() mutable {
+                activity.RunIfOpen([&] { self->ResetIdleTimer(); });
+            });
+        });
     }
 
     /** Runs on the connection's strand, with the upgrade request. */
