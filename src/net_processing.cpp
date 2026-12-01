@@ -2573,6 +2573,10 @@ void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex *> &vBlocks,
 void PeerManagerImpl::PushNodeVersion(const Config &config, CNode &pnode,
                                       const Peer &peer) {
     uint64_t my_services{peer.m_our_services};
+    if ((my_services & NODE_UTXO_SHARD) && m_chainman.m_options.defer_snapsync_tree &&
+        !m_chainman.CanAdvertiseFastSyncService()) {
+        my_services &= ~uint64_t(NODE_UTXO_SHARD);
+    }
     const int64_t nTime{
         TicksSinceEpoch<std::chrono::seconds>(NodeClock::now())};
     uint64_t nonce = pnode.GetLocalNonce();
