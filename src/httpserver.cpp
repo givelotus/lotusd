@@ -1997,6 +1997,9 @@ public:
         if (!m_ended && !m_closed) {
             m_ended = true;
             m_owner->Session().TunnelEnd(m_id);
+            // WriteSome waits for send-window space. End already causes it to
+            // return broken_pipe, so wake it even when no window update arrives.
+            m_tx_wait.cancel();
             m_owner->WakeWriter();
         }
     }
