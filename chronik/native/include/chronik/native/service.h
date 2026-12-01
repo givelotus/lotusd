@@ -33,6 +33,7 @@ struct ServiceParams {
     uint16_t default_port = 0;
     bool is_pause_allowed = false;
     std::chrono::seconds ws_ping_interval{45};
+    bool ws_outbound_budget{false};
     bool enable_cors = false;
     size_t max_subs = 10'000'000;
     size_t max_subs_per_ip = 75'000;

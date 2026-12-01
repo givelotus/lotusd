@@ -11,6 +11,7 @@
 #include <chronik/native/proto.h>
 #include <chronik/native/transport/beast_listener.h>
 #include <chronik/native/transport/query_pool.h>
+#include <chronik/native/transport/ws_outbound_budget.h>
 #include <chronik/native/ws.h>
 
 #include <boost/asio/co_spawn.hpp>
@@ -229,6 +230,40 @@ void WriteMsg(WsClient &ws, const std::string &msg) {
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(transport_tests)
+
+BOOST_AUTO_TEST_CASE(websocket_outbound_reservation_follows_the_owner) {
+    using Admission = WsOutboundBudget::Admission;
+    WsOutboundBudget::Limits limits{4, 8, 1, 10, 3};
+    auto ledger = std::make_shared<WsOutboundBudget::Ledger>(limits);
+    WsOutboundBudget first(ledger);
+    WsOutboundBudget sibling(ledger);
+    {
+        auto posted = first.Reserve(4, 4);
+        BOOST_REQUIRE(posted.admission == Admission::Accepted);
+        auto queued = std::move(posted.charge);
+        auto writing = std::move(queued);
+
+        BOOST_CHECK(first.Reserve(1, 1).admission == Admission::Rejected);
+        BOOST_CHECK(first.Reserve(1, 1).admission == Admission::Closed);
+        auto other_write = sibling.Reserve(4, 4);
+        BOOST_REQUIRE(other_write.admission == Admission::Accepted);
+
+        // Both owners together retain exactly ten bytes including terminators.
+        WsOutboundBudget another(ledger);
+        BOOST_CHECK(another.Reserve(1, 1).admission == Admission::Rejected);
+    }
+
+    // Dropping the actual out item releases both its session row and its
+    // aggregate charge. The rejected session stays closed.
+    BOOST_CHECK(first.Reserve(1, 1).admission == Admission::Closed);
+    auto next = sibling.Reserve(4, 4);
+    BOOST_CHECK(next.admission == Admission::Accepted);
+    sibling.Stop();
+    BOOST_CHECK(sibling.Reserve(1, 1).admission == Admission::Closed);
+
+    WsOutboundBudget disabled(false);
+    BOOST_CHECK(disabled.Reserve(5, 9).admission == Admission::Accepted);
+}
 
 BOOST_AUTO_TEST_CASE(http_routes_and_keep_alive) {
     Fixture fx;
@@ -482,6 +517,26 @@ BOOST_AUTO_TEST_CASE(websocket_echo_text_and_close) {
     BOOST_CHECK(ws->reason().code == websocket::close_code::normal);
     fx.counters->WaitClosed(2);
     BOOST_CHECK_EQUAL(fx.counters->closed.load(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(websocket_outbound_budget_preserves_fifo_and_close) {
+    auto opts = Fixture::DefaultOpts();
+    opts.ws_outbound_budget = true;
+    Fixture fx(opts);
+    asio::io_context ioc;
+    auto ws = ConnectWs(ioc, fx.port);
+    WriteMsg(*ws, "one");
+    WriteMsg(*ws, "two");
+    WriteMsg(*ws, "close");
+    BOOST_CHECK_EQUAL(ReadMsg(*ws), "one");
+    BOOST_CHECK_EQUAL(ReadMsg(*ws), "two");
+    beast::flat_buffer buffer;
+    beast::error_code ec;
+    ws->read(buffer, ec);
+    BOOST_CHECK(ec == websocket::error::closed);
+    BOOST_CHECK(ws->reason().code == websocket::close_code::normal);
+    fx.counters->WaitClosed(1);
+    BOOST_CHECK_EQUAL(fx.counters->closed.load(), 1);
 }
 
 BOOST_AUTO_TEST_CASE(websocket_ping_pong) {

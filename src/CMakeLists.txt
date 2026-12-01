@@ -750,6 +750,9 @@ add_library(server
 	walletpwa/rpc.cpp
 )
 
+target_include_directories(server PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../chronik/native/include"
+)
 target_link_libraries(server
 	bitcoinconsensus
 	lotus_v2_mdbx

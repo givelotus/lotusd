@@ -211,6 +211,7 @@ ParseChronikParams(const ArgsManager &args, const Config &config, bool fWipe) {
                                ? WS_PING_INTERVAL_REGTEST
                                : WS_PING_INTERVAL_DEFAULT;
     out.enable_cors = args.GetBoolArg("-chronikcors", false);
+    out.ws_outbound_budget = args.GetBoolArg("-chronikwsoutboundbudget", false);
     out.max_subs = static_cast<size_t>(max_subs);
     out.max_subs_per_ip = static_cast<size_t>(max_subs_per_ip);
     out.subscription_max_script_size =
@@ -232,6 +233,7 @@ bool Start(const ArgsManager &args, const Config &config,
         return InitError(ErrorString(params));
     }
     const CChainParams &chain_params = config.GetChainParams();
+    const bool ws_outbound_budget = params->ws_outbound_budget;
 
     // No registry work or host locks from callbacks. Chronik workers/listeners
     // drain before node metrics teardown; GetNodeMetrics also permits -metrics=0.
@@ -271,7 +273,7 @@ bool Start(const ArgsManager &args, const Config &config,
         g_host->Log(native::LogLevel::Debug, std::string(e.what()) + "\n");
         return InitError(Untranslated(e.what()));
     }
-    native::abc::RegisterInProcessHttp(g_service);
+    native::abc::RegisterInProcessHttp(g_service, ws_outbound_budget);
     native::abc::StartSubscriber(node, *g_host, g_service);
     return true;
 }

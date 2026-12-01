@@ -9,6 +9,7 @@
 #include <config/bitcoin-config.h>
 
 #include <chainparamsbase.h>
+#include <chronik/native/transport/ws_outbound_budget.h>
 #include <common/args.h>
 #include <compat/compat.h>
 #include <config.h>
@@ -80,6 +81,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -1028,17 +1030,29 @@ public:
     InProcessWsSession(Stream &stream, asio::any_io_executor ex,
                        std::shared_ptr<const ChronikInProcessHandlers> handlers)
         : m_ex(ex), m_ws(stream), m_timer(ex), m_wait(ex),
-          m_handlers(std::move(handlers)) {}
+          m_handlers(std::move(handlers)),
+          m_outbound(m_handlers->ws_outbound_budget) {}
 
     void SendBinary(std::string msg) override {
-        asio::post(m_ex, [self = this->shared_from_this(),
-                          msg = std::move(msg)]() mutable {
-            self->Enqueue(Out{Out::Kind::Binary, std::move(msg)});
+        using Admission = chronik::native::WsOutboundBudget::Admission;
+        auto reservation = m_outbound.Reserve(msg.size(), msg.capacity());
+        if (reservation.admission == Admission::Closed) {
+            return;
+        }
+        auto self = this->shared_from_this();
+        if (reservation.admission == Admission::Rejected) {
+            asio::post(m_ex, [self] { self->DisconnectOverBudget(); });
+            return;
+        }
+        asio::post(m_ex, [self, out = Out{Out::Kind::Binary,
+                                         std::move(reservation.charge),
+                                         std::move(msg)}]() mutable {
+            self->Enqueue(std::move(out));
         });
     }
     void Close() override {
         asio::post(m_ex, [self = this->shared_from_this()] {
-            self->Enqueue(Out{Out::Kind::Close, {}});
+            self->Enqueue(Out{Out::Kind::Close, {}, {}});
         });
     }
     void NotifyActivity() override {
@@ -1102,8 +1116,26 @@ public:
 private:
     struct Out {
         enum class Kind { Binary, Ping, Close } kind;
+        // Destroy the encoded owner before releasing its allowance.
+        chronik::native::WsOutboundBudget::Charge charge;
         std::string data;
     };
+
+    void DisconnectOverBudget() {
+        if (m_closed) {
+            return;
+        }
+        m_closed = true;
+        m_out.clear();
+        m_timer.cancel();
+        auto &transport = beast::get_lowest_layer(m_ws.next_layer());
+        if constexpr (requires { transport.AbortChronikWebSocket(); }) {
+            transport.AbortChronikWebSocket();
+        } else {
+            boost::system::error_code ignored;
+            transport.socket().close(ignored);
+        }
+    }
 
     asio::awaitable<void> ReadLoop() {
         while (true) {
@@ -1124,6 +1156,7 @@ private:
             }
         }
         m_closed = true;
+        m_outbound.Stop();
         m_out.clear();
         m_timer.cancel();
         boost::system::error_code ignored;
@@ -1143,7 +1176,10 @@ private:
                 // Cancelled by activity: re-arm
                 continue;
             }
-            Enqueue(Out{Out::Kind::Ping, m_handlers->ws_ping_payload});
+            if (!m_outbound.Enabled() || !m_ping_pending) {
+                m_ping_pending = true;
+                Enqueue(Out{Out::Kind::Ping, {}, m_handlers->ws_ping_payload});
+            }
         }
         m_pinging = false;
         m_wait.cancel();
@@ -1182,6 +1218,7 @@ private:
                     auto [pec] = co_await m_ws.async_ping(
                         payload, asio::as_tuple(asio::use_awaitable));
                     ec = pec;
+                    m_ping_pending = false;
                     break;
                 }
                 case Out::Kind::Close: {
@@ -1199,6 +1236,7 @@ private:
             }
         }
         if (m_closed) {
+            m_outbound.Stop();
             m_out.clear();
             m_timer.cancel();
             boost::system::error_code ignored;
@@ -1214,10 +1252,12 @@ private:
     //! Wakes Run when the writer or pinger finishes
     asio::steady_timer m_wait;
     std::shared_ptr<const ChronikInProcessHandlers> m_handlers;
+    chronik::native::WsOutboundBudget m_outbound;
     std::unique_ptr<InProcessWebSocketHandler> m_handler;
     std::deque<Out> m_out;
     bool m_writing{false};
     bool m_pinging{false};
+    bool m_ping_pending{false};
     bool m_closed{false};
 };
 
@@ -2004,6 +2044,16 @@ public:
             m_owner->WakeWriter();
         }
     }
+    /** End this stream immediately, waking operations waiting on either side. */
+    void AbortChronikWebSocket() {
+        if (m_closed) {
+            return;
+        }
+        StopReading();
+        OnClosed();
+        m_owner->Session().Reset(m_id, NGHTTP2_CANCEL);
+        m_owner->WakeWriter();
+    }
     /** Stop reading: the client's further bytes are discarded */
     void StopReading() {
         m_read_stopped = true;
@@ -2238,6 +2288,41 @@ bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
                          session.TunnelQueued(stream_id) == queued;
 
     // Always unwind the synthetic waiter, including on a regression.
+    tunnel->OnClosed();
+    io.restart();
+    io.poll();
+    return settled;
+}
+
+bool CheckH2TunnelAbortForTesting(http2::ServerSession &session,
+                                 int32_t stream_id) {
+    asio::io_context io;
+    auto tunnel = std::make_shared<H2Tunnel>(
+        std::make_shared<H2TunnelTestOwner>(session), stream_id,
+        io.get_executor());
+    tunnel->Accept(200, {});
+    session.TunnelSend(stream_id, std::string(H2Tunnel::MAX_QUEUED, 'q'));
+
+    bool read_done{false};
+    bool write_done{false};
+    std::array<char, 16> buffer{};
+    const std::string pending{"waiting"};
+    tunnel->async_read_some(
+        asio::buffer(buffer), [&](boost::system::error_code ec, size_t n) {
+            read_done = ec == asio::error::eof && n == 0;
+        });
+    tunnel->async_write_some(
+        asio::buffer(pending), [&](boost::system::error_code ec, size_t n) {
+            write_done = ec == asio::error::broken_pipe && n == 0;
+        });
+    io.poll();
+    const bool was_waiting = !read_done && !write_done;
+    tunnel->AbortChronikWebSocket();
+    io.restart();
+    io.poll();
+    const bool settled = was_waiting && read_done && write_done;
+
+    // Always unwind the synthetic waiters, including on a regression.
     tunnel->OnClosed();
     io.restart();
     io.poll();
