@@ -1034,31 +1034,32 @@ public:
           m_outbound(m_handlers->ws_outbound_budget) {}
 
     void SendBinary(std::string msg) override {
-        using Admission = chronik::native::WsOutboundBudget::Admission;
-        auto reservation = m_outbound.Reserve(msg.size(), msg.capacity());
-        if (reservation.admission == Admission::Closed) {
-            return;
-        }
         auto self = this->shared_from_this();
-        if (reservation.admission == Admission::Rejected) {
-            asio::post(m_ex, [self] { self->DisconnectOverBudget(); });
-            return;
-        }
-        asio::post(m_ex, [self, out = Out{Out::Kind::Binary,
-                                         std::move(reservation.charge),
-                                         std::move(msg)}]() mutable {
-            self->Enqueue(std::move(out));
-        });
+        m_outbound.PostBinary(
+            msg.size(), msg.capacity(),
+            [&](chronik::native::WsOutboundBudget::Charge charge) {
+                Out out{Out::Kind::Binary, std::move(charge), std::move(msg)};
+                asio::post(m_ex, [self, out = std::move(out)]() mutable {
+                    self->Enqueue(std::move(out));
+                });
+            },
+            [&] { asio::post(m_ex, [self] { self->DisconnectOverBudget(); }); });
     }
     void Close() override {
-        asio::post(m_ex, [self = this->shared_from_this()] {
-            self->Enqueue(Out{Out::Kind::Close, {}, {}});
+        m_outbound.PostClose([&] {
+            asio::post(m_ex, [self = this->shared_from_this()] {
+                self->Enqueue(Out{Out::Kind::Close, {}, {}});
+            });
         });
     }
     void NotifyActivity() override {
-        asio::post(m_ex, [self = this->shared_from_this()] {
-            self->m_timer.cancel();
-        });
+        m_outbound.PostActivity(
+            [&](chronik::native::WsOutboundBudget::Activity activity) {
+                asio::post(m_ex, [self = this->shared_from_this(),
+                                  activity = std::move(activity)]() mutable {
+                    activity.RunIfOpen([&] { self->m_timer.cancel(); });
+                });
+            });
     }
 
     asio::awaitable<void>
