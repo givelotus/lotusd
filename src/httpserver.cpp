@@ -2189,6 +2189,54 @@ private:
     std::string m_handshake;
 };
 
+bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
+                               int32_t stream_id) {
+    class Owner final : public H2TunnelOwner {
+    public:
+        explicit Owner(http2::ServerSession &session) : m_session(session) {}
+        http2::ServerSession &Session() override { return m_session; }
+        void WakeWriter() override {}
+
+    private:
+        http2::ServerSession &m_session;
+    };
+
+    asio::io_context io;
+    auto tunnel = std::make_shared<H2Tunnel>(
+        std::make_shared<Owner>(session), stream_id, io.get_executor());
+    tunnel->Accept(200, {});
+    session.TunnelSend(stream_id, std::string(H2Tunnel::MAX_QUEUED, 'q'));
+    const auto queued = session.TunnelQueued(stream_id);
+    if (queued != H2Tunnel::MAX_QUEUED) {
+        return false;
+    }
+
+    bool completed{false};
+    boost::system::error_code error;
+    size_t bytes{0};
+    const std::string pending{"waiting"};
+    tunnel->async_write_some(
+        asio::buffer(pending), [&](boost::system::error_code ec, size_t n) {
+            completed = true;
+            error = ec;
+            bytes = n;
+        });
+    io.poll();
+    const bool was_waiting = !completed;
+    tunnel->End();
+    io.restart();
+    io.poll();
+    const bool settled = was_waiting && completed && bytes == 0 &&
+                         error == asio::error::broken_pipe &&
+                         session.TunnelQueued(stream_id) == queued;
+
+    // Always unwind the synthetic waiter, including on a regression.
+    tunnel->OnClosed();
+    io.restart();
+    io.poll();
+    return settled;
+}
+
 /** Beast's close_socket() for H2Tunnel (e.g. on a WebSocket timeout) */
 inline void beast_close_socket(H2Tunnel &tunnel) {
     boost::system::error_code ignored;
