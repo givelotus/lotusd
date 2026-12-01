@@ -75,8 +75,13 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
         self.start_nodes()
         # Leave them unconnected, we'll use submitblock directly in this test
 
-    def restart_node(self, node_index, expected_tip):
+    def restart_node(self, node_index, expected_tip, block=None):
         """Start up a given node id, wait for the tip to reach the given block hash, and calculate the utxo hash.
+
+        A simulated crash can fire on the background snapshot-tree thread
+        between two submitblock calls, so the node may have died before the
+        block reached it. Given the block, submit it again; a node that
+        already has it answers "duplicate".
 
         Exceptions on startup should indicate node crash (due to -dbcrashratio), in which case we try again. Give up
         after 60 seconds. Returns the utxo hash of the given node."""
@@ -86,6 +91,8 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
             try:
                 # Any of these RPC calls could throw due to node crash
                 self.start_node(node_index)
+                if block is not None:
+                    self.nodes[node_index].submitblock(block)
                 self.nodes[node_index].waitforblock(expected_tip)
                 utxo_hash = self.nodes[node_index].gettxoutsetinfo()["hash_serialized"]
                 return utxo_hash
@@ -123,7 +130,13 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
                 f"node {node_index} submitblock raised OSError exception:"
                 f" errno={e.errno}"
             )
-            if e.errno in [errno.EPIPE, errno.ECONNREFUSED, errno.ECONNRESET]:
+            # macOS reports EINVAL when the retry writes to the dead socket.
+            if e.errno in [
+                errno.EPIPE,
+                errno.ECONNREFUSED,
+                errno.ECONNRESET,
+                errno.EINVAL,
+            ]:
                 # The node has likely crashed
                 return False
             else:
@@ -156,7 +169,7 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
                     # (change the exit code perhaps, and check that here?)
                     self.wait_for_node_exit(i, timeout=30)
                     self.log.debug(f"Restarting node {i} after block hash {block_hash}")
-                    nodei_utxo_hash = self.restart_node(i, block_hash)
+                    nodei_utxo_hash = self.restart_node(i, block_hash, block)
                     assert nodei_utxo_hash is not None
                     self.restart_counts[i] += 1
                 else:
