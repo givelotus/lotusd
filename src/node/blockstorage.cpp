@@ -22,9 +22,12 @@
 #include <undo.h>
 #include <util/batchpriority.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/signalinterrupt.h>
 #include <validation.h>
 
+#include <array>
+#include <cstdio>
 #include <map>
 #include <unordered_map>
 
@@ -1086,9 +1089,18 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
         return false;
     }
     hpos.nPos -= 8; // Seek back 8 bytes for meta header
-    AutoFile filein{OpenBlockFile(hpos, true)};
+    AutoFile filein{OpenBlockFile(FlatFilePos{hpos.nFile, 0}, true)};
     if (filein.IsNull()) {
         LogError("%s: OpenBlockFile failed for %s\n", __func__, pos.ToString());
+        return false;
+    }
+
+    // A buffered seek may already read part of the block. Read the metadata
+    // and payload explicitly because this stream is used for one block.
+    if (std::setvbuf(filein.Get(), nullptr, _IONBF, 0) != 0 ||
+        FileSeek64(filein.Get(), hpos.nPos, SEEK_SET) != 0) {
+        LogError("%s: Cannot position block file for %s\n", __func__,
+                 pos.ToString());
         return false;
     }
 
@@ -1096,7 +1108,9 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
         CMessageHeader::MessageMagic blk_start;
         unsigned int blk_size;
 
-        filein >> blk_start >> blk_size;
+        std::array<uint8_t, 8> metadata;
+        filein.read(MakeWritableByteSpan(metadata));
+        SpanReader{metadata} >> blk_start >> blk_size;
 
         if (blk_start != GetParams().DiskMagic()) {
             LogError("%s: Block magic mismatch for %s: %s versus expected %s\n",
