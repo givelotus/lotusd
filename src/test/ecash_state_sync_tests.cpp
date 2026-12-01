@@ -257,8 +257,8 @@ BOOST_AUTO_TEST_CASE(checkpoint_tree_replays_to_tip_and_recovers_recent_roots) {
     const auto keep_running = [] { return false; };
     std::vector<std::pair<BlockHash, Chainstate::FastSyncBlockState>> states;
     BOOST_REQUIRE_MESSAGE(Chainstate::BuildFastSyncCheckpoint(
-                              *handle, blockman, *checkpoint, *tip,
-                              keep_running, states, error), error);
+                              *handle, blockman, *checkpoint, *tip->pprev,
+                              keep_running, states, error, [tip] { return tip; }), error);
     BOOST_REQUIRE_EQUAL(states.size(), Chainstate::MAX_CACHED_FAST_SYNC_STATES + 1);
     {
         LOCK(cs_main);
@@ -331,4 +331,109 @@ BOOST_AUTO_TEST_CASE(reverse_peel_binds_exact_legacy_output_script) {
         lotus::v2::EmptyUtxoRoot(), parent, error));
     BOOST_CHECK(state.Root() == before);
 }
+BOOST_AUTO_TEST_SUITE_END()
+
+struct DeferredEcashTreeSetup : TestChain100Setup {
+    DeferredEcashTreeSetup()
+        : TestChain100Setup(ChainType::REGTEST,
+                            {"-defersnapsynctree=1", "-assumevalid=0",
+                             "-maxtipage=2147483647"}) {}
+};
+
+BOOST_FIXTURE_TEST_SUITE(ecash_deferred_tree_tests, DeferredEcashTreeSetup)
+
+BOOST_AUTO_TEST_CASE(serving_waits_for_verified_recent_history_and_rebuilds_after_disconnect) {
+    auto &manager = *m_node.chainman;
+    auto &active = manager.ActiveChainstate();
+    const auto keep_running = [] { return false; };
+    std::string error;
+    Chainstate::FastSyncBlockState fetched;
+    CBlockIndex *tip;
+    BlockStatus saved_status;
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(manager.AssumedValidBlock().IsNull());
+        BOOST_REQUIRE(active.UsesDeferredFastSyncTree());
+        tip = active.m_chain.Tip();
+        BOOST_CHECK(!active.GetFastSyncBlockState(tip->GetBlockHash()));
+        BOOST_CHECK(!active.ExportServableFastSyncBlockState(tip, fetched, error));
+        BOOST_CHECK(!manager.CanAdvertiseFastSyncService());
+        saved_status = tip->nStatus;
+        tip->nStatus = saved_status.withUndo(false);
+    }
+    BOOST_CHECK(manager.WarmDeferredFastSyncTree(keep_running));
+    BOOST_CHECK(!manager.CanAdvertiseFastSyncService());
+    {
+        LOCK(cs_main);
+        tip->nStatus = saved_status;
+    }
+    manager.m_blockman.m_importing = true;
+    BOOST_CHECK(!manager.WarmDeferredFastSyncTree(keep_running));
+    manager.m_blockman.m_importing = false;
+    BOOST_CHECK(!manager.CanAdvertiseFastSyncService());
+
+    int stop_checks{0};
+    BOOST_CHECK(manager.WarmDeferredFastSyncTree([&] { return ++stop_checks >= 3; }));
+    BOOST_CHECK(!manager.CanAdvertiseFastSyncService());
+
+    BOOST_CHECK(!manager.WarmDeferredFastSyncTree(keep_running));
+    BOOST_REQUIRE(manager.CanAdvertiseFastSyncService());
+    {
+        LOCK(cs_main);
+        const auto *oldest_parent =
+            tip->GetAncestor(tip->nHeight - int(Chainstate::MAX_CACHED_FAST_SYNC_STATES));
+        BOOST_REQUIRE(active.ExportServableFastSyncBlockState(oldest_parent, fetched, error));
+        BOOST_CHECK_EQUAL(fetched.height, oldest_parent->nHeight);
+        BOOST_CHECK(!active.ExportServableFastSyncBlockState(oldest_parent->pprev, fetched, error));
+    }
+
+    mineBlocks(1);
+    BOOST_CHECK(manager.CanAdvertiseFastSyncService());
+    {
+        LOCK(cs_main);
+        tip = active.m_chain.Tip();
+        BOOST_REQUIRE(active.ExportServableFastSyncBlockState(tip, fetched, error));
+        BOOST_CHECK_EQUAL(fetched.height, tip->nHeight);
+    }
+    BlockValidationState invalidation;
+    BOOST_REQUIRE(active.InvalidateBlock(invalidation, tip));
+    BOOST_CHECK(!manager.CanAdvertiseFastSyncService());
+    BOOST_CHECK(!manager.WarmDeferredFastSyncTree(keep_running));
+    BOOST_CHECK(manager.CanAdvertiseFastSyncService());
+}
+
+BOOST_AUTO_TEST_CASE(provisional_activation_still_requires_anchor_and_keeps_eager_state) {
+    auto &manager = *m_node.chainman;
+    auto &active = manager.ActiveChainstate();
+    const auto keep_running = [] { return false; };
+    BOOST_CHECK(!manager.WarmDeferredFastSyncTree(keep_running));
+    {
+        LOCK(cs_main);
+        auto *tip = active.m_chain.Tip();
+        Chainstate::FastSyncBlockState state;
+        std::string error;
+        BOOST_REQUIRE(active.ExportV2BlockStateCoinsAndMonetary(tip, state, error));
+        lotus::v2::Hash id;
+        std::copy_n(tip->GetBlockHash().begin(), id.size(), id.begin());
+        lotus::v2::UtxoRootsMessage roots;
+        std::vector<lotus::v2::UtxoShardMessage> shards;
+        BOOST_REQUIRE(lotus::v2::ExportUtxoRootsForBlock(
+            state.utxo, id, tip->nHeight, state.monetary, roots, error));
+        BOOST_REQUIRE(lotus::v2::ExportAdaptiveUtxoShards(state.utxo, id, shards, error));
+        BOOST_CHECK(!active.ActivateVerifiedFastSyncPivot(tip, roots, shards, error));
+        active.SetFastSyncStateAnchor(tip->GetBlockHash(), state.utxo_root);
+        BOOST_REQUIRE_MESSAGE(active.ActivateVerifiedFastSyncPivot(tip, roots, shards, error), error);
+        BOOST_CHECK(active.IsFastSyncActive());
+        BOOST_CHECK(!active.UsesDeferredFastSyncTree());
+        BOOST_REQUIRE(active.ExportServableFastSyncBlockState(tip, state, error));
+        BOOST_REQUIRE(active.CoinsDB().GetFastSyncSnapshot());
+    }
+    BOOST_CHECK(!manager.WarmDeferredFastSyncTree(keep_running));
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(active.IsFastSyncActive());
+        BOOST_CHECK(!active.DeferredFastSyncTreeReady());
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
