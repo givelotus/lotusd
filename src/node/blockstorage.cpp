@@ -1097,8 +1097,9 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
 
     // A buffered seek may already read part of the block. Read the metadata
     // and payload explicitly because this stream is used for one block.
-    if (std::setvbuf(filein.Get(), nullptr, _IONBF, 0) != 0 ||
-        FileSeek64(filein.Get(), hpos.nPos, SEEK_SET) != 0) {
+    // Keep the stream's default buffering if unbuffered mode is unavailable.
+    (void)std::setvbuf(filein.Get(), nullptr, _IONBF, 0);
+    if (FileSeek64(filein.Get(), hpos.nPos, SEEK_SET) != 0) {
         LogError("%s: Cannot position block file for %s\n", __func__,
                  pos.ToString());
         return false;
