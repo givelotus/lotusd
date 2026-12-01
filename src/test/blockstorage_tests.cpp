@@ -5,12 +5,16 @@
 #include <chainparams.h>
 #include <config.h>
 #include <node/blockstorage.h>
+#include <streams.h>
 #include <undo.h>
 #include <validation.h>
 
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <cstdint>
+#include <vector>
 
 using node::BlockManager;
 
@@ -36,6 +40,31 @@ static void CheckReadTxUndo(const BlockManager &blockman, FlatFilePos pos,
         BOOST_CHECK_EQUAL(actualCoin.GetHeight(), expectedCoin.GetHeight());
         BOOST_CHECK_EQUAL(actualCoin.IsCoinBase(), expectedCoin.IsCoinBase());
     }
+}
+
+BOOST_AUTO_TEST_CASE(read_raw_block_record_boundaries) {
+    const BlockManager &blockman = Assert(m_node.chainman)->m_blockman;
+    const auto disk_magic = blockman.GetParams().DiskMagic();
+    const std::vector<uint8_t> first{0x11, 0x22, 0x33};
+    const std::vector<uint8_t> second{0x44, 0x55, 0x66, 0x77, 0x88};
+    constexpr int file_number = 42;
+    constexpr auto header_size = node::BLOCK_SERIALIZATION_HEADER_SIZE;
+
+    // Use a separate file from the fixture's mined blocks.
+    AutoFile file{blockman.OpenBlockFile({file_number, 0})};
+    BOOST_REQUIRE(!file.IsNull());
+    file << disk_magic << static_cast<uint32_t>(first.size());
+    file.write(MakeByteSpan(first));
+    file << disk_magic << static_cast<uint32_t>(second.size());
+    file.write(MakeByteSpan(second));
+    BOOST_REQUIRE_EQUAL(file.fclose(), 0);
+
+    std::vector<uint8_t> payload;
+    BOOST_REQUIRE(blockman.ReadRawBlock(
+        payload, {file_number, 2 * header_size + first.size()}));
+    BOOST_CHECK(payload == second);
+    BOOST_REQUIRE(blockman.ReadRawBlock(payload, {file_number, header_size}));
+    BOOST_CHECK(payload == first);
 }
 
 BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
