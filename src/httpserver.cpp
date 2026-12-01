@@ -62,6 +62,7 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/beast/core.hpp>
+#include <boost/beast/core/buffers_prefix.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
@@ -1923,8 +1924,8 @@ public:
  * it. Only used on the connection's strand.
  *
  * Flow control follows delivery: the client's window is reopened only by
- * what a read hands out, and writes wait while more than MAX_QUEUED bytes
- * are waiting for the client's window.
+ * what a read hands out, and writes wait once MAX_QUEUED bytes are pending.
+ * A write reports the prefix accepted into the remaining queue space.
  *
  * Beast's server handshake (async_accept) needs an HTTP/1.1 upgrade request
  * and writes a 101 response. Until the tunnel is accepted, writes are
@@ -2031,7 +2032,8 @@ public:
     auto async_write_some(const ConstBuffers &buffers, Token &&token) {
         return Launch(
             [self = shared_from_this(),
-             data = beast::buffers_to_string(buffers)]() mutable {
+             data = beast::buffers_to_string(
+                 beast::buffers_prefix(MAX_QUEUED, buffers))]() mutable {
                 return self->WriteSome(std::move(data));
             },
             std::forward<Token>(token));
@@ -2113,13 +2115,13 @@ private:
     }
 
     asio::awaitable<Result> WriteSome(std::string data) {
-        const size_t n{data.size()};
         if (m_capturing) {
             Capture(data);
-            co_return Result{{}, n};
+            co_return Result{{}, data.size()};
         }
+        size_t queued{0};
         while (!m_closed && !m_ended &&
-               m_owner->Session().TunnelQueued(m_id) >= MAX_QUEUED) {
+               (queued = m_owner->Session().TunnelQueued(m_id)) >= MAX_QUEUED) {
             m_tx_wait.expires_at(asio::steady_timer::time_point::max());
             co_await m_tx_wait.async_wait(asio::as_tuple(asio::use_awaitable));
             if (co_await Cancelled()) {
@@ -2129,7 +2131,8 @@ private:
         if (m_closed || m_ended) {
             co_return Result{asio::error::broken_pipe, 0};
         }
-        m_owner->Session().TunnelSend(m_id, data);
+        const size_t n{std::min(data.size(), MAX_QUEUED - queued)};
+        m_owner->Session().TunnelSend(m_id, std::string_view(data).substr(0, n));
         m_owner->WakeWriter();
         co_return Result{{}, n};
     }
@@ -2189,21 +2192,25 @@ private:
     std::string m_handshake;
 };
 
+namespace {
+class H2TunnelTestOwner final : public H2TunnelOwner {
+public:
+    explicit H2TunnelTestOwner(http2::ServerSession &session)
+        : m_session(session) {}
+    http2::ServerSession &Session() override { return m_session; }
+    void WakeWriter() override {}
+
+private:
+    http2::ServerSession &m_session;
+};
+} // namespace
+
 bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
                                int32_t stream_id) {
-    class Owner final : public H2TunnelOwner {
-    public:
-        explicit Owner(http2::ServerSession &session) : m_session(session) {}
-        http2::ServerSession &Session() override { return m_session; }
-        void WakeWriter() override {}
-
-    private:
-        http2::ServerSession &m_session;
-    };
-
     asio::io_context io;
     auto tunnel = std::make_shared<H2Tunnel>(
-        std::make_shared<Owner>(session), stream_id, io.get_executor());
+        std::make_shared<H2TunnelTestOwner>(session), stream_id,
+        io.get_executor());
     tunnel->Accept(200, {});
     session.TunnelSend(stream_id, std::string(H2Tunnel::MAX_QUEUED, 'q'));
     const auto queued = session.TunnelQueued(stream_id);
@@ -2235,6 +2242,43 @@ bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
     io.restart();
     io.poll();
     return settled;
+}
+
+bool CheckH2TunnelShortWritesForTesting(
+    http2::ServerSession &session, int32_t stream_id,
+    std::string_view initial, std::string_view payload,
+    const std::function<void()> &drain) {
+    asio::io_context io;
+    auto tunnel = std::make_shared<H2Tunnel>(
+        std::make_shared<H2TunnelTestOwner>(session), stream_id,
+        io.get_executor());
+    tunnel->Accept(200, {});
+    session.TunnelSend(stream_id, initial);
+
+    bool completed{false};
+    boost::system::error_code error;
+    size_t bytes{0};
+    asio::async_write(
+        *tunnel, asio::const_buffer(payload.data(), payload.size()),
+        [&](boost::system::error_code ec, size_t n) {
+            completed = true;
+            error = ec;
+            bytes = n;
+        });
+    io.poll();
+    const bool first_chunk_bounded =
+        !completed && session.TunnelQueued(stream_id) == H2Tunnel::MAX_QUEUED;
+    drain();
+    tunnel->OnWritable();
+    io.restart();
+    io.poll();
+    const bool complete_and_bounded =
+        completed && !error && bytes == payload.size() &&
+        session.TunnelQueued(stream_id) <= H2Tunnel::MAX_QUEUED;
+    tunnel->End();
+    io.restart();
+    io.poll();
+    return first_chunk_bounded && complete_and_bounded;
 }
 
 /** Beast's close_socket() for H2Tunnel (e.g. on a WebSocket timeout) */

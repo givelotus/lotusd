@@ -753,6 +753,33 @@ BOOST_AUTO_TEST_CASE(tunnel_end_wakes_pending_write_and_preserves_sibling) {
     BOOST_CHECK(client.replies[sibling_id].closed);
 }
 
+BOOST_AUTO_TEST_CASE(tunnel_short_writes_preserve_the_complete_payload) {
+    http2::Limits limits;
+    limits.enable_connect_protocol = true;
+    TestServer server{limits};
+    TestClient client;
+    BOOST_REQUIRE(Pump(client, server));
+
+    OpenDataSource source;
+    const int32_t id{OpenTunnel(client, source, "/chronik/ws")};
+    BOOST_REQUIRE(Pump(client, server));
+    BOOST_REQUIRE_EQUAL(server.connects.size(), 1U);
+    BOOST_REQUIRE_EQUAL(server.connects.front().first, id);
+
+    const std::string initial{"already queued"};
+    const std::string payload{std::string(256 * 1024, 'q') + "ordinary tail"};
+    BOOST_CHECK(CheckH2TunnelShortWritesForTesting(
+        server.session, id, initial, payload,
+        [&] { BOOST_REQUIRE(Pump(client, server)); }));
+
+    source.end = true;
+    nghttp2_session_resume_data(client.Session(), id);
+    BOOST_REQUIRE(Pump(client, server));
+    BOOST_CHECK(client.replies[id].closed);
+    BOOST_CHECK_EQUAL(client.replies[id].error_code, NGHTTP2_NO_ERROR);
+    BOOST_CHECK_EQUAL(client.replies[id].body, initial + payload);
+}
+
 BOOST_AUTO_TEST_CASE(tunnel_flow_control_follows_consumption) {
     http2::Limits limits;
     limits.enable_connect_protocol = true;

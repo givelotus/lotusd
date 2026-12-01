@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -189,6 +190,12 @@ class ServerSession;
 /** Check graceful end with a pending write using an in-memory HTTP/2 tunnel. */
 bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
                                int32_t stream_id);
+
+/** Check an in-memory tunnel write spanning several bounded DATA chunks. */
+bool CheckH2TunnelShortWritesForTesting(
+    http2::ServerSession &session, int32_t stream_id,
+    std::string_view initial, std::string_view payload,
+    const std::function<void()> &drain);
 
 /**
  * In-flight HTTP request.
