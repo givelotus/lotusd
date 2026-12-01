@@ -62,6 +62,15 @@ public:
     void BatchWrite(CoinsViewCacheCursor &cursor,
                     const BlockHash &hashBlock) override;
     CCoinsViewCursor *Cursor() const override;
+    /**
+     * Visit ordinary chainstate coins from one pinned MDBX transaction at the
+     * expected block. Returns false for a stale/provisional checkpoint or when
+     * the visitor stops. Database or decoding failures throw dbwrapper_error.
+     * The visitor must only stage results and must not take cs_main.
+     */
+    static bool ScanCheckpoint(
+        DBBackgroundHandle &handle, const BlockHash &expected,
+        const std::function<bool(const COutPoint &, const Coin &)> &visit);
     void PrefetchOutpointsAsync(
         const std::vector<COutPoint> &outpoints) const override;
     /** Database keys of these coins (unsorted, in order). */
