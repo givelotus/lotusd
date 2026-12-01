@@ -141,6 +141,86 @@ BOOST_AUTO_TEST_CASE(snapshot_database_commit_and_failed_replacement_survive_reo
         BOOST_CHECK(db.GetBestBlock() == first);
     }
 }
+BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_pins_tip_and_coins) {
+    const DBParams params{.path = m_path_root / "checkpoint-scan",
+                          .cache_bytes = 1 << 20, .memory_only = true,
+                          .wipe_data = false, .obfuscate = true};
+    const BlockHash first{uint256{201}}, second{uint256{202}};
+    const uint256 root{203};
+    const COutPoint a{TxId(uint256{204}), 0}, b{TxId(uint256{205}), 0};
+    const COutPoint c{TxId(uint256{206}), 0};
+    const Coin coin{CTxOut(10 * SATOSHI, CScript() << OP_TRUE), 1, false};
+    CCoinsViewDB db(params, {});
+    const auto handle = db.GetBackgroundHandle();
+    db.InstallFastSyncSnapshot(first, root, {{a, coin}, {b, coin}});
+
+    const auto unexpected = [](const COutPoint &, const Coin &) {
+        BOOST_ERROR("checkpoint visitor ran unexpectedly");
+        return false;
+    };
+    BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, unexpected));
+    db.ClearFastSyncSnapshot();
+    BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, second, unexpected));
+
+    size_t calls{0};
+    BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(
+        *handle, first, [&](const COutPoint &, const Coin &) {
+            ++calls;
+            return false;
+        }));
+    BOOST_CHECK_EQUAL(calls, 1);
+
+    std::vector<COutPoint> visited;
+    BOOST_REQUIRE(CCoinsViewDB::ScanCheckpoint(
+        *handle, first, [&](const COutPoint &outpoint, const Coin &entry) {
+            BOOST_CHECK(entry.GetTxOut() == coin.GetTxOut());
+            if (visited.empty()) {
+                db.InstallFastSyncSnapshot(second, root, {{c, coin}});
+                db.ClearFastSyncSnapshot();
+            }
+            visited.push_back(outpoint);
+            return true;
+        }));
+    BOOST_REQUIRE_EQUAL(visited.size(), 2);
+    BOOST_CHECK((visited[0] == a && visited[1] == b) ||
+                (visited[0] == b && visited[1] == a));
+    BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, unexpected));
+    BOOST_CHECK(db.GetBestBlock() == second);
+    BOOST_REQUIRE(db.GetCoin(c));
+}
+
+BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_rejects_malformed_values_and_transition) {
+    const DBParams params{.path = m_path_root / "checkpoint-malformed",
+                          .cache_bytes = 1 << 20, .memory_only = true,
+                          .wipe_data = false, .obfuscate = true};
+    const BlockHash first{uint256{301}};
+    CDBWrapper db(params);
+    const auto handle = db.GetBackgroundHandle();
+    db.Write(uint8_t{'B'}, first);
+    db.Write(uint8_t{'H'}, std::vector<BlockHash>{first, BlockHash{}});
+    const auto visit = [](const COutPoint &, const Coin &) {
+        BOOST_ERROR("checkpoint visitor ran unexpectedly");
+        return false;
+    };
+    BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
+    db.Erase(uint8_t{'H'});
+    BOOST_CHECK(CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
+
+    // A coin key without its outpoint.
+    db.Write(uint8_t{'C'}, uint8_t{0});
+    BOOST_CHECK_THROW(CCoinsViewDB::ScanCheckpoint(*handle, first, visit),
+                      dbwrapper_error);
+    db.Erase(uint8_t{'C'});
+
+    // A well-formed key with a deliberately truncated coin value.
+    // Index zero occupies the single byte 0 in the coin key's VARINT.
+    const auto coin_key = std::make_pair(
+        uint8_t{'C'}, std::make_pair(TxId(uint256{302}), uint8_t{0}));
+    db.Write(coin_key, uint8_t{0});
+    BOOST_CHECK_THROW(CCoinsViewDB::ScanCheckpoint(*handle, first, visit),
+                      dbwrapper_error);
+}
+
 BOOST_AUTO_TEST_CASE(reverse_cache_is_not_an_authenticated_parent_anchor) {
     LOCK(cs_main);
     auto &active = m_node.chainman->ActiveChainstate();
