@@ -753,6 +753,36 @@ BOOST_AUTO_TEST_CASE(tunnel_end_wakes_pending_write_and_preserves_sibling) {
     BOOST_CHECK(client.replies[sibling_id].closed);
 }
 
+BOOST_AUTO_TEST_CASE(tunnel_abort_wakes_pending_io_and_preserves_sibling) {
+    http2::Limits limits;
+    limits.enable_connect_protocol = true;
+    TestServer server{limits};
+    TestClient client;
+    BOOST_REQUIRE(Pump(client, server));
+
+    OpenDataSource source;
+    const int32_t tunnel_id{OpenTunnel(client, source, "/chronik/ws")};
+    const int32_t sibling_id{client.Request(Get("/livez"))};
+    BOOST_REQUIRE(Pump(client, server));
+    BOOST_REQUIRE_EQUAL(server.connects.size(), 1U);
+    BOOST_REQUIRE_EQUAL(server.connects.front().first, tunnel_id);
+    BOOST_REQUIRE_EQUAL(server.requests.size(), 1U);
+    BOOST_REQUIRE_EQUAL(server.requests.front().id, sibling_id);
+
+    BOOST_CHECK(CheckH2TunnelAbortForTesting(server.session, tunnel_id));
+    http::response<http::string_body> sibling{http::status::ok, 11};
+    sibling.body() = "live";
+    sibling.prepare_payload();
+    BOOST_REQUIRE(server.session.SubmitResponse(sibling_id, std::move(sibling)));
+    BOOST_REQUIRE(Pump(client, server));
+
+    BOOST_CHECK(client.replies[tunnel_id].closed);
+    BOOST_CHECK_EQUAL(client.replies[tunnel_id].error_code, NGHTTP2_CANCEL);
+    BOOST_CHECK_EQUAL(client.replies[sibling_id].status(), 200);
+    BOOST_CHECK_EQUAL(client.replies[sibling_id].body, "live");
+    BOOST_CHECK(client.replies[sibling_id].closed);
+}
+
 BOOST_AUTO_TEST_CASE(tunnel_short_writes_preserve_the_complete_payload) {
     http2::Limits limits;
     limits.enable_connect_protocol = true;
