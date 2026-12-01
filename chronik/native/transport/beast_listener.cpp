@@ -11,6 +11,7 @@
 #include <chronik/native/error.h>
 #include <chronik/native/transport/beast_listener.h>
 #include <chronik/native/transport/query_pool.h>
+#include <chronik/native/transport/ws_outbound_budget.h>
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -103,18 +104,30 @@ public:
           m_strand(stream.get_executor()),
           m_ws(std::move(stream)), m_timer(m_strand),
           m_handler_strand(m_listener->pool.MakeStrand()),
-          m_peer_ip(std::move(peer_ip)) {}
+          m_peer_ip(std::move(peer_ip)),
+          m_outbound(m_listener->opts.ws_outbound_budget) {}
 
     // ---- WsSession ----
     void SendBinary(Bytes msg) override {
-        asio::post(m_strand, [self = shared_from_this(),
-                              msg = std::move(msg)]() mutable {
-            self->Enqueue(OutMsg{OutMsg::Kind::Binary, std::move(msg)});
+        using Admission = WsOutboundBudget::Admission;
+        auto reservation = m_outbound.Reserve(msg.size(), msg.capacity());
+        if (reservation.admission == Admission::Closed) {
+            return;
+        }
+        auto self = shared_from_this();
+        if (reservation.admission == Admission::Rejected) {
+            asio::post(m_strand, [self] { self->DisconnectOverBudget(); });
+            return;
+        }
+        asio::post(m_strand, [self, out = OutMsg{OutMsg::Kind::Binary,
+                                               std::move(reservation.charge),
+                                               std::move(msg)}]() mutable {
+            self->Enqueue(std::move(out));
         });
     }
     void Close() override {
         asio::post(m_strand, [self = shared_from_this()] {
-            self->Enqueue(OutMsg{OutMsg::Kind::Close, {}});
+            self->Enqueue(OutMsg{OutMsg::Kind::Close, {}, {}});
         });
     }
     const std::string &PeerIp() const override { return m_peer_ip; }
@@ -169,6 +182,7 @@ public:
 
     /** Thread-safe: notify the handler and close the socket (Stop()). */
     void ForceClose() {
+        m_outbound.Stop();
         NotifyClosed();
         asio::post(m_strand, [self = shared_from_this()] {
             beast::error_code ec;
@@ -180,8 +194,21 @@ public:
 private:
     struct OutMsg {
         enum class Kind { Binary, Ping, Close } kind;
+        // Destroy the encoded owner before releasing its allowance.
+        WsOutboundBudget::Charge charge;
         Bytes data;
     };
+
+    void DisconnectOverBudget() {
+        if (m_closed) {
+            return;
+        }
+        m_closed = true;
+        m_out.clear();
+        m_timer.cancel();
+        beast::error_code ignored;
+        beast::get_lowest_layer(m_ws).socket().close(ignored);
+    }
 
     asio::awaitable<void> ReadLoop() {
         auto self = shared_from_this();
@@ -212,6 +239,7 @@ private:
             }
         }
         m_closed = true;
+        m_outbound.Stop();
         m_out.clear();
         m_timer.cancel();
         NotifyClosed();
@@ -229,10 +257,13 @@ private:
                 // Cancelled by activity: re-arm
                 continue;
             }
-            Enqueue(OutMsg{OutMsg::Kind::Ping,
-                           Bytes(WS_PING_PAYLOAD,
-                                 WS_PING_PAYLOAD +
-                                     std::strlen(WS_PING_PAYLOAD))});
+            if (!m_outbound.Enabled() || !m_ping_pending) {
+                m_ping_pending = true;
+                Enqueue(OutMsg{OutMsg::Kind::Ping, {},
+                               Bytes(WS_PING_PAYLOAD,
+                                     WS_PING_PAYLOAD +
+                                         std::strlen(WS_PING_PAYLOAD))});
+            }
         }
     }
 
@@ -271,6 +302,7 @@ private:
                         msg.data.size());
                     auto [pec] = co_await m_ws.async_ping(payload, use_nothrow);
                     ec = pec;
+                    m_ping_pending = false;
                     break;
                 }
                 case OutMsg::Kind::Close: {
@@ -291,6 +323,7 @@ private:
         }
         m_writing = false;
         if (m_closed) {
+            m_outbound.Stop();
             m_out.clear();
             m_timer.cancel();
         }
@@ -314,9 +347,11 @@ private:
     asio::steady_timer m_timer;
     asio::strand<QueryPool::executor_type> m_handler_strand;
     std::string m_peer_ip;
+    WsOutboundBudget m_outbound;
     std::unique_ptr<WsHandler> m_handler; // only touched on m_handler_strand
     std::deque<OutMsg> m_out;
     bool m_writing = false;
+    bool m_ping_pending = false;
     bool m_closed = false;
     std::atomic<bool> m_closed_notified{false};
 };

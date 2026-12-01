@@ -191,6 +191,10 @@ class ServerSession;
 bool CheckH2TunnelEndForTesting(http2::ServerSession &session,
                                int32_t stream_id);
 
+/** Check stream-local abort with pending I/O using an in-memory tunnel. */
+bool CheckH2TunnelAbortForTesting(http2::ServerSession &session,
+                                 int32_t stream_id);
+
 /** Check an in-memory tunnel write spanning several bounded DATA chunks. */
 bool CheckH2TunnelShortWritesForTesting(
     http2::ServerSession &session, int32_t stream_id,
@@ -413,6 +417,7 @@ struct ChronikInProcessHandlers {
     std::chrono::milliseconds ws_ping_interval{std::chrono::seconds{45}};
     std::string ws_ping_payload;
     size_t ws_max_message_size{20000};
+    bool ws_outbound_budget{false};
 };
 
 /**
