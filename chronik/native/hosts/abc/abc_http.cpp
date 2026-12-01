@@ -151,7 +151,8 @@ bool g_registered = false;
 
 } // namespace
 
-void RegisterInProcessHttp(std::shared_ptr<Service> service) {
+void RegisterInProcessHttp(std::shared_ptr<Service> service,
+                           bool ws_outbound_budget) {
     auto handlers = std::make_shared<ChronikInProcessHandlers>();
     handlers->http = [service](InProcessHTTPRequest req,
                                std::function<void(InProcessHTTPResponse)>
@@ -175,6 +176,7 @@ void RegisterInProcessHttp(std::shared_ptr<Service> service) {
     handlers->ws_ping_interval = service->WsPingInterval();
     handlers->ws_ping_payload = WS_PING_PAYLOAD;
     handlers->ws_max_message_size = 20'000;
+    handlers->ws_outbound_budget = ws_outbound_budget;
     {
         std::lock_guard lock(g_mutex);
         g_registered = true;
