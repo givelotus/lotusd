@@ -84,6 +84,8 @@ struct NodeContext {
     std::unique_ptr<ValidationSignals> validation_signals;
     std::atomic<int> exit_status{EXIT_SUCCESS};
     std::thread background_init_thread;
+    std::atomic<bool> stop_deferred_snapsync{false};
+    std::thread deferred_snapsync_thread;
 
     std::unique_ptr<avalanche::Processor> avalanche;
 

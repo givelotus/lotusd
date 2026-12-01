@@ -3424,6 +3424,17 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
     return flags;
 }
 
+static bool IsBIP30Repeat(const CBlockIndex &index) {
+    return (index.nHeight == 91842 &&
+            index.GetBlockHash() ==
+                uint256S("0x00000000000a4d0a398161ffc163c503763"
+                         "b1f4360639393e0e4c8e300e0caec")) ||
+           (index.nHeight == 91880 &&
+            index.GetBlockHash() ==
+                uint256S("0x00000000000743f190a18c5577a3c2d2a1f"
+                         "610ae9601ac046a38084ccb7cd721"));
+}
+
 /**
  * Apply the effects of this block (with given index) on the UTXO set
  * represented by coins. Validity checks that depend on the UTXO set are also
@@ -3557,14 +3568,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // chain is irreversibly beyond that time it is applied to all blocks
     // except the two in the chain that violate it. This prevents exploiting
     // the issue against nodes during their initial block download.
-    bool fEnforceBIP30 = !((pindex->nHeight == 91842 &&
-                            pindex->GetBlockHash() ==
-                                uint256S("0x00000000000a4d0a398161ffc163c503763"
-                                         "b1f4360639393e0e4c8e300e0caec")) ||
-                           (pindex->nHeight == 91880 &&
-                            pindex->GetBlockHash() ==
-                                uint256S("0x00000000000743f190a18c5577a3c2d2a1f"
-                                         "610ae9601ac046a38084ccb7cd721")));
+    bool fEnforceBIP30 = !IsBIP30Repeat(*pindex);
 
     // Once BIP34 activated it was not possible to create new duplicate
     // coinbases and thus other than starting with the 2 existing duplicate
@@ -7092,6 +7096,8 @@ bool Chainstate::LoadChainTip() {
             return false;
         }
         SetFastSyncStateAnchor(saved->first, state.utxo_root);
+        ++m_deferred_fast_sync_generation;
+        m_deferred_fast_sync_published = false;
         m_reverse_peel_smt_root = state.smt_root;
         m_reverse_peel_utxo = std::move(state.utxo);
         m_earliest_verified_block = pivot;
@@ -9707,6 +9713,116 @@ lotus::v2::Hash ComputeGenesisUtxoRoot(const CBlock &) {
     return lotus::v2::EmptyUtxoRoot();
 }
 
+void ApplyCompatibilitySmtDelta(
+    std::shared_ptr<const lotus::v2::SmtNode> &smt_root,
+    const CBlock &block, uint64_t height) {
+    std::unordered_map<COutPoint, lotus::v2::Coin, SaltedOutpointHasher>
+        created_in_block;
+    std::vector<COutPoint> created_order;
+    std::unordered_set<COutPoint, SaltedOutpointHasher> spent_in_block;
+    std::vector<lotus::v2::Outpoint> net_erased;
+
+    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
+        const CTransaction &tx = *block.vtx[tx_i];
+        const TxId txid = tx.GetId();
+        for (size_t out_i = 0; out_i < tx.vout.size(); ++out_i) {
+            if (tx.vout[out_i].scriptPubKey.IsUnspendable()) {
+                continue;
+            }
+            const COutPoint outpoint(txid, static_cast<uint32_t>(out_i));
+            lotus::v2::Coin v2_c{};
+            v2_c.outpoint = OutPointToV2Outpoint(outpoint);
+            v2_c.creation_height = height;
+            v2_c.coinbase = tx.IsCoinBase();
+            v2_c.creation_parent_mtp = 0;
+            v2_c.output = lotus::v2::LegacyStateOutput(tx.vout[out_i]);
+            created_in_block.emplace(outpoint, std::move(v2_c));
+            created_order.push_back(outpoint);
+        }
+    }
+
+    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
+        const CTransaction &tx = *block.vtx[tx_i];
+        for (const CTxIn &txin : tx.vin) {
+            spent_in_block.insert(txin.prevout);
+            if (created_in_block.find(txin.prevout) == created_in_block.end()) {
+                net_erased.push_back(OutPointToV2Outpoint(txin.prevout));
+            }
+        }
+    }
+
+    std::vector<lotus::v2::Coin> net_inserted;
+    net_inserted.reserve(created_order.size());
+    for (const COutPoint &outpoint : created_order) {
+        if (spent_in_block.find(outpoint) == spent_in_block.end()) {
+            auto it = created_in_block.find(outpoint);
+            if (it != created_in_block.end()) {
+                net_inserted.push_back(std::move(it->second));
+            }
+        }
+    }
+
+    lotus::v2::SmtBatchUpdateParallel(smt_root, net_erased, net_inserted);
+}
+
+/** Private Coins view for canonical ABC undo against an immutable SMT root. */
+class CompatibilityUndoView final : public CCoinsView {
+public:
+    CompatibilityUndoView(std::shared_ptr<const lotus::v2::SmtNode> &root,
+                          const BlockHash &block, uint32_t parent_height)
+        : m_root(root), m_block(block), m_parent_height(parent_height) {}
+
+    std::optional<Coin> GetCoin(const COutPoint &outpoint) const override {
+        const auto coin = lotus::v2::SmtFind(m_root, OutPointToV2Outpoint(outpoint));
+        if (!coin) {
+            return std::nullopt;
+        }
+        return Coin(lotus::v2::LegacyTxOutput(coin->output),
+                    static_cast<uint32_t>(coin->creation_height), coin->coinbase);
+    }
+
+    BlockHash GetBestBlock() const override { return m_block; }
+
+    void BatchWrite(CoinsViewCacheCursor &cursor, const BlockHash &block) override {
+        std::vector<lotus::v2::Outpoint> erased;
+        std::vector<lotus::v2::Coin> inserted;
+        for (auto *entry = cursor.Begin(); entry != cursor.End();
+             entry = cursor.NextAndMaybeErase(*entry)) {
+            if (!entry->second.IsDirty()) {
+                continue;
+            }
+            const auto &coin = entry->second.coin;
+            if (coin.IsSpent()) {
+                erased.push_back(OutPointToV2Outpoint(entry->first));
+            } else {
+                auto converted = LegacyCoinToV2Coin(entry->first, coin);
+                lotus::v2::Hash leaf;
+                if (coin.GetHeight() == 0 || coin.GetHeight() > m_parent_height ||
+                    !lotus::v2::UtxoLeaf(converted, leaf)) {
+                    throw std::invalid_argument("invalid compatibility undo coin");
+                }
+                inserted.push_back(std::move(converted));
+            }
+        }
+        lotus::v2::SmtBatchUpdateParallel(m_root, erased, inserted);
+        m_block = block;
+    }
+
+private:
+    std::shared_ptr<const lotus::v2::SmtNode> &m_root;
+    BlockHash m_block;
+    const uint32_t m_parent_height;
+};
+
+bool ReadCompatibilityCheckpointBlock(const node::BlockManager &blockman,
+                                      const CBlockIndex &index, CBlock &block) {
+    if (!blockman.ReadBlock(block, index) || block.vtx.empty()) {
+        return false;
+    }
+    bool mutated{false};
+    return BlockMerkleRoot(block, &mutated) == block.hashMerkleRoot && !mutated;
+}
+
 } // namespace
 
 bool Chainstate::IsSnapSyncEnabled() const {
@@ -9753,7 +9869,8 @@ void Chainstate::CacheFastSyncBlockState(
 
     if (!already_present) {
         m_fast_sync_state_fifo.push_back(block_hash);
-        while (m_fast_sync_state_fifo.size() > MAX_CACHED_FAST_SYNC_STATES) {
+        const size_t capacity = MAX_CACHED_FAST_SYNC_STATES + UsesDeferredFastSyncTree();
+        while (m_fast_sync_state_fifo.size() > capacity) {
             const BlockHash oldest = m_fast_sync_state_fifo.front();
             m_fast_sync_state_fifo.pop_front();
             if (oldest != m_tip_smt_blockhash) {
@@ -9763,10 +9880,63 @@ void Chainstate::CacheFastSyncBlockState(
     }
 }
 
+bool Chainstate::UsesDeferredFastSyncTree() const {
+    AssertLockHeld(cs_main);
+    return m_chainman.m_options.defer_snapsync_tree && !m_from_snapshot_blockhash &&
+           !m_fast_sync_active && !m_fast_sync_pivot_base &&
+           this == &m_chainman.ActiveChainstate();
+}
+
+bool Chainstate::DeferredFastSyncTreeReady() const {
+    AssertLockHeld(cs_main);
+    const auto *index = m_chain.Tip();
+    if (!m_deferred_fast_sync_published || !index ||
+        m_tip_smt_blockhash != index->GetBlockHash()) {
+        return false;
+    }
+    for (size_t depth = 0; index && depth <= MAX_CACHED_FAST_SYNC_STATES;
+         ++depth, index = index->pprev) {
+        if (!m_fast_sync_block_states.contains(index->GetBlockHash())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Chainstate::ExportServableFastSyncBlockState(
+    const CBlockIndex *pindex, FastSyncBlockState &out_state, std::string &error) {
+    AssertLockHeld(cs_main);
+    if (!UsesDeferredFastSyncTree()) {
+        return ExportV2BlockStateCoinsAndMonetary(
+            pindex, out_state, error, /*populate_utxo_set=*/false);
+    }
+    if (!pindex || !m_chain.Contains(pindex) || !DeferredFastSyncTreeReady()) {
+        error = "deferred SnapSync tree is warming up";
+        return false;
+    }
+    const auto *cached = GetFastSyncBlockState(pindex->GetBlockHash());
+    if (!cached ||
+        m_chain.Height() - pindex->nHeight > int(MAX_CACHED_FAST_SYNC_STATES)) {
+        error = "requested block is outside deferred SnapSync history";
+        return false;
+    }
+    out_state = *cached;
+    error.clear();
+    return true;
+}
+
 void Chainstate::UpdateConnectedBlockSmtState(const CBlock &block,
                                               const CBlockIndex *pindex) {
     AssertLockHeld(::cs_main);
-    if (!pindex || !IsSnapSyncEnabled()) {
+    if (!pindex) {
+        return;
+    }
+    if (UsesDeferredFastSyncTree()) {
+        // VerifyDB also calls ConnectBlock using a temporary Coins view.
+        if (!m_deferred_fast_sync_published || pindex->pprev != m_chain.Tip()) {
+            return;
+        }
+    } else if (!IsSnapSyncEnabled()) {
         return;
     }
 
@@ -9792,53 +9962,7 @@ void Chainstate::UpdateConnectedBlockSmtState(const CBlock &block,
         return;
     }
 
-    std::unordered_map<COutPoint, lotus::v2::Coin, SaltedOutpointHasher>
-        created_in_block;
-    std::vector<COutPoint> created_order;
-    std::unordered_set<COutPoint, SaltedOutpointHasher> spent_in_block;
-    std::vector<lotus::v2::Outpoint> net_erased;
-
-    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
-        const CTransaction &tx = *block.vtx[tx_i];
-        const TxId txid = tx.GetId();
-        for (size_t out_i = 0; out_i < tx.vout.size(); ++out_i) {
-            if (tx.vout[out_i].scriptPubKey.IsUnspendable()) {
-                continue;
-            }
-            const COutPoint outpoint(txid, static_cast<uint32_t>(out_i));
-            lotus::v2::Coin v2_c{};
-            v2_c.outpoint = OutPointToV2Outpoint(outpoint);
-            v2_c.creation_height = static_cast<uint64_t>(pindex->nHeight);
-            v2_c.coinbase = tx.IsCoinBase();
-            v2_c.creation_parent_mtp = 0;
-            v2_c.output = lotus::v2::LegacyStateOutput(tx.vout[out_i]);
-            created_in_block.emplace(outpoint, std::move(v2_c));
-            created_order.push_back(outpoint);
-        }
-    }
-
-    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
-        const CTransaction &tx = *block.vtx[tx_i];
-        for (const CTxIn &txin : tx.vin) {
-            spent_in_block.insert(txin.prevout);
-            if (created_in_block.find(txin.prevout) == created_in_block.end()) {
-                net_erased.push_back(OutPointToV2Outpoint(txin.prevout));
-            }
-        }
-    }
-
-    std::vector<lotus::v2::Coin> net_inserted;
-    net_inserted.reserve(created_order.size());
-    for (const COutPoint &outpoint : created_order) {
-        if (spent_in_block.find(outpoint) == spent_in_block.end()) {
-            auto it = created_in_block.find(outpoint);
-            if (it != created_in_block.end()) {
-                net_inserted.push_back(std::move(it->second));
-            }
-        }
-    }
-
-    lotus::v2::SmtBatchUpdateParallel(smt_root, net_erased, net_inserted);
+    ApplyCompatibilitySmtDelta(smt_root, block, pindex->nHeight);
     const uint64_t height = static_cast<uint64_t>(pindex->nHeight);
     const lotus::v2::Hash utxo_root = lotus::v2::SmtRoot(smt_root);
     const lotus::v2::MonetaryState monetary =
@@ -9848,6 +9972,317 @@ void Chainstate::UpdateConnectedBlockSmtState(const CBlock &block,
     m_tip_smt_blockhash = pindex->GetBlockHash();
     CacheFastSyncBlockState(pindex->GetBlockHash(), std::move(smt_root),
                             monetary, utxo_root, height);
+}
+
+bool Chainstate::BuildFastSyncCheckpoint(
+    DBBackgroundHandle &handle, const node::BlockManager &blockman,
+    const CBlockIndex &checkpoint, const CBlockIndex &target,
+    const std::function<bool()> &stop,
+    std::vector<std::pair<BlockHash, FastSyncBlockState>> &states,
+    std::string &error,
+    const std::function<const CBlockIndex *()> &select_target,
+    FastSyncBuildTimings *timings) {
+    AssertLockNotHeld(cs_main);
+    constexpr size_t COIN_BATCH_SIZE{4096};
+    const auto in_range = [&](const CBlockIndex &tip) {
+        const int64_t distance = int64_t(tip.nHeight) - checkpoint.nHeight;
+        return checkpoint.nHeight >= 0 && distance >= 0 &&
+               distance <= int(MAX_CACHED_FAST_SYNC_STATES) &&
+               tip.GetAncestor(checkpoint.nHeight) == &checkpoint;
+    };
+    if (!in_range(target)) {
+        error = "checkpoint is not within the catch-up range";
+        return false;
+    }
+
+    std::vector<std::pair<BlockHash, FastSyncBlockState>> staged;
+    staged.reserve(MAX_CACHED_FAST_SYNC_STATES + 1);
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    try {
+        std::vector<lotus::v2::Coin> batch;
+        batch.reserve(COIN_BATCH_SIZE);
+        FastSyncBuildTimings measured;
+        const auto flush_batch = [&] {
+            const auto started = SteadyClock::now();
+            const size_t before = root ? root->count : 0;
+            lotus::v2::SmtBatchUpdateParallel(root, {}, batch);
+            const size_t after = root ? root->count : 0;
+            if (after != before + batch.size()) {
+                throw std::invalid_argument("invalid or duplicate checkpoint coin");
+            }
+            batch.clear();
+            measured.build += SteadyClock::now() - started;
+        };
+        const auto scan_started = SteadyClock::now();
+        if (stop() || !CCoinsViewDB::ScanCheckpoint(
+                handle, checkpoint.GetBlockHash(),
+                [&](const COutPoint &outpoint, const Coin &coin) {
+                    if (batch.empty() && stop()) {
+                        return false;
+                    }
+                    if (coin.GetHeight() == 0 ||
+                        coin.GetHeight() > uint32_t(checkpoint.nHeight)) {
+                        throw std::invalid_argument("invalid checkpoint coin height");
+                    }
+                    batch.push_back(LegacyCoinToV2Coin(outpoint, coin));
+                    if (batch.size() == COIN_BATCH_SIZE) {
+                        flush_batch();
+                    }
+                    return true;
+                })) {
+            error = "checkpoint is stale, unavailable or interrupted";
+            return false;
+        }
+        flush_batch();
+        measured.scan = SteadyClock::now() - scan_started - measured.build;
+        const auto checkpoint_root = lotus::v2::SmtRoot(root);
+        const auto *replay_tip = select_target ? select_target() : &target;
+        if (!replay_tip || !in_range(*replay_tip) ||
+            replay_tip->GetAncestor(target.nHeight) != &target) {
+            error = "active tip moved beyond checkpoint catch-up range";
+            return false;
+        }
+        const auto forward_started = SteadyClock::now();
+        const int distance = replay_tip->nHeight - checkpoint.nHeight;
+        for (int offset = 1; offset <= distance; ++offset) {
+            const auto *index = replay_tip->GetAncestor(checkpoint.nHeight + offset);
+            CBlock block;
+            if (stop() || !ReadCompatibilityCheckpointBlock(blockman, *index, block)) {
+                error = "failed reading checkpoint catch-up block";
+                return false;
+            }
+            ApplyCompatibilitySmtDelta(root, block, index->nHeight);
+        }
+
+        measured.forward = SteadyClock::now() - forward_started;
+
+        const auto reverse_started = SteadyClock::now();
+        CBlock block;
+        const auto *index = replay_tip;
+        for (size_t depth = 0; depth <= MAX_CACHED_FAST_SYNC_STATES; ++depth) {
+            if (stop()) {
+                error = "checkpoint reconstruction interrupted";
+                return false;
+            }
+            const uint64_t height = index->nHeight;
+            const auto hash = lotus::v2::SmtRoot(root);
+            if (index == &checkpoint && hash != checkpoint_root) {
+                error = "checkpoint root changed after catch-up and unwind";
+                return false;
+            }
+            FastSyncBlockState state;
+            state.smt_root = root;
+            state.utxo_root = hash;
+            state.monetary = ComputeMonetaryStateFromSmt(root, height);
+            state.height = height;
+            staged.emplace_back(index->GetBlockHash(), std::move(state));
+
+            if (!index->pprev || depth == MAX_CACHED_FAST_SYNC_STATES) {
+                break;
+            }
+            CBlockUndo undo;
+            if (IsBIP30Repeat(*index) ||
+                !ReadCompatibilityCheckpointBlock(blockman, *index, block) ||
+                !blockman.ReadBlockUndo(undo, *index)) {
+                error = "checkpoint undo unavailable at " +
+                        index->GetBlockHash().ToString();
+                return false;
+            }
+            CompatibilityUndoView base(root, index->GetBlockHash(), index->pprev->nHeight);
+            CCoinsViewCache view(&base);
+            if (ApplyBlockUndo(std::move(undo), block, index, view) !=
+                DisconnectResult::OK) {
+                error = "checkpoint undo inconsistent at " +
+                        index->GetBlockHash().ToString();
+                return false;
+            }
+            view.Flush(/*reallocate_cache=*/false);
+            index = index->pprev;
+        }
+        measured.reverse = SteadyClock::now() - reverse_started;
+        if (timings) {
+            *timings = measured;
+        }
+    } catch (const std::exception &e) {
+        error = e.what();
+        return false;
+    }
+
+    states = std::move(staged);
+    error.clear();
+    return true;
+}
+
+bool ChainstateManager::CanAdvertiseFastSyncService() const {
+    LOCK(cs_main);
+    const auto *chainstate = m_active_chainstate;
+    return chainstate && (!chainstate->UsesDeferredFastSyncTree() ||
+                          chainstate->DeferredFastSyncTreeReady());
+}
+
+bool ChainstateManager::WarmDeferredFastSyncTree(const std::function<bool()> &stop) {
+    AssertLockNotHeld(cs_main);
+    struct HistoryProtection {
+        node::BlockManager &blockman;
+        bool active{false};
+        ~HistoryProtection() {
+            if (active) {
+                LOCK(cs_main);
+                blockman.m_prune_locks.erase("deferred-snapsync");
+            }
+        }
+    } history{m_blockman};
+    Chainstate *original;
+    uint64_t generation;
+    const CBlockIndex *checkpoint;
+    const CBlockIndex *target;
+    std::shared_ptr<DBBackgroundHandle> handle;
+    const auto started = SteadyClock::now();
+    SteadyClock::duration flush{};
+    SteadyClock::duration capture_hold{};
+    {
+        LOCK(cs_main);
+        const auto capture_started = SteadyClock::now();
+        original = m_active_chainstate;
+        if (stop() || !original || !original->UsesDeferredFastSyncTree() ||
+            m_blockman.LoadingBlocks() || IsInitialBlockDownload() ||
+            !original->CanFlushToDisk() || original->DeferredFastSyncTreeReady()) {
+            return false;
+        }
+        target = original->m_chain.Tip();
+        if (!target || (target->nHeight > 0 && !target->IsValid(BlockValidity::SCRIPTS))) {
+            return false;
+        }
+
+        const int earliest = std::max(
+            1, target->nHeight - int(Chainstate::MAX_CACHED_FAST_SYNC_STATES) + 1);
+        for (const auto *index = target; index->nHeight >= earliest; index = index->pprev) {
+            if (!index->nStatus.hasData() || !index->nStatus.hasUndo()) {
+                LogWarning("Deferred SnapSync history unavailable at %d", index->nHeight);
+                return true;
+            }
+        }
+        m_blockman.UpdatePruneLock("deferred-snapsync", {.height_first = earliest});
+        history.active = true;
+        LogInfoEvent(BCLog::ALL, "deferred_snapsync_validated_tip",
+                     "Reconstructing SnapSync state after ordinary initial download")
+            .Field(BCLog::LogField::BlockHash, target->GetBlockHash())
+            .Field(BCLog::LogField::Height, target->nHeight);
+        checkpoint = m_blockman.LookupBlockIndex(original->CoinsDB().GetBestBlock());
+        if (!checkpoint || !original->m_chain.Contains(checkpoint) ||
+            target->nHeight - checkpoint->nHeight > int(Chainstate::MAX_CACHED_FAST_SYNC_STATES)) {
+            BlockValidationState state;
+            const auto flush_started = SteadyClock::now();
+            if (!original->FlushStateToDisk(state, FlushStateMode::ALWAYS)) {
+                LogWarning("Deferred SnapSync checkpoint flush failed: %s", state.ToString());
+                return true;
+            }
+            flush = SteadyClock::now() - flush_started;
+            if (original->CoinsDB().GetBestBlock() != target->GetBlockHash()) {
+                LogWarning("Deferred SnapSync checkpoint flush left a stale tip");
+                return true;
+            }
+            checkpoint = target;
+        }
+        generation = original->m_deferred_fast_sync_generation;
+        handle = original->CoinsDB().GetBackgroundHandle();
+        capture_hold = SteadyClock::now() - capture_started;
+    }
+
+    // An MDBX reader prevents old pages from being reused. Bound its lifetime,
+    // and allow a DB resize/close to detach without waiting for a full scan.
+    constexpr auto MAX_BUILD_TIME = std::chrono::minutes{10};
+    const auto cancelled = [&] {
+        return stop() || !handle->IsOpen() || SteadyClock::now() - started >= MAX_BUILD_TIME;
+    };
+    const auto current_tip = [&]() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+        -> const CBlockIndex * {
+        AssertLockHeld(cs_main);
+        if (m_active_chainstate != original || !original->UsesDeferredFastSyncTree() ||
+            m_blockman.LoadingBlocks() || !original->CanFlushToDisk() ||
+            original->m_deferred_fast_sync_generation != generation ||
+            original->CoinsDB().GetBackgroundHandle() != handle) {
+            return nullptr;
+        }
+        return original->m_chain.Tip();
+    };
+    const auto select_target = [&] {
+        LOCK(cs_main);
+        return current_tip();
+    };
+
+    std::vector<std::pair<BlockHash, Chainstate::FastSyncBlockState>> states;
+    Chainstate::FastSyncBuildTimings timings;
+    std::string error;
+    if (!Chainstate::BuildFastSyncCheckpoint(
+            *handle, m_blockman, *checkpoint, *target, cancelled, states, error,
+            select_target, &timings)) {
+        if (!stop()) {
+            LogWarning("Deferred SnapSync reconstruction will retry: %s", error);
+        }
+        return true;
+    }
+
+    decltype(Chainstate::m_fast_sync_block_states) replacement;
+    decltype(replacement) retired;
+    replacement.reserve(states.size());
+    std::deque<BlockHash> recent;
+    for (auto it = states.rbegin(); it != states.rend(); ++it) {
+        recent.push_back(it->first);
+        replacement.emplace(it->first, std::move(it->second));
+    }
+    const BlockHash &built_hash = states.front().first;
+    const auto publish_started = SteadyClock::now();
+    SteadyClock::duration publish_wait{};
+    SteadyClock::duration publish_hold{};
+    const CBlockIndex *published;
+    {
+        LOCK(cs_main);
+        const auto publish_acquired = SteadyClock::now();
+        publish_wait = publish_acquired - publish_started;
+        published = current_tip();
+        if (cancelled() || !published || published->GetBlockHash() != built_hash) {
+            LogWarning("Deferred SnapSync tip changed before publication");
+            return true;
+        }
+        const auto &built_root = replacement.at(built_hash).smt_root;
+        auto &live_states = original->m_fast_sync_block_states;
+        // Keep each map's hasher salt and retire old nodes outside cs_main.
+        // Reserve both destinations before transferring any nodes.
+        retired.reserve(live_states.size());
+        live_states.reserve(replacement.size());
+        while (!live_states.empty()) {
+            retired.insert(live_states.extract(live_states.begin()));
+        }
+        while (!replacement.empty()) {
+            live_states.insert(replacement.extract(replacement.begin()));
+        }
+        original->m_tip_smt_root = built_root;
+        original->m_tip_smt_blockhash = built_hash;
+        original->m_fast_sync_state_fifo.swap(recent);
+        original->m_deferred_fast_sync_published = true;
+        publish_hold = SteadyClock::now() - publish_acquired;
+    }
+
+    const auto milliseconds = [](auto duration) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+    };
+    LogInfoEvent(BCLog::ALL, "deferred_snapsync_serving_ready",
+                 "SnapSync recent state is ready to serve")
+        .Field(BCLog::LogField::BlockHash, built_hash)
+        .Field(BCLog::LogField::Height, published->nHeight)
+        .Field(BCLog::LogField::CheckpointHeight, checkpoint->nHeight)
+        .Field(BCLog::LogField::Roots, states.size())
+        .Field(BCLog::LogField::CaptureHoldMs, milliseconds(capture_hold))
+        .Field(BCLog::LogField::FlushMs, milliseconds(flush))
+        .Field(BCLog::LogField::ScanMs, milliseconds(timings.scan))
+        .Field(BCLog::LogField::TreeMs, milliseconds(timings.build))
+        .Field(BCLog::LogField::ForwardMs, milliseconds(timings.forward))
+        .Field(BCLog::LogField::UndoMs, milliseconds(timings.reverse))
+        .Field(BCLog::LogField::PublishWaitMs, milliseconds(publish_wait))
+        .Field(BCLog::LogField::PublishHoldMs, milliseconds(publish_hold))
+        .Field(BCLog::LogField::TotalMs, milliseconds(SteadyClock::now() - started));
+    return false;
 }
 
 void Chainstate::UpdateFastSyncPivotBase(CBlockIndex *new_base) {
@@ -10187,6 +10622,8 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     const auto verified_root = verified_utxo.Root();
     std::copy(verified_root.begin(), verified_root.end(), root_id.begin());
     CoinsDB().InstallFastSyncSnapshot(pivot_index->GetBlockHash(), root_id, replacement);
+    ++m_deferred_fast_sync_generation;
+    m_deferred_fast_sync_published = false;
     { auto reset = CoinsTip().CreateResetGuard(); }
     CoinsTip().SetBestBlock(pivot_index->GetBlockHash());
 
