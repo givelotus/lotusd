@@ -126,6 +126,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -237,6 +238,7 @@ static void ShutdownNotify(const ArgsManager &args) {
 #endif
 
 void Interrupt(NodeContext &node) {
+    node.stop_deferred_snapsync.store(true, std::memory_order_relaxed);
 #if HAVE_SYSTEM
     ShutdownNotify(*node.args);
 #endif
@@ -273,6 +275,10 @@ void Shutdown(NodeContext &node) {
                  "{source_function}: In progress...")
         .Field(BCLog::LogField::SourceFunction, __func__);
     Assert(node.args);
+    node.stop_deferred_snapsync.store(true, std::memory_order_relaxed);
+    if (node.deferred_snapsync_thread.joinable()) {
+        node.deferred_snapsync_thread.join();
+    }
 
     /// Note: Shutdown() must be able to handle cases in which initialization
     /// failed part of the way, for example if the data directory was found to
@@ -715,6 +721,14 @@ void SetupServerArgs(NodeContext &node) {
         "peeling (set 0 to opt out and use traditional Genesis-upward sync, "
         "default: 1)",
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg(
+        "-defersnapsynctree",
+        "Defer the ordinary eCash SnapSync serving tree until initial block "
+        "download finishes, with full script validation (-assumevalid=0). "
+        "Requires SnapSync and reverse sync. Serve recent snapshots once "
+        "reconstruction succeeds (default: 0)",
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+        OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-reversesync",
         "Enable reverse historical block peeling after SnapSync pivot "
@@ -4227,6 +4241,28 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     if (!node.connman->Start(scheduler, connOptions)) {
         return false;
+    }
+
+    if (chainman.m_options.defer_snapsync_tree) {
+        node.deferred_snapsync_thread = std::thread(
+            &util::TraceThread, "snapsynctree", [&chainman, &node] {
+                const auto stop = [&node] {
+                    return node.stop_deferred_snapsync.load(std::memory_order_relaxed);
+                };
+                while (!stop()) {
+                    bool retry{true};
+                    try {
+                        retry = chainman.WarmDeferredFastSyncTree(stop);
+                    } catch (const std::exception &e) {
+                        LogWarning("Deferred SnapSync reconstruction will retry: %s", e.what());
+                    }
+                    // Back off after a failed attempt without delaying shutdown.
+                    const int intervals = retry ? 8 : 1;
+                    for (int i = 0; i < intervals && !stop(); ++i) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds{250});
+                    }
+                }
+            });
     }
 
     if (args.IsArgSet("-externaldomain") &&
