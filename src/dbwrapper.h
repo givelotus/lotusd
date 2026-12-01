@@ -77,11 +77,13 @@ public:
     /** Run f(db) if the database is still open. Returns whether it ran.
      * f must not take locks held by whoever destroys the database. */
     template <typename F> bool Use(F &&f) {
+        const CDBWrapper *db;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (!m_db) {
                 return false;
             }
+            db = m_db;
             ++m_active;
         }
         struct Done {
@@ -93,7 +95,7 @@ public:
                 }
             }
         } done{*this};
-        f(*m_db);
+        f(*db);
         return true;
     }
 
@@ -230,11 +232,12 @@ private:
     const uint8_t *m_val_ptr{nullptr};
     size_t m_val_len{0};
     bool m_valid{false};
+    const bool m_strict;
 
     void SeekBytes(Span<const uint8_t> key);
 
 public:
-    CDBIterator(const CDBWrapper &_parent, MDBX_env *env, MDBX_dbi dbi);
+    CDBIterator(const CDBWrapper &parent, bool strict);
     ~CDBIterator();
 
     CDBIterator(const CDBIterator &) = delete;
@@ -253,7 +256,7 @@ public:
 
     void Next();
 
-    template <typename K> bool GetKey(K &key) {
+    template <typename K> bool GetKey(K &key, bool require_complete = false) {
         if (!m_valid) {
             return false;
         }
@@ -261,13 +264,13 @@ public:
             DataStream ssKey{Span<const std::byte>(
                 reinterpret_cast<const std::byte *>(m_key_ptr), m_key_len)};
             ssKey >> key;
+            return !require_complete || ssKey.empty();
         } catch (const std::exception &) {
             return false;
         }
-        return true;
     }
 
-    template <typename V> bool GetValue(V &value) {
+    template <typename V> bool GetValue(V &value, bool require_complete = false) {
         if (!m_valid) {
             return false;
         }
@@ -276,10 +279,10 @@ public:
                 reinterpret_cast<const std::byte *>(m_val_ptr), m_val_len)};
             ssValue.Xor(dbwrapper_private::GetObfuscateKey(parent));
             ssValue >> value;
+            return !require_complete || ssValue.empty();
         } catch (const std::exception &) {
             return false;
         }
-        return true;
     }
 
     unsigned int GetValueSize() {
@@ -417,8 +420,9 @@ public:
     // Get an estimate of database memory usage (in bytes).
     size_t DynamicMemoryUsage() const;
 
-    CDBIterator *NewIterator() {
-        return new CDBIterator(*this, m_env, m_dbi);
+    /** A strict iterator reports MDBX errors separately from natural EOF. */
+    CDBIterator *NewIterator(bool strict = false) const {
+        return new CDBIterator(*this, strict);
     }
 
     /**
