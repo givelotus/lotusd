@@ -56,6 +56,19 @@ ApplyArgsManOptions(const ArgsManager &args, ChainstateManager::Options &opts) {
         }
     }
 
+    opts.defer_snapsync_tree = args.GetBoolArg("-defersnapsynctree", false);
+    if (opts.defer_snapsync_tree) {
+        if (!args.GetBoolArg("-snapsync", true) ||
+            !args.GetBoolArg("-reversesync", true)) {
+            return Untranslated(
+                "-defersnapsynctree requires -snapsync=1 and -reversesync=1");
+        }
+        if (opts.assumed_valid_block && !opts.assumed_valid_block->IsNull()) {
+            return Untranslated("-defersnapsynctree requires -assumevalid=0");
+        }
+        opts.assumed_valid_block = BlockHash{};
+    }
+
     if (auto value{args.GetIntArg("-maxtipage")}) {
         opts.max_tip_age = std::chrono::seconds{*value};
     }
