@@ -229,9 +229,22 @@ class HTTP2WebSocketTest(BitcoinTestFramework):
             msg = pb.WsMsg()
             msg.ParseFromString(ws.recv())
             assert_equal(msg.block.block_hash[::-1].hex(), tip)
-            # Plain requests share the connection
-            assert_equal(c.request("GET", "/chronik/blockchain-info").status, 200)
+            # The WebSocket closes cleanly while a sibling request is served.
             ws.close()
+            sibling = c.start("GET", "/chronik/blockchain-info")
+            closed, response = c.wait([ws.sid, sibling])
+            assert closed.ended
+            assert_equal(closed.reset, None)
+            assert_equal(response.status, 200)
+            assert response.ended
+
+            # A new Chronik stream can open on the same HTTP/2 connection.
+            replacement = H2WebSocket(c, "/chronik/ws")
+            assert_equal(replacement.status, 200)
+            replacement.close()
+            [closed] = c.wait([replacement.sid])
+            assert closed.ended
+            assert_equal(closed.reset, None)
             c.close()
 
 
