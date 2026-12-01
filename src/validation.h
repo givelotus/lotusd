@@ -1289,6 +1289,13 @@ public:
         bool authenticated_anchor = false;
     };
 
+    struct FastSyncBuildTimings {
+        SteadyClock::duration scan{};
+        SteadyClock::duration build{};
+        SteadyClock::duration forward{};
+        SteadyClock::duration reverse{};
+    };
+
     /**
      * Build private compatibility states from a durable ordinary checkpoint,
      * then advance to a validated descendant and recover recent parent roots.
@@ -1302,7 +1309,15 @@ public:
         const CBlockIndex &checkpoint, const CBlockIndex &target,
         const std::function<bool()> &stop,
         std::vector<std::pair<BlockHash, FastSyncBlockState>> &states,
-        std::string &error);
+        std::string &error,
+        const std::function<const CBlockIndex *()> &select_target = {},
+        FastSyncBuildTimings *timings = nullptr);
+
+    bool UsesDeferredFastSyncTree() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    bool DeferredFastSyncTreeReady() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    bool ExportServableFastSyncBlockState(
+        const CBlockIndex *pindex, FastSyncBlockState &out_state, std::string &error)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     bool IsFastSyncActive() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         return m_fast_sync_active;
@@ -1369,6 +1384,8 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     bool m_fast_sync_active GUARDED_BY(::cs_main){false};
+    bool m_deferred_fast_sync_published GUARDED_BY(::cs_main){false};
+    uint64_t m_deferred_fast_sync_generation GUARDED_BY(::cs_main){0};
     std::vector<CBlockIndex *> m_reverse_checked_blocks GUARDED_BY(::cs_main);
     int m_earliest_verified_height GUARDED_BY(::cs_main){0};
     CBlockIndex *m_earliest_verified_block GUARDED_BY(::cs_main){nullptr};
@@ -1820,6 +1837,10 @@ public:
      * disk or network)
      */
     bool IsInitialBlockDownload() const;
+
+    /** Attempt one ordinary serving rebuild. Returns true on a retryable failure. */
+    bool WarmDeferredFastSyncTree(const std::function<bool()> &stop);
+    bool CanAdvertiseFastSyncService() const;
 
     /**
      * Import blocks from an external file
