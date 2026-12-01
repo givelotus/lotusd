@@ -6,6 +6,7 @@
 #define CHRONIK_NATIVE_TRANSPORT_BEAST_LISTENER_H
 
 #include <chronik/native/http.h>
+#include <chronik/native/transport/ws_outbound_budget.h>
 #include <chronik/native/ws.h>
 
 #include <chrono>
@@ -32,7 +33,8 @@ struct ListenerOptions {
     std::chrono::milliseconds ws_ping_interval{std::chrono::seconds{45}};
     /** Max WebSocket message (and frame) size */
     size_t ws_max_message_size = 20'000;
-    bool ws_outbound_budget{false};
+    /** Shared native transport output ledger. Null keeps legacy behavior. */
+    std::shared_ptr<WsOutboundBudget::Ledger> ws_outbound_budget;
     /** Request bodies above this are flagged body_too_large (not read). */
     size_t max_body_size = MAX_REQUEST_BODY_SIZE;
     /** Max request header bytes */
