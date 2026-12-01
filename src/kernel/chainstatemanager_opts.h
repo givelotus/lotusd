@@ -75,6 +75,9 @@ struct ChainstateManagerOpts {
     //! (node/blockprefetch.h). Zero disables the background prefetch.
     //! Default: node::DEFAULT_BLOCK_PREFETCH_THREADS (node/blockprefetch.h).
     int block_prefetch_threads{4};
+
+    //! Build the ordinary eCash SnapSync serving tree after IBD.
+    bool defer_snapsync_tree{false};
 };
 
 } // namespace kernel
