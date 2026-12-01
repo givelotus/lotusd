@@ -303,6 +303,70 @@ bool CBlockTreeDB::ReadLastBlockFile(int &nFile) {
     return Read(DB_LAST_BLOCK, nFile);
 }
 
+bool CCoinsViewDB::ScanCheckpoint(
+    DBBackgroundHandle &handle, const BlockHash &expected,
+    const std::function<bool(const COutPoint &, const Coin &)> &visit) {
+    if (expected.IsNull()) {
+        return false;
+    }
+
+    bool complete{false};
+    handle.Use([&](const CDBWrapper &db) {
+        std::unique_ptr<CDBIterator> cursor{db.NewIterator(/*strict=*/true)};
+        const auto seek_key = [&](uint8_t key) {
+            cursor->Seek(key);
+            if (!cursor->Valid()) {
+                return false;
+            }
+            uint8_t first_byte{};
+            if (!cursor->GetKey(first_byte)) {
+                throw dbwrapper_error("Cannot read chainstate checkpoint key");
+            }
+            return first_byte == key;
+        };
+
+        // Validate marker presence in the same read transaction as the coins.
+        if (seek_key(DB_HEAD_BLOCKS) || seek_key(DB_FAST_SYNC_SNAPSHOT) ||
+            !seek_key(DB_BEST_BLOCK)) {
+            return;
+        }
+        uint8_t best_key{};
+        BlockHash best{};
+        if (!cursor->GetKey(best_key, /*require_complete=*/true) ||
+            !cursor->GetValue(best, /*require_complete=*/true)) {
+            throw dbwrapper_error("Cannot decode chainstate checkpoint tip");
+        }
+        if (best != expected) {
+            return;
+        }
+
+        cursor->Seek(DB_COIN);
+        while (cursor->Valid()) {
+            uint8_t prefix{};
+            if (!cursor->GetKey(prefix)) {
+                throw dbwrapper_error("Cannot read chainstate checkpoint key");
+            }
+            if (prefix != DB_COIN) {
+                break;
+            }
+            COutPoint outpoint;
+            CoinEntry entry(&outpoint);
+            Coin coin;
+            if (!cursor->GetKey(entry, /*require_complete=*/true) ||
+                !cursor->GetValue(coin, /*require_complete=*/true) ||
+                coin.IsSpent() || coin.GetTxOut().scriptPubKey.IsUnspendable()) {
+                throw dbwrapper_error("Cannot decode chainstate checkpoint coin");
+            }
+            if (!visit(outpoint, coin)) {
+                return;
+            }
+            cursor->Next();
+        }
+        complete = true;
+    });
+    return complete;
+}
+
 CCoinsViewCursor *CCoinsViewDB::Cursor() const {
     CCoinsViewDBCursor *i = new CCoinsViewDBCursor(
         const_cast<CDBWrapper &>(*m_db).NewIterator(), GetBestBlock());
