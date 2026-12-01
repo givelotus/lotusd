@@ -19,7 +19,8 @@ namespace chronik::native::abc {
  * listener. Requests run on the Chronik query pool with the real client
  * address.
  */
-void RegisterInProcessHttp(std::shared_ptr<Service> service);
+void RegisterInProcessHttp(std::shared_ptr<Service> service,
+                           bool ws_outbound_budget);
 /** Back to the proxy; closes open in-process WebSocket sessions. */
 void UnregisterInProcessHttp();
 
