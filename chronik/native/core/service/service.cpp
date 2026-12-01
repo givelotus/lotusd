@@ -152,6 +152,7 @@ Service::Start(const Host &host, ServiceParams params,
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 p.ws_ping_interval);
         opts.ws_max_message_size = MAX_WS_MESSAGE_SIZE;
+        opts.ws_outbound_budget = p.ws_outbound_budget;
         ServiceImpl *raw = impl.get();
         impl->listener = std::make_unique<BeastListener>(
             *impl->router, *impl->pool,

@@ -32,6 +32,7 @@ struct ListenerOptions {
     std::chrono::milliseconds ws_ping_interval{std::chrono::seconds{45}};
     /** Max WebSocket message (and frame) size */
     size_t ws_max_message_size = 20'000;
+    bool ws_outbound_budget{false};
     /** Request bodies above this are flagged body_too_large (not read). */
     size_t max_body_size = MAX_REQUEST_BODY_SIZE;
     /** Max request header bytes */
