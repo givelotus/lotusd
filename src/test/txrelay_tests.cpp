@@ -160,7 +160,7 @@ struct RelayHarness {
                     continue;
                 }
                 bool rejected = false;
-                auto msg = deserializer.GetMessage(NodeClock::epoch, rejected);
+                auto msg = deserializer.GetMessage(0us, rejected);
                 BOOST_CHECK(!rejected);
                 if (msg.m_type == NetMsgType::INV) {
                     std::vector<CInv> invs;
@@ -680,11 +680,11 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_preserves_fee_bloom_and_bip35) {
         DataStream fee;
         fee << 1000 * SATOSHI;
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::FEEFILTER,
-                                  fee, NodeClock::epoch, interrupt);
+                                  fee, 0us, interrupt);
         DataStream filter;
         filter << *reference.bloom;
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::FILTERLOAD,
-                                  filter, NodeClock::epoch, interrupt);
+                                  filter, 0us, interrupt);
     }
     FastRandomContext rng{uint256{43}};
     auto marked = [&] {
@@ -729,7 +729,7 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_preserves_fee_bloom_and_bip35) {
     h.peerman->RelayTransactionBatch(late);
     DataStream request;
     h.peerman->ProcessMessage(h.config, peer, NetMsgType::MEMPOOL,
-                              request, NodeClock::epoch, interrupt);
+                              request, 0us, interrupt);
     // BIP35 bypasses known suppression and the normal two-item budget. It
     // also erases queued live entries before its fee/Bloom decision.
     const auto requested = reference.MempoolRequest(*m_node.mempool);
@@ -740,9 +740,9 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_preserves_fee_bloom_and_bip35) {
     DataStream clear, fee;
     fee << Amount::zero();
     h.peerman->ProcessMessage(h.config, peer, NetMsgType::FILTERCLEAR,
-                              clear, NodeClock::epoch, interrupt);
+                              clear, 0us, interrupt);
     h.peerman->ProcessMessage(h.config, peer, NetMsgType::FEEFILTER,
-                              fee, NodeClock::epoch, interrupt);
+                              fee, 0us, interrupt);
     clock.Set(4'200'030ms);
     BOOST_CHECK(h.SendAll().at(peer.GetId()).inv_txids.empty());
     BOOST_CHECK(!peer.fDisconnect);
@@ -1263,7 +1263,7 @@ BOOST_AUTO_TEST_CASE(invshort_negotiation_and_announcements) {
               << uint64_t{txrelay::TXRELAY_INVSHORT | (1ULL << 40)};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, nucleation,
-                                  NetMsgType::SENDINVSHORT, offer, NodeClock::epoch,
+                                  NetMsgType::SENDINVSHORT, offer, 0us,
                                   interrupt);
     }
     h.SendAll();
@@ -1300,7 +1300,7 @@ BOOST_AUTO_TEST_CASE(invshort_negotiation_and_announcements) {
                    txrelay::ComputeShortId(key.k0, key.k1, missing->GetId())};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, nucleation, NetMsgType::INVSHORT,
-                                  ann, NodeClock::epoch, interrupt);
+                                  ann, 0us, interrupt);
     }
     sent = h.SendAll();
     BOOST_REQUIRE_EQUAL(sent[nucleation.GetId()].short_requests.size(), 1U);
@@ -1328,7 +1328,7 @@ BOOST_AUTO_TEST_CASE(invshort_negotiation_and_announcements) {
         ss << ask;
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, nucleation, NetMsgType::GETSHORTTX,
-                                  ss, NodeClock::epoch, interrupt);
+                                  ss, 0us, interrupt);
     }
     sent = h.SendAll();
     BOOST_REQUIRE_EQUAL(sent[nucleation.GetId()].shorttx_txids.size(), 1U);
@@ -1340,7 +1340,7 @@ BOOST_AUTO_TEST_CASE(invshort_negotiation_and_announcements) {
         ann << key.epoch_id << std::vector<uint64_t>{12345};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, stock, NetMsgType::INVSHORT, ann,
-                                  NodeClock::epoch, interrupt);
+                                  0us, interrupt);
     }
     sent = h.SendAll();
     BOOST_CHECK(sent[stock.GetId()].short_requests.empty());
@@ -1358,7 +1358,7 @@ BOOST_AUTO_TEST_CASE(shorttx_fetch_publishes_unbroadcast_batch) {
     DataStream offer{};
     offer << txrelay::SENDINVSHORT_VERSION << uint64_t{txrelay::TXRELAY_INVSHORT};
     h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
-                              offer, NodeClock::epoch, interrupt);
+                              offer, 0us, interrupt);
     h.SendAll();
 
     FastRandomContext rng{true};
@@ -1388,7 +1388,7 @@ BOOST_AUTO_TEST_CASE(shorttx_fetch_publishes_unbroadcast_batch) {
         DataStream request{};
         request << ask;
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::GETSHORTTX,
-                                  request, NodeClock::epoch, interrupt);
+                                  request, 0us, interrupt);
         return h.Drain(peer).shorttx_txids;
     };
     const auto fetched{fetch()};
@@ -1442,7 +1442,7 @@ BOOST_AUTO_TEST_CASE(reconciliation_round_robin) {
         offer << txrelay::SENDINVSHORT_VERSION << f;
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, node, NetMsgType::SENDINVSHORT,
-                                  offer, NodeClock::epoch, interrupt);
+                                  offer, 0us, interrupt);
         peers.push_back(&node);
     }
     FastRandomContext rng{true};
@@ -1540,7 +1540,7 @@ BOOST_AUTO_TEST_CASE(private_relay_requires_explicit_remote_offer) {
         message << txrelay::SENDINVSHORT_VERSION << flags;
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, node, NetMsgType::SENDINVSHORT,
-                                  message, NodeClock::epoch, interrupt);
+                                  message, 0us, interrupt);
     };
     offer(short_only, txrelay::TXRELAY_INVSHORT | (1ULL << 40));
     offer(capable, txrelay::TXRELAY_HIGH_BANDWIDTH | (1ULL << 40));
@@ -1594,7 +1594,7 @@ BOOST_AUTO_TEST_CASE(private_relay_local_willingness_and_disabled_shortids) {
               << uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
-                                  offer, NodeClock::epoch, interrupt);
+                                  offer, 0us, interrupt);
         BOOST_CHECK_EQUAL(h.peerman->GetV2ProtocolHandler()
                               ->IsHighBandwidthShortTxPeer(peer.GetId()),
                           willing);
@@ -1619,7 +1619,7 @@ BOOST_AUTO_TEST_CASE(no_body_push_by_default) {
               << uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
-                                  offer, NodeClock::epoch, interrupt);
+                                  offer, 0us, interrupt);
         h.SendAll();
         std::vector<CTransactionRef> txs;
         for (int i = 0; i < 20; ++i) {
