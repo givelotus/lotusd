@@ -22,6 +22,7 @@
 #include <kernel/cs_main.h>
 #include <protocol.h>
 #include <support/allocators/chunked_slab.h>
+#include <streams.h>
 #include <sync.h>
 #include <txdb.h>
 #include <util/fs.h>
@@ -49,6 +50,15 @@ class SignalInterrupt;
 } // namespace util
 
 namespace node {
+
+/** Temporary bytes for one new undo record. Never reserves a disk position. */
+struct PreparedBlockUndo {
+    DataStream payload;
+    uint256 checksum;
+};
+
+std::optional<PreparedBlockUndo> PrepareBoundedBlockUndo(
+    const CBlockUndo &undo, const BlockHash &parent_hash);
 
 /** The pre-allocation chunk size for blk?????.dat files (since 0.8) */
 static constexpr unsigned int BLOCKFILE_CHUNK_SIZE = 0x1000000; // 16 MiB
@@ -345,7 +355,8 @@ public:
     CBlockFileInfo *GetBlockFileInfo(size_t n);
 
     bool WriteBlockUndo(const CBlockUndo &blockundo,
-                        BlockValidationState &state, CBlockIndex &block)
+                        BlockValidationState &state, CBlockIndex &block,
+                        const PreparedBlockUndo *prepared = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
