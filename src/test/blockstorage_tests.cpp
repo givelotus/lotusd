@@ -43,8 +43,9 @@ static void CheckReadTxUndo(const BlockManager &blockman, FlatFilePos pos,
 }
 
 BOOST_AUTO_TEST_CASE(read_raw_block_record_boundaries) {
-    const BlockManager &blockman = Assert(m_node.chainman)->m_blockman;
-    const auto disk_magic = blockman.GetParams().DiskMagic();
+    const auto &chainman = *Assert(m_node.chainman);
+    const BlockManager &blockman = chainman.m_blockman;
+    const auto disk_magic = chainman.GetParams().DiskMagic();
     const std::vector<uint8_t> first{0x11, 0x22, 0x33};
     const std::vector<uint8_t> second{0x44, 0x55, 0x66, 0x77, 0x88};
     constexpr int file_number = 42;
