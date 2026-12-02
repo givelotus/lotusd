@@ -413,7 +413,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     fallback_stream << fallback_sealed;
     std::atomic<bool> interrupt{false};
     peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            fallback_stream, NodeClock::epoch + 1000us, interrupt);
+                            fallback_stream, 1000us, interrupt);
 
     const auto stats_after_miss = v2_handler->GetStats();
     BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_received, 1U);
@@ -452,7 +452,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     DataStream valid_stream{};
     valid_stream << valid_sealed;
     peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            valid_stream, NodeClock::epoch + 2000us, interrupt);
+                            valid_stream, 2000us, interrupt);
 
     const auto stats_after_hit = v2_handler->GetStats();
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_received, 2U);
@@ -486,7 +486,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     DataStream request{};
     request << std::vector<CInv>{CInv(MSG_SEALED_HEADER, valid_block->GetHash())};
     peerman->ProcessMessage(config, peer_node, NetMsgType::GETDATA,
-                            request, NodeClock::epoch + 3000us, interrupt);
+                            request, 3000us, interrupt);
     size_t served_headers = 0;
     {
         V1TransportDeserializer decoder(config, peer_node.GetId());
@@ -497,7 +497,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
                 BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
                 if (decoder.Complete()) {
                     bool reject = false;
-                    auto message = decoder.GetMessage(NodeClock::epoch, reject);
+                    auto message = decoder.GetMessage(0us, reject);
                     BOOST_CHECK(!reject);
                     if (message.m_type == NetMsgType::SEALEDHEADER) {
                         SealedHeader served;
@@ -548,7 +548,7 @@ BOOST_AUTO_TEST_CASE(merklix_reconciliation_all_scopes_and_limits) {
 
     FastRandomContext rng(uint256{99});
     std::atomic<bool> interrupt{false};
-    auto cur_time = NodeClock::epoch + 10'000us;
+    auto cur_time = 10'000us;
 
     // Test all 4 ReconScope values:
     // - 1-tx difference in bucket 0x2 (byte0 = 0x21) recovered directly from
@@ -780,7 +780,7 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
     BOOST_REQUIRE(v2_handler != nullptr);
 
     std::atomic<bool> interrupt{false};
-    auto cur_time = NodeClock::epoch + 100'000us;
+    auto cur_time = 100'000us;
 
     // A malformed final body must not admit any earlier body, count a
     // received response, disconnect the peer or escape to ProcessMessages'
@@ -1395,7 +1395,7 @@ BOOST_AUTO_TEST_CASE(
 
     FastRandomContext rng(uint256{0x77});
     std::atomic<bool> interrupt{false};
-    auto cur_time = NodeClock::epoch + 10'000'000us;
+    auto cur_time = 10'000'000us;
 
     // =========================================================================
     // 1. Sub-bucket with 3 missing + 1 extra transaction (|delta_count| = 2,
@@ -1547,7 +1547,7 @@ BOOST_AUTO_TEST_CASE(
                     }
                     bool reject = false;
                     CNetMessage msg =
-                        local_to_remote.GetMessage(NodeClock::epoch, reject);
+                        local_to_remote.GetMessage(0us, reject);
                     BOOST_REQUIRE(!reject);
 
                     if (msg.m_type == NetMsgType::GETMERKLIXBUCK) {
@@ -1726,7 +1726,7 @@ BOOST_AUTO_TEST_CASE(outbound_inv_queue_suppression_window) {
         inv_stream << remote_invs;
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, peer_node, NetMsgType::INV, inv_stream,
-                                NodeClock::epoch + std::chrono::seconds{base_time},
+                                std::chrono::microseconds{std::chrono::seconds{base_time}},
                                 interrupt);
     }
 
@@ -1750,7 +1750,7 @@ BOOST_AUTO_TEST_CASE(outbound_inv_queue_suppression_window) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deserializer.Complete()) {
                     bool reject_message = false;
-                    CNetMessage msg = deserializer.GetMessage(NodeClock::epoch, reject_message);
+                    CNetMessage msg = deserializer.GetMessage(0us, reject_message);
                     BOOST_CHECK(!reject_message);
                     if (msg.m_type == NetMsgType::INV) {
                         std::vector<CInv> sent_invs;
@@ -1816,7 +1816,7 @@ BOOST_AUTO_TEST_CASE(permissions_follow_fixed_relay_tick) {
                            : uint64_t{0});
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
-                                capability, NodeClock::epoch, interrupt);
+                                capability, 0us, interrupt);
         // Prime both clocks before any transaction exists. A single relay
         // cannot trigger the 16-item fast-burst threshold.
         BOOST_REQUIRE(peerman->SendMessages(config, &node));
@@ -1841,7 +1841,7 @@ BOOST_AUTO_TEST_CASE(permissions_follow_fixed_relay_tick) {
                     BOOST_REQUIRE_GE(deser.Read(config, bytes), 0);
                     if (!deser.Complete()) continue;
                     bool rejected = false;
-                    auto msg = deser.GetMessage(NodeClock::epoch, rejected);
+                    auto msg = deser.GetMessage(0us, rejected);
                     BOOST_REQUIRE(!rejected);
                     if (msg.m_type == NetMsgType::INV) {
                         std::vector<CInv> invs;
@@ -1910,7 +1910,7 @@ BOOST_AUTO_TEST_CASE(single_tx_relays_wait_for_the_relay_tick) {
                            : uint64_t{0});
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
-                                capability, NodeClock::epoch, interrupt);
+                                capability, 0us, interrupt);
         FastRandomContext rng(uint256{static_cast<uint8_t>(100 + scenario)});
         std::vector<CTransactionRef> txs;
         TestMemPoolEntryHelper entry;
@@ -1942,7 +1942,7 @@ BOOST_AUTO_TEST_CASE(single_tx_relays_wait_for_the_relay_tick) {
                     BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                     if (!deserializer.Complete()) continue;
                     bool rejected = false;
-                    auto msg = deserializer.GetMessage(NodeClock::epoch, rejected);
+                    auto msg = deserializer.GetMessage(0us, rejected);
                     BOOST_CHECK(!rejected);
                     if (msg.m_type == NetMsgType::INV) {
                         std::vector<CInv> invs;
@@ -2108,7 +2108,7 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
                            : uint64_t{0});
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
-                                capability, NodeClock::epoch, interrupt);
+                                capability, 0us, interrupt);
         FastRandomContext rng(uint256{static_cast<uint8_t>(100 + scenario)});
         std::vector<CTransactionRef> txs;
         TestMemPoolEntryHelper entry;
@@ -2139,7 +2139,7 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
                     BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                     if (!deserializer.Complete()) continue;
                     bool rejected = false;
-                    auto msg = deserializer.GetMessage(NodeClock::epoch, rejected);
+                    auto msg = deserializer.GetMessage(0us, rejected);
                     BOOST_CHECK(!rejected);
                     if (msg.m_type == NetMsgType::INV) {
                         std::vector<CInv> invs;
@@ -2506,7 +2506,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     //      from peer_bad and verify peer_bad is banned/disconnected and the swarm
     //      fails over to peer_honest!
     std::atomic<bool> interrupt{false};
-    auto cur_time = NodeClock::epoch + 500'000us;
+    auto cur_time = 500'000us;
     {
         LOCK(peer_bad.cs_vSend);
         peer_bad.vSendMsg.clear();
@@ -2661,7 +2661,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                     BOOST_REQUIRE_GE(ret, 0);
                     if (deser.Complete()) {
                         bool reject = false;
-                        CNetMessage msg = deser.GetMessage(NodeClock::epoch, reject);
+                        CNetMessage msg = deser.GetMessage(0us, reject);
                         BOOST_REQUIRE(!reject);
                         if (msg.m_type == NetMsgType::BLOCKUNDO) {
                             const auto u_span = MakeUCharSpan(msg.m_recv);
@@ -2834,7 +2834,7 @@ BOOST_AUTO_TEST_CASE(short_id_announcements_outlive_the_body_in_flight) {
             offer << txrelay::SENDINVSHORT_VERSION
                   << uint64_t{txrelay::TXRELAY_INVSHORT};
             peerman->ProcessMessage(config, *peer, NetMsgType::SENDINVSHORT,
-                                    offer, NodeClock::epoch, interrupt);
+                                    offer, 0us, interrupt);
             peer->m_bip152_highbandwidth_to = false;
             peer->m_bip152_highbandwidth_from = false;
             WITH_LOCK(peer->cs_vSend, peer->vSendMsg.clear());
@@ -2867,7 +2867,7 @@ BOOST_AUTO_TEST_CASE(short_id_announcements_outlive_the_body_in_flight) {
         DataStream inv{};
         inv << epoch.epoch_id << std::vector<uint64_t>{sid};
         peerman->ProcessMessage(config, announcer, NetMsgType::INVSHORT, inv,
-                                NodeClock::epoch, interrupt);
+                                0us, interrupt);
         const auto requests_from_announcer =
             [&]() EXCLUSIVE_LOCKS_REQUIRED(
                 NetEventsInterface::g_msgproc_mutex) {
@@ -2881,7 +2881,7 @@ BOOST_AUTO_TEST_CASE(short_id_announcements_outlive_the_body_in_flight) {
                     BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                     if (!deserializer.Complete()) continue;
                     bool rejected{false};
-                    auto message = deserializer.GetMessage(NodeClock::epoch, rejected);
+                    auto message = deserializer.GetMessage(0us, rejected);
                     BOOST_REQUIRE(!rejected);
                     if (message.m_type != NetMsgType::GETSHORTTX) continue;
                     ShortTxRequest request;
@@ -3021,7 +3021,7 @@ BOOST_AUTO_TEST_CASE(rejected_transaction_checks_do_not_need_the_chain_lock) {
                               NetEventsInterface::g_msgproc_mutex) {
         DataStream inv{};
         inv << std::vector<CInv>{CInv{MSG_TX, rejected->GetId()}};
-        peerman->ProcessMessage(config, *peer, NetMsgType::INV, inv, NodeClock::epoch,
+        peerman->ProcessMessage(config, *peer, NetMsgType::INV, inv, 0us,
                                 interrupt);
     };
     const auto requested = [&]() EXCLUSIVE_LOCKS_REQUIRED(
@@ -3036,7 +3036,7 @@ BOOST_AUTO_TEST_CASE(rejected_transaction_checks_do_not_need_the_chain_lock) {
                 BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                 if (!deserializer.Complete()) continue;
                 bool bad{false};
-                auto message = deserializer.GetMessage(NodeClock::epoch, bad);
+                auto message = deserializer.GetMessage(0us, bad);
                 if (message.m_type != NetMsgType::GETDATA) continue;
                 std::vector<CInv> invs;
                 message.m_recv >> invs;
@@ -3163,7 +3163,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         offer << txrelay::SENDINVSHORT_VERSION
               << uint64_t{txrelay::TXRELAY_INVSHORT};
         peerman->ProcessMessage(config, *peer, NetMsgType::SENDINVSHORT,
-                                offer, NodeClock::epoch, interrupt);
+                                offer, 0us, interrupt);
         peer->m_bip152_highbandwidth_to = false;
         peer->m_bip152_highbandwidth_from = false;
         WITH_LOCK(peer->cs_vSend, peer->vSendMsg.clear());
@@ -3213,7 +3213,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         DataStream message{};
         message << epoch.epoch_id << announced;
         peerman->ProcessMessage(config, *peers[0], NetMsgType::INVSHORT,
-                                message, NodeClock::epoch, interrupt);
+                                message, 0us, interrupt);
     };
     auto send_requests = [&] {
         BOOST_REQUIRE(peerman->SendMessages(config, peers[0]));
@@ -3226,7 +3226,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
                 BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                 if (!deserializer.Complete()) continue;
                 bool rejected{false};
-                auto message = deserializer.GetMessage(NodeClock::epoch, rejected);
+                auto message = deserializer.GetMessage(0us, rejected);
                 BOOST_REQUIRE(!rejected);
                 if (message.m_type == NetMsgType::GETSHORTTX) {
                     ShortTxRequest request;
@@ -3247,7 +3247,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         DataStream message{};
         message << response;
         peerman->ProcessMessage(config, peer, NetMsgType::SHORTTX,
-                                message, NodeClock::epoch + 1us, interrupt);
+                                message, 1us, interrupt);
     };
     announce(ids);
     const auto requested{send_requests()};
@@ -3270,7 +3270,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         DataStream message{};
         message << response;
         peerman->ProcessMessage(config, *peers[0], NetMsgType::SHORTTX,
-                                message, NodeClock::epoch + 1us, interrupt);
+                                message, 1us, interrupt);
     }
     BOOST_CHECK(m_node.mempool->exists(requested_tx->GetId()));
     BOOST_CHECK(m_node.mempool->exists(colliding_tx->GetId()));
@@ -3377,7 +3377,7 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
 
     FastRandomContext rng(uint256{88});
     std::atomic<bool> interrupt{false};
-    auto cur_time = NodeClock::epoch + std::chrono::seconds{base_time};
+    auto cur_time = std::chrono::microseconds{std::chrono::seconds{base_time}};
 
     // BIP152 high bandwidth alone does not opt into private body pushes.
     // Negotiate the actual remote capability before checking outgoing SHORTTX.
@@ -3528,7 +3528,7 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_from.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_from.GetMessage(NodeClock::epoch, reject);
+                    CNetMessage msg = deser_from.GetMessage(0us, reject);
                     BOOST_CHECK(!reject);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::SHORTTX);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::INV);
@@ -3548,7 +3548,7 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_to.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_to.GetMessage(NodeClock::epoch, reject);
+                    CNetMessage msg = deser_to.GetMessage(0us, reject);
                     BOOST_CHECK(!reject);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::SHORTTX);
                     if (msg.m_type == NetMsgType::INV) {
@@ -3573,7 +3573,7 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_hb.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_hb.GetMessage(NodeClock::epoch, reject);
+                    CNetMessage msg = deser_hb.GetMessage(0us, reject);
                     BOOST_CHECK(!reject);
                     if (msg.m_type == NetMsgType::SHORTTX) {
                         ShortTxResponse relayed_resp;
@@ -3702,7 +3702,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
         message << txrelay::SENDINVSHORT_VERSION << flags;
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
-                                message, NodeClock::epoch, interrupt);
+                                message, 0us, interrupt);
     };
     BOOST_CHECK(!v2_handler->IsHighBandwidthShortTxPeer(peer_hb->GetId()));
     offer(*peer_sender, txrelay::TXRELAY_HIGH_BANDWIDTH);
@@ -3748,7 +3748,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
     //    - peer_hb receives a direct SEALEDHEADER push via NewPoWValidBlock!
     const auto stats_before = v2_handler->GetStats();
     std::atomic<bool> interrupt{false};
-    auto cur_time = NodeClock::epoch + 100'000us;
+    auto cur_time = 100'000us;
     {
         SealedHeader sealed(*v2_block);
         DataStream ss{};
@@ -3784,7 +3784,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_sender.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_sender.GetMessage(NodeClock::epoch, reject);
+                    CNetMessage msg = deser_sender.GetMessage(0us, reject);
                     BOOST_CHECK(!reject);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::SEALEDHEADER);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::CMPCTBLOCK);
@@ -3805,7 +3805,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_hb.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_hb.GetMessage(NodeClock::epoch, reject);
+                    CNetMessage msg = deser_hb.GetMessage(0us, reject);
                     BOOST_CHECK(!reject);
                     if (msg.m_type == NetMsgType::SEALEDHEADER) {
                         SealedHeader pushed_sh;
@@ -3829,7 +3829,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
                 BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                 if (deserializer.Complete()) {
                     bool rejected{false};
-                    const auto message = deserializer.GetMessage(NodeClock::epoch, rejected);
+                    const auto message = deserializer.GetMessage(0us, rejected);
                     BOOST_CHECK(!rejected);
                     BOOST_CHECK_NE(message.m_type, NetMsgType::SEALEDHEADER);
                 }
