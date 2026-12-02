@@ -2,10 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <blockfileinfo.h>
 #include <chain.h>
 #include <config.h>
 #include <consensus/validation.h>
 #include <key.h>
+#include <node/blockstorage.h>
 #include <policy/policy.h>
 #include <script/scriptcache.h>
 #include <script/sighashtype.h>
@@ -25,6 +27,37 @@
 #include <vector>
 
 BOOST_AUTO_TEST_SUITE(txvalidationcache_tests)
+
+BOOST_FIXTURE_TEST_CASE(rejected_block_reserves_no_undo, TestChain100Setup) {
+    // Two independent mature inputs reach the parallel script phase. Neither
+    // spend enters the mempool or its validation caches.
+    mineBlocks(1);
+    const CScript output = CScript() << ToByteVector(coinbaseKey.GetPubKey())
+                                     << OP_CHECKSIG;
+    auto first = CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1,
+                                                coinbaseKey, output, COIN, false);
+    auto second = CreateValidMempoolTransaction(m_coinbase_txns[1], 0, 2,
+                                                 coinbaseKey, output, COIN, false);
+    second.vout[0].nValue += SATOSHI; // invalidate only the signature
+    auto &chainman = *m_node.chainman;
+    const CBlockIndex *parent;
+    uint64_t undo_size;
+    {
+        LOCK(cs_main);
+        parent = chainman.ActiveTip();
+        undo_size = chainman.m_blockman.GetBlockFileInfo(parent->nFile)->nUndoSize;
+    }
+    const CBlock rejected = CreateAndProcessBlock({first, second}, output);
+    LOCK(cs_main);
+    const auto *index = chainman.m_blockman.LookupBlockIndex(rejected.GetHash());
+    BOOST_REQUIRE(index);
+    BOOST_CHECK(index->nStatus.isInvalid());
+    BOOST_CHECK(chainman.ActiveTip() == parent);
+    BOOST_REQUIRE_EQUAL(index->nFile, parent->nFile);
+    BOOST_CHECK(index->GetUndoPos().IsNull());
+    BOOST_CHECK_EQUAL(chainman.m_blockman.GetBlockFileInfo(index->nFile)->nUndoSize,
+                      undo_size);
+}
 
 BOOST_FIXTURE_TEST_CASE(tx_mempool_block_doublespend, TestChain100Setup) {
     // Make sure skipping validation of transactions that were validated going
