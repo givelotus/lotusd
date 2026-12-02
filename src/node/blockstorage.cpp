@@ -29,6 +29,7 @@
 #include <array>
 #include <cstdio>
 #include <map>
+#include <new>
 #include <unordered_map>
 
 namespace node {
@@ -960,9 +961,41 @@ bool BlockManager::FindUndoPos(BlockValidationState &state, int nFile,
     return true;
 }
 
+std::optional<PreparedBlockUndo> PrepareBoundedBlockUndo(
+    const CBlockUndo &undo, const BlockHash &parent_hash) {
+    // Each vector count fits in nine bytes. For each input 32 bytes covers
+    // the height, legacy version, compressed amount and script length prefix.
+    constexpr size_t limit = 2 * 1024 * 1024;
+    size_t bound = 9;
+    for (const auto &tx : undo.vtxundo) {
+        if (limit - bound < 9) return std::nullopt;
+        bound += 9;
+        for (const auto &coin : tx.vprevout) {
+            const size_t script_size = coin.GetTxOut().scriptPubKey.size();
+            if (limit - bound < 32 || script_size > limit - bound - 32) {
+                return std::nullopt;
+            }
+            bound += 32 + script_size;
+        }
+    }
+    try {
+        PreparedBlockUndo result;
+        result.payload.reserve(bound);
+        result.payload << undo;
+        HashWriter hasher;
+        hasher << parent_hash;
+        hasher.write(MakeByteSpan(result.payload));
+        result.checksum = hasher.GetHash();
+        return result;
+    } catch (const std::bad_alloc &) {
+        return std::nullopt;
+    }
+}
+
 bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
                                   BlockValidationState &state,
-                                  CBlockIndex &block) {
+                                  CBlockIndex &block,
+                                  const PreparedBlockUndo *prepared) {
     AssertLockHeld(::cs_main);
     const BlockfileType type = BlockfileTypeForHeight(block.nHeight);
     auto &cursor =
@@ -972,10 +1005,13 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
     if (block.GetUndoPos().IsNull()) {
         FlatFilePos pos;
         DataStream undo_stream{};
-        undo_stream.reserve(blockundo.vtxundo.size() * 64 + 32);
-        undo_stream << blockundo;
+        if (!prepared) {
+            undo_stream.reserve(blockundo.vtxundo.size() * 64 + 32);
+            undo_stream << blockundo;
+        }
+        const auto &payload = prepared ? prepared->payload : undo_stream;
         const unsigned int blockundo_size{
-            static_cast<unsigned int>(undo_stream.size())};
+            static_cast<unsigned int>(payload.size())};
         if (!FindUndoPos(state, block.nFile, pos,
                          blockundo_size + UNDO_DATA_DISK_OVERHEAD)) {
             LogErrorEvent(BCLog::ALL, "undo_position_failed",
@@ -995,13 +1031,15 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
 
         // Write undo data
         pos.nPos += BLOCK_SERIALIZATION_HEADER_SIZE;
-        fileout.write(MakeByteSpan(undo_stream));
-
-        // calculate & write checksum
-        HashWriter hasher{};
-        hasher << block.pprev->GetBlockHash();
-        hasher.write(MakeByteSpan(undo_stream));
-        fileout << hasher.GetHash();
+        fileout.write(MakeByteSpan(payload));
+        if (prepared) {
+            fileout << prepared->checksum;
+        } else {
+            HashWriter hasher{};
+            hasher << block.pprev->GetBlockHash();
+            hasher.write(MakeByteSpan(payload));
+            fileout << hasher.GetHash();
+        }
 
         // rev files are written in block height order, whereas blk files are
         // written as blocks come in (often out of order) we want to flush the
