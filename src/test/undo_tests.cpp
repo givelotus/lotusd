@@ -7,6 +7,8 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <consensus/validation.h>
+#include <hash.h>
+#include <node/blockstorage.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -16,6 +18,50 @@
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(undo_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(prepared_undo_matches_ordinary_encoding) {
+    const BlockHash parent{uint256::ONE};
+    CBlockUndo undo;
+    undo.vtxundo.resize(2);
+    const CScript p2pkh = CScript() << OP_DUP << OP_HASH160
+                                    << std::vector<uint8_t>(20, 7)
+                                    << OP_EQUALVERIFY << OP_CHECKSIG;
+    undo.vtxundo[0].vprevout.emplace_back(CTxOut(12345 * SATOSHI, p2pkh),
+                                         0, false);
+    undo.vtxundo[1].vprevout.emplace_back(
+        CTxOut(COIN, CScript() << OP_TRUE), 500000, true);
+
+    DataStream ordinary;
+    ordinary << undo;
+    HashWriter checksum;
+    checksum << parent << undo;
+    const auto prepared = node::PrepareBoundedBlockUndo(undo, parent);
+    BOOST_REQUIRE(prepared);
+    BOOST_CHECK(prepared->payload.str() == ordinary.str());
+    BOOST_CHECK(prepared->checksum == checksum.GetHash());
+
+    const auto other = node::PrepareBoundedBlockUndo(undo, BlockHash{});
+    BOOST_REQUIRE(other);
+    BOOST_CHECK(other->payload.str() == ordinary.str());
+    BOOST_CHECK(other->checksum != prepared->checksum);
+}
+
+BOOST_AUTO_TEST_CASE(prepared_undo_size_boundary) {
+    // One transaction with one input reserves 9 + 9 + 32 overhead bytes.
+    constexpr size_t max_script = 2 * 1024 * 1024 - 50;
+    CScript script;
+    script.resize(max_script);
+    CBlockUndo undo;
+    undo.vtxundo.resize(1);
+    auto &coins = undo.vtxundo.front().vprevout;
+    coins.emplace_back(CTxOut(COIN, std::move(script)), 1, false);
+    BOOST_CHECK(node::PrepareBoundedBlockUndo(undo, BlockHash{}).has_value());
+    coins.front().GetTxOut().scriptPubKey.push_back(OP_NOP);
+    BOOST_CHECK(!node::PrepareBoundedBlockUndo(undo, BlockHash{}).has_value());
+    DataStream ordinary;
+    ordinary << undo;
+    BOOST_CHECK_GT(ordinary.size(), max_script);
+}
 
 static void UpdateUTXOSet(const CBlock &block, CCoinsViewCache &view,
                           CBlockUndo &blockundo,
