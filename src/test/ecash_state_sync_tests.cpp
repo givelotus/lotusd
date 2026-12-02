@@ -193,7 +193,7 @@ BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_rejects_malformed_values_and_transiti
     const DBParams params{.path = m_path_root / "checkpoint-malformed",
                           .cache_bytes = 1 << 20, .memory_only = true,
                           .wipe_data = false, .obfuscate = true};
-    const BlockHash first{uint256{301}};
+    const BlockHash first{uint256S("0x12d")};
     CDBWrapper db(params);
     const auto handle = db.GetBackgroundHandle();
     db.Write(uint8_t{'B'}, first);
@@ -204,7 +204,7 @@ BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_rejects_malformed_values_and_transiti
     };
     BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
     db.Erase(uint8_t{'H'});
-    db.Write(uint8_t{'P'}, std::make_pair(first, uint256{303}));
+    db.Write(uint8_t{'P'}, std::make_pair(first, uint256S("0x12f")));
     BOOST_CHECK(!CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
     db.Erase(uint8_t{'P'});
     BOOST_CHECK(CCoinsViewDB::ScanCheckpoint(*handle, first, visit));
@@ -218,7 +218,7 @@ BOOST_AUTO_TEST_CASE(coins_checkpoint_scan_rejects_malformed_values_and_transiti
     // A well-formed key with a deliberately truncated coin value.
     // Index zero occupies the single byte 0 in the coin key's VARINT.
     const auto coin_key = std::make_pair(
-        uint8_t{'C'}, std::make_pair(TxId(uint256{302}), uint8_t{0}));
+        uint8_t{'C'}, std::make_pair(TxId(uint256S("0x12e")), uint8_t{0}));
     db.Write(coin_key, uint8_t{0});
     BOOST_CHECK_THROW(CCoinsViewDB::ScanCheckpoint(*handle, first, visit),
                       dbwrapper_error);
@@ -249,7 +249,7 @@ BOOST_AUTO_TEST_CASE(checkpoint_tree_replays_to_tip_and_recovers_recent_roots) {
                 Coin(lotus::v2::LegacyTxOutput(coin.output),
                      static_cast<uint32_t>(coin.creation_height), coin.coinbase));
         }
-        db.InstallFastSyncSnapshot(checkpoint->GetBlockHash(), uint256{310}, coins);
+        db.InstallFastSyncSnapshot(checkpoint->GetBlockHash(), uint256S("0x136"), coins);
         db.ClearFastSyncSnapshot();
     }
 
