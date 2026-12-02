@@ -77,6 +77,8 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
+#include <string_view>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -3944,6 +3946,26 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         *blockFees = nFees;
     }
 
+    // Private replay experiment. Serial measures the same preparation cost
+    // without overlap. Capture the value once before dispatching workers.
+    static const std::string_view undo_mode = [] {
+        const char *mode = std::getenv("LOTUS_BENCH_UNDO_PREPARE");
+        if (mode && std::string_view{mode} == "overlap") {
+            return std::string_view{"overlap"};
+        }
+        if (mode && std::string_view{mode} == "serial") {
+            return std::string_view{"serial"};
+        }
+        if (mode && std::string_view{mode} == "baseline") {
+            return std::string_view{"baseline"};
+        }
+        return std::string_view{};
+    }();
+    std::optional<node::PreparedBlockUndo> prepared_undo;
+    SteadyClock::duration undo_prepare_time{}, dispatch_time{};
+    SteadyClock::duration executor_tail{};
+    bool timed_parallel_join = false;
+    bool attempted_prepare = false;
     // Pass 2: Static UTXO Dependency-Graph Multi-Core Parallel Script &
     // Batch Schnorr Signature Verification using blockundo.vtxundo[txIndex].
     if (fScriptChecks && state.IsValid() && !pending_script_txs.empty()) {
@@ -3994,10 +4016,47 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             metrics->script_check_transactions.Record(n_pending);
             metrics->script_check_workers.Record(num_workers);
         }
-        util::GetParallelRangeExecutor().Run(
-            num_workers, 1, [&](size_t begin, size_t end) {
-                for (size_t tid = begin; tid < end; ++tid) worker_fn(tid);
-            });
+        const bool prepare = (undo_mode == "overlap" || undo_mode == "serial") &&
+                             !fJustCheck &&
+                             num_workers > 1 && pindex->GetUndoPos().IsNull();
+        auto prepare_undo = [&] {
+            attempted_prepare = true;
+            const auto begin = SteadyClock::now();
+            prepared_undo = node::PrepareBoundedBlockUndo(
+                blockundo, pindex->pprev->GetBlockHash());
+            undo_prepare_time = SteadyClock::now() - begin;
+        };
+        SteadyClock::time_point caller_finished;
+        auto run_scripts = [&](size_t begin, size_t end) {
+            for (size_t tid = begin; tid < end; ++tid) worker_fn(tid);
+            if (!undo_mode.empty() && begin == 0 && end < num_workers) {
+                // Only the caller owns the first range. A partitioned range
+                // excludes both single-participant and inline fallback paths.
+                caller_finished = SteadyClock::now();
+                timed_parallel_join = true;
+            }
+        };
+        auto &executor = util::GetParallelRangeExecutor();
+        const auto dispatch_begin = undo_mode.empty() ? SteadyClock::time_point{}
+                                                    : SteadyClock::now();
+        if (prepare && undo_mode == "overlap") {
+            // Range zero executes on the caller. Other participants can
+            // verify scripts while it prepares the immutable undo record.
+            if (!executor.TryRun(num_workers, 1, [&](size_t begin, size_t end) {
+                    if (begin == 0) prepare_undo();
+                    run_scripts(begin, end);
+                })) {
+                run_scripts(0, num_workers);
+            }
+        } else {
+            if (prepare) prepare_undo();
+            executor.Run(num_workers, 1, run_scripts);
+        }
+        if (!undo_mode.empty()) {
+            const auto finished = SteadyClock::now();
+            dispatch_time = finished - dispatch_begin;
+            if (timed_parallel_join) executor_tail = finished - caller_finished;
+        }
 
         for (size_t k = 0; k < n_pending; ++k) {
             if (tx_errors[k].has_value()) {
@@ -4098,8 +4157,24 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         return true;
     }
 
-    if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex)) {
+    const auto append_begin = undo_mode.empty() ? SteadyClock::time_point{}
+                                               : SteadyClock::now();
+    if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex,
+                                   prepared_undo ? &*prepared_undo : nullptr)) {
         return false;
+    }
+    if (!undo_mode.empty()) {
+        const auto write_time = SteadyClock::now() - append_begin;
+        LogDebug(BCLog::BENCH,
+                 "undo_prepare height=%d attempted=%d bytes=%u prep_ms=%.6f "
+                 "dispatch_including_prep_ms=%.6f parallel_join=%d "
+                 "caller_return_tail_ms=%.6f write_ms=%.6f\n",
+                 pindex->nHeight, attempted_prepare,
+                 unsigned(prepared_undo ? prepared_undo->payload.size() : 0),
+                 Ticks<MillisecondsDouble>(undo_prepare_time),
+                 Ticks<MillisecondsDouble>(dispatch_time), timed_parallel_join,
+                 Ticks<MillisecondsDouble>(executor_tail),
+                 Ticks<MillisecondsDouble>(write_time));
     }
 
     if (!pindex->IsValid(BlockValidity::SCRIPTS)) {
