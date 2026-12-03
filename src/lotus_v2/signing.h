@@ -5,6 +5,7 @@
 
 #include "commitment.h"
 #include "transaction.h"
+#include <functional>
 
 #include <array>
 #include <cstddef>
