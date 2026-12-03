@@ -545,4 +545,62 @@ BOOST_AUTO_TEST_CASE(active_tip_change_signal) {
     m_node.validation_signals->UnregisterSharedValidationInterface(sub);
 }
 
+BOOST_AUTO_TEST_CASE(parallel_checkblock_deterministic_first_error) {
+    GlobalConfig config;
+    const Consensus::Params &params = config.GetChainParams().GetConsensus();
+    const BlockValidationOptions options(config);
+
+    auto make_large_block = [&](size_t num_regular) {
+        auto pblock = Block(config, config.GetChainParams().GenesisBlock().GetHash());
+        pblock->vtx.reserve(num_regular + 1);
+        for (size_t i = 0; i < num_regular; ++i) {
+            CMutableTransaction mtx;
+            mtx.vin.resize(1);
+            mtx.vin[0].prevout = COutPoint(TxId(uint256::ONE), static_cast<uint32_t>(i));
+            mtx.vout.resize(1);
+            mtx.vout[0].nValue = Amount(1000 * SATOSHI);
+            mtx.vout[0].scriptPubKey = CScript() << OP_TRUE;
+            pblock->vtx.push_back(MakeTransactionRef(std::move(mtx)));
+        }
+        return pblock;
+    };
+
+    // Valid large block (>= 256 txs) passes parallel CheckBlock and caches fChecked.
+    {
+        auto pblock = FinalizeBlock(params, make_large_block(300));
+        BlockValidationState state;
+        BOOST_CHECK(CheckBlock(*pblock, state, params, options));
+        BOOST_CHECK(state.IsValid());
+        BOOST_CHECK(pblock->fChecked);
+    }
+
+    // Multiple invalid transactions in a large block must deterministically
+    // report the earliest failing transaction index and its exact reject reason.
+    {
+        auto pblock = make_large_block(300);
+        // First failure at vtx[50]: negative output value.
+        CMutableTransaction bad1(*pblock->vtx[50]);
+        bad1.vout[0].nValue = Amount(-1 * SATOSHI);
+        pblock->vtx[50] = MakeTransactionRef(std::move(bad1));
+        const std::string expected_txid = pblock->vtx[50]->GetId().ToString();
+
+        // Later failure at vtx[250]: empty vin.
+        CMutableTransaction bad2(*pblock->vtx[250]);
+        bad2.vin.clear();
+        pblock->vtx[250] = MakeTransactionRef(std::move(bad2));
+
+        pblock = FinalizeBlock(params, std::move(pblock));
+        for (int iter = 0; iter < 5; ++iter) {
+            pblock->fChecked = false;
+            BlockValidationState state;
+            BOOST_CHECK(!CheckBlock(*pblock, state, params, options));
+            BOOST_CHECK(state.IsInvalid());
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-vout-negative");
+            BOOST_CHECK(state.GetDebugMessage().find(expected_txid) !=
+                        std::string::npos);
+            BOOST_CHECK(!pblock->fChecked);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

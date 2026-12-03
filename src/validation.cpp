@@ -576,7 +576,8 @@ public:
         }
     }
 
-    void Drain(ScriptPipelineBatch &batch) {
+    template <typename OnQueueEmpty>
+    void Drain(ScriptPipelineBatch &batch, OnQueueEmpty &&on_queue_empty) {
         // Help drain queued tasks on the calling thread so all cores work.
         for (;;) {
             Task task;
@@ -588,12 +589,19 @@ public:
             }
             RunTask(task);
         }
+        // Overlap caller work (e.g. prefetching the next IBD batch) with the
+        // tail of in-flight script tasks before waiting for completion.
+        on_queue_empty();
         if (batch.in_flight.load(std::memory_order_acquire) != 0) {
             std::unique_lock<std::mutex> lk(batch.done_mutex);
             batch.done_cv.wait(lk, [&] {
                 return batch.in_flight.load(std::memory_order_acquire) == 0;
             });
         }
+    }
+
+    void Drain(ScriptPipelineBatch &batch) {
+        Drain(batch, [] {});
     }
 };
 
@@ -5567,16 +5575,323 @@ bool Chainstate::ActivateBestChainStep(
     const int stop_at_height =
         static_cast<int>(gArgs.GetIntArg("-stopatheight", 0));
 
+    if (allow_ibd_pipeline && nHeight < pindexMostWork->nHeight) {
+        const int effective_max_height =
+            (stop_at_height > 0 && nHeight < stop_at_height)
+                ? std::min(pindexMostWork->nHeight, stop_at_height)
+                : pindexMostWork->nHeight;
+        if (effective_max_height - nHeight >= 2) {
+            constexpr int IBD_BATCH_SPAN = 128;
+            constexpr uint64_t IBD_BATCH_MAX_TXS = 8192;
+            constexpr int MAX_IBD_BATCHES_PER_STEP = 8;
+
+            struct PrefetchedBatch {
+                std::vector<CBlockIndex *> indices; // ascending height order
+                std::vector<FlatFilePos> pos;
+                std::vector<BlockHash> hash;
+                std::vector<std::shared_ptr<const CBlock>> blocks;
+                uint64_t total_txs{0};
+                int end_height{0};
+            };
+
+            const Consensus::Params &consensus_params =
+                m_chainman.GetConsensus();
+            const BlockValidationOptions check_options =
+                BlockValidationOptions(m_chainman.GetConfig())
+                    .withCheckPoW(true)
+                    .withCheckMerkleRoot(true);
+
+            auto prepare_batch = [&](int from_height)
+                EXCLUSIVE_LOCKS_REQUIRED(::cs_main) -> PrefetchedBatch {
+                PrefetchedBatch out;
+                const int target_height = std::min(
+                    from_height + IBD_BATCH_SPAN, effective_max_height);
+                if (target_height <= from_height) {
+                    out.end_height = from_height;
+                    return out;
+                }
+                const size_t span =
+                    static_cast<size_t>(target_height - from_height);
+                out.indices.resize(span);
+                CBlockIndex *piter = pindexMostWork->GetAncestor(target_height);
+                for (size_t idx = span; idx > 0 && piter; --idx) {
+                    out.indices[idx - 1] = piter;
+                    piter = piter->pprev;
+                }
+                // Trim to IBD_BATCH_MAX_TXS (always keeping at least 1 block)
+                // so we never read blocks that won't be connected in this batch.
+                uint64_t txs = 0;
+                size_t keep = 0;
+                for (; keep < span; ++keep) {
+                    const uint64_t blk_txs = out.indices[keep]->nTx;
+                    if (keep > 0 && txs + blk_txs > IBD_BATCH_MAX_TXS) {
+                        break;
+                    }
+                    txs += blk_txs;
+                }
+                out.indices.resize(keep);
+                out.total_txs = txs;
+                out.end_height = from_height + static_cast<int>(keep);
+                out.blocks.resize(keep);
+                if (txs >= 256) {
+                    out.pos.resize(keep);
+                    out.hash.resize(keep);
+                    for (size_t i = 0; i < keep; ++i) {
+                        CBlockIndex *pidx = out.indices[i];
+                        if (pidx == pindexMostWork && pblock) {
+                            out.blocks[i] = pblock;
+                        } else {
+                            out.pos[i] = pidx->GetBlockPos();
+                            out.hash[i] = pidx->GetBlockHash();
+                        }
+                    }
+                } else {
+                    for (size_t i = 0; i < keep; ++i) {
+                        CBlockIndex *pidx = out.indices[i];
+                        if (pidx == pindexMostWork && pblock) {
+                            out.blocks[i] = pblock;
+                        }
+                    }
+                }
+                return out;
+            };
+
+            auto run_prefetch = [&](PrefetchedBatch &b) {
+                const size_t n = b.indices.size();
+                if (n == 0 || b.total_txs < 256) {
+                    return;
+                }
+                util::GetParallelRangeExecutor().Run(
+                    n, 1, [&](size_t begin, size_t end) {
+                        for (size_t i = begin; i < end; ++i) {
+                            if (b.blocks[i]) continue;
+                            auto blk = std::make_shared<CBlock>();
+                            if (m_blockman.ReadBlock(*blk, b.pos[i]) &&
+                                blk->GetHash() == b.hash[i]) {
+                                // Pre-run context-free CheckBlock in parallel;
+                                // if it succeeds, blk->fChecked is cached so
+                                // ConnectBlock skips it. If it fails, fChecked
+                                // stays false and ConnectBlock re-runs it
+                                // deterministically on the main thread.
+                                BlockValidationState check_state;
+                                CheckBlock(*blk, check_state, consensus_params,
+                                           check_options);
+                                b.blocks[i] = std::move(blk);
+                            }
+                        }
+                    });
+            };
+
+            PrefetchedBatch cur = prepare_batch(nHeight);
+            run_prefetch(cur);
+
+            for (int batch_iter = 0;
+                 batch_iter < MAX_IBD_BATCHES_PER_STEP && !cur.indices.empty();
+                 ++batch_iter) {
+                const size_t n_batch = cur.indices.size();
+                ScriptPipelineBatch batch;
+                batch.connected_blocks.reserve(n_batch);
+                struct PipelineScopeGuard {
+                    explicit PipelineScopeGuard(ScriptPipelineBatch *b) {
+                        g_active_script_pipeline = b;
+                    }
+                    ~PipelineScopeGuard() {
+                        g_active_script_pipeline = nullptr;
+                    }
+                } pipeline_guard(&batch);
+
+                bool connect_failed = false;
+                bool system_error = false;
+                bool hit_cache_limit = false;
+                BlockPolicyValidationState failed_policy_state;
+                CBlockIndex *failed_connect_pindex = nullptr;
+
+                for (size_t i = 0; i < n_batch; ++i) {
+                    CBlockIndex *pindexConnect = cur.indices[i];
+                    BlockPolicyValidationState blockPolicyState;
+                    if (!ConnectTip(state, blockPolicyState, pindexConnect,
+                                    cur.blocks[i], disconnectpool, avalanche,
+                                    chainstate_role)) {
+                        connect_failed = true;
+                        failed_policy_state = blockPolicyState;
+                        failed_connect_pindex = pindexConnect;
+                        if (!state.IsInvalid() &&
+                            !blockPolicyState.IsInvalid()) {
+                            system_error = true;
+                        }
+                        break;
+                    }
+                    if (GetCoinsCacheSizeState() != CoinsCacheSizeState::OK) {
+                        hit_cache_limit = true;
+                        break;
+                    }
+                    if (batch.total_pending_txs >= IBD_BATCH_MAX_TXS) {
+                        break;
+                    }
+                }
+
+                // Clear thread_local before Drain/DisconnectTip/UpdateTip.
+                g_active_script_pipeline = nullptr;
+
+                const bool want_next_batch =
+                    !connect_failed && !hit_cache_limit && !m_disabled &&
+                    !m_chainman.m_interrupt &&
+                    batch.connected_blocks.size() == n_batch &&
+                    batch_iter + 1 < MAX_IBD_BATCHES_PER_STEP &&
+                    cur.end_height < effective_max_height &&
+                    m_chainman.IsInitialBlockDownload();
+
+                PrefetchedBatch next;
+                if (want_next_batch) {
+                    next = prepare_batch(cur.end_height);
+                }
+
+                // Overlap prefetching batch N+1 with the tail of batch N's
+                // script verification drain.
+                ScriptPipelinePool::Instance().Drain(batch, [&] {
+                    if (want_next_batch) {
+                        run_prefetch(next);
+                    }
+                });
+
+                // Check if any pipelined block failed script verification.
+                size_t valid_count = batch.connected_blocks.size();
+                for (size_t idx = 0; idx < batch.connected_blocks.size();
+                     ++idx) {
+                    const auto &cb = batch.connected_blocks[idx];
+                    if (cb.script_job && cb.script_job->first_error.has_value()) {
+                        valid_count = idx;
+                        break;
+                    }
+                }
+
+                bool script_failed = false;
+                if (valid_count < batch.connected_blocks.size()) {
+                    script_failed = true;
+                    // Roll back from the current tip down to valid_count.
+                    for (size_t idx = batch.connected_blocks.size();
+                         idx > valid_count; --idx) {
+                        BlockValidationState disc_state;
+                        if (!DisconnectTip(disc_state, &disconnectpool)) {
+                            FatalError(m_chainman.GetNotifications(),
+                                       disc_state,
+                                       "Failed to disconnect pipelined block "
+                                       "after script failure");
+                            return false;
+                        }
+                    }
+                    const auto &bad = batch.connected_blocks[valid_count];
+                    const auto &err = *bad.script_job->first_error;
+                    BlockValidationState bad_state;
+                    if (err.script_err ==
+                        ScriptError::SIGCHECKS_LIMIT_EXCEEDED) {
+                        bad_state.Invalid(
+                            BlockValidationResult::BLOCK_CONSENSUS,
+                            "too-many-sigchecks", err.debug_message);
+                    } else {
+                        bad_state.Invalid(
+                            BlockValidationResult::BLOCK_CONSENSUS,
+                            strprintf("mandatory-script-verify-flag-failed (%s)",
+                                      ScriptErrorString(err.script_err)),
+                            err.debug_message);
+                    }
+                    InvalidBlockFound(bad.pindex, bad_state);
+                    InvalidChainFound(cur.indices.back());
+                    if (m_chainman.m_options.signals) {
+                        m_chainman.m_options.signals->BlockChecked(*bad.block,
+                                                                   bad_state);
+                    }
+                    fInvalidFound = true;
+                    connect_failed = false;
+                    system_error = false;
+                    state = BlockValidationState();
+                    batch.connected_blocks.resize(valid_count);
+                }
+
+                // Finalize all verified blocks in order.
+                for (size_t idx = 0; idx < batch.connected_blocks.size();
+                     ++idx) {
+                    const auto &cb = batch.connected_blocks[idx];
+                    if (!cb.pindex->IsValid(BlockValidity::SCRIPTS)) {
+                        cb.pindex->RaiseValidity(BlockValidity::SCRIPTS);
+                        m_blockman.m_dirty_blockindex.insert(cb.pindex);
+                    }
+                    UpdateTip(cb.pindex,
+                              /*sync_fee_hysteresis=*/(
+                                  idx + 1 == batch.connected_blocks.size()));
+                    if (m_chainman.m_options.signals) {
+                        BlockValidationState ok_state;
+                        m_chainman.m_options.signals->BlockChecked(*cb.block,
+                                                                   ok_state);
+                        m_chainman.m_options.signals->BlockConnected(
+                            chainstate_role, cb.block, cb.pindex);
+                    }
+                }
+
+                if (!batch.connected_blocks.empty()) {
+                    const CBlockIndex *final_tip =
+                        batch.connected_blocks.back().pindex;
+                    if (m_mempool) {
+                        m_mempool->ConnectBlockReset(
+                            final_tip->GetBlockHash(),
+                            static_cast<uint64_t>(final_tip->nHeight + 1),
+                            static_cast<uint64_t>(
+                                final_tip->GetMedianTimePast()));
+                    }
+                    if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
+                        return false;
+                    }
+                    PruneBlockIndexCandidates();
+                }
+
+                if (connect_failed) {
+                    if (state.IsInvalid()) {
+                        if (state.GetResult() !=
+                            BlockValidationResult::BLOCK_MUTATED) {
+                            InvalidChainFound(cur.indices.back());
+                        }
+                        state = BlockValidationState();
+                        fInvalidFound = true;
+                    } else if (failed_policy_state.IsInvalid() &&
+                               failed_connect_pindex) {
+                        CBlockIndex *pindexParkedDescendant = pindexMostWork;
+                        while (pindexParkedDescendant &&
+                               pindexParkedDescendant != failed_connect_pindex) {
+                            pindexParkedDescendant->nStatus =
+                                pindexParkedDescendant->nStatus
+                                    .withParkedParent();
+                            m_blockman.m_dirty_blockindex.insert(
+                                pindexParkedDescendant);
+                            setBlockIndexCandidates.erase(
+                                pindexParkedDescendant);
+                            pindexParkedDescendant =
+                                pindexParkedDescendant->pprev;
+                        }
+                        if (failed_connect_pindex
+                                ->m_preconsensus_policy_parked &&
+                            pindexMostWork != failed_connect_pindex) {
+                            TryAddBlockIndexCandidate(pindexMostWork);
+                        }
+                    } else if (system_error) {
+                        return false;
+                    }
+                    break;
+                }
+
+                if (script_failed || !want_next_batch) {
+                    break;
+                }
+                cur = std::move(next);
+            }
+
+            fContinue = false;
+        }
+    }
+
     while (fContinue && nHeight != pindexMostWork->nHeight) {
         // Don't iterate the entire list of potential improvements toward the
         // best tip, as we likely only need a few blocks along the way.
-        const int batch_span = allow_ibd_pipeline ? 64 : 32;
-        int nTargetHeight =
-            std::min(nHeight + batch_span, pindexMostWork->nHeight);
-        if (allow_ibd_pipeline && stop_at_height > 0 &&
-            nHeight < stop_at_height && nTargetHeight > stop_at_height) {
-            nTargetHeight = stop_at_height;
-        }
+        int nTargetHeight = std::min(nHeight + 32, pindexMostWork->nHeight);
         vpindexToConnect.clear();
         vpindexToConnect.reserve(nTargetHeight - nHeight);
         CBlockIndex *pindexIter = pindexMostWork->GetAncestor(nTargetHeight);
@@ -5586,202 +5901,6 @@ bool Chainstate::ActivateBestChainStep(
         }
 
         nHeight = nTargetHeight;
-
-        if (allow_ibd_pipeline && vpindexToConnect.size() >= 2) {
-            // Read and deserialize all blocks in the batch in parallel using
-            // the thread-safe cached pread path when the batch has enough
-            // transactions to amortize thread-pool dispatch overhead.
-            const size_t n_batch = vpindexToConnect.size();
-            std::vector<std::shared_ptr<const CBlock>> prefetched_blocks(
-                n_batch);
-            uint64_t batch_txs = 0;
-            for (size_t i = 0; i < n_batch; ++i) {
-                batch_txs += vpindexToConnect[n_batch - 1 - i]->nTx;
-            }
-            if (batch_txs >= 256) {
-                std::vector<FlatFilePos> batch_pos(n_batch);
-                std::vector<BlockHash> batch_hash(n_batch);
-                for (size_t i = 0; i < n_batch; ++i) {
-                    CBlockIndex *pidx = vpindexToConnect[n_batch - 1 - i];
-                    if (pidx == pindexMostWork && pblock) {
-                        prefetched_blocks[i] = pblock;
-                    } else {
-                        batch_pos[i] = pidx->GetBlockPos();
-                        batch_hash[i] = pidx->GetBlockHash();
-                    }
-                }
-                util::GetParallelRangeExecutor().Run(
-                    n_batch, 1, [&](size_t begin, size_t end) {
-                        for (size_t i = begin; i < end; ++i) {
-                            if (prefetched_blocks[i]) continue;
-                            auto blk = std::make_shared<CBlock>();
-                            if (m_blockman.ReadBlock(*blk, batch_pos[i]) &&
-                                blk->GetHash() == batch_hash[i]) {
-                                prefetched_blocks[i] = std::move(blk);
-                            }
-                        }
-                    });
-            } else {
-                for (size_t i = 0; i < n_batch; ++i) {
-                    CBlockIndex *pidx = vpindexToConnect[n_batch - 1 - i];
-                    if (pidx == pindexMostWork && pblock) {
-                        prefetched_blocks[i] = pblock;
-                    }
-                }
-            }
-
-            ScriptPipelineBatch batch;
-            batch.connected_blocks.reserve(n_batch);
-            struct PipelineScopeGuard {
-                explicit PipelineScopeGuard(ScriptPipelineBatch *b) {
-                    g_active_script_pipeline = b;
-                }
-                ~PipelineScopeGuard() { g_active_script_pipeline = nullptr; }
-            } pipeline_guard(&batch);
-
-            bool connect_failed = false;
-            bool system_error = false;
-            BlockPolicyValidationState failed_policy_state;
-            CBlockIndex *failed_connect_pindex = nullptr;
-
-            for (size_t i = 0; i < n_batch; ++i) {
-                CBlockIndex *pindexConnect = vpindexToConnect[n_batch - 1 - i];
-                BlockPolicyValidationState blockPolicyState;
-                if (!ConnectTip(state, blockPolicyState, pindexConnect,
-                                prefetched_blocks[i], disconnectpool, avalanche,
-                                chainstate_role)) {
-                    connect_failed = true;
-                    failed_policy_state = blockPolicyState;
-                    failed_connect_pindex = pindexConnect;
-                    if (!state.IsInvalid() && !blockPolicyState.IsInvalid()) {
-                        system_error = true;
-                    }
-                    break;
-                }
-                if (batch.total_pending_txs >= 8192 ||
-                    GetCoinsCacheSizeState() != CoinsCacheSizeState::OK) {
-                    break;
-                }
-            }
-
-            // Clear thread_local before Drain/DisconnectTip/UpdateTip
-            g_active_script_pipeline = nullptr;
-            ScriptPipelinePool::Instance().Drain(batch);
-
-            // Check if any pipelined block failed script verification
-            size_t valid_count = batch.connected_blocks.size();
-            for (size_t idx = 0; idx < batch.connected_blocks.size(); ++idx) {
-                const auto &cb = batch.connected_blocks[idx];
-                if (cb.script_job && cb.script_job->first_error.has_value()) {
-                    valid_count = idx;
-                    break;
-                }
-            }
-
-            if (valid_count < batch.connected_blocks.size()) {
-                // Roll back from the current tip down to valid_count (inclusive)
-                for (size_t idx = batch.connected_blocks.size();
-                     idx > valid_count; --idx) {
-                    BlockValidationState disc_state;
-                    if (!DisconnectTip(disc_state, &disconnectpool)) {
-                        FatalError(m_chainman.GetNotifications(), disc_state,
-                                   "Failed to disconnect pipelined block after "
-                                   "script failure");
-                        return false;
-                    }
-                }
-                const auto &bad = batch.connected_blocks[valid_count];
-                const auto &err = *bad.script_job->first_error;
-                BlockValidationState bad_state;
-                if (err.script_err == ScriptError::SIGCHECKS_LIMIT_EXCEEDED) {
-                    bad_state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                      "too-many-sigchecks", err.debug_message);
-                } else {
-                    bad_state.Invalid(
-                        BlockValidationResult::BLOCK_CONSENSUS,
-                        strprintf("mandatory-script-verify-flag-failed (%s)",
-                                  ScriptErrorString(err.script_err)),
-                        err.debug_message);
-                }
-                InvalidBlockFound(bad.pindex, bad_state);
-                InvalidChainFound(vpindexToConnect.front());
-                if (m_chainman.m_options.signals) {
-                    m_chainman.m_options.signals->BlockChecked(*bad.block,
-                                                               bad_state);
-                }
-                fInvalidFound = true;
-                connect_failed = false;
-                system_error = false;
-                state = BlockValidationState();
-                batch.connected_blocks.resize(valid_count);
-            }
-
-            // Finalize all verified blocks in order
-            for (size_t idx = 0; idx < batch.connected_blocks.size(); ++idx) {
-                const auto &cb = batch.connected_blocks[idx];
-                if (!cb.pindex->IsValid(BlockValidity::SCRIPTS)) {
-                    cb.pindex->RaiseValidity(BlockValidity::SCRIPTS);
-                    m_blockman.m_dirty_blockindex.insert(cb.pindex);
-                }
-                const bool is_last_in_batch =
-                    (idx + 1 == batch.connected_blocks.size());
-                UpdateTip(cb.pindex, /*sync_fee_hysteresis=*/is_last_in_batch);
-                if (m_chainman.m_options.signals) {
-                    BlockValidationState ok_state;
-                    m_chainman.m_options.signals->BlockChecked(*cb.block,
-                                                               ok_state);
-                    m_chainman.m_options.signals->BlockConnected(
-                        chainstate_role, cb.block, cb.pindex);
-                }
-            }
-
-            if (!batch.connected_blocks.empty()) {
-                const CBlockIndex *final_tip =
-                    batch.connected_blocks.back().pindex;
-                if (m_mempool) {
-                    m_mempool->ConnectBlockReset(
-                        final_tip->GetBlockHash(),
-                        static_cast<uint64_t>(final_tip->nHeight + 1),
-                        static_cast<uint64_t>(final_tip->GetMedianTimePast()));
-                }
-                if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
-                    return false;
-                }
-                PruneBlockIndexCandidates();
-            }
-
-            if (connect_failed) {
-                if (state.IsInvalid()) {
-                    if (state.GetResult() !=
-                        BlockValidationResult::BLOCK_MUTATED) {
-                        InvalidChainFound(vpindexToConnect.front());
-                    }
-                    state = BlockValidationState();
-                    fInvalidFound = true;
-                } else if (failed_policy_state.IsInvalid() &&
-                           failed_connect_pindex) {
-                    CBlockIndex *pindexParkedDescendant = pindexMostWork;
-                    while (pindexParkedDescendant &&
-                           pindexParkedDescendant != failed_connect_pindex) {
-                        pindexParkedDescendant->nStatus =
-                            pindexParkedDescendant->nStatus.withParkedParent();
-                        m_blockman.m_dirty_blockindex.insert(
-                            pindexParkedDescendant);
-                        setBlockIndexCandidates.erase(pindexParkedDescendant);
-                        pindexParkedDescendant = pindexParkedDescendant->pprev;
-                    }
-                    if (failed_connect_pindex->m_preconsensus_policy_parked &&
-                        pindexMostWork != failed_connect_pindex) {
-                        TryAddBlockIndexCandidate(pindexMostWork);
-                    }
-                } else if (system_error) {
-                    return false;
-                }
-            }
-
-            fContinue = false;
-            break;
-        }
 
         // Connect new blocks.
         for (CBlockIndex *pindexConnect : reverse_iterate(vpindexToConnect)) {
@@ -6902,14 +7021,50 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
 
     // Check transactions for regularity, skipping the first. Note that this
     // is the first time we check that all after the first are !IsCoinBase.
-    for (size_t i = 1; i < block.vtx.size(); i++) {
-        auto *tx = block.vtx[i].get();
-        if (!CheckRegularTransaction(*tx, tx_state)) {
+    if (block.vtx.size() >= 256) {
+        const size_t n_regular = block.vtx.size() - 1;
+        std::atomic<size_t> first_fail{n_regular};
+        std::mutex err_mutex;
+        TxValidationState first_tx_state;
+        util::GetParallelRangeExecutor().Run(
+            n_regular, 64, [&](size_t begin, size_t end) {
+                TxValidationState local_state;
+                for (size_t idx = begin; idx < end; ++idx) {
+                    if (idx >= first_fail.load(std::memory_order_relaxed)) {
+                        break;
+                    }
+                    if (!CheckRegularTransaction(*block.vtx[idx + 1],
+                                                 local_state)) {
+                        std::lock_guard<std::mutex> lk(err_mutex);
+                        if (idx < first_fail.load(std::memory_order_relaxed)) {
+                            first_fail.store(idx, std::memory_order_relaxed);
+                            first_tx_state = local_state;
+                        }
+                        break;
+                    }
+                }
+            });
+        const size_t failed_idx = first_fail.load(std::memory_order_relaxed);
+        if (failed_idx < n_regular) {
+            const auto *tx = block.vtx[failed_idx + 1].get();
             return state.Invalid(
                 BlockValidationResult::BLOCK_CONSENSUS,
-                tx_state.GetRejectReason(),
+                first_tx_state.GetRejectReason(),
                 strprintf("Transaction check failed (txid %s) %s",
-                          tx->GetId().ToString(), tx_state.GetDebugMessage()));
+                          tx->GetId().ToString(),
+                          first_tx_state.GetDebugMessage()));
+        }
+    } else {
+        for (size_t i = 1; i < block.vtx.size(); i++) {
+            auto *tx = block.vtx[i].get();
+            if (!CheckRegularTransaction(*tx, tx_state)) {
+                return state.Invalid(
+                    BlockValidationResult::BLOCK_CONSENSUS,
+                    tx_state.GetRejectReason(),
+                    strprintf("Transaction check failed (txid %s) %s",
+                              tx->GetId().ToString(),
+                              tx_state.GetDebugMessage()));
+            }
         }
     }
 
