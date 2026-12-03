@@ -6565,7 +6565,7 @@ void PeerManagerImpl::ProcessAvaResponseBatch(
         avalanche::Response response;
         uint256 msg_hash;
         SchnorrSig sig;
-        std::chrono::microseconds time_received;
+        NodeClock::time_point time_received;
     };
 
     std::vector<ParsedAvaResponse> parsed;
@@ -6995,10 +6995,13 @@ void PeerManagerImpl::ProcessMessage(
         return;
     }
 
-    if (m_full_recon.Handle(pfrom, msg_type, vRecv, time_received)) return;
+    const auto time_received_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            time_received.time_since_epoch());
+    if (m_full_recon.Handle(pfrom, msg_type, vRecv, time_received_us)) return;
 
     if (m_v2_protocol_handler.TryHandleMessage(pfrom, msg_type, vRecv,
-                                               time_received)) {
+                                               time_received_us)) {
         return;
     }
 
@@ -10456,7 +10459,8 @@ void PeerManagerImpl::CheckForStaleTipAndEvictPeers() {
                 BCLog::ALL, "chain_tip_stale_extra_peer_requested",
                 "Potential stale tip detected, will try using extra outbound peer (last tip update: {tip_age_seconds} seconds ago)")
                 .Field(BCLog::LogField::TipAgeSeconds,
-                       count_seconds(now - m_last_tip_update.load()));
+                       Ticks<std::chrono::seconds>(
+                           now - NodeSeconds{m_last_tip_update.load()}));
             m_connman.SetTryNewOutboundPeer(true);
         } else if (m_connman.GetTryNewOutboundPeer()) {
             m_connman.SetTryNewOutboundPeer(false);
