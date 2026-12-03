@@ -51,7 +51,7 @@ struct MempoolEntrySnapshot {
     int height{0};
     int64_t sigchecks{0};
     uint64_t entry_id{0};
-    CFeeRate modified_feerate{};
+    CFeeRate modified_feerate{Amount::zero()};
     std::vector<TxId> depends;
     std::vector<TxId> spentby;
     bool unbroadcast{false};
@@ -227,8 +227,8 @@ struct ChainAndMempoolSnapshot {
     size_t mempool_usage{0};
     Amount total_fee{Amount::zero()};
     size_t max_mempool{0};
-    CFeeRate mempool_min_fee{};
-    CFeeRate min_relay_tx_fee{};
+    CFeeRate mempool_min_fee{Amount::zero()};
+    CFeeRate min_relay_tx_fee{Amount::zero()};
     double rolling_minimum_fee_rate{0.0};
     int64_t last_rolling_fee_update{0};
     bool block_since_last_rolling_fee_bump{false};
