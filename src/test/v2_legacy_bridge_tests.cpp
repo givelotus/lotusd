@@ -21,7 +21,8 @@
 #include <script/interpreter.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <timedata.h>
 #include <validation.h>
 
