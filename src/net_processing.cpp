@@ -1034,13 +1034,6 @@ public:
                                  !m_tx_download_mutex);
     void UpdateLastBlockAnnounceTime(NodeId node,
                                      int64_t time_in_seconds) override;
-    void DiscouragePeer(NodeId peer_id,
-                        const std::string &reason = "") override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex) {
-        if (PeerRef peer = GetPeerRef(peer_id)) {
-            Misbehaving(*peer, reason);
-        }
-    }
 
 private:
     /**
@@ -9441,8 +9434,10 @@ void PeerManagerImpl::ProcessMessage(
         if (!m_avalanche) {
             return;
         }
-        if (!m_v2_protocol_handler.CheckPeerRateLimit(pfrom.GetId(),
-                                                      time_received)) {
+        if (!m_v2_protocol_handler.CheckPeerRateLimit(
+                pfrom.GetId(),
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    time_received.time_since_epoch()))) {
             return;
         }
         BlockHash prevblockhash;
@@ -11120,27 +11115,6 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             MaybeSendGetHeaders(*pto, GetLocator(m_chainman.m_best_header),
                                 *peer)) {
             m_v2_protocol_handler.ClearSealedHeaderGap(pto->GetId());
-        }
-
-        // Determine whether we might try initial headers sync or parallel
-        // block download from this peer -- this mostly affects behavior while
-        // in IBD (once out of IBD, we sync from all peers).
-        if (state.fPreferredDownload) {
-            sync_blocks_and_headers_from_peer = true;
-        } else if (CanServeBlocks(*peer) && !pto->IsAddrFetchConn()) {
-            // Typically this is an inbound peer. If we don't have any outbound
-            // peers, or if we aren't downloading any blocks from such peers,
-            // then allow block downloads from this peer, too.
-            // We prefer downloading blocks from outbound peers to avoid
-            // putting undue load on (say) some home user who is just making
-            // outbound connections to the network, but if our only source of
-            // the latest blocks is from an inbound peer, we have to be sure to
-            // eventually download it (and not just wait indefinitely for an
-            // outbound peer to have it).
-            if (m_num_preferred_download_peers == 0 ||
-                mapBlocksInFlight.empty()) {
-                sync_blocks_and_headers_from_peer = true;
-            }
         }
 
         if (!state.fSyncStarted && CanServeBlocks(*peer) &&

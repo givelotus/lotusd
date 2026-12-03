@@ -1617,7 +1617,7 @@ BOOST_AUTO_TEST_CASE(private_relay_requires_explicit_remote_offer) {
         message << txrelay::SENDINVSHORT_VERSION << flags;
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, node, NetMsgType::SENDINVSHORT,
-                                  message, 0us, interrupt);
+                                  message, NodeClock::time_point{}, interrupt);
     };
     offer(short_only, txrelay::TXRELAY_INVSHORT | (1ULL << 40));
     offer(capable, txrelay::TXRELAY_HIGH_BANDWIDTH | (1ULL << 40));
@@ -1671,7 +1671,7 @@ BOOST_AUTO_TEST_CASE(private_relay_local_willingness_and_disabled_shortids) {
               << uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
-                                  offer, 0us, interrupt);
+                                  offer, NodeClock::time_point{}, interrupt);
         BOOST_CHECK_EQUAL(h.peerman->GetV2ProtocolHandler()
                               ->IsHighBandwidthShortTxPeer(peer.GetId()),
                           willing);
@@ -1696,7 +1696,7 @@ BOOST_AUTO_TEST_CASE(no_body_push_by_default) {
               << uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH};
         std::atomic<bool> interrupt{false};
         h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
-                                  offer, 0us, interrupt);
+                                  offer, NodeClock::time_point{}, interrupt);
         h.SendAll();
         std::vector<CTransactionRef> txs;
         for (int i = 0; i < 20; ++i) {
