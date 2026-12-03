@@ -110,9 +110,17 @@ struct MinerTestingSetupNoCheckpoints : public MinerTestingSetup {
 
 struct PreconsensusMinerTestingSetupNoCheckpoints : public MinerTestingSetup {
     PreconsensusMinerTestingSetupNoCheckpoints()
-        : MinerTestingSetup({"-checkpoints=0"}) {
+        : MinerTestingSetup({"-checkpoints=0", "-avalanchepreconsensus=1",
+                             "-avalanchepreconsensusmining=1"}) {
         m_preconsensus = true;
     }
+};
+
+struct PreconsensusAvalancheTestChain100Setup : public AvalancheTestChain100Setup {
+    PreconsensusAvalancheTestChain100Setup()
+        : AvalancheTestChain100Setup(
+              ChainType::REGTEST,
+              {"-avalanchepreconsensus=1", "-avalanchepreconsensusmining=1"}) {}
 };
 
 } // namespace miner_tests
@@ -980,7 +988,7 @@ BOOST_FIXTURE_TEST_CASE(template_root_is_checked_from_selected_transactions, Tes
     BOOST_CHECK(!block_template->block.m_checked_merkle_root);
 }
 
-BOOST_FIXTURE_TEST_CASE(finalized_template_after_deferred_remove_readd_matches_own_root, AvalancheTestChain100Setup) {
+BOOST_FIXTURE_TEST_CASE(finalized_template_after_deferred_remove_readd_matches_own_root, PreconsensusAvalancheTestChain100Setup) {
     CTxMemPool &pool = *m_node.mempool;
     LOCK2(cs_main, pool.cs);
     auto *tip = m_node.chainman->ActiveTip();
