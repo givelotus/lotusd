@@ -11,7 +11,8 @@
 #include <script/script.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <streams.h>
 #include <validation.h>
 

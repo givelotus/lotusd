@@ -202,7 +202,7 @@ static RPCHelpMan sendrawtransaction() {
             // Preserve the existing final wallet/indexer fence after relay.
             co_await WaitForRpcValidationQueues(
                 *CHECK_NONFATAL(node.validation_signals), executor);
-            co_return tx->GetHash().GetHex();
+            co_return tx->GetId().GetHex();
         },
     };
 }
@@ -1857,7 +1857,7 @@ static RPCHelpMan submitrawtxbatch() {
                 LOCK2(::cs_main, mempool.cs);
                 CTxMemPool::ScopedSnapshotDefer snap_defer(mempool);
                 PackageMempoolAcceptResult res =
-                    ProcessRawTxBatch(chainstate, mempool, txns,
+                    ProcessRawTxBatch(chainman.ActiveChainstate(), mempool, txns,
                                       /*test_accept=*/false,
                                       max_raw_tx_fee_rate,
                                       &precomputed_batch);
