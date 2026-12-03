@@ -1135,7 +1135,7 @@ int P2PV2TransportDeserializer::Read(const Config &config,
 }
 
 CNetMessage
-P2PV2TransportDeserializer::GetMessage(const std::chrono::microseconds time,
+P2PV2TransportDeserializer::GetMessage(NodeClock::time_point time,
                                        bool &reject_message) {
     reject_message = m_invalid_type;
     if (m_invalid_type) {
@@ -1148,7 +1148,7 @@ P2PV2TransportDeserializer::GetMessage(const std::chrono::microseconds time,
     msg.m_message_size = m_length - m_id_size;
     msg.m_raw_message_size = m_length + 4;
     // Harvest entropy from the timing of messages, as v1 does with checksums.
-    RandAddEvent(uint32_t(time.count()));
+    RandAddEvent(uint32_t(time.time_since_epoch().count()));
     Reset();
     return msg;
 }

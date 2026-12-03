@@ -18,7 +18,8 @@
 #include <node/miner.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <timedata.h>
 #include <validation.h>
 

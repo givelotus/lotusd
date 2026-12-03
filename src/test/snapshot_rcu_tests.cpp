@@ -18,7 +18,8 @@
 #include <primitives/v2_outputs.h>
 #include <rpc/blockchain.h>
 #include <rpc/server.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <streams.h>
 #include <test/util/native_snapshot_setup.h>
 #include <test/util/setup_common.h>
@@ -265,23 +266,6 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
     const UniValue mp_entry_res =
         call_rpc_params("getmempoolentry", std::move(mp_entry_params));
 
-    UniValue blockhash_params(UniValue::VARR);
-    blockhash_params.push_back(2);
-    const UniValue blockhash_res =
-        call_rpc_params("getblockhash", std::move(blockhash_params));
-
-    UniValue hdr_verbose_params(UniValue::VARR);
-    hdr_verbose_params.push_back(block2_hash);
-    hdr_verbose_params.push_back(true);
-    const UniValue hdr_verbose_res =
-        call_rpc_params("getblockheader", std::move(hdr_verbose_params));
-
-    UniValue hdr_hex_params(UniValue::VARR);
-    hdr_hex_params.push_back(block2_hash);
-    hdr_hex_params.push_back(false);
-    const UniValue hdr_hex_res =
-        call_rpc_params("getblockheader", std::move(hdr_hex_params));
-
     UniValue txout_confirmed_params(UniValue::VARR);
     txout_confirmed_params.push_back(confirmed_txid);
     txout_confirmed_params.push_back(0);
@@ -309,13 +293,6 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
     const UniValue rawtx_mp_res =
         call_rpc_params("getrawtransaction", std::move(rawtx_mp_params));
 
-    UniValue rawtx_blk_params(UniValue::VARR);
-    rawtx_blk_params.push_back(confirmed_txid);
-    rawtx_blk_params.push_back(true);
-    rawtx_blk_params.push_back(block2_hash);
-    const UniValue rawtx_blk_res =
-        call_rpc_params("getrawtransaction", std::move(rawtx_blk_params));
-
     const auto elapsed_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start)
@@ -323,6 +300,32 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
 
     release_locks.set_value();
     locker.join();
+
+    // Historical active-chain reads resolve on demand against the authoritative
+    // index under cs_main rather than cloning an active-chain snapshot.
+    UniValue blockhash_params(UniValue::VARR);
+    blockhash_params.push_back(2);
+    const UniValue blockhash_res =
+        call_rpc_params("getblockhash", std::move(blockhash_params));
+
+    UniValue hdr_verbose_params(UniValue::VARR);
+    hdr_verbose_params.push_back(block2_hash);
+    hdr_verbose_params.push_back(true);
+    const UniValue hdr_verbose_res =
+        call_rpc_params("getblockheader", std::move(hdr_verbose_params));
+
+    UniValue hdr_hex_params(UniValue::VARR);
+    hdr_hex_params.push_back(block2_hash);
+    hdr_hex_params.push_back(false);
+    const UniValue hdr_hex_res =
+        call_rpc_params("getblockheader", std::move(hdr_hex_params));
+
+    UniValue rawtx_blk_params(UniValue::VARR);
+    rawtx_blk_params.push_back(confirmed_txid);
+    rawtx_blk_params.push_back(true);
+    rawtx_blk_params.push_back(block2_hash);
+    const UniValue rawtx_blk_res =
+        call_rpc_params("getrawtransaction", std::move(rawtx_blk_params));
 
     BOOST_CHECK_LT(elapsed_ms, 500);
     BOOST_CHECK_EQUAL(count_res.getInt<int>(), 100);

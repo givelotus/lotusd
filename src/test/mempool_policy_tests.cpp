@@ -9,6 +9,7 @@
 #include <kernel/disconnected_transactions.h>
 #include <consensus/validation.h>
 #include <node/miner.h>
+#include <primitives/v2_outputs.h>
 #include <util/time.h>
 #include <addresstype.h>
 #include <script/solver.h>
@@ -585,7 +586,7 @@ struct TemplateChainSetup : WithTemplatePolicy, TestChain100Setup {
         const auto block{node::BlockAssembler(GetConfig(),
                                               m_node.chainman->ActiveChainstate(),
                                               m_node.mempool.get())
-                             .CreateNewBlock(CScript() << OP_TRUE)};
+                             .CreateNewBlock(V0LeafOutput(Amount::zero(), CScript() << OP_TRUE))};
         BOOST_REQUIRE(block);
         std::set<TxId> mined;
         for (size_t i{1}; i < block->block.vtx.size(); ++i) {
@@ -657,7 +658,8 @@ BOOST_FIXTURE_TEST_CASE(an_overlay_failing_validation_is_left_out_of_that_templa
     node::BlockAssembler assembler{GetConfig(), m_node.chainman->ActiveChainstate(),
                                    m_node.mempool.get()};
     const auto mined{[&] {
-        const auto block{assembler.CreateNewBlock(CScript() << OP_TRUE)};
+        const auto block{assembler.CreateNewBlock(
+            V0LeafOutput(Amount::zero(), CScript() << OP_TRUE))};
         BOOST_REQUIRE(block);
         std::set<TxId> txids;
         for (size_t i{1}; i < block->block.vtx.size(); ++i) {
