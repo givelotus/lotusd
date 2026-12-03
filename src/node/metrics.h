@@ -19,7 +19,7 @@
 #include <vector>
 
 //! Serve /metrics (to -rpcallowip clients, without authentication)
-static constexpr bool DEFAULT_METRICS{false};
+static constexpr bool DEFAULT_METRICS{true};
 //! Repeated scrapes within this interval get the previous rendering
 static constexpr std::chrono::milliseconds METRICS_MIN_SCRAPE_INTERVAL{1000};
 //! One P2P message in this many has its handling time measured

@@ -163,6 +163,11 @@ static const bool DEFAULT_REST_ENABLE = false;
 static constexpr bool DEFAULT_STOPAFTERBLOCKIMPORT{false};
 static constexpr bool DEFAULT_CHRONIK = false;
 static constexpr bool DEFAULT_USEASHADDR = true;
+#ifdef ENABLE_WEBTRANSPORT
+static constexpr bool DEFAULT_P2P_WEBTRANSPORT = true;
+#else
+static constexpr bool DEFAULT_P2P_WEBTRANSPORT = false;
+#endif
 
 #ifdef WIN32
 // Win32 LevelDB doesn't use filedescriptors, and the ones used for accessing
@@ -794,8 +799,8 @@ void SetupServerArgs(NodeContext &node) {
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-snowstorm",
-        strprintf("Experimental, regtest only: reconcile the mempool with "
-                  "peers through Snowstorm (default: %d)",
+        strprintf("Reconcile the mempool with peers through Snowstorm "
+                  "(default: %d)",
                   node::DEFAULT_SNOWSTORM),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     for (const char *name :
@@ -1383,7 +1388,7 @@ void SetupServerArgs(NodeContext &node) {
         strprintf("Accept and make P2P connections over WebTransport "
                   "(HTTP/3 over QUIC, UDP) at %s, see "
                   "doc/p2p-webtransport.md (default: %d)%s",
-                  P2P_WEBTRANSPORT_PATH, false, WT_BUILD),
+                  P2P_WEBTRANSPORT_PATH, DEFAULT_P2P_WEBTRANSPORT, WT_BUILD),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
         "-p2pwebtransportbind=<addr>[:port]",
@@ -2676,15 +2681,24 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     const CChainParams &chainparams = config.GetChainParams();
-    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)) {
+    const bool snowstorm_explicit{args.IsArgSet("-snowstorm")};
+    const bool snowstorm_requested{
+        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)};
+    const bool avalanche_tx_preconsensus{
+        args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED) &&
+        (args.GetBoolArg("-avalanchepreconsensus",
+                         DEFAULT_AVALANCHE_PRECONSENSUS) ||
+         args.GetBoolArg("-avalanchepreconsensusmining",
+                         DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
+    if (snowstorm_requested && snowstorm_explicit) {
         if (!node::SnowstormCompiled()) {
             return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
         }
-        if (chainparams.GetChainType() != ChainType::REGTEST) {
-            return InitError(Untranslated("-snowstorm is experimental and runs on regtest only"));
-        }
-        if (args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED)) {
-            return InitError(Untranslated("-snowstorm requires -avalanche=0"));
+        if (avalanche_tx_preconsensus) {
+            return InitError(Untranslated(
+                "-snowstorm is incompatible with Avalanche transaction "
+                "pre-consensus (-avalanchepreconsensus / "
+                "-avalanchepreconsensusmining)"));
         }
         if (!args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
             return InitError(Untranslated("-snowstorm requires -txrelayshortids=1"));
@@ -3556,9 +3570,16 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         return InitError(*err);
     }
     // A Snowstorm host binds to its mempool's policy once it is built.
+    const bool avalanche_tx_preconsensus{
+        args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED) &&
+        (args.GetBoolArg("-avalanchepreconsensus",
+                         DEFAULT_AVALANCHE_PRECONSENSUS) ||
+         args.GetBoolArg("-avalanchepreconsensusmining",
+                         DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
     std::shared_ptr<node::SnowstormPolicy> snowstorm_policy;
     if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
-        node::SnowstormCompiled()) {
+        node::SnowstormCompiled() && !avalanche_tx_preconsensus &&
+        args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
         snowstorm_policy = std::make_shared<node::SnowstormPolicy>();
         mempool_opts.policy = snowstorm_policy;
     }
@@ -4346,7 +4367,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         AddLocal(CService{domain, port}, LOCAL_MANUAL);
     }
 
-    if (args.GetBoolArg("-p2pwebtransport", false)) {
+    if (args.GetBoolArg("-p2pwebtransport", DEFAULT_P2P_WEBTRANSPORT)) {
 #ifdef ENABLE_WEBTRANSPORT
         bilingual_str error;
         if (!StartNodeWebTransport(args, *node.connman, node.banman.get(),
