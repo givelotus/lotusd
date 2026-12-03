@@ -272,12 +272,34 @@ private:
         m_unlink_callbacks GUARDED_BY(m_unlink_callbacks_mutex);
     uint64_t m_next_unlink_callback GUARDED_BY(m_unlink_callbacks_mutex){0};
 
+#ifndef WIN32
+    struct CachedReadFd {
+        int file_num{-1};
+        std::shared_ptr<int> fd;
+    };
+    mutable Mutex m_read_fd_mutex;
+    mutable std::array<CachedReadFd, 4> m_read_fds GUARDED_BY(m_read_fd_mutex);
+    std::shared_ptr<int> GetCachedBlockReadFd(int file_num) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_read_fd_mutex);
+    void EvictCachedBlockReadFds(const std::set<int> &files) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_read_fd_mutex);
+#endif
+
+    mutable Mutex m_undo_write_mutex;
+    mutable int m_cached_undo_file GUARDED_BY(m_undo_write_mutex){-1};
+    mutable FILE *m_cached_undo_fp GUARDED_BY(m_undo_write_mutex){nullptr};
+    mutable std::vector<char> m_cached_undo_buf GUARDED_BY(m_undo_write_mutex);
+    mutable unsigned int m_cached_undo_pos GUARDED_BY(m_undo_write_mutex){0};
+    bool FlushCachedUndoFile(int file_num = -1, bool close_file = true) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_undo_write_mutex);
+
 public:
     using Options = kernel::BlockManagerOpts;
 
     explicit BlockManager(const util::SignalInterrupt &interrupt, Options opts)
         : m_prune_mode{opts.prune_target > 0}, m_opts{std::move(opts)},
           m_interrupt{interrupt} {};
+    ~BlockManager();
 
     const util::SignalInterrupt &m_interrupt;
     std::atomic<bool> m_importing{false};
