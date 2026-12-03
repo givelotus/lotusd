@@ -138,6 +138,9 @@ void SignatureCache::Set(const uint256 &entry) {
     std::unique_lock<std::shared_mutex> lock(shard.mutex);
     shard.setValid.insert(entry);
     shard.has_entries.store(true, std::memory_order_release);
+    if (!m_has_any_entries.load(std::memory_order_relaxed)) {
+        m_has_any_entries.store(true, std::memory_order_release);
+    }
 }
 
 void SignatureCache::SetBatch(const lotus::v2::BatchSigCollector &collector) {
@@ -176,6 +179,9 @@ void SignatureCache::SetBatch(const lotus::v2::BatchSigCollector &collector) {
         }
         shard.has_entries.store(true, std::memory_order_release);
     }
+    if (!m_has_any_entries.load(std::memory_order_relaxed)) {
+        m_has_any_entries.store(true, std::memory_order_release);
+    }
 }
 
 template <typename F>
@@ -210,6 +216,14 @@ bool CachingTransactionSignatureChecker::VerifySignature(
         if (!pubkey.IsValid()) {
             return false;
         }
+        if (!store && !m_signature_cache.HasEntries()) {
+            node::CountValidationCacheLookup(/*script_execution=*/false, false);
+            return m_sig_collector->AddLegacySchnorr(
+                std::span<const uint8_t>(pubkey.data(), pubkey.size()),
+                std::span<const uint8_t>(vchSig.data(), vchSig.size()),
+                sighash.begin(), /*cache_entry32=*/nullptr,
+                /*store_in_cache=*/false);
+        }
         uint256 entry;
         m_signature_cache.ComputeEntry(entry, sighash, vchSig, pubkey);
         if (m_signature_cache.Get(entry, !store)) {
@@ -219,6 +233,11 @@ bool CachingTransactionSignatureChecker::VerifySignature(
             std::span<const uint8_t>(pubkey.data(), pubkey.size()),
             std::span<const uint8_t>(vchSig.data(), vchSig.size()),
             sighash.begin(), entry.begin(), store);
+    }
+    if (!store && !m_signature_cache.HasEntries()) {
+        node::CountValidationCacheLookup(/*script_execution=*/false, false);
+        return TransactionSignatureChecker::VerifySignature(vchSig, pubkey,
+                                                            sighash);
     }
     return RunMemoizedCheck(
         m_signature_cache, vchSig, pubkey, sighash, store, [&] {
