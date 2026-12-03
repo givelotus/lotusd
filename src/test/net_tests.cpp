@@ -2224,7 +2224,7 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
             }
             if (des.Complete()) {
                 BOOST_CHECK_EQUAL(i, bytes.size() - 1);
-                return des.GetMessage(std::chrono::microseconds{0}, reject);
+                return des.GetMessage(NodeClock::time_point{}, reject);
             }
         }
         return std::nullopt;
