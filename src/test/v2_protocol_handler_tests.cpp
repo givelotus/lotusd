@@ -445,7 +445,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     fallback_stream << fallback_sealed;
     std::atomic<bool> interrupt{false};
     peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            fallback_stream, 1000us, interrupt);
+                            fallback_stream, NodeClock::time_point{1000us}, interrupt);
 
     const auto stats_after_miss = v2_handler->GetStats();
     BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_received, 1U);
@@ -471,7 +471,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
         DataStream again{};
         again << fallback_sealed;
         peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                                again, 1000us + 1s + resend * 1s, interrupt);
+                                again, NodeClock::time_point{1000us + 1s + resend * 1s}, interrupt);
     }
     BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_mempool_scans, 1U);
     {
@@ -499,7 +499,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     DataStream valid_stream{};
     valid_stream << valid_sealed;
     peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            valid_stream, 2000us, interrupt);
+                            valid_stream, NodeClock::time_point{2000us}, interrupt);
 
     const auto stats_after_hit = v2_handler->GetStats();
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_received, 5U);
@@ -533,7 +533,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     DataStream request{};
     request << std::vector<CInv>{CInv(MSG_SEALED_HEADER, valid_block->GetHash())};
     peerman->ProcessMessage(config, peer_node, NetMsgType::GETDATA,
-                            request, 3000us, interrupt);
+                            request, NodeClock::time_point{3000us}, interrupt);
     size_t served_headers = 0;
     {
         V1TransportDeserializer decoder(config, peer_node.GetId());
@@ -544,7 +544,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
                 BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
                 if (decoder.Complete()) {
                     bool reject = false;
-                    auto message = decoder.GetMessage(0us, reject);
+                    auto message = decoder.GetMessage(NodeClock::time_point{}, reject);
                     BOOST_CHECK(!reject);
                     if (message.m_type == NetMsgType::SEALEDHEADER) {
                         SealedHeader served;
@@ -611,7 +611,7 @@ BOOST_FIXTURE_TEST_CASE(sealedheader_work_gates, TestChain100Setup) {
         stream << sealed;
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, peer, NetMsgType::SEALEDHEADER, stream,
-                                time, interrupt);
+                                NodeClock::time_point{time}, interrupt);
     };
     const auto known = [&](const CBlock &block) {
         LOCK(cs_main);
@@ -643,7 +643,7 @@ BOOST_FIXTURE_TEST_CASE(sealedheader_work_gates, TestChain100Setup) {
         stream << std::vector<uint8_t>(1 << 20, 0xaa);
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, peer, NetMsgType::SEALEDHEADER, stream,
-                                3s, interrupt);
+                                NodeClock::time_point{3s}, interrupt);
     }
     stats = handler->GetStats();
     BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 3U);
@@ -1027,7 +1027,7 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
         DataStream ss{};
         ss << bad_pow_sealed;
         peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
-                                cur_time + 100us, interrupt);
+                                NodeClock::time_point{cur_time + 100us}, interrupt);
 
         const auto stats = v2_handler->GetStats();
         BOOST_CHECK_EQUAL(stats.sealedheader_received, 2U);
@@ -2222,7 +2222,7 @@ BOOST_FIXTURE_TEST_CASE(shorttx_uses_bounded_admission_and_orders_following_ping
                             BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
                             if (!decoder.Complete()) continue;
                             bool rejected = false;
-                            auto message = decoder.GetMessage(0us, rejected);
+                            auto message = decoder.GetMessage(NodeClock::time_point{}, rejected);
                             BOOST_REQUIRE(!rejected);
                             if (message.m_type == NetMsgType::PONG) {
                                 uint64_t nonce;
@@ -3993,7 +3993,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
         message << txrelay::SENDINVSHORT_VERSION << flags;
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
-                                message, 0us, interrupt);
+                                message, NodeClock::time_point{}, interrupt);
     };
     BOOST_CHECK(!v2_handler->IsHighBandwidthShortTxPeer(peer_hb->GetId()));
     offer(*peer_sender, txrelay::TXRELAY_HIGH_BANDWIDTH);
@@ -4050,7 +4050,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
         DataStream ss{};
         ss << sealed;
         peerman->ProcessMessage(config, *peer_sender, NetMsgType::SEALEDHEADER,
-                                ss, cur_time, interrupt);
+                                ss, NodeClock::time_point{cur_time}, interrupt);
     }
 
     const auto stats_after = v2_handler->GetStats();
@@ -4080,7 +4080,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_sender.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_sender.GetMessage(0us, reject);
+                    CNetMessage msg = deser_sender.GetMessage(NodeClock::time_point{}, reject);
                     BOOST_CHECK(!reject);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::SEALEDHEADER);
                     BOOST_CHECK_NE(msg.m_type, NetMsgType::CMPCTBLOCK);
@@ -4101,7 +4101,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser_hb.Complete()) {
                     bool reject = false;
-                    CNetMessage msg = deser_hb.GetMessage(0us, reject);
+                    CNetMessage msg = deser_hb.GetMessage(NodeClock::time_point{}, reject);
                     BOOST_CHECK(!reject);
                     if (msg.m_type == NetMsgType::SEALEDHEADER) {
                         SealedHeader pushed_sh;
@@ -4125,7 +4125,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
                 BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
                 if (deserializer.Complete()) {
                     bool rejected{false};
-                    const auto message = deserializer.GetMessage(0us, rejected);
+                    const auto message = deserializer.GetMessage(NodeClock::time_point{}, rejected);
                     BOOST_CHECK(!rejected);
                     BOOST_CHECK_NE(message.m_type, NetMsgType::SEALEDHEADER);
                 }
@@ -4144,7 +4144,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
         DataStream ss{};
         ss << dup_sealed;
         peerman->ProcessMessage(config, *peer_hb, NetMsgType::SEALEDHEADER, ss,
-                                cur_time + 100us, interrupt);
+                                NodeClock::time_point{cur_time + 100us}, interrupt);
     }
     BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_fallback_getdata,
                       stats_after.sealedheader_fallback_getdata);
@@ -4249,7 +4249,7 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
                 BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
                 if (decoder.Complete()) {
                     bool reject = false;
-                    messages.push_back(decoder.GetMessage(0us, reject));
+                    messages.push_back(decoder.GetMessage(NodeClock::time_point{}, reject));
                     BOOST_REQUIRE(!reject);
                 }
             }
@@ -4355,7 +4355,7 @@ BOOST_AUTO_TEST_CASE(
                 BOOST_REQUIRE_GE(ret, 0);
                 if (deser.Complete()) {
                     bool reject = false;
-                    out.push_back(deser.GetMessage(0us, reject));
+                    out.push_back(deser.GetMessage(NodeClock::time_point{}, reject));
                     BOOST_CHECK(!reject);
                 }
             }

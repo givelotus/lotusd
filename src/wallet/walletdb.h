@@ -9,7 +9,8 @@
 
 #include <key.h>
 #include <script/sign.h>
-#include <script/standard.h> // for CTxDestination
+#include <addresstype.h> // for CTxDestination
+#include <script/solver.h>
 #include <wallet/db.h>
 #include <wallet/walletutil.h>
 
