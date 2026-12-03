@@ -153,6 +153,9 @@ if(NOT CHRONIK_NATIVE_STANDALONE)
         # Lotus V2 service (v2_index is an MDBX env): node block conversion
         # and the service's chain lifecycle.
         target_sources(chronik_native_host_abc PRIVATE hosts/abc/abc_v2.cpp)
+        if(TARGET lotus_v2_validation)
+            target_link_libraries(chronik_native_host_abc lotus_v2_validation)
+        endif()
         target_compile_definitions(chronik_native_host_abc
             PUBLIC CHRONIK_NATIVE_HAVE_LOTUS_V2_SERVICE=1)
     endif()
