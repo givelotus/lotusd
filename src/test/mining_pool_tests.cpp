@@ -24,7 +24,8 @@
 #include <primitives/block.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
