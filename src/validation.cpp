@@ -3847,9 +3847,20 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // a consensus change that ensures coinbases at those heights can not
     // duplicate earlier coinbases.
     if (fEnforceBIP30 || pindex->nHeight >= BIP34_IMPLIES_BIP30_LIMIT) {
+        const bool direct_tip =
+            (m_coins_views && &view == m_coins_views->m_connect_block_view.get() &&
+             view.GetCacheSize() == 0);
+        const bool db_empty = direct_tip && CoinsDB().IsKnownEmpty();
+        const CCoinsViewCache &tip_view = CoinsTip();
         for (const auto &tx : block.vtx) {
+            const TxId &txid = tx->GetId();
             for (size_t o = 0; o < tx->vout.size(); o++) {
-                if (view.HaveCoin(COutPoint(tx->GetId(), o))) {
+                const COutPoint outpoint(txid, o);
+                const bool exists =
+                    db_empty ? tip_view.HaveCoinInCache(outpoint)
+                             : (direct_tip ? tip_view.HaveCoin(outpoint)
+                                           : view.HaveCoin(outpoint));
+                if (exists) {
                     return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                                          "bad-txns-BIP30",
                                          "tried to overwrite transaction");
@@ -3938,7 +3949,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                              "tx-duplicate", "tried to overwrite transaction");
     }
 
-    if (block.vtx.size() > 8) {
+    if (block.vtx.size() > 8 && (!m_coins_views || !CoinsDB().IsKnownEmpty())) {
         std::vector<COutPoint> block_spent_outpoints;
         block_spent_outpoints.reserve(block.vtx.size() * 2);
         for (size_t i = 1; i < block.vtx.size(); ++i) {
@@ -5443,34 +5454,46 @@ bool Chainstate::ActivateBestChainStep(
 
         if (allow_ibd_pipeline && vpindexToConnect.size() >= 2) {
             // Read and deserialize all blocks in the batch in parallel using
-            // the thread-safe cached pread path before running Pass 1.
-            // Extract FlatFilePos and expected BlockHash under cs_main first so
-            // workers never acquire cs_main.
+            // the thread-safe cached pread path when the batch has enough
+            // transactions to amortize thread-pool dispatch overhead.
             const size_t n_batch = vpindexToConnect.size();
-            std::vector<FlatFilePos> batch_pos(n_batch);
-            std::vector<BlockHash> batch_hash(n_batch);
             std::vector<std::shared_ptr<const CBlock>> prefetched_blocks(
                 n_batch);
+            uint64_t batch_txs = 0;
             for (size_t i = 0; i < n_batch; ++i) {
-                CBlockIndex *pidx = vpindexToConnect[n_batch - 1 - i];
-                if (pidx == pindexMostWork && pblock) {
-                    prefetched_blocks[i] = pblock;
-                } else {
-                    batch_pos[i] = pidx->GetBlockPos();
-                    batch_hash[i] = pidx->GetBlockHash();
+                batch_txs += vpindexToConnect[n_batch - 1 - i]->nTx;
+            }
+            if (batch_txs >= 256) {
+                std::vector<FlatFilePos> batch_pos(n_batch);
+                std::vector<BlockHash> batch_hash(n_batch);
+                for (size_t i = 0; i < n_batch; ++i) {
+                    CBlockIndex *pidx = vpindexToConnect[n_batch - 1 - i];
+                    if (pidx == pindexMostWork && pblock) {
+                        prefetched_blocks[i] = pblock;
+                    } else {
+                        batch_pos[i] = pidx->GetBlockPos();
+                        batch_hash[i] = pidx->GetBlockHash();
+                    }
+                }
+                util::GetParallelRangeExecutor().Run(
+                    n_batch, 1, [&](size_t begin, size_t end) {
+                        for (size_t i = begin; i < end; ++i) {
+                            if (prefetched_blocks[i]) continue;
+                            auto blk = std::make_shared<CBlock>();
+                            if (m_blockman.ReadBlock(*blk, batch_pos[i]) &&
+                                blk->GetHash() == batch_hash[i]) {
+                                prefetched_blocks[i] = std::move(blk);
+                            }
+                        }
+                    });
+            } else {
+                for (size_t i = 0; i < n_batch; ++i) {
+                    CBlockIndex *pidx = vpindexToConnect[n_batch - 1 - i];
+                    if (pidx == pindexMostWork && pblock) {
+                        prefetched_blocks[i] = pblock;
+                    }
                 }
             }
-            util::GetParallelRangeExecutor().Run(
-                n_batch, 1, [&](size_t begin, size_t end) {
-                    for (size_t i = begin; i < end; ++i) {
-                        if (prefetched_blocks[i]) continue;
-                        auto blk = std::make_shared<CBlock>();
-                        if (m_blockman.ReadBlock(*blk, batch_pos[i]) &&
-                            blk->GetHash() == batch_hash[i]) {
-                            prefetched_blocks[i] = std::move(blk);
-                        }
-                    }
-                });
 
             ScriptPipelineBatch batch;
             batch.connected_blocks.reserve(n_batch);
