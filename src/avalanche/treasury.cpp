@@ -17,7 +17,8 @@
 #include <lotus_v2/vendor/blake3/blake3.h>
 #include <primitives/block.h>
 #include <script/script.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <streams.h>
 #include <util/strencodings.h>
 #include <util/string.h>
