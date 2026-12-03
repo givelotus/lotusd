@@ -396,6 +396,209 @@ std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
         txLimitSigChecks, pBlockLimitSigChecks, sig_collector, consensus_only);
 }
 
+struct PipelinedBlockScriptJob {
+    CBlockIndex *pindex{nullptr};
+    std::shared_ptr<const CBlock> block;
+    std::shared_ptr<const CBlockUndo> undo;
+    std::vector<size_t> pending_tx_indices;
+    std::vector<TxSigCheckLimiter> tx_limiters;
+    CheckInputsLimiter block_limiter;
+    uint32_t flags{0};
+    SignatureCache *signature_cache{nullptr};
+    std::atomic<size_t> min_failed_k{std::numeric_limits<size_t>::max()};
+    std::mutex error_mutex;
+    std::optional<ParallelTxScriptError> first_error;
+
+    explicit PipelinedBlockScriptJob(int64_t remaining_block_sigchecks)
+        : block_limiter(remaining_block_sigchecks) {}
+};
+
+struct ScriptPipelineBatch {
+    struct ConnectedBlock {
+        CBlockIndex *pindex{nullptr};
+        std::shared_ptr<const CBlock> block;
+        std::shared_ptr<PipelinedBlockScriptJob> script_job;
+    };
+    std::shared_ptr<const CBlock> current_block;
+    std::vector<ConnectedBlock> connected_blocks;
+    std::shared_ptr<PipelinedBlockScriptJob> last_enqueued_job;
+    size_t total_pending_txs{0};
+    std::atomic<size_t> in_flight{0};
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
+};
+
+class ScriptPipelinePool {
+    struct Task {
+        ScriptPipelineBatch *batch{nullptr};
+        std::shared_ptr<PipelinedBlockScriptJob> job;
+        size_t begin_k{0};
+        size_t end_k{0};
+    };
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::deque<Task> m_queue;
+    std::vector<std::thread> m_workers;
+    bool m_stop{false};
+
+    static void RunTask(const Task &task) {
+        PipelinedBlockScriptJob &job = *task.job;
+        lotus::v2::BatchSigCollector local_sigs;
+        bool had_error = false;
+        for (size_t k = task.begin_k; k < task.end_k; ++k) {
+            if (k > job.min_failed_k.load(std::memory_order_relaxed)) {
+                break;
+            }
+            const size_t t_idx = job.pending_tx_indices[k];
+            const CTransaction &tx = *job.block->vtx[t_idx + 1];
+            const std::vector<Coin> &resolved_inputs =
+                job.undo->vtxundo[t_idx].vprevout;
+            const PrecomputedTransactionData &txdata = tx.GetPrecomputedData();
+            int tx_sigchecks = 0;
+            auto err = VerifyTxScriptsFromResolvedCoins(
+                tx, resolved_inputs, job.flags, /*sigCacheStore=*/false, txdata,
+                *job.signature_cache, tx_sigchecks, job.tx_limiters[t_idx],
+                &job.block_limiter, &local_sigs, /*consensus_only=*/true);
+            if (err.has_value()) {
+                had_error = true;
+                std::lock_guard<std::mutex> lk(job.error_mutex);
+                if (k < job.min_failed_k.load(std::memory_order_relaxed)) {
+                    job.min_failed_k.store(k, std::memory_order_relaxed);
+                    job.first_error = std::move(err);
+                }
+                break;
+            }
+        }
+        if (!had_error && !local_sigs.Empty() && !local_sigs.VerifyAll()) {
+            bool recorded = false;
+            for (size_t k = task.begin_k; k < task.end_k; ++k) {
+                const size_t t_idx = job.pending_tx_indices[k];
+                const CTransaction &tx = *job.block->vtx[t_idx + 1];
+                const std::vector<Coin> &resolved_inputs =
+                    job.undo->vtxundo[t_idx].vprevout;
+                const PrecomputedTransactionData &txdata =
+                    tx.GetPrecomputedData();
+                int dummy_sigchecks = 0;
+                TxSigCheckLimiter dummy_tx = TxSigCheckLimiter::getDisabled();
+                TxSigCheckLimiter dummy_blk = TxSigCheckLimiter::getDisabled();
+                auto err = VerifyTxScriptsFromResolvedCoins(
+                    tx, resolved_inputs, job.flags, /*sigCacheStore=*/false,
+                    txdata, *job.signature_cache, dummy_sigchecks, dummy_tx,
+                    &dummy_blk, /*sig_collector=*/nullptr,
+                    /*consensus_only=*/true);
+                if (err.has_value()) {
+                    std::lock_guard<std::mutex> lk(job.error_mutex);
+                    if (k < job.min_failed_k.load(std::memory_order_relaxed)) {
+                        job.min_failed_k.store(k, std::memory_order_relaxed);
+                        job.first_error = std::move(err);
+                    }
+                    recorded = true;
+                    break;
+                }
+            }
+            if (!recorded) {
+                std::lock_guard<std::mutex> lk(job.error_mutex);
+                if (task.begin_k <
+                    job.min_failed_k.load(std::memory_order_relaxed)) {
+                    job.min_failed_k.store(task.begin_k,
+                                           std::memory_order_relaxed);
+                    job.first_error = ParallelTxScriptError{
+                        TxValidationResult::TX_CONSENSUS,
+                        ScriptError::EVAL_FALSE, "",
+                        "Batch signature verification failed"};
+                }
+            }
+        }
+        if (task.batch->in_flight.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::lock_guard<std::mutex> lk(task.batch->done_mutex);
+            task.batch->done_cv.notify_one();
+        }
+    }
+
+    void WorkerLoop() {
+        for (;;) {
+            Task task;
+            {
+                std::unique_lock<std::mutex> lk(m_mutex);
+                m_cv.wait(lk, [this] { return m_stop || !m_queue.empty(); });
+                if (m_stop && m_queue.empty()) return;
+                task = std::move(m_queue.front());
+                m_queue.pop_front();
+            }
+            RunTask(task);
+        }
+    }
+
+public:
+    ScriptPipelinePool() {
+        const unsigned int hw = std::max(1u, std::thread::hardware_concurrency());
+        const size_t num_workers = std::max<size_t>(1, hw > 1 ? hw - 1 : 1);
+        m_workers.reserve(num_workers);
+        for (size_t i = 0; i < num_workers; ++i) {
+            m_workers.emplace_back([this] { WorkerLoop(); });
+        }
+    }
+
+    ~ScriptPipelinePool() {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            m_stop = true;
+        }
+        m_cv.notify_all();
+        for (auto &w : m_workers) w.join();
+    }
+
+    static ScriptPipelinePool &Instance() {
+        static ScriptPipelinePool pool;
+        return pool;
+    }
+
+    void Enqueue(ScriptPipelineBatch &batch,
+                 std::shared_ptr<PipelinedBlockScriptJob> job) {
+        const size_t n = job->pending_tx_indices.size();
+        if (n == 0) return;
+        constexpr size_t CHUNK_SIZE = 16;
+        const size_t num_tasks = (n + CHUNK_SIZE - 1) / CHUNK_SIZE;
+        batch.in_flight.fetch_add(num_tasks, std::memory_order_relaxed);
+        batch.total_pending_txs += n;
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            for (size_t b = 0; b < n; b += CHUNK_SIZE) {
+                m_queue.push_back(
+                    Task{&batch, job, b, std::min(b + CHUNK_SIZE, n)});
+            }
+        }
+        if (num_tasks == 1) {
+            m_cv.notify_one();
+        } else {
+            m_cv.notify_all();
+        }
+    }
+
+    void Drain(ScriptPipelineBatch &batch) {
+        // Help drain queued tasks on the calling thread so all cores work.
+        for (;;) {
+            Task task;
+            {
+                std::lock_guard<std::mutex> lk(m_mutex);
+                if (m_queue.empty()) break;
+                task = std::move(m_queue.front());
+                m_queue.pop_front();
+            }
+            RunTask(task);
+        }
+        if (batch.in_flight.load(std::memory_order_acquire) != 0) {
+            std::unique_lock<std::mutex> lk(batch.done_mutex);
+            batch.done_cv.wait(lk, [&] {
+                return batch.in_flight.load(std::memory_order_acquire) == 0;
+            });
+        }
+    }
+};
+
+thread_local ScriptPipelineBatch *g_active_script_pipeline{nullptr};
+
 /** Whether every input of tx spends, in view, exactly the given outputs. */
 bool SpentOutputsMatch(const CTransaction &tx, const CCoinsViewCache &view,
                        const std::vector<CTxOut> &spent_outputs) {
@@ -3695,19 +3898,25 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // inputs) is per-input atomic and validation in each thread stops very
     // quickly after the limit is exceeded, so an adversary cannot cause us to
     // exceed the limit by much at all.
-    CheckInputsLimiter nSigChecksBlockLimiter(
-        GetMaxBlockSigChecksCount(options.getExcessiveBlockSize()));
+    const int64_t max_block_sigchecks =
+        GetMaxBlockSigChecksCount(options.getExcessiveBlockSize());
+    CheckInputsLimiter nSigChecksBlockLimiter(max_block_sigchecks);
+    int64_t cached_block_sigchecks_used = 0;
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
     nSigChecksTxLimiters.resize(block.vtx.size() - 1);
 
-    CBlockUndo blockundo;
-    blockundo.vtxundo.resize(block.vtx.size() - 1);
-
-    std::optional<CCheckQueueControl<CScriptCheck>> control;
-    if (fScriptChecks) {
-        control.emplace(m_chainman.GetCheckQueue());
+    const bool use_async_script_pipeline =
+        (g_active_script_pipeline != nullptr && !fJustCheck &&
+         g_active_script_pipeline->current_block != nullptr);
+    CBlockUndo blockundo_local;
+    std::shared_ptr<CBlockUndo> blockundo_shared;
+    if (use_async_script_pipeline) {
+        blockundo_shared = std::make_shared<CBlockUndo>();
     }
+    CBlockUndo &blockundo =
+        blockundo_shared ? *blockundo_shared : blockundo_local;
+    blockundo.vtxundo.resize(block.vtx.size() - 1);
 
     view.Reserve(block.vtx.size() * 2 + 16);
 
@@ -3909,6 +4118,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                                       "too-many-sigchecks", "");
                         break;
                     }
+                    cached_block_sigchecks_used += nSigChecksRet;
                 } else {
                     nSigChecksRet = 0;
                     pending_script_txs.push_back({txIndex, hashCacheEntry});
@@ -3968,7 +4178,24 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     bool attempted_prepare = false;
     // Pass 2: Static UTXO Dependency-Graph Multi-Core Parallel Script &
     // Batch Schnorr Signature Verification using blockundo.vtxundo[txIndex].
-    if (fScriptChecks && state.IsValid() && !pending_script_txs.empty()) {
+    if (use_async_script_pipeline && fScriptChecks && state.IsValid() &&
+        !pending_script_txs.empty()) {
+        auto job = std::make_shared<PipelinedBlockScriptJob>(
+            max_block_sigchecks - cached_block_sigchecks_used);
+        job->pindex = pindex;
+        job->block = g_active_script_pipeline->current_block;
+        job->undo = blockundo_shared;
+        job->pending_tx_indices.reserve(pending_script_txs.size());
+        for (const auto &pt : pending_script_txs) {
+            job->pending_tx_indices.push_back(pt.tx_index);
+        }
+        job->tx_limiters = std::move(nSigChecksTxLimiters);
+        job->flags = flags;
+        job->signature_cache = &m_chainman.m_validation_cache.m_signature_cache;
+        g_active_script_pipeline->last_enqueued_job = job;
+        ScriptPipelinePool::Instance().Enqueue(*g_active_script_pipeline,
+                                               std::move(job));
+    } else if (fScriptChecks && state.IsValid() && !pending_script_txs.empty()) {
         const size_t n_pending = pending_script_txs.size();
         const unsigned int hw_threads =
             std::max(1u, std::thread::hardware_concurrency());
@@ -4131,9 +4358,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             }
         }
     }
-    if (control) {
-        (void)control->Complete();
-    }
     if (!state.IsValid()) {
         LogInfoEvent(BCLog::ALL, "block_validation_error",
                      "Block validation error: {reason}")
@@ -4177,7 +4401,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                  Ticks<MillisecondsDouble>(write_time));
     }
 
-    if (!pindex->IsValid(BlockValidity::SCRIPTS)) {
+    if (!use_async_script_pipeline && !pindex->IsValid(BlockValidity::SCRIPTS)) {
         pindex->RaiseValidity(BlockValidity::SCRIPTS);
         m_blockman.m_dirty_blockindex.insert(pindex);
     }
@@ -4692,14 +4916,22 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
         Amount blockFees{Amount::zero()};
         CCoinsViewCache &view{*m_coins_views->m_connect_block_view};
         const auto reset_guard{view.CreateResetGuard()};
+        const bool pipelined = (g_active_script_pipeline != nullptr);
+        if (pipelined) {
+            g_active_script_pipeline->current_block = pthisBlock;
+            g_active_script_pipeline->last_enqueued_job.reset();
+        }
         bool rv = ConnectBlock(blockConnecting, state, pindexNew, view,
                                BlockValidationOptions(m_chainman.GetConfig()),
                                &blockFees);
+        if (pipelined) {
+            g_active_script_pipeline->current_block.reset();
+        }
         if (auto *metrics{node::GetNodeMetrics()}; metrics && rv) {
             metrics->block_connect_seconds.RecordDuration(SteadyClock::now() -
                                                           time_2);
         }
-        if (m_chainman.m_options.signals) {
+        if (m_chainman.m_options.signals && (!pipelined || !rv)) {
             m_chainman.m_options.signals->BlockChecked(blockConnecting, state);
         }
         if (!rv) {
@@ -4816,6 +5048,16 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
              Ticks<SecondsDouble>(m_chainman.time_flush),
              Ticks<MillisecondsDouble>(m_chainman.time_flush) /
                  m_chainman.num_blocks_total);
+
+    if (g_active_script_pipeline != nullptr) {
+        m_chain.SetTip(*pindexNew);
+        g_active_script_pipeline->connected_blocks.push_back(
+            ScriptPipelineBatch::ConnectedBlock{
+                pindexNew, pthisBlock,
+                std::move(g_active_script_pipeline->last_enqueued_job)});
+        m_chainman.time_total += time_4 - time_1;
+        return true;
+    }
     // Write the chain state to disk, if necessary.
     if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
         return false;
@@ -5172,10 +5414,23 @@ bool Chainstate::ActivateBestChainStep(
     std::vector<CBlockIndex *> vpindexToConnect;
     bool fContinue = true;
     int nHeight = pindexFork ? pindexFork->nHeight : -1;
+    const bool allow_ibd_pipeline =
+        m_chainman.IsInitialBlockDownload() && !fBlocksDisconnected &&
+        disconnectpool.isEmpty() && (!m_mempool || m_mempool->size() == 0) &&
+        this == &m_chainman.ActiveChainstate();
+    const int stop_at_height =
+        static_cast<int>(gArgs.GetIntArg("-stopatheight", 0));
+
     while (fContinue && nHeight != pindexMostWork->nHeight) {
         // Don't iterate the entire list of potential improvements toward the
         // best tip, as we likely only need a few blocks along the way.
-        int nTargetHeight = std::min(nHeight + 32, pindexMostWork->nHeight);
+        const int batch_span = allow_ibd_pipeline ? 64 : 32;
+        int nTargetHeight =
+            std::min(nHeight + batch_span, pindexMostWork->nHeight);
+        if (allow_ibd_pipeline && stop_at_height > 0 &&
+            nHeight < stop_at_height && nTargetHeight > stop_at_height) {
+            nTargetHeight = stop_at_height;
+        }
         vpindexToConnect.clear();
         vpindexToConnect.reserve(nTargetHeight - nHeight);
         CBlockIndex *pindexIter = pindexMostWork->GetAncestor(nTargetHeight);
@@ -5185,6 +5440,159 @@ bool Chainstate::ActivateBestChainStep(
         }
 
         nHeight = nTargetHeight;
+
+        if (allow_ibd_pipeline && vpindexToConnect.size() >= 2) {
+            ScriptPipelineBatch batch;
+            batch.connected_blocks.reserve(vpindexToConnect.size());
+            struct PipelineScopeGuard {
+                explicit PipelineScopeGuard(ScriptPipelineBatch *b) {
+                    g_active_script_pipeline = b;
+                }
+                ~PipelineScopeGuard() { g_active_script_pipeline = nullptr; }
+            } pipeline_guard(&batch);
+
+            bool connect_failed = false;
+            bool system_error = false;
+            BlockPolicyValidationState failed_policy_state;
+            CBlockIndex *failed_connect_pindex = nullptr;
+
+            for (CBlockIndex *pindexConnect :
+                 reverse_iterate(vpindexToConnect)) {
+                BlockPolicyValidationState blockPolicyState;
+                if (!ConnectTip(state, blockPolicyState, pindexConnect,
+                                pindexConnect == pindexMostWork
+                                    ? pblock
+                                    : std::shared_ptr<const CBlock>(),
+                                disconnectpool, avalanche, chainstate_role)) {
+                    connect_failed = true;
+                    failed_policy_state = blockPolicyState;
+                    failed_connect_pindex = pindexConnect;
+                    if (!state.IsInvalid() && !blockPolicyState.IsInvalid()) {
+                        system_error = true;
+                    }
+                    break;
+                }
+                if (batch.total_pending_txs >= 8192 ||
+                    GetCoinsCacheSizeState() != CoinsCacheSizeState::OK) {
+                    break;
+                }
+            }
+
+            // Clear thread_local before Drain/DisconnectTip/UpdateTip
+            g_active_script_pipeline = nullptr;
+            ScriptPipelinePool::Instance().Drain(batch);
+
+            // Check if any pipelined block failed script verification
+            size_t valid_count = batch.connected_blocks.size();
+            for (size_t idx = 0; idx < batch.connected_blocks.size(); ++idx) {
+                const auto &cb = batch.connected_blocks[idx];
+                if (cb.script_job && cb.script_job->first_error.has_value()) {
+                    valid_count = idx;
+                    break;
+                }
+            }
+
+            if (valid_count < batch.connected_blocks.size()) {
+                // Roll back from the current tip down to valid_count (inclusive)
+                for (size_t idx = batch.connected_blocks.size();
+                     idx > valid_count; --idx) {
+                    BlockValidationState disc_state;
+                    if (!DisconnectTip(disc_state, &disconnectpool)) {
+                        FatalError(m_chainman.GetNotifications(), disc_state,
+                                   "Failed to disconnect pipelined block after "
+                                   "script failure");
+                        return false;
+                    }
+                }
+                const auto &bad = batch.connected_blocks[valid_count];
+                const auto &err = *bad.script_job->first_error;
+                BlockValidationState bad_state;
+                if (err.script_err == ScriptError::SIGCHECKS_LIMIT_EXCEEDED) {
+                    bad_state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                      "too-many-sigchecks", err.debug_message);
+                } else {
+                    bad_state.Invalid(
+                        BlockValidationResult::BLOCK_CONSENSUS,
+                        strprintf("mandatory-script-verify-flag-failed (%s)",
+                                  ScriptErrorString(err.script_err)),
+                        err.debug_message);
+                }
+                InvalidBlockFound(bad.pindex, bad_state);
+                InvalidChainFound(vpindexToConnect.front());
+                if (m_chainman.m_options.signals) {
+                    m_chainman.m_options.signals->BlockChecked(*bad.block,
+                                                               bad_state);
+                }
+                fInvalidFound = true;
+                connect_failed = false;
+                system_error = false;
+                state = BlockValidationState();
+                batch.connected_blocks.resize(valid_count);
+            }
+
+            // Finalize all verified blocks in order
+            for (const auto &cb : batch.connected_blocks) {
+                if (!cb.pindex->IsValid(BlockValidity::SCRIPTS)) {
+                    cb.pindex->RaiseValidity(BlockValidity::SCRIPTS);
+                    m_blockman.m_dirty_blockindex.insert(cb.pindex);
+                }
+                UpdateTip(cb.pindex);
+                if (m_chainman.m_options.signals) {
+                    BlockValidationState ok_state;
+                    m_chainman.m_options.signals->BlockChecked(*cb.block,
+                                                               ok_state);
+                    m_chainman.m_options.signals->BlockConnected(
+                        chainstate_role, cb.block, cb.pindex);
+                }
+            }
+
+            if (!batch.connected_blocks.empty()) {
+                const CBlockIndex *final_tip =
+                    batch.connected_blocks.back().pindex;
+                if (m_mempool) {
+                    m_mempool->ConnectBlockReset(
+                        final_tip->GetBlockHash(),
+                        static_cast<uint64_t>(final_tip->nHeight + 1),
+                        static_cast<uint64_t>(final_tip->GetMedianTimePast()));
+                }
+                if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
+                    return false;
+                }
+                PruneBlockIndexCandidates();
+            }
+
+            if (connect_failed) {
+                if (state.IsInvalid()) {
+                    if (state.GetResult() !=
+                        BlockValidationResult::BLOCK_MUTATED) {
+                        InvalidChainFound(vpindexToConnect.front());
+                    }
+                    state = BlockValidationState();
+                    fInvalidFound = true;
+                } else if (failed_policy_state.IsInvalid() &&
+                           failed_connect_pindex) {
+                    CBlockIndex *pindexParkedDescendant = pindexMostWork;
+                    while (pindexParkedDescendant &&
+                           pindexParkedDescendant != failed_connect_pindex) {
+                        pindexParkedDescendant->nStatus =
+                            pindexParkedDescendant->nStatus.withParkedParent();
+                        m_blockman.m_dirty_blockindex.insert(
+                            pindexParkedDescendant);
+                        setBlockIndexCandidates.erase(pindexParkedDescendant);
+                        pindexParkedDescendant = pindexParkedDescendant->pprev;
+                    }
+                    if (failed_connect_pindex->m_preconsensus_policy_parked &&
+                        pindexMostWork != failed_connect_pindex) {
+                        TryAddBlockIndexCandidate(pindexMostWork);
+                    }
+                } else if (system_error) {
+                    return false;
+                }
+            }
+
+            fContinue = false;
+            break;
+        }
 
         // Connect new blocks.
         for (CBlockIndex *pindexConnect : reverse_iterate(vpindexToConnect)) {
