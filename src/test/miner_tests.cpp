@@ -21,7 +21,8 @@
 #include <pow/pow.h>
 #include <policy/policy.h>
 #include <primitives/v2_outputs.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <timedata.h>
 #include <txmempool.h>
 #include <uint256.h>
