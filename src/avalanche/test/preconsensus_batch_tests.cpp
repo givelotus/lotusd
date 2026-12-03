@@ -71,6 +71,21 @@ namespace {
 } // namespace
 } // namespace avalanche
 
+namespace {
+/**
+ * The processor reads -avalanchepreconsensus once, when it is constructed,
+ * and the option is off by default. A test of the pre-consensus policy needs
+ * it on before the fixture builds the processor: setting it in the test body
+ * is too late.
+ */
+struct PreconsensusAvalancheTestChain100Setup
+    : public AvalancheTestChain100Setup {
+    PreconsensusAvalancheTestChain100Setup()
+        : AvalancheTestChain100Setup(ChainType::REGTEST,
+                                     {"-avalanchepreconsensus=1"}) {}
+};
+} // namespace
+
 BOOST_AUTO_TEST_SUITE(preconsensus_batch_tests)
 
 BOOST_FIXTURE_TEST_CASE(avaresponse_burst_preserves_individual_messages,
@@ -256,7 +271,7 @@ BOOST_FIXTURE_TEST_CASE(work_unparking_preserves_finalized_ancestry,
 
 BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
     for (bool compliantFirst : {false, true}) {
-        AvalancheTestChain100Setup f;
+        PreconsensusAvalancheTestChain100Setup f;
         auto &chainman = *f.m_node.chainman;
         auto &chainstate = chainman.ActiveChainstate();
         auto &processor = *f.m_node.avalanche;
@@ -535,9 +550,7 @@ BOOST_FIXTURE_TEST_CASE(mempool_batch_voting_and_finalization,
 
 BOOST_FIXTURE_TEST_CASE(
     mempool_batch_untrusted_acceptance_and_preconsensus_policy,
-    AvalancheTestChain100Setup) {
-    gArgs.ForceSetArg("-avalanchepreconsensus", "1");
-
+    PreconsensusAvalancheTestChain100Setup) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
     Chainstate &active_chainstate = chainman.ActiveChainstate();
     CBlockIndex *chaintip =
@@ -892,8 +905,6 @@ BOOST_FIXTURE_TEST_CASE(
         m_node.avalanche->finalizeMempoolBatch(next.ComputeBatchId());
         BOOST_CHECK(m_node.avalanche->isMempoolBatchFinalized(next.ComputeBatchId()));
     }
-
-    gArgs.ClearForcedArg("-avalanchepreconsensus");
 }
 
 BOOST_FIXTURE_TEST_CASE(batch_default_requires_normal_finalization_score,
