@@ -532,7 +532,7 @@ public:
     //! Never shrinks an already-large table.
     void Reserve(size_t count) {
         if (count > cacheCoins.bucket_count() * cacheCoins.max_load_factor()) {
-            cacheCoins.reserve(count);
+            cacheCoins.reserve(std::max(count, cacheCoins.bucket_count() * 2));
         }
     }
 
