@@ -34,7 +34,7 @@ class UniValue;
 namespace node {
 
 /** Off by default: no thread, no journal, no advertised feature, no messages */
-static constexpr bool DEFAULT_SNOWSTORM{false};
+static constexpr bool DEFAULT_SNOWSTORM{true};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
 //! A Snowstorm node's connection limit, the default for -maxconnections.
 static constexpr int SNOWSTORM_MAX_CONNECTIONS{500};

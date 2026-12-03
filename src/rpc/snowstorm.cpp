@@ -42,7 +42,7 @@ static RPCHelpMan getsnowstorminfo() {
 
 void RegisterSnowstormRPCCommands(CRPCTable &t) {
     static const CRPCCommand commands[]{
-        {"hidden", getsnowstorminfo},
+        {"network", getsnowstorminfo},
     };
     for (const auto &c : commands) {
         t.appendCommand(c.name, &c);
