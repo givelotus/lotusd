@@ -84,9 +84,16 @@ struct CoinEntry {
 };
 } // namespace
 
+void CCoinsViewDB::RefreshKnownEmpty() {
+    std::unique_ptr<CCoinsViewCursor> cursor(Cursor());
+    m_known_empty = (!cursor || !cursor->Valid());
+}
+
 CCoinsViewDB::CCoinsViewDB(DBParams db_params, CoinsViewOptions options)
     : m_db_params{std::move(db_params)}, m_options{std::move(options)},
-      m_db{std::make_unique<CDBWrapper>(m_db_params)} {}
+      m_db{std::make_unique<CDBWrapper>(m_db_params)} {
+    RefreshKnownEmpty();
+}
 
 void CCoinsViewDB::ResizeCache(size_t new_cache_size) {
     // We can't do this operation with an in-memory DB since we'll lose all the
@@ -98,10 +105,14 @@ void CCoinsViewDB::ResizeCache(size_t new_cache_size) {
         m_db_params.cache_bytes = new_cache_size;
         m_db_params.wipe_data = false;
         m_db = std::make_unique<CDBWrapper>(m_db_params);
+        RefreshKnownEmpty();
     }
 }
 
 std::optional<Coin> CCoinsViewDB::GetCoin(const COutPoint &outpoint) const {
+    if (m_known_empty) {
+        return std::nullopt;
+    }
     if (Coin coin; m_db->Read(CoinEntry(&outpoint), coin)) {
         // The UTXO database should never contain spent coins
         Assert(!coin.IsSpent());
@@ -111,12 +122,15 @@ std::optional<Coin> CCoinsViewDB::GetCoin(const COutPoint &outpoint) const {
 }
 
 bool CCoinsViewDB::HaveCoin(const COutPoint &outpoint) const {
+    if (m_known_empty) {
+        return false;
+    }
     return m_db->Exists(CoinEntry(&outpoint));
 }
 
 void CCoinsViewDB::PrefetchOutpointsAsync(
     const std::vector<COutPoint> &outpoints) const {
-    if (outpoints.empty() || !m_db) {
+    if (m_known_empty || outpoints.empty() || !m_db) {
         return;
     }
     std::vector<std::vector<uint8_t>> keys{CoinKeys(outpoints)};
@@ -179,6 +193,7 @@ void CCoinsViewDB::SetFastSyncProgress(const BlockHash &block, const uint256 &ro
 
 void CCoinsViewDB::InstallFastSyncSnapshot(const BlockHash &pivot,
     const uint256 &root, const std::vector<std::pair<COutPoint, Coin>> &coins) {
+    m_known_empty = false;
     CDBBatch batch(*m_db);
     {
         std::unique_ptr<CCoinsViewCursor> cursor(Cursor());
@@ -205,6 +220,9 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor &cursor,
     CDBBatch batch(*m_db);
     size_t count = 0;
     const size_t dirty_count{cursor.GetDirtyCount()};
+    if (dirty_count > 0) {
+        m_known_empty = false;
+    }
     assert(!hashBlock.IsNull());
 
     BlockHash old_tip = GetBestBlock();
