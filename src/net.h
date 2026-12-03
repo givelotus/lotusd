@@ -498,7 +498,7 @@ public:
 
     bool Complete() const override { return m_state == State::DONE; }
     int Read(const Config &config, Span<const uint8_t> &msg_bytes) override;
-    CNetMessage GetMessage(std::chrono::microseconds time,
+    CNetMessage GetMessage(NodeClock::time_point time,
                            bool &reject_message) override;
     bool HasData() const override { return m_state != State::LENGTH || m_pos; }
 
