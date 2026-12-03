@@ -4111,6 +4111,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     int nSigChecksRet = 0;
     const bool fCacheResults = fJustCheck;
     const bool fEnforceSigCheck = flags & SCRIPT_ENFORCE_SIGCHECKS;
+    const bool skip_empty_script_cache =
+        !fCacheResults &&
+        !m_chainman.m_validation_cache.HasScriptCacheEntries();
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
         const bool isCoinBase = tx.IsCoinBase();
@@ -4202,6 +4205,11 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                                   "too-many-sigchecks", "");
                     break;
                 }
+            } else if (skip_empty_script_cache) {
+                node::CountValidationCacheLookup(/*script_execution=*/true,
+                                                 false);
+                nSigChecksRet = 0;
+                pending_script_txs.push_back({txIndex, {}});
             } else {
                 ScriptCacheKey hashCacheEntry(
                     tx, flags,
@@ -4829,7 +4837,8 @@ static void SyncAdaptiveCapacityTip(const CBlockIndex *tip)
     }
 }
 
-void Chainstate::UpdateTip(const CBlockIndex *pindexNew) {
+void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
+                           bool sync_fee_hysteresis) {
     AssertLockHeld(::cs_main);
     const auto &coins_tip = CoinsTip();
 
@@ -4848,7 +4857,9 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew) {
         return;
     }
 
-    SyncAdaptiveCapacityTip(pindexNew);
+    if (sync_fee_hysteresis) {
+        SyncAdaptiveCapacityTip(pindexNew);
+    }
 
     // New best block
     if (m_mempool) {
@@ -5707,12 +5718,15 @@ bool Chainstate::ActivateBestChainStep(
             }
 
             // Finalize all verified blocks in order
-            for (const auto &cb : batch.connected_blocks) {
+            for (size_t idx = 0; idx < batch.connected_blocks.size(); ++idx) {
+                const auto &cb = batch.connected_blocks[idx];
                 if (!cb.pindex->IsValid(BlockValidity::SCRIPTS)) {
                     cb.pindex->RaiseValidity(BlockValidity::SCRIPTS);
                     m_blockman.m_dirty_blockindex.insert(cb.pindex);
                 }
-                UpdateTip(cb.pindex);
+                const bool is_last_in_batch =
+                    (idx + 1 == batch.connected_blocks.size());
+                UpdateTip(cb.pindex, /*sync_fee_hysteresis=*/is_last_in_batch);
                 if (m_chainman.m_options.signals) {
                     BlockValidationState ok_state;
                     m_chainman.m_options.signals->BlockChecked(*cb.block,
