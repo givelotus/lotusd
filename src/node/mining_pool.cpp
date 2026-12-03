@@ -36,7 +36,8 @@
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <streams.h>
 #include <timedata.h>
 #include <tinyformat.h>
