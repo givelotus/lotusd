@@ -2027,8 +2027,8 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
         if (args.m_test_accept) {
             for (Workspace &ws : workspaces) {
                 const TxId &ws_txid = ws.m_ptx->GetId();
-                const CFeeRate effective_feerate{
-                    ws.m_modified_fees, static_cast<uint32_t>(ws.m_vsize)};
+                const CFeeRate effective_feerate(
+                    ws.m_modified_fees, static_cast<uint32_t>(ws.m_vsize));
                 results.emplace(ws_txid,
                                 MempoolAcceptResult::Success(
                                     ws.m_vsize, ws.m_base_fees,
