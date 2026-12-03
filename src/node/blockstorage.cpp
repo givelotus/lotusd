@@ -27,12 +27,99 @@
 #include <validation.h>
 
 #include <array>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <new>
 #include <unordered_map>
 
+#ifndef WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace node {
+
+BlockManager::~BlockManager() {
+    (void)FlushCachedUndoFile(-1, /*close_file=*/true);
+#ifndef WIN32
+    LOCK(m_read_fd_mutex);
+    for (auto &slot : m_read_fds) {
+        slot.file_num = -1;
+        slot.fd.reset();
+    }
+#endif
+}
+
+#ifndef WIN32
+std::shared_ptr<int> BlockManager::GetCachedBlockReadFd(int file_num) const {
+    if (file_num < 0) return nullptr;
+    {
+        LOCK(m_read_fd_mutex);
+        for (size_t i = 0; i < m_read_fds.size(); ++i) {
+            if (m_read_fds[i].file_num == file_num && m_read_fds[i].fd) {
+                if (i != 0) {
+                    auto hit = m_read_fds[i];
+                    for (size_t j = i; j > 0; --j) {
+                        m_read_fds[j] = std::move(m_read_fds[j - 1]);
+                    }
+                    m_read_fds[0] = std::move(hit);
+                }
+                return m_read_fds[0].fd;
+            }
+        }
+    }
+    const fs::path path = BlockFileSeq().FileName(FlatFilePos{file_num, 0});
+    const int raw_fd = ::open(path.c_str(), O_RDONLY);
+    if (raw_fd < 0) {
+        return nullptr;
+    }
+    std::shared_ptr<int> fd_holder(new int(raw_fd), [](int *p) {
+        if (p) {
+            if (*p >= 0) ::close(*p);
+            delete p;
+        }
+    });
+    {
+        LOCK(m_read_fd_mutex);
+        for (size_t i = 0; i < m_read_fds.size(); ++i) {
+            if (m_read_fds[i].file_num == file_num && m_read_fds[i].fd) {
+                return m_read_fds[i].fd;
+            }
+        }
+        for (size_t j = m_read_fds.size() - 1; j > 0; --j) {
+            m_read_fds[j] = std::move(m_read_fds[j - 1]);
+        }
+        m_read_fds[0] = CachedReadFd{file_num, fd_holder};
+    }
+    return fd_holder;
+}
+
+void BlockManager::EvictCachedBlockReadFds(const std::set<int> &files) const {
+    LOCK(m_read_fd_mutex);
+    for (auto &slot : m_read_fds) {
+        if (slot.file_num >= 0 && files.count(slot.file_num)) {
+            slot.file_num = -1;
+            slot.fd.reset();
+        }
+    }
+}
+#endif
+
+bool BlockManager::FlushCachedUndoFile(int file_num, bool close_file) const {
+    LOCK(m_undo_write_mutex);
+    if (!m_cached_undo_fp) return true;
+    if (file_num != -1 && m_cached_undo_file != file_num) return true;
+    bool ok = (std::fflush(m_cached_undo_fp) == 0);
+    if (close_file) {
+        if (std::fclose(m_cached_undo_fp) != 0) ok = false;
+        m_cached_undo_fp = nullptr;
+        m_cached_undo_file = -1;
+        m_cached_undo_pos = 0;
+    }
+    return ok;
+}
 
 std::vector<CBlockIndex *> BlockManager::GetAllBlockIndices() {
     AssertLockHeld(cs_main);
@@ -623,6 +710,9 @@ bool BlockManager::ReadBlockUndo(CBlockUndo &blockundo,
         return false;
     }
 
+    // Ensure any buffered undo writes to this file are visible before reading
+    (void)FlushCachedUndoFile(pos.nFile, /*close_file=*/false);
+
     // Open history file to read
     AutoFile filein{OpenUndoFile(pos, true)};
     if (filein.IsNull()) {
@@ -654,6 +744,12 @@ bool BlockManager::ReadBlockUndo(CBlockUndo &blockundo,
 }
 
 bool BlockManager::FlushUndoFile(int block_file, bool finalize) {
+    if (!FlushCachedUndoFile(block_file, /*close_file=*/true)) {
+        m_opts.notifications.flushError(
+            "Flushing undo file to disk failed. This is likely the "
+            "result of an I/O error.");
+        return false;
+    }
     FlatFilePos undo_pos_old(block_file,
                              m_blockfile_info[block_file].nUndoSize);
     if (!UndoFileSeq().Flush(undo_pos_old, finalize)) {
@@ -757,6 +853,12 @@ bool BlockManager::MayAppendToBlockFile(int file_num) {
 
 void BlockManager::UnlinkPrunedFiles(
     const std::set<int> &setFilesToPrune) const {
+    for (const int i : setFilesToPrune) {
+        (void)FlushCachedUndoFile(i, /*close_file=*/true);
+    }
+#ifndef WIN32
+    EvictCachedBlockReadFds(setFilesToPrune);
+#endif
     {
         // Under the mutex, so no callback runs after its unregistration.
         LOCK(m_unlink_callbacks_mutex);
@@ -1018,28 +1120,84 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
                           "FindUndoPos failed");
             return false;
         }
-        // Open history file to append
-        AutoFile fileout{OpenUndoFile(pos)};
-        if (fileout.IsNull()) {
-            LogErrorEvent(BCLog::ALL, "undo_file_open_failed",
-                          "OpenUndoFile failed");
-            return FatalError(m_opts.notifications, state,
-                              "Failed to write undo data");
-        }
-        // Write index header
-        fileout << GetParams().DiskMagic() << blockundo_size;
-
-        // Write undo data
-        pos.nPos += BLOCK_SERIALIZATION_HEADER_SIZE;
-        fileout.write(MakeByteSpan(payload));
+        // Compute checksum (if not already prepared) before taking undo write lock
+        uint256 computed_checksum;
+        const uint256 *checksum_ptr = nullptr;
         if (prepared) {
-            fileout << prepared->checksum;
+            checksum_ptr = &prepared->checksum;
         } else {
             HashWriter hasher{};
             hasher << block.pprev->GetBlockHash();
             hasher.write(MakeByteSpan(payload));
-            fileout << hasher.GetHash();
+            computed_checksum = hasher.GetHash();
+            checksum_ptr = &computed_checksum;
         }
+
+        // Write header, payload, and checksum via cached buffered undo file
+        {
+            LOCK(m_undo_write_mutex);
+            if (!m_cached_undo_fp || m_cached_undo_file != pos.nFile) {
+                if (m_cached_undo_fp) {
+                    const bool ok = (std::fflush(m_cached_undo_fp) == 0);
+                    const bool closed = (std::fclose(m_cached_undo_fp) == 0);
+                    m_cached_undo_fp = nullptr;
+                    m_cached_undo_file = -1;
+                    m_cached_undo_pos = 0;
+                    if (!ok || !closed) {
+                        LogErrorEvent(BCLog::ALL, "undo_file_flush_failed",
+                                      "Flushing cached undo file failed");
+                        return FatalError(m_opts.notifications, state,
+                                          "Failed to write undo data");
+                    }
+                }
+                AutoFile opened{OpenUndoFile(pos)};
+                if (opened.IsNull()) {
+                    LogErrorEvent(BCLog::ALL, "undo_file_open_failed",
+                                  "OpenUndoFile failed");
+                    return FatalError(m_opts.notifications, state,
+                                      "Failed to write undo data");
+                }
+                m_cached_undo_fp = opened.release();
+                if (m_cached_undo_buf.empty()) {
+                    m_cached_undo_buf.resize(256 * 1024);
+                }
+                (void)std::setvbuf(m_cached_undo_fp, m_cached_undo_buf.data(),
+                                   _IOFBF, m_cached_undo_buf.size());
+                m_cached_undo_file = pos.nFile;
+                m_cached_undo_pos = pos.nPos;
+            } else if (m_cached_undo_pos != pos.nPos) {
+                if (FileSeek64(m_cached_undo_fp, pos.nPos, SEEK_SET) != 0) {
+                    LogErrorEvent(BCLog::ALL, "undo_file_seek_failed",
+                                  "FileSeek64 on cached undo file failed");
+                    return FatalError(m_opts.notifications, state,
+                                      "Failed to write undo data");
+                }
+                m_cached_undo_pos = pos.nPos;
+            }
+
+            uint8_t header[8];
+            const auto &magic = GetParams().DiskMagic();
+            std::memcpy(header, magic.data(), 4);
+            WriteLE32(header + 4, blockundo_size);
+
+            const bool write_ok =
+                (std::fwrite(header, 1, sizeof(header), m_cached_undo_fp) ==
+                 sizeof(header)) &&
+                (payload.empty() ||
+                 std::fwrite(payload.data(), 1, payload.size(),
+                             m_cached_undo_fp) == payload.size()) &&
+                (std::fwrite(checksum_ptr->data(), 1, checksum_ptr->size(),
+                             m_cached_undo_fp) == checksum_ptr->size());
+            if (!write_ok) {
+                LogErrorEvent(BCLog::ALL, "undo_file_write_failed",
+                              "Writing cached undo file failed");
+                return FatalError(m_opts.notifications, state,
+                                  "Failed to write undo data");
+            }
+            m_cached_undo_pos +=
+                sizeof(header) + payload.size() + checksum_ptr->size();
+        }
+        pos.nPos += BLOCK_SERIALIZATION_HEADER_SIZE;
 
         // rev files are written in block height order, whereas blk files are
         // written as blocks come in (often out of order) we want to flush the
@@ -1127,6 +1285,78 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
         return false;
     }
     hpos.nPos -= 8; // Seek back 8 bytes for meta header
+
+#ifndef WIN32
+    if (auto fd_holder = GetCachedBlockReadFd(hpos.nFile)) {
+        const int fd = *fd_holder;
+        constexpr size_t INITIAL_READ = 64 * 1024;
+        uint8_t stack_buf[INITIAL_READ];
+        size_t got = 0;
+        while (got < 8) {
+            const ssize_t n = ::pread(fd, stack_buf + got, INITIAL_READ - got,
+                                      static_cast<off_t>(hpos.nPos) + got);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                LogError("%s: Read from block file failed for %s\n", __func__,
+                         pos.ToString());
+                return false;
+            }
+            if (n == 0) {
+                LogError("%s: Unexpected EOF reading block header for %s\n",
+                         __func__, pos.ToString());
+                return false;
+            }
+            got += static_cast<size_t>(n);
+        }
+
+        CMessageHeader::MessageMagic blk_start;
+        std::memcpy(blk_start.data(), stack_buf, 4);
+        const unsigned int blk_size = ReadLE32(stack_buf + 4);
+
+        if (blk_start != GetParams().DiskMagic()) {
+            LogError("%s: Block magic mismatch for %s: %s versus expected %s\n",
+                     __func__, pos.ToString(), HexStr(blk_start),
+                     HexStr(GetParams().DiskMagic()));
+            return false;
+        }
+
+        const uint64_t max_blk_size =
+            lotus::v2::GetBlockPayloadLimit(GetConfig());
+        if (blk_size > max_blk_size) {
+            LogError("%s: Block data is larger than maximum deserialization "
+                     "size for %s: %s versus %s\n",
+                     __func__, pos.ToString(), blk_size, max_blk_size);
+            return false;
+        }
+
+        block.resize(blk_size);
+        const size_t avail_body = got - 8;
+        const size_t copy_now = std::min<size_t>(avail_body, blk_size);
+        if (copy_now > 0) {
+            std::memcpy(block.data(), stack_buf + 8, copy_now);
+        }
+        size_t body_read = copy_now;
+        while (body_read < blk_size) {
+            const ssize_t n = ::pread(
+                fd, block.data() + body_read, blk_size - body_read,
+                static_cast<off_t>(hpos.nPos) + 8 + static_cast<off_t>(body_read));
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                LogError("%s: Read from block file failed for %s\n", __func__,
+                         pos.ToString());
+                return false;
+            }
+            if (n == 0) {
+                LogError("%s: Unexpected EOF reading block body for %s\n",
+                         __func__, pos.ToString());
+                return false;
+            }
+            body_read += static_cast<size_t>(n);
+        }
+        return true;
+    }
+#endif
+
     AutoFile filein{OpenBlockFile(FlatFilePos{hpos.nFile, 0}, true)};
     if (filein.IsNull()) {
         LogError("%s: OpenBlockFile failed for %s\n", __func__, pos.ToString());
@@ -1203,6 +1433,7 @@ bool BlockManager::ReadTxFromDisk(CMutableTransaction &tx,
 
 bool BlockManager::ReadTxUndoFromDisk(CTxUndo &tx_undo,
                                       const FlatFilePos &pos) const {
+    (void)FlushCachedUndoFile(pos.nFile, /*close_file=*/false);
     // Open undo file to read
     AutoFile filein{
         OpenUndoFile(pos, true),
