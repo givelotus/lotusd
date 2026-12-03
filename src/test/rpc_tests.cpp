@@ -910,6 +910,8 @@ BOOST_AUTO_TEST_CASE(rpc_parse_descriptor_range) {
             ParseDescriptorRange(range(low, high)), UniValue,
             HasJSON(R"({"code":-8,"message":")" + error + R"("})"));
     }
+}
+
 BOOST_AUTO_TEST_CASE(logging_flushes_queued_records) {
     LogInstance().PauseForTesting(true);
     LogInstance().Flush();
