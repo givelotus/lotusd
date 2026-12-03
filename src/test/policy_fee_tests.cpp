@@ -251,6 +251,9 @@ BOOST_FIXTURE_TEST_CASE(single_rpc_admission_attempt_under_congestion, TestChain
     BOOST_CHECK_EQUAL(result.get_str(), tx.GetId().ToString());
     BOOST_CHECK_EQUAL(GetMempoolAdmissionAttempts() - before, 1);
     BOOST_CHECK(m_node.mempool->exists(tx.GetId()));
+    // Re-apply the simulated congestion rate after the first admission's
+    // synchronous snapshot backlog update.
+    controller.SetRpcAdmissionRatePerKCu(9000, now);
     auto reject_without_insertion = [&](const char *id, Amount fee, bool cap_maximum) {
         auto rejected = tx;
         rejected.vin[0].prevout = COutPoint(TxId(uint256S(id)), 0);
