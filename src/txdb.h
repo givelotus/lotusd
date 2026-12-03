@@ -51,6 +51,9 @@ protected:
     DBParams m_db_params;
     CoinsViewOptions m_options;
     std::unique_ptr<CDBWrapper> m_db;
+    bool m_known_empty{false};
+
+    void RefreshKnownEmpty();
 
 public:
     explicit CCoinsViewDB(DBParams db_params, CoinsViewOptions options);
