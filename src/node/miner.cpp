@@ -572,7 +572,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                 bool &skip;
                 ~Reset() { skip = false; }
             } reset{m_skip_policy_overlay};
-            return CreateNewBlock(scriptPubKeyIn);
+            return CreateNewBlock(payout);
         }
         throw std::runtime_error(strprintf("%s: TestBlockValidity failed: %s",
                                            __func__, state.ToString()));

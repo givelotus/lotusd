@@ -8,7 +8,8 @@
 #include <streams.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
-#include <script/standard.h>
+#include <addresstype.h>
+#include <script/solver.h>
 #include <common/args.h>
 #include <consensus/consensus.h>
 #include <validation.h>
