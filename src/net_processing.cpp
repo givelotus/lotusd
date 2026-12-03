@@ -2882,9 +2882,12 @@ void PeerManagerImpl::MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer) 
     // count towards anyone's sample, and neither side polls until both are past it.
     if (!peer.m_snowstorm_peer_ready || m_chainman.IsInitialBlockDownload()) return;
     const auto rtt{node.m_min_ping_time.load()};
-    if (rtt == std::chrono::microseconds::max()) return;
+    if (rtt == decltype(rtt)::max()) return;
     peer.m_snowstorm_announced = true;
-    snowstorm->OnPeerReady(node.GetId(), rtt, !node.IsInboundConn());
+    snowstorm->OnPeerReady(
+        node.GetId(),
+        std::chrono::duration_cast<std::chrono::microseconds>(rtt),
+        !node.IsInboundConn());
 }
 
 void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {

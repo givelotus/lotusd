@@ -19,7 +19,8 @@ if(NOT SNOWSTORM_SPEC_ROOT)
 endif()
 get_filename_component(SNOWSTORM_SPEC_ROOT "${SNOWSTORM_SPEC_ROOT}" REALPATH)
 if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus-v2/snowstorm.md")
-    message(FATAL_ERROR "Set SNOWSTORM_SPEC_ROOT to the parent repository containing the normative document")
+    message(STATUS "Skipping Snowstorm contract tests: docs/lotus-v2/snowstorm.md not found (set SNOWSTORM_SPEC_ROOT to enable)")
+    return()
 endif()
 
 add_library(snowstorm-oracle OBJECT
