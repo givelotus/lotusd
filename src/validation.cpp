@@ -951,7 +951,8 @@ class ScriptPipelinePool {
             auto err = VerifyTxScriptsFromResolvedCoins(
                 tx, resolved_inputs, job.flags, /*sigCacheStore=*/false, txdata,
                 *job.signature_cache, tx_sigchecks, job.tx_limiters[t_idx],
-                &job.block_limiter, &local_sigs, /*consensus_only=*/true);
+                &job.block_limiter, &local_sigs, /*produced_records=*/nullptr,
+                /*consensus_only=*/true);
             if (err.has_value()) {
                 had_error = true;
                 std::lock_guard<std::mutex> lk(job.error_mutex);
@@ -978,7 +979,7 @@ class ScriptPipelinePool {
                     tx, resolved_inputs, job.flags, /*sigCacheStore=*/false,
                     txdata, *job.signature_cache, dummy_sigchecks, dummy_tx,
                     &dummy_blk, /*sig_collector=*/nullptr,
-                    /*consensus_only=*/true);
+                    /*produced_records=*/nullptr, /*consensus_only=*/true);
                 if (err.has_value()) {
                     std::lock_guard<std::mutex> lk(job.error_mutex);
                     if (k < job.min_failed_k.load(std::memory_order_relaxed)) {
@@ -6325,7 +6326,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // TODO: Remove BIP30 checking from block height 1,983,702 on, once we have
     // a consensus change that ensures coinbases at those heights can not
     // duplicate earlier coinbases.
-    if (fEnforceBIP30 || pindex->nHeight >= BIP34_IMPLIES_BIP30_LIMIT) {
+    if (!fV2UniqueCoinbase &&
+        (fEnforceBIP30 || pindex->nHeight >= BIP34_IMPLIES_BIP30_LIMIT)) {
         const bool direct_tip =
             (m_coins_views &&
              (&view == &CoinsTip() ||
@@ -6399,7 +6401,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     const int64_t max_block_sigchecks =
         GetMaxBlockSigChecksCount(options.getExcessiveBlockSize());
     CheckInputsLimiter nSigChecksBlockLimiter(max_block_sigchecks);
-    int64_t cached_block_sigchecks_used = 0;
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
     nSigChecksTxLimiters.resize(block.vtx.size() - 1);
@@ -6445,12 +6446,22 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             if (!enabled || committed) {
                 return;
             }
+            // 0. Restore any expired coins swept before failure.
+            for (const auto &exp : blockundo.vexpired) {
+                if (!exp.coin.IsSpent()) {
+                    view.AddCoin(exp.outpoint, Coin(exp.coin),
+                                 /*possible_overwrite=*/false);
+                }
+            }
             // 1. Restore all inputs spent so far. Copy coins (do not move) so
             // any shared blockundo handed to an async pipeline remains valid.
             for (size_t i = 0; i < spent_tx_count; ++i) {
                 const CTransaction &tx = *block.vtx[i + 1];
                 const CTxUndo &txundo = blockundo.vtxundo[i];
                 for (size_t j = 0; j < tx.vin.size(); ++j) {
+                    if (tx.vin[j].nFlags == 3 || txundo.vprevout[j].IsSpent()) {
+                        continue;
+                    }
                     view.AddCoin(tx.vin[j].prevout, Coin(txundo.vprevout[j]),
                                  /*possible_overwrite=*/false);
                 }
@@ -6459,6 +6470,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 const CTransaction &tx = *block.vtx[spent_tx_count + 1];
                 const CTxUndo &txundo = blockundo.vtxundo[spent_tx_count];
                 for (size_t j = 0; j < spent_partial_in_count; ++j) {
+                    if (tx.vin[j].nFlags == 3 || txundo.vprevout[j].IsSpent()) {
+                        continue;
+                    }
                     view.AddCoin(tx.vin[j].prevout, Coin(txundo.vprevout[j]),
                                  /*possible_overwrite=*/false);
                 }
@@ -6468,7 +6482,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 const CTransaction &tx = *block.vtx[i];
                 const TxId &txid = tx.GetId();
                 for (size_t o = 0; o < tx.vout.size(); ++o) {
-                    if (tx.vout[o].scriptPubKey.IsUnspendable()) {
+                    if (tx.vout[o].IsNull() ||
+                        tx.vout[o].scriptPubKey.IsUnspendable()) {
                         continue;
                     }
                     const bool ok = view.SpendCoin(COutPoint(txid, o));
@@ -6479,7 +6494,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 const CTransaction &tx = *block.vtx[added_tx_count];
                 const TxId &txid = tx.GetId();
                 for (size_t o = 0; o < added_partial_out_count; ++o) {
-                    if (tx.vout[o].scriptPubKey.IsUnspendable()) {
+                    if (tx.vout[o].IsNull() ||
+                        tx.vout[o].scriptPubKey.IsUnspendable()) {
                         continue;
                     }
                     const bool ok = view.SpendCoin(COutPoint(txid, o));
@@ -6500,13 +6516,18 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             const CTransaction &tx = *block.vtx[added_tx_count];
             const bool fCoinbase = tx.IsCoinBase();
             const TxId &txid = tx.GetId();
+            const uint64_t exp_height =
+                lotus::v2::ComputeUtxoExpirationHeight(
+                    static_cast<uint64_t>(std::max(0, pindex->nHeight)),
+                    fCoinbase, 0);
             added_partial_out_count = 0;
             for (; added_partial_out_count < tx.vout.size();
                  ++added_partial_out_count) {
-                view.AddCoin(COutPoint(txid, added_partial_out_count),
-                             Coin(tx.vout[added_partial_out_count],
-                                  pindex->nHeight, fCoinbase),
-                             fCoinbase);
+                view.AddCoin(
+                    COutPoint(txid, added_partial_out_count),
+                    Coin(tx.vout[added_partial_out_count], pindex->nHeight,
+                         fCoinbase, 0, exp_height),
+                    fCoinbase);
             }
         }
         added_partial_out_count = 0;
@@ -6774,7 +6795,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                                       "too-many-sigchecks", "");
                         break;
                     }
-                    cached_block_sigchecks_used += nSigChecksRet;
                 } else {
                     nSigChecksRet = 0;
                     pending_script_txs.push_back({txIndex, hashCacheEntry});
@@ -6863,6 +6883,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // reported reason is the canonical one: that of the first failing
     // transaction in block order, as a sequential check reports it.
     if (fScriptChecks && state.IsValid() && !pending_script_txs.empty()) {
+        CCheckQueueControl<CScriptCheck> control(m_chainman.GetCheckQueue());
         const size_t n_pending = pending_script_txs.size();
         // Per pending transaction: its deferred checks when it runs on the
         // queue, and one signature collector per input. Sized once, so the
@@ -6884,7 +6905,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             }
             queued[k] = std::make_shared<V2DeferredTxChecks>(tx);
             queued_collectors[k].resize(tx.vin.size());
-            control->Add(MakeV2InputChecks(
+            control.Add(MakeV2InputChecks(
                 tx, resolved_inputs, flags, fCacheResults,
                 tx.GetPrecomputedData(),
                 m_chainman.m_validation_cache.m_signature_cache,
@@ -6950,7 +6971,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         }
         // Joins the queue: every queued check has run (or was skipped after
         // a failure) and its results are visible here.
-        const auto queue_error = control->Complete();
+        const auto queue_error = control.Complete();
 
         auto reject = [&](const ParallelTxScriptError &err) {
             state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
@@ -7121,6 +7142,30 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
     if (fJustCheck) {
         return true;
+    }
+
+    try {
+        if (used_overlay_state_root && m_mempool) {
+            LOCK(m_mempool->cs);
+            const auto &overlay =
+                m_mempool->GetMerklixOverlay().GetSpeculativeOverlay();
+            const auto hash = pindex->GetBlockHash();
+            const auto recorded = ComputeV2StateRootFromOverlay(
+                *block.vtx[0], overlay, block.nBits, uint64_t(pindex->nHeight),
+                uint64_t(pindex->pprev->GetMedianTimePast()), true, &hash,
+                &expectedStateRoot);
+            if (recorded != expectedStateRoot) {
+                return state.Error("V2 overlay changed before state publication");
+            }
+        } else {
+            RecordV2BlockState(
+                block, pindex->GetBlockHash(), hashPrevBlock,
+                uint64_t(pindex->nHeight),
+                uint64_t(pindex->pprev->GetMedianTimePast()),
+                !requireStateRoot);
+        }
+    } catch (const V2StateCacheError &error) {
+        return state.Error(error.what());
     }
 
     const auto append_begin = undo_mode.empty() ? SteadyClock::time_point{}
@@ -13308,6 +13353,17 @@ void ChainstateManager::RecalculateBestHeader() {
     if (m_best_header != prev_best_header && m_active_chainstate) {
         node::PublishChainTipSnapshot(*this, m_active_chainstate->GetMempool());
     }
+}
+
+bool ChainstateManager::CanAdvertiseFastSyncService() const {
+    LOCK(cs_main);
+    return m_active_chainstate != nullptr;
+}
+
+bool ChainstateManager::WarmDeferredFastSyncTree(
+    const std::function<bool()> &) {
+    // Lotus V2 maintains the UTXO commitment tree inline on every block.
+    return true;
 }
 
 bool ChainstateManager::ValidatedSnapshotCleanup() {
