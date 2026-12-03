@@ -148,7 +148,7 @@ include(Deprecation)
 deprecate_build_flag(BUILD_BITCOIN_CHRONIK BUILD_CHRONIK)
 deprecate_build_flag(BUILD_BITCOIN_CHRONIK_PLUGINS BUILD_CHRONIK_PLUGINS)
 
-option(BUILD_CHRONIK "Activate the Chronik indexer" OFF)
+option(BUILD_CHRONIK "Activate the Chronik indexer" ON)
 option(BUILD_CHRONIK_PLUGINS "Activate the plugin system for Chronik" OFF)
 set(CHRONIK_IMPLEMENTATION "native" CACHE STRING
 	"Chronik implementation to build: native (default, pure C++) or rust")
