@@ -56,17 +56,25 @@ ApplyArgsManOptions(const ArgsManager &args, ChainstateManager::Options &opts) {
         }
     }
 
-    opts.defer_snapsync_tree = args.GetBoolArg("-defersnapsynctree", false);
-    if (opts.defer_snapsync_tree) {
-        if (!args.GetBoolArg("-snapsync", true) ||
-            !args.GetBoolArg("-reversesync", true)) {
-            return Untranslated(
-                "-defersnapsynctree requires -snapsync=1 and -reversesync=1");
+    const bool defer_explicit{args.IsArgSet("-defersnapsynctree")};
+    const bool snapsync_ready{args.GetBoolArg("-snapsync", true) &&
+                              args.GetBoolArg("-reversesync", true)};
+    const bool assumevalid_explicit{
+        opts.assumed_valid_block && !opts.assumed_valid_block->IsNull()};
+    if (defer_explicit) {
+        opts.defer_snapsync_tree = args.GetBoolArg("-defersnapsynctree", true);
+        if (opts.defer_snapsync_tree) {
+            if (!snapsync_ready) {
+                return Untranslated(
+                    "-defersnapsynctree requires -snapsync=1 and -reversesync=1");
+            }
+            if (assumevalid_explicit) {
+                return Untranslated("-defersnapsynctree requires -assumevalid=0");
+            }
+            opts.assumed_valid_block = BlockHash{};
         }
-        if (opts.assumed_valid_block && !opts.assumed_valid_block->IsNull()) {
-            return Untranslated("-defersnapsynctree requires -assumevalid=0");
-        }
-        opts.assumed_valid_block = BlockHash{};
+    } else {
+        opts.defer_snapsync_tree = snapsync_ready && !assumevalid_explicit;
     }
 
     if (auto value{args.GetIntArg("-maxtipage")}) {
