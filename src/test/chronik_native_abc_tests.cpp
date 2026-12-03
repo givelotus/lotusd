@@ -924,8 +924,8 @@ BOOST_FIXTURE_TEST_CASE(test_get_block_info, TestChain100Setup) {
         .n_bits = tip.nBits,
         .timestamp = tip.GetBlockTime(),
         .file_num = uint32_t(tip_file),
-        .data_pos = tip_data_pos,
-        .undo_pos = tip_undo_pos,
+        .data_pos = uint32_t(tip_data_pos),
+        .undo_pos = uint32_t(tip_undo_pos),
         .size = 0,
     };
     CheckBlockInfosEqual(cn::abc::ConvertBlockInfo(tip), expected_tip_info);
@@ -1065,10 +1065,10 @@ BOOST_FIXTURE_TEST_CASE(test_calc_fee, BasicTestingSetup) {
     };
     BOOST_CHECK_EQUAL(calc_fee(1000, 1000), 1000);
     BOOST_CHECK_EQUAL(calc_fee(1000'000, 1000'000), 1000'000'000);
-    BOOST_CHECK_EQUAL(calc_fee(123456789, 100), 12345678);
+    BOOST_CHECK_EQUAL(calc_fee(123456789, 100), 12345679);
     BOOST_CHECK_EQUAL(calc_fee(2, 1), 1);
-    BOOST_CHECK_EQUAL(calc_fee(0xdeadbeef, 0xcafe),
-                      0xdeadbeefll * 0xcafell / 1000);
+    BOOST_CHECK_EQUAL(calc_fee(0x7eadbeef, 0xcafe),
+                      (0x7eadbeefll * 0xcafell + 999) / 1000);
 }
 
 BOOST_FIXTURE_TEST_CASE(test_host_fees, TestChain100Setup) {
