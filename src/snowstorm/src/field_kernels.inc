@@ -27,7 +27,7 @@ KERNEL_ATTRIBUTES void mul_many(const std::uint64_t *a, const std::uint64_t *b, 
 
 /** Itoh-Tsujii, as in inv(): beta_k=x^(2^k-1) built to k=32, then concatenated. */
 KERNEL_ATTRIBUTES std::uint64_t inverse_one(std::uint64_t x) noexcept {
-    const auto squares = [](std::uint64_t value, unsigned count) KERNEL_LAMBDA_ATTRIBUTES noexcept {
+    const auto squares = [](std::uint64_t value, unsigned count) noexcept KERNEL_LAMBDA_ATTRIBUTES {
         for (unsigned i = 0; i < count; ++i) value = KERNEL_SQUARE(value);
         return value;
     };
