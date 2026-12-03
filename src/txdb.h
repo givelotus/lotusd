@@ -51,12 +51,16 @@ protected:
     DBParams m_db_params;
     CoinsViewOptions m_options;
     std::unique_ptr<CDBWrapper> m_db;
+    bool m_known_empty{false};
+
+    void RefreshKnownEmpty();
 
 public:
     explicit CCoinsViewDB(DBParams db_params, CoinsViewOptions options);
 
     std::optional<Coin> GetCoin(const COutPoint &outpoint) const override;
     bool HaveCoin(const COutPoint &outpoint) const override;
+    bool IsKnownEmpty() const { return m_known_empty; }
     BlockHash GetBestBlock() const override;
     std::vector<BlockHash> GetHeadBlocks() const override;
     void BatchWrite(CoinsViewCacheCursor &cursor,
