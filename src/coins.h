@@ -529,7 +529,12 @@ public:
     void ReallocateCache();
 
     //! Pre-allocate hash table buckets to avoid rehashes during bulk operations.
-    void Reserve(size_t count) { cacheCoins.reserve(count); }
+    //! Never shrinks an already-large table.
+    void Reserve(size_t count) {
+        if (count > cacheCoins.bucket_count() * cacheCoins.max_load_factor()) {
+            cacheCoins.reserve(count);
+        }
+    }
 
     //! Run an internal sanity check on the cache data structure.
     void SanityCheck() const;
