@@ -608,6 +608,12 @@ public:
     CSHA256 ScriptExecutionCacheHasher() const {
         return m_script_execution_cache_hasher;
     }
+
+    //! Return true if any entry has ever been inserted into the script
+    //! execution cache since initialization.
+    bool HasScriptCacheEntries() const noexcept {
+        return m_script_execution_cache.has_entries();
+    }
 };
 
 /**
@@ -1455,7 +1461,8 @@ private:
     /**
      * Check warning conditions and do some notifications on new chain tip set.
      */
-    void UpdateTip(const CBlockIndex *pindexNew)
+    void UpdateTip(const CBlockIndex *pindexNew,
+                   bool sync_fee_hysteresis = true)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     NodeClock::time_point m_next_write{NodeClock::time_point::max()};

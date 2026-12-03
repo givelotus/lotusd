@@ -124,6 +124,7 @@ private:
         std::atomic<bool> has_entries{false};
     };
     std::array<Shard, kNumShards> m_shards;
+    std::atomic<bool> m_has_any_entries{false};
 
     static size_t ShardIndex(const ScriptCacheKey &key) noexcept {
         return static_cast<size_t>(ReadLE64(key.begin())) & (kNumShards - 1);
@@ -133,6 +134,10 @@ public:
     ScriptExecutionCache() = default;
     ScriptExecutionCache(const ScriptExecutionCache &) = delete;
     ScriptExecutionCache &operator=(const ScriptExecutionCache &) = delete;
+
+    bool has_entries() const noexcept {
+        return m_has_any_entries.load(std::memory_order_acquire);
+    }
 
     std::pair<size_t, size_t> setup_bytes(size_t max_size_bytes) {
         const size_t per_shard_bytes =
@@ -147,6 +152,7 @@ public:
             total_approx_bytes += approx_size_bytes;
             shard.has_entries.store(false, std::memory_order_release);
         }
+        m_has_any_entries.store(false, std::memory_order_release);
         return {total_elems, total_approx_bytes};
     }
 
@@ -169,6 +175,9 @@ public:
         std::unique_lock<std::shared_mutex> lock(shard.mutex);
         shard.cache.insert(elem);
         shard.has_entries.store(true, std::memory_order_release);
+        if (!m_has_any_entries.load(std::memory_order_relaxed)) {
+            m_has_any_entries.store(true, std::memory_order_release);
+        }
     }
 };
 

@@ -52,10 +52,14 @@ private:
         std::atomic<bool> has_entries{false};
     };
     std::array<Shard, kNumShards> m_shards;
+    std::atomic<bool> m_has_any_entries{false};
 
 public:
     //! Internal TLS ownership discriminator; distinct across cache lifetimes.
     uint64_t TlsOwner() const noexcept { return m_tls_owner; }
+    bool HasEntries() const noexcept {
+        return m_has_any_entries.load(std::memory_order_acquire);
+    }
     SignatureCache(size_t max_size_bytes);
 
     SignatureCache(const SignatureCache &) = delete;
