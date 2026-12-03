@@ -3848,8 +3848,10 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // duplicate earlier coinbases.
     if (fEnforceBIP30 || pindex->nHeight >= BIP34_IMPLIES_BIP30_LIMIT) {
         const bool direct_tip =
-            (m_coins_views && &view == m_coins_views->m_connect_block_view.get() &&
-             view.GetCacheSize() == 0);
+            (m_coins_views &&
+             (&view == &CoinsTip() ||
+              (&view == m_coins_views->m_connect_block_view.get() &&
+               view.GetCacheSize() == 0)));
         const bool db_empty = direct_tip && CoinsDB().IsKnownEmpty();
         const CCoinsViewCache &tip_view = CoinsTip();
         for (const auto &tx : block.vtx) {
@@ -3929,13 +3931,100 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         blockundo_shared ? *blockundo_shared : blockundo_local;
     blockundo.vtxundo.resize(block.vtx.size() - 1);
 
-    view.Reserve(block.vtx.size() * 2 + 16);
+    view.Reserve(view.GetCacheSize() + block.vtx.size() * 2 + 16);
+
+    const bool direct_coinstip = (m_coins_views && &view == &CoinsTip());
+    size_t added_tx_count = 0;
+    size_t added_partial_out_count = 0;
+    size_t spent_tx_count = 0;
+    size_t spent_partial_in_count = 0;
+    bool commit_direct_tip = false;
+
+    // When mutating CoinsTip() directly (bypassing m_connect_block_view), any
+    // failure path must restore CoinsTip() to its exact pre-block state
+    // (including FRESH/DIRTY invariants and BestBlock) in reverse order of
+    // mutation.
+    struct DirectTipRollbackGuard {
+        bool enabled;
+        bool &committed;
+        CCoinsViewCache &view;
+        const CBlock &block;
+        const CBlockUndo &blockundo;
+        const BlockHash &hashPrevBlock;
+        size_t &added_tx_count;
+        size_t &added_partial_out_count;
+        size_t &spent_tx_count;
+        size_t &spent_partial_in_count;
+
+        ~DirectTipRollbackGuard() {
+            if (!enabled || committed) {
+                return;
+            }
+            // 1. Restore all inputs spent so far. Copy coins (do not move) so
+            // any shared blockundo handed to an async pipeline remains valid.
+            for (size_t i = 0; i < spent_tx_count; ++i) {
+                const CTransaction &tx = *block.vtx[i + 1];
+                const CTxUndo &txundo = blockundo.vtxundo[i];
+                for (size_t j = 0; j < tx.vin.size(); ++j) {
+                    view.AddCoin(tx.vin[j].prevout, Coin(txundo.vprevout[j]),
+                                 /*possible_overwrite=*/false);
+                }
+            }
+            if (spent_partial_in_count > 0) {
+                const CTransaction &tx = *block.vtx[spent_tx_count + 1];
+                const CTxUndo &txundo = blockundo.vtxundo[spent_tx_count];
+                for (size_t j = 0; j < spent_partial_in_count; ++j) {
+                    view.AddCoin(tx.vin[j].prevout, Coin(txundo.vprevout[j]),
+                                 /*possible_overwrite=*/false);
+                }
+            }
+            // 2. Remove all outputs added so far.
+            for (size_t i = 0; i < added_tx_count; ++i) {
+                const CTransaction &tx = *block.vtx[i];
+                const TxId &txid = tx.GetId();
+                for (size_t o = 0; o < tx.vout.size(); ++o) {
+                    if (tx.vout[o].scriptPubKey.IsUnspendable()) {
+                        continue;
+                    }
+                    const bool ok = view.SpendCoin(COutPoint(txid, o));
+                    Assume(ok);
+                }
+            }
+            if (added_partial_out_count > 0) {
+                const CTransaction &tx = *block.vtx[added_tx_count];
+                const TxId &txid = tx.GetId();
+                for (size_t o = 0; o < added_partial_out_count; ++o) {
+                    if (tx.vout[o].scriptPubKey.IsUnspendable()) {
+                        continue;
+                    }
+                    const bool ok = view.SpendCoin(COutPoint(txid, o));
+                    Assume(ok);
+                }
+            }
+            view.SetBestBlock(hashPrevBlock);
+        }
+    } direct_tip_rollback{direct_coinstip,        commit_direct_tip,
+                          view,                   block,
+                          blockundo,              hashPrevBlock,
+                          added_tx_count,         added_partial_out_count,
+                          spent_tx_count,         spent_partial_in_count};
 
     // Add all outputs
     try {
-        for (const auto &ptx : block.vtx) {
-            AddCoins(view, *ptx, pindex->nHeight);
+        for (; added_tx_count < block.vtx.size(); ++added_tx_count) {
+            const CTransaction &tx = *block.vtx[added_tx_count];
+            const bool fCoinbase = tx.IsCoinBase();
+            const TxId &txid = tx.GetId();
+            added_partial_out_count = 0;
+            for (; added_partial_out_count < tx.vout.size();
+                 ++added_partial_out_count) {
+                view.AddCoin(COutPoint(txid, added_partial_out_count),
+                             Coin(tx.vout[added_partial_out_count],
+                                  pindex->nHeight, fCoinbase),
+                             fCoinbase);
+            }
         }
+        added_partial_out_count = 0;
     } catch (const std::logic_error &e) {
         // This error will be thrown from AddCoin if we try to connect a block
         // containing duplicate transactions. Such a thing should normally be
@@ -4041,6 +4130,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         bool inputs_ok = true;
         for (size_t j = 0; j < tx.vin.size(); j++) {
             if (!view.SpendCoin(tx.vin[j].prevout, &txundo.vprevout[j])) {
+                spent_partial_in_count = j;
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                               "bad-txns-inputs-missingorspent",
                               "CheckTxInputs: inputs missing/spent in "
@@ -4057,6 +4147,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         if (!inputs_ok) {
             break;
         }
+        spent_tx_count = txIndex + 1;
+        spent_partial_in_count = 0;
 
         {
             Amount txfee = Amount::zero();
@@ -4419,6 +4511,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
     // add this block to the view's block chain
     view.SetBestBlock(pindex->GetBlockHash());
+    commit_direct_tip = true;
     UpdateConnectedBlockSmtState(block, pindex);
 
     const auto time_5{SteadyClock::now()};
@@ -4925,8 +5018,29 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
              Ticks<MillisecondsDouble>(time_2 - time_1));
     {
         Amount blockFees{Amount::zero()};
-        CCoinsViewCache &view{*m_coins_views->m_connect_block_view};
-        const auto reset_guard{view.CreateResetGuard()};
+        const auto coinbase_overwrites_cached =
+            [&]() EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+            if (blockConnecting.vtx.empty()) {
+                return false;
+            }
+            const CTransaction &cb = *blockConnecting.vtx[0];
+            const TxId &cb_txid = cb.GetId();
+            const CCoinsViewCache &tip = CoinsTip();
+            for (size_t o = 0; o < cb.vout.size(); ++o) {
+                if (!cb.vout[o].scriptPubKey.IsUnspendable() &&
+                    tip.HaveCoinInCache(COutPoint(cb_txid, o))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const bool use_direct_tip = (pindexNew->pprev != nullptr) &&
+                                    !IsBIP30Repeat(*pindexNew) &&
+                                    !coinbase_overwrites_cached();
+        CCoinsViewCache &view{
+            use_direct_tip ? CoinsTip() : *m_coins_views->m_connect_block_view};
+        const auto reset_guard{
+            m_coins_views->m_connect_block_view->CreateResetGuard()};
         const bool pipelined = (g_active_script_pipeline != nullptr);
         if (pipelined) {
             g_active_script_pipeline->current_block = pthisBlock;
@@ -4963,8 +5077,8 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
          * The block is valid by consensus rules so now we check if the block
          * passes all block policy checks. If not, then park the block and bail.
          *
-         * We check block parking policies before flushing changes to the UTXO
-         * set. This allows us to avoid rewinding everything immediately after.
+         * On the direct-CoinsTip path, if a parking policy rejects the block we
+         * roll back CoinsTip() via DisconnectBlock before returning false.
          *
          * Only check block parking policies the first time the block is
          * connected. Avalanche voting can override the parking decision made by
@@ -5030,6 +5144,14 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                                      }
                                      return ret;
                                  }) != parkingPolicies.end()) {
+                if (use_direct_tip) {
+                    if (DisconnectBlock(blockConnecting, pindexNew,
+                                        CoinsTip()) != DisconnectResult::OK) {
+                        return FatalError(
+                            m_chainman.GetNotifications(), state,
+                            "ConnectTip(): failed to roll back parked block");
+                    }
+                }
                 node::CountParkedBlock(node::BlockParkReason::POLICY);
                 pindexNew->nStatus = pindexNew->nStatus.withParked();
                 pindexNew->m_preconsensus_policy_parked =
@@ -5048,8 +5170,10 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                  Ticks<SecondsDouble>(m_chainman.time_connect_total),
                  Ticks<MillisecondsDouble>(m_chainman.time_connect_total) /
                      m_chainman.num_blocks_total);
-        // No need to reallocate since it only has capacity for 1 block
-        view.Flush(/*reallocate_cache=*/false);
+        if (!use_direct_tip) {
+            // No need to reallocate since it only has capacity for 1 block
+            view.Flush(/*reallocate_cache=*/false);
+        }
     }
 
     const auto time_4{SteadyClock::now()};
