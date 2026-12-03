@@ -5442,8 +5442,38 @@ bool Chainstate::ActivateBestChainStep(
         nHeight = nTargetHeight;
 
         if (allow_ibd_pipeline && vpindexToConnect.size() >= 2) {
+            // Read and deserialize all blocks in the batch in parallel using
+            // the thread-safe cached pread path before running Pass 1.
+            // Extract FlatFilePos and expected BlockHash under cs_main first so
+            // workers never acquire cs_main.
+            const size_t n_batch = vpindexToConnect.size();
+            std::vector<FlatFilePos> batch_pos(n_batch);
+            std::vector<BlockHash> batch_hash(n_batch);
+            std::vector<std::shared_ptr<const CBlock>> prefetched_blocks(
+                n_batch);
+            for (size_t i = 0; i < n_batch; ++i) {
+                CBlockIndex *pidx = vpindexToConnect[n_batch - 1 - i];
+                if (pidx == pindexMostWork && pblock) {
+                    prefetched_blocks[i] = pblock;
+                } else {
+                    batch_pos[i] = pidx->GetBlockPos();
+                    batch_hash[i] = pidx->GetBlockHash();
+                }
+            }
+            util::GetParallelRangeExecutor().Run(
+                n_batch, 1, [&](size_t begin, size_t end) {
+                    for (size_t i = begin; i < end; ++i) {
+                        if (prefetched_blocks[i]) continue;
+                        auto blk = std::make_shared<CBlock>();
+                        if (m_blockman.ReadBlock(*blk, batch_pos[i]) &&
+                            blk->GetHash() == batch_hash[i]) {
+                            prefetched_blocks[i] = std::move(blk);
+                        }
+                    }
+                });
+
             ScriptPipelineBatch batch;
-            batch.connected_blocks.reserve(vpindexToConnect.size());
+            batch.connected_blocks.reserve(n_batch);
             struct PipelineScopeGuard {
                 explicit PipelineScopeGuard(ScriptPipelineBatch *b) {
                     g_active_script_pipeline = b;
@@ -5456,14 +5486,12 @@ bool Chainstate::ActivateBestChainStep(
             BlockPolicyValidationState failed_policy_state;
             CBlockIndex *failed_connect_pindex = nullptr;
 
-            for (CBlockIndex *pindexConnect :
-                 reverse_iterate(vpindexToConnect)) {
+            for (size_t i = 0; i < n_batch; ++i) {
+                CBlockIndex *pindexConnect = vpindexToConnect[n_batch - 1 - i];
                 BlockPolicyValidationState blockPolicyState;
                 if (!ConnectTip(state, blockPolicyState, pindexConnect,
-                                pindexConnect == pindexMostWork
-                                    ? pblock
-                                    : std::shared_ptr<const CBlock>(),
-                                disconnectpool, avalanche, chainstate_role)) {
+                                prefetched_blocks[i], disconnectpool, avalanche,
+                                chainstate_role)) {
                     connect_failed = true;
                     failed_policy_state = blockPolicyState;
                     failed_connect_pindex = pindexConnect;
