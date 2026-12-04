@@ -43,9 +43,10 @@ namespace txrelay {
 /** Capability flags exchanged in sendinvshort */
 enum Feature : uint64_t {
     TXRELAY_INVSHORT = 1 << 0,
-    // Accept sealedheader block announcements and unsolicited shorttx bodies.
-    // This is separate from ordinary compact blocks and short-id requests.
+    // Accept unsolicited shorttx bodies (high-bandwidth tx push).
     TXRELAY_HIGH_BANDWIDTH = 1 << 2,
+    // Accept compact sealedheader (SnapBlock) block announcements.
+    TXRELAY_SEALEDHEADER = 1 << 3,
     TXRELAY_SNOWSTORM = 1 << 16,
 };
 /** Version of the sendinvshort message we send */
