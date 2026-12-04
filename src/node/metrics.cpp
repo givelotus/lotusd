@@ -851,24 +851,6 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           "it when asked), by database. _count is the number of commits.",
           DB_COMMIT_BUCKETS, /*divisor=*/1e9,
           std::vector<LabelDim>{{"db", L::Databases()}})},
-      merklix_rounds{Add<Counter>(
-          registry, MetricName("merklix_rounds_total"),
-          "Merklix set reconciliation rounds received from peers: summary "
-          "(merklixsync) and bucket (merklixbuck) rounds, by whether they "
-          "matched our set or found differences.",
-          std::vector<LabelDim>{{"round", {"summary", "bucket"}},
-                                {"result", {"matched", "differences"}}})},
-      merklix_differences{Add<EventHistogram>(
-          registry, MetricName("merklix_difference_size"),
-          "Short ids found missing locally per reconciliation round that "
-          "decoded some (then requested with getshorttx), by round.",
-          COUNT_BUCKETS, /*divisor=*/1,
-          std::vector<LabelDim>{{"round", {"summary", "bucket"}}})},
-      merklix_overflows{Add<Counter>(
-          registry, MetricName("merklix_overflows_total"),
-          "Merklix sub-buckets with more differences than their sketch "
-          "decodes (bisected into deeper buckets, or left unresolved at "
-          "the deepest level).")},
       snapshot_publications{Add<Counter>(
           registry, MetricName("snapshot_publications_total"),
           "Chain and mempool snapshots published for lock-free RPC reads, by "
@@ -1038,23 +1020,6 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
       txrelay_tick_overrun{
           Add<Counter>(registry, MetricName("txrelay_tick_overrun_total"),
                        "Relay ticks drained more than one tick late.")},
-      txrelay_recon_rounds{
-          Add<Counter>(registry, MetricName("txrelay_recon_rounds_total"),
-                       "Reconciliation summaries sent.")},
-      txrelay_recon_diff{Add<EventHistogram>(
-          registry, MetricName("txrelay_recon_diff"),
-          "Short ids found missing per received reconciliation summary or "
-          "bucket summary (before dropping those we have outside the "
-          "window).",
-          DIFF_BUCKETS, /*divisor=*/1)},
-      txrelay_recon_overflow{Add<Counter>(
-          registry, MetricName("txrelay_recon_overflow_total"),
-          "Reconciliation sub-buckets with more differences than decode "
-          "(bisected deeper, or resolved from overflow ids).")},
-      txrelay_recon_fetched{
-          Add<Counter>(registry, MetricName("txrelay_recon_fetched_total"),
-                       "Short ids requested because reconciliation found "
-                       "them missing.")},
       txrelay_shortid_collision{Add<Counter>(
           registry, MetricName("txrelay_shortid_collision_total"),
           "Short ids that already held another transaction in their epoch "
