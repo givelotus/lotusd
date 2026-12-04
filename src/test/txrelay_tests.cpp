@@ -1192,7 +1192,7 @@ BOOST_AUTO_TEST_CASE(recon_window_cap_follows_live_membership) {
             std::copy(id.begin(), id.end(), pair.tx_id.begin());
             std::copy(id.begin(), id.end(), pair.tx_hash.begin());
             pairs.push_back(pair);
-            auto &bucket = buckets[lotus::v2::net::GetMerklixBucketIndex(id)];
+            auto &bucket = buckets[(id.begin()[0] >> 4) & 0x0f];
             ++bucket.first;
             bucket.second ^= index.ShortId(epoch, id);
         }
