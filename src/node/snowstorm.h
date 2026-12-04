@@ -149,6 +149,9 @@ public:
     /** The newest overlay on `tip` old enough for a template, lock-free. */
     virtual std::shared_ptr<const SnowstormFrozenLayer>
     ChooseTemplate(const BlockHash &tip) const = 0;
+    /** The newest complete overlay on `tip` (no lag), for block rebuilds. */
+    virtual std::shared_ptr<const SnowstormFrozenLayer>
+    LatestFrozen(const BlockHash &tip) const = 0;
     /** Whether a miner on `tip` has any frozen overlay to consider */
     virtual bool HasFrozen(const BlockHash &tip) const = 0;
     virtual void CountTemplate(TemplateOutcome outcome) = 0;
@@ -225,6 +228,11 @@ public:
     TemplateOverlay(const BlockHash &tip) const override {
         auto *host{Bound()};
         return host ? host->TemplateOverlay(tip) : nullptr;
+    }
+    std::shared_ptr<const TemplateLayer>
+    LatestFrozenOverlay(const BlockHash &tip) const override {
+        auto *host{Bound()};
+        return host ? host->LatestFrozenOverlay(tip) : nullptr;
     }
     void CountTemplate(TemplateOutcome outcome) override {
         if (auto *host{Bound()}) host->CountTemplate(outcome);
