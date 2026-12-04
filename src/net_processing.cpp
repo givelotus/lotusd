@@ -881,8 +881,6 @@ public:
     std::vector<CTransactionRef>
     ResolveRelayShortIds(const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const override;
-    std::optional<std::vector<CTransactionRef>>
-    RelayReconSet(const uint256 &context_id) const override;
     void AddRelayShortIdAnnouncements(
         const CNode &node, const uint256 &epoch_id,
         const std::vector<uint64_t> &short_ids) override {
@@ -1607,22 +1605,12 @@ private:
         uint64_t features{0};
         if (m_opts.txrelay_shortids) {
             features |= txrelay::TXRELAY_INVSHORT;
-            if (m_opts.txrecon_interval > 0ms) {
-                features |= txrelay::TXRELAY_RECON;
-            }
         }
         if (node::GetSnowstorm()) {
             features |= txrelay::TXRELAY_SNOWSTORM;
         }
         return features;
     }
-    /** Continuous reconciliation: when the next round is due, the last
-     * peer reconciled with (round robin by id) */
-    std::chrono::microseconds m_next_recon GUARDED_BY(g_msgproc_mutex){0};
-    NodeId m_last_recon_peer GUARDED_BY(g_msgproc_mutex){-1};
-    /** Send a reconciliation summary to the next peer when one is due */
-    void MaybeReconcile()
-        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex, !m_peer_mutex);
     /** Re-key the relay index if the chain tip changed (or on first use) */
     void UpdateRelayEpoch();
     void UpdateRelayEpochTo(const BlockHash &tip, int height);
@@ -3980,136 +3968,6 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
         }
     }
     return txs;
-}
-
-std::optional<std::vector<CTransactionRef>>
-PeerManagerImpl::RelayReconSet(const uint256 &context_id) const {
-    if (!m_txrelay_index.FindEpoch(context_id)) {
-        return std::nullopt;
-    }
-    // Leave out the newest transactions (two intervals): they are usually
-    // still on their way to the peer by announcement, and would only be
-    // differences that cost bucket drill-down.
-    const auto now{GetTime<std::chrono::microseconds>()};
-    const auto since = now - std::chrono::microseconds{m_opts.txrecon_window};
-    const auto until =
-        now - 2 * std::chrono::microseconds{m_opts.txrecon_interval};
-    const auto candidates = m_txrelay_index.PinAdmittedSince(since, until);
-    const auto snapshot = node::GetGlobalSnapshotPublisher().Load();
-    std::vector<CTransactionRef> txs;
-    txs.reserve(lotus::v2::net::V2PeerProtocolHandler::MAX_SCOPED_TXS);
-    if (snapshot && snapshot->mempool_valid &&
-        snapshot->mempool_ptr == &m_mempool && snapshot->entry_tree) {
-        // Candidate radix order is the same numeric TxId order used by
-        // NormalizeCtorTxList. Resolve membership against one pinned live
-        // view, outside both index and mempool mutexes, and cap only AFTER
-        // checking eligibility. Stale index callbacks cannot hide a later
-        // valid candidate by consuming an early slot in the limit.
-        candidates->forEachLeaf([&](const auto &candidate) {
-            const auto entry = snapshot->entry_tree->getWithinReadSection(
-                Uint256RadixKey(candidate->txid));
-            if (entry && entry->entry.tx && !entry->entry.tx->IsNull() &&
-                !entry->entry.tx->IsCoinBase()) {
-                txs.push_back(entry->entry.tx);
-            }
-            return txs.size() <
-                   lotus::v2::net::V2PeerProtocolHandler::MAX_SCOPED_TXS;
-        });
-        return txs;
-    }
-    // Initialization/test fallback: preserve the original live-pool check
-    // when no published entry tree exists. Normal node operation uses the
-    // immutable views above.
-    std::vector<TxId> ids;
-    candidates->forEachLeaf([&](const auto &candidate) {
-        ids.push_back(candidate->txid);
-        return true;
-    });
-    LOCK(m_mempool.cs);
-    for (const auto &txid : ids) {
-        if (auto tx = m_mempool.get(txid)) {
-            if (!tx->IsNull() && !tx->IsCoinBase()) {
-                txs.push_back(std::move(tx));
-                if (txs.size() ==
-                    lotus::v2::net::V2PeerProtocolHandler::MAX_SCOPED_TXS)
-                    break;
-            }
-        }
-    }
-    return txs;
-}
-
-void PeerManagerImpl::MaybeReconcile() {
-    if (m_opts.txrecon_interval <= 0ms || !m_opts.txrelay_shortids) {
-        return;
-    }
-    const auto tick_now{RelayTickNow()};
-    if (tick_now < m_next_recon) {
-        return;
-    }
-    m_next_recon = tick_now + m_opts.txrecon_interval;
-    if (m_chainman.IsInitialBlockDownload()) {
-        return;
-    }
-    const auto epoch{m_txrelay_index.Current()};
-    if (!epoch) {
-        return;
-    }
-    // Next negotiating peer after the last one, by id (round robin).
-    NodeId next{-1};
-    {
-        LOCK(m_peer_mutex);
-        NodeId first{-1};
-        for (const auto &[id, peer] : m_peer_map) {
-            if (!(peer->m_txrelay_features & txrelay::TXRELAY_RECON)) {
-                continue;
-            }
-            if (first < 0) {
-                first = id;
-            }
-            if (id > m_last_recon_peer) {
-                next = id;
-                break;
-            }
-        }
-        if (next < 0) {
-            next = first;
-        }
-    }
-    if (next < 0) {
-        return;
-    }
-    m_last_recon_peer = next;
-    const auto summary{m_v2_protocol_handler.BuildSyncSummary(
-        lotus::v2::net::ReconScope::LIVE_MEMPOOL, epoch->epoch_id, epoch->k0,
-        epoch->k1)};
-    uint64_t window{0};
-    for (const auto &bucket : summary.buckets) {
-        window += bucket.count;
-    }
-    // Nothing admitted in the window: the peer cannot be missing anything
-    // from us.
-    if (window > 0) {
-        m_connman.ForNode(next, [&](CNode *node) {
-            if (!node->fSuccessfullyConnected || node->fDisconnect) {
-                return false;
-            }
-            MakeAndPushMessage(*node, NetMsgType::MERKLIXSYNC, summary);
-            return true;
-        });
-        if (auto *m{node::GetNodeMetrics()}) {
-            m->txrelay_recon_rounds.Inc();
-        }
-        LogEvent(BCLog::TXRELAY, "peer_recon_summary_sent",
-                 "reconciliation summary of {count} transactions to "
-                 "peer={peer_id}")
-            .Field(BCLog::LogField::PeerId, next)
-            .Field(BCLog::LogField::Count, window);
-    }
-    // Window entries older than the window are no longer needed.
-    m_txrelay_index.PruneWindow(
-        GetTime<std::chrono::microseconds>() -
-        2 * std::chrono::microseconds{m_opts.txrecon_window});
 }
 
 std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
@@ -10860,7 +10718,6 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     // At each relay tick, the first peer to get here moves the relay queue
     // into the chosen peers' inventory, so all peers send at this tick.
     MaybeDrainRelayQueue();
-    MaybeReconcile();
     const auto current_time{GetTime<std::chrono::microseconds>()};
     m_v2_protocol_handler.CheckFastSyncTimeouts(pto->GetId(), current_time);
 

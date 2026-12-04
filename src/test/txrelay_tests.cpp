@@ -86,8 +86,6 @@ struct Sent {
     std::vector<std::pair<uint256, uint64_t>> short_ids;
     //! getshorttx requests
     std::vector<lotus::v2::net::ShortTxRequest> short_requests;
-    //! merklixsync summaries
-    std::vector<lotus::v2::net::MerklixSyncSummary> summaries;
     size_t Total() const {
         return inv_txids.size() + shorttx_txids.size() + short_ids.size();
     }
@@ -177,10 +175,6 @@ struct RelayHarness {
                     for (const uint64_t id : ids) {
                         sent.short_ids.emplace_back(epoch_id, id);
                     }
-                } else if (msg.m_type == NetMsgType::MERKLIXSYNC) {
-                    lotus::v2::net::MerklixSyncSummary summary;
-                    msg.m_recv >> summary;
-                    sent.summaries.push_back(std::move(summary));
                 } else if (msg.m_type == NetMsgType::GETSHORTTX) {
                     lotus::v2::net::ShortTxRequest req;
                     msg.m_recv >> req;
@@ -617,7 +611,6 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_matches_full_scan_across_mutations) {
     PeerManager::Options opts;
     opts.txrelay_rate_max = 200; // Two successful announcements per tick.
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer();
     h.SendAll();
@@ -694,7 +687,6 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_preserves_fee_bloom_and_bip35) {
     PeerManager::Options opts;
     opts.txrelay_rate_max = 200;
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer(ConnectionType::OUTBOUND_FULL_RELAY,
                           ServiceFlags(NODE_NETWORK | NODE_BLOOM));
@@ -784,7 +776,6 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_unchanged_turn_has_bounded_lookup_work
     opts.txrelay_rate_max = 300; // Three per peer per tick.
     opts.txrelay_fanout_min = opts.txrelay_fanout_max = 2;
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     h.AddPeer();
     h.AddPeer();
@@ -836,7 +827,6 @@ BOOST_AUTO_TEST_CASE(relay_selection_rechecks_recorded_facts_after_a_removal) {
     PeerManager::Options opts;
     opts.txrelay_rate_max = 200;
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer();
     h.SendAll();
@@ -1202,7 +1192,7 @@ BOOST_AUTO_TEST_CASE(recon_window_cap_follows_live_membership) {
             std::copy(id.begin(), id.end(), pair.tx_id.begin());
             std::copy(id.begin(), id.end(), pair.tx_hash.begin());
             pairs.push_back(pair);
-            auto &bucket = buckets[lotus::v2::net::GetMerklixBucketIndex(id)];
+            auto &bucket = buckets[(id.begin()[0] >> 4) & 0x0f];
             ++bucket.first;
             bucket.second ^= index.ShortId(epoch, id);
         }
@@ -1449,73 +1439,6 @@ BOOST_AUTO_TEST_CASE(shorttx_fetch_publishes_unbroadcast_batch) {
     BOOST_CHECK(node::GetGlobalSnapshotPublisher().Load().get() == after.get());
     BOOST_CHECK_EQUAL(node::GetGlobalSnapshotPublisher().PublicationCount(),
                       publications + 1);
-    chainman.ResetIbd();
-}
-
-BOOST_AUTO_TEST_CASE(reconciliation_round_robin) {
-    LOCK(NetEventsInterface::g_msgproc_mutex);
-    auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
-    chainman.JumpOutOfIbd();
-    MockTick clock{6'000'000ms};
-    PeerManager::Options opts;
-    opts.txrecon_interval = 250ms;
-    RelayHarness h{m_node, opts};
-    // Three peers: two negotiate reconciliation, one only short ids.
-    std::vector<CNode *> peers;
-    const uint64_t flags[]{txrelay::TXRELAY_INVSHORT | txrelay::TXRELAY_RECON,
-                           txrelay::TXRELAY_INVSHORT,
-                           txrelay::TXRELAY_INVSHORT | txrelay::TXRELAY_RECON};
-    for (const uint64_t f : flags) {
-        CNode &node{h.AddPeer()};
-        DataStream offer{};
-        offer << txrelay::SENDINVSHORT_VERSION << f;
-        std::atomic<bool> interrupt{false};
-        h.peerman->ProcessMessage(h.config, node, NetMsgType::SENDINVSHORT,
-                                  offer, NodeClock::time_point{}, interrupt);
-        peers.push_back(&node);
-    }
-    FastRandomContext rng{true};
-    auto tx{MakeTx(rng)};
-    const auto t0{GetTime<std::chrono::seconds>()};
-    SetMockTime(t0);
-    AddToMempool(m_node, tx);
-    h.peerman->RelayTransaction(tx->GetId());
-    // The newest two intervals are left out of the summary: be past them.
-    SetMockTime(t0 + 1s);
-
-    // One round per interval, alternating between the two that negotiated.
-    std::vector<NodeId> order;
-    auto ms{6'000'000ms};
-    for (int round = 0; round < 6; ++round) {
-        clock.Set(ms += 250ms);
-        auto sent{h.SendAll()};
-        for (const auto &[id, s] : sent) {
-            BOOST_CHECK_LE(s.summaries.size(), 1U);
-            if (!s.summaries.empty()) {
-                order.push_back(id);
-                const auto &summary{s.summaries[0]};
-                BOOST_CHECK_EQUAL(
-                    summary.scope,
-                    uint8_t(lotus::v2::net::ReconScope::LIVE_MEMPOOL));
-                // The window holds the relayed transaction.
-                uint32_t count{0};
-                for (const auto &b : summary.buckets) {
-                    count += b.count;
-                }
-                BOOST_CHECK_EQUAL(count, 1U);
-            }
-        }
-        // Within the interval: no second round.
-        clock.Set(ms + 100ms);
-        for (const auto &[id, s] : h.SendAll()) {
-            BOOST_CHECK(s.summaries.empty());
-        }
-    }
-    BOOST_REQUIRE_EQUAL(order.size(), 6U);
-    for (size_t i = 0; i < order.size(); ++i) {
-        BOOST_CHECK_EQUAL(order[i], peers[i % 2 ? 2 : 0]->GetId());
-    }
-    SetMockTime(0);
     chainman.ResetIbd();
 }
 

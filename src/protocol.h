@@ -326,23 +326,7 @@ extern const char *AVAPROOFSREQ;
 extern const char *AVABATCH;
 
 /**
- * Transmits a depth-4 Merklix sync summary (16 buckets) for set reconciliation.
- */
-extern const char *MERKLIXSYNC;
-
-/**
- * Requests depth-8 sub-bucket algebraic syndromes for mismatched depth-4
- * buckets.
- */
-extern const char *GETMERKLIXBUCK;
-
-/**
- * Transmits depth-8 sub-bucket algebraic syndromes (count, s1, s3 over GF(2^64)).
- */
-extern const char *MERKLIXBUCK;
-
-/**
- * Requests transactions by 64-bit short IDs recovered from Merklix syndromes.
+ * Requests transactions by 64-bit short IDs.
  */
 extern const char *GETSHORTTX;
 
@@ -354,9 +338,9 @@ extern const char *SHORTTX;
 /**
  * Nucleation relay capability (sent after verack): {uint32 version, uint64
  * flags}. A peer that receives it with a flag it also supports may use that
- * feature towards the sender: TXRELAY_INVSHORT (short-id announcements) and
- * TXRELAY_RECON (continuous LIVE_MEMPOOL reconciliation). Stock peers ignore
- * the unknown message and keep receiving ordinary INVs/compact blocks.
+ * feature towards the sender: TXRELAY_INVSHORT (short-id announcements). Stock
+ * peers ignore the unknown message and keep receiving ordinary INVs/compact
+ * blocks.
  */
 extern const char *SENDINVSHORT;
 /**
