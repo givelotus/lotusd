@@ -118,7 +118,6 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::AVABATCH,       NetMsgType::MINEDHEADER,
     NetMsgType::SEALEDHEADER,   NetMsgType::SEALEDBLOCK,
     NetMsgType::GETSHORTTX,     NetMsgType::SHORTTX,
-    NetMsgType::SENDINVSHORT,   NetMsgType::INVSHORT,
     NetMsgType::GETUTXOROOTS,   NetMsgType::UTXOROOTS,
     NetMsgType::GETUTXOSHARD,   NetMsgType::UTXOSHARD,
     NetMsgType::GETBLOCKUNDO,
