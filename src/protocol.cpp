@@ -118,7 +118,6 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::AVABATCH,       NetMsgType::MINEDHEADER,
     NetMsgType::SEALEDHEADER,   NetMsgType::SEALEDBLOCK,
     NetMsgType::GETSHORTTX,     NetMsgType::SHORTTX,
-    NetMsgType::SENDINVSHORT,   NetMsgType::INVSHORT,
     NetMsgType::GETUTXOROOTS,   NetMsgType::UTXOROOTS,
     NetMsgType::GETUTXOSHARD,   NetMsgType::UTXOSHARD,
     NetMsgType::GETBLOCKUNDO,
@@ -278,7 +277,8 @@ static const std::vector<std::string> g_p2p_v2_message_types{
     NetMsgType::MINEDHEADER,
     NetMsgType::SEALEDHEADER,
     NetMsgType::SEALEDBLOCK,
-    // Reserved IDs 47 to 49.
+    // Retired slots 47-49 (formerly merklixsync/getmerklixbuck/merklixbuck):
+    // kept empty so P2P v2 message IDs 50+ stay wire-compatible.
     "",
     "",
     "",
@@ -314,8 +314,8 @@ const std::string *GetP2PV2MessageType(uint8_t id) {
     if (id == 0 || id > g_p2p_v2_message_types.size()) {
         return nullptr;
     }
-    const auto &type{g_p2p_v2_message_types[id - 1]};
-    return type.empty() ? nullptr : &type;
+    const auto &msg{g_p2p_v2_message_types[id - 1]};
+    return msg.empty() ? nullptr : &msg;
 }
 
 const std::vector<std::string> &getAllNetMessageTypes() {
