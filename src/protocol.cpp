@@ -61,9 +61,6 @@ const char *GETAVAADDR = "getavaaddr";
 const char *GETAVAPROOFS = "getavaproofs";
 const char *AVAPROOFS = "avaproofs";
 const char *AVAPROOFSREQ = "avaproofsreq";
-const char *MERKLIXSYNC = "merklixsync";
-const char *GETMERKLIXBUCK = "getmerklixbuck";
-const char *MERKLIXBUCK = "merklixbuck";
 const char *GETSHORTTX = "getshorttx";
 const char *SHORTTX = "shorttx";
 const char *SENDINVSHORT = "sendinvshort";
@@ -131,9 +128,6 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::GETAVAPROOFS,
     NetMsgType::AVAPROOFS,
     NetMsgType::AVAPROOFSREQ,
-    NetMsgType::MERKLIXSYNC,
-    NetMsgType::GETMERKLIXBUCK,
-    NetMsgType::MERKLIXBUCK,
     NetMsgType::GETSHORTTX,
     NetMsgType::SHORTTX,
     NetMsgType::SENDINVSHORT,
@@ -167,10 +161,8 @@ CMessageHeader::CMessageHeader(const MessageMagic &pchMessageStartIn,
         m_msg_type[i] = msg_type[i];
     }
     // Assert that the message type name passed in is not longer than
-    // MESSAGE_TYPE_SIZE (except GETMERKLIXBUCK which fits the 12-byte wire
-    // header as "getmerklixbu" and expands in GetMessageType()).
-    assert(msg_type[i] == 0 ||
-           strcmp(msg_type, NetMsgType::GETMERKLIXBUCK) == 0);
+    // MESSAGE_TYPE_SIZE.
+    assert(msg_type[i] == 0);
     for (; i < m_msg_type.size(); ++i) {
         m_msg_type[i] = 0;
     }
@@ -180,13 +172,9 @@ CMessageHeader::CMessageHeader(const MessageMagic &pchMessageStartIn,
 }
 
 std::string CMessageHeader::GetMessageType() const {
-    std::string type(m_msg_type.data(),
-                     m_msg_type.data() +
-                         strnlen(m_msg_type.data(), MESSAGE_TYPE_SIZE));
-    if (type == "getmerklixbu") {
-        return NetMsgType::GETMERKLIXBUCK;
-    }
-    return type;
+    return std::string(m_msg_type.data(),
+                       m_msg_type.data() +
+                           strnlen(m_msg_type.data(), MESSAGE_TYPE_SIZE));
 }
 
 bool CMessageHeader::IsMessageTypeValid() const {
