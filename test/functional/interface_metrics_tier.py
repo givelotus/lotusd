@@ -4,9 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the metrics of this tier's own features at /metrics: snapshot
 publications, fast sync state, block template build
-time and the adaptive block capacity. (Merklix reconciliation is driven by
-peers' messages the node does not send itself; its metrics are checked in
-the v2_protocol_handler unit tests.)"""
+time and the adaptive block capacity."""
 
 import time
 
@@ -33,10 +31,6 @@ class TierMetricsTest(BitcoinTestFramework):
         wallet = MiniWallet(node)
 
         s = scrape(node)
-        self.log.info("Every label set is present")
-        assert_equal(len(s.series(m("merklix_rounds_total"))), 4)
-        assert_equal(s.value(m("merklix_overflows_total")), 0)
-
         self.log.info("Fast sync is idle")
         assert_equal(s.value(m("snapshot_sync_state"), state="idle"), 1)
         assert_equal(s.total(m("snapshot_sync_state")), 1)
