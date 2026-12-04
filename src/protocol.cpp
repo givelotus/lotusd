@@ -118,7 +118,6 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::AVABATCH,       NetMsgType::MINEDHEADER,
     NetMsgType::SEALEDHEADER,   NetMsgType::SEALEDBLOCK,
     NetMsgType::GETSHORTTX,     NetMsgType::SHORTTX,
-    NetMsgType::SENDINVSHORT,   NetMsgType::INVSHORT,
     NetMsgType::GETUTXOROOTS,   NetMsgType::UTXOROOTS,
     NetMsgType::GETUTXOSHARD,   NetMsgType::UTXOSHARD,
     NetMsgType::GETBLOCKUNDO,
@@ -278,9 +277,11 @@ static const std::vector<std::string> g_p2p_v2_message_types{
     NetMsgType::MINEDHEADER,
     NetMsgType::SEALEDHEADER,
     NetMsgType::SEALEDBLOCK,
-    NetMsgType::MERKLIXSYNC,
-    NetMsgType::GETMERKLIXBUCK,
-    NetMsgType::MERKLIXBUCK,
+    // Retired slots 47-49 (formerly merklixsync/getmerklixbuck/merklixbuck):
+    // kept empty so P2P v2 message IDs 50+ stay wire-compatible.
+    "",
+    "",
+    "",
     NetMsgType::GETSHORTTX,
     NetMsgType::SHORTTX,
     NetMsgType::GETUTXOROOTS,
@@ -299,7 +300,9 @@ std::optional<uint8_t> GetP2PV2MessageId(std::string_view msg_type) {
     static const std::map<std::string, uint8_t, std::less<>> ids{[] {
         std::map<std::string, uint8_t, std::less<>> m;
         for (size_t i = 0; i < g_p2p_v2_message_types.size(); ++i) {
-            m.emplace(g_p2p_v2_message_types[i], uint8_t(i + 1));
+            if (!g_p2p_v2_message_types[i].empty()) {
+                m.emplace(g_p2p_v2_message_types[i], uint8_t(i + 1));
+            }
         }
         return m;
     }()};
@@ -311,7 +314,8 @@ const std::string *GetP2PV2MessageType(uint8_t id) {
     if (id == 0 || id > g_p2p_v2_message_types.size()) {
         return nullptr;
     }
-    return &g_p2p_v2_message_types[id - 1];
+    const auto &msg{g_p2p_v2_message_types[id - 1]};
+    return msg.empty() ? nullptr : &msg;
 }
 
 const std::vector<std::string> &getAllNetMessageTypes() {
