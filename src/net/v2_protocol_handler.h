@@ -33,6 +33,7 @@
 class ChainstateManager;
 class CTxMemPool;
 class PeerManager;
+struct TemplateLayer;
 
 namespace lotus::v2::net {
 
@@ -242,6 +243,7 @@ public:
     //! Longest a sealed header's fields other than its coinbase can be
     static constexpr size_t MAX_SEALEDHEADER_OTHER_BYTES = 256;
     static constexpr size_t MAX_SEALED_MEMPOOL_ATTEMPTS = 64;
+    static constexpr size_t MAX_SNOWSTORM_SEALED_LAYERS = 64;
     static constexpr size_t MAX_TRACKED_RECON_SCOPES = 64;
     static constexpr size_t MAX_SCOPED_TXS = 4096;
 
@@ -439,12 +441,21 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
-     * Configure or query whether a peer is opted into BIP152-style
-     * High-Bandwidth preemptive SHORTTX and SEALEDHEADER relay.
+     * Configure or query whether a peer is opted into High-Bandwidth
+     * unsolicited SHORTTX body push (-highbandwidthtx / TXRELAY_HIGH_BANDWIDTH).
      */
     void SetHighBandwidthShortTxPeer(NodeId peer_id, bool enabled)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool IsHighBandwidthShortTxPeer(NodeId peer_id) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * Configure or query whether a peer accepts compact SEALEDHEADER
+     * (SnapBlock) block announcements (TXRELAY_SEALEDHEADER).
+     */
+    void SetSealedHeaderPeer(NodeId peer_id, bool enabled)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    bool IsSealedHeaderPeer(NodeId peer_id) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -469,6 +480,7 @@ public:
     struct PeerAnnounceView {
         std::optional<BlockHash> last_known_block;
         bool high_bandwidth{false};
+        bool sealed_header{false};
     };
     std::unordered_map<NodeId, PeerAnnounceView> GetPeerAnnounceViews() const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -615,6 +627,17 @@ private:
 
     std::unordered_set<NodeId>
         m_high_bandwidth_shorttx_peers GUARDED_BY(m_mutex);
+    std::unordered_set<NodeId>
+        m_sealed_header_peers GUARDED_BY(m_mutex);
+
+    struct CachedFrozenLayerRoot {
+        std::weak_ptr<const ::TemplateLayer> layer_ref;
+        lotus::v2::Hash subtree_a_root{};
+    };
+    mutable BlockHash m_cached_frozen_tip GUARDED_BY(m_mutex){};
+    mutable std::unordered_map<const ::TemplateLayer *,
+                               CachedFrozenLayerRoot>
+        m_snowstorm_layer_roots GUARDED_BY(m_mutex);
 
     struct PeerRateState {
         std::chrono::microseconds window_start{0};
