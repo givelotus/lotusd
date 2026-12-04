@@ -72,19 +72,6 @@ bool IsValidReconSipHashKey(ReconScope scope, const uint256 &context_id,
                             uint64_t salt_k0, uint64_t salt_k1) noexcept;
 
 /**
- * Compute the 256-bit SubtreeA Merklix root over a CTOR-normalized set of
- * non-coinbase transactions.
- */
-uint256 ComputeScopedMerklixRoot(const std::vector<CTransactionRef> &txs);
-
-/**
- * Compute the 256-bit block TransactionRoot in O(1) from a coinbase
- * transaction and a precomputed SubtreeA root.
- */
-uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
-                                    const lotus::v2::Hash &subtree_a_root);
-
-/**
  * Request for missing transactions by 64-bit salted short IDs (getshorttx).
  */
 struct ShortTxRequest {
@@ -130,35 +117,6 @@ uint64_t ComputeMerklixShortId(uint64_t salt_k0, uint64_t salt_k1,
                                const TxId &txid) noexcept;
 
 /**
- * Extract 4-bit nibble at nibble_idx (0..63) and multi-nibble prefix (4, 8,
- * 12, or 16 bits) from a canonical TxId.
- */
-inline uint8_t GetMerklixNibble(const TxId &txid, uint8_t nibble_idx) noexcept {
-    const uint8_t byte = txid.begin()[(nibble_idx >> 1) & 0x1f];
-    return (nibble_idx & 1U) == 0 ? static_cast<uint8_t>((byte >> 4) & 0x0f)
-                                  : static_cast<uint8_t>(byte & 0x0f);
-}
-
-inline uint16_t GetMerklixPrefix(const TxId &txid,
-                                 uint8_t depth_bits) noexcept {
-    const uint8_t num_nibbles = static_cast<uint8_t>((depth_bits >> 2) & 0x07);
-    uint16_t prefix = 0;
-    for (uint8_t i = 0; i < num_nibbles && i < 4; ++i) {
-        prefix =
-            static_cast<uint16_t>((prefix << 4) | GetMerklixNibble(txid, i));
-    }
-    return prefix;
-}
-
-inline uint8_t GetMerklixBucketIndex(const TxId &txid) noexcept {
-    return GetMerklixNibble(txid, 0);
-}
-
-inline uint8_t GetMerklixSubBucketIndex(const TxId &txid) noexcept {
-    return GetMerklixNibble(txid, 1);
-}
-
-/**
  * Telemetry / inspection counters for V2PeerProtocolHandler.
  */
 struct V2ProtocolHandlerStats {
@@ -179,8 +137,6 @@ struct V2ProtocolHandlerStats {
     uint64_t swarm_corrupted_undo_rejected{0};
     uint64_t swarm_shards_verified{0};
     uint64_t swarm_blocks_peeled{0};
-    //! Relay-epoch reconciliation: short ids found missing and requested
-    uint64_t recon_relay_missing{0};
 };
 
 enum class FastSyncSwarmState : uint8_t {
@@ -238,9 +194,9 @@ public:
 };
 
 /**
- * Constructor-injected handler for Lotus V2 / Tachyon P2P protocol messages:
- * - Short-ID requests and transaction responses across mempool, epoch,
- *   block, and Avalanche conflict scopes.
+ * Constructor-injected handler for Lotus / Tachyon P2P protocol messages:
+ * - Short-ID transaction relay ("getshorttx", "shorttx") across LIVE_MEMPOOL,
+ *   EPOCH_BATCH, BLOCK_RECON, and AVA_CONFLICT_SET scopes.
  * - Tachyon SnapSync 256-Shard UTXO Fast Sync & Bijective Reverse Block Peeling
  *   Swarm Coordinator ("getutxoroots", "utxoroots", "getutxoshard",
  *   "utxoshard", "getblockundo", "blockundo") anchored via Avalanche state-root
@@ -272,16 +228,11 @@ public:
     bool IsRelayEpoch(ReconScope scope, const uint256 &context_id, uint64_t k0,
                       uint64_t k1) const;
     /**
-     * Short id of txid for a request or summary in (scope, context_id),
+     * Short id of txid for a request in (scope, context_id),
      * truncated as relay epochs require
      */
     uint64_t ScopedShortId(ReconScope scope, const uint256 &context_id,
                            uint64_t k0, uint64_t k1, const TxId &txid) const;
-    /** Drop short ids of a relay epoch that we already have */
-    void FilterRelayHave(CNode &pfrom, ReconScope scope,
-                         const uint256 &context_id, uint64_t k0, uint64_t k1,
-                         std::vector<uint64_t> &short_ids) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void SetSnapSyncEnabled(std::optional<bool> enabled)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void SetReverseSyncEnabled(std::optional<bool> enabled)
