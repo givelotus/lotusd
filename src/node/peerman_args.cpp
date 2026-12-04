@@ -77,7 +77,6 @@ void ApplyArgsManOptions(const ArgsManager &argsman,
             unsigned(std::clamp<int64_t>(*value, 1, 64));
     }
 
-
     options.parallel_admission =
         argsman.GetBoolArg("-parallelmempool", node::DEFAULT_PARALLEL_MEMPOOL);
     options.parallel_admission_threads = int(std::clamp<int64_t>(
