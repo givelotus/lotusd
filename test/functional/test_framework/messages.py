@@ -1800,7 +1800,6 @@ class msg_sendcmpct:
 
 # Nucleation relay capability flags (sendinvshort)
 TXRELAY_INVSHORT = 1 << 0
-TXRELAY_RECON = 1 << 1
 
 
 class msg_sendinvshort:
