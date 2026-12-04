@@ -611,7 +611,6 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_matches_full_scan_across_mutations) {
     PeerManager::Options opts;
     opts.txrelay_rate_max = 200; // Two successful announcements per tick.
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer();
     h.SendAll();
@@ -688,7 +687,6 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_preserves_fee_bloom_and_bip35) {
     PeerManager::Options opts;
     opts.txrelay_rate_max = 200;
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer(ConnectionType::OUTBOUND_FULL_RELAY,
                           ServiceFlags(NODE_NETWORK | NODE_BLOOM));
@@ -778,7 +776,6 @@ BOOST_AUTO_TEST_CASE(persistent_inventory_unchanged_turn_has_bounded_lookup_work
     opts.txrelay_rate_max = 300; // Three per peer per tick.
     opts.txrelay_fanout_min = opts.txrelay_fanout_max = 2;
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     h.AddPeer();
     h.AddPeer();
@@ -830,7 +827,6 @@ BOOST_AUTO_TEST_CASE(relay_selection_rechecks_recorded_facts_after_a_removal) {
     PeerManager::Options opts;
     opts.txrelay_rate_max = 200;
     opts.txrelay_shortids = false;
-    opts.txrecon_interval = 0ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer();
     h.SendAll();
@@ -1196,7 +1192,7 @@ BOOST_AUTO_TEST_CASE(recon_window_cap_follows_live_membership) {
             std::copy(id.begin(), id.end(), pair.tx_id.begin());
             std::copy(id.begin(), id.end(), pair.tx_hash.begin());
             pairs.push_back(pair);
-            auto &bucket = buckets[lotus::v2::net::GetMerklixBucketIndex(id)];
+            auto &bucket = buckets[(id.begin()[0] >> 4) & 0x0f];
             ++bucket.first;
             bucket.second ^= index.ShortId(epoch, id);
         }
