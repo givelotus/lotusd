@@ -49,7 +49,7 @@ class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
         self.num_nodes = NODES
         self.setup_clean_chain = True
         common = MESH_ARGS + ["-snowstorm=1", "-snowstormidlepollms=100", "-txrelayfanoutmin=0",
-                  "-txrelayfanoutmax=0", "-txreconinterval=0"]
+                  "-txrelayfanoutmax=0"]
         self.extra_args = [common] * NODES
         self.extra_args[SLOW] = common + ["-snowstormmincutms=3600000",
                                           f"-snowstormstalledrelaysecs={AFTER}"]

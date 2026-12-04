@@ -270,12 +270,6 @@ struct NodeMetrics {
     metrics::EventHistogram &db_commit_seconds;
 
     // This tier's features
-    //! By round (0 = summary, 1 = bucket) x result (0 = matched, 1 = differ)
-    metrics::Counter &merklix_rounds;
-    //! By round: short ids found missing, in rounds that found some
-    metrics::EventHistogram &merklix_differences;
-    //! Sub-buckets with too many differences to decode (bisected)
-    metrics::Counter &merklix_overflows;
     //! By SnapshotKind
     metrics::Counter &snapshot_publications;
     metrics::EventHistogram &snapshot_publish_seconds;
@@ -351,14 +345,6 @@ struct NodeMetrics {
     metrics::Gauge &txrelay_queue_depth;
     //! Ticks drained more than a tick late
     metrics::Counter &txrelay_tick_overrun;
-    //! Reconciliation summaries sent
-    metrics::Counter &txrelay_recon_rounds;
-    //! Short ids found missing per received summary or bucket summary
-    metrics::EventHistogram &txrelay_recon_diff;
-    //! Sub-buckets whose difference could not be decoded (bisected deeper)
-    metrics::Counter &txrelay_recon_overflow;
-    //! Short ids requested because of reconciliation
-    metrics::Counter &txrelay_recon_fetched;
     //! Short ids that already held another transaction in their epoch
     metrics::Counter &txrelay_shortid_collision;
     //! From queueing a transaction for relay to the tick that announces it
