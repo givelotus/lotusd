@@ -25,20 +25,22 @@ KERNEL_ATTRIBUTES void mul_many(const std::uint64_t *a, const std::uint64_t *b, 
     for (std::size_t i = 0; i < count; ++i) output[i] = KERNEL_MUL(a[i], b[i]);
 }
 
+/** Repeated squaring helper (plain function avoids GCC vs Clang lambda attribute ordering). */
+KERNEL_ATTRIBUTES std::uint64_t square_repeat(std::uint64_t value, unsigned count) noexcept {
+    for (unsigned i = 0; i < count; ++i) value = KERNEL_SQUARE(value);
+    return value;
+}
+
 /** Itoh-Tsujii, as in inv(): beta_k=x^(2^k-1) built to k=32, then concatenated. */
 KERNEL_ATTRIBUTES std::uint64_t inverse_one(std::uint64_t x) noexcept {
-    const auto squares = [](std::uint64_t value, unsigned count) noexcept KERNEL_LAMBDA_ATTRIBUTES {
-        for (unsigned i = 0; i < count; ++i) value = KERNEL_SQUARE(value);
-        return value;
-    };
     constexpr std::array<unsigned, 5> lengths{1, 2, 4, 8, 16};
     std::array<std::uint64_t, lengths.size() + 1> powers{};
     powers[0] = x;
     for (std::size_t i = 0; i < lengths.size(); ++i)
-        powers[i + 1] = KERNEL_MUL(squares(powers[i], lengths[i]), powers[i]);
+        powers[i + 1] = KERNEL_MUL(square_repeat(powers[i], lengths[i]), powers[i]);
     auto result = powers.back();
     for (std::size_t i = lengths.size(); i != 0; --i)
-        result = KERNEL_MUL(squares(result, lengths[i - 1]), powers[i - 1]);
+        result = KERNEL_MUL(square_repeat(result, lengths[i - 1]), powers[i - 1]);
     return KERNEL_SQUARE(result);
 }
 
