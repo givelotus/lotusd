@@ -340,6 +340,114 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     lotus::v2::Hash prev_block_id{};
     std::memcpy(prev_block_id.data(), header.hashPrevBlock.begin(), 32);
 
+    // Search Snowstorm's frozen overlay prefix chain on header.hashPrevBlock
+    // (newest cut to oldest, up to MAX_SNOWSTORM_SEALED_LAYERS). Each cut's
+    // SubtreeA Merklix root is cached per immutable TemplateLayer so checking
+    // subsequent sealed headers against all potential miniblock cuts is O(1)
+    // per cut.
+    if (!header.hashPrevBlock.IsNull()) {
+        auto collect_layer_txs =
+            [](const std::shared_ptr<const ::TemplateLayer> &tip_layer) {
+                std::vector<CTransactionRef> sorted;
+                sorted.reserve(tip_layer->cumulative_size);
+                for (auto cur = tip_layer; cur; cur = cur->prev) {
+                    for (const auto &tx : cur->batch) {
+                        if (tx && !tx->IsNull() && !tx->IsCoinBase()) {
+                            sorted.push_back(tx);
+                        }
+                    }
+                }
+                std::sort(sorted.begin(), sorted.end(),
+                          [](const CTransactionRef &a,
+                             const CTransactionRef &b) {
+                              return a->GetId() < b->GetId();
+                          });
+                sorted.erase(std::unique(sorted.begin(), sorted.end(),
+                                         [](const CTransactionRef &a,
+                                            const CTransactionRef &b) {
+                                             return a->GetId() == b->GetId();
+                                         }),
+                             sorted.end());
+                return sorted;
+            };
+
+        auto snowstorm_head =
+            m_mempool.Policy().LatestFrozenOverlay(header.hashPrevBlock);
+        size_t layers_checked = 0;
+        for (auto layer = snowstorm_head;
+             layer && layers_checked < MAX_SNOWSTORM_SEALED_LAYERS;
+             layer = layer->prev, ++layers_checked) {
+            lotus::v2::Hash subtree_a_root{};
+            std::vector<CTransactionRef> sorted_txs;
+            bool cache_hit = false;
+            {
+                LOCK(m_mutex);
+                if (m_cached_frozen_tip != header.hashPrevBlock) {
+                    m_cached_frozen_tip = header.hashPrevBlock;
+                    m_snowstorm_layer_roots.clear();
+                }
+                auto it = m_snowstorm_layer_roots.find(layer.get());
+                if (it != m_snowstorm_layer_roots.end() &&
+                    !it->second.layer_ref.expired()) {
+                    subtree_a_root = it->second.subtree_a_root;
+                    cache_hit = true;
+                }
+            }
+            if (!cache_hit) {
+                sorted_txs = collect_layer_txs(layer);
+                subtree_a_root = ComputeSubtreeAHash(sorted_txs);
+                LOCK(m_mutex);
+                if (m_cached_frozen_tip == header.hashPrevBlock) {
+                    if (m_snowstorm_layer_roots.size() >=
+                        MAX_SNOWSTORM_SEALED_LAYERS) {
+                        for (auto it = m_snowstorm_layer_roots.begin();
+                             it != m_snowstorm_layer_roots.end();) {
+                            if (it->second.layer_ref.expired()) {
+                                it = m_snowstorm_layer_roots.erase(it);
+                            } else {
+                                ++it;
+                            }
+                        }
+                    }
+                    if (m_snowstorm_layer_roots.size() <
+                        MAX_SNOWSTORM_SEALED_LAYERS) {
+                        m_snowstorm_layer_roots[layer.get()] =
+                            CachedFrozenLayerRoot{layer, subtree_a_root};
+                    }
+                }
+            }
+            const uint256 expected_merkle_root =
+                lotus::v2::net::ComputeV2TxRootFromSubtreeA(*coinbase_tx,
+                                                            subtree_a_root);
+            if (expected_merkle_root != header.hashMerkleRoot) {
+                continue;
+            }
+            if (cache_hit) {
+                sorted_txs = collect_layer_txs(layer);
+            }
+            auto block = std::make_shared<CBlock>(header);
+            block->vtx.reserve(1 + sorted_txs.size());
+            block->vtx.push_back(coinbase_tx);
+            for (const auto &tx : sorted_txs) {
+                block->vtx.push_back(tx);
+            }
+            if (!header.hashStateRoot.IsNull()) {
+                const uint256 expected_state_root = ComputeV2BlockStateRoot(
+                    *block, header.hashPrevBlock,
+                    static_cast<uint64_t>(header.nHeight), parent_mtp,
+                    /*record=*/false);
+                if (expected_state_root != header.hashStateRoot) {
+                    continue;
+                }
+            }
+            {
+                LOCK(m_mutex);
+                ++m_stats.sealedheader_overlay_fastpath;
+            }
+            return block;
+        }
+    }
+
     // Check progressive Merklix overlay layers (finalized epoch layers L_k and
     // live speculative layer L_spec) in O(1) using pre-computed Subtree A and
     // UTXO overlay roots before falling back to explicit candidates.
@@ -806,6 +914,20 @@ bool V2PeerProtocolHandler::IsHighBandwidthShortTxPeer(NodeId peer_id) const {
     return m_high_bandwidth_shorttx_peers.count(peer_id) > 0;
 }
 
+void V2PeerProtocolHandler::SetSealedHeaderPeer(NodeId peer_id, bool enabled) {
+    LOCK(m_mutex);
+    if (enabled) {
+        m_sealed_header_peers.insert(peer_id);
+    } else {
+        m_sealed_header_peers.erase(peer_id);
+    }
+}
+
+bool V2PeerProtocolHandler::IsSealedHeaderPeer(NodeId peer_id) const {
+    LOCK(m_mutex);
+    return m_sealed_header_peers.count(peer_id) > 0;
+}
+
 void V2PeerProtocolHandler::SetSnapSyncEnabled(std::optional<bool> enabled) {
     {
         LOCK(cs_main);
@@ -880,6 +1002,7 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
         }
     }
     m_high_bandwidth_shorttx_peers.erase(peer_id);
+    m_sealed_header_peers.erase(peer_id);
     m_peer_rates.erase(peer_id);
     m_sealed_header_gaps.erase(peer_id);
     m_peer_shard_windows.erase(peer_id);
@@ -940,6 +1063,9 @@ V2PeerProtocolHandler::GetPeerAnnounceViews() const {
     }
     for (const NodeId peer_id : m_high_bandwidth_shorttx_peers) {
         views[peer_id].high_bandwidth = true;
+    }
+    for (const NodeId peer_id : m_sealed_header_peers) {
+        views[peer_id].sealed_header = true;
     }
     return views;
 }
