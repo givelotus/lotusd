@@ -13,7 +13,6 @@
 #include <crypto/siphash.h>
 #include <logging.h>
 #include <lotus_v2/blocksnap.h>
-#include <lotus_v2/set_reconciliation.h>
 #include <lotus_v2/tagged_hash.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
@@ -114,24 +113,6 @@ bool IsValidReconSipHashKey(ReconScope scope, const uint256 &context_id,
     const auto [_, k1_from_nonce] =
         DeriveReconSipHashKey(scope, context_id, salt_k0);
     return salt_k1 == k1_from_nonce;
-}
-
-uint256 ComputeScopedMerklixRoot(const std::vector<CTransactionRef> &txs) {
-    const std::vector<CTransactionRef> normalized = NormalizeCtorTxList(txs);
-    const lotus::v2::Hash root = ComputeSubtreeAHash(normalized);
-    uint256 out{};
-    std::memcpy(out.begin(), root.data(), 32);
-    return out;
-}
-
-uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
-                                    const lotus::v2::Hash &subtree_a_root) {
-    const lotus::v2::TxIdentityPair cb_pair = MakeTxIdentityPair(coinbase_tx);
-    const lotus::v2::Hash root =
-        lotus::v2::CombineCoinbaseAndSubtreeA(cb_pair, subtree_a_root);
-    uint256 out{};
-    std::memcpy(out.begin(), root.data(), 32);
-    return out;
 }
 
 uint64_t ComputeMerklixShortId(uint64_t salt_k0, uint64_t salt_k1,
@@ -341,36 +322,6 @@ bool V2PeerProtocolHandler::IsRelayEpoch(ReconScope scope,
     return key && key->first == k0 && key->second == k1;
 }
 
-void V2PeerProtocolHandler::FilterRelayHave(
-    CNode &pfrom, ReconScope scope, const uint256 &context_id, uint64_t k0,
-    uint64_t k1, std::vector<uint64_t> &short_ids) const {
-    if (short_ids.empty() || !IsRelayEpoch(scope, context_id, k0, k1)) {
-        return;
-    }
-    auto *metrics{node::GetNodeMetrics()};
-    if (metrics) {
-        metrics->txrelay_recon_diff.Record(short_ids.size());
-    }
-    // "Missing" from our window may still be in our mempool (admitted
-    // before the window, or the peer's window edge differs from ours).
-    std::erase_if(short_ids, [&](uint64_t short_id) {
-        return m_relay_epochs->HaveRelayShortId(context_id, short_id);
-    });
-    if (!short_ids.empty()) {
-        if (metrics) {
-            metrics->txrelay_recon_fetched.Add(0, short_ids.size());
-        }
-        {
-            LOCK(m_mutex);
-            m_stats.recon_relay_missing += short_ids.size();
-        }
-        // Fetch them like announced short ids: one request per transaction
-        // across peers, whether reconciliation or an announcement found it.
-        m_peerman.AddRelayShortIdAnnouncements(pfrom, context_id, short_ids);
-        short_ids.clear();
-    }
-}
-
 uint64_t V2PeerProtocolHandler::ScopedShortId(ReconScope scope,
                                               const uint256 &context_id,
                                               uint64_t k0, uint64_t k1,
@@ -484,7 +435,6 @@ void V2PeerProtocolHandler::GetScopedTransactionsAndRoot(
 std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
     ReconScope scope, const uint256 &context_id) const {
     std::vector<CTransactionRef> txs;
-    // Bucket drill-down needs membership only, not a Merklix root.
     GetScopedTransactionsAndRoot(scope, context_id, txs, nullptr);
     return txs;
 }
