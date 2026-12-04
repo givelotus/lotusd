@@ -138,6 +138,15 @@ public:
     TemplateOverlay(const BlockHash &tip) const {
         return nullptr;
     }
+    /**
+     * Block reconstruction (SnapBlock / SEALEDHEADER). Returns the newest
+     * complete frozen overlay on `tip` without template lag so a receiver can
+     * search its frozen prefix history (walking `prev`) for a matching root.
+     */
+    virtual std::shared_ptr<const TemplateLayer>
+    LatestFrozenOverlay(const BlockHash &tip) const {
+        return TemplateOverlay(tip);
+    }
     //! Told what became of each template it could have filled. May be called
     //! without the mempool lock.
     virtual void CountTemplate(TemplateOutcome outcome) {}
