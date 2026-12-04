@@ -338,9 +338,9 @@ extern const char *SHORTTX;
 /**
  * Nucleation relay capability (sent after verack): {uint32 version, uint64
  * flags}. A peer that receives it with a flag it also supports may use that
- * feature towards the sender: TXRELAY_INVSHORT (short-id announcements) and
- * TXRELAY_RECON (continuous LIVE_MEMPOOL reconciliation). Stock peers ignore
- * the unknown message and keep receiving ordinary INVs/compact blocks.
+ * feature towards the sender: TXRELAY_INVSHORT (short-id announcements). Stock
+ * peers ignore the unknown message and keep receiving ordinary INVs/compact
+ * blocks.
  */
 extern const char *SENDINVSHORT;
 /**
