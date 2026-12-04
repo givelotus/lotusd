@@ -118,6 +118,7 @@ static constexpr uint64_t DEFAULT_TXRELAY_RATE_MAX{250'000};
  * ordinary 36-byte INVs.
  */
 static constexpr bool DEFAULT_TXRELAY_SHORTIDS{true};
+
 /** Number of peers to announce a relayed transaction to (see above) */
 size_t TxRelayFanout(size_t relay_peers, size_t fanout_min, double fanout_pct,
                      size_t fanout_max) noexcept;
