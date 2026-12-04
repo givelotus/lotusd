@@ -631,8 +631,8 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-highbandwidthtx",
-        "Push shorttx batch frames immediately to V2 peers on mempool "
-        "ingestion without waiting for reconciliation rounds (default: 1)",
+        "Accept unsolicited shorttx batch frames pushed immediately by peers "
+        "without waiting for short-id requests (default: 0)",
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-txrelaytick=<ms>",
