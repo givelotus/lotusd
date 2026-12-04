@@ -484,6 +484,8 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     std::shared_ptr<const SnowstormFrozenLayer>
     ChooseTemplate(const BlockHash &tip) const override;
+    std::shared_ptr<const SnowstormFrozenLayer>
+    LatestFrozen(const BlockHash &tip) const override;
     bool HasFrozen(const BlockHash &tip) const override;
     void CountTemplate(TemplateOutcome outcome) override;
     std::optional<HeldForTemplate> FindHeld(const CTransaction &tx) const override
@@ -513,6 +515,10 @@ public:
     std::shared_ptr<const TemplateLayer>
     TemplateOverlay(const BlockHash &tip) const override {
         return ChooseTemplate(tip);
+    }
+    std::shared_ptr<const TemplateLayer>
+    LatestFrozenOverlay(const BlockHash &tip) const override {
+        return LatestFrozen(tip);
     }
     bool AvoidsInputsOf(const CTransaction &tx) const override {
         return SpendsFrozenInput(tx);
@@ -1378,6 +1384,16 @@ SnowstormHost::ChooseTemplate(const BlockHash &tip) const {
     for (auto layer{view->head}; layer; layer = layer->Prev()) {
         // An overlay with an absent member, or after one, can't fill a block.
         if (layer->frozen_at_us <= cutoff && layer->complete) return layer;
+    }
+    return nullptr;
+}
+
+std::shared_ptr<const SnowstormFrozenLayer>
+SnowstormHost::LatestFrozen(const BlockHash &tip) const {
+    const auto view{LoadView()};
+    if (!view || view->tip != tip) return nullptr;
+    for (auto layer{view->head}; layer; layer = layer->Prev()) {
+        if (layer->complete) return layer;
     }
     return nullptr;
 }

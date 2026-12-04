@@ -1613,7 +1613,7 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     /** Features we offer in sendinvshort (txrelay::Feature) */
     uint64_t OurTxRelayFeatures() const {
-        uint64_t features{0};
+        uint64_t features{txrelay::TXRELAY_SEALEDHEADER};
         if (m_opts.txrelay_shortids) {
             features |= txrelay::TXRELAY_INVSHORT;
         }
@@ -3679,8 +3679,7 @@ void PeerManagerImpl::NewPoWValidBlock(
                 ProcessBlockAvailability(pnode->GetId());
                 CNodeState &state = *State(pnode->GetId());
                 if (is_v2_sealed_candidate &&
-                    gArgs.GetBoolArg("-highbandwidthtx", false) &&
-                    view.high_bandwidth &&
+                    view.sealed_header &&
                     !PeerHasHeader(&state, pindex) &&
                     (PeerHasHeader(&state, pindex->pprev) ||
                      (pindex->pprev && pindex->pprev->pprev == nullptr))) {
@@ -7223,6 +7222,11 @@ void PeerManagerImpl::ProcessMessage(
         m_v2_protocol_handler.SetHighBandwidthShortTxPeer(
             pfrom.GetId(), peer->m_txrelay_features &
                                txrelay::TXRELAY_HIGH_BANDWIDTH);
+        m_v2_protocol_handler.SetSealedHeaderPeer(
+            pfrom.GetId(),
+            (peer->m_txrelay_features &
+             (txrelay::TXRELAY_SEALEDHEADER | txrelay::TXRELAY_HIGH_BANDWIDTH)) !=
+                0);
         LogDebug(BCLog::NET, "sendinvshort version=%u flags=%u peer=%d\n",
                  version, flags, pfrom.GetId());
         return;
@@ -11029,8 +11033,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             LOCK(peer->m_block_inv_mutex);
             std::vector<CBlockHeader> vHeaders;
             const bool is_hb_sealed_peer =
-                gArgs.GetBoolArg("-highbandwidthtx", false) &&
-                m_v2_protocol_handler.IsHighBandwidthShortTxPeer(pto->GetId());
+                m_v2_protocol_handler.IsSealedHeaderPeer(pto->GetId());
             bool fRevertToInv =
                 ((!peer->m_prefers_headers &&
                   (!(state.m_requested_hb_cmpctblocks || is_hb_sealed_peer) ||
