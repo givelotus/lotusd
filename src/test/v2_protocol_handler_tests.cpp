@@ -3534,8 +3534,149 @@ BOOST_AUTO_TEST_CASE(
     v2_handler->RemovePeer(peer_honest);
 }
 
-// SOURCE-ONLY insertion inside v2_protocol_handler_tests before its suite end.
-// Reuses that file's real MakeNonCoinbaseTx and ConnmanTestMsg helpers.
-// Expected CURRENT behavior: five recovery CHECK_MESSAGE assertions fail.
+BOOST_AUTO_TEST_CASE(
+    snowstorm_frozen_overlay_sealedheader_search_and_default_negotiation) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    struct TestFrozenPolicy final : MempoolPolicy {
+        BlockHash active_tip;
+        std::shared_ptr<const TemplateLayer> latest_head;
+        std::shared_ptr<const TemplateLayer>
+        LatestFrozenOverlay(const BlockHash &tip) const override {
+            return tip == active_tip ? latest_head : nullptr;
+        }
+    };
+
+    const Config &config = m_node.chainman->GetConfig();
+    BlockHash tip_hash{};
+    int tip_height{0};
+    {
+        LOCK(cs_main);
+        const CBlockIndex *tip = m_node.chainman->ActiveTip();
+        BOOST_REQUIRE(tip != nullptr);
+        tip_hash = tip->GetBlockHash();
+        tip_height = tip->nHeight;
+    }
+
+    auto policy = std::make_shared<TestFrozenPolicy>();
+    policy->active_tip = tip_hash;
+    auto *policy_raw = policy.get();
+    CTxMemPool::Options mp_opts = MemPoolOptionsForTest(m_node);
+    mp_opts.policy = policy;
+    CTxMemPool mempool{config, mp_opts};
+
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 0x7711, 0x7712,
+                                                    *m_node.addrman);
+    PeerManager::Options opts;
+    auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
+                                     *m_node.chainman, mempool, nullptr, opts);
+    CConnman::Options conn_opts;
+    conn_opts.m_msgproc = {peerman.get()};
+    connman->Init(conn_opts);
+
+    V2PeerProtocolHandler *handler = peerman->GetV2ProtocolHandler();
+    BOOST_REQUIRE(handler != nullptr);
+
+    // 1. Default negotiation: TXRELAY_SEALEDHEADER is enabled without
+    //    -highbandwidthtx, while IsHighBandwidthShortTxPeer remains false.
+    {
+        struct ResetArgs {
+            ~ResetArgs() { gArgs.ClearForcedArg("-highbandwidthtx"); }
+        } reset_args;
+        gArgs.ForceSetArg("-highbandwidthtx", "0");
+
+        CAddress addr(MakeTestIp(0x0a112233), NODE_NONE);
+        CNode peer(/*id=*/701, nullptr, addr, 0, 0, 0, CAddress(), "",
+                   ConnectionType::OUTBOUND_FULL_RELAY, false);
+        connman->Handshake(peer, true, NODE_NETWORK, NODE_NETWORK,
+                           PROTOCOL_VERSION, true);
+        DataStream offer{};
+        offer << txrelay::SENDINVSHORT_VERSION
+              << uint64_t{txrelay::TXRELAY_INVSHORT |
+                          txrelay::TXRELAY_SEALEDHEADER};
+        std::atomic<bool> interrupt{false};
+        peerman->ProcessMessage(config, peer, NetMsgType::SENDINVSHORT, offer,
+                                NodeClock::time_point{}, interrupt);
+        BOOST_CHECK(handler->IsSealedHeaderPeer(peer.GetId()));
+        BOOST_CHECK(!handler->IsHighBandwidthShortTxPeer(peer.GetId()));
+        const auto views = handler->GetPeerAnnounceViews();
+        auto vit = views.find(peer.GetId());
+        BOOST_REQUIRE(vit != views.end());
+        BOOST_CHECK(vit->second.sealed_header);
+        BOOST_CHECK(!vit->second.high_bandwidth);
+        peerman->FinalizeNode(config, peer);
+    }
+
+    // 2. Multi-layer Snowstorm frozen prefix search:
+    //    Create 3 successive frozen cuts (layer1 -> layer2 -> layer3) on
+    //    tip_hash while an extra unfrozen tx sits in the live mempool so
+    //    the speculative overlay does not match any of the 3 cuts.
+    FastRandomContext rng(uint256{0x55});
+    CTransactionRef tx1 = MakeNonCoinbaseTx(rng, 0x11);
+    CTransactionRef tx2 = MakeNonCoinbaseTx(rng, 0x22);
+    CTransactionRef tx3 = MakeNonCoinbaseTx(rng, 0x33);
+    CTransactionRef tx_unfrozen = MakeNonCoinbaseTx(rng, 0x44);
+
+    auto layer1 = std::make_shared<TemplateLayer>();
+    layer1->batch = {tx1};
+    layer1->cumulative_size = 1;
+
+    auto layer2 = std::make_shared<TemplateLayer>();
+    layer2->prev = layer1;
+    layer2->batch = {tx2};
+    layer2->cumulative_size = 2;
+
+    auto layer3 = std::make_shared<TemplateLayer>();
+    layer3->prev = layer2;
+    layer3->batch = {tx3};
+    layer3->cumulative_size = 3;
+    policy_raw->latest_head = layer3;
+
+    {
+        LOCK2(cs_main, mempool.cs);
+        TestMemPoolEntryHelper entry;
+        for (const auto &tx : {tx1, tx2, tx3, tx_unfrozen}) {
+            mempool.addUnchecked(entry.FromTx(tx));
+        }
+    }
+
+    CMutableTransaction cb;
+    cb.nVersion = 2;
+    cb.vin.resize(1);
+    cb.vin[0].prevout = COutPoint();
+    cb.vin[0].scriptSig = CScript() << (tip_height + 1) << OP_0;
+    cb.vout.resize(1);
+    cb.vout[0].nValue = 1000 * SATOSHI;
+    cb.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    CTransactionRef cb_ref = MakeTransactionRef(cb);
+
+    auto verify_cut = [&](const std::vector<CTransactionRef> &expected_txs) {
+        CBlockHeader hdr;
+        hdr.hashPrevBlock = tip_hash;
+        hdr.nHeight = tip_height + 1;
+        hdr.nBits = 0x207fffff;
+        const uint256 sub_root = ComputeScopedMerklixRoot(expected_txs);
+        lotus::v2::Hash sub_hash{};
+        std::memcpy(sub_hash.data(), sub_root.begin(), 32);
+        hdr.hashMerkleRoot =
+            lotus::v2::net::ComputeV2TxRootFromSubtreeA(*cb_ref, sub_hash);
+
+        const uint64_t before = handler->GetStats().sealedheader_overlay_fastpath;
+        auto rebuilt = handler->MatchCandidateOverlay(hdr, cb_ref,
+                                                      /*include_mempool=*/false);
+        BOOST_REQUIRE(rebuilt != nullptr);
+        BOOST_CHECK_EQUAL(rebuilt->vtx.size(), 1U + expected_txs.size());
+        BOOST_CHECK_EQUAL(rebuilt->vtx[0]->GetId(), cb_ref->GetId());
+        BOOST_CHECK_EQUAL(handler->GetStats().sealedheader_overlay_fastpath,
+                          before + 1);
+    };
+
+    // Match oldest cut (layer1), middle cut (layer2), and newest cut (layer3).
+    verify_cut({tx1});
+    verify_cut({tx1, tx2});
+    verify_cut({tx1, tx2, tx3});
+    // Repeat to exercise the cached SubtreeARoot fast path.
+    verify_cut({tx1, tx2});
+}
 
 BOOST_AUTO_TEST_SUITE_END()
