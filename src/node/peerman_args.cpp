@@ -1,5 +1,4 @@
 #include <node/peerman_args.h>
-#include <node/snowstorm.h>
 
 #include <chainparams.h>
 #include <common/args.h>
@@ -76,20 +75,6 @@ void ApplyArgsManOptions(const ArgsManager &argsman,
         value && Params().GetChainType() == ChainType::REGTEST) {
         options.txrelay_shortid_bits =
             unsigned(std::clamp<int64_t>(*value, 1, 64));
-    }
-
-    if (auto value{argsman.GetIntArg("-txreconinterval")}) {
-        options.txrecon_interval = std::chrono::milliseconds{
-            std::clamp<int64_t>(*value, 0, 3'600'000)};
-    } else if (argsman.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)) {
-        // Snowstorm replaces legacy Merklix window reconciliation; avoid
-        // burning msghand CPU on redundant 250ms MERKLIXSYNC scans unless
-        // -txreconinterval is explicitly configured.
-        options.txrecon_interval = std::chrono::milliseconds{0};
-    }
-    if (auto value{argsman.GetIntArg("-txreconwindow")}) {
-        options.txrecon_window =
-            std::chrono::seconds{std::clamp<int64_t>(*value, 1, 86'400)};
     }
 
     options.parallel_admission =

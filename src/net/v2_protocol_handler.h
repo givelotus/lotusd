@@ -72,126 +72,6 @@ bool IsValidReconSipHashKey(ReconScope scope, const uint256 &context_id,
                             uint64_t salt_k0, uint64_t salt_k1) noexcept;
 
 /**
- * Compute the 256-bit SubtreeA Merklix root over a CTOR-normalized set of
- * non-coinbase transactions.
- */
-uint256 ComputeScopedMerklixRoot(const std::vector<CTransactionRef> &txs);
-
-/**
- * Compute the 256-bit block TransactionRoot in O(1) from a coinbase
- * transaction and a precomputed SubtreeA root.
- */
-uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
-                                    const lotus::v2::Hash &subtree_a_root);
-
-/**
- * Depth-4 bucket entry in MerklixSyncSummary (12 bytes serialized).
- */
-struct MerklixBucketEntry {
-    uint32_t count{0};
-    uint64_t xor_short_id{0};
-
-    friend bool operator==(const MerklixBucketEntry &a,
-                           const MerklixBucketEntry &b) noexcept {
-        return a.count == b.count && a.xor_short_id == b.xor_short_id;
-    }
-
-    SERIALIZE_METHODS(MerklixBucketEntry, obj) {
-        READWRITE(obj.count, obj.xor_short_id);
-    }
-};
-
-/**
- * Depth-4 Merklix sync summary (merklixsync message).
- * Contains 16 top-level prefix buckets (4-bit nibbles 0x0..0xF) and the
- * 256-bit candidate_root commitment.
- */
-struct MerklixSyncSummary {
-    uint8_t scope{static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL)};
-    uint256 context_id{};
-    uint64_t salt_k0{0};
-    uint64_t salt_k1{0};
-    uint256 candidate_root{};
-    std::array<MerklixBucketEntry, 16> buckets{};
-
-    SERIALIZE_METHODS(MerklixSyncSummary, obj) {
-        READWRITE(obj.scope, obj.context_id, obj.salt_k0, obj.salt_k1,
-                  obj.candidate_root);
-        for (auto &b : obj.buckets) {
-            READWRITE(b);
-        }
-    }
-};
-
-/**
- * Request for sub-bucket algebraic syndromes (getmerklixbuck message)
- * for the mismatched or overflowing buckets indicated by bucket_mask at
- * prefix depth depth_bits (4, 8, 12, or 16) under parent_prefix.
- */
-struct MerklixBucketRequest {
-    uint8_t scope{static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL)};
-    uint256 context_id{};
-    uint64_t salt_k0{0};
-    uint64_t salt_k1{0};
-    uint16_t bucket_mask{0};
-    uint8_t depth_bits{4};
-    uint16_t parent_prefix{0};
-
-    SERIALIZE_METHODS(MerklixBucketRequest, obj) {
-        READWRITE(obj.scope, obj.context_id, obj.salt_k0, obj.salt_k1,
-                  obj.bucket_mask, obj.depth_bits, obj.parent_prefix);
-    }
-};
-
-/**
- * Sub-bucket entry with 3-power-sum algebraic syndromes over GF(2^64):
- * s1 = XOR_i x_i
- * s3 = XOR_i (x_i)^3 in GF(2^64)
- * s5 = XOR_i (x_i)^5 in GF(2^64) (checksum eliminating d >= 3 false decodes)
- */
-struct MerklixSubBucketEntry {
-    uint16_t count{0};
-    uint64_t s1{0};
-    uint64_t s3{0};
-    uint64_t s5{0};
-
-    friend bool operator==(const MerklixSubBucketEntry &a,
-                           const MerklixSubBucketEntry &b) noexcept {
-        return a.count == b.count && a.s1 == b.s1 && a.s3 == b.s3 &&
-               a.s5 == b.s5;
-    }
-
-    SERIALIZE_METHODS(MerklixSubBucketEntry, obj) {
-        READWRITE(obj.count, obj.s1, obj.s3, obj.s5);
-    }
-};
-
-/**
- * Sub-bucket summary (merklixbuck message) for a prefix at depth_bits
- * (8, 12, or 16) under parent_prefix (4-bit, 8-bit, or 12-bit prefix).
- */
-struct MerklixSubBucketSummary {
-    uint8_t scope{static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL)};
-    uint256 context_id{};
-    uint64_t salt_k0{0};
-    uint64_t salt_k1{0};
-    uint8_t parent_bucket{0};
-    uint8_t depth_bits{8};
-    uint16_t parent_prefix{0};
-    std::array<MerklixSubBucketEntry, 16> sub_buckets{};
-    std::vector<uint64_t> overflow_short_ids{};
-
-    SERIALIZE_METHODS(MerklixSubBucketSummary, obj) {
-        READWRITE(obj.scope, obj.context_id, obj.salt_k0, obj.salt_k1,
-                  obj.parent_bucket, obj.depth_bits, obj.parent_prefix);
-        for (auto &sb : obj.sub_buckets) {
-            READWRITE(sb);
-        }
-        READWRITE(obj.overflow_short_ids);
-    }
-};
-
-/**
  * Request for missing transactions by 64-bit salted short IDs (getshorttx).
  */
 struct ShortTxRequest {
@@ -231,103 +111,15 @@ struct ShortTxResponse {
 ShortTxResponse DecodeShortTxResponse(DataStream &stream);
 
 /**
- * GF(2^64) arithmetic modulo P(z) = z^64 + z^4 + z^3 + z + 1 (0x1b).
- * Used for 2-element syndrome decoding and s5 checksum verification in
- * MerklixSubBucketSummary.
- */
-uint64_t GF64Mul(uint64_t a, uint64_t b) noexcept;
-uint64_t GF64Square(uint64_t a) noexcept;
-uint64_t GF64Cube(uint64_t a) noexcept;
-uint64_t GF64Pow5(uint64_t a) noexcept;
-uint64_t GF64Inv(uint64_t a) noexcept;
-
-/**
- * Solve y^2 ^ y = c in GF(2^64). Returns true and sets y_out if a solution
- * exists in GF(2^64) (i.e. Tr(c) == 0).
- */
-bool GF64SolveQuadratic(uint64_t c, uint64_t &y_out) noexcept;
-
-/**
- * Recover 1 or 2 symmetric-difference elements {x1[, x2]} from GF(2^64)
- * power-sum syndrome deltas delta_s1 = x1 ^ x2, delta_s3 = x1^3 ^ x2^3,
- * and delta_s5 = x1^5 ^ x2^5.
- * Returns empty vector if delta_s1 == 0 && delta_s3 == 0 && delta_s5 == 0,
- * or nullopt if the difference contains > 2 elements (or fails s5 check).
- */
-std::optional<std::vector<uint64_t>>
-RecoverGF64Syndromes(uint64_t delta_s1, uint64_t delta_s3,
-                     uint64_t delta_s5) noexcept;
-std::optional<std::vector<uint64_t>>
-RecoverGF64Syndromes(uint64_t delta_s1, uint64_t delta_s3) noexcept;
-
-/**
  * Compute non-zero 64-bit SipHash short ID for a transaction ID.
  */
 uint64_t ComputeMerklixShortId(uint64_t salt_k0, uint64_t salt_k1,
                                const TxId &txid) noexcept;
 
 /**
- * Extract 4-bit nibble at nibble_idx (0..63) and multi-nibble prefix (4, 8,
- * 12, or 16 bits) from a canonical TxId.
- */
-inline uint8_t GetMerklixNibble(const TxId &txid, uint8_t nibble_idx) noexcept {
-    const uint8_t byte = txid.begin()[(nibble_idx >> 1) & 0x1f];
-    return (nibble_idx & 1U) == 0 ? static_cast<uint8_t>((byte >> 4) & 0x0f)
-                                  : static_cast<uint8_t>(byte & 0x0f);
-}
-
-inline uint16_t GetMerklixPrefix(const TxId &txid,
-                                 uint8_t depth_bits) noexcept {
-    const uint8_t num_nibbles = static_cast<uint8_t>((depth_bits >> 2) & 0x07);
-    uint16_t prefix = 0;
-    for (uint8_t i = 0; i < num_nibbles && i < 4; ++i) {
-        prefix =
-            static_cast<uint16_t>((prefix << 4) | GetMerklixNibble(txid, i));
-    }
-    return prefix;
-}
-
-inline uint8_t GetMerklixBucketIndex(const TxId &txid) noexcept {
-    return GetMerklixNibble(txid, 0);
-}
-
-inline uint8_t GetMerklixSubBucketIndex(const TxId &txid) noexcept {
-    return GetMerklixNibble(txid, 1);
-}
-
-/**
- * Result of comparing a remote MerklixSyncSummary against a local transaction
- * set.
- */
-struct MerklixSyncDiffResult {
-    //! True iff the 256-bit candidate_root matched our local scoped root.
-    bool root_matched{false};
-    //! Bitmask of depth-4 buckets (0..15) needing depth-8 sub-bucket syndromes.
-    uint16_t mismatched_bucket_mask{0};
-    //! Short IDs of single-tx bucket differences immediately identified as
-    //! missing locally.
-    std::vector<uint64_t> single_missing_short_ids;
-};
-
-/**
- * Result of comparing a remote MerklixSubBucketSummary against a local
- * transaction set for parent_bucket.
- */
-struct MerklixSubBucketDiffResult {
-    //! Short IDs recovered via 1-tx or 2-tx GF(2^64) syndromes that are
-    //! missing locally.
-    std::vector<uint64_t> missing_short_ids;
-    //! Sub-bucket indices (0..15) whose differences exceeded 2 elements.
-    std::vector<uint8_t> unresolved_sub_buckets;
-};
-
-/**
  * Telemetry / inspection counters for V2PeerProtocolHandler.
  */
 struct V2ProtocolHandlerStats {
-    uint64_t merklixsync_received{0};
-    uint64_t getmerklixbuck_received{0};
-    uint64_t merklixbuck_received{0};
     uint64_t getshorttx_received{0};
     uint64_t shorttx_received{0};
     uint64_t unsolicited_shorttx{0};
@@ -345,8 +137,6 @@ struct V2ProtocolHandlerStats {
     uint64_t swarm_corrupted_undo_rejected{0};
     uint64_t swarm_shards_verified{0};
     uint64_t swarm_blocks_peeled{0};
-    //! Relay-epoch reconciliation: short ids found missing and requested
-    uint64_t recon_relay_missing{0};
 };
 
 enum class FastSyncSwarmState : uint8_t {
@@ -398,23 +188,15 @@ public:
     virtual std::vector<CTransactionRef>
     ResolveRelayShortIds(const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const = 0;
-    /**
-     * The reconciliation set of a relay epoch: transactions admitted within
-     * the reconciliation window that are still in the mempool. nullopt if
-     * context_id is not a relay epoch.
-     */
-    virtual std::optional<std::vector<CTransactionRef>>
-    RelayReconSet(const uint256 &context_id) const = 0;
     /** Whether we have a transaction with this short id in this epoch */
     virtual bool HaveRelayShortId(const uint256 &context_id,
                                   uint64_t short_id) const = 0;
 };
 
 /**
- * Constructor-injected handler for Lotus V2 / Tachyon P2P protocol messages:
- * - Generalized Merklix Set Reconciliation ("merklixsync", "getmerklixbuck",
- *   "merklixbuck", "getshorttx", "shorttx") across LIVE_MEMPOOL, EPOCH_BATCH,
- *   BLOCK_RECON, and AVA_CONFLICT_SET scopes.
+ * Constructor-injected handler for Lotus / Tachyon P2P protocol messages:
+ * - Short-ID transaction relay ("getshorttx", "shorttx") across LIVE_MEMPOOL,
+ *   EPOCH_BATCH, BLOCK_RECON, and AVA_CONFLICT_SET scopes.
  * - Tachyon SnapSync 256-Shard UTXO Fast Sync & Bijective Reverse Block Peeling
  *   Swarm Coordinator ("getutxoroots", "utxoroots", "getutxoshard",
  *   "utxoshard", "getblockundo", "blockundo") anchored via Avalanche state-root
@@ -446,16 +228,11 @@ public:
     bool IsRelayEpoch(ReconScope scope, const uint256 &context_id, uint64_t k0,
                       uint64_t k1) const;
     /**
-     * Short id of txid for a request or summary in (scope, context_id),
+     * Short id of txid for a request in (scope, context_id),
      * truncated as relay epochs require
      */
     uint64_t ScopedShortId(ReconScope scope, const uint256 &context_id,
                            uint64_t k0, uint64_t k1, const TxId &txid) const;
-    /** Drop short ids of a relay epoch that we already have */
-    void FilterRelayHave(CNode &pfrom, ReconScope scope,
-                         const uint256 &context_id, uint64_t k0, uint64_t k1,
-                         std::vector<uint64_t> &short_ids) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void SetSnapSyncEnabled(std::optional<bool> enabled)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void SetReverseSyncEnabled(std::optional<bool> enabled)
@@ -479,15 +256,6 @@ public:
                           std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
-    void HandleMerklixSync(CNode &pfrom, DataStream &vRecv,
-                           std::chrono::microseconds time_received)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void HandleGetMerklixBuck(CNode &pfrom, DataStream &vRecv,
-                              std::chrono::microseconds time_received)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void HandleMerklixBuck(CNode &pfrom, DataStream &vRecv,
-                           std::chrono::microseconds time_received)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void HandleGetShortTx(CNode &pfrom, DataStream &vRecv,
                           std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -575,53 +343,6 @@ public:
      */
     std::vector<CTransactionRef>
     GetScopedTransactions(ReconScope scope, const uint256 &context_id) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-
-    /**
-     * Build a depth-4 MerklixSyncSummary over the local transaction set for
-     * (scope, context_id) using the given SipHash salt.
-     */
-    MerklixSyncSummary BuildSyncSummary(ReconScope scope,
-                                        const uint256 &context_id,
-                                        uint64_t salt_k0 = 0,
-                                        uint64_t salt_k1 = 0) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-
-    /**
-     * Compare a remote MerklixSyncSummary against our local set.
-     */
-    MerklixSyncDiffResult
-    DiffSyncSummary(const MerklixSyncSummary &remote_summary) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-
-    /**
-     * Build a depth-8 MerklixSubBucketSummary for parent_bucket (0..15).
-     */
-    MerklixSubBucketSummary BuildSubBucketSummary(ReconScope scope,
-                                                  const uint256 &context_id,
-                                                  uint64_t salt_k0,
-                                                  uint64_t salt_k1,
-                                                  uint8_t parent_bucket) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-
-    /**
-     * Build a MerklixSubBucketSummary at depth_bits (8, 12, or 16) for
-     * parent_prefix (4-bit, 8-bit, or 12-bit prefix).
-     */
-    MerklixSubBucketSummary BuildSubBucketSummary(ReconScope scope,
-                                                  const uint256 &context_id,
-                                                  uint64_t salt_k0,
-                                                  uint64_t salt_k1,
-                                                  uint16_t parent_prefix,
-                                                  uint8_t depth_bits) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-
-    /**
-     * Compare a remote MerklixSubBucketSummary against our local set and
-     * recover missing short IDs via 1-tx and 2-tx GF(2^64) syndromes.
-     */
-    MerklixSubBucketDiffResult
-    DiffSubBucketSummary(const MerklixSubBucketSummary &remote_sub) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
