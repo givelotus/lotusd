@@ -123,7 +123,9 @@ Coin ConvertCoin(const ::Coin &coin) {
 }
 
 size_t GetFirstBlockTxOffset(const CBlock &block, size_t block_data_pos) {
+    // A Lotus block stores its metadata between the header and the txs.
     return block_data_pos + ::GetSerializeSize(CBlockHeader()) +
+           ::GetSerializeSize(block.vMetadata) +
            GetSizeOfCompactSize(block.vtx.size());
 }
 
