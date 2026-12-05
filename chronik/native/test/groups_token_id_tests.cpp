@@ -284,8 +284,8 @@ BOOST_AUTO_TEST_CASE(test_token_id_index_connect_disconnect) {
 }
 
 BOOST_AUTO_TEST_CASE(test_token_id_aux_unknown_tokens) {
-    // Rust quirk preserved: from_batch maps spent unknown tokens to
-    // TokenId::default() (all zeros), from_db maps them to None.
+    // Unknown SLP/ALP tokens are excluded from the token_id group in both
+    // from_batch and from_db (mirrors upstream c97db3f065).
     TestDb db("token_id_unknown");
     TokenIndexer indexer(*db);
     indexer.Connect({make_tx(0, {{0xff, 0}}, 1, {}),
@@ -303,9 +303,11 @@ BOOST_AUTO_TEST_CASE(test_token_id_aux_unknown_tokens) {
     };
     const TokenIdGroupAux aux = indexer.Connect(block1);
     BOOST_CHECK(aux.txs.at(TxIdNum(4)).first ==
-                (TokenIdSubsAux::MaybeTokenIds{TokenId{}}));
-    // Unknown outputs map to the entry's meta (zero token ID for SLP unknown)
+                (TokenIdSubsAux::MaybeTokenIds{std::nullopt}));
     BOOST_REQUIRE_EQUAL(aux.txs.count(TxIdNum(3)), 1u);
+    BOOST_CHECK(aux.txs.at(TxIdNum(3)).second ==
+                (TokenIdSubsAux::MaybeTokenIds{std::nullopt, std::nullopt,
+                                               std::nullopt}));
     const TokenIdGroupAux aux_db = indexer.Disconnect(block1);
     BOOST_CHECK(aux_db.txs.at(TxIdNum(4)).first ==
                 (TokenIdSubsAux::MaybeTokenIds{std::nullopt}));
