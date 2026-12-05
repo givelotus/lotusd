@@ -47,6 +47,9 @@ inline constexpr Opcode OP_14{0x5e};
 inline constexpr Opcode OP_15{0x5f};
 inline constexpr Opcode OP_16{0x60};
 inline constexpr Opcode OP_NOP{0x61};
+/** Lotus: identifies a script type in a scriptPubKey (e.g. Taproot). */
+inline constexpr Opcode OP_SCRIPTTYPE{0x62};
+/** Legacy alias for OP_SCRIPTTYPE. */
 inline constexpr Opcode OP_VER{0x62};
 inline constexpr Opcode OP_IF{0x63};
 inline constexpr Opcode OP_NOTIF{0x64};
