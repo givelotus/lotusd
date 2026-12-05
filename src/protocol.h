@@ -375,13 +375,13 @@ extern const char *SENDINVSHORT;
 extern const char *INVSHORT;
 
 /**
- * Requests the 256 depth-8 UTXO shard roots and 56-byte monetary state for a
+ * Requests the 256 depth-8 UTXO shard roots and the monetary state record (56 or 100 bytes) for a
  * fast-sync pivot block.
  */
 extern const char *GETUTXOROOTS;
 
 /**
- * Transmits the 256 depth-8 UTXO shard roots and 56-byte monetary state for a
+ * Transmits the 256 depth-8 UTXO shard roots and the monetary state record (56 or 100 bytes) for a
  * fast-sync pivot block.
  */
 extern const char *UTXOROOTS;
