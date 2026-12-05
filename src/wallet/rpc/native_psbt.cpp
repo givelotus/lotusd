@@ -3,6 +3,13 @@
 #include <wallet/rpc/native_psbt.h>
 
 #include <interfaces/chain.h>
+#include <key_io.h>
+#include <outputtype.h>
+#include <lotus_v2/address.h>
+#include <wallet/coincontrol.h>
+#include <wallet/fees.h>
+#include <wallet/spend.h>
+#include <util/result.h>
 #include <key.h>
 #include <random.h>
 #include <rpc/native_psbt.h>
@@ -15,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 
 #include <univalue.h>
 
@@ -116,5 +124,281 @@ UniValue WalletProcessNativePsbtRPC(const JSONRPCRequest &request,
     result.pushKV("complete", complete);
     result.pushKV("signed_slots", slots);
     if (!complete) result.pushKV("error", error);
+    return result;
+}
+
+namespace {
+using namespace lotus::v2;
+
+Output NativePaymentOutput(const NativeDestination &destination, uint64_t value) {
+    Output output;
+    output.value = value;
+    output.branches = {NativeDestinationRoot(destination)};
+    output.paths = {{0}};
+    return output;
+}
+
+// The only funding policy supported here is an owned, plain XPI type-1
+// keyhash coin. Other scripts, tokens, covenant state and watch-only coins
+// remain excluded rather than using the legacy signer or guessing a witness.
+struct FundingCoin {
+    lotus::v2::Coin coin;
+    PsbtBytes public_key;
+    PsbtBytes program;
+};
+
+uint64_t SignedFee(const CWallet &wallet, Transaction tx,
+                   const std::vector<FundingCoin> &selected,
+                   const NativePsbtContext &context) {
+    for (size_t i = 0; i < selected.size(); ++i) {
+        tx.inputs[i].witnesses.front().arguments = {
+            PsbtBytes(64), selected[i].public_key};
+    }
+    PsbtBytes wire;
+    std::string error;
+    if (!EncodeTransaction(tx, context.profile.transaction, wire, error)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    }
+    const auto minimum = GetMinimumFee(wallet, wire.size(), CCoinControl{});
+    return std::max<uint64_t>(wire.size(), minimum / SATOSHI);
+}
+} // namespace
+
+UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
+                                         CWallet &wallet) {
+    using namespace lotus::v2;
+    auto *node = wallet.chain().context();
+    if (!node) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "native funding requires an in-process node chain");
+    }
+    if (!request.params[0].isArray() || request.params[0].empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "native outputs must be a nonempty array");
+    }
+
+    wallet.BlockUntilSyncedToCurrentChain();
+    JSONRPCRequest node_request = request;
+    node_request.context = node;
+    // Take the node's authenticated confirmed UTXO snapshot before acquiring
+    // cs_wallet. The PSBT signer/finalizer reauthenticate on use; a stale
+    // review can never be silently re-funded or spend a different input.
+    const auto context = rpc::NativePsbtNodeContext(node_request);
+    LOCK(wallet.cs_wallet);
+    auto *manager = wallet.GetLegacyScriptPubKeyMan();
+    if (!manager || wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "native funding requires a legacy key-store wallet with private keys");
+    }
+
+    Transaction tx;
+    uint64_t total = 0;
+    const uint64_t max_money = MAX_MONEY / SATOSHI;
+    const uint64_t dust = context.profile.dust_limit;
+    std::set<lotus::v2::Hash> destinations;
+    for (const auto &entry : request.params[0].get_array().getValues()) {
+        if (!entry.isObject() || entry.size() != 1) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "each native output must contain one address and amount");
+        }
+        const auto &address = entry.getKeys().front();
+        const auto dest = DecodeDestination(address, wallet.GetChainParams());
+        const auto *native = std::get_if<NativeDestination>(&dest);
+        if (!native) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                               "native funding requires a native address on this network");
+        }
+        const Amount amount = AmountFromValue(entry[address]);
+        const auto atoms = static_cast<uint64_t>(amount / SATOSHI);
+        if (amount <= Amount::zero() || atoms < dust ||
+            atoms > max_money - total) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "native output amount below dust or outside money range");
+        }
+        if (!destinations.insert(NativeDestinationRoot(*native)).second) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "duplicate native output policy");
+        }
+        tx.outputs.push_back(NativePaymentOutput(*native, atoms));
+        total += atoms;
+    }
+    if (tx.outputs.size() >= context.profile.transaction.max_outputs) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "too many native outputs");
+    }
+
+    std::set<size_t> subtract;
+    if (!request.params[1].isNull()) {
+        for (const auto &entry : request.params[1].get_array().getValues()) {
+            const auto index = entry.getInt<int64_t>();
+            if (index < 0 || uint64_t(index) >= tx.outputs.size() ||
+                !subtract.insert(index).second) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "invalid subtractFeeFromOutputs index");
+            }
+        }
+    }
+    const auto recipients = tx.outputs;
+
+    CCoinControl coin_control;
+    coin_control.m_min_depth = 1;
+    std::vector<COutput> coins;
+    AvailableCoins(wallet, coins, &coin_control);
+    // Native ownership is recorded separately from legacy solvability. Only
+    // select confirmed, safe coins whose complete policy is authenticated and
+    // for which the ordinary in-wallet native PSBT signer has the key.
+    std::vector<FundingCoin> candidates;
+    for (const auto &available : coins) {
+        if (!available.fSafe || available.nDepth <= 0) continue;
+        const auto &out = available.tx->tx->vout[available.i];
+        if (out.IsLegacy() || out.nFlags != 0 || out.vBranches.size() != 1 ||
+            out.vPaths != std::vector<std::vector<uint8_t>>{{0}} ||
+            wallet.IsMine(out) != ISMINE_SPENDABLE) continue;
+        uint256 branch;
+        std::copy(out.vBranches.front().begin(), out.vBranches.front().end(),
+                  branch.begin());
+        const auto script = manager->GetScriptForV2Branch(branch);
+        CTxDestination owner;
+        if (!script || !ExtractDestination(*script, owner)) continue;
+        const auto *keyhash = std::get_if<PKHash>(&owner);
+        CPubKey pubkey;
+        if (!keyhash || !manager->HaveKey(ToKeyID(*keyhash)) ||
+            !manager->GetPubKey(ToKeyID(*keyhash), pubkey) ||
+            !pubkey.IsFullyValid() || !pubkey.IsCompressed()) continue;
+        const auto policy = NativeKeyHashDestination(pubkey);
+        FundingCoin candidate;
+        Outpoint point;
+        const auto txid = available.tx->GetId();
+        std::copy(txid.begin(), txid.end(), point.tx_id.begin());
+        point.index = available.i;
+        std::string error;
+        const auto read = context.lookup(point, candidate.coin, error);
+        if (read == CoinReadResult::Missing) continue;
+        if (read != CoinReadResult::Found) {
+            throw JSONRPCError(RPC_WALLET_ERROR,
+                               "unable to authenticate native funding coin");
+        }
+        const auto &coin = candidate.coin;
+        if (coin.outpoint != point || coin.output != out.ToV2Output() ||
+            coin.output != NativePaymentOutput(policy, coin.output.value)) continue;
+        candidate.public_key.assign(pubkey.begin() + 1, pubkey.end());
+        candidate.program = KeyHashProgram(NativeKeyHash(
+            std::span<const uint8_t, 32>(candidate.public_key.data(), 32)));
+        candidates.push_back(std::move(candidate));
+    }
+    // Largest first bounds input count/fees. Ties use stable outpoint order.
+    std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        if (a.coin.output.value != b.coin.output.value) {
+            return a.coin.output.value > b.coin.output.value;
+        }
+        return OutpointLess{}(a.coin.outpoint, b.coin.outpoint);
+    });
+
+    std::vector<FundingCoin> selected;
+    uint64_t input_total = 0, fee = 0;
+    bool funded = false, change = false;
+    for (const auto &candidate : candidates) {
+        if (selected.size() >= context.profile.transaction.max_inputs ||
+            candidate.coin.output.value > max_money - input_total) break;
+        input_total += candidate.coin.output.value;
+        selected.push_back(candidate);
+        Input input;
+        input.flags = 1;
+        input.sequence = 0xffffffff;
+        input.prev_txid = candidate.coin.outpoint.tx_id;
+        input.prev_index = candidate.coin.outpoint.index;
+        input.witnesses = {{candidate.program, {}, {}}};
+        tx.inputs.push_back(std::move(input));
+        if (input_total < total) continue;
+
+        // Native keyhash change has exactly the same serialized size as the
+        // placeholder simple recipient policy. Generate the real internal
+        // change destination only after the selection has succeeded.
+        tx.outputs = recipients;
+        const auto no_change_fee = SignedFee(wallet, tx, selected, context);
+        tx.outputs.push_back(recipients.front());
+        const auto change_fee = SignedFee(wallet, tx, selected, context);
+        const auto excess = input_total - total;
+        const auto required = subtract.empty() ? change_fee : 0;
+        if (excess >= required && excess - required >= dust) {
+            change = true;
+            fee = change_fee;
+            tx.outputs.back().value = excess - required;
+        } else if (subtract.empty() && excess >= no_change_fee) {
+            // No dust change; report the actual fee including the remainder.
+            tx.outputs = recipients;
+            fee = excess;
+        } else if (!subtract.empty() && excess == 0) {
+            tx.outputs = recipients;
+            fee = no_change_fee;
+        } else {
+            continue;
+        }
+        funded = true;
+        break;
+    }
+    if (!funded) {
+        throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
+                           "insufficient confirmed native spendable funds");
+    }
+    if (fee > static_cast<uint64_t>(wallet.m_default_max_tx_fee / SATOSHI)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "native fee exceeds wallet maximum");
+    }
+
+    if (!subtract.empty()) {
+        uint64_t remainder = fee % subtract.size();
+        for (const auto i : subtract) {
+            const auto deduction = fee / subtract.size() +
+                                   (remainder ? 1 : 0);
+            if (remainder) --remainder;
+            if (tx.outputs[i].value < deduction ||
+                tx.outputs[i].value - deduction < dust) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "native recipient amount below dust after fee deduction");
+            }
+            tx.outputs[i].value -= deduction;
+        }
+    }
+    if (change) {
+        const auto legacy = wallet.GetNewChangeDestination(OutputType::LEGACY);
+        if (!legacy) {
+            throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT,
+                               util::ErrorString(legacy).original);
+        }
+        const auto *keyhash = std::get_if<PKHash>(&*legacy);
+        CPubKey pubkey;
+        if (!keyhash || !manager->GetPubKey(ToKeyID(*keyhash), pubkey) ||
+            !pubkey.IsFullyValid() || !pubkey.IsCompressed()) {
+            throw JSONRPCError(RPC_WALLET_ERROR,
+                               "native change requires a known compressed public key");
+        }
+        tx.outputs.back() = NativePaymentOutput(
+            NativeKeyHashDestination(pubkey), tx.outputs.back().value);
+    }
+
+    NativePsbt psbt;
+    std::string error;
+    if (!CreateNativePsbt(tx, context.chain_id, psbt, error)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    }
+    for (size_t i = 0; i < selected.size(); ++i) {
+        const auto &pubkey = selected[i].public_key;
+        psbt.inputs[i][NativePsbtKey(2, EncodePsbtWitness(0))] =
+            EncodePsbtArguments({{}, pubkey});
+        PsbtBytes signing{0, 0}; // native scheme, FULL mode only
+        signing.insert(signing.end(), pubkey.begin(), pubkey.end());
+        psbt.inputs[i][NativePsbtKey(3, EncodePsbtSlot({0, 0}))] =
+            std::move(signing);
+    }
+    NativePsbtReview review;
+    if (!UpdateNativePsbt(psbt, context, error) ||
+        !ReviewNativePsbt(psbt, context, review, error) ||
+        review.native_fee != fee) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           error.empty() ? "native funding review mismatch" : error);
+    }
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("psbt", rpc::EncodeNativePsbtBase64(psbt));
+    result.pushKV("fee", int64_t(fee) * SATOSHI);
+    result.pushKV("changepos", change ? int(tx.outputs.size() - 1) : -1);
     return result;
 }
