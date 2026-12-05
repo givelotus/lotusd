@@ -2,12 +2,12 @@
 # Maintainer: Josh Ellithorpe <quest@mac.com>
 
 pkgname=lotus-qt
-pkgver=12.7.2
+pkgver=12.8.2
 pkgrel=1
 pkgdesc="Lotus with lotusd, lotus-cli, lotus-tx, lotus-seeder and lotus-qt"
 arch=('x86_64')
 url="https://givelotus.org"
-depends=('boost-libs' 'libevent' 'desktop-file-utils' 'qt5-base' 'protobuf' 'openssl' 'nng' 'utf8proc' 'sqlite' 'qrencode' 'jemalloc')
+depends=('boost-libs' 'desktop-file-utils' 'qt5-base' 'protobuf' 'openssl' 'nng' 'utf8proc' 'sqlite' 'qrencode' 'zstd' 'jemalloc')
 makedepends=('protobuf' 'flatbuffers' 'rustup' 'clang' 'curl' 'cmake' 'ninja' 'boost' 'qt5-tools' 'python313' 'help2man' 'xorg-server-xvfb')
 license=('MIT')
 source=(https://github.com/givelotus/lotus/releases/download/v$pkgver/lotus-v$pkgver-source.tar.gz)
