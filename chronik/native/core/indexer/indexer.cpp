@@ -341,8 +341,8 @@ IndexerImpl::IndexerImpl(const Host &host, IndexerParams params,
     m_needs_scripthash_reindex = prepared.needs_scripthash_reindex;
 
     // ---- groups, mempool, subs ----
-    m_script_group =
-        std::make_shared<const groups::ScriptGroup>(HostSha256(m_host));
+    m_script_group = std::make_shared<const groups::ScriptGroup>(
+        HostSha256(m_host), m_params.is_fully_valid_pubkey);
     if (m_config.token_index) {
         m_tokens = token_factory(*m_store);
         if (!m_tokens) {
@@ -355,7 +355,8 @@ IndexerImpl::IndexerImpl(const Host &host, IndexerParams params,
     m_writers = std::make_unique<Writers>(*m_store, *m_script_group,
                                           m_lokad_id_group, m_tokens.get(),
                                           m_ext_groups);
-    m_subs = std::make_shared<SubsHub>(HostSha256(m_host));
+    m_subs = std::make_shared<SubsHub>(HostSha256(m_host),
+                                       m_params.is_fully_valid_pubkey);
     {
         SubscriptionHub registrar(*m_subs);
         for (const auto &ext : m_exts) {
