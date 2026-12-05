@@ -18,8 +18,6 @@ namespace lotus::v2 {
 
 namespace {
 
-constexpr MonetaryProfile kDefaultMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
 
 /**
  * Reserve room for `extra` more elements while keeping amortized growth.
@@ -670,16 +668,11 @@ Hash EmptyTxRoot() {
 }
 
 const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept {
-    return kDefaultMonetaryProfile;
+    return MonetaryProfileFor(GetActiveMonetaryNetwork());
 }
 
 MonetaryState GetInitialV2MonetaryState() {
-    MonetaryState state{};
-    state.bootstrap_reserve = 9;
-    state.tail_subsidy = 200;
-    state.prev_work[0] = 2;
-    state.ema_block_cost = 4;
-    return InitializeMonetaryGenesis(kDefaultMonetaryProfile, state, 0);
+    return InitialMonetaryStateFor(GetActiveMonetaryNetwork());
 }
 
 // ============================================================================
@@ -2245,7 +2238,7 @@ bool MempoolOverlayLayer::AddTransaction(
     }
 
     const uint64_t eff_cost =
-        TransactionEffectiveCost(linear_cost, kDefaultMonetaryProfile);
+        TransactionEffectiveCost(linear_cost, GetDefaultV2MonetaryProfile());
 
     tx_tree_.Insert(tx_id, tx_hash, tx_ref, payload_bytes);
     sum_non_cb_effective_cost_ += eff_cost;
@@ -2311,7 +2304,7 @@ size_t MempoolOverlayLayer::AddTransactionBatch(
                             entry.payload_bytes);
         }
         entry.effective_cost =
-            TransactionEffectiveCost(entry.linear_cost, kDefaultMonetaryProfile);
+            TransactionEffectiveCost(entry.linear_cost, GetDefaultV2MonetaryProfile());
         sum_non_cb_effective_cost_ += entry.effective_cost;
 
         for (const auto &op : entry.spent_outpoints) {
@@ -2446,6 +2439,7 @@ void MerklixOverlayManager::ReanchorExistingTxs(
     if (IsAnchoredAt(tip_block_id, next_height, parent_mtp) &&
         speculative_layer_.GetBaseUtxoRoot() == base_utxo_root &&
         cur_mon.bootstrap_reserve == base_mon_state.bootstrap_reserve &&
+        cur_mon.ref_work_acc == base_mon_state.ref_work_acc &&
         cur_mon.tail_subsidy == base_mon_state.tail_subsidy &&
         cur_mon.prev_work == base_mon_state.prev_work &&
         cur_mon.ema_block_cost == base_mon_state.ema_block_cost) {
