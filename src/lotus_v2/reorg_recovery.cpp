@@ -117,6 +117,14 @@ namespace {
             at += expected;
             return value;
         }
+        Bytes MonetaryBlob() {
+            const uint64_t n = Number();
+            Require(IsMonetaryRecordSize(n) && n <= bytes.size() - at,
+                    "recovery monetary record length");
+            Bytes value(bytes.begin() + at, bytes.begin() + at + n);
+            at += n;
+            return value;
+        }
         Bytes Auxiliary(uint64_t body_cap) {
             const uint64_t n = Number();
             Require(n <= bytes.size() - at && n >= 6,
@@ -170,7 +178,7 @@ namespace {
         DiskStateMetadata metadata;
         metadata.tip = r.HashValue();
         metadata.header = r.FixedBlob(HEADER_SIZE);
-        metadata.monetary = r.FixedBlob(56);
+        metadata.monetary = r.MonetaryBlob();
         metadata.auxiliary = r.Auxiliary(limits.max_body_bytes);
         return metadata;
     }
