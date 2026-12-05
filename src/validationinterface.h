@@ -302,12 +302,18 @@ public:
     void UpdatedBlockTip(const CBlockIndex *, const CBlockIndex *,
                          bool fInitialDownload);
     void ActiveTipChange(const CBlockIndex &, bool);
+    /**
+     * entry_time is the mempool entry's accept time in seconds; 0 means now.
+     * A transaction restored to the mempool by a reorg keeps the accept time
+     * it had before it was mined.
+     */
     void TransactionAddedToMempool(const CTransactionRef &,
                                    std::shared_ptr<const std::vector<Coin>>,
-                                   uint64_t mempool_sequence);
+                                   uint64_t mempool_sequence,
+                                   int64_t entry_time = 0);
     using MempoolAddedBatchItem = CValidationInterface::MempoolAddedBatchItem;
     void TransactionsAddedToMempoolBatch(
-        std::vector<MempoolAddedBatchItem> &&items);
+        std::vector<MempoolAddedBatchItem> &&items, int64_t entry_time = 0);
     void TransactionRemovedFromMempool(const CTransactionRef &,
                                        MemPoolRemovalReason,
                                        uint64_t mempool_sequence);
