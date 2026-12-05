@@ -24,8 +24,15 @@ namespace chronik::native {
 
 inline constexpr size_t kCompressNumSpecialScripts = 6;
 
+/**
+ * Validates a 65-byte uncompressed secp256k1 pubkey before compressing it into
+ * the 0x04/0x05 || x32 form (mirrors CPubKey::IsFullyValid in compressor.cpp).
+ */
+using IsFullyValidPubKeyFn = std::function<bool(ByteView)>;
+
 /** Compress a script (classifies it first, like Script::variant()). */
-Bytes CompressScript(ByteView script);
+Bytes CompressScript(ByteView script,
+                     const IsFullyValidPubKeyFn &is_fully_valid_pubkey = {});
 
 /** Bitcoin Core VARINT (serialize.h WriteVarInt, VarIntMode::DEFAULT). */
 void WriteCoreVarInt(Bytes &out, uint64_t n);
