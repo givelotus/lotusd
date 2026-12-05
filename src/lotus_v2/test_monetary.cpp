@@ -361,31 +361,6 @@ void MovingReference() {
     Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
           decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
           "132-byte record with history root");
-    // StateRoot over a 100-byte genesis record: 0x00 || ChainID || height ||
-    // UtxoRoot || 0x64 || record. The expected root was computed outside this
-    // code from the P02 preimage (BLAKE3, domain "Lotus/v2/state").
-    auto unhex = [](const char *text) {
-        Hash out{};
-        auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
-        for (size_t i = 0; i < out.size(); ++i) {
-            out[i] = static_cast<uint8_t>(digit(text[2 * i]) * 16 + digit(text[2 * i + 1]));
-        }
-        return out;
-    };
-    const MonetaryProfile easy = [&] {
-        auto profile = launch;
-        profile.genesis_work = Hash{};
-        profile.genesis_work[2] = 2; // 131072, the work of target 0x1e7fffff
-        return profile;
-    }();
-    const MonetaryState easy_genesis =
-        GenesisMonetaryState(easy, reserve, uint64_t{1} << 34);
-    Check(StateRoot(unhex("cb673694c6030b48577df30d655bff56db7ec5ad25b8df72c1c405d3a592d6d8"),
-                    0,
-                    unhex("8006a077938a575c157a0d537fea697a65538c100ce5c6a8ad750e7226418e7c"),
-                    easy_genesis) ==
-              unhex("1911d0889a60e74ea8e0275541b058d844ab8944db30ad18fd95abcf101fec86"),
-          "state root over the 100-byte record");
     MonetaryState too_wide = State(9, 200, 9, 4);
     too_wide.bootstrap_reserve = MonetaryReserve(1) << 64;
     Reject([&] { EncodeMonetaryState(too_wide); }, "56-byte reserve width");
@@ -542,6 +517,22 @@ void MovingVectors() {
                 uint64_t tg; uint32_t k; Int wg, acc, work;
                 std::cin >> tg >> k >> wg >> acc >> work;
                 std::cout << NextReference(Moving(tg, k, wg), acc, work) << '\n';
+            } else if (op == "root") {
+                std::string chain_hex, utxo_hex; uint64_t height;
+                Int reserve, tail, work, acc, ema;
+                std::cin >> chain_hex >> height >> utxo_hex >> reserve >> tail
+                         >> work >> acc >> ema;
+                const auto chain = Unhex(chain_hex), utxo = Unhex(utxo_hex);
+                if (chain.size() != 32 || utxo.size() != 32)
+                    throw std::invalid_argument("hash width");
+                Hash chain_id{}, utxo_root{};
+                std::copy(chain.begin(), chain.end(), chain_id.begin());
+                std::copy(utxo.begin(), utxo.end(), utxo_root.begin());
+                const Hash root = StateRoot(
+                    chain_id, height, utxo_root,
+                    DecodeMonetaryState(
+                        MovingWire(reserve, tail, work, acc, ema)));
+                std::cout << Hex({root.data(), root.size()}) << '\n';
             } else if (op == "enc") {
                 Int reserve, tail, work, acc, ema;
                 std::cin >> reserve >> tail >> work >> acc >> ema;
