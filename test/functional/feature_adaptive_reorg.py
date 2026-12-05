@@ -32,8 +32,10 @@ class AdaptiveReorgTest(BitcoinTestFramework):
         orphan = create_block(int(parent, 16), create_coinbase(132), now, txlist=txs)
         orphan.solve()
         assert_equal(a.submitblock(ToHex(orphan)), None)
-        grown = a.getfeerateinfo()["ema_block_size_bytes"]
-        assert grown > b.getfeerateinfo()["ema_block_size_bytes"]
+        # The local fee policy publishes snapshots asynchronously (20 ms).
+        # Wait for the orphan's capacity change to actually become observable.
+        baseline = b.getfeerateinfo()["ema_block_size_bytes"]
+        self.wait_until(lambda: a.getfeerateinfo()["ema_block_size_bytes"] > baseline)
         a.invalidateblock(orphan.hash_hex)
         for height in (132, 133):
             block = create_block(int(parent, 16), create_coinbase(height), now + height)
@@ -48,12 +50,15 @@ class AdaptiveReorgTest(BitcoinTestFramework):
             "adaptive_target_block_size",
             "adaptive_max_block_size",
         )
-        for key in keys:
-            assert_equal(a.getfeerateinfo()[key], b.getfeerateinfo()[key])
-        expected = {key: a.getfeerateinfo()[key] for key in keys}
+        def capacity(node):
+            info = node.getfeerateinfo()
+            return {key: info[key] for key in keys}
+
+        self.wait_until(lambda: capacity(a) == capacity(b))
+        expected = capacity(b)
+        assert_equal(expected["ema_block_size_bytes"], baseline)
         self.restart_node(0)
-        for key in keys:
-            assert_equal(a.getfeerateinfo()[key], expected[key])
+        self.wait_until(lambda: capacity(a) == expected)
 
 
 if __name__ == "__main__":
