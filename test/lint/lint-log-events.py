@@ -361,7 +361,7 @@ def production_paths(root):
                 "-z",
                 "--",
                 "src/",
-                "chronik/chronik-cpp/",
+                "chronik/native/",
             ],
             stderr=subprocess.DEVNULL,
         )
@@ -370,7 +370,7 @@ def production_paths(root):
         # A git archive may retain maintainer lint scripts but no .git metadata.
         return [
             path
-            for directory in (root / "src", root / "chronik/chronik-cpp")
+            for directory in (root / "src", root / "chronik/native")
             for path in directory.rglob("*")
             if path.suffix in (".cpp", ".h")
         ]
