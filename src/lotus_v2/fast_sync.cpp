@@ -499,16 +499,21 @@ std::vector<uint8_t> EncodeUtxoRootsMessage(const UtxoRootsMessage &msg) {
 bool DecodeUtxoRootsMessage(const std::vector<uint8_t> &bytes,
                             UtxoRootsMessage &out,
                             std::string &error) {
-    constexpr size_t kExpectedSize = 32 + 8 + 56 + kFastSyncShardCount * 33 + 32;
-    if (bytes.size() != kExpectedSize) {
+    // The monetary record is 56 or 100 bytes; every other field is fixed, so
+    // the total length names the layout.
+    constexpr size_t kFixedSize = 32 + 8 + kFastSyncShardCount * 33 + 32;
+    if (bytes.size() < kFixedSize ||
+        !IsMonetaryRecordSize(bytes.size() - kFixedSize)) {
         error = "invalid utxoroots message size";
         return false;
     }
+    const size_t monetary_size = bytes.size() - kFixedSize;
     UtxoRootsMessage parsed;
     std::copy_n(bytes.data(), 32, parsed.pivot_block_id.begin());
     parsed.height = ReadLE64(bytes.data() + 32);
-    std::copy_n(bytes.data() + 40, 56, parsed.monetary_state.begin());
-    size_t offset = 96;
+    parsed.monetary_state = MonetaryBytes(
+        std::span<const uint8_t>(bytes.data() + 40, monetary_size));
+    size_t offset = 40 + monetary_size;
     for (size_t i = 0; i < kFastSyncShardCount; ++i) {
         parsed.shards[i].cardinality_tag = bytes[offset++];
         std::copy_n(bytes.data() + offset, 32,
@@ -1244,15 +1249,17 @@ bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
 
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
                             BlockUndoMessage &out,
-                            std::string &error) {
-    if (bytes.size() < 32 + 56 + 1) {
+                            std::string &error, size_t monetary_bytes) {
+    if (!IsMonetaryRecordSize(monetary_bytes) ||
+        bytes.size() < 32 + monetary_bytes + 1) {
         error = "truncated blockundo message header";
         return false;
     }
     BlockUndoMessage parsed;
     std::copy_n(bytes.data(), 32, parsed.block_id.begin());
-    std::copy_n(bytes.data() + 32, 56, parsed.parent_monetary_state.begin());
-    size_t offset = 88;
+    parsed.parent_monetary_state = MonetaryBytes(
+        std::span<const uint8_t>(bytes.data() + 32, monetary_bytes));
+    size_t offset = 32 + monetary_bytes;
     uint64_t count = 0;
     if (!ReadCompactSize(bytes, offset, kMaxBlockUndoCoins, count)) {
         error = "invalid blockundo coin count";
