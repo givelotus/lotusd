@@ -155,16 +155,73 @@ private:
     std::vector<Coin> coins_;
 };
 
+// 128-bit atoms: the bootstrap reserve of the moving-reference profiles
+// starts above 2^64.
+using MonetaryReserve = unsigned __int128;
+// Carried average of per-block work scaled by 2^ref_shift: LE unsigned u288.
+using ReferenceWork = std::array<uint8_t, 36>;
+
+inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 56;
+inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 100;
+
+// The core monetary record. Two layouts, selected by ref_work_acc:
+//   all-zero ref_work_acc (tail formula version 1, the development profile):
+//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64, 56 bytes;
+//   non-zero ref_work_acc (tail formula version 2, the moving reference):
+//     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288 ||
+//     ema:u64, 100 bytes.
+// A version 2 accumulator is never zero, so the field also names the layout.
 struct MonetaryState {
-    uint64_t bootstrap_reserve{};
+    MonetaryReserve bootstrap_reserve{};
     uint64_t tail_subsidy{};
     Hash prev_work{}; // LE unsigned u256.
     uint64_t ema_block_cost{};
     Hash history_root{};
+    ReferenceWork ref_work_acc{};
 
+    bool HasMovingReference() const noexcept {
+        return ref_work_acc != ReferenceWork{};
+    }
     bool operator==(const MonetaryState &) const noexcept = default;
 };
-std::array<uint8_t, 56> EncodeMonetaryState(const MonetaryState &state);
+
+// Encoded core record: 56 or 100 bytes, held inline.
+class MonetaryBytes {
+public:
+    using value_type = uint8_t;
+    using const_iterator = const uint8_t *;
+    MonetaryBytes() noexcept = default;
+    explicit MonetaryBytes(std::span<const uint8_t> bytes);
+    const uint8_t *data() const noexcept { return bytes_.data(); }
+    uint8_t *data() noexcept { return bytes_.data(); }
+    size_t size() const noexcept { return size_; }
+    const uint8_t *begin() const noexcept { return bytes_.data(); }
+    const uint8_t *end() const noexcept { return bytes_.data() + size_; }
+    uint8_t operator[](size_t i) const noexcept { return bytes_[i]; }
+    uint8_t &operator[](size_t i) noexcept { return bytes_[i]; }
+    void fill(uint8_t value) noexcept {
+        std::fill(bytes_.begin(), bytes_.begin() + size_, value);
+    }
+    bool operator==(const MonetaryBytes &other) const noexcept {
+        return size_ == other.size_ &&
+               std::equal(begin(), end(), other.begin());
+    }
+
+private:
+    friend MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
+    std::array<uint8_t, MOVING_REFERENCE_MONETARY_BYTES> bytes_{};
+    size_t size_{FIXED_REFERENCE_MONETARY_BYTES};
+};
+
+inline bool IsMonetaryRecordSize(size_t size) noexcept {
+    return size == FIXED_REFERENCE_MONETARY_BYTES ||
+           size == MOVING_REFERENCE_MONETARY_BYTES;
+}
+
+// Throws std::invalid_argument when a version 1 record's reserve exceeds u64.
+MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
+// Accepts the core record (56 or 100 bytes) with or without a trailing
+// 32-byte history root.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state);

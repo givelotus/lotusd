@@ -44,7 +44,7 @@ struct GetUtxoRootsRequest {
 struct UtxoRootsMessage {
     Hash pivot_block_id{};
     uint64_t height = 0;
-    std::array<uint8_t, 56> monetary_state{};
+    MonetaryBytes monetary_state{};
     std::array<ShardRootEntry, kFastSyncShardCount> shards{};
     Hash history_root{};
     bool operator==(const UtxoRootsMessage &) const = default;
@@ -135,7 +135,7 @@ bool DecodeUtxoShardMessage(const std::vector<uint8_t> &bytes,
                             UtxoShardMessage &out,
                             std::string &error);
 
-// Export 256 depth-8 ShardRootEntries and 56-byte MonetaryState from a UtxoSet or DiskStateStore.
+// Export 256 depth-8 ShardRootEntries and the MonetaryState record from a UtxoSet or DiskStateStore.
 bool ExportUtxoRoots(const UtxoSet &utxo, const ChainId &chain_id,
                      const Header &pivot_header, const MonetaryState &monetary,
                      UtxoRootsMessage &out, std::string &error);
@@ -181,7 +181,7 @@ struct GetBlockUndoRequest {
 
 struct BlockUndoMessage {
     Hash block_id{};
-    std::array<uint8_t, 56> parent_monetary_state{};
+    MonetaryBytes parent_monetary_state{};
     // Spent coins created strictly prior to height h (I_h^prior), in exact
     // block input order. Intra-block spends (I_h^intra) are omitted and
     // reconstructed locally from B_h.
@@ -199,9 +199,12 @@ bool DecodeGetBlockUndoRequest(const std::vector<uint8_t> &bytes,
 bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
                             std::vector<uint8_t> &out,
                             std::string &error);
+// monetary_bytes is the core record size of the chain's monetary profile
+// (MonetaryRecordBytes): the message has no length field for it.
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
                             BlockUndoMessage &out,
-                            std::string &error);
+                            std::string &error,
+                            size_t monetary_bytes = FIXED_REFERENCE_MONETARY_BYTES);
 
 // Constructs a canonical BlockUndoMessage for block B_h from its pre-block
 // UtxoSet and parent MonetaryState, partitioning I_h = I_h^prior |_| I_h^intra
