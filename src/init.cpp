@@ -2680,6 +2680,13 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                               section.m_file, section.m_line, section.m_name);
     }
 
+    if (chainparams.GetChainType() == ChainType::MAIN) {
+        return InitError(Untranslated(
+            "Lotus mainnet has not launched. Its genesis block and consensus "
+            "parameters are not final, so this node does not start on "
+            "mainnet. Use -testnet for the public test network or -regtest "
+            "for local testing."));
+    }
     if (args.GetBoolArg("-regtestlaunchissuance", false) &&
         chainparams.GetChainType() != ChainType::REGTEST) {
         return InitError(
