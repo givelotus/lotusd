@@ -376,6 +376,24 @@ BOOST_AUTO_TEST_CASE(
     BOOST_CHECK(IsNull(At(next, "data", "next_cursor")));
 }
 
+BOOST_AUTO_TEST_CASE(branch_output_history_returns_burns_only_when_requested) {
+    Fixture f(1, true);
+    const Router app = f.MakeRouter();
+    const std::string query = "{\"any_branch\":[\"" + HexFill(8) + "\"]}";
+    const JsonNode hidden = Value(Post(app, "/branches/outputs", query));
+    BOOST_CHECK_EQUAL(Len(At(hidden, "data", "items")), 0u);
+
+    const std::string include_burn =
+        "{\"any_branch\":[\"" + HexFill(8) + "\"],\"include_burn\":true}";
+    const JsonNode visible =
+        Value(Post(app, "/branches/outputs", include_burn));
+    BOOST_REQUIRE_EQUAL(Len(At(visible, "data", "items")), 1u);
+    BOOST_CHECK(Bool(At(visible, "data", "items", 0, "record", "is_burn")));
+    BOOST_CHECK_EQUAL(
+        Str(At(visible, "data", "items", 0, "record", "branches", 0)),
+        HexFill(8));
+}
+
 BOOST_AUTO_TEST_CASE(index_failure_and_absence_are_explicit) {
     Fixture f;
     const Router app = f.MakeRouter();
