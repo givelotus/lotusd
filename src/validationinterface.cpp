@@ -258,8 +258,10 @@ bool ValidationSignals::HasSpentCoinsSubscribers() const noexcept {
 void ValidationSignals::TransactionAddedToMempool(
     const CTransactionRef &tx,
     std::shared_ptr<const std::vector<Coin>> spent_coins,
-    uint64_t mempool_sequence) {
-    const int64_t entry_time = GetTime<std::chrono::seconds>().count();
+    uint64_t mempool_sequence, int64_t entry_time) {
+    if (entry_time == 0) {
+        entry_time = GetTime<std::chrono::seconds>().count();
+    }
     auto event = [tx, spent_coins, mempool_sequence, entry_time, this] {
         m_internals->Iterate([&](CValidationInterface &callbacks) {
             callbacks.TransactionAddedToMempool(tx, spent_coins,
@@ -271,16 +273,18 @@ void ValidationSignals::TransactionAddedToMempool(
 }
 
 void ValidationSignals::TransactionsAddedToMempoolBatch(
-    std::vector<MempoolAddedBatchItem> &&items) {
+    std::vector<MempoolAddedBatchItem> &&items, int64_t entry_time) {
     if (items.empty()) {
         return;
     }
     if (items.size() == 1) {
         TransactionAddedToMempool(items[0].tx, std::move(items[0].spent_coins),
-                                  items[0].mempool_sequence);
+                                  items[0].mempool_sequence, entry_time);
         return;
     }
-    const int64_t entry_time = GetTime<std::chrono::seconds>().count();
+    if (entry_time == 0) {
+        entry_time = GetTime<std::chrono::seconds>().count();
+    }
     auto shared_items =
         std::make_shared<std::vector<MempoolAddedBatchItem>>(std::move(items));
     const size_t count = shared_items->size();

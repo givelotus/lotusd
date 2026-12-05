@@ -995,6 +995,54 @@ BOOST_AUTO_TEST_CASE(mempool_batch_reaches_each_subscriber_in_order) {
     signals.SyncWithValidationInterfaceQueue();
 }
 
+namespace {
+class EntryTimeRecorder final : public CValidationInterface {
+public:
+    std::vector<int64_t> single_times;
+    std::vector<int64_t> batch_times;
+
+protected:
+    void TransactionAddedToMempool(const CTransactionRef &,
+                                   std::shared_ptr<const std::vector<Coin>>,
+                                   uint64_t, int64_t entry_time) override {
+        single_times.push_back(entry_time);
+    }
+    void TransactionsAddedToMempoolBatch(
+        const std::vector<MempoolAddedBatchItem> &,
+        int64_t entry_time) override {
+        batch_times.push_back(entry_time);
+    }
+};
+} // namespace
+
+// A transaction put back into the mempool by a reorg keeps its earlier accept
+// time, and subscribers such as Chronik must see that time, not the time of
+// the notification.
+BOOST_AUTO_TEST_CASE(mempool_notifications_carry_entry_time) {
+    ValidationSignals &signals{*Assert(m_node.validation_signals)};
+    auto recorder{std::make_shared<EntryTimeRecorder>()};
+    signals.RegisterSharedValidationInterface(recorder);
+    SetMockTime(1'700'000'500);
+
+    const CTransactionRef tx{MakeTransactionRef(CMutableTransaction())};
+    signals.TransactionAddedToMempool(tx, nullptr, 1, 1'700'000'000);
+    signals.TransactionAddedToMempool(tx, nullptr, 2);
+    std::vector<ValidationSignals::MempoolAddedBatchItem> items;
+    for (uint64_t sequence : {3, 4}) {
+        items.push_back({tx, nullptr, sequence});
+    }
+    signals.TransactionsAddedToMempoolBatch(std::move(items), 1'700'000'100);
+    signals.SyncWithValidationInterfaceQueue();
+
+    BOOST_CHECK(recorder->single_times ==
+                (std::vector<int64_t>{1'700'000'000, 1'700'000'500}));
+    BOOST_CHECK(recorder->batch_times == std::vector<int64_t>{1'700'000'100});
+
+    signals.UnregisterSharedValidationInterface(recorder);
+    signals.SyncWithValidationInterfaceQueue();
+    SetMockTime(0);
+}
+
 BOOST_AUTO_TEST_CASE(flush_waits_for_secondary_queue) {
     CheckSecondaryQueueFence(true);
 }
