@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <arith_uint256.h>
 #include <kernel/chainparams.h>
 
 #include <primitives/v2_outputs.h>
@@ -458,15 +459,30 @@ public:
         m_assumed_chain_state_size = 0;
 
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
+        if (opts.regtest_launch_issuance) {
+            // Tests only: pay and charge by the launch rule set.
+            m_monetary_network = lotus::v2::MonetaryNetwork::RegtestLaunch;
+        }
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
             genesis = CreateGenesisBlock(1296688602, 4, 0x207fffff,
                                          lotus::v2::kHeaderVersion, 50 * COIN);
+            if (opts.regtest_launch_issuance) {
+                // The state root commits a different monetary record, so the
+                // fixed nonce no longer meets the target. At this target about
+                // every second nonce does.
+                arith_uint256 target;
+                target.SetCompact(genesis.nBits);
+                while (UintToArith256(genesis.GetHash()) > target) {
+                    ++genesis.nNonce;
+                }
+            }
             consensus.hashGenesisBlock = genesis.GetHash();
         }
-        assert(consensus.hashGenesisBlock ==
+        assert(opts.regtest_launch_issuance ||
+               consensus.hashGenesisBlock ==
                uint256S("0x5297d8c90656af6365bd4c2280f100b13b6fee2e9d909cd29eb"
                         "509fa3feb7605"));
         assert(genesis.hashMerkleRoot ==

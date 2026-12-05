@@ -115,7 +115,10 @@ MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 
 // Which issuance rules a chain follows. Regtest and the unit tests use the
 // development profile; testnet and mainnet use the launch constants.
-enum class MonetaryNetwork { Development, Testnet, Mainnet };
+// RegtestLaunch is the launch rule set at regtest's trivial genesis target. It
+// exists so tests can mine a chain that pays and charges as the launch
+// networks do; no public network uses it.
+enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;

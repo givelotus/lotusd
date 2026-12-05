@@ -173,6 +173,8 @@ public:
     struct ChainOptions {
         bool ecash{true};
         bool fastprune{false};
+        //! Regtest only: use the launch issuance and fee rules.
+        bool regtest_launch_issuance{false};
     };
 
     static std::unique_ptr<const CChainParams>
