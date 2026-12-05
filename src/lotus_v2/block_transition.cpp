@@ -276,6 +276,22 @@ namespace {
         VmCostUnits invocation = 0;
         std::vector<MonetaryOrdinaryTx> accounted;
         std::vector<uint64_t> account_linear, enforce_linear;
+        // P05: byte fees follow the index COINBASE_MATURITY back.
+        const bool indexed = UsesSubsidyIndex(mp);
+        FeeIndex byte_fee_index;
+        if (indexed) {
+            try {
+                byte_fee_index = ByteFeeIndex(
+                    mp, parent.monetary, parent.header.height,
+                    op.coinbase_maturity,
+                    parent.fee_index_state ? &*parent.fee_index_state
+                                           : nullptr);
+            } catch (const std::invalid_argument &exception) {
+                error = exception.what();
+                return Result::Invalid;
+            }
+        }
+        const FeeIndex *const byte_index = indexed ? &byte_fee_index : nullptr;
         const bool has_precomputed =
             block.transaction_bytes.size() == block.transactions.size() &&
             block.transaction_identities.size() == block.transactions.size();
@@ -377,7 +393,7 @@ namespace {
             }
             accounted.push_back(StorageCall([&] {
                 return AccountValidatedOrdinary(tx, effects, op.transaction, mp,
-                                                &tx_wire_bytes);
+                                                &tx_wire_bytes, byte_index);
             }));
             const auto costs = StorageCall([&] {
                 return AuthenticatedTransactionCostsResolved(
@@ -714,7 +730,7 @@ namespace {
                     accounted.push_back(StorageCall([&] {
                         return AccountValidatedOrdinary(
                             tx, item.effects, op.transaction, mp,
-                            &tx_wire_bytes);
+                            &tx_wire_bytes, byte_index);
                     }));
                     const auto costs = StorageCall([&] {
                         return AuthenticatedTransactionCostsResolved(
@@ -743,10 +759,23 @@ namespace {
         staged.account_cost = BlockEffectiveCost(envelope, account_linear, mp);
         staged.enforce_cost = BlockEffectiveCost(envelope, enforce_linear, mp);
         try {
+            // P05: the coinbase-only envelope plus the coinbase is the
+            // block's own cost, which the index never scales.
+            MonetaryFeeContext fee;
+            if (indexed) {
+                if (block.frame_prefix_bytes.empty() || enforce_linear.empty())
+                    throw std::invalid_argument("coinbase cost missing");
+                fee.enforce_own_cost = BlockEffectiveCost(
+                    AuthenticatedEnvelopeCost(block.frame_prefix_bytes[0], 1,
+                                              cp),
+                    {enforce_linear[0]}, mp);
+                fee.byte_fee_index = byte_fee_index;
+            }
             staged.monetary =
                 AdvanceMonetary(mp, parent.monetary, child_work, accounted,
                                 cb_outputs, cb_burn, coinbase_bytes, frames,
-                                staged.account_cost, staged.enforce_cost);
+                                staged.account_cost, staged.enforce_cost, 0, 0,
+                                indexed ? &fee : nullptr);
         } catch (const std::invalid_argument &exception) {
             error = exception.what();
             return Result::Invalid;
