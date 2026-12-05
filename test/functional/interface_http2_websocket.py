@@ -41,12 +41,14 @@ class HTTP2WebSocketTest(BitcoinTestFramework):
         self.setup_nodes()
 
     def skip_test_if_missing_module(self):
+        super().skip_test_if_missing_module()
         try:
+            import h2  # noqa: F401
             import zstandard  # noqa: F401
         except ImportError:
             from test_framework.test_framework import SkipTest
 
-            raise SkipTest("python3 zstandard module not available.")
+            raise SkipTest("python3 h2 or zstandard module not available.")
 
     def ws_peers(self, node):
         return [p for p in node.getpeerinfo() if p["transport"] == "wss"]
