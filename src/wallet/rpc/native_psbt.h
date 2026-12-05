@@ -9,4 +9,6 @@ class UniValue;
 
 UniValue WalletProcessNativePsbtRPC(const JSONRPCRequest &request,
                                     const CWallet &wallet);
+UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
+                                         CWallet &wallet);
 #endif
