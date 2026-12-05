@@ -1269,317 +1269,9 @@ static RPCHelpMan getblocktemplate() {
                 }
             }
 
-            // Reuse the completed immutable template from the published snapshot
-            // whenever Avalanche preconsensus mining is not overriding
-            // normal mempool selection.
-            const bool avalanche_preconsensus_mining =
-                node.avalanche &&
-                argsman.GetBoolArg(
-                    "-avalanchepreconsensusmining",
-                    DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
-                node.avalanche->isPreconsensusActivated(nullptr);
-
-            auto snap = node::GetGlobalSnapshotPublisher().Load();
-            if ((!snap || !snap->chain_valid ||
-                 snap->chainman_ptr != &chainman ||
-                 !snap->GetMiningTemplate().template_valid) &&
-                !avalanche_preconsensus_mining) {
-                LOCK(cs_main);
-                node::PublishChainTipSnapshot(chainman, &mempool);
-                snap = node::GetGlobalSnapshotPublisher().Load();
-            }
-
-            if (snap && snap->chain_valid && snap->chainman_ptr == &chainman &&
-                snap->GetMiningTemplate().template_valid &&
-                !avalanche_preconsensus_mining) {
-                snap->EnsureMiningTemplate();
-                const auto &tmpl = snap->GetMiningTemplate();
-                nTransactionsUpdatedLast.store(snap->transactions_updated,
-                                               std::memory_order_relaxed);
-
-                const int64_t adjustedTime =
-                    TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-                const int64_t curtime =
-                    std::max(tmpl.min_time, adjustedTime);
-
-                uint32_t nBits = tmpl.nBits;
-                if (consensusParams.fPowAllowMinDifficultyBlocks &&
-                    curtime > snap->time +
-                                  2 * consensusParams.nPowTargetSpacing) {
-                    nBits = UintToArith256(consensusParams.powLimit)
-                                .GetCompact();
-                }
-
-                UniValue aCaps(UniValue::VARR);
-                aCaps.push_back("proposal");
-
-                const Amount coinbasevalue = tmpl.block_reward;
-
-                UniValue transactions(UniValue::VARR);
-                if (!compact_template) {
-                    const auto &hex_vec = tmpl.EnsureTxHex();
-                    transactions.reserve(tmpl.non_coinbase_txs.size());
-                    for (size_t i = 0; i < tmpl.non_coinbase_txs.size(); ++i) {
-                        const CTransaction &tx = *tmpl.non_coinbase_txs[i];
-                        UniValue entry(UniValue::VOBJ);
-                        entry.reserve(5);
-                        entry.pushKVEnd("data", i < hex_vec.size()
-                                                    ? hex_vec[i]
-                                                    : EncodeHexTx(tx));
-                        entry.pushKVEnd("txid", tx.GetId().GetHex());
-                        entry.pushKVEnd("hash", tx.GetHash().GetHex());
-                        entry.pushKVEnd("fee", tmpl.tx_fees[i] / SATOSHI);
-                        entry.pushKVEnd("sigchecks", tmpl.tx_sigchecks[i]);
-                        transactions.push_back(std::move(entry));
-                    }
-                }
-
-                const bool simplifyGbt = argsman.GetBoolArg("-simplegbt", false);
-
-                UniValue result(UniValue::VOBJ);
-                UniValue aux(UniValue::VOBJ);
-                UniValue coinbasetxn(UniValue::VOBJ);
-
-                const auto minerFundWhitelist =
-                    GetMinerFundWhitelist(consensusParams);
-                const bool minerFundEnabled = !minerFundWhitelist.empty();
-                const Amount minerFundAmount =
-                    minerFundEnabled
-                        ? (snap->miner_fund_ratio * coinbasevalue / 100)
-                        : Amount::zero();
-                const int64_t minerFundMinValue =
-                    snap->miner_fund_active ? int64_t(minerFundAmount / SATOSHI) : 0;
-
-                std::vector<CScript> stakingRewardsPayoutScripts;
-                const Amount stakingRewardsAmountVal =
-                    GetStakingRewardsAmount(coinbasevalue);
-                const int64_t stakingRewardsAmount =
-                    stakingRewardsAmountVal / SATOSHI;
-                const bool stakingRewardsEnabled =
-                    argsman.GetBoolArg("-avalanchestakingrewards",
-                                       consensusParams.enableStakingRewards);
-                if (node.avalanche && stakingRewardsEnabled && snap->staking_rewards_active) {
-                    if (!node.avalanche->getStakingRewardWinners(
-                            tmpl.prev_block_hash,
-                            stakingRewardsPayoutScripts)) {
-                        stakingRewardsPayoutScripts.clear();
-                    }
-                }
-
-                // Construct the coinbase transaction (using minerScriptPubKey,
-                // which defaults to OP_TRUE when mineraddress is omitted)
-                // and compute the positional SHA-256d Merkle root in O(log N).
-                CMutableTransaction coinbaseTx;
-                coinbaseTx.vin.resize(1);
-                coinbaseTx.vin[0].prevout = COutPoint();
-                coinbaseTx.vout.resize(1);
-                coinbaseTx.vout[0].scriptPubKey = minerScriptPubKey;
-                coinbaseTx.vout[0].nValue = coinbasevalue;
-                coinbaseTx.vin[0].scriptSig =
-                    CScript() << tmpl.next_height << OP_0;
-                if (minerFundEnabled) {
-                    coinbaseTx.vout[0].nValue -= minerFundAmount;
-                    coinbaseTx.vout.emplace_back(
-                        minerFundAmount,
-                        GetScriptForDestination(*minerFundWhitelist.begin()));
-                }
-                if (!stakingRewardsPayoutScripts.empty()) {
-                    coinbaseTx.vout[0].nValue -= stakingRewardsAmountVal;
-                    coinbaseTx.vout.emplace_back(
-                        stakingRewardsAmountVal,
-                        stakingRewardsPayoutScripts[0]);
-                }
-                uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
-                if (coinbaseSize < MIN_TX_SIZE) {
-                    coinbaseTx.vin[0].scriptSig << std::vector<uint8_t>(
-                        MIN_TX_SIZE - coinbaseSize - 1);
-                    coinbaseSize = ::GetSerializeSize(coinbaseTx);
-                }
-
-                const CTransaction coinbaseTxFinal(coinbaseTx);
-                const TxId cb_txid = coinbaseTxFinal.GetId();
-                lotus::v2::Hash cb_txid_bytes{};
-                std::memcpy(cb_txid_bytes.data(), cb_txid.begin(), 32);
-                tmpl.EnsureTemplateRoots();
-                const lotus::v2::Hash merkle_root_bytes =
-                    lotus::v2::ComputeMerkleRootFromLeftSpine(
-                        cb_txid_bytes, tmpl.coinbase_merkle_branch);
-                uint256 merkle_root;
-                std::memcpy(merkle_root.begin(), merkle_root_bytes.data(), 32);
-
-                uint256 subtree_a_uint;
-                std::memcpy(subtree_a_uint.begin(), tmpl.subtree_a_root.data(),
-                            32);
-
-                const uint64_t num_txs = 1 + tmpl.non_coinbase_txs.size();
-                const uint64_t vtx_varint_bytes = GetSizeOfCompactSize(num_txs);
-                const uint64_t total_block_bytes =
-                    80 + vtx_varint_bytes + coinbaseSize +
-                    tmpl.non_cb_serialized_size;
-
-                CBlockHeader solved_hdr;
-                solved_hdr.nVersion = tmpl.nHeaderVersion;
-                solved_hdr.hashPrevBlock = tmpl.prev_block_hash;
-                solved_hdr.hashMerkleRoot = merkle_root;
-                solved_hdr.nTime = static_cast<uint32_t>(curtime);
-                solved_hdr.nBits = nBits;
-                solved_hdr.nNonce = 0;
-
-                // Cold assembly validates the exact selected transactions and
-                // parent UTXO/script context once. Overlay membership and a
-                // Merkle match are not validation provenance. Warm reads take
-                // only this cache-local mutex, never cs_main or mempool.cs.
-                {
-                    std::lock_guard<std::mutex> lock(snap->mining->validation_mutex);
-                    if (!snap->mining->validated) {
-                        CBlock candidate;
-                        static_cast<CBlockHeader &>(candidate) = solved_hdr;
-                        candidate.vtx.push_back(MakeTransactionRef(coinbaseTx));
-                        candidate.vtx.insert(candidate.vtx.end(),
-                            tmpl.non_coinbase_txs.begin(), tmpl.non_coinbase_txs.end());
-                        LOCK(cs_main);
-                        auto &chainstate = chainman.ActiveChainstate();
-                        auto *tip = chainstate.m_chain.Tip();
-                        if (!tip || tip->GetBlockHash() != tmpl.prev_block_hash) {
-                            throw JSONRPCError(RPC_VERIFY_ERROR,
-                                               "Template parent changed during assembly; retry");
-                        }
-                        BlockValidationState state;
-                        if (!TestBlockValidity(state, chainparams, chainstate, candidate,
-                                tip, GetAdjustedTime,
-                                BlockValidationOptions(config).withCheckPoW(false)
-                                                              .withCheckMerkleRoot(true))) {
-                            throw std::runtime_error("getblocktemplate: " + state.ToString());
-                        }
-                        snap->mining->validated = true;
-                    }
-                }
-
-                DataStream ss_hdr{};
-                ss_hdr << solved_hdr;
-
-                BlockAssembler::m_last_block_num_txs =
-                    int64_t(tmpl.non_coinbase_txs.size());
-                BlockAssembler::m_last_block_size =
-                    int64_t(1000 + tmpl.non_cb_serialized_size);
-
-                if (simplifyGbt) {
-                    UniValue minerFund(UniValue::VOBJ);
-                    if (!minerFundWhitelist.empty()) {
-                        minerFund.pushKV("script",
-                                         HexStr(GetScriptForDestination(
-                                             *minerFundWhitelist.begin())));
-                        minerFund.pushKV("amount", minerFundMinValue);
-                    }
-                    result.pushKV("minerfund", std::move(minerFund));
-
-                    if (!stakingRewardsPayoutScripts.empty()) {
-                        UniValue stakingRewards(UniValue::VOBJ);
-                        stakingRewards.pushKV(
-                            "script", HexStr(stakingRewardsPayoutScripts[0]));
-                        stakingRewards.pushKV("amount", stakingRewardsAmount);
-                        result.pushKV("stakingrewards",
-                                      std::move(stakingRewards));
-                    }
-                } else {
-                    UniValue minerFund(UniValue::VOBJ);
-                    UniValue minerFundList(UniValue::VARR);
-                    for (const auto &fundDestination : minerFundWhitelist) {
-                        minerFundList.push_back(
-                            EncodeDestination(fundDestination, config));
-                    }
-
-                    minerFund.pushKV("addresses", std::move(minerFundList));
-                    minerFund.pushKV("minimumvalue", minerFundMinValue);
-
-                    coinbasetxn.pushKV("minerfund", std::move(minerFund));
-
-                    if (!stakingRewardsPayoutScripts.empty()) {
-                        UniValue stakingRewards(UniValue::VOBJ);
-                        UniValue stakingRewardsPayoutScriptObj(UniValue::VOBJ);
-                        ScriptPubKeyToUniv(stakingRewardsPayoutScripts[0],
-                                           stakingRewardsPayoutScriptObj,
-                                           /*fIncludeHex=*/true);
-                        stakingRewards.pushKV(
-                            "payoutscript",
-                            std::move(stakingRewardsPayoutScriptObj));
-                        stakingRewards.pushKV("minimumvalue",
-                                              stakingRewardsAmount);
-
-                        coinbasetxn.pushKV("stakingrewards",
-                                           std::move(stakingRewards));
-                    }
-                }
-
-                arith_uint256 hashTarget =
-                    arith_uint256().SetCompact(nBits);
-
-                UniValue aMutable(UniValue::VARR);
-                aMutable.push_back("time");
-                aMutable.push_back("transactions");
-                aMutable.push_back("prevblock");
-
-                result.pushKV("capabilities", std::move(aCaps));
-                result.pushKV("version", int64_t(tmpl.nHeaderVersion));
-                result.pushKV("previousblockhash",
-                              tmpl.prev_block_hash.GetHex());
-                result.pushKV("transactions", std::move(transactions));
-                result.pushKV("coinbaseaux", std::move(aux));
-                result.pushKV("coinbasetxn", std::move(coinbasetxn));
-                result.pushKV("coinbasevalue",
-                              int64_t(coinbasevalue / SATOSHI));
-                result.pushKV("longpollid",
-                              tmpl.prev_block_hash.GetHex() +
-                                  ToString(snap->transactions_updated));
-                result.pushKV("target", hashTarget.GetHex());
-                result.pushKV("mintime", tmpl.min_time);
-                result.pushKV("mutable", std::move(aMutable));
-                result.pushKV("noncerange", "00000000ffffffff");
-                const uint64_t maxBlockSize = config.GetMaxBlockSize();
-                const uint64_t sigCheckLimit =
-                    GetMaxBlockSigChecksCount(maxBlockSize);
-                result.pushKV("sigchecklimit", sigCheckLimit);
-                result.pushKV("sizelimit", maxBlockSize);
-                result.pushKV("curtime", curtime);
-                result.pushKV("bits", strprintf("%08x", nBits));
-                result.pushKV("height", int64_t(tmpl.next_height));
-                result.pushKV("templateid", int64_t(tmpl.template_id));
-                result.pushKV("subtreearoot", subtree_a_uint.GetHex());
-                result.pushKV("merkleroot", merkle_root.GetHex());
-                result.pushKV("coinbasetxhex", EncodeHexTx(coinbaseTxFinal));
-                result.pushKV("headerhex", HexStr(ss_hdr));
-                result.pushKV("blocksize", int64_t(total_block_bytes));
-
-                if (argsman.GetBoolArg("-enablertt", DEFAULT_ENABLE_RTT)) {
-                    uint32_t nextTarget = nBits;
-                    if (!consensusParams.fPowAllowMinDifficultyBlocks ||
-                        (curtime <=
-                         snap->time + 2 * consensusParams.nPowTargetSpacing)) {
-                        auto rttTarget = ComputeNextRTTWorkRequiredFromSnapshot(
-                            *snap, adjustedTime, consensusParams);
-                        if (rttTarget &&
-                            arith_uint256().SetCompact(*rttTarget) <
-                                hashTarget) {
-                            nextTarget = *rttTarget;
-                        }
-                    }
-
-                    UniValue rtt(UniValue::VOBJ);
-                    UniValue prevHeaderTimes(UniValue::VARR);
-                    for (size_t i : {1, 2, 5, 11, 17}) {
-                        prevHeaderTimes.push_back(
-                            snap->prev_header_received_time[i]);
-                    }
-                    rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
-                    rtt.pushKV("prevbits", strprintf("%08x", snap->nBits));
-                    rtt.pushKV("nodetime", adjustedTime);
-                    rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
-
-                    result.pushKV("rtt", std::move(rtt));
-                }
-
-                co_return result;
-            }
+            // Lotus V1 templates come from BlockAssembler, which applies the
+            // Lotus coinbase, miner fund and transaction selection rules; the
+            // published snapshot template follows eCash rules.
 
             LOCK(cs_main);
             Chainstate &active_chainstate = chainman.ActiveChainstate();
@@ -1686,13 +1378,7 @@ static RPCHelpMan getblocktemplate() {
             UniValue aux(UniValue::VOBJ);
             UniValue coinbasetxn(UniValue::VOBJ);
 
-            const auto minerFundWhitelist =
-                GetMinerFundWhitelist(consensusParams);
-            int64_t minerFundMinValue =
-                int64_t(GetMinerFundAmount(consensusParams, coinbasevalue,
-                                           pindexPrev) /
-                        SATOSHI);
-
+            // Compute the staking reward parameters
             std::vector<CScript> stakingRewardsPayoutScripts;
             int64_t stakingRewardsAmount =
                 GetStakingRewardsAmount(coinbasevalue) / SATOSHI;
@@ -1705,14 +1391,20 @@ static RPCHelpMan getblocktemplate() {
                 }
             }
 
+            UniValue requiredOutputsList(UniValue::VARR);
+            for (auto requiredOutput : GetMinerFundRequiredOutputs(
+                     consensusParams, pindexPrev, coinbasevalue)) {
+                UniValue requiredOutputObj(UniValue::VOBJ);
+                requiredOutputObj.pushKV("scriptPubKey",
+                                         HexStr(requiredOutput.scriptPubKey));
+                requiredOutputObj.pushKV(
+                    "value", int64_t(requiredOutput.nValue / SATOSHI));
+                requiredOutputsList.push_back(requiredOutputObj);
+            }
+
             if (simplifyGbt) {
                 UniValue minerFund(UniValue::VOBJ);
-                if (!minerFundWhitelist.empty()) {
-                    minerFund.pushKV("script",
-                                     HexStr(GetScriptForDestination(
-                                         *minerFundWhitelist.begin())));
-                    minerFund.pushKV("amount", minerFundMinValue);
-                }
+                minerFund.pushKV("outputs", std::move(requiredOutputsList));
                 result.pushKV("minerfund", std::move(minerFund));
 
                 if (!stakingRewardsPayoutScripts.empty()) {
@@ -1724,15 +1416,7 @@ static RPCHelpMan getblocktemplate() {
                 }
             } else {
                 UniValue minerFund(UniValue::VOBJ);
-                UniValue minerFundList(UniValue::VARR);
-                for (const auto &fundDestination : minerFundWhitelist) {
-                    minerFundList.push_back(
-                        EncodeDestination(fundDestination, config));
-                }
-
-                minerFund.pushKV("addresses", std::move(minerFundList));
-                minerFund.pushKV("minimumvalue", minerFundMinValue);
-
+                minerFund.pushKV("outputs", std::move(requiredOutputsList));
                 coinbasetxn.pushKV("minerfund", std::move(minerFund));
 
                 if (!stakingRewardsPayoutScripts.empty()) {
