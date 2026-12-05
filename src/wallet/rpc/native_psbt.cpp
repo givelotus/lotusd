@@ -400,5 +400,10 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
     result.pushKV("psbt", rpc::EncodeNativePsbtBase64(psbt));
     result.pushKV("fee", int64_t(fee) * SATOSHI);
     result.pushKV("changepos", change ? int(tx.outputs.size() - 1) : -1);
+    UniValue recipient_amounts(UniValue::VARR);
+    for (size_t i = 0; i < recipients.size(); ++i) {
+        recipient_amounts.push_back(UniValue(int64_t(tx.outputs[i].value) * SATOSHI));
+    }
+    result.pushKV("recipient_amounts", std::move(recipient_amounts));
     return result;
 }
