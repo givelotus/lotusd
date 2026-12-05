@@ -120,34 +120,26 @@ await chronik.broadcastTx(acceptTx.ser());
 
 ## Chronik plugin (`agora.py`)
 
-`agora.py` indexes Agora offers for a node built with `BUILD_CHRONIK_PLUGINS=ON`. Chronik loads `<datadir>/plugins/agora.py` at startup when `plugins.toml` enables the `agora` module (`plugin.agora = {}` on mainnet). The default datadir is `~/.bitcoin`. In the Chronik plugins Docker image the datadir is the `BITCOIN_DATA` volume (`/data`).
+`agora.py` is a Python Chronik plugin for the legacy Rust Chronik implementation. The native C++ Chronik shipped here does not load Python plugins; Agora indexing through this plugin is unavailable in this build.
 
 `AgoraPlugin.version` is `0.1.0`. Chronik requires that string to match the version already stored in its database.
-
-### Upgrading an existing node
-
-Replace `<datadir>/plugins/agora.py` with this `agora.py` and restart `bitcoind`. Leave `plugins.toml` and the Chronik database in place. Do not change `AgoraPlugin.version`. A different version makes Chronik refuse to start until `-chronikreindex`.
-
-The plugins Docker image does not refresh an existing copy. `contrib/docker/chronik-plugins/copy_plugin_files.sh` copies `agora.py` only when `<datadir>/plugins/` is missing, so a new image leaves the old file on the volume. Copy the image's `/bitcoin-abc/modules/ecash-agora/agora.py` over `<datadir>/plugins/agora.py` and restart the container.
-
-After restart, `debug.log` includes `Loaded plugin agora.AgoraPlugin (version 0.1.0)`.
 
 ## Development
 
 ### Running the integration tests locally
 
-1. Build the node software from source with chronik and plugins enabled
+1. The native Chronik build does not support Python plugins, so these plugin integration tests require a compatible external Chronik server.
 
 ```
 mkdir build/
 cd build/
-cmake -GNinja .. -DBUILD_CHRONIK=ON -DBUILD_CHRONIK_PLUGINS=ON
+cmake -GNinja .. -DBUILD_CHRONIK=ON
 ninja
 ```
 
 2. You may need to [adjust](https://stackoverflow.com/questions/72409563/unsupported-hash-type-ripemd160-with-hashlib-in-python/72508879#72508879) your `openssl` settings
 
-3. Specify the location of your built chronik-with-plugins node with the `BUILD_DIR` env variable, e.g.
+3. Specify the location of a compatible node build with the `BUILD_DIR` env variable, e.g.
 
 Running from `bitcoin-abc/modules/ecash-agora` if your build dir is `bitcoin-abc/build/`:
 
