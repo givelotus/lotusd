@@ -10,9 +10,8 @@ and that it responds to getdata requests for blocks correctly:
 
 from test_framework.messages import (
     MSG_BLOCK,
+    NODE_BLOOM,
     NODE_NETWORK_LIMITED,
-    NODE_TXRELAY_SHORTIDS,
-    NODE_UTXO_SHARD,
     CInv,
     msg_getdata,
     msg_verack,
@@ -61,10 +60,9 @@ class NodeNetworkLimitedTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0].add_p2p_connection(P2PIgnoreInv())
 
-        # UTXO shard service is independent of the pruned block-serving range.
-        expected_services = (
-            NODE_NETWORK_LIMITED | NODE_UTXO_SHARD | NODE_TXRELAY_SHORTIDS
-        )
+        # Lotus serves bloom filters and leaves UTXO shard serving and short-id
+        # relay off by default.
+        expected_services = NODE_BLOOM | NODE_NETWORK_LIMITED
 
         self.log.info("Check that node has signalled expected services.")
         assert_equal(node.nServices, expected_services)

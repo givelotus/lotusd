@@ -34,7 +34,7 @@ static const char *const P2P_WEBSOCKET_PATH = "/p2p/ws";
 static_assert(std::string_view{"/p2p/ws"} == P2P_WSS_DEFAULT_PATH);
 //! Accept P2P connections over WebSocket (-p2pwslisten): on the P2P port,
 //! -publicbind listeners and the RPC/HTTP port
-static const bool DEFAULT_P2P_WEBSOCKET = true;
+static const bool DEFAULT_P2P_WEBSOCKET = false;
 //! -p2prequiretls default: accept WebSocket P2P peers without TLS too
 static const bool DEFAULT_P2P_REQUIRE_TLS = false;
 //! -p2pporthandshaketimeout default: how long a connection on the P2P port
