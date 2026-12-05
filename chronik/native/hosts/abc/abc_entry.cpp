@@ -2,8 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// Entry points of the native Chronik for the ABC/eCash node, with the
-// signatures of chronik/chronik-cpp/chronik.h so init.cpp is unchanged.
+// Entry points of the native Chronik for the ABC/eCash node.
 // Port of chronik/chronik-cpp/chronik.cpp (ParseChronikParams) and
 // chronik-lib/src/bridge.rs (try_setup_chronik), without Electrum and plugins.
 
@@ -23,7 +22,7 @@
 #include <util/time.h>
 #include <util/translation.h>
 
-#include <chronik-cpp/chronik.h>
+#include <chronik/native/abc.h>
 
 #include <chronik/native/error.h>
 #ifdef CHRONIK_NATIVE_HAVE_LEVELDB
@@ -157,7 +156,7 @@ ParseChronikParams(const ArgsManager &args, const Config &config, bool fWipe) {
     out.indexer.wipe = fWipe;
     out.indexer.token_index = args.GetBoolArg("-chroniktokenindex", true);
     out.indexer.lokad_id_index = args.GetBoolArg("-chroniklokadidindex", true);
-    // Without Electrum, the scripthash index defaults to off (as in Rust).
+    // Without an Electrum service, the scripthash index defaults to off.
     out.indexer.scripthash_index =
         args.GetBoolArg("-chronikscripthashindex", false);
     out.indexer.perf_stats = args.GetBoolArg("-chronikperfstats", false);
