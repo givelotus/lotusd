@@ -33,6 +33,7 @@ class P2PLeakTxTest(BitcoinTestFramework):
             "-avaproofstakeutxodustthreshold=1000000",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
+            "-avalanchepreconsensus=1",
         ],
     ]
 

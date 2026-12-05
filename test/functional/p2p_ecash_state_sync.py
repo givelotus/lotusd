@@ -18,7 +18,10 @@ class EcashStateSyncTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.setup_clean_chain = True
         self.supports_cli = False
-        self.extra_args = [["-avalanche=0"], ["-avalanche=0"]]
+        self.extra_args = [
+            ["-avalanche=0", "-defersnapsynctree=0"],
+            ["-avalanche=0", "-defersnapsynctree=0"],
+        ]
 
     def run_test(self):
         server, client = self.nodes
