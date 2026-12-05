@@ -92,6 +92,14 @@ class SignalInterrupt;
  * ActiveChain().Tip() will not be pruned.
  */
 static const unsigned int MIN_BLOCKS_TO_KEEP = 288;
+/**
+ * Lotus peers do not serve SnapSync UTXO shards or reverse-sync undo data, so
+ * these engine features are off unless asked for (-snapsync, -reversesync,
+ * -serveutxoshards).
+ */
+static constexpr bool DEFAULT_SNAPSYNC{false};
+static constexpr bool DEFAULT_REVERSESYNC{false};
+static constexpr bool DEFAULT_SERVE_UTXO_SHARDS{false};
 static const signed int DEFAULT_CHECKBLOCKS = 6;
 static constexpr int DEFAULT_CHECKLEVEL{3};
 /**

@@ -372,7 +372,11 @@ BOOST_AUTO_TEST_CASE(adaptive_block_message_bound_tracks_current_capacity) {
     CMessageHeader header(config.GetChainParams().NetMagic(), NetMsgType::BLOCK, size);
     BOOST_CHECK(header.IsOversized(config));
     for (int i = 0; i < 32; ++i) controller.RecordConnectedBlock(64'000'000, i);
+    // Lotus keeps the fixed limit unless the adaptive size is turned on.
+    BOOST_CHECK(header.IsOversized(config));
+    gArgs.ForceSetArg("-adaptiveblocksize", "1");
     BOOST_CHECK(!header.IsOversized(config));
+    gArgs.ClearForcedArg("-adaptiveblocksize");
     controller.Reset(0);
 }
 

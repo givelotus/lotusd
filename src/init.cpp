@@ -163,11 +163,8 @@ static const bool DEFAULT_REST_ENABLE = false;
 static constexpr bool DEFAULT_STOPAFTERBLOCKIMPORT{false};
 static constexpr bool DEFAULT_CHRONIK = false;
 static constexpr bool DEFAULT_USEASHADDR = true;
-#ifdef ENABLE_WEBTRANSPORT
-static constexpr bool DEFAULT_P2P_WEBTRANSPORT = true;
-#else
+// Lotus peers do not dial WebTransport; listen only when asked.
 static constexpr bool DEFAULT_P2P_WEBTRANSPORT = false;
-#endif
 
 #ifdef WIN32
 // Win32 LevelDB doesn't use filedescriptors, and the ones used for accessing
@@ -694,14 +691,16 @@ void SetupServerArgs(NodeContext &node) {
                    OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-adaptiveblocksize",
-        "Scale max generated and excessive block size elastically with "
-        "EMA block size and mempool backlog up to 1 GB (default: 1)",
+        strprintf("Scale max generated and excessive block size elastically "
+                  "with EMA block size and mempool backlog up to 1 GB "
+                  "(default: %d)",
+                  lotus::v2::DEFAULT_ADAPTIVE_BLOCK_SIZE),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-snapsync",
-        "Enable Tachyon SnapSync 256-shard UTXO fast sync and reverse block "
-        "peeling (set 0 to opt out and use traditional Genesis-upward sync, "
-        "default: 1)",
+        strprintf("Enable Tachyon SnapSync 256-shard UTXO fast sync and "
+                  "reverse block peeling (default: %d)",
+                  DEFAULT_SNAPSYNC),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-defersnapsynctree",
@@ -713,9 +712,9 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-reversesync",
-        "Enable reverse historical block peeling after SnapSync pivot "
-        "activation (set 0 to opt out and use traditional Genesis-upward "
-        "sync, default: 1)",
+        strprintf("Enable reverse historical block peeling after SnapSync "
+                  "pivot activation (default: %d)",
+                  DEFAULT_REVERSESYNC),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-reversesynchorizon=<n>",
@@ -725,8 +724,9 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-serveutxoshards",
-        "Advertise NODE_UTXO_SHARD and serve Tachyon SnapSync UTXO shards and "
-        "reverse block undo data to peers (default: 1)",
+        strprintf("Advertise NODE_UTXO_SHARD and serve Tachyon SnapSync UTXO "
+                  "shards and reverse block undo data to peers (default: %d)",
+                  DEFAULT_SERVE_UTXO_SHARDS),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-gbtwithoutpeers",
@@ -3669,7 +3669,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         }
     }
 
-    if (args.GetBoolArg("-serveutxoshards", true)) {
+    if (args.GetBoolArg("-serveutxoshards", DEFAULT_SERVE_UTXO_SHARDS)) {
         nLocalServices = ServiceFlags(nLocalServices | NODE_UTXO_SHARD);
     }
 

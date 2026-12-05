@@ -57,8 +57,8 @@ ApplyArgsManOptions(const ArgsManager &args, ChainstateManager::Options &opts) {
     }
 
     const bool defer_explicit{args.IsArgSet("-defersnapsynctree")};
-    const bool snapsync_ready{args.GetBoolArg("-snapsync", true) &&
-                              args.GetBoolArg("-reversesync", true)};
+    const bool snapsync_ready{args.GetBoolArg("-snapsync", DEFAULT_SNAPSYNC) &&
+                              args.GetBoolArg("-reversesync", DEFAULT_REVERSESYNC)};
     const bool assumevalid_explicit{
         opts.assumed_valid_block && !opts.assumed_valid_block->IsNull()};
     if (defer_explicit) {

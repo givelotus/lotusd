@@ -10860,9 +10860,9 @@ bool ReadCompatibilityCheckpointBlock(const node::BlockManager &blockman,
 bool Chainstate::IsSnapSyncEnabled() const {
     AssertLockHeld(::cs_main);
     const bool snap =
-        m_snapsync_enabled_override.value_or(gArgs.GetBoolArg("-snapsync", true));
+        m_snapsync_enabled_override.value_or(gArgs.GetBoolArg("-snapsync", DEFAULT_SNAPSYNC));
     const bool rev = m_reversesync_enabled_override.value_or(
-        gArgs.GetBoolArg("-reversesync", true));
+        gArgs.GetBoolArg("-reversesync", DEFAULT_REVERSESYNC));
     return snap && rev;
 }
 

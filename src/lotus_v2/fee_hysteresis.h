@@ -221,6 +221,13 @@ FeeHysteresisController &GetGlobalFeeHysteresisController();
 
 /** Resource bound for block-bearing messages and raw disk payloads, with 256
  * KiB headroom. */
+/**
+ * Default for -adaptiveblocksize. Lotus blocks are capped at the configured
+ * maximum block size, so neither the mining size nor the accepted message
+ * size scales by default.
+ */
+static constexpr bool DEFAULT_ADAPTIVE_BLOCK_SIZE{false};
+
 uint64_t GetBlockPayloadLimit(const Config &config);
 
 } // namespace lotus::v2

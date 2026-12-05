@@ -49,7 +49,7 @@ void ApplyArgsManOptions(const ArgsManager &args, const Config &config,
     if (gArgs.IsArgSet("-blockmaxsize")) {
         options.nMaxGeneratedBlockSize =
             gArgs.GetIntArg("-blockmaxsize", DEFAULT_MAX_GENERATED_BLOCK_SIZE);
-    } else if (gArgs.GetBoolArg("-adaptiveblocksize", true)) {
+    } else if (gArgs.GetBoolArg("-adaptiveblocksize", lotus::v2::DEFAULT_ADAPTIVE_BLOCK_SIZE)) {
         options.nMaxGeneratedBlockSize = std::max(
             DEFAULT_MAX_GENERATED_BLOCK_SIZE,
             lotus::v2::GetGlobalFeeHysteresisController()
