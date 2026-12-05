@@ -104,7 +104,9 @@ DevelopmentManifest Load(const std::string &path) {
              "opcode_costs", "field_sizes", "monetary", "initial_monetary", "genesis",
              "coinbase_maturity", "dust_limit", "future_window", "block_read_limit", "outer_costs"});
     Require(Number(v["schema"]) == 2, "unsupported development manifest schema");
-    Require(Number(v["tail_formula_version"]) == ABSOLUTE_TAIL_FORMULA_VERSION, "unsupported tail formula");
+    const uint64_t formula = Number(v["tail_formula_version"]);
+    Require(formula == ABSOLUTE_TAIL_FORMULA_VERSION || formula == MOVING_TAIL_FORMULA_VERSION,
+            "unsupported tail formula");
     const auto &h = v["header"];
     Keys(h, {"chain_id", "genesis_id", "version", "time", "bits", "pow_limit", "half_life", "spacing"});
     DevelopmentManifest m;
@@ -134,10 +136,16 @@ DevelopmentManifest Load(const std::string &path) {
         auto &sizes = m.op.vm_cost.field_sizes[opcode];
         for (const auto &size : row[1].getValues()) sizes.push_back(size_t(Number(size, sizeof(size_t) * 8)));
     }
-    const auto &p = Array(v["monetary"],12);
+    // Version 2 appends ref_shift and index_tail and leaves both tail bounds zero.
+    const bool moving = formula == MOVING_TAIL_FORMULA_VERSION;
+    const auto &p = Array(v["monetary"], moving ? 14 : 12);
     m.mp = {uint32_t(Number(p[0],32)),uint32_t(Number(p[1],32)),uint32_t(Number(p[2],32)),uint64_t(Number(p[3])),
             uint32_t(Number(p[4],32)),uint32_t(Number(p[5],32)),uint64_t(Number(p[6])),uint64_t(Number(p[7])),
             uint64_t(Number(p[8])),uint64_t(Number(p[9])),uint64_t(Number(p[10])),HashValue(p[11])};
+    if (moving) {
+        m.mp.ref_shift = uint32_t(Number(p[12],32)); m.mp.index_tail = uint64_t(Number(p[13]));
+        Require(m.mp.ref_shift != 0, "moving-reference manifest needs a reference shift");
+    }
     const auto &cost = Array(v["outer_costs"],4);
     m.cp = {uint64_t(Number(cost[0])),uint64_t(Number(cost[1])),uint64_t(Number(cost[2])),uint64_t(Number(cost[3]))};
     m.initial = DecodeMonetaryState(Bytes(v["initial_monetary"])); m.genesis = Bytes(v["genesis"]);

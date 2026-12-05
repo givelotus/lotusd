@@ -3541,7 +3541,10 @@ static RPCHelpMan peelfastsyncblock() {
                 ParseHex(request.params[1].get_str());
             lotus::v2::BlockUndoMessage undo_msg{};
             std::string err;
-            if (!lotus::v2::DecodeBlockUndoMessage(undo_bytes, undo_msg, err)) {
+            if (!lotus::v2::DecodeBlockUndoMessage(
+                    undo_bytes, undo_msg, err,
+                    lotus::v2::MonetaryRecordBytes(
+                        lotus::v2::GetDefaultV2MonetaryProfile()))) {
                 throw JSONRPCError(
                     RPC_DESERIALIZATION_ERROR,
                     strprintf("Invalid BLOCKUNDO payload: %s", err));
