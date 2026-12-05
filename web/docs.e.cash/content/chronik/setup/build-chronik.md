@@ -70,8 +70,3 @@ ninja
 
 > **Note**
 >
-> On some macOS setups RocksDB can cause linker issues. You can try `default-features = true` on the `rocksdb` dependency in `chronik/chronik-db/Cargo.toml`:
->
-> ```toml
-> rocksdb = { version = "0.21", default-features = true }
-> ```
