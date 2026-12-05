@@ -673,7 +673,9 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     if (chainparams.MineBlocksOnDemand()) {
         next->next_block_version = gArgs.GetIntArg("-blockversion", next->next_block_version);
     }
-    next->miner_fund_ratio = int(GetMinerFundAmount(*next->consensus_params, 100 * SATOSHI, tip) / SATOSHI);
+    // Lotus miner fund outputs are computed by BlockAssembler, which serves
+    // every Lotus block template.
+    next->miner_fund_ratio = 0;
     next->staking_rewards_active = IsStakingRewardsActivated(*next->consensus_params, tip);
 
     next->prev_header_received_time.fill(0);
