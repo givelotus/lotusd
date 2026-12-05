@@ -556,39 +556,34 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     return true;
 }
 
-// The issuance step this node commits in a block's state root. It follows the
-// parent's reserve, tail, work and cost average only: the block is entered
-// with no transactions and no coinbase claim, so the fee rules of P05 (the
-// byte-fee floor and the burn floor for transactions) are not enforced here.
-// The whole cost is treated as the block's own, which the subsidy index never
-// scales, and the byte-fee index is unused without transactions.
+// The issuance step this node commits in a block's state root: the parent's
+// reserve, tail, work average and cost average carried one block forward.
+// Fees and the coinbase claim do not enter the state; block connection checks
+// them against it (CheckV2BlockIssuance in validation.cpp).
 static lotus::v2::MonetaryState AdvanceCommittedMonetaryState(
     const lotus::v2::MonetaryState &parent_mon_state,
     const lotus::v2::MonetaryInteger &work,
     const lotus::v2::MonetaryInteger &block_cost) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
-    const bool indexed = lotus::v2::UsesSubsidyIndex(profile);
-    lotus::v2::MonetaryFeeContext fee;
-    if (indexed) {
-        fee.byte_fee_index = lotus::v2::SubsidyIndex(profile, parent_mon_state);
+    if (profile.ref_shift != 0) {
+        return lotus::v2::NextMonetaryState(profile, parent_mon_state, work,
+                                            block_cost);
     }
-    const lotus::v2::MonetaryInteger floor =
-        indexed ? lotus::v2::RequiredBlockBurn(block_cost, block_cost,
-                                               parent_mon_state.ema_block_cost,
-                                               fee.byte_fee_index, profile)
-                : lotus::v2::RequiredBlockBurn(
-                      block_cost, parent_mon_state.ema_block_cost, profile);
+    // The development profile's coinbase is still paid by the inherited
+    // schedule, so this step is entered with no transactions and no claim. A
+    // cost whose burn floor would exceed the tail is replaced by the minimum
+    // average, as before.
     const lotus::v2::MonetaryInteger capped_cost =
-        floor > parent_mon_state.tail_subsidy
+        lotus::v2::RequiredBlockBurn(block_cost,
+                                     parent_mon_state.ema_block_cost, profile) >
+                parent_mon_state.tail_subsidy
             ? lotus::v2::MonetaryInteger(profile.ema_min)
             : block_cost;
-    fee.enforce_own_cost = capped_cost;
     const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
         profile, parent_mon_state, work, {}, /*coinbase_native_outputs=*/0,
         /*coinbase_native_burn=*/0, /*coinbase_bytes=*/0,
-        /*tx_frame_prefix_bytes=*/0, capped_cost, capped_cost, 0, 0,
-        indexed ? &fee : nullptr);
+        /*tx_frame_prefix_bytes=*/0, capped_cost, capped_cost);
     return transition.state;
 }
 
@@ -974,6 +969,53 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
     CollectSmtCoins(node->child[1], out);
 }
 } // namespace
+
+lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits) {
+    lotus::v2::Hash pow_limit{};
+    pow_limit.fill(0xff);
+    lotus::v2::Hash target_hash{};
+    lotus::v2::MonetaryInteger work = 2;
+    if (lotus::v2::DecodeTarget(nBits, pow_limit, target_hash)) {
+        lotus::v2::MonetaryInteger target_int = 0;
+        for (size_t i = target_hash.size(); i > 0; --i) {
+            target_int <<= 8;
+            target_int += target_hash[i - 1];
+        }
+        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
+        if (work == 0) {
+            work = 1;
+        }
+    }
+    return work;
+}
+
+bool V2IssuanceGovernsCoinbase() {
+    return lotus::v2::GetDefaultV2MonetaryProfile().ref_shift != 0;
+}
+
+uint64_t V2TransactionLinearCost(const CTransaction &tx) {
+    return ::GetSerializeSize(tx) +
+           uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
+}
+
+V2BlockCost ComputeV2BlockCost(const CBlock &block) {
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    std::vector<uint64_t> linear;
+    linear.reserve(block.vtx.size());
+    for (const auto &ptx : block.vtx) {
+        linear.push_back(V2TransactionLinearCost(*ptx));
+    }
+    V2BlockCost cost;
+    cost.block = lotus::v2::BlockEffectiveCost(
+        138 + uint64_t(block.vtx.size()) * 64, linear, profile);
+    if (!block.vtx.empty()) {
+        cost.own = lotus::v2::BlockEffectiveCost(138 + 64, {linear[0]}, profile);
+        cost.coinbase_bytes = ::GetSerializeSize(*block.vtx[0]);
+    }
+    return cost;
+}
+
 
 const lotus::v2::MonetaryProfile &NodeV2MonetaryProfile() {
     return lotus::v2::GetDefaultV2MonetaryProfile();
@@ -1579,6 +1621,16 @@ uint256 ComputeV2StateRootFromTemplate(
     uint256 out;
     std::memcpy(out.begin(), sroot.data(), 32);
     return out;
+}
+
+bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
+                                 lotus::v2::MonetaryState &monetary_out) {
+    if (nHeight == 0) {
+        monetary_out = InitialV2MonetaryState();
+        return true;
+    }
+    std::shared_ptr<const lotus::v2::SmtNode> unused_root;
+    return GetV2BlockStateSnapshot(blockHash, unused_root, monetary_out);
 }
 
 bool GetV2BlockStateCoinsAndMonetary(
