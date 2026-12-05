@@ -67,9 +67,11 @@ bool AreOnTheSameFork(const CBlockIndex *pa, const CBlockIndex *pb);
 
 /** Used to marshal pointers into hashes for db storage. */
 class CDiskBlockIndex : public CBlockIndex {
-    /** Legacy records use the historical client-version tag (up to 320400).
-     * Development tag 320401 retains block sizes after pruning for deterministic
-     * adaptive-policy reconstruction; old conditional-size records remain readable.
+    /** Records written before 2023 carry the client version of the release
+     * that wrote them (a Lotus node holds such records, with tags in the
+     * millions, for every block it has not rewritten since). Later records
+     * carry 320400. Both store the block size only while the block data is
+     * present. Tag 320401 stores it always, so that it survives pruning.
      */
     static constexpr int DUMMY_VERSION = 320401;
 
@@ -86,14 +88,13 @@ public:
         LOCK(::cs_main);
         int _nVersion = DUMMY_VERSION;
         READWRITE(VARINT_MODE(_nVersion, VarIntMode::NONNEGATIVE_SIGNED));
-        if (_nVersion > DUMMY_VERSION) throw std::ios_base::failure("unknown block-index record format");
 
         READWRITE(obj.nStatus);
         READWRITE(VARINT(obj.nTx));
 
-        // Adaptive policy reconstruction needs sizes even after block files are pruned.
-        // 320400 stored the size only while hasData; 320401 always preserves it.
-        if (_nVersion >= 320401 || obj.nStatus.hasData()) {
+        // Adaptive policy reconstruction needs sizes even after block files are
+        // pruned. Only tag 320401 stores the size unconditionally.
+        if (_nVersion == DUMMY_VERSION || obj.nStatus.hasData()) {
             READWRITE(VARINT(obj.nSize));
         }
 
