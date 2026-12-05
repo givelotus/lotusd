@@ -123,7 +123,8 @@ namespace {
                 "walletcontext tip identity mismatch");
         const auto root = HashOf(value["utxo_root"]);
         const auto claimed_state = HashOf(value["state_root"]);
-        const auto monetary_bytes = Unhex(value["monetary_bytes"], 56);
+        const auto monetary_bytes =
+            Unhex(value["monetary_bytes"], MOVING_REFERENCE_MONETARY_BYTES);
         const auto monetary = DecodeMonetaryState(monetary_bytes);
         const auto canonical_money = EncodeMonetaryState(monetary);
         Require(std::equal(monetary_bytes.begin(), monetary_bytes.end(),
