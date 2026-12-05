@@ -6,7 +6,7 @@ The reference source is supplied explicitly; no source is copied into this tree.
 
 Covers tail formula version 2 (the moving reference for work): the carried
 average, the tail, the 100-byte MonetaryState record and one issuance step of a
-coinbase-only block. Every row is computed by the reference model and by the
+coinbase-only block, and StateRoot over that record. Every row is computed by the reference model and by the
 native test executable's --moving-vectors mode, and must agree exactly.
 
 Then the P05 subsidy index: every wallet vector in the reference's
@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
+from lotus_v2_reference.block import empty_utxo_root, state_root  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
     FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, concentration, indexed_linear,
     moving_tail, next_reference, required_block_burn, subsidy_index)
@@ -124,6 +125,22 @@ add_record(0, 0, 1, 1, 0)
 add_record(1, 1, 0, 1, 1)          # zero work
 add_record(1, 1, 1, 0, 1)          # zero reference
 add_record(1 << 64, 7, 1 << 255, 1 << 287, 9)
+
+# StateRoot over the 100-byte record (P02), at genesis and at random.
+def add_root(chain, height, utxo, state):
+    add(("root", chain.hex(), height, utxo.hex(), state.bootstrap_reserve, state.tail_subsidy,
+         state.prev_work, state.ref_work_acc, state.ema_block_cost),
+        attempt(lambda: state_root(chain, height, utxo, state).hex()))
+
+
+add_root(bytes(32), 0, empty_utxo_root(), MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC))
+root_rng = random.Random(0x57A7E)
+for _ in range(40):
+    add_root(root_rng.randbytes(32), root_rng.randrange(1 << root_rng.choice((1, 20, 64))),
+             root_rng.randbytes(32),
+             MonetaryState(root_rng.randrange(1 << 128), root_rng.randrange(1 << 64),
+                           root_rng.randrange(1, 1 << 256), root_rng.randrange(1 << 64),
+                           root_rng.randrange(1, 1 << 288)))
 
 # Issuance steps from the accepted genesis state, including a long leap.
 genesis = MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC)
