@@ -178,7 +178,22 @@ Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
 lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
                                                    Amount txfee);
 
-
+/**
+ * Fee the next block's rules ask of a transaction entering the pool, on a
+ * profile whose fee floors follow the subsidy index: the larger of the indexed
+ * byte fee and the fee whose burned half covers the transaction's share of the
+ * block burn floor, plus its token-output burn (P05 RecommendedFee, priced as
+ * the first transaction of the block). nullopt on a profile with fixed floors,
+ * where the relay fee rate alone applies. Throws std::runtime_error when the
+ * node does not hold the states that price it.
+ */
+std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
+                                        const CBlockIndex *tip);
+/** The same fee from a transaction's shape. */
+std::optional<Amount> V2IndexedRelayFee(size_t inputs, size_t outputs,
+                                        size_t token_outputs,
+                                        uint64_t wire_bytes,
+                                        const CBlockIndex *tip);
 
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.
