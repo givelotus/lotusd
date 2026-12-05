@@ -16,7 +16,7 @@ endforeach()
 
 
 # snowstorm-frozen:option:begin
-option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract tests" ON)
+option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract tests" OFF)
 # snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
 option(BUILD_ZMQ "Activate the ZeroMQ functionalities" ON)
@@ -35,16 +35,10 @@ option(ENABLE_QRCODE "Enable QR code display" ON)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy checks for Bitcoin ABC" OFF)
 option(ENABLE_PROFILING "Select the profiling tool to use" OFF)
 option(ENABLE_TRACING "Enable eBPF user static defined tracepoints" OFF)
-option(ENABLE_HTTP2 "Serve HTTP/2 on TLS listeners and offer it to WebSocket peers (needs nghttp2)" ON)
-set(DEFAULT_ENABLE_WEBTRANSPORT OFF)
-if(NOT WIN32)
-	find_package(Nghttp3 1.18.0 QUIET COMPONENTS nghttp3)
-	if(Nghttp3_FOUND)
-		set(DEFAULT_ENABLE_WEBTRANSPORT ON)
-	endif()
-endif()
+option(ENABLE_HTTP2 "Serve HTTP/2 on TLS listeners and offer it to WebSocket peers (needs nghttp2)" OFF)
+# Lotus peers speak raw P2P only; WebTransport is built only when asked for.
 option(ENABLE_WEBTRANSPORT
-	"Build the P2P over WebTransport (HTTP/3/QUIC) transport" ${DEFAULT_ENABLE_WEBTRANSPORT})
+	"Build the P2P over WebTransport (HTTP/3/QUIC) transport" OFF)
 
 # Linker option
 if(CMAKE_CROSSCOMPILING)

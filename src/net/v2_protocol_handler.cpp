@@ -182,9 +182,9 @@ void V2PeerProtocolHandler::SetServeUtxoShards(std::optional<bool> enabled) {
 bool V2PeerProtocolHandler::IsSnapSyncEnabled() const {
     LOCK(m_mutex);
     const bool snap =
-        m_snapsync_enabled_override.value_or(gArgs.GetBoolArg("-snapsync", true));
+        m_snapsync_enabled_override.value_or(gArgs.GetBoolArg("-snapsync", DEFAULT_SNAPSYNC));
     const bool rev = m_reversesync_enabled_override.value_or(
-        gArgs.GetBoolArg("-reversesync", true));
+        gArgs.GetBoolArg("-reversesync", DEFAULT_REVERSESYNC));
     return snap && rev;
 }
 
@@ -195,7 +195,7 @@ bool V2PeerProtocolHandler::IsReverseSyncEnabled() const {
 bool V2PeerProtocolHandler::IsServeUtxoShardsEnabled() const {
     LOCK(m_mutex);
     return m_serve_utxo_shards_override.value_or(
-        gArgs.GetBoolArg("-serveutxoshards", true));
+        gArgs.GetBoolArg("-serveutxoshards", DEFAULT_SERVE_UTXO_SHARDS));
 }
 
 void V2PeerProtocolHandler::SetPeerServices(NodeId peer_id,
