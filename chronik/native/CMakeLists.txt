@@ -2,7 +2,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-# Native C++ Chronik (CHRONIK_IMPLEMENTATION=native).
+# Native C++ Chronik.
 #
 # This directory builds either as part of the node (added from
 # chronik/CMakeLists.txt) or standalone, for fast iteration on the core and its
@@ -131,8 +131,6 @@ if(NOT CHRONIK_NATIVE_STANDALONE)
     )
     target_include_directories(chronik_native_host_abc
         PUBLIC
-            # Provides <chronik-cpp/chronik.h>, the entry points init.cpp uses.
-            "${CHRONIK_NATIVE_REPO_ROOT}/chronik"
             # Provides <hosts/abc/abc_host.h> to the node's unit tests.
             "${CHRONIK_NATIVE_ROOT}"
     )
