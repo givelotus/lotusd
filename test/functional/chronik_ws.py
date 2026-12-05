@@ -50,6 +50,7 @@ class ChronikWsTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
+            "-avalanchepreconsensus=1",
             "-chronik",
             # Observe manual rejection/invalidation without work-based
             # automatic retries reconnecting the parked block.

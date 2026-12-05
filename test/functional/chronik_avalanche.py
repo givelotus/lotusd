@@ -37,6 +37,7 @@ class ChronikAvalancheTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
+            "-avalanchepreconsensus=1",
             "-chronik",
             "-persistavapeers=0",
         ],
