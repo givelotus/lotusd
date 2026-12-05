@@ -92,6 +92,13 @@ struct Sent {
 };
 
 /** A PeerManager with full-relay peers, driven by a mocked relay tick clock */
+//! Short-id relay is off by default on Lotus; tests of it turn it on.
+PeerManager::Options ShortIdOptions() {
+    PeerManager::Options opts;
+    opts.txrelay_shortids = true;
+    return opts;
+}
+
 struct RelayHarness {
     const Config &config;
     std::unique_ptr<ConnmanTestMsg> connman;
@@ -966,7 +973,7 @@ BOOST_FIXTURE_TEST_CASE(relaying_a_departed_transaction_leaves_no_trace,
     FastRandomContext rng{true};
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockTick clock{1'000'001ms};
-    PeerManager::Options opts;
+    PeerManager::Options opts = ShortIdOptions();
     opts.txrelay_tick = 10ms;
     RelayHarness h{m_node, opts};
     CNode &peer = h.AddPeer(ConnectionType::OUTBOUND_FULL_RELAY);
@@ -1271,7 +1278,7 @@ BOOST_AUTO_TEST_CASE(invshort_negotiation_and_announcements) {
     MockTick clock{5'000'000ms};
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
     chainman.JumpOutOfIbd();
-    RelayHarness h{m_node, PeerManager::Options{}};
+    RelayHarness h{m_node, ShortIdOptions()};
     CNode &stock = h.AddPeer();
     CNode &nucleation = h.AddPeer();
     // Our sendinvshort went out after verack (to both peers).
@@ -1371,7 +1378,7 @@ BOOST_AUTO_TEST_CASE(shorttx_fetch_publishes_unbroadcast_batch) {
     MockTick clock{5'500'000ms};
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
     chainman.JumpOutOfIbd();
-    RelayHarness h{m_node, PeerManager::Options{}};
+    RelayHarness h{m_node, ShortIdOptions()};
     CNode &peer = h.AddPeer();
     std::atomic<bool> interrupt{false};
     DataStream offer{};

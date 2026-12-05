@@ -10,9 +10,10 @@
 #include <consensus/amount.h>
 
 /**
- * Is avalanche enabled by default.
+ * Is avalanche enabled by default. Lotus runs no Avalanche network, so it is
+ * off unless asked for.
  */
-static constexpr bool AVALANCHE_DEFAULT_ENABLED = true;
+static constexpr bool AVALANCHE_DEFAULT_ENABLED = false;
 
 /**
  * Conflicting proofs cooldown time default value in seconds.

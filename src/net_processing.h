@@ -51,7 +51,8 @@ static const uint32_t DEFAULT_MAX_CONFLICTING_TRANSACTIONS{100};
  * reconstruction. Includes orphan and rejected transactions.
  */
 static const uint32_t DEFAULT_BLOCK_RECONSTRUCTION_EXTRA_TXN{100};
-static const bool DEFAULT_PEERBLOOMFILTERS{false};
+//! Lotus nodes have served bloom filters by default since the first release.
+static const bool DEFAULT_PEERBLOOMFILTERS{true};
 static const bool DEFAULT_PEERBLOCKFILTERS = false;
 /** Maximum number of outstanding CMPCTBLOCK requests for the same block. */
 static const unsigned int MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK = 3;
@@ -117,7 +118,7 @@ static constexpr uint64_t DEFAULT_TXRELAY_RATE_MAX{250'000};
  * (invshort) to peers that negotiate them (sendinvshort). Other peers get
  * ordinary 36-byte INVs.
  */
-static constexpr bool DEFAULT_TXRELAY_SHORTIDS{true};
+static constexpr bool DEFAULT_TXRELAY_SHORTIDS{false};
 
 /** Number of peers to announce a relayed transaction to (see above) */
 size_t TxRelayFanout(size_t relay_peers, size_t fanout_min, double fanout_pct,

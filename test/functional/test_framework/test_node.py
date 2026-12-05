@@ -164,6 +164,10 @@ class TestNode:
             "-debugexclude=libevent",
             "-debugexclude=leveldb",
             "-uacomment=" + self.name,
+            # Lotus nodes default to -avalanche=0; the tests inherited from
+            # Bitcoin ABC expect Avalanche on, as it was before 12.8.2.
+            # feature_lotus_wire_defaults.py drops this to test the defaults.
+            "-avalanche=1",
         ]
 
         if use_valgrind:

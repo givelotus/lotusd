@@ -1188,6 +1188,8 @@ BOOST_AUTO_TEST_CASE(p2p_listen_args) {
         ArgsManager args;
         // As bitcoind sets it.
         args.SoftSetBoolArg("-server", true);
+        // Lotus leaves WebSocket off by default; these cases exercise it on.
+        args.SoftSetBoolArg("-p2pwslisten", true);
         for (const auto &[name, value] : settings) {
             args.ForceSetArg(name, value);
         }
@@ -1216,7 +1218,19 @@ BOOST_AUTO_TEST_CASE(p2p_listen_args) {
                                 "\"" + error + "\" lacks \"" + needle + "\"");
         }};
 
-    // Defaults: both transports, as before these options existed.
+    // Lotus default: raw P2P only, so peers that only speak raw P2P are
+    // served exactly as before.
+    {
+        ArgsManager args;
+        args.SoftSetBoolArg("-server", true);
+        InitParameterInteraction(args);
+        std::vector<bilingual_str> warnings;
+        BOOST_CHECK(!CheckP2PListenArgs(args, warnings));
+        BOOST_CHECK(warnings.empty());
+        BOOST_CHECK(!GetP2PWebSocketListen(args));
+    }
+
+    // With WebSocket turned on: both transports.
     BOOST_CHECK(ok({}));
     BOOST_CHECK(ok({{"-p2prawlisten", "1"}}));
 

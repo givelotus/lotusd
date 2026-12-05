@@ -1031,8 +1031,12 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_args, BasicTestingSetup) {
     }
     BOOST_CHECK(get_valid_opts({"-defersnapsynctree=1", "-snapsync=1",
                                 "-reversesync=1"}).defer_snapsync_tree);
-    BOOST_CHECK(get_valid_opts({"-defersnapsynctree=1"})
+    BOOST_CHECK(get_valid_opts({"-defersnapsynctree=1", "-snapsync=1",
+                                "-reversesync=1"})
                     .assumed_valid_block.value().IsNull());
+    // Lotus nodes neither SnapSync nor defer the tree unless asked to.
+    BOOST_CHECK(!get_valid_opts({}).defer_snapsync_tree);
+    BOOST_CHECK(!get_opts({"-defersnapsynctree=1"}));
 
     // test -minimumchainwork
     BOOST_CHECK(!get_valid_opts({}).minimum_chain_work.has_value());
