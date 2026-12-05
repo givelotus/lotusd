@@ -66,14 +66,15 @@ struct BlockReaderSetup : public TestChain100Setup {
         ChainstateManager &chainman = *Assert(m_node.chainman);
         const CBlock coins_block = CreateAndProcessBlock({}, anyone_p2sh);
         mineBlocks(100);
+        // A Lotus coinbase pays the miner in output 1.
         const CTransactionRef coin_tx = coins_block.vtx[0];
         CMutableTransaction tx;
-        tx.vin = {CTxIn(coin_tx->GetId(), 0,
+        tx.vin = {CTxIn(coin_tx->GetId(), 1,
                         CScript() << std::vector(anyone_script.begin(),
                                                  anyone_script.end()))};
         tx.vout = {
             CTxOut(1000 * SATOSHI, anyone_p2sh),
-            CTxOut(coin_tx->vout[0].nValue - 10000 * SATOSHI, anyone_p2sh),
+            CTxOut(coin_tx->vout[1].nValue - 10000 * SATOSHI, anyone_p2sh),
         };
         spend_block = CreateAndProcessBlock({tx}, anyone_p2sh);
         BOOST_REQUIRE_EQUAL(spend_block.vtx.size(), 2U);
