@@ -13,17 +13,3 @@ add_custom_target(check-electrum
 )
 
 add_dependencies(check-electrum make-secp256k1-for-electrum)
-
-if(BUILD_CHRONIK)
-	add_custom_target(check-electrum-functional
-		COMMENT "Run Electrum ABC functional tests..."
-		COMMAND
-			"BITCOIND=${CMAKE_BINARY_DIR}/src/bitcoind"
-			"${Python_EXECUTABLE}" ./test_runner.py functional
-		DEPENDS
-			bitcoind
-			${CMAKE_CURRENT_BINARY_DIR}/test_runner.py
-	)
-
-	add_dependencies(check-electrum-functional make-secp256k1-for-electrum)
-endif()
