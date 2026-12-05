@@ -266,7 +266,7 @@ add_compiler_flags(
 )
 
 # Enable warning
-add_c_compiler_flags(-Wnested-externs -Wstrict-prototypes)
+add_c_compiler_flags(-Wnested-externs -Wstrict-prototypes -Wmissing-braces)
 add_compiler_flags(
 	-Wall
 	-Wextra
@@ -275,7 +275,6 @@ add_compiler_flags(
 	-Wvla
 	-Wcast-align
 	-Wunused-parameter
-	-Wmissing-braces
 	-Wno-implicit-fallthrough
 	-Wno-psabi
 	-Wno-unused-parameter
@@ -359,6 +358,9 @@ add_subdirectory(crypto)
 add_subdirectory(leveldb)
 add_subdirectory(lotus_v2)
 add_subdirectory(secp256k1)
+if(__IS_NATIVE_BUILD)
+	return()
+endif()
 add_subdirectory(univalue)
 
 # Find the git root, and returns the full path to the .git/logs/HEAD file if
