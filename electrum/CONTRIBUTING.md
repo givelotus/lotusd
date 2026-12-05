@@ -143,20 +143,8 @@ This can also be run as a `ninja` target in the context of a Bitcoin ABC build:
 ninja check-electrum
 ```
 
-Functional tests can be run with the following command:
-```shell
-python3 test_runner.py functional
-```
-
-or as a `ninja` target:
-```shell
-ninja check-electrum-functional
-```
-
-This requires a few additional python dependencies:
-```shell
-pip3 install -r contrib/requirements/requirements-regtest.txt
-```
+The Bitcoin ABC supplied Chronik Electrum server has been removed. The in-tree
+functional suite that depends on that server is not available in this build.
 
 ## Compiling the icons file for Qt
 
