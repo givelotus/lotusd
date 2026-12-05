@@ -5,6 +5,7 @@
 #ifndef CHRONIK_NATIVE_SUBS_H
 #define CHRONIK_NATIVE_SUBS_H
 
+#include <chronik/native/codec/script_compress.h>
 #include <chronik/native/token/structs.h>
 #include <chronik/native/types.h>
 
@@ -500,7 +501,10 @@ public:
  */
 class ScriptSubsGroupKind final : public SubsGroupKind {
 public:
-    explicit ScriptSubsGroupKind(Sha256Fn sha256) : m_sha256(std::move(sha256)) {}
+    explicit ScriptSubsGroupKind(
+        Sha256Fn sha256, IsFullyValidPubKeyFn is_fully_valid_pubkey = {})
+        : m_sha256(std::move(sha256)),
+          m_is_fully_valid_pubkey(std::move(is_fully_valid_pubkey)) {}
     bool IsHashMemberSupported() const override { return true; }
     Bytes SerMember(ByteView member) const override;
     void TxMembers(const Tx &tx, const SubsAux &aux,
@@ -510,6 +514,7 @@ public:
 
 private:
     Sha256Fn m_sha256;
+    IsFullyValidPubKeyFn m_is_fully_valid_pubkey;
 };
 
 /** TokenIdGroup: token IDs from SubsAux::token_id; ser = big-endian bytes. */
@@ -620,7 +625,8 @@ struct WsScriptType {
 class Subs {
 public:
     /** Subs::new(script_group): default eCash-tier groups. */
-    explicit Subs(Sha256Fn sha256);
+    explicit Subs(Sha256Fn sha256,
+                  IsFullyValidPubKeyFn is_fully_valid_pubkey = {});
     /** Custom group kinds (tests, extensions). */
     Subs(std::unique_ptr<SubsGroupKind> txid, std::unique_ptr<SubsGroupKind> script,
          std::unique_ptr<SubsGroupKind> token_id,
@@ -691,7 +697,9 @@ private:
  */
 class SubsHub {
 public:
-    explicit SubsHub(Sha256Fn sha256) : m_subs(std::move(sha256)) {}
+    explicit SubsHub(Sha256Fn sha256,
+                     IsFullyValidPubKeyFn is_fully_valid_pubkey = {})
+        : m_subs(std::move(sha256), std::move(is_fully_valid_pubkey)) {}
     explicit SubsHub(std::unique_ptr<SubsGroupKind> txid,
                      std::unique_ptr<SubsGroupKind> script,
                      std::unique_ptr<SubsGroupKind> token_id,
