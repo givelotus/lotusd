@@ -128,6 +128,8 @@ static const CRPCConvertParam vRPCConvertParams[] = {
     {"fundrawtransaction", 1, "lockUnspents"},
     {"fundrawtransaction", 1, "feeRate"},
     {"fundrawtransaction", 1, "subtractFeeFromOutputs"},
+    {"walletcreatefundednativepsbt", 0, "outputs"},
+    {"walletcreatefundednativepsbt", 1, "subtractFeeFromOutputs"},
     {"walletcreatefundedpsbt", 0, "inputs"},
     {"walletcreatefundedpsbt", 1, "outputs"},
     {"walletcreatefundedpsbt", 2, "locktime"},

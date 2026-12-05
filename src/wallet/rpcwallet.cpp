@@ -4736,6 +4736,50 @@ static RPCHelpMan walletprocesspsbt() {
     };
 }
 
+static RPCHelpMan walletcreatefundednativepsbt() {
+    return RPCHelpMan{
+        "walletcreatefundednativepsbt",
+        "Prepare an unsigned native XPI payment using confirmed owned native "
+        "keyhash inputs. Returns the exact fee and change for review; the "
+        "wallet does not sign, reserve inputs, or broadcast. Review this "
+        "exact PSBT, then use walletprocesspsbt, finalizepsbt and "
+        "sendrawtransaction. Only legacy key-store wallets with private keys "
+        "are supported; spending tokens or stateful outputs is unsupported.",
+        {
+            {"outputs", RPCArg::Type::ARR, RPCArg::Optional::NO,
+             "Native addresses and payment amounts", {
+                 {"", RPCArg::Type::OBJ_USER_KEYS, RPCArg::Optional::NO,
+                  "One address and amount", {
+                    {"address", RPCArg::Type::AMOUNT, RPCArg::Optional::NO,
+                     "Amount in XPI"}
+                  }}
+             }},
+            {"subtractFeeFromOutputs", RPCArg::Type::ARR,
+             RPCArg::Optional::OMITTED,
+             "Zero-based output indices from which to deduct the fee", {
+                 {"index", RPCArg::Type::NUM, RPCArg::Optional::NO,
+                  "Output index"}
+             }},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR, "psbt", "Unsigned native PSBT"},
+            {RPCResult::Type::STR_AMOUNT, "fee", "Exact fee in XPI"},
+            {RPCResult::Type::NUM, "changepos", "Change position, or -1"},
+            {RPCResult::Type::ARR, "recipient_amounts", "Exact recipient amounts in request order", {
+                {RPCResult::Type::STR_AMOUNT, "", "Net amount in XPI"}
+            }}
+        }},
+        RPCExamples{HelpExampleCli("walletcreatefundednativepsbt",
+                                   "'[{\"rxpi...\":1}]'")},
+        [&](const RPCHelpMan &, const Config &,
+            const JSONRPCRequest &request) -> UniValue {
+            auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return NullUniValue;
+            return WalletCreateFundedNativePsbtRPC(request, *wallet);
+        },
+    };
+}
+
 static RPCHelpMan walletcreatefundedpsbt() {
     const auto ticker = Currency::getTicker();
     return RPCHelpMan{
@@ -5069,6 +5113,7 @@ Span<const CRPCCommand> GetWalletRPCCommands() {
         { "wallet",             unloadwallet,                  },
         { "wallet",             upgradewallet,                 },
         { "wallet",             walletcreatefundedpsbt,        },
+        { "wallet",             walletcreatefundednativepsbt,  },
         { "wallet",             walletprocesspsbt,             },
         // For testing purpose
         { "hidden",             createwallettransaction,       },
