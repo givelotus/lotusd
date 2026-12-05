@@ -127,10 +127,10 @@ TokenWriter::Insert(WriteTxn &txn, std::span<const IndexTx> txs) const {
         if (auto info = FetchGenesisInfo(txn, m_genesis_info, *tx_num)) {
             batch_db_data.genesis_infos.insert_or_assign(meta,
                                                          std::move(*info));
+            // Also add their token_tx_nums to all_token_tx_nums to ensure their
+            // metas are loaded.
+            all_token_tx_nums.insert(*tx_num);
         }
-        // Also add their token_tx_nums to all_token_tx_nums to ensure their
-        // metas are loaded.
-        all_token_tx_nums.insert(*tx_num);
     }
 
     // Fetch token metas by tx_nums

@@ -38,7 +38,7 @@ void TxIdSubsGroupKind::TxMembers(const Tx &tx, const SubsAux &,
 }
 
 Bytes ScriptSubsGroupKind::SerMember(ByteView member) const {
-    return CompressScript(member);
+    return CompressScript(member, m_is_fully_valid_pubkey);
 }
 
 std::array<uint8_t, 32> ScriptSubsGroupKind::HashMember(ByteView script) const {
@@ -60,14 +60,16 @@ void ScriptSubsGroupKind::TxMembers(const Tx &tx, const SubsAux &,
             break;
         }
         const Bytes &script = input.coin->output.script;
-        out.push_back({CompressScript(script), HashMember(script)});
+        out.push_back(
+            {CompressScript(script, m_is_fully_valid_pubkey), HashMember(script)});
     }
     // Outputs skip OP_RETURN scripts.
     for (const TxOutput &output : tx.outputs) {
         if (!output.script.empty() && output.script[0] == OP_RETURN) {
             continue;
         }
-        out.push_back({CompressScript(output.script), HashMember(output.script)});
+        out.push_back({CompressScript(output.script, m_is_fully_valid_pubkey),
+                       HashMember(output.script)});
     }
 }
 
@@ -168,9 +170,10 @@ void SubsGroup::HandleTxEvent(const Tx &tx, const SubsAux &aux,
 
 // ---- Subs ----
 
-Subs::Subs(Sha256Fn sha256)
+Subs::Subs(Sha256Fn sha256, IsFullyValidPubKeyFn is_fully_valid_pubkey)
     : Subs(std::make_unique<TxIdSubsGroupKind>(),
-           std::make_unique<ScriptSubsGroupKind>(std::move(sha256)),
+           std::make_unique<ScriptSubsGroupKind>(
+               std::move(sha256), std::move(is_fully_valid_pubkey)),
            std::make_unique<TokenIdSubsGroupKind>(),
            std::make_unique<LokadIdSubsGroupKind>()) {}
 
