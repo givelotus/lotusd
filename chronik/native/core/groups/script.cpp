@@ -10,7 +10,10 @@
 
 namespace chronik::native::groups {
 
-ScriptGroup::ScriptGroup(Sha256Fn sha256) : m_sha256(std::move(sha256)) {}
+ScriptGroup::ScriptGroup(Sha256Fn sha256,
+                         IsFullyValidPubKeyFn is_fully_valid_pubkey)
+    : m_sha256(std::move(sha256)),
+      m_is_fully_valid_pubkey(std::move(is_fully_valid_pubkey)) {}
 
 void ScriptGroup::InputMembers(const GroupQuery &query, const GroupAux *,
                                std::vector<MemberItem> &out) const {
@@ -40,7 +43,7 @@ void ScriptGroup::OutputMembers(const GroupQuery &query, const GroupAux *,
 }
 
 Bytes ScriptGroup::SerMember(ByteView member) const {
-    return CompressScript(member);
+    return CompressScript(member, m_is_fully_valid_pubkey);
 }
 
 std::array<uint8_t, 32> ScriptGroup::SerHashMember(ByteView member) const {
