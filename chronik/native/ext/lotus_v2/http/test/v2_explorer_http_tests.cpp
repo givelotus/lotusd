@@ -405,6 +405,23 @@ BOOST_AUTO_TEST_CASE(
     BOOST_CHECK(next.next_cursor().empty());
 }
 
+BOOST_AUTO_TEST_CASE(branch_output_history_returns_burns_only_when_requested) {
+    Fixture f(1, true);
+    const Router app = f.MakeRouter();
+    proto::BranchQueryRequest req;
+    req.add_any_branch(BytesFill(8));
+    const auto hidden = DecodeProto<proto::BranchQueryResponse>(
+        Post(app, "/branches/outputs", req));
+    BOOST_CHECK_EQUAL(hidden.items_size(), 0);
+
+    req.set_include_burn(true);
+    const auto visible = DecodeProto<proto::BranchQueryResponse>(
+        Post(app, "/branches/outputs", req));
+    BOOST_REQUIRE_EQUAL(visible.items_size(), 1);
+    BOOST_CHECK(visible.items(0).record().is_burn());
+    BOOST_CHECK_EQUAL(visible.items(0).record().branches(0), BytesFill(8));
+}
+
 BOOST_AUTO_TEST_CASE(index_failure_and_absence_are_explicit) {
     Fixture f;
     const Router app = f.MakeRouter();
