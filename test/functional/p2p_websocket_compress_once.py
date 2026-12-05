@@ -58,6 +58,14 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
                 )
             ):
                 name, value = line.rsplit(" ", 1)
+                if "{" in name and name.endswith("}"):
+                    metric, raw_labels = name[:-1].split("{", 1)
+                    kept = [
+                        lbl
+                        for lbl in raw_labels.split(",")
+                        if not lbl.startswith(('client="', 'network="'))
+                    ]
+                    name = f"{metric}{{{','.join(kept)}}}" if kept else metric
                 values[name] = float(value)
         conn.close()
         return values
