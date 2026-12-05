@@ -30,13 +30,13 @@ class P2PMetricsTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         s = scrape(node)
-        self.log.info("Transports are tcp, ws and wss")
+        self.log.info("Transports are tcp, ws, wss and webtransport")
         assert_equal(
             s.label_values(m("p2p_handshake_seconds_count"), "transport"),
-            {"tcp", "ws", "wss"},
+            {"tcp", "ws", "wss", "webtransport"},
         )
-        assert_equal(len(s.series(m("p2p_handshake_seconds_count"))), 6)
-        assert_equal(len(s.series(m("peers"))), 2 * 3 * 8)
+        assert_equal(len(s.series(m("p2p_handshake_seconds_count"))), 8)
+        assert_equal(len(s.series(m("peers"))), 2 * 4 * 8)
 
         self.log.info("The two nodes' handshake is timed on both sides")
         handshakes = scrape(node).total(m("p2p_handshake_seconds_count"))
