@@ -2090,6 +2090,97 @@ static inline bool SetHasKeys(const std::set<T> &set, const Tk &key,
 static constexpr size_t PER_UTXO_OVERHEAD =
     sizeof(COutPoint) + sizeof(uint32_t) + sizeof(bool);
 
+static RPCHelpMan getblockmonetarystate() {
+    return RPCHelpMan{
+        "getblockmonetarystate",
+        "Returns the monetary state a block commits in its state root and "
+        "the subsidy that state pays to the next block.\n",
+        {
+            {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
+             "The block hash"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ,
+            "",
+            "",
+            {
+                {RPCResult::Type::NUM, "height", "The block height"},
+                {RPCResult::Type::STR_HEX, "record",
+                 "The encoded record, without the header history root"},
+                {RPCResult::Type::STR, "bootstrap_reserve",
+                 "Remaining bootstrap reserve in atoms"},
+                {RPCResult::Type::STR, "tail_subsidy",
+                 "Tail the next block is paid, in atoms"},
+                {RPCResult::Type::STR, "next_bootstrap",
+                 "Bootstrap payment of the next block, in atoms"},
+                {RPCResult::Type::STR, "next_subsidy",
+                 "Subsidy of the next block, in atoms"},
+                {RPCResult::Type::STR, "ema_block_cost",
+                 "Rolling average of block cost"},
+                {RPCResult::Type::NUM, "tail_formula_version",
+                 "1 for the fixed reference, 2 for the moving reference"},
+                {RPCResult::Type::BOOL, "fees_indexed",
+                 "Whether fee floors follow the subsidy index"},
+            }},
+        RPCExamples{HelpExampleCli("getblockmonetarystate", "\"hash\"") +
+                    HelpExampleRpc("getblockmonetarystate", "\"hash\"")},
+        [&](const RPCHelpMan &self, const Config &config,
+            const JSONRPCRequest &request) -> UniValue {
+            const BlockHash hash(ParseHashV(request.params[0], "blockhash"));
+            ChainstateManager &chainman = EnsureAnyChainman(request.context);
+            int height;
+            {
+                LOCK(cs_main);
+                const CBlockIndex *pindex =
+                    chainman.m_blockman.LookupBlockIndex(hash);
+                if (!pindex) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                                       "Block not found");
+                }
+                height = pindex->nHeight;
+            }
+            lotus::v2::MonetaryState monetary;
+            if (!GetV2CommittedMonetaryState(hash, uint64_t(height),
+                                             monetary)) {
+                throw JSONRPCError(RPC_MISC_ERROR,
+                                   "Monetary state is not available");
+            }
+            const lotus::v2::MonetaryProfile &profile =
+                lotus::v2::GetDefaultV2MonetaryProfile();
+            monetary.history_root = lotus::v2::Hash{};
+            const auto record = lotus::v2::EncodeMonetaryState(monetary);
+            const uint64_t bootstrap = lotus::v2::BootstrapPayment(
+                profile, monetary.bootstrap_reserve);
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("height", height);
+            result.pushKV("record", HexStr(Span<const uint8_t>(
+                                        record.data(), record.size())));
+            result.pushKV(
+                "bootstrap_reserve",
+                lotus::v2::MonetaryInteger(
+                    (lotus::v2::MonetaryInteger(uint64_t(
+                         monetary.bootstrap_reserve >> 64))
+                     << 64) +
+                    uint64_t(monetary.bootstrap_reserve))
+                    .str());
+            result.pushKV("tail_subsidy",
+                          strprintf("%u", monetary.tail_subsidy));
+            result.pushKV("next_bootstrap", strprintf("%u", bootstrap));
+            result.pushKV(
+                "next_subsidy",
+                (lotus::v2::MonetaryInteger(bootstrap) + monetary.tail_subsidy)
+                    .str());
+            result.pushKV("ema_block_cost",
+                          strprintf("%u", monetary.ema_block_cost));
+            result.pushKV("tail_formula_version",
+                          lotus::v2::TailFormulaVersion(profile));
+            result.pushKV("fees_indexed",
+                          lotus::v2::UsesSubsidyIndex(profile));
+            return result;
+        },
+    };
+}
+
 static RPCHelpMan getblockstats() {
     const auto ticker = Currency::getTicker();
     return RPCHelpMan{
@@ -3777,6 +3868,7 @@ void RegisterBlockchainRPCCommands(CRPCTable &t) {
         { "blockchain",         getblockcount,                     },
         { "blockchain",         getblockhash,                      },
         { "blockchain",         getblockheader,                    },
+        { "blockchain",         getblockmonetarystate,             },
         { "blockchain",         getblockstats,                     },
         { "blockchain",         getchaintips,                      },
         { "blockchain",         getchaintxstats,                   },
