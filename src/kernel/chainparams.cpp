@@ -97,8 +97,8 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
  *   is symbolic only.
  */
 static constexpr bool V2_GENESIS_IS_PLACEHOLDER = true;
-static constexpr uint64_t MAINNET_GENESIS_NONCE = 223676906;
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 259010196;
+static constexpr uint64_t MAINNET_GENESIS_NONCE = 4449348245;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 14459730932;
 
 static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
                                         const char *v1GenesisHash,
@@ -245,8 +245,11 @@ public:
             ChainParamsConstants::MAINNET_ASSUMED_CHAINSTATE_SIZE;
 
         m_v2_chain_id = V2_MAINNET_CHAIN_ID;
+        m_monetary_network = lotus::v2::MonetaryNetwork::Mainnet;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
+            const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
+                m_monetary_network);
             // 2026-10-19T00:00:00Z
             genesis = CreateLotusV2GenesisBlock(
                 "19/Oct/2026 Chancellor on brink of second Lotus",
@@ -255,8 +258,8 @@ public:
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("00000000dab29e7cb5ca245b4020ca01ab27e97a8b17df9e06e5df"
-                        "282d523d0d"));
+               uint256S("0000000041bbfbd9c5597b149a7400836da058e37d936b3af1ede8"
+                        "63c4296e48"));
         assert(genesis.hashMerkleRoot ==
                uint256S("0bc8e349384b1f9d8ae011f36f4918e506b399660006c67948323c"
                         "4d87a7095f"));
@@ -350,21 +353,24 @@ public:
             ChainParamsConstants::TESTNET_ASSUMED_CHAINSTATE_SIZE;
 
         m_v2_chain_id = V2_TESTNET_CHAIN_ID;
+        m_monetary_network = lotus::v2::MonetaryNetwork::Testnet;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
-            // 2026-10-19T00:00:00Z
+            const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
+                m_monetary_network);
+            // 2026-12-05T00:00:00Z
             genesis = CreateLotusV2GenesisBlock(
-                "19/Oct/2026 testnet: Chancellor on brink of second Lotus",
+                "05/Dec/2026 testnet: Chancellor on brink of second Lotus",
                 "00000000080a6c9633aae9d24b9acda10d7e6b028e7aa714069798d18ca7bad1",
-                1792368000, TESTNET_GENESIS_NONCE, 0x1d00ffff);
+                1796428800, TESTNET_GENESIS_NONCE, 0x1d00ffff);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("00000000847b57404820e16c3f539f35b56a75b8312d7d0f0bafa3"
-                        "f971563873"));
+               uint256S("0000000030a04868258f624f79f4756734059ccadc3c64b4706fd3"
+                        "90168c7923"));
         assert(genesis.hashMerkleRoot ==
-               uint256S("df805417a2dc2a3bc8739271105cc114f328d358956e0de4b7c3ed"
-                        "0daf025cae"));
+               uint256S("115fe6433817c727964e871daefe5d7a4a1ecd3c59c4f8276e8a7c"
+                        "c7e17ab7b9"));
         m_is_placeholder_genesis = V2_GENESIS_IS_PLACEHOLDER;
 
         // Lotus V2 testnet has no DNS seeders or fixed seeds yet.
@@ -454,6 +460,8 @@ public:
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
+            const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
+                m_monetary_network);
             genesis = CreateGenesisBlock(1296688602, 4, 0x207fffff,
                                          lotus::v2::kHeaderVersion, 50 * COIN);
             consensus.hashGenesisBlock = genesis.GetHash();
