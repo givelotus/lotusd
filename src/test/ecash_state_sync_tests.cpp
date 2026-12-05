@@ -6,7 +6,15 @@
 #include <txdb.h>
 #include <boost/test/unit_test.hpp>
 
-BOOST_FIXTURE_TEST_SUITE(ecash_state_sync_tests, TestChain100Setup)
+// Lotus leaves SnapSync and reverse sync off by default; these tests need
+// them on.
+struct EcashStateSyncSetup : TestChain100Setup {
+    EcashStateSyncSetup()
+        : TestChain100Setup(ChainType::REGTEST,
+                            {"-snapsync=1", "-reversesync=1"}) {}
+};
+
+BOOST_FIXTURE_TEST_SUITE(ecash_state_sync_tests, EcashStateSyncSetup)
 
 BOOST_AUTO_TEST_CASE(legacy_state_coin_roundtrip_preserves_arbitrary_scripts) {
     for (size_t size : {size_t(0), size_t(1), size_t(25), size_t(10000)}) {
@@ -336,7 +344,8 @@ BOOST_AUTO_TEST_SUITE_END()
 struct DeferredEcashTreeSetup : TestChain100Setup {
     DeferredEcashTreeSetup()
         : TestChain100Setup(ChainType::REGTEST,
-                            {"-defersnapsynctree=1", "-assumevalid=0",
+                            {"-snapsync=1", "-reversesync=1",
+                             "-defersnapsynctree=1", "-assumevalid=0",
                              "-maxtipage=2147483647"}) {}
 };
 
