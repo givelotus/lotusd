@@ -9,7 +9,7 @@ import http.client
 import ssl
 from pathlib import Path
 
-from interface_http_metrics import parse
+from test_framework.metrics import parse
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, p2p_port, rpc_port
 
@@ -63,7 +63,7 @@ class WebTransportLimitsTest(BitcoinTestFramework):
         body = response.read().decode()
         connection.close()
         assert_equal(response.status, 200)
-        return parse(body)
+        return parse(body)[0]
 
     def total(self, name, **labels):
         return sum(
