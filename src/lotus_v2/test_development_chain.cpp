@@ -719,6 +719,26 @@ void AbsoluteProfileBinding() {
     changed.genesis_work[0] = 3;
     Check(digest != BlockValidationProfileDigest(f.hp, f.op, changed, f.costs),
           "profile digest binds genesis work anchor");
+    // A moving-reference profile binds its shift and its subsidy-index
+    // anchor, so neither can change under an existing chain.
+    auto moving = EasyGenesis;
+    moving.tail_min = moving.tail_max = 0;
+    moving.ref_shift = 3;
+    const auto moving_digest =
+        BlockValidationProfileDigest(f.hp, f.op, moving, f.costs);
+    Check(moving_digest != digest, "profile digest binds the tail formula");
+    changed = moving;
+    changed.ref_shift = 4;
+    Check(moving_digest !=
+              BlockValidationProfileDigest(f.hp, f.op, changed, f.costs),
+          "profile digest binds the reference shift");
+    changed = moving;
+    changed.index_tail = 7;
+    Check(moving_digest !=
+              BlockValidationProfileDigest(f.hp, f.op, changed, f.costs),
+          "profile digest binds the subsidy index anchor");
+    changed = EasyGenesis;
+    changed.genesis_work[0] = 3;
     const auto path = FreshPath();
     std::string error;
     DiskStateStore store;

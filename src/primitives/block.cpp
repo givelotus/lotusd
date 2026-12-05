@@ -556,6 +556,42 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     return true;
 }
 
+// The issuance step this node commits in a block's state root. It follows the
+// parent's reserve, tail, work and cost average only: the block is entered
+// with no transactions and no coinbase claim, so the fee rules of P05 (the
+// byte-fee floor and the burn floor for transactions) are not enforced here.
+// The whole cost is treated as the block's own, which the subsidy index never
+// scales, and the byte-fee index is unused without transactions.
+static lotus::v2::MonetaryState AdvanceCommittedMonetaryState(
+    const lotus::v2::MonetaryState &parent_mon_state,
+    const lotus::v2::MonetaryInteger &work,
+    const lotus::v2::MonetaryInteger &block_cost) {
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    const bool indexed = lotus::v2::UsesSubsidyIndex(profile);
+    lotus::v2::MonetaryFeeContext fee;
+    if (indexed) {
+        fee.byte_fee_index = lotus::v2::SubsidyIndex(profile, parent_mon_state);
+    }
+    const lotus::v2::MonetaryInteger floor =
+        indexed ? lotus::v2::RequiredBlockBurn(block_cost, block_cost,
+                                               parent_mon_state.ema_block_cost,
+                                               fee.byte_fee_index, profile)
+                : lotus::v2::RequiredBlockBurn(
+                      block_cost, parent_mon_state.ema_block_cost, profile);
+    const lotus::v2::MonetaryInteger capped_cost =
+        floor > parent_mon_state.tail_subsidy
+            ? lotus::v2::MonetaryInteger(profile.ema_min)
+            : block_cost;
+    fee.enforce_own_cost = capped_cost;
+    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
+        profile, parent_mon_state, work, {}, /*coinbase_native_outputs=*/0,
+        /*coinbase_native_burn=*/0, /*coinbase_bytes=*/0,
+        /*tx_frame_prefix_bytes=*/0, capped_cost, capped_cost, 0, 0,
+        indexed ? &fee : nullptr);
+    return transition.state;
+}
+
 lotus::v2::MonetaryState
 AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
                                uint32_t nBits,
@@ -575,19 +611,7 @@ AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
             work = 1;
         }
     }
-    const lotus::v2::MonetaryInteger capped_cost =
-        (lotus::v2::RequiredBlockBurn(block_cost,
-                                      parent_mon_state.ema_block_cost,
-                                      lotus::v2::GetDefaultV2MonetaryProfile()) >
-         parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(lotus::v2::GetDefaultV2MonetaryProfile().ema_min)
-            : block_cost;
-    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        lotus::v2::GetDefaultV2MonetaryProfile(), parent_mon_state, work, {},
-        /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
-        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
-        capped_cost);
-    return transition.state;
+    return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
 }
 
 bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
@@ -1662,19 +1686,7 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
         138 + uint64_t(block.vtx.size()) * 64;
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
         envelope_cost, tx_linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
-    const lotus::v2::MonetaryInteger capped_cost =
-        (lotus::v2::RequiredBlockBurn(block_cost,
-                                      parent_mon_state.ema_block_cost,
-                                      lotus::v2::GetDefaultV2MonetaryProfile()) >
-         parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(lotus::v2::GetDefaultV2MonetaryProfile().ema_min)
-            : block_cost;
-    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        lotus::v2::GetDefaultV2MonetaryProfile(), parent_mon_state, work, {},
-        /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
-        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
-        capped_cost);
-    return transition.state;
+    return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
 }
 
 std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,
