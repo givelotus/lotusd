@@ -1209,7 +1209,7 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     dummyHeader.SetBlockTime(tip->GetBlockTime());
     next->next_nBits = GetNextWorkRequired(tip, &dummyHeader, chainparams);
     next->next_subsidy =
-        GetBlockSubsidy(tip->nHeight + 1, *next->consensus_params);
+        GetBlockSubsidy(tip, *next->consensus_params);
 
     next->prev_header_received_time.fill(0);
     const CBlockIndex *prev_idx = tip;
