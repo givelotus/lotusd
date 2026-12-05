@@ -529,6 +529,69 @@ MonetaryOrdinaryTx AccountValidatedOrdinary(
             static_cast<uint16_t>(tokens), explicit_burn};
 }
 
+namespace {
+// The part of an issuance step that the next block inherits. It depends on
+// the parent state, the block's work and its accounting cost, and on nothing a
+// transaction or the coinbase claims.
+MonetaryState StateStep(const MonetaryProfile &profile,
+                        const MonetaryState &parent, const Int &work,
+                        const Int &account_block_cost) {
+    const uint64_t bootstrap =
+        BootstrapPayment(profile, parent.bootstrap_reserve);
+    const MonetaryReserve reserve = parent.bootstrap_reserve - bootstrap;
+    ReferenceWork acc{};
+    uint64_t tail = 0;
+    if (profile.ref_shift == 0) {
+        tail = AbsoluteTail(profile, work);
+    } else {
+        // The block's own work enters the average before it sets the next
+        // tail; that order is what bounds the tail.
+        const Int next = NextReference(
+            profile, ReferenceWorkInteger(parent.ref_work_acc), work);
+        tail = MovingTail(profile, work, next);
+        acc = ReferenceBytes(next);
+    }
+    const uint64_t ema = AsU64(Int(parent.ema_block_cost) -
+        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
+        (account_block_cost >> profile.ema_shift), "next EMA width");
+    // history_root stays zero: only the caller holds the block's history
+    // frontier and must set it. Copying the parent's root would hide a
+    // forgotten update.
+    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc};
+}
+} // namespace
+
+MonetaryState NextMonetaryState(const MonetaryProfile &profile,
+                                const MonetaryState &parent,
+                                const MonetaryInteger &work,
+                                const MonetaryInteger &account_block_cost) {
+    ValidateProfile(profile);
+    ValidateState(profile, parent);
+    Range(work, U256, "work width");
+    Require(work != 0, "zero work");
+    Range(account_block_cost, U128, "account block cost width");
+    Require(parent.tail_subsidy == StateTail(profile, parent),
+            "parent cached tail mismatch");
+    return StateStep(profile, parent, work, account_block_cost);
+}
+
+CoinbaseAllowance CoinbaseAllowanceFor(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    const std::vector<MonetaryOrdinaryTx> &transactions,
+    uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
+    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count,
+    const MonetaryFeeContext *fee) {
+    // A block that claims nothing passes every claim check, so its transition
+    // carries the entitlement and the required underclaim of any coinbase of
+    // this size. Work does not enter either.
+    const MonetaryTransition t = AdvanceMonetary(
+        profile, parent, 1, transactions, 0, 0, coinbase_bytes,
+        tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost,
+        expired_swept_count, 0, fee);
+    return {t.subsidy, t.actual_underclaim, t.required_underclaim,
+            t.actual_underclaim - t.required_underclaim};
+}
+
 MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryState &parent, const MonetaryInteger &work,
     const std::vector<MonetaryOrdinaryTx> &transactions,
@@ -594,7 +657,6 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         std::min({uncapped_bounty, half_fee, raw_burned_fees});
     Int burned_fees = raw_burned_fees - cleaning_crew_bounty;
     const uint64_t bootstrap = BootstrapPayment(profile, parent.bootstrap_reserve);
-    const MonetaryReserve reserve = parent.bootstrap_reserve - bootstrap;
     uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
     Int entitlement = Int(subsidy) + remaining / 2 + cleaning_crew_bounty;
     Range(entitlement, U128, "coinbase entitlement width");
@@ -618,30 +680,15 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             "coinbase explicit burn exceeds outputs");
     Require(coinbase_native_outputs <= entitlement - required, "coinbase overclaim");
     Int underclaim = entitlement - coinbase_native_outputs;
-    ReferenceWork acc{};
-    uint64_t tail = 0;
-    if (profile.ref_shift == 0) {
-        tail = AbsoluteTail(profile, work);
-    } else {
-        // The block's own work enters the average before it sets the next
-        // tail; that order is what bounds the tail.
-        const Int next = NextReference(
-            profile, ReferenceWorkInteger(parent.ref_work_acc), work);
-        tail = MovingTail(profile, work, next);
-        acc = ReferenceBytes(next);
-    }
-    uint64_t ema = AsU64(Int(parent.ema_block_cost) -
-        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
-        (account_block_cost >> profile.ema_shift), "next EMA width");
+    const MonetaryState next_state =
+        StateStep(profile, parent, work, account_block_cost);
     explicit_burns.insert(explicit_burns.begin(), coinbase_native_burn);
     Int explicit_burn = Sum(explicit_burns, U128, "total explicit burn width");
     Int burned_total =
         token_burn + burned_fees + explicit_burn + expired_burned_atoms;
     Int delta = Int(subsidy) - token_burn - burned_fees - underclaim -
                 explicit_burn - expired_burned_atoms;
-    // history_root stays zero: only the caller holds the block's history frontier
-    // and must set it. Copying the parent's root would hide a forgotten update.
-    return {{reserve, tail, WorkBytes(work), ema, Hash{}, acc},
+    return {next_state,
             bootstrap,
             subsidy,
             fee,
