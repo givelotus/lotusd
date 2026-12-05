@@ -1650,7 +1650,7 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     // not that of the fixture's first block.
     const Amount fanout_in =
         GetBlockSubsidy(WITH_LOCK(cs_main,
-                                  return m_node.chainman->ActiveHeight() + 1),
+                                  return m_node.chainman->ActiveTip()),
                         m_node.chainman->GetConsensus()) /
         int64_t(kFanouts);
     lotus::v2::Output funding_output;
