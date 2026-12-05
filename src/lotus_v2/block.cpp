@@ -294,6 +294,8 @@ namespace {
         uint64_t frames;
         MonetaryInteger work;
         MonetaryInteger envelope;
+        // Envelope of the coinbase-only block (P05 own cost).
+        MonetaryInteger own_envelope;
         const std::vector<uint64_t> *transaction_bytes = nullptr;
         const std::vector<IdentityDigests> *transaction_identities = nullptr;
     };
@@ -358,6 +360,27 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
     MonetaryInteger coinbase_native_burn = 0;
     uint64_t coinbase_bytes = 0;
     std::vector<uint64_t> account_linear, enforce_linear;
+    // P05: a profile that uses the subsidy index prices byte fees by the
+    // index COINBASE_MATURITY back and needs the full cost accounting.
+    const bool indexed = UsesSubsidyIndex(monetary_profile);
+    FeeIndex byte_fee_index;
+    if (indexed) {
+        if (complete == nullptr) {
+            error = "subsidy index requires complete block accounting";
+            rollback(error);
+            return false;
+        }
+        try {
+            byte_fee_index = ByteFeeIndex(
+                monetary_profile, undo.prior_monetary, parent.header.height,
+                profile.coinbase_maturity,
+                parent.fee_index_state ? &*parent.fee_index_state : nullptr);
+        } catch (const std::invalid_argument &failure) {
+            error = failure.what();
+            rollback(error);
+            return false;
+        }
+    }
     for (size_t index = 0; index < transactions.size(); ++index) {
         const Transaction &tx = transactions[index];
         const uint64_t *pre_bytes =
@@ -488,7 +511,8 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
         try {
             accounted.push_back(AccountValidatedOrdinary(
                 tx, effects, profile.transaction, monetary_profile,
-                &effects.serialized_bytes));
+                &effects.serialized_bytes,
+                indexed ? &byte_fee_index : nullptr));
         } catch (const std::invalid_argument &failure) {
             error = failure.what();
             rollback(error);
@@ -508,12 +532,20 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
                 ? WideToInteger(invocation_cost)
                 : BlockEffectiveCost(complete->envelope, enforce_linear,
                                      monetary_profile);
+        MonetaryFeeContext fee;
+        if (indexed) {
+            if (enforce_linear.empty() || !IsCoinbaseTransaction(transactions[0]))
+                throw std::invalid_argument("coinbase cost missing");
+            fee.enforce_own_cost = BlockEffectiveCost(
+                complete->own_envelope, {enforce_linear[0]}, monetary_profile);
+            fee.byte_fee_index = byte_fee_index;
+        }
         transition = AdvanceMonetary(
             monetary_profile, undo.prior_monetary,
             complete == nullptr ? WorkOf(monetary.prev_work) : complete->work,
             accounted, coinbase_native_outputs, coinbase_native_burn,
             coinbase_bytes, complete == nullptr ? 0 : complete->frames,
-            account_cost, enforce_cost);
+            account_cost, enforce_cost, 0, 0, indexed ? &fee : nullptr);
     } catch (const std::invalid_argument &failure) {
         error = failure.what();
         rollback(error);
@@ -635,6 +667,10 @@ bool ConnectCompleteBlock(const std::vector<uint8_t> &wire,
             child_work,
             AuthenticatedEnvelopeCost(frames, block.transactions.size(),
                                       cost_profile),
+            AuthenticatedEnvelopeCost(block.frame_prefix_bytes.empty()
+                                          ? 0
+                                          : block.frame_prefix_bytes[0],
+                                      1, cost_profile),
             &block.transaction_bytes,
             &block.transaction_identities};
         if (!ConnectBlockImpl(block.transactions, parent, ordinary_profile,
