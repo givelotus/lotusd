@@ -348,6 +348,33 @@ bool ImportV2BlockStateCoinsAndMonetary(
 lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     const CBlock &block,
     const lotus::v2::MonetaryState &parent_mon_state);
+/**
+ * Cost of a block in this node's cost schedule: every transaction's size plus
+ * 64 per input and output, and an envelope of 138 plus 64 per transaction.
+ * own is the cost of the same block with its coinbase alone, the part the
+ * subsidy index never scales.
+ */
+struct V2BlockCost {
+    lotus::v2::MonetaryInteger block;
+    lotus::v2::MonetaryInteger own;
+    uint64_t coinbase_bytes{0};
+};
+V2BlockCost ComputeV2BlockCost(const CBlock &block);
+/** A transaction's linear cost in the same schedule. */
+uint64_t V2TransactionLinearCost(const CTransaction &tx);
+/** Per-block work of a compact target, as the monetary state records it. */
+lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
+/**
+ * True when the active profile pays by the committed monetary state (tail
+ * formula version 2). The development profile keeps the inherited schedule.
+ */
+bool V2IssuanceGovernsCoinbase();
+/**
+ * Monetary state committed by the block with this hash at this height; the
+ * initial state for genesis. False when this node does not hold it.
+ */
+bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
+                                 lotus::v2::MonetaryState &monetary_out);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>
