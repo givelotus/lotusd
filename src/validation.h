@@ -31,6 +31,7 @@
 #include <node/blockprefetch.h>
 #include <lotus_v2/deferred_checks.h>
 #include <lotus_v2/header_history.h>
+#include <lotus_v2/monetary.h>
 #include <node/blockstorage.h>
 #include <policy/packages.h>
 #include <script/script_error.h>
@@ -164,6 +165,49 @@ public:
 };
 
 Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
+/**
+ * Subsidy of the block built on pindexPrev. On a profile that pays by the
+ * committed monetary state this is the bootstrap payment plus the tail of the
+ * parent's state (zero if this node does not hold that state); otherwise the
+ * inherited schedule by height.
+ */
+Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
+                       const Consensus::Params &consensusParams);
+
+/** What block-level issuance rules need to know about one ordinary transaction. */
+lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
+                                                   Amount txfee);
+
+
+
+struct V2IssuanceResult {
+    //! False on a profile that keeps the inherited subsidy schedule.
+    bool applies{false};
+    //! The block breaks a consensus rule; reject_reason names it.
+    bool invalid{false};
+    //! This node lacks the state to judge the block; the block is not invalid.
+    bool local_fault{false};
+    std::string reject_reason;
+    std::string debug;
+    Amount subsidy{Amount::zero()};
+};
+/**
+ * Issuance and fee rules of a profile that pays by the committed monetary
+ * state: every ordinary transaction pays the byte-fee floor (indexed where the
+ * profile indexes it) and its token-output burn, half of the remaining fees
+ * burn, and the coinbase claims no more than the subsidy of the parent state
+ * plus the unburned fees, less the block's required underclaim.
+ *
+ * known_parent supplies the parent state when the caller already holds it.
+ * With require_fee_ancestor false, a missing byte-fee ancestor state disables
+ * the byte-fee floor instead of failing.
+ */
+V2IssuanceResult CheckV2BlockIssuance(
+    const CBlock &block, const CBlockIndex *pindexPrev,
+    const lotus::v2::MonetaryState *known_parent,
+    const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
+    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms,
+    bool require_fee_ancestor);
 
 bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
