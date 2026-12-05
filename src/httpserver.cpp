@@ -3099,8 +3099,11 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             conn.proxy_tls = proxied->client_tls;
         }
 
-        // The peer speaking HTTP: a proxy we trust, or anyone else.
-        conn.from_trusted_proxy = conn.tcp_peer_trusted;
+        // The peer speaking HTTP (after any PROXY header): a proxy we trust,
+        // or anyone else. Re-evaluate after conn.peer may have been replaced
+        // by the forwarded client address so an untrusted client behind an L4
+        // proxy cannot spoof X-Forwarded-* headers.
+        conn.from_trusted_proxy = IsTrustedProxy(conn.peer);
 
         if (p2p_port && !plain_prefetched) {
             // Raw P2P (the network magic) is not ours: it is classified
