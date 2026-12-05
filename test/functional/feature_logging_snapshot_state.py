@@ -78,7 +78,7 @@ class SnapshotStateLoggingTest(BitcoinTestFramework):
         assert_equal(removing["directory"], str(staging))
         assert_equal(
             removing["message"],
-            f"Removing leveldb dir at {staging}",
+            f"Removing chainstate database at {staging}",
         )
         assert "snapshot_cleanup_base_hash_missing" not in events
         for row in (detected, switching, removing):
