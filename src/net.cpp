@@ -700,11 +700,7 @@ CNode *CConnman::ConnectNode(CAddress addrConnect, const char *pszDest,
     std::unique_ptr<i2p::sam::Session> i2p_transient_session;
 
     if (addrConnect.IsValid()) {
-        const Network proxy_network{addrConnect.IsIPv4() ? NET_IPV4
-                                    : addrConnect.IsIPv6()
-                                        ? NET_IPV6
-                                        : addrConnect.GetNetwork()};
-        const bool use_proxy{GetProxy(proxy_network, proxy)};
+        const bool use_proxy{GetProxy(addrConnect.GetNetwork(), proxy)};
         bool proxyConnectionFailed = false;
 
         if (addrConnect.GetNetwork() == NET_I2P && use_proxy) {
