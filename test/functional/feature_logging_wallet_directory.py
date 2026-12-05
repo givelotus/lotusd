@@ -6,6 +6,8 @@
 
 import json
 import os
+import tempfile
+from pathlib import Path
 
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal
@@ -23,21 +25,22 @@ class WalletDirectoryLoggingTest(BitcoinTestFramework):
             raise SkipTest("This permission control needs a non-root POSIX process")
         node = self.nodes[0]
         self.stop_node(0)
-        directory = node.chain_path.resolve() / "owned-wallet-dir"
-        directory.mkdir()
-        blocked = directory / "blocked"
-        blocked.mkdir()
-        self.start_node(0, ["-logformat=json", f"-walletdir={directory}"])
-        assert_equal(node.listwalletdir(), {"wallets": []})
-        blocked.chmod(0)
-        try:
-            # A directory scan failure remains nonfatal and returns no wallet;
-            # no wallet files, keys or database records are fabricated.
+        with tempfile.TemporaryDirectory(prefix="wdir-") as tmp_wallet_dir:
+            directory = Path(tmp_wallet_dir).resolve() / "owned"
+            directory.mkdir()
+            blocked = directory / "blocked"
+            blocked.mkdir()
+            self.start_node(0, ["-logformat=json", f"-walletdir={directory}"])
             assert_equal(node.listwalletdir(), {"wallets": []})
-        finally:
-            blocked.chmod(0o700)
-        assert_equal(node.getblockcount(), 0)
-        self.stop_node(0)
+            blocked.chmod(0)
+            try:
+                # A directory scan failure remains nonfatal and returns no wallet;
+                # no wallet files, keys or database records are fabricated.
+                assert_equal(node.listwalletdir(), {"wallets": []})
+            finally:
+                blocked.chmod(0o700)
+            assert_equal(node.getblockcount(), 0)
+            self.stop_node(0)
         rows = [
             json.loads(line)
             for line in node.debug_log_path.read_text().splitlines()
