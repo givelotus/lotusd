@@ -5,6 +5,7 @@
 #ifndef CHRONIK_NATIVE_GROUPS_SCRIPT_H
 #define CHRONIK_NATIVE_GROUPS_SCRIPT_H
 
+#include <chronik/native/codec/script_compress.h>
 #include <chronik/native/extension.h>
 #include <chronik/native/store.h>
 
@@ -18,7 +19,8 @@ namespace chronik::native::groups {
 class ScriptGroup final : public GroupDef {
 public:
     /** `sha256` hashes members for the scripthash index. */
-    explicit ScriptGroup(Sha256Fn sha256);
+    explicit ScriptGroup(Sha256Fn sha256,
+                         IsFullyValidPubKeyFn is_fully_valid_pubkey = {});
 
     std::string_view Name() const override { return "ScriptGroup"; }
     /** Spent coins' scripts; stops at the first input without coin. */
@@ -37,6 +39,7 @@ public:
 
 private:
     Sha256Fn m_sha256;
+    IsFullyValidPubKeyFn m_is_fully_valid_pubkey;
 };
 
 } // namespace chronik::native::groups

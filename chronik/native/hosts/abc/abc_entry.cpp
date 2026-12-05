@@ -202,6 +202,9 @@ ParseChronikParams(const ArgsManager &args, const Config &config, bool fWipe) {
         }
         return native::Bytes(pubkey.begin(), pubkey.end());
     };
+    out.indexer.is_fully_valid_pubkey = [](native::ByteView pk) -> bool {
+        return CPubKey(Span{pk.data(), pk.size()}).IsFullyValid();
+    };
     out.hosts = args.IsArgSet("-chronikbind") ? args.GetArgs("-chronikbind")
                                               : DEFAULT_BINDS;
     out.default_port = BaseParams().ChronikPort();
