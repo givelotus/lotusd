@@ -140,10 +140,17 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
             parsed.script_variant = ParseScriptVariant(
                 sub.script().script_type(), StrBytes(sub.script().payload()));
             break;
-        case proto::WsSub::kTokenId:
+        case proto::WsSub::kTokenId: {
             parsed.kind = SubKind::TokenId;
-            parsed.token_id = token::TokenId{ParseBeHash(sub.token_id().token_id())};
+            const token::TokenId token_id{
+                ParseBeHash(sub.token_id().token_id())};
+            if (token_id == token::TokenId{}) {
+                throw ChronikError("400: Invalid Token ID " +
+                                   token_id.ToString());
+            }
+            parsed.token_id = token_id;
             break;
+        }
         case proto::WsSub::kLokadId:
             parsed.kind = SubKind::LokadId;
             parsed.lokad_id = ParseLokadId(StrBytes(sub.lokad_id().lokad_id()));
