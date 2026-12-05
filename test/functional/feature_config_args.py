@@ -79,7 +79,14 @@ class ConfArgsTest(BitcoinTestFramework):
             conf.write("acceptnonstdtxn=1\n")
         self.nodes[0].assert_start_raises_init_error(
             extra_args=[f"-conf={main_conf_file_path}", "-allowignoredconf"],
-            expected_msg="Error: acceptnonstdtxn is not currently supported for main chain",
+            # Mainnet has not launched, so a node refuses to start on it before
+            # it looks at any other option.
+            expected_msg=(
+                "Error: Lotus mainnet has not launched. Its genesis block and"
+                " consensus parameters are not final, so this node does not"
+                " start on mainnet. Use -testnet for the public test network"
+                " or -regtest for local testing."
+            ),
         )
 
         with open(inc_conf_file_path, "w", encoding="utf-8") as conf:
