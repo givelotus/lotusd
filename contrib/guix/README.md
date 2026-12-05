@@ -57,10 +57,17 @@ and examples](#common-guix-build-invocation-patterns-and-examples) section below
 before starting a build. For a full list of customization options, see the
 [recognized environment variables][env-vars-list] section.*
 
-To build Bitcoin ABC reproducibly with all default options, invoke the
-following from the top of a clean repository:
+To build Lotusd reproducibly with the local RPC wallet, provide the prebuilt
+Node PWA tarball and its SHA-256 checksum. The TeamCity wrapper packages the
+exact source revision in `contrib/teamcity/node-pwa-revision`, or accepts a
+checksum-verified bundle produced by a preceding packaging job. Keep the
+archive outside the source checkout because `guix-clean` deletes untracked files.
+
+From the top of a clean repository:
 
 ```sh
+export WALLET_PWA_BUNDLE=/absolute/path/to/node-pwa-0.1.0.tar.gz
+export WALLET_PWA_BUNDLE_SHA256=<verified-sha256>
 ./contrib/guix/guix-build
 ```
 
