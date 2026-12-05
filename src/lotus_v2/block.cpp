@@ -15,6 +15,7 @@ namespace {
     bool SameMonetary(const MonetaryState &a, const MonetaryState &b) {
         return a.bootstrap_reserve == b.bootstrap_reserve &&
                a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
+               a.ref_work_acc == b.ref_work_acc &&
                a.ema_block_cost == b.ema_block_cost;
     }
 
@@ -601,7 +602,7 @@ bool ConnectCompleteBlock(const std::vector<uint8_t> &wire,
         return false;
     }
     try {
-        if (parent.monetary.tail_subsidy != AbsoluteTail(monetary_profile, parent_work)) {
+        if (parent.monetary.tail_subsidy != StateTail(monetary_profile, parent.monetary)) {
             error = "parent cached tail mismatch";
             return false;
         }

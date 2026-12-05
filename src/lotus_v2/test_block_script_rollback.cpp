@@ -123,7 +123,7 @@ struct World {
 struct ParentBytes {
     std::vector<std::vector<uint8_t>> coins;
     Hash utxo{};
-    std::array<uint8_t, 56> monetary{};
+    MonetaryBytes monetary{};
     Hash state{};
 };
 
