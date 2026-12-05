@@ -2,12 +2,12 @@
 # Maintainer: Josh Ellithorpe <quest@mac.com>
 
 pkgname=lotusd
-pkgver=12.7.2
+pkgver=12.8.2
 pkgrel=1
 pkgdesc="Lotus with lotusd, lotus-tx, lotus-seeder and lotus-cli"
 arch=('x86_64')
 url="https://givelotus.org"
-depends=('boost-libs' 'openssl' 'nng' 'utf8proc' 'sqlite' 'jemalloc')
+depends=('boost-libs' 'openssl' 'nng' 'utf8proc' 'sqlite' 'zstd' 'jemalloc')
 makedepends=('protobuf' 'flatbuffers' 'rustup' 'clang' 'curl' 'cmake' 'ninja' 'boost' 'python313' 'help2man')
 license=('MIT')
 source=(https://github.com/givelotus/lotus/releases/download/v$pkgver/lotus-v$pkgver-source.tar.gz)
