@@ -217,15 +217,16 @@ BOOST_AUTO_TEST_CASE(rings_prepared_and_reused) {
     BOOST_CHECK_EQUAL(reg.NumRings(), 2U);
     // Short-lived threads one after the other: each gets a ring at start
     // (as util::ThreadRename does), and exited threads' rings are reused.
-    SetThreadRegistry(&reg);
+    // Exercise only this registry. Installing a process-global thread registry
+    // here also enrolls unrelated workers (including the drain thread itself
+    // and test fixture workers), making the two-ring bound scheduling-dependent.
     for (int i = 0; i < 10; ++i) {
         std::thread{[&] {
-            PrepareThisThread();
+            reg.PrepareThisThread();
             h.Record(1);
         }}.join();
         reg.Drain();
     }
-    SetThreadRegistry(nullptr);
     reg.Stop();
     BOOST_CHECK_LE(reg.NumRings(), 2U);
     BOOST_CHECK(reg.Render().find("\nx_count 10\n") != std::string::npos);
