@@ -13,7 +13,11 @@ class NativeSendTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.extra_args = [["-coinbaseversion=7", "-gbtwithoutpeers=1"]]
+        # Native VM costs are not legacy-interpreter sigchecks. Even an
+        # extreme legacy sigcheck multiplier must leave native vsize at wire size.
+        self.extra_args = [[
+            "-coinbaseversion=7", "-gbtwithoutpeers=1", "-bytespersigcheck=10000"
+        ]]
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -61,11 +65,15 @@ class NativeSendTest(BitcoinTestFramework):
         decoded = node.decodepsbt(prepared["psbt"])
         assert_equal(decoded["psbt_version"], 0x4C560001)
         assert_equal(node.getrawmempool(), [])
+        assert_equal(len(decoded["inputs"]), 1)
         assert_equal(node.finalizepsbt(prepared["psbt"])["complete"], False)
         signed = wallet.walletprocesspsbt(prepared["psbt"], True, "DEFAULT")
         assert_equal(signed["complete"], True)
         finalized = node.finalizepsbt(signed["psbt"])
         assert_equal(finalized["complete"], True)
+        accepted = node.testmempoolaccept([finalized["hex"]])[0]
+        assert_equal(accepted["allowed"], True)
+        assert_equal(accepted["size"], len(bytes.fromhex(finalized["hex"])))
         txid = node.sendrawtransaction(finalized["hex"])
         assert_equal(txid, decoded["tx"]["txid"])
         assert_equal(node.getrawmempool(), [txid])
@@ -75,6 +83,9 @@ class NativeSendTest(BitcoinTestFramework):
         assert_equal(recipient.getreceivedbyaddress(dest), Decimal("1"))
         assert_equal(wallet.gettransaction(txid)["confirmations"], 1)
         assert_equal(-wallet.gettransaction(txid)["fee"], prepared["fee"])
+        assert_raises_rpc_error(
+            -4, "coin is unavailable in trusted state", wallet.walletprocesspsbt, prepared["psbt"], True, "DEFAULT"
+        )
 
         self.log.info("Subtract-fee uses the exact reviewed signed size and native change")
         dest2 = recipient.getnewaddress("subtract", "native")
@@ -85,6 +96,24 @@ class NativeSendTest(BitcoinTestFramework):
         node.rpc.generatetoaddress(1, address)
         assert_equal(recipient.getreceivedbyaddress(dest2), Decimal("2") - prepared2["fee"])
         assert_equal(-wallet.gettransaction(txid2)["fee"], prepared2["fee"])
+
+        self.log.info("Multiple confirmed inputs and recipients conserve exact reviewed value")
+        dest3 = recipient.getnewaddress("multi a", "native")
+        dest4 = recipient.getnewaddress("multi b", "native")
+        multi = wallet.walletcreatefundednativepsbt([{dest3: 4000}, {dest4: 2000}])
+        assert len(node.decodepsbt(multi["psbt"])["inputs"]) >= 2
+        assert multi["fee"] > 0
+        multisigned = wallet.walletprocesspsbt(multi["psbt"], True, "DEFAULT")
+        assert_equal(multisigned["complete"], True)
+        multiraw = node.finalizepsbt(multisigned["psbt"])["hex"]
+        accepted_multi = node.testmempoolaccept([multiraw])[0]
+        assert_equal(accepted_multi["allowed"], True)
+        assert_equal(accepted_multi["size"], len(bytes.fromhex(multiraw)))
+        multix = node.sendrawtransaction(multiraw)
+        node.rpc.generatetoaddress(1, address)
+        assert_equal(-wallet.gettransaction(multix)["fee"], multi["fee"])
+        assert_equal(recipient.getreceivedbyaddress(dest3), Decimal("4000"))
+        assert_equal(recipient.getreceivedbyaddress(dest4), Decimal("2000"))
 
         self.log.info("Locked wallet can review but cannot sign")
         node.createwallet("locked", passphrase="local test")
