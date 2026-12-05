@@ -49,6 +49,11 @@ struct IndexerParams {
      * the scripthash reindex, Rust decompress_script). Optional.
      */
     DecompressPubKeyFn decompress_pubkey;
+    /**
+     * EC point validation for uncompressed P2PK scripts (mirrors
+     * CPubKey::IsFullyValid in compressor.cpp). Optional.
+     */
+    IsFullyValidPubKeyFn is_fully_valid_pubkey;
     /** Immutable observer after successful writer commit. Called under the
      * existing writer lock: must be atomic-only/noexcept and acquire no locks. */
     std::function<void(int32_t)> observe_indexed_height;
