@@ -2152,7 +2152,7 @@ void Processor::updatedBlockTip() {
     if (activeTip && IsTreasuryActivated(chainman.GetConsensus(), activeTip) &&
         gArgs.IsArgSet("-avalanchetreasuryaddress")) {
         const Amount nextBlockSubsidy =
-            GetBlockSubsidy(activeTip->nHeight + 1, chainman.GetConsensus());
+            GetBlockSubsidy(activeTip, chainman.GetConsensus());
         registerDefaultTreasuryContender(activeTip, nextBlockSubsidy);
     }
 }
