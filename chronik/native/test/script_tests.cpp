@@ -406,4 +406,51 @@ BOOST_AUTO_TEST_CASE(test_pubkey_variant_doc) {
             .error() == DataError::InvalidLengthMulti({33, 65}, 66));
 }
 
+// Lotus Taproot outputs, matching the Rust bitcoinsuite_core P2TR variant of
+// Lotus 12.7.2.
+BOOST_AUTO_TEST_CASE(lotus_p2tr_variant) {
+    const Bytes commitment =
+        Hex("0200112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    const Script key_only = Script::P2tr(commitment);
+    BOOST_CHECK_EQUAL(key_only.Hex(),
+                      "6251210200112233445566778899aabbccddeeff0011223344556677"
+                      "8899aabbccddeeff");
+    BOOST_CHECK(key_only.Variant() ==
+                (ScriptVariant{ScriptType::P2TR, commitment}));
+    BOOST_CHECK(key_only.Variant().ToScript() == key_only);
+    BOOST_CHECK_EQUAL(key_only.Variant().ToString(),
+                      "p2tr(0200112233445566778899aabbccddeeff0011223344556677"
+                      "8899aabbccddeeff)");
+
+    const Bytes state = Repeat(7, 32);
+    const Script with_state = Script::P2tr(commitment, state);
+    Bytes payload = commitment;
+    payload.insert(payload.end(), state.begin(), state.end());
+    BOOST_CHECK(with_state.Variant() ==
+                (ScriptVariant{ScriptType::P2TR, payload}));
+    BOOST_CHECK(with_state.Variant().ToScript() == with_state);
+    BOOST_CHECK_EQUAL(with_state.Variant().ToString(),
+                      "p2tr(0200112233445566778899aabbccddeeff0011223344556677"
+                      "8899aabbccddeeff, 07070707070707070707070707070707070707"
+                      "07070707070707070707070707)");
+
+    // Not a valid commitment prefix, or a malformed state: Other.
+    Bytes bad = key_only.bytecode();
+    bad[3] = 0x04;
+    BOOST_CHECK(Script(bad).Variant().type == ScriptType::Other);
+    Bytes bad_state = with_state.bytecode();
+    bad_state[3 + 33] = 31;
+    BOOST_CHECK(Script(bad_state).Variant().type == ScriptType::Other);
+
+    BOOST_CHECK(ParseScriptType("p2tr").value() == ScriptType::P2TR);
+    BOOST_CHECK(ScriptVariant::FromTypeAndPayload(ScriptType::P2TR, commitment)
+                    .value() == (ScriptVariant{ScriptType::P2TR, commitment}));
+    BOOST_CHECK(
+        ScriptVariant::FromTypeAndPayload(ScriptType::P2TR, payload).value() ==
+        (ScriptVariant{ScriptType::P2TR, payload}));
+    BOOST_CHECK(!ScriptVariant::FromTypeAndPayload(ScriptType::P2TR,
+                                                   Repeat(2, 20)));
+    BOOST_CHECK_EQUAL(Script(Hex("62")).ToString(), "OP_SCRIPTTYPE");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

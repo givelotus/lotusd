@@ -55,7 +55,8 @@ std::optional<std::string_view> OpcodeNumberToName(uint8_t opcode) {
     case 0x61:
         return "OP_NOP";
     case 0x62:
-        return "OP_VER";
+        // Lotus: identifies a script type in a scriptPubKey (Taproot).
+        return "OP_SCRIPTTYPE";
     case 0x63:
         return "OP_IF";
     case 0x64:
