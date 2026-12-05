@@ -2150,6 +2150,23 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // CPFP'd when entering the mempool, we do not have a DoS-resistant method
     // of ensuring the tx remains bumped. For example, the fee-bumping child
     // could disappear due to a replacement.
+    // On a profile whose fee floors follow the subsidy index, a transaction
+    // must pay what the next block's rules ask of it. The floor is consensus
+    // for the block that includes it, so nothing bypasses it and a fee delta
+    // does not count toward it.
+    try {
+        const std::optional<Amount> indexed_fee = V2IndexedRelayFee(
+            *ws.m_ptx, m_active_chainstate.m_chain.Tip());
+        if (indexed_fee && ws.m_base_fees < *indexed_fee) {
+            return state.Invalid(
+                TxValidationResult::TX_MEMPOOL_POLICY,
+                "indexed fee floor not met",
+                strprintf("%d < %d", ws.m_base_fees, *indexed_fee));
+        }
+    } catch (const std::runtime_error &failure) {
+        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                             "indexed fee floor unavailable", failure.what());
+    }
     if (!bypass_limits &&
         ws.m_modified_fees <
             m_pool.m_opts.min_relay_feerate.GetFee(ws.m_ptx->GetTotalSize())) {
@@ -3750,6 +3767,15 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
              ws.m_base_fees > limits.max_fee)) {
             continue;
         }
+        try {
+            const std::optional<Amount> indexed_fee =
+                V2IndexedRelayFee(*tx, m_active_chainstate.m_chain.Tip());
+            if (indexed_fee && ws.m_base_fees < *indexed_fee) {
+                continue;
+            }
+        } catch (const std::runtime_error &) {
+            continue;
+        }
         auto &spent = checks[i].spent_outputs;
         spent.reserve(ws.m_resolved_inputs.size());
         for (const auto &coin : ws.m_resolved_inputs) {
@@ -4407,6 +4433,57 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
     }
     return {outputs + txfee / SATOSHI, outputs, ::GetSerializeSize(tx),
             token_outputs, burn};
+}
+
+std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
+                                        const CBlockIndex *tip) {
+    size_t token_outputs = 0;
+    for (const CTxOut &out : tx.vout) {
+        token_outputs += (out.nFlags & 0x01) != 0;
+    }
+    return V2IndexedRelayFee(tx.vin.size(), tx.vout.size(), token_outputs,
+                             ::GetSerializeSize(tx), tip);
+}
+
+std::optional<Amount> V2IndexedRelayFee(size_t inputs, size_t outputs,
+                                        size_t token_outputs,
+                                        uint64_t wire_bytes,
+                                        const CBlockIndex *tip) {
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    if (!lotus::v2::UsesSubsidyIndex(profile)) {
+        return std::nullopt;
+    }
+    if (tip == nullptr) {
+        throw std::runtime_error("no chain tip to price fees from");
+    }
+    lotus::v2::MonetaryState parent, ancestor_state;
+    const uint64_t ancestor_height = lotus::v2::FeeIndexAncestorHeight(
+        uint64_t(tip->nHeight) + 1, COINBASE_MATURITY);
+    const CBlockIndex *ancestor = tip->GetAncestor(int(ancestor_height));
+    if (!GetV2CommittedMonetaryState(tip->GetBlockHash(),
+                                     uint64_t(tip->nHeight), parent) ||
+        ancestor == nullptr ||
+        !GetV2CommittedMonetaryState(ancestor->GetBlockHash(), ancestor_height,
+                                     ancestor_state)) {
+        throw std::runtime_error("monetary state to price fees is unavailable");
+    }
+    try {
+        const lotus::v2::FeeQuote quote = lotus::v2::RecommendedFee(
+            profile,
+            lotus::v2::TransactionEffectiveCost(
+                wire_bytes + uint64_t(inputs * 64 + outputs * 64), profile),
+            /*base_cost=*/0, parent.ema_block_cost,
+            lotus::v2::SubsidyIndex(profile, parent),
+            lotus::v2::SubsidyIndex(profile, ancestor_state), wire_bytes,
+            uint16_t(std::min<size_t>(token_outputs, UINT16_MAX)));
+        if (quote.fee > MAX_MONEY / SATOSHI) {
+            return MAX_MONEY;
+        }
+        return quote.fee.convert_to<int64_t>() * SATOSHI;
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
 }
 
 V2IssuanceResult CheckV2BlockIssuance(
