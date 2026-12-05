@@ -110,6 +110,9 @@ public:
     static Script P2sh(const ShaRmd160 &hash);
     /** pubkey: 33 bytes */
     static Script P2pk(ByteView pubkey);
+    /** Lotus Pay-to-Taproot:
+     * `OP_SCRIPTTYPE OP_1 <33-byte commitment> [<32-byte state>]` */
+    static Script P2tr(ByteView commitment, ByteView state = {});
     /** pubkey: 65 bytes */
     static Script P2pkUncompressed(ByteView pubkey);
 
@@ -148,16 +151,17 @@ private:
     Bytes bytes_;
 };
 
-enum class ScriptType { P2PKH, P2SH, P2PK, Other };
+enum class ScriptType { P2PKH, P2SH, P2PK, P2TR, Other };
 
-/** Parse "p2pkh", "p2sh", "p2pk", "other". */
+/** Parse "p2pkh", "p2sh", "p2pk", "p2tr", "other". */
 Result<ScriptType, std::string> ParseScriptType(std::string_view s);
 
 /** Classified script (bitcoinsuite_core::script::ScriptVariant). */
 class ScriptVariant {
 public:
     ScriptType type = ScriptType::Other;
-    /** P2PKH/P2SH: 20-byte hash; P2PK: 33/65-byte pubkey; Other: script */
+    /** P2PKH/P2SH: 20-byte hash; P2PK: 33/65-byte pubkey; P2TR: 33-byte
+     * commitment, optionally followed by the 32-byte state; Other: script */
     Bytes payload;
 
     static Result<ScriptVariant, DataError>

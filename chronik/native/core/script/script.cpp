@@ -341,6 +341,20 @@ Script Script::P2pkUncompressed(ByteView pubkey) {
     return script.Freeze();
 }
 
+Script Script::P2tr(ByteView commitment, ByteView state) {
+    ScriptMut script;
+    script.PutOpcodes({OP_SCRIPTTYPE, OP_1});
+    const uint8_t commitment_size = uint8_t(commitment.size());
+    script.PutBytecode(ByteView(&commitment_size, 1));
+    script.PutBytecode(commitment);
+    if (!state.empty()) {
+        const uint8_t state_size = uint8_t(state.size());
+        script.PutBytecode(ByteView(&state_size, 1));
+        script.PutBytecode(state);
+    }
+    return script.Freeze();
+}
+
 bool Script::IsOpReturn() const {
     return !bytecode_.empty() && bytecode_[0] == OP_RETURN.n;
 }
@@ -367,6 +381,18 @@ ScriptVariant Script::Variant() const {
         b[66] == OP_CHECKSIG.n && b[1] == 0x04) {
         return ScriptVariant{ScriptType::P2PK,
                              Bytes(b.begin() + 1, b.begin() + 66)};
+    }
+    // Lotus Taproot: OP_SCRIPTTYPE OP_1 <33-byte commitment> [<32-byte state>]
+    if ((n == 3 + PUBKEY_SIZE || n == 3 + PUBKEY_SIZE + 1 + 32) &&
+        b[0] == OP_SCRIPTTYPE.n && b[1] == OP_1.n && b[2] == PUBKEY_SIZE &&
+        (b[3] == 0x02 || b[3] == 0x03) &&
+        (n == 3 + PUBKEY_SIZE || b[3 + PUBKEY_SIZE] == 32)) {
+        Bytes payload(b.begin() + 3, b.begin() + 3 + PUBKEY_SIZE);
+        if (n > 3 + PUBKEY_SIZE) {
+            payload.insert(payload.end(), b.begin() + 3 + PUBKEY_SIZE + 1,
+                           b.end());
+        }
+        return ScriptVariant{ScriptType::P2TR, std::move(payload)};
     }
     return ScriptVariant{ScriptType::Other, b};
 }
@@ -440,6 +466,9 @@ Result<ScriptType, std::string> ParseScriptType(std::string_view s) {
     if (s == "p2pk") {
         return ScriptType::P2PK;
     }
+    if (s == "p2tr") {
+        return ScriptType::P2TR;
+    }
     if (s == "other") {
         return ScriptType::Other;
     }
@@ -461,6 +490,13 @@ ScriptVariant::FromTypeAndPayload(ScriptType type, ByteView payload) {
                 payload.size() != UNCOMPRESSED_PUBKEY_SIZE) {
                 return Err(DataError::InvalidLengthMulti(
                     {PUBKEY_SIZE, UNCOMPRESSED_PUBKEY_SIZE}, payload.size()));
+            }
+            break;
+        case ScriptType::P2TR:
+            if (payload.size() != PUBKEY_SIZE &&
+                payload.size() != PUBKEY_SIZE + 32) {
+                return Err(DataError::InvalidLengthMulti(
+                    {PUBKEY_SIZE, PUBKEY_SIZE + 32}, payload.size()));
             }
             break;
         case ScriptType::Other:
@@ -486,6 +522,9 @@ Script ScriptVariant::ToScript() const {
                 return Script::P2pk(payload);
             }
             return Script::P2pkUncompressed(payload);
+        case ScriptType::P2TR:
+            return Script::P2tr(ByteView(payload).first(PUBKEY_SIZE),
+                                ByteView(payload).subspan(PUBKEY_SIZE));
         case ScriptType::Other:
             return Script(payload);
     }
@@ -500,6 +539,14 @@ std::string ScriptVariant::ToString() const {
             return "p2sh(" + HexEncode(payload) + ")";
         case ScriptType::P2PK:
             return "p2pk(" + HexEncode(payload) + ")";
+        case ScriptType::P2TR: {
+            const ByteView view(payload);
+            if (view.size() == PUBKEY_SIZE) {
+                return "p2tr(" + HexEncode(view) + ")";
+            }
+            return "p2tr(" + HexEncode(view.first(PUBKEY_SIZE)) + ", " +
+                   HexEncode(view.subspan(PUBKEY_SIZE)) + ")";
+        }
         case ScriptType::Other:
             return "other(" + HexEncode(payload) + ")";
     }
