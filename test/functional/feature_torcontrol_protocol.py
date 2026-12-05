@@ -265,13 +265,20 @@ class TorControlTest(BitcoinTestFramework):
         self.start_node(0, self.node_args(mock))
         add_onion = self.wait_for_command(mock, "ADD_ONION ")
         m = re.fullmatch(
-            r"ADD_ONION NEW:ED25519-V3 Port=(\d+),127\.0\.0\.1:(\d+)", add_onion
+            r"ADD_ONION NEW:ED25519-V3 PoWDefensesEnabled=1 Port=(\d+),127\.0\.0\.1:(\d+)",
+            add_onion,
         )
         assert m, add_onion
         virtual_port = int(m.group(1))
         with mock.lock:
             assert_equal(
-                mock.commands[:3], ["PROTOCOLINFO 1", "AUTHENTICATE", add_onion]
+                mock.commands[:4],
+                [
+                    "PROTOCOLINFO 1",
+                    "AUTHENTICATE",
+                    "GETINFO net/listeners/socks",
+                    add_onion,
+                ],
             )
         self.wait_until(lambda: len(self.onion_addresses(node)) == 1)
         address = self.onion_addresses(node)[0]
@@ -309,7 +316,9 @@ class TorControlTest(BitcoinTestFramework):
         mock = MockTorControl(serve_onion(service_id=service_id))
         self.start_node(0, self.node_args(mock))
         add_onion = self.wait_for_command(mock, "ADD_ONION ")
-        assert add_onion.startswith("ADD_ONION ED25519-V3:k Port="), add_onion
+        assert add_onion.startswith(
+            "ADD_ONION ED25519-V3:k PoWDefensesEnabled=1 Port="
+        ), add_onion
         self.stop_node(0)
         mock.close()
 
