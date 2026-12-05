@@ -157,14 +157,14 @@ struct Report {
     OrdinaryBlockConnected connected;
     Hash parent_utxo{};
     Hash parent_state{};
-    std::array<uint8_t, 56> parent_monetary{};
+    MonetaryBytes parent_monetary{};
     Hash undo_utxo{};
     Hash undo_state{};
-    std::array<uint8_t, 56> undo_monetary{};
+    MonetaryBytes undo_monetary{};
     Hash snapshot_utxo{};
     Hash snapshot_state{};
     Hash over_cap_utxo{};
-    std::array<uint8_t, 56> over_cap_monetary{};
+    MonetaryBytes over_cap_monetary{};
     std::string over_cap;
     std::string coinbase;
     std::string mint;
@@ -355,7 +355,7 @@ void PrintReport(const Report &report) {
               << "spendable_supply_delta " << m.spendable_supply_delta << "\n"
               << "subsidy " << m.subsidy << "\n"
               << "bootstrap_issued " << m.bootstrap_issued << "\n"
-              << "reserve " << m.state.bootstrap_reserve << "\n"
+              << "reserve " << uint64_t(m.state.bootstrap_reserve) << "\n"
               << "tail " << m.state.tail_subsidy << "\n"
               << "ema " << m.state.ema_block_cost << "\n"
               << "work " << static_cast<unsigned>(m.state.prev_work[0]) << "\n"
