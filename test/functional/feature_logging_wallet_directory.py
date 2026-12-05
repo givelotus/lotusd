@@ -23,7 +23,7 @@ class WalletDirectoryLoggingTest(BitcoinTestFramework):
             raise SkipTest("This permission control needs a non-root POSIX process")
         node = self.nodes[0]
         self.stop_node(0)
-        directory = node.chain_path / "owned-wallet-dir"
+        directory = node.chain_path.resolve() / "owned-wallet-dir"
         directory.mkdir()
         blocked = directory / "blocked"
         blocked.mkdir()
@@ -47,7 +47,7 @@ class WalletDirectoryLoggingTest(BitcoinTestFramework):
         selected = events["wallet_directory_selected"]
         assert_equal(selected["directory"], str(directory))
         assert_equal(selected["message"], f"Using wallet directory {directory}")
-        scanned = events["wallet_directory_scan_failed"]
+        scanned = events["wallet_directory_scan_exception"]
         assert_equal(scanned["source_function"], "ListWalletDir")
         assert_equal(scanned["path"], str(blocked))
         assert isinstance(scanned["error"], str) and scanned["error"]
