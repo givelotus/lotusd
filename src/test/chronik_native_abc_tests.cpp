@@ -110,6 +110,15 @@ uint32_t HeaderSize() {
     return uint32_t(::GetSerializeSize(CBlockHeader()));
 }
 
+// A Lotus block stores its metadata between the header and the txs.
+uint32_t HeaderAndMetadataSize(const CBlock &block) {
+    return HeaderSize() + uint32_t(::GetSerializeSize(block.vMetadata));
+}
+
+// Output of a Lotus coinbase that pays the block reward to the miner script;
+// output 0 carries the coinbase commitment.
+constexpr uint32_t COINBASE_REWARD_OUT = 1;
+
 const CBlockIndex &Tip(ChainstateManager &chainman) {
     return *WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
 }
@@ -256,23 +265,26 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
         // Like the bridge: an empty (not absent) coin for coinbase inputs
         .coin = cn::Coin{},
     }};
-    expectedGenesisTx.outputs = {{
-        .sats = 5000000000,
-        .script = ToBytes(genesisBlock.vtx[0]->vout[0].scriptPubKey),
-    }};
+    for (const CTxOut &out : genesisBlock.vtx[0]->vout) {
+        expectedGenesisTx.outputs.push_back({
+            .sats = out.nValue / SATOSHI,
+            .script = ToBytes(out.scriptPubKey),
+        });
+    }
     expectedGenesisTx.locktime = 0;
     expectedGenesisTx.wire_size =
         uint32_t(::GetSerializeSize(*genesisBlock.vtx[0]));
 
-    // 8 magic bytes in block file, +header +1 compact size
-    const uint32_t genesisTxDataPos = 8 + HeaderSize() + 1;
+    // 8 magic bytes in block file, +header +metadata +1 compact size
+    const uint32_t genesisTxDataPos =
+        8 + HeaderAndMetadataSize(genesisBlock) + 1;
     cn::Block expectedGenesisBlock;
     expectedGenesisBlock.info = {
         .hash = ToHash(genesisBlock.GetHash()),
         .prev_hash = {},
         .height = 0,
         .n_bits = 0x207fffff,
-        .timestamp = 1296688602,
+        .timestamp = genesisBlock.GetBlockTime(),
         .file_num = 0,
         .data_pos = 8,
         .undo_pos = 0, // genesis has no undo data
@@ -318,9 +330,10 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx1;
     tx1.nVersion = 1;
-    tx1.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), 0)};
+    const Amount coinValue = coinsBlock.vtx[0]->vout[COINBASE_REWARD_OUT].nValue;
+    tx1.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), COINBASE_REWARD_OUT)};
     tx1.vout = {
-        CTxOut(50 * COIN - 10000 * SATOSHI, CScript() << OP_3),
+        CTxOut(coinValue - 10000 * SATOSHI, CScript() << OP_3),
         CTxOut(1000 * SATOSHI, CScript() << OP_4),
         CTxOut(Amount::zero(), scriptPad),
     };
@@ -330,7 +343,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     tx2.nVersion = 1;
     tx2.vin = {CTxIn(tx1.GetId(), 0), CTxIn(tx1.GetId(), 1)};
     tx2.vout = {
-        CTxOut(50 * COIN - 30000 * SATOSHI, CScript() << OP_5),
+        CTxOut(coinValue - 30000 * SATOSHI, CScript() << OP_5),
         CTxOut(Amount::zero(), scriptPad),
     };
 
@@ -361,12 +374,12 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .sequence = 0xffff'ffff,
         .coin = cn::Coin{}, // null coin
     }};
-    expectedTestTx0.outputs = {{
-        .sats = 2500000000,
-        .script = kV2Outputs
-                      ? ToBytes(storedTestBlock.vtx[0]->vout[0].scriptPubKey)
-                      : cn::Bytes{0x52},
-    }};
+    for (const CTxOut &out : storedTestBlock.vtx[0]->vout) {
+        expectedTestTx0.outputs.push_back({
+            .sats = out.nValue / SATOSHI,
+            .script = ToBytes(out.scriptPubKey),
+        });
+    }
     expectedTestTx0.locktime = 0;
     expectedTestTx0.wire_size =
         uint32_t(::GetSerializeSize(*testBlock.vtx[0]));
@@ -375,10 +388,11 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     expectedTestTx1.txid = ToHash(tx1.GetId());
     expectedTestTx1.version = 1;
     expectedTestTx1.inputs = {{
-        .prev_out = {.txid = ToHash(coinsBlock.vtx[0]->GetId()), .out_idx = 0},
+        .prev_out = {.txid = ToHash(coinsBlock.vtx[0]->GetId()),
+                     .out_idx = COINBASE_REWARD_OUT},
         .script = {},
         .sequence = 0xffff'ffff,
-        .coin = cn::Coin{.output = {5000000000,
+        .coin = cn::Coin{.output = {coinValue / SATOSHI,
                                     kV2Outputs
                                         ? ToBytes(testBlockUndo->vtxundo[0]
                                                       .vprevout[0]
@@ -389,7 +403,9 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                          .is_coinbase = true},
     }};
     expectedTestTx1.outputs = {
-        {4999990000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
+        {coinValue / SATOSHI - 10000, {0x53}},
+        {1000, {0x54}},
+        {0, ToBytes(scriptPad)}};
     expectedTestTx1.locktime = 123;
     expectedTestTx1.wire_size = uint32_t(::GetSerializeSize(tx1));
 
@@ -401,7 +417,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
             .prev_out = {.txid = ToHash(tx1.GetId()), .out_idx = 0},
             .script = {},
             .sequence = 0xffff'ffff,
-            .coin = cn::Coin{.output = {4999990000, {0x53}},
+            .coin = cn::Coin{.output = {coinValue / SATOSHI - 10000, {0x53}},
                              .height = 202,
                              .is_coinbase = false},
         },
@@ -414,7 +430,8 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                              .is_coinbase = false},
         },
     };
-    expectedTestTx2.outputs = {{4999970000, {0x55}}, {0, ToBytes(scriptPad)}};
+    expectedTestTx2.outputs = {{coinValue / SATOSHI - 30000, {0x55}},
+                               {0, ToBytes(scriptPad)}};
     expectedTestTx2.locktime = tx2.nLockTime;
     expectedTestTx2.wire_size = uint32_t(::GetSerializeSize(tx2));
 
@@ -422,7 +439,8 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         WITH_LOCK(::cs_main, return tip.nDataPos);
     const uint32_t expectedUndoPos =
         WITH_LOCK(::cs_main, return tip.nUndoPos);
-    const uint32_t tx0DataPos = expectedDataPos + HeaderSize() + 1;
+    const uint32_t tx0DataPos =
+        expectedDataPos + HeaderAndMetadataSize(testBlock) + 1;
     const uint32_t tx1DataPos =
         uint32_t(tx0DataPos + ::GetSerializeSize(*testBlock.vtx[0]));
     const uint32_t tx2DataPos =
@@ -437,7 +455,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .prev_hash = ToHash(testBlock.hashPrevBlock),
         .height = 202,
         .n_bits = 0x207fffff,
-        .timestamp = 1598888152,
+        .timestamp = testBlock.GetBlockTime(),
         .file_num = 0,
         .data_pos = expectedDataPos,
         .undo_pos = expectedUndoPos,
@@ -500,8 +518,9 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_bad, TestChain100Setup) {
     // Create block with some undo data
     CMutableTransaction tx;
     tx.nVersion = 1;
-    tx.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), 0)};
-    tx.vout = {CTxOut(50 * COIN - 10000 * SATOSHI,
+    tx.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), COINBASE_REWARD_OUT)};
+    tx.vout = {CTxOut(coinsBlock.vtx[0]->vout[COINBASE_REWARD_OUT].nValue -
+                          10000 * SATOSHI,
                       CScript() << OP_RETURN << std::vector<uint8_t>(100))};
     CreateAndProcessBlock({tx}, CScript() << OP_1,
                           &chainman.ActiveChainstate());
@@ -553,13 +572,15 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_big, TestChain100Setup) {
         std::vector<CMutableTransaction> txs;
         txs.reserve(numTxs);
         const CTransactionRef &coinbase = coinblocks[idx].vtx[0];
-        Amount available = coinbase->vout[0].nValue;
+        Amount available = coinbase->vout[COINBASE_REWARD_OUT].nValue;
         TxId coinTxId = coinbase->GetId();
         for (size_t txIdx = 0; txIdx < numTxs; ++txIdx) {
             CMutableTransaction tx;
             tx.nVersion = 1;
-            tx.vin = {CTxIn(coinTxId, 0)};
-            available -= 10000 * SATOSHI;
+            tx.vin = {CTxIn(coinTxId, txIdx == 0 ? COINBASE_REWARD_OUT : 0)};
+            // A regtest Lotus coinbase pays too little for 65536 txs that
+            // each pay 10000 sats; block validation needs no minimum fee.
+            available -= 10 * SATOSHI;
             tx.vout = {
                 CTxOut(available, CScript() << OP_2),
                 CTxOut(Amount::zero(), scriptPad),
@@ -596,7 +617,8 @@ BOOST_FIXTURE_TEST_CASE(test_load_tx_bad, TestChain100Setup) {
                       "Reading tx data from disk failed");
     CheckRuntimeError([&] { host.LoadTx(0, 0x7fffffff, 0); },
                       "Reading tx data from disk failed");
-    const uint32_t genesisCbDataPos = 8 + HeaderSize() + 1;
+    const uint32_t genesisCbDataPos =
+        8 + HeaderAndMetadataSize(Params().GenesisBlock()) + 1;
     CheckRuntimeError([&] { host.LoadTx(0, genesisCbDataPos, 0x7fffffff); },
                       "Reading tx undo data from disk failed");
     // sanity check
@@ -738,11 +760,11 @@ BOOST_FIXTURE_TEST_CASE(test_lookup_spent_coin, TestChain100Setup) {
 
     CMutableTransaction tx;
     tx.vin = {CTxIn(
-        coinTx->GetId(), 0,
+        coinTx->GetId(), COINBASE_REWARD_OUT,
         CScript() << std::vector(anyoneScript.begin(), anyoneScript.end()))};
     tx.vout = {
         CTxOut(1000 * SATOSHI, anyoneP2sh),
-        CTxOut(coinTx->vout[0].nValue - 10000 * SATOSHI, anyoneP2sh),
+        CTxOut(coinTx->vout[COINBASE_REWARD_OUT].nValue - 10000 * SATOSHI, anyoneP2sh),
     };
     const MempoolAcceptResult result =
         WITH_LOCK(chainman.GetMutex(),
@@ -789,7 +811,7 @@ BOOST_FIXTURE_TEST_CASE(test_lookup_spent_coin, TestChain100Setup) {
     BOOST_CHECK_EQUAL(query_tx.inputs[0].coin->output.sats, 1000);
     BOOST_CHECK(CScript(script0.begin(), script0.end()) == anyoneP2sh);
     BOOST_CHECK_EQUAL(query_tx.inputs[1].coin->output.sats,
-                      coinTx->vout[0].nValue / SATOSHI - 10000);
+                      coinTx->vout[COINBASE_REWARD_OUT].nValue / SATOSHI - 10000);
     BOOST_CHECK(CScript(script1.begin(), script1.end()) == anyoneP2sh);
     // Native: mempool coins have MEMPOOL_HEIGHT, which converts to -1
     BOOST_CHECK_EQUAL(query_tx.inputs[0].coin->height, -1);
@@ -1003,9 +1025,9 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_tx, TestChain100Setup) {
 
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx;
-    tx.vin = {CTxIn(coinTx->GetId(), 0)};
+    tx.vin = {CTxIn(coinTx->GetId(), COINBASE_REWARD_OUT)};
     tx.vout = {
-        CTxOut(coinTx->vout[0].nValue - 10000 * SATOSHI, scriptPad),
+        CTxOut(coinTx->vout[COINBASE_REWARD_OUT].nValue - 10000 * SATOSHI, scriptPad),
     };
 
     {
@@ -1125,10 +1147,10 @@ BOOST_FIXTURE_TEST_CASE(test_host_fees, TestChain100Setup) {
     const CTransactionRef coinTx = coinsBlock.vtx[0];
     CMutableTransaction tx;
     tx.vin = {CTxIn(
-        coinTx->GetId(), 0,
+        coinTx->GetId(), COINBASE_REWARD_OUT,
         CScript() << std::vector(anyoneScript.begin(), anyoneScript.end()))};
     tx.vout = {
-        CTxOut(coinTx->vout[0].nValue - 10000 * SATOSHI,
+        CTxOut(coinTx->vout[COINBASE_REWARD_OUT].nValue - 10000 * SATOSHI,
                CScript() << OP_RETURN << std::vector<uint8_t>(100)),
     };
     const cn::BroadcastResult result =
