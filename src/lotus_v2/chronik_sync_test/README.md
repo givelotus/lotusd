@@ -11,9 +11,7 @@ anchor with `publish_authority` only after `Step` returns `Ready`, with no runti
 mutation between observation and publication. Every step queries the current stable tip and active height mapping. Recovery journal, receipt, and propagation fences suppress
 indexing. The sink's durable indexed checkpoint is mandatory, including restart.
 
-Define `LOTUS_V2_CHRONIK_CXX` and provide generated CXX include directories and
-Rust library linkage to enable `CxxChronikSink`, which directly calls the real
-V2 service. The isolated test uses a recording sink and the actual native
+The isolated test uses a recording sink and the actual native
 DevelopmentRuntime, LevelDB storage, complete-connect fixtures, and wire codec.
 It checks complete genesis (including burn), catchup, restart checkpoint,
 ancestry-based two-block divergent suffix removal, replacement child connection,
