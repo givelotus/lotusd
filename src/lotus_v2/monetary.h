@@ -27,6 +27,14 @@ struct MonetaryProfile {
     uint64_t min_fee_per_kb;
     uint64_t genesis_tail;
     Hash genesis_work;
+    // Tail formula version 2 (P06): ref_shift = k_ref > 0 pays the tail
+    // against an average of work carried over 2^k_ref blocks, and the state
+    // record is the 100-byte layout. 0 is version 1: the fixed reference
+    // genesis_work, the 56-byte record and the tail_min/tail_max clip.
+    // Version 2 has no clip, so its profiles must leave both bounds zero.
+    uint32_t ref_shift{0};
+    // Tail anchor of the P05 subsidy index; 0 means genesis_tail.
+    uint64_t index_tail{0};
 };
 
 struct MonetaryOrdinaryTx {
@@ -54,7 +62,75 @@ struct MonetaryTransition {
 };
 
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
+inline constexpr uint64_t MOVING_TAIL_FORMULA_VERSION = 2;
+inline constexpr uint32_t MAX_REF_SHIFT = 32;
+// C16a: no single native amount, a block subsidy included, exceeds 2^62 atoms.
+inline constexpr uint64_t MAX_MONEY_ATOMS = uint64_t{1} << 62;
+
+constexpr uint64_t TailFormulaVersion(const MonetaryProfile &profile) noexcept {
+    return profile.ref_shift == 0 ? ABSOLUTE_TAIL_FORMULA_VERSION
+                                  : MOVING_TAIL_FORMULA_VERSION;
+}
+constexpr size_t MonetaryRecordBytes(const MonetaryProfile &profile) noexcept {
+    return profile.ref_shift == 0 ? FIXED_REFERENCE_MONETARY_BYTES
+                                  : MOVING_REFERENCE_MONETARY_BYTES;
+}
+
+// Throws std::invalid_argument unless the profile is well formed.
+void ValidateMonetaryProfile(const MonetaryProfile &);
+
+// Version 1: isqrt(T_g^2 * work / W_g), clipped to [tail_min, tail_max].
 uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
+// Version 2: acc + work - (acc >> k_ref), the carried average after one block.
+MonetaryInteger NextReference(const MonetaryProfile &,
+                              const MonetaryInteger &acc,
+                              const MonetaryInteger &work);
+// Version 2: isqrt(T_g^2 * work / (acc >> k_ref)) where acc already includes
+// work. Never clipped; at most T_g * 2^(k_ref / 2).
+uint64_t MovingTail(const MonetaryProfile &, const MonetaryInteger &work,
+                    const MonetaryInteger &acc);
+// Largest tail a version 2 profile can pay: isqrt(T_g^2 << k_ref).
+MonetaryInteger TailCeiling(const MonetaryProfile &);
+// The tail the block built on this state pays, under the profile's formula.
+// Throws when the state's layout does not belong to the profile.
+uint64_t StateTail(const MonetaryProfile &, const MonetaryState &);
+// Initial state of a profile: the anchors, and for version 2 the carried
+// average W_g << k_ref.
+MonetaryState GenesisMonetaryState(const MonetaryProfile &,
+                                   const MonetaryInteger &bootstrap_reserve,
+                                   uint64_t ema_block_cost);
+
+MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
+
+// Which issuance rules a chain follows. Regtest and the unit tests use the
+// development profile; testnet and mainnet use the launch constants.
+enum class MonetaryNetwork { Development, Testnet, Mainnet };
+
+inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
+inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
+// E_0 = E_min = 2^34 cu.
+inline constexpr uint64_t LAUNCH_INITIAL_EMA_COST = uint64_t{1} << 34;
+
+const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept;
+// Genesis record of a network: zero native issuance, the profile's anchors.
+MonetaryState InitialMonetaryStateFor(MonetaryNetwork network);
+
+// Startup-selected process network, immutable while node threads run.
+MonetaryNetwork GetActiveMonetaryNetwork() noexcept;
+void SetActiveMonetaryNetwork(MonetaryNetwork network) noexcept;
+// Calling-thread override, for building another network's parameters.
+class ScopedMonetaryNetwork final {
+public:
+    explicit ScopedMonetaryNetwork(MonetaryNetwork network) noexcept;
+    ~ScopedMonetaryNetwork() noexcept;
+    ScopedMonetaryNetwork(const ScopedMonetaryNetwork &) = delete;
+    ScopedMonetaryNetwork &operator=(const ScopedMonetaryNetwork &) = delete;
+
+private:
+    MonetaryNetwork m_network;
+    const MonetaryNetwork *m_previous;
+};
+
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
