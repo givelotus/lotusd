@@ -56,7 +56,8 @@ bool ReadCoreVarInt(ByteView in, size_t &pos, uint64_t &n) {
     }
 }
 
-Bytes CompressScript(ByteView s) {
+Bytes CompressScript(ByteView s,
+                     const IsFullyValidPubKeyFn &is_fully_valid_pubkey) {
     Bytes out;
     // P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
     if (s.size() == 25 && s[0] == OP_DUP && s[1] == OP_HASH160 &&
@@ -79,9 +80,10 @@ Bytes CompressScript(ByteView s) {
         (s[1] == 0x02 || s[1] == 0x03)) {
         return Bytes(s.begin() + 1, s.begin() + 34);
     }
-    // P2PK uncompressed: <65> 04 x y OP_CHECKSIG
+    // P2PK uncompressed: <65> 04 x y OP_CHECKSIG (only when pubkey is valid)
     if (s.size() == 67 && s[0] == 65 && s[66] == OP_CHECKSIG &&
-        s[1] == 0x04) {
+        s[1] == 0x04 &&
+        (!is_fully_valid_pubkey || is_fully_valid_pubkey(s.subspan(1, 65)))) {
         out.reserve(33);
         out.push_back(uint8_t((s[65] & 0x01) | 0x04));
         out.insert(out.end(), s.begin() + 2, s.begin() + 34);
