@@ -807,6 +807,8 @@ BOOST_AUTO_TEST_CASE(short_id_announcements_outlive_the_body_in_flight) {
         auto connman = std::make_unique<ConnmanTestMsg>(config, 123, 456,
                                                         *m_node.addrman);
         PeerManager::Options peer_opts;
+        // Short-id relay is off by default on Lotus.
+        peer_opts.txrelay_shortids = true;
         peer_opts.deterministic_rng = true;
         peer_opts.parallel_admission = parallel;
         peer_opts.parallel_admission_threads = 2;
@@ -1139,6 +1141,8 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     auto connman = std::make_unique<ConnmanTestMsg>(
         config, 123, 456, *m_node.addrman);
     PeerManager::Options peer_opts;
+    // Short-id relay is off by default on Lotus.
+    peer_opts.txrelay_shortids = true;
     peer_opts.deterministic_rng = true;
     peer_opts.txrelay_shortid_bits = 6; // deterministic collision coverage
     auto peerman = PeerManager::make(

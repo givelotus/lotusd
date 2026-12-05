@@ -198,7 +198,7 @@ bool CMessageHeader::IsMessageTypeValid() const {
 
 uint64_t lotus::v2::GetBlockPayloadLimit(const Config &config) {
     uint64_t capacity = config.GetMaxBlockSize();
-    if (!gArgs.IsArgSet("-excessiveblocksize") && gArgs.GetBoolArg("-adaptiveblocksize", true)) {
+    if (!gArgs.IsArgSet("-excessiveblocksize") && gArgs.GetBoolArg("-adaptiveblocksize", lotus::v2::DEFAULT_ADAPTIVE_BLOCK_SIZE)) {
         capacity = std::max(capacity, GetGlobalFeeHysteresisController().GetAdaptiveMaxBlockSize());
     }
     constexpr uint64_t margin = 256 * 1024;
