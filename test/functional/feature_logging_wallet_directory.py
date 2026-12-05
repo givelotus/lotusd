@@ -23,7 +23,7 @@ class WalletDirectoryLoggingTest(BitcoinTestFramework):
             raise SkipTest("This permission control needs a non-root POSIX process")
         node = self.nodes[0]
         self.stop_node(0)
-        directory = node.chain_path / "owned-wallet-dir"
+        directory = node.chain_path.resolve() / "owned-wallet-dir"
         directory.mkdir()
         blocked = directory / "blocked"
         blocked.mkdir()
