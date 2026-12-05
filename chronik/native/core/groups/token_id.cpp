@@ -32,13 +32,19 @@ void AppendMembers(const MaybeTokenIds &token_ids,
     }
 }
 
+std::optional<TokenId> GroupTokenId(const token::Token &token) {
+    if (token.variant.kind == token::TokenVariant::Kind::Unknown) {
+        return std::nullopt;
+    }
+    return token.meta.token_id;
+}
+
 MaybeTokenIds SpentTokenIds(
     std::span<const std::optional<token::SpentToken>> spent_tokens) {
     MaybeTokenIds ids;
     ids.reserve(spent_tokens.size());
     for (const auto &token : spent_tokens) {
-        ids.push_back(token ? std::optional<TokenId>(token->token.meta.token_id)
-                            : std::nullopt);
+        ids.push_back(token ? GroupTokenId(token->token) : std::nullopt);
     }
     return ids;
 }
@@ -47,8 +53,7 @@ MaybeTokenIds OutputTokenIds(const token::TokenTx &token_tx) {
     MaybeTokenIds ids;
     ids.reserve(token_tx.outputs.size());
     for (const auto &output : token_tx.outputs) {
-        ids.push_back(output ? std::optional<TokenId>(
-                                   token_tx.GetToken(*output).meta.token_id)
+        ids.push_back(output ? GroupTokenId(token_tx.GetToken(*output))
                              : std::nullopt);
     }
     return ids;
