@@ -25,6 +25,7 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             # This is disabled by default on the test framework
+            "-avalanchepreconsensus=1",
             "-avalanchepreconsensusmining=1",
         ],
     ]
