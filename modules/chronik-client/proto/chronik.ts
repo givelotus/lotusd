@@ -391,7 +391,7 @@ export interface BlockchainInfo {
 
 /** Info about the chronik software this server is running */
 export interface ChronikInfo {
-    /** chronik server version from chronik-http/Cargo.toml */
+    /** Chronik server version. */
     version: string;
 }
 
