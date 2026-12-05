@@ -4369,6 +4369,138 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
     return ((nSubsidy / SATOSHI) >> halvings) * SATOSHI;
 }
 
+Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
+                       const Consensus::Params &consensusParams) {
+    const int height = pindexPrev ? pindexPrev->nHeight + 1 : 0;
+    if (!V2IssuanceGovernsCoinbase() || pindexPrev == nullptr) {
+        return GetBlockSubsidy(height, consensusParams);
+    }
+    lotus::v2::MonetaryState parent;
+    if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
+                                     uint64_t(pindexPrev->nHeight), parent)) {
+        return Amount::zero();
+    }
+    try {
+        return int64_t(lotus::v2::SubsidyIndex(
+                           lotus::v2::GetDefaultV2MonetaryProfile(), parent)
+                           .subsidy) *
+               SATOSHI;
+    } catch (const std::invalid_argument &) {
+        return Amount::zero();
+    }
+}
+
+lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
+                                                   Amount txfee) {
+    lotus::v2::MonetaryInteger outputs = 0, burn = 0;
+    uint16_t token_outputs = 0;
+    for (const CTxOut &out : tx.vout) {
+        if ((out.nFlags & 0x01) != 0) {
+            ++token_outputs;
+            continue;
+        }
+        outputs += out.nValue / SATOSHI;
+        if ((out.nFlags & 0x02) != 0) {
+            burn += out.nValue / SATOSHI;
+        }
+    }
+    return {outputs + txfee / SATOSHI, outputs, ::GetSerializeSize(tx),
+            token_outputs, burn};
+}
+
+V2IssuanceResult CheckV2BlockIssuance(
+    const CBlock &block, const CBlockIndex *pindexPrev,
+    const lotus::v2::MonetaryState *known_parent,
+    const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
+    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms,
+    bool require_fee_ancestor) {
+    V2IssuanceResult result;
+    if (!V2IssuanceGovernsCoinbase()) {
+        return result;
+    }
+    result.applies = true;
+    auto local_fault = [&](std::string why) {
+        result.local_fault = true;
+        result.debug = std::move(why);
+        return result;
+    };
+    if (pindexPrev == nullptr || block.vtx.empty()) {
+        return local_fault("block has no parent or no coinbase");
+    }
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    lotus::v2::MonetaryState parent;
+    if (known_parent != nullptr) {
+        parent = *known_parent;
+    } else if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
+                                            uint64_t(pindexPrev->nHeight),
+                                            parent)) {
+        return local_fault("parent monetary state is unavailable");
+    }
+    const uint64_t height = uint64_t(pindexPrev->nHeight) + 1;
+    try {
+        lotus::v2::MonetaryFeeContext fee;
+        const V2BlockCost cost = ComputeV2BlockCost(block);
+        fee.enforce_own_cost = cost.own;
+        if (lotus::v2::UsesSubsidyIndex(profile)) {
+            // C14b: byte fees follow the index COINBASE_MATURITY back.
+            const uint64_t ancestor_height =
+                lotus::v2::FeeIndexAncestorHeight(height, COINBASE_MATURITY);
+            const CBlockIndex *ancestor =
+                pindexPrev->GetAncestor(int(ancestor_height));
+            lotus::v2::MonetaryState ancestor_state;
+            if (ancestor_height == uint64_t(pindexPrev->nHeight)) {
+                fee.byte_fee_index = lotus::v2::SubsidyIndex(profile, parent);
+            } else if (ancestor != nullptr &&
+                       GetV2CommittedMonetaryState(ancestor->GetBlockHash(),
+                                                   ancestor_height,
+                                                   ancestor_state)) {
+                fee.byte_fee_index =
+                    lotus::v2::SubsidyIndex(profile, ancestor_state);
+            } else if (require_fee_ancestor) {
+                return local_fault("fee index ancestor state is unavailable");
+            } else {
+                // History below a verified pivot: the state that priced these
+                // byte fees is not held. A zero index leaves the byte-fee
+                // floor at zero; the claim and burn floor are still checked.
+                fee.byte_fee_index = lotus::v2::FeeIndex{0, 1};
+            }
+        }
+        lotus::v2::MonetaryInteger claimed = 0, burned = 0;
+        for (const CTxOut &out : block.vtx[0]->vout) {
+            if ((out.nFlags & 0x01) != 0) {
+                continue;
+            }
+            claimed += out.nValue / SATOSHI;
+            if ((out.nFlags & 0x02) != 0) {
+                burned += out.nValue / SATOSHI;
+            }
+        }
+        const lotus::v2::MonetaryTransition transition =
+            lotus::v2::AdvanceMonetary(
+                profile, parent, V2WorkFromBits(block.nBits), transactions,
+                claimed, burned, cost.coinbase_bytes,
+                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block,
+                swept_count, swept_atoms,
+                lotus::v2::UsesSubsidyIndex(profile) ? &fee : nullptr);
+        result.subsidy = int64_t(transition.subsidy) * SATOSHI;
+    } catch (const std::invalid_argument &failure) {
+        const std::string why = failure.what();
+        result.invalid = true;
+        result.debug = why;
+        if (why == "ordinary fee floor") {
+            result.reject_reason = "bad-txns-fee-floor";
+        } else if (why == "coinbase overclaim" ||
+                   why == "insufficient entitlement" ||
+                   why == "coinbase explicit burn exceeds outputs") {
+            result.reject_reason = "bad-cb-amount";
+        } else {
+            result.reject_reason = "bad-blk-monetary";
+        }
+    }
+    return result;
+}
+
 CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
     : m_dbview{std::move(db_params), std::move(options)},
       m_catcherview(&m_dbview) {}
@@ -4885,6 +5017,7 @@ bool Chainstate::PeelFastSyncBlock(
             blockundo.vtxundo.resize(block.vtx.size() - 1);
         }
         Amount nFees = Amount::zero();
+        std::vector<lotus::v2::MonetaryOrdinaryTx> issuance_txs;
         std::vector<int> prevheights;
         size_t tx_undo_idx = 0;
 
@@ -4901,6 +5034,7 @@ bool Chainstate::PeelFastSyncBlock(
                           tx_state.ToString();
                 return false;
             }
+            issuance_txs.push_back(V2OrdinaryAccounting(tx, txfee));
             nFees += txfee;
             if (!MoneyRange(nFees)) {
                 err_out = "Accumulated fee out of range in peeled block";
@@ -4944,7 +5078,12 @@ bool Chainstate::PeelFastSyncBlock(
 
         auto swept_peeled = parent_view.SweepExpiredCoins(height);
         blockundo.vexpired.reserve(swept_peeled.size());
+        const size_t swept_count = swept_peeled.size();
+        lotus::v2::MonetaryInteger swept_atoms = 0;
         for (auto &[op, coin] : swept_peeled) {
+            if ((coin.GetTxOut().nFlags & 0x01) == 0) {
+                swept_atoms += coin.GetTxOut().nValue / SATOSHI;
+            }
             blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
         }
         const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
@@ -4956,7 +5095,16 @@ bool Chainstate::PeelFastSyncBlock(
         const Amount blockReward =
             nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
             cleaningBounty;
-        if (!block.vtx.empty() && block.vtx[0]->GetValueOut() > blockReward) {
+        const V2IssuanceResult issuance = CheckV2BlockIssuance(
+            block, pindex->pprev, &parent_mon_state, issuance_txs, swept_count,
+            swept_atoms, /*require_fee_ancestor=*/false);
+        if (issuance.local_fault || issuance.invalid) {
+            err_out = "Issuance rules failed on peeled block: " +
+                      issuance.debug;
+            return false;
+        }
+        if (!issuance.applies && !block.vtx.empty() &&
+            block.vtx[0]->GetValueOut() > blockReward) {
             err_out = "Coinbase pays too much in peeled block";
             return false;
         }
@@ -6354,6 +6502,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
     std::vector<int> prevheights;
     Amount nFees = Amount::zero();
+    std::vector<lotus::v2::MonetaryOrdinaryTx> issuance_txs;
     int nInputs = 0;
 
     // Limit the total executed signature operations in the block, a consensus
@@ -6695,6 +6844,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                                                fee_per_output, exp_height);
                 }
             }
+            if (!isCoinBase) {
+                issuance_txs.push_back(V2OrdinaryAccounting(tx, txfee));
+            }
             nFees += txfee;
         }
 
@@ -6783,11 +6935,17 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                  m_chainman.num_blocks_total);
 
     Amount cleaningBounty = Amount::zero();
+    size_t swept_count = 0;
+    lotus::v2::MonetaryInteger swept_atoms = 0;
     if (state.IsValid()) {
         auto swept = view.SweepExpiredCoins(
             static_cast<uint64_t>(std::max(0, pindex->nHeight)));
         blockundo.vexpired.reserve(swept.size());
+        swept_count = swept.size();
         for (auto &[op, coin] : swept) {
+            if ((coin.GetTxOut().nFlags & 0x01) == 0) {
+                swept_atoms += coin.GetTxOut().nValue / SATOSHI;
+            }
             blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
         }
         const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
@@ -6799,11 +6957,26 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     const Amount blockReward =
         nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
         cleaningBounty;
-    if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {
-        state.Invalid(
-            BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
-            strprintf("coinbase pays too much (actual=%d vs limit=%d)",
-                      block.vtx[0]->GetValueOut(), blockReward));
+    if (state.IsValid()) {
+        // A profile that pays by the committed monetary state checks the
+        // claim, the fee floors and the burn against the parent state. The
+        // development profile keeps the inherited limit.
+        const V2IssuanceResult issuance = CheckV2BlockIssuance(
+            block, pindex->pprev, nullptr, issuance_txs, swept_count,
+            swept_atoms, /*require_fee_ancestor=*/true);
+        if (issuance.local_fault) {
+            return state.Error(issuance.debug);
+        }
+        if (issuance.invalid) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                          issuance.reject_reason, issuance.debug);
+        } else if (!issuance.applies &&
+                   block.vtx[0]->GetValueOut() > blockReward) {
+            state.Invalid(
+                BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
+                strprintf("coinbase pays too much (actual=%d vs limit=%d)",
+                          block.vtx[0]->GetValueOut(), blockReward));
+        }
     }
 
     if (blockFees) {
@@ -7747,7 +7920,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
             m_filterParkingPoliciesApplied.insert(blockhash);
 
             const Amount blockSubsidy =
-                GetBlockSubsidy(pindexNew->nHeight, consensusParams);
+                GetBlockSubsidy(pindexNew->pprev, consensusParams);
             const Amount blockReward = blockFees + blockSubsidy;
 
             std::vector<std::unique_ptr<ParkingPolicy>> parkingPolicies;

@@ -458,7 +458,9 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     m_last_block_size = blockFitter.nBlockSize;
 
     // Create coinbase transaction.
-    const Amount blockSubsidy = GetBlockSubsidy(nHeight, consensusParams);
+    // On a profile that pays by the committed monetary state this is the
+    // bootstrap payment plus the tail of the parent's state.
+    const Amount blockSubsidy = GetBlockSubsidy(pindexPrev, consensusParams);
     if (!IsCoinbaseVersion(coinbase_version) ||
         (coinbase_version != 7 && !consensusParams.allowLegacyCoinbase)) {
         throw std::runtime_error(strprintf(
@@ -520,6 +522,78 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
 
     // Make sure the coinbase is big enough.
     PadCoinbaseToMinSize(coinbaseTx);
+
+    if (V2IssuanceGovernsCoinbase()) {
+        // The coinbase may not collect every fee: half of the fees burn, and
+        // the block's own byte charge and burn floor come out of the claim.
+        // Its size is final here, so the largest valid claim is known. The
+        // other outputs keep their amounts and the miner's output takes the
+        // rest.
+        std::vector<lotus::v2::MonetaryOrdinaryTx> accounting;
+        accounting.reserve(pblocktemplate->entries.size());
+        for (size_t i = 1; i < pblocktemplate->entries.size(); ++i) {
+            const CBlockTemplateEntry &entry = pblocktemplate->entries[i];
+            accounting.push_back(V2OrdinaryAccounting(*entry.tx, entry.fees));
+        }
+        pblock->vtx[0] = MakeTransactionRef(coinbaseTx);
+        const V2BlockCost cost = ComputeV2BlockCost(*pblock);
+        const lotus::v2::MonetaryProfile &profile =
+            lotus::v2::GetDefaultV2MonetaryProfile();
+        lotus::v2::MonetaryState parent_state;
+        if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
+                                         uint64_t(pindexPrev->nHeight),
+                                         parent_state)) {
+            throw std::runtime_error(strprintf(
+                "%s: parent monetary state is unavailable", __func__));
+        }
+        lotus::v2::MonetaryInteger max_claim = 0;
+        try {
+            lotus::v2::MonetaryFeeContext fee;
+            fee.enforce_own_cost = cost.own;
+            if (lotus::v2::UsesSubsidyIndex(profile)) {
+                const uint64_t ancestor_height =
+                    lotus::v2::FeeIndexAncestorHeight(uint64_t(nHeight),
+                                                      COINBASE_MATURITY);
+                const CBlockIndex *ancestor =
+                    pindexPrev->GetAncestor(int(ancestor_height));
+                lotus::v2::MonetaryState ancestor_state;
+                if (ancestor == nullptr ||
+                    !GetV2CommittedMonetaryState(ancestor->GetBlockHash(),
+                                                 ancestor_height,
+                                                 ancestor_state)) {
+                    throw std::runtime_error(strprintf(
+                        "%s: fee index ancestor state is unavailable",
+                        __func__));
+                }
+                fee.byte_fee_index =
+                    lotus::v2::SubsidyIndex(profile, ancestor_state);
+            }
+            max_claim = lotus::v2::CoinbaseAllowanceFor(
+                            profile, parent_state, accounting,
+                            cost.coinbase_bytes, /*tx_frame_prefix_bytes=*/0,
+                            cost.block, /*expired_swept_count=*/0,
+                            lotus::v2::UsesSubsidyIndex(profile) ? &fee
+                                                                 : nullptr)
+                            .max_claim;
+        } catch (const std::invalid_argument &failure) {
+            throw std::runtime_error(strprintf(
+                "%s: no valid coinbase for this template: %s", __func__,
+                failure.what()));
+        }
+        lotus::v2::MonetaryInteger others = 0;
+        for (size_t i = 1; i < coinbaseTx.vout.size(); ++i) {
+            if ((coinbaseTx.vout[i].nFlags & 0x01) == 0) {
+                others += coinbaseTx.vout[i].nValue / SATOSHI;
+            }
+        }
+        if (max_claim < others || max_claim - others > MAX_MONEY / SATOSHI) {
+            throw std::runtime_error(strprintf(
+                "%s: coinbase allowance does not cover the reward outputs",
+                __func__));
+        }
+        coinbaseTx.vout[0].nValue =
+            (max_claim - others).convert_to<int64_t>() * SATOSHI;
+    }
 
     pblocktemplate->entries[0].tx = MakeTransactionRef(coinbaseTx);
     pblocktemplate->entries[0].fees = -1 * blockFitter.nFees;

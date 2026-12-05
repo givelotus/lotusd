@@ -2154,7 +2154,7 @@ void Processor::updatedBlockTip() {
          gArgs.GetBoolArg("-avalanchedefaulttreasury", false) ||
          gArgs.GetBoolArg("-avalancheusedefaulttreasury", false))) {
         const Amount nextBlockSubsidy =
-            GetBlockSubsidy(activeTip->nHeight + 1, chainman.GetConsensus());
+            GetBlockSubsidy(activeTip, chainman.GetConsensus());
         registerDefaultTreasuryContender(activeTip, nextBlockSubsidy);
     }
 }
