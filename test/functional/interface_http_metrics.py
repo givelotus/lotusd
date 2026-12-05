@@ -39,8 +39,8 @@ class HTTPMetricsTest(BitcoinTestFramework):
                 "-trustedproxy=127.0.0.1",
                 f"-publicbind=127.0.0.1:{self.public_port}",
             ],
-            # node1 peers with node0 over P2P WebSocket
-            [f"-addnode=ws://127.0.0.1:{self.public_port}/p2p/ws"],
+            # node1 peers with node0 over P2P WebSocket and explicitly disables /metrics
+            ["-metrics=0", f"-addnode=ws://127.0.0.1:{self.public_port}/p2p/ws"],
         ]
         self.add_nodes(self.num_nodes, self.extra_args)
         # node0's public listener first, so node1's first dial succeeds
