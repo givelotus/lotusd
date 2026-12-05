@@ -39,7 +39,7 @@ struct OrdinaryBlockUndo {
     std::vector<OrdinaryUndoStep> steps;
     MonetaryState prior_monetary{};
     Hash prior_utxo_root{};
-    std::array<uint8_t, 56> prior_monetary_bytes{};
+    MonetaryBytes prior_monetary_bytes{};
 };
 
 // monetary is AdvanceMonetary's result for this block and the parent work
@@ -49,7 +49,7 @@ struct OrdinaryBlockUndo {
 struct OrdinaryBlockConnected {
     Hash utxo_root{};
     Hash state_root{};
-    std::array<uint8_t, 56> monetary_bytes{};
+    MonetaryBytes monetary_bytes{};
     MonetaryTransition monetary{};
     OrdinaryBlockUndo undo;
     VmCostUnits invocation_cost{};
@@ -90,13 +90,13 @@ bool ConnectCompleteBlock(const std::vector<uint8_t> &wire,
                           std::string &error);
 
 // Reverse undo.steps, then restore the prior monetary record. Success leaves
-// the incremental UTXO root and the 56-byte monetary record byte-for-byte.
+// the incremental UTXO root and the monetary record byte-for-byte.
 bool DisconnectOrdinaryBlock(const OrdinaryBlockUndo &undo,
                              DevelopmentUtxoView &view,
                              IncrementalUtxoSet &utxo, MonetaryState &monetary,
                              std::string &error);
 
-// In-memory coin image plus the 56-byte monetary record. Same process only.
+// In-memory coin image plus the monetary record. Same process only.
 // Not a database, snapshot trust model, or undo log. Reload rebuilds the
 // incremental root from the encoded coins.
 bool WriteInMemorySnapshot(const DevelopmentUtxoView &view,

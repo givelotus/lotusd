@@ -160,8 +160,6 @@ bool CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash
 
 constexpr uint64_t kDeltaSnapshotMagic = 0xFFFFFFFFFFFFFFFEULL;
 
-constexpr lotus::v2::MonetaryProfile kDefaultMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, lotus::v2::Hash{2}};
 
 lotus::v2::MonetaryState InitialV2MonetaryState() {
     return lotus::v2::GetInitialV2MonetaryState();
@@ -345,8 +343,10 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
         return false;
     }
     out.block_hash = blockHash;
-    std::vector<uint8_t> mon_bytes(56);
-    if (!in.read(reinterpret_cast<char *>(mon_bytes.data()), 56)) {
+    std::vector<uint8_t> mon_bytes(
+        lotus::v2::MonetaryRecordBytes(lotus::v2::GetDefaultV2MonetaryProfile()));
+    if (!in.read(reinterpret_cast<char *>(mon_bytes.data()),
+                 mon_bytes.size())) {
         return false;
     }
     try {
@@ -578,12 +578,12 @@ AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
     const lotus::v2::MonetaryInteger capped_cost =
         (lotus::v2::RequiredBlockBurn(block_cost,
                                       parent_mon_state.ema_block_cost,
-                                      kDefaultMonetaryProfile) >
+                                      lotus::v2::GetDefaultV2MonetaryProfile()) >
          parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(kDefaultMonetaryProfile.ema_min)
+            ? lotus::v2::MonetaryInteger(lotus::v2::GetDefaultV2MonetaryProfile().ema_min)
             : block_cost;
     const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        kDefaultMonetaryProfile, parent_mon_state, work, {},
+        lotus::v2::GetDefaultV2MonetaryProfile(), parent_mon_state, work, {},
         /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
         /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
         capped_cost);
@@ -595,6 +595,7 @@ bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
     return a.bootstrap_reserve == b.bootstrap_reserve &&
            a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
            a.ema_block_cost == b.ema_block_cost &&
+           a.ref_work_acc == b.ref_work_acc &&
            a.history_root == b.history_root;
 }
 
@@ -845,7 +846,7 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     const lotus::v2::MonetaryInteger envelope_cost =
         138 + uint64_t(block.vtx.size()) * 64;
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        envelope_cost, tx_linear_costs, kDefaultMonetaryProfile);
+        envelope_cost, tx_linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
     state.mon_state = AdvanceV2MonetaryStateForBlock(state.mon_state,
                                                      block.nBits, block_cost);
     state.history_frontier = next_history_frontier;
@@ -951,7 +952,7 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
 } // namespace
 
 const lotus::v2::MonetaryProfile &NodeV2MonetaryProfile() {
-    return kDefaultMonetaryProfile;
+    return lotus::v2::GetDefaultV2MonetaryProfile();
 }
 
 ScopedV2ChainId::ScopedV2ChainId(const lotus::v2::ChainId &chain_id) noexcept
@@ -1196,7 +1197,7 @@ uint256 ComputeV2StateRootFromOverlay(
         coinbase_tx.GetTotalSize() +
         uint64_t(coinbase_tx.vin.size() * 64 + coinbase_tx.vout.size() * 64);
     const uint64_t cb_eff_cost = lotus::v2::TransactionEffectiveCost(
-        cb_linear_cost, kDefaultMonetaryProfile);
+        cb_linear_cost, lotus::v2::GetDefaultV2MonetaryProfile());
     const lotus::v2::MonetaryInteger envelope_cost =
         138 + uint64_t(1 + overlay.GetTxCount()) * 64;
     const lotus::v2::MonetaryInteger block_cost =
@@ -1443,7 +1444,7 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
         base.sum_non_cb_effective_cost +=
             lotus::v2::TransactionEffectiveCost(linear_cost,
-                                                kDefaultMonetaryProfile);
+                                                lotus::v2::GetDefaultV2MonetaryProfile());
         if (!tx.IsCoinBase()) {
             for (const auto &txin : tx.vin) {
                 if (txin.nFlags != 3) {
@@ -1534,7 +1535,7 @@ uint256 ComputeV2StateRootFromTemplate(
             uint64_t(coinbase_tx.vin.size() * 64 + coinbase_tx.vout.size() * 64);
         const lotus::v2::MonetaryInteger cb_effective_cost =
             lotus::v2::TransactionEffectiveCost(cb_linear_cost,
-                                                kDefaultMonetaryProfile);
+                                                lotus::v2::GetDefaultV2MonetaryProfile());
         const lotus::v2::MonetaryInteger envelope_cost =
             138 + uint64_t(1 + base_state.non_cb_tx_count) * 64;
         const lotus::v2::MonetaryInteger block_cost =
@@ -1660,16 +1661,16 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     const lotus::v2::MonetaryInteger envelope_cost =
         138 + uint64_t(block.vtx.size()) * 64;
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        envelope_cost, tx_linear_costs, kDefaultMonetaryProfile);
+        envelope_cost, tx_linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
     const lotus::v2::MonetaryInteger capped_cost =
         (lotus::v2::RequiredBlockBurn(block_cost,
                                       parent_mon_state.ema_block_cost,
-                                      kDefaultMonetaryProfile) >
+                                      lotus::v2::GetDefaultV2MonetaryProfile()) >
          parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(kDefaultMonetaryProfile.ema_min)
+            ? lotus::v2::MonetaryInteger(lotus::v2::GetDefaultV2MonetaryProfile().ema_min)
             : block_cost;
     const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        kDefaultMonetaryProfile, parent_mon_state, work, {},
+        lotus::v2::GetDefaultV2MonetaryProfile(), parent_mon_state, work, {},
         /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
         /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
         capped_cost);
