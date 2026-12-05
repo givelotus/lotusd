@@ -47,7 +47,7 @@ class P2PIgnoreInv(P2PInterface):
 class NodeNetworkLimitedTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 3
-    extra_args = [["-prune=550", "-addrmantest"], [], []]
+    extra_args = [["-prune=550", "-addrmantest", "-defersnapsynctree=0"], [], []]
 
     def disconnect_all(self):
         self.disconnect_nodes(0, 1)
