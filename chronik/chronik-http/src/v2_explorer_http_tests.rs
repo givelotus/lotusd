@@ -392,6 +392,29 @@ async fn empty_work_limited_branch_page_advances_without_claiming_exhaustion() {
     assert_eq!(next["data"]["exhausted"], true);
     assert!(next["data"]["next_cursor"].is_null());
 }
+
+#[tokio::test]
+async fn branch_output_history_returns_burns_only_when_requested() {
+    let f = Fixture::with_kind(1, true);
+    let app = f.app();
+    let body = json!({"any_branch":[id(8)]});
+    let hidden =
+        value(call(&app, "/branches/outputs", Some(body.clone())).await).await;
+    assert!(hidden["data"]["items"].as_array().unwrap().is_empty());
+
+    let mut include_burn = body;
+    include_burn
+        .as_object_mut()
+        .unwrap()
+        .insert("include_burn".into(), json!(true));
+    let visible =
+        value(call(&app, "/branches/outputs", Some(include_burn)).await).await;
+    let items = visible["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["record"]["is_burn"], true);
+    assert_eq!(items[0]["record"]["branches"][0], id(8));
+}
+
 #[tokio::test]
 async fn index_failure_and_absence_are_explicit() {
     let f = Fixture::new();
