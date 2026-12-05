@@ -595,6 +595,13 @@ void SetupServerArgs(NodeContext &node) {
                    "Specify directory to hold blocks subdirectory for *.dat "
                    "files (default: <datadir>)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-regtestlaunchissuance",
+                   "Regtest only: pay the coinbase and charge fees by the "
+                   "launch issuance rules (moving-reference tail, 100-byte "
+                   "monetary state, subsidy-indexed fee floors) instead of the "
+                   "development profile. The chain has its own genesis block.",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastprune",
                    "Use smaller block files and lower minimum prune height for "
                    "testing purposes",
@@ -2671,6 +2678,12 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                                   _("Section [%s] is not recognized.") +
                                   Untranslated("\n"),
                               section.m_file, section.m_line, section.m_name);
+    }
+
+    if (args.GetBoolArg("-regtestlaunchissuance", false) &&
+        chainparams.GetChainType() != ChainType::REGTEST) {
+        return InitError(
+            Untranslated("-regtestlaunchissuance applies to regtest only."));
     }
 
     if (chainparams.IsPlaceholderGenesis()) {

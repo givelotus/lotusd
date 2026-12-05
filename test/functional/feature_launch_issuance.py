@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Lotus developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""A node on the launch issuance rules pays and charges as the reference model.
+
+The node runs regtest with -regtestlaunchissuance: the launch monetary profile
+(moving-reference tail, 100-byte monetary state, subsidy-indexed fee floors)
+at regtest's trivial proof-of-work target. Every block is replayed through the
+separate Python reference model (tools/lotus-v2-reference in the Lotus
+repository), which is given only what a block contains:
+
+- the monetary state each block commits equals the model's, block by block;
+- each mined coinbase pays exactly the model's largest valid claim;
+- a coinbase claiming one atom more is rejected, the exact claim accepted;
+- a transaction one atom below the indexed relay fee is refused by the mempool
+  and one at that fee is accepted and mined;
+- a block holding a transaction one atom below the indexed consensus byte fee
+  is rejected, and one at exactly that fee is accepted.
+
+The reference model lives outside this repository. Set LOTUS_REFERENCE_PATH to
+its directory; when unset, the path it has in a Lotus checkout is tried. The
+test is skipped when the model cannot be found.
+"""
+
+import os
+import sys
+from decimal import Decimal
+from math import isqrt
+from pathlib import Path
+
+from test_framework.blocktools import create_block, create_coinbase
+from io import BytesIO
+
+from test_framework.messages import CBlock
+from test_framework.test_framework import BitcoinTestFramework, SkipTest
+from test_framework.txtools import pad_tx
+from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.wallet import MiniWallet
+
+COINBASE_MATURITY = 100
+ATOMS = 10**6  # atoms per XPI
+REGTEST_BITS = 0x207FFFFF
+
+
+def reference_path():
+    configured = os.environ.get("LOTUS_REFERENCE_PATH")
+    if configured:
+        return Path(configured)
+    # daemon/lotusd/test/functional/<this file> inside a Lotus checkout.
+    return Path(__file__).resolve().parents[4] / "tools" / "lotus-v2-reference"
+
+
+def work_of(bits):
+    exponent, mantissa = bits >> 24, bits & 0x007FFFFF
+    target = mantissa << (8 * (exponent - 3))
+    return (1 << 256) // (target + 1)
+
+
+def ceil_isqrt(value):
+    root = isqrt(value)
+    return root + (root * root < value)
+
+
+def linear_cost(size, inputs, outputs):
+    """The node's cost of one transaction: its bytes plus 64 per input and output."""
+    return size + 64 * (inputs + outputs)
+
+
+class LaunchIssuanceTest(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 1
+        self.setup_clean_chain = True
+        self.extra_args = [["-regtestlaunchissuance", "-acceptnonstdtxn=1"]]
+
+    def skip_test_if_missing_module(self):
+        path = reference_path()
+        if not (path / "lotus_v2_reference" / "monetary.py").is_file():
+            raise SkipTest(f"reference model not found at {path}")
+        sys.path.insert(0, str(path))
+
+    # ---- the reference model, fed only block contents ----------------------
+
+    def load_reference(self):
+        from lotus_v2_reference import monetary
+
+        self.m = monetary
+        self.profile = monetary.Profile(
+            boot_shift=22,
+            tx_knee_shift=18,
+            ema_shift=10,
+            ema_min=1 << 34,
+            linear_shift=32,
+            quad_shift=32,
+            dust_limit=546,
+            min_fee_per_kb=1000,
+            genesis_tail=2_400_000 * ATOMS,
+            genesis_work=work_of(REGTEST_BITS),
+            ref_shift=19,
+            index_tail=7_000 * ATOMS,
+        )
+        genesis_work = self.profile.genesis_work
+        # states[h] is the model's state after block h.
+        self.states = [
+            monetary.MonetaryState(
+                42_000_000_000_000 * ATOMS,
+                self.profile.genesis_tail,
+                genesis_work,
+                1 << 34,
+                genesis_work << self.profile.ref_shift,
+            )
+        ]
+
+    def byte_fee_index(self, height):
+        ancestor = self.m.fee_index_ancestor_height(height, COINBASE_MATURITY)
+        return self.m.subsidy_index(self.states[ancestor], self.profile)
+
+    def model_block(self, height, coinbase, ordinary, claim):
+        """Run block `height` through the model. `coinbase` and each entry of
+        `ordinary` are (size, inputs, outputs); an ordinary entry also carries
+        its native input and output sums. Returns the model's transition."""
+        m, profile = self.m, self.profile
+        assert_equal(height, len(self.states))
+        linears = [linear_cost(*coinbase)] + [linear_cost(*tx[:3]) for tx in ordinary]
+        envelope = 138 + 64 * len(linears)
+        cost = m.block_cost(envelope, tuple(linears), profile)
+        own = m.block_cost(138 + 64, (linears[0],), profile)
+        return m.advance(
+            profile,
+            self.states[height - 1],
+            work=work_of(REGTEST_BITS),
+            transactions=tuple(
+                m.OrdinaryTx(tx[3], tx[4], tx[0], 0, 0) for tx in ordinary
+            ),
+            coinbase_native_outputs=claim,
+            coinbase_native_burn=0,
+            coinbase_bytes=coinbase[0],
+            tx_frame_prefix_bytes=0,
+            account_block_cost=cost,
+            enforce_block_cost=cost,
+            enforce_own_cost=own,
+            fee_index=self.byte_fee_index(height),
+        )
+
+    def max_claim(self, height, coinbase, ordinary):
+        unclaimed = self.model_block(height, coinbase, ordinary, 0)
+        return unclaimed.actual_underclaim - unclaimed.required_underclaim
+
+    def relay_fee(self, height, size, inputs, outputs):
+        """P05 recommended fee of the first transaction of block `height`."""
+        m, profile = self.m, self.profile
+        parent = self.states[height - 1]
+        cu_index = m.subsidy_index(parent, profile)
+        price = max(parent.ema_block_cost, profile.ema_min)
+        cost = m.transaction_cost(linear_cost(size, inputs, outputs), profile)
+        x_up = -(-cost * price // (1 << profile.linear_shift))
+        linear = ceil_isqrt(m._index_radicand(x_up, cu_index, profile))
+        excess = max(0, cost - profile.ema_min)
+        q_up = max(
+            -(-cost * cost // (1 << profile.quad_shift)),
+            -(-cu_index.subsidy * excess * excess // (profile.ema_min**2)),
+        )
+        q_base = m.concentration(0, cu_index.subsidy, profile)
+        byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
+        return max(byte_fee, 2 * linear + 2 * (q_up - q_base))
+
+    # ---- the node -----------------------------------------------------------
+
+    def shape(self, tx):
+        return (len(tx.serialize()), len(tx.vin), len(tx.vout))
+
+    def check_block(self, block_hash, ordinary_values=None):
+        """Replay a connected block through the model and compare."""
+        node = self.nodes[0]
+        header = node.getblockheader(block_hash)
+        height = header["height"]
+        assert_equal(int(header["bits"], 16), REGTEST_BITS)
+        block = node.getblock(block_hash, 0)
+        txs = block_transactions(block)
+        coinbase = txs[0]
+        ordinary = []
+        for tx in txs[1:]:
+            inputs, outputs = (ordinary_values or {})[tx.txid_hex]
+            ordinary.append(self.shape(tx) + (inputs, outputs))
+        claim = sum(out.nValue for out in coinbase.vout)
+        expected = self.max_claim(height, self.shape(coinbase), ordinary)
+        transition = self.model_block(height, self.shape(coinbase), ordinary, claim)
+        self.states.append(transition.state)
+        committed = node.getblockmonetarystate(block_hash)
+        assert_equal(committed["height"], height)
+        assert_equal(committed["record"], transition.state.to_bytes().hex())
+        assert_equal(int(committed["bootstrap_reserve"]), transition.state.bootstrap_reserve)
+        assert_equal(int(committed["tail_subsidy"]), transition.state.tail_subsidy)
+        return claim, expected, transition
+
+    def run_test(self):
+        node = self.nodes[0]
+        self.load_reference()
+        m, profile = self.m, self.profile
+
+        self.log.info("Genesis commits the launch monetary state")
+        genesis = node.getblockmonetarystate(node.getblockhash(0))
+        assert_equal(genesis["record"], self.states[0].to_bytes().hex())
+        assert_equal(genesis["tail_formula_version"], 2)
+        assert_equal(genesis["fees_indexed"], True)
+        assert_equal(len(self.states[0].to_bytes()), 100)
+
+        self.log.info("Mine past coinbase maturity; every coinbase is the model's claim")
+        wallet = MiniWallet(node)
+        blocks = COINBASE_MATURITY + 10
+        first_subsidy = None
+        for _ in range(blocks):
+            block_hash = self.generate(wallet, 1)[0]
+            claim, expected, transition = self.check_block(block_hash)
+            assert_equal(claim, expected)
+            # A coinbase-only block claims the subsidy less its own charge.
+            assert claim < transition.subsidy
+            assert transition.subsidy - claim < 10_000
+            first_subsidy = first_subsidy or transition.subsidy
+        assert_equal(first_subsidy, (42_000_000_000_000 * ATOMS >> 22) + 2_400_000 * ATOMS)
+        # The bootstrap decays, so the subsidy falls from block to block.
+        assert transition.subsidy < first_subsidy
+        assert_equal(
+            int(node.getblockmonetarystate(node.getbestblockhash())["next_subsidy"]),
+            m.subsidy_index(self.states[-1], profile).subsidy,
+        )
+
+        self.log.info("A coinbase one atom over the claim is rejected")
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+
+        def block_paying(claim, txlist=None, block_height=None):
+            block_height = block_height or height
+            coinbase = create_coinbase(block_height)
+            pad_tx(coinbase)
+            coinbase.vout[0].nValue = claim
+            block = create_block(
+                tip, coinbase, tip_time + 1, txlist=txlist, height=block_height
+            )
+            block.solve()
+            return block, coinbase
+
+        _, probe = block_paying(0)
+        allowed = self.max_claim(height, self.shape(probe), [])
+        over, _ = block_paying(allowed + 1)
+        assert_equal(node.submitblock(over.serialize().hex()), "bad-cb-amount")
+        assert_equal(node.getblockcount(), height - 1)
+        exact, _ = block_paying(allowed)
+        assert_equal(node.submitblock(exact.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), exact.hash_hex)
+        claim, expected, _ = self.check_block(exact.hash_hex)
+        assert_equal(claim, expected)
+
+        self.log.info("The mempool asks the indexed fee, to the atom")
+        wallet.rescan_utxos()
+        height = node.getblockcount() + 1
+        utxo = wallet.get_utxo(confirmed_only=True)
+        trial = wallet.create_self_transfer(utxo_to_spend=utxo, fee=Decimal("1"))["tx"]
+        size, inputs, outputs = self.shape(trial)
+        fee = self.relay_fee(height, size, inputs, outputs)
+        byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
+        # At launch the index is far above one: both floors exceed the fixed
+        # one atom per byte, and the cost share exceeds the byte fee.
+        assert byte_fee > 10 * size
+        assert fee > byte_fee
+
+        def spend(paying):
+            created = wallet.create_self_transfer(
+                utxo_to_spend=utxo, fee=Decimal(paying) / ATOMS
+            )
+            assert_equal(self.shape(created["tx"]), (size, inputs, outputs))
+            return created
+
+        cheap = spend(fee - 1)
+        assert_raises_rpc_error(
+            -26, "indexed fee floor not met", node.sendrawtransaction, cheap["hex"]
+        )
+        paid = spend(fee)
+        txid = node.sendrawtransaction(paid["hex"])
+        assert txid in node.getrawmempool()
+        input_atoms = int(utxo["value"] * ATOMS)
+        block_hash = self.generate(wallet, 1)[0]
+        assert txid in node.getblock(block_hash)["tx"]
+        values = {paid["tx"].txid_hex: (input_atoms, input_atoms - fee)}
+        claim, expected, transition = self.check_block(block_hash, values)
+        assert_equal(claim, expected)
+        assert_equal(transition.total_fees, fee)
+        # Half of the fee burns and the block's burn floor comes out of the
+        # rest, so the miner gains less than half of it.
+        assert_equal(transition.burned_fees, fee - fee // 2)
+        assert claim < transition.subsidy + fee // 2
+
+        self.log.info("Consensus refuses a transaction below the indexed byte fee")
+        wallet.rescan_utxos()
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        utxo = wallet.get_utxo(confirmed_only=True)
+        input_atoms = int(utxo["value"] * ATOMS)
+        byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
+
+        def block_with(paying):
+            created = spend(paying)
+            tx = created["tx"]
+            entry = self.shape(tx) + (input_atoms, input_atoms - paying)
+            _, probe = block_paying(0, [tx], height)
+            try:
+                allowed = self.max_claim(height, self.shape(probe), [entry])
+            except ValueError:
+                # The model refuses the transaction; any claim is invalid.
+                allowed = 0
+            block, _ = block_paying(allowed, [tx], height)
+            return block, tx, entry
+
+        low, _, _ = block_with(byte_fee - 1)
+        assert_equal(node.submitblock(low.serialize().hex()), "bad-txns-fee-floor")
+        assert_equal(node.getblockcount(), height - 1)
+        floor, tx, entry = block_with(byte_fee)
+        assert_equal(node.submitblock(floor.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), floor.hash_hex)
+        alone = self.max_claim(height, self.shape(floor.vtx[0]), [])
+        claim, expected, transition = self.check_block(
+            floor.hash_hex, {tx.txid_hex: entry[3:]}
+        )
+        assert_equal(claim, expected)
+        # At the bare byte fee the miner pays for the transaction: the burn
+        # floor it adds exceeds the half of the fee the coinbase may keep.
+        assert claim < alone
+
+
+def block_transactions(block_hex):
+    block = CBlock()
+    block.deserialize(BytesIO(bytes.fromhex(block_hex)))
+    return block.vtx
+
+
+if __name__ == "__main__":
+    LaunchIssuanceTest().main()
