@@ -122,17 +122,8 @@ if(ENABLE_HTTP2)
 	)
 endif()
 
-# The bridge tests exercise the Rust implementation's C++ bridge.
-if(BUILD_CHRONIK AND NOT CHRONIK_IMPLEMENTATION STREQUAL "native")
-	set(BITCOIN_CHRONIK_TESTS
-		../../chronik/test/bridgecompression_tests.cpp
-		../../chronik/test/bridgeprimitives_tests.cpp
-		../../chronik/test/chronikbridge_tests.cpp
-	)
-endif()
-# The native host adapter tests port the bridge tests' expectations to
-# chronik::native::abc::AbcHost.
-if(BUILD_CHRONIK AND CHRONIK_IMPLEMENTATION STREQUAL "native")
+# Native host adapter tests cover the node integration.
+if(BUILD_CHRONIK)
 	set(BITCOIN_CHRONIK_TESTS
 		chronik_native_abc_tests.cpp
 		chronik_native_blockreader_tests.cpp
@@ -389,7 +380,7 @@ target_link_libraries(test_bitcoin rpcclient testutil)
 if(ENABLE_SNOWSTORM)
 	target_sources(test_bitcoin PRIVATE snowstorm_host_tests.cpp)
 endif()
-if(BUILD_CHRONIK AND CHRONIK_IMPLEMENTATION STREQUAL "native")
+if(BUILD_CHRONIK)
 	target_link_libraries(test_bitcoin chronik_native_host_abc)
 endif()
 if(TARGET bitcoinconsensus-shared)
