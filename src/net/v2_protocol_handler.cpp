@@ -2474,7 +2474,10 @@ void V2PeerProtocolHandler::HandleBlockUndo(
     lotus::v2::BlockUndoMessage undo_msg{};
     std::string err;
     const bool decoded =
-        lotus::v2::DecodeBlockUndoMessage(bytes, undo_msg, err);
+        lotus::v2::DecodeBlockUndoMessage(
+            bytes, undo_msg, err,
+            lotus::v2::MonetaryRecordBytes(
+                lotus::v2::GetDefaultV2MonetaryProfile()));
 
     bool body_missing = false;
     if (decoded) {
