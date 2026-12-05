@@ -108,12 +108,9 @@ User-Space, Statically Defined Tracing (USDT) dependencies (provides the tracepo
 
     sudo apt install systemtap-sdt-dev
 
-To build with chronik and chronik plugins (`-DBUILD_CHRONIK=ON -DBUILD_CHRONIK_PLUGINS=ON`) you need the following:
+To build with the native Chronik indexer (`-DBUILD_CHRONIK=ON`):
 
-    sudo apt-get install protobuf-compiler libprotobuf-dev clang libclang-dev python3-dev
-    # Install rust
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s
-    source ~/.cargo/env
+    sudo apt-get install protobuf-compiler libprotobuf-dev
 
 Dependency Build Instructions: Fedora
 -------------------------------------

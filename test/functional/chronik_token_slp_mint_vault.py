@@ -194,7 +194,8 @@ class ChronikTokenSlpMintVault(BitcoinTestFramework):
         genesis.test(chronik, block.hash_hex)
 
         # MINT is still invalid, despite GENESIS being mined.
-        # This inconsistency is intended behavior, see chronik/chronik-db/src/mem/tokens.rs for details.
+        # This inconsistency is part of the token validity rules: a GENESIS
+        # only enables MINT after it has been mined.
         mint.test(chronik)
 
         # Another SLP V2 MINT VAULT MINT, this time valid because the GENESIS is mined.

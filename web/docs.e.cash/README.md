@@ -26,12 +26,10 @@ pnpm run build
 
 Markdown is emitted under `content/reference/chronik-client/`. Commit those files if you want them versioned in this repo, or generate them in CI before `next build`.
 
-## Rust / node Chronik source docs
+## Native Chronik source docs
 
-Server-side Rust crates (`chronik-lib`, `chronik-http`, etc.) already carry `///` documentation. Options:
-
-- Run `cargo doc -p chronik-http --open` (and related crates) inside `bitcoin-abc/chronik`.
-- Publish the generated `target/doc` somewhere static, or add a later pipeline to fold Rustdoc HTML into this app.
+The node's Chronik implementation is C++. Document its public interfaces in the
+source and add user-facing material under `content/chronik/`.
 
 ## Deploy on Vercel (same idea as charts.e.cash)
 
