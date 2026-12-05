@@ -153,8 +153,17 @@ namespace {
             token_outputs += output.HasToken();
         const __uint128_t token_floor =
             __uint128_t{2} * context.profile.dust_limit * token_outputs;
-        if (prepared.review.native_fee < wire.size() ||
-            prepared.review.native_fee < token_floor) {
+        if (context.indexed_fee) {
+            // The indexed fee already includes the byte fee and token burn.
+            if (prepared.review.native_fee <
+                context.indexed_fee(projected.inputs.size(),
+                                    projected.outputs.size(), token_outputs,
+                                    wire.size())) {
+                return Fail(error,
+                            "native PSBT fee is below the indexed fee floor");
+            }
+        } else if (prepared.review.native_fee < wire.size() ||
+                   prepared.review.native_fee < token_floor) {
             return Fail(error,
                         "native PSBT fee is below the byte or token floor");
         }
