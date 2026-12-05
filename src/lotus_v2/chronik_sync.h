@@ -72,21 +72,4 @@ bool MakeChronikBlock(const std::vector<uint8_t> &, const ChainId &,
                       const TxProfile &, const ChronikAnchor &, ChronikBlock &,
                       std::string &);
 } // namespace lotus::v2
-#ifdef LOTUS_V2_CHRONIK_CXX
-#include "chronik_lib/src/v2_ffi.rs.h"
-namespace lotus::v2 {
-class CxxChronikSink final : public ChronikSink {
-public:
-    explicit CxxChronikSink(const chronik_v2::V2Service &service)
-        : service_(service) {}
-    std::optional<ChronikAnchor> Checkpoint() override;
-    void Initialize(const ChronikBlock &) override;
-    void Connect(const ChronikBlock &) override;
-    void Disconnect(const ChronikAnchor &) override;
-
-private:
-    const chronik_v2::V2Service &service_;
-};
-} // namespace lotus::v2
-#endif
 #endif
