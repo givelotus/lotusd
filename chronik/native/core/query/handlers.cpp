@@ -132,7 +132,11 @@ TxId ParseTokenId(const std::string &token_id_hex) {
             script::DataError::InvalidLength(32, bytes.value().size())
                 .ToString());
     }
-    return Hash32::FromReversed(bytes.value());
+    const TxId token_id = Hash32::FromReversed(bytes.value());
+    if (token_id == TxId{}) {
+        throw ChronikError("400: Invalid Token ID " + HashToHex(token_id));
+    }
+    return token_id;
 }
 
 std::string ScriptTypeDebug(script::ScriptType type) {
