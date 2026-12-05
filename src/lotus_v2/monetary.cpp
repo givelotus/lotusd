@@ -3,6 +3,8 @@
 
 #include <boost/multiprecision/integer.hpp>
 #include <algorithm>
+#include <atomic>
+#include <cassert>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -26,11 +28,22 @@ uint64_t AsU64(const Int &value, const char *name) {
     return value.convert_to<uint64_t>();
 }
 Int WorkInteger(const Hash &work);
+const Int U288 = (Int(1) << 288) - 1;
 void ValidateProfile(const MonetaryProfile &p) {
-    Require(WorkInteger(p.genesis_work) != 0, "zero genesis work anchor");
-    Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
-    Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
+    const Int genesis_work = WorkInteger(p.genesis_work);
+    Require(genesis_work != 0, "zero genesis work anchor");
     Require(p.min_fee_per_kb == 1000, "P05 byte fee rate");
+    if (p.ref_shift == 0) {
+        Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
+        Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
+        return;
+    }
+    Require(p.ref_shift <= MAX_REF_SHIFT, "reference shift range");
+    Require(p.tail_min == 0 && p.tail_max == 0, "moving-reference tail has no bounds");
+    Require(p.genesis_tail > 0, "zero genesis tail anchor");
+    // W_g < 2^128 keeps the P05 subsidy-index radicands inside u384.
+    Require(genesis_work <= U128, "genesis work anchor width");
+    Require(p.ema_min > 0, "zero minimum EMA");
 }
 Int WorkInteger(const Hash &work) {
     Int value = 0;
@@ -50,11 +63,42 @@ Hash WorkBytes(const Int &work) {
     }
     return bytes;
 }
-void ValidateState(const MonetaryState &s) {
+Int Isqrt(const Int &n);
+void ValidateState(const MonetaryProfile &p, const MonetaryState &s) {
     Require(WorkInteger(s.prev_work) != 0, "zero previous work");
+    Require(s.HasMovingReference() == (p.ref_shift != 0),
+            "monetary record layout does not match the tail formula");
+    Require(p.ref_shift != 0 || s.bootstrap_reserve <= UINT64_MAX,
+            "fixed-reference reserve width");
+}
+Int ReserveInteger(MonetaryReserve reserve) {
+    return (Int(static_cast<uint64_t>(reserve >> 64)) << 64) +
+           static_cast<uint64_t>(reserve);
+}
+MonetaryReserve ReserveValue(const Int &reserve) {
+    Range(reserve, U128, "bootstrap reserve width");
+    return (MonetaryReserve((reserve >> 64).convert_to<uint64_t>()) << 64) |
+           (reserve & U64).convert_to<uint64_t>();
+}
+ReferenceWork ReferenceBytes(const Int &acc) {
+    Range(acc, U288, "reference work width");
+    ReferenceWork bytes{};
+    Int value = acc;
+    for (auto &byte : bytes) {
+        byte = static_cast<uint8_t>((value & 255).convert_to<unsigned>());
+        value >>= 8;
+    }
+    return bytes;
 }
 uint64_t ShiftU64(uint64_t value, uint32_t shift) {
     return shift >= 64 ? 0 : value >> shift;
+}
+// B = max(1, R >> k_boot) while the reserve lasts.
+uint64_t BootstrapPayment(const MonetaryProfile &p, MonetaryReserve reserve) {
+    if (reserve == 0) return 0;
+    const MonetaryReserve shifted = p.boot_shift >= 128 ? 0 : reserve >> p.boot_shift;
+    Require(shifted <= UINT64_MAX, "bootstrap payment width");
+    return std::max<uint64_t>(1, static_cast<uint64_t>(shifted));
 }
 uint64_t ByteFee(uint64_t bytes, const MonetaryProfile &p) {
     return AsU64((Int(bytes) * p.min_fee_per_kb + 999) / 1000,
@@ -79,10 +123,110 @@ Int Isqrt(const Int &n) {
         x = std::move(next);
     }
 }
+
+// Regtest and the unit tests: tail formula version 1 with toy anchors.
+constexpr MonetaryProfile kDevelopmentMonetaryProfile{
+    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
+
+constexpr Hash WorkAnchor(uint64_t work) {
+    Hash bytes{};
+    for (size_t i = 0; i < 8; ++i) {
+        bytes[i] = static_cast<uint8_t>(work >> (8 * i));
+    }
+    return bytes;
+}
+
+// Issuance constants accepted on 2026-12-05 (P06, tail formula version 2):
+// k_boot 22, T_g 2,400,000 XPI, k_ref 19, subsidy-index anchor 7,000 XPI,
+// with 1 XPI = 10^6 atoms. The resource fields are the P05 values. W_g is the
+// per-block work of each network's genesis target.
+constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
+    MonetaryProfile profile{};
+    profile.boot_shift = 22;
+    profile.tx_knee_shift = 18;
+    profile.ema_shift = 10;
+    profile.ema_min = LAUNCH_INITIAL_EMA_COST;
+    profile.linear_shift = 32;
+    profile.quad_shift = 32;
+    profile.dust_limit = 546;
+    profile.min_fee_per_kb = 1000;
+    profile.genesis_tail = 2'400'000ULL * ATOMS_PER_XPI;
+    profile.genesis_work = WorkAnchor(genesis_work);
+    profile.ref_shift = 19;
+    profile.index_tail = 7'000ULL * ATOMS_PER_XPI;
+    return profile;
+}
+
+// Mainnet: the genesis target 0x1a280830.
+constexpr MonetaryProfile kMainnetMonetaryProfile =
+    LaunchMonetaryProfile(1'800'000'641'450'944ULL);
+// Testnet: the same rules at its own genesis target, 0x1d00ffff.
+constexpr MonetaryProfile kTestnetMonetaryProfile =
+    LaunchMonetaryProfile(4'295'032'833ULL);
+
+std::atomic<MonetaryNetwork> g_active_monetary_network{
+    MonetaryNetwork::Development};
+thread_local const MonetaryNetwork *g_scoped_monetary_network{nullptr};
 } // namespace
+
+const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
+    switch (network) {
+        case MonetaryNetwork::Mainnet:
+            return kMainnetMonetaryProfile;
+        case MonetaryNetwork::Testnet:
+            return kTestnetMonetaryProfile;
+        case MonetaryNetwork::Development:
+            break;
+    }
+    return kDevelopmentMonetaryProfile;
+}
+
+MonetaryState InitialMonetaryStateFor(MonetaryNetwork network) {
+    if (network == MonetaryNetwork::Development) {
+        return GenesisMonetaryState(kDevelopmentMonetaryProfile, 9, 4);
+    }
+    // R_0 = 42,000,000,000,000 XPI: above 2^64 atoms, hence the u128 field.
+    const MonetaryInteger reserve =
+        MonetaryInteger(LAUNCH_BOOTSTRAP_RESERVE_XPI) * ATOMS_PER_XPI;
+    return GenesisMonetaryState(MonetaryProfileFor(network), reserve,
+                                LAUNCH_INITIAL_EMA_COST);
+}
+
+MonetaryNetwork GetActiveMonetaryNetwork() noexcept {
+    return g_scoped_monetary_network ? *g_scoped_monetary_network
+                                     : g_active_monetary_network.load();
+}
+
+void SetActiveMonetaryNetwork(MonetaryNetwork network) noexcept {
+    g_active_monetary_network.store(network);
+}
+
+ScopedMonetaryNetwork::ScopedMonetaryNetwork(MonetaryNetwork network) noexcept
+    : m_network(network), m_previous(g_scoped_monetary_network) {
+    g_scoped_monetary_network = &m_network;
+}
+
+ScopedMonetaryNetwork::~ScopedMonetaryNetwork() noexcept {
+    assert(g_scoped_monetary_network == &m_network);
+    g_scoped_monetary_network = m_previous;
+}
+
+void ValidateMonetaryProfile(const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+}
+
+MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc) {
+    Int value = 0;
+    for (size_t i = acc.size(); i > 0; --i) {
+        value <<= 8;
+        value += acc[i - 1];
+    }
+    return value;
+}
 
 uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &work) {
     ValidateProfile(profile);
+    Require(profile.ref_shift == 0, "fixed-reference tail under a moving-reference profile");
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
     Int numerator = Int(profile.genesis_tail) * profile.genesis_tail * work;
@@ -91,16 +235,89 @@ uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &wor
     return AsU64(std::min(Int(profile.tail_max), std::max(Int(profile.tail_min), raw)), "tail width");
 }
 
+MonetaryInteger NextReference(const MonetaryProfile &profile,
+                              const MonetaryInteger &acc,
+                              const MonetaryInteger &work) {
+    ValidateProfile(profile);
+    Require(profile.ref_shift != 0, "moving reference needs a reference shift");
+    Range(work, U256, "work width");
+    Require(work != 0, "zero work");
+    Range(acc, U288, "reference work width");
+    Int next = acc + work - (acc >> profile.ref_shift);
+    Range(next, U288, "reference work width");
+    return next;
+}
+
+uint64_t MovingTail(const MonetaryProfile &profile, const MonetaryInteger &work,
+                    const MonetaryInteger &acc) {
+    ValidateProfile(profile);
+    Require(profile.ref_shift != 0, "moving tail needs a reference shift");
+    Range(work, U256, "work width");
+    Range(acc, U288, "reference work width");
+    const Int reference = acc >> profile.ref_shift;
+    Require(work != 0 && reference != 0, "zero work or reference");
+    Int numerator = Int(profile.genesis_tail) * profile.genesis_tail * work;
+    Range(numerator, U384, "tail numerator width");
+    return AsU64(Isqrt(numerator / reference), "tail width");
+}
+
+MonetaryInteger TailCeiling(const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+    Require(profile.ref_shift != 0, "tail ceiling needs a reference shift");
+    return Isqrt((Int(profile.genesis_tail) * profile.genesis_tail)
+                 << profile.ref_shift);
+}
+
+uint64_t StateTail(const MonetaryProfile &profile, const MonetaryState &state) {
+    ValidateProfile(profile);
+    ValidateState(profile, state);
+    if (profile.ref_shift == 0) {
+        return AbsoluteTail(profile, WorkInteger(state.prev_work));
+    }
+    return MovingTail(profile, WorkInteger(state.prev_work),
+                      ReferenceWorkInteger(state.ref_work_acc));
+}
+
+MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
+                                   const MonetaryInteger &bootstrap_reserve,
+                                   uint64_t ema_block_cost) {
+    ValidateProfile(profile);
+    MonetaryState state{};
+    Range(bootstrap_reserve, profile.ref_shift == 0 ? U64 : U128,
+          "bootstrap reserve width");
+    state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
+    state.tail_subsidy = profile.genesis_tail;
+    state.prev_work = profile.genesis_work;
+    state.ema_block_cost = ema_block_cost;
+    if (profile.ref_shift != 0) {
+        state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
+                                            << profile.ref_shift);
+    }
+    return InitializeMonetaryGenesis(profile, state, 0);
+}
+
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value) {
     ValidateProfile(profile);
-    ValidateState(initial);
+    ValidateState(profile, initial);
     Require(coinbase_native_value == 0, "genesis native issuance");
-    Require(initial.tail_subsidy >= profile.tail_min &&
-            initial.tail_subsidy <= profile.tail_max, "initial tail bounds");
     Require(initial.tail_subsidy == profile.genesis_tail && initial.prev_work == profile.genesis_work, "genesis anchor mismatch");
-    return initial; // Genesis does not advance R, T, W or E.
+    if (profile.ref_shift == 0) {
+        Require(initial.tail_subsidy >= profile.tail_min &&
+                initial.tail_subsidy <= profile.tail_max, "initial tail bounds");
+        return initial; // Genesis does not advance R, T, W or E.
+    }
+    Require(ReferenceWorkInteger(initial.ref_work_acc) ==
+                WorkInteger(profile.genesis_work) << profile.ref_shift,
+            "genesis reference work mismatch");
+    // C16a: the largest subsidy any block can pay stays inside MoneyRange.
+    const Int reserve = ReserveInteger(initial.bootstrap_reserve);
+    const Int first_bootstrap =
+        reserve == 0 ? Int(0) : std::max(Int(1), Int(reserve >> profile.boot_shift));
+    Require(first_bootstrap + TailCeiling(profile) <= MAX_MONEY_ATOMS,
+            "largest subsidy exceeds the per-amount limit");
+    return initial;
 }
 
 uint64_t TransactionEffectiveCost(uint64_t linear_cost,
@@ -188,7 +405,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     size_t expired_swept_count,
     const MonetaryInteger &expired_burned_atoms) {
     ValidateProfile(profile);
-    ValidateState(parent);
+    ValidateState(profile, parent);
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
     Range(account_block_cost, U128, "account block cost width");
@@ -197,9 +414,10 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Require(expired_swept_count <= MAX_EXPIRY_SWEEPS_PER_BLOCK,
             "expiry sweep count exceeds block cap");
     Range(expired_burned_atoms, U128, "expired burned atoms width");
-    Require(parent.tail_subsidy >= profile.tail_min &&
-            parent.tail_subsidy <= profile.tail_max, "parent tail bounds");
-    const uint64_t paid_tail = AbsoluteTail(profile, WorkInteger(parent.prev_work));
+    Require(profile.ref_shift != 0 ||
+            (parent.tail_subsidy >= profile.tail_min &&
+             parent.tail_subsidy <= profile.tail_max), "parent tail bounds");
+    const uint64_t paid_tail = StateTail(profile, parent);
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
     std::vector<Int> fees, token_burns, explicit_burns;
     fees.reserve(transactions.size());
@@ -234,9 +452,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Int cleaning_crew_bounty =
         std::min({uncapped_bounty, half_fee, raw_burned_fees});
     Int burned_fees = raw_burned_fees - cleaning_crew_bounty;
-    uint64_t bootstrap = parent.bootstrap_reserve == 0 ? 0 :
-        std::max<uint64_t>(1, ShiftU64(parent.bootstrap_reserve, profile.boot_shift));
-    uint64_t reserve = parent.bootstrap_reserve - bootstrap;
+    const uint64_t bootstrap = BootstrapPayment(profile, parent.bootstrap_reserve);
+    const MonetaryReserve reserve = parent.bootstrap_reserve - bootstrap;
     uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
     Int entitlement = Int(subsidy) + remaining / 2 + cleaning_crew_bounty;
     Range(entitlement, U128, "coinbase entitlement width");
@@ -253,7 +470,18 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             "coinbase explicit burn exceeds outputs");
     Require(coinbase_native_outputs <= entitlement - required, "coinbase overclaim");
     Int underclaim = entitlement - coinbase_native_outputs;
-    uint64_t tail = AbsoluteTail(profile, work);
+    ReferenceWork acc{};
+    uint64_t tail = 0;
+    if (profile.ref_shift == 0) {
+        tail = AbsoluteTail(profile, work);
+    } else {
+        // The block's own work enters the average before it sets the next
+        // tail; that order is what bounds the tail.
+        const Int next = NextReference(
+            profile, ReferenceWorkInteger(parent.ref_work_acc), work);
+        tail = MovingTail(profile, work, next);
+        acc = ReferenceBytes(next);
+    }
     uint64_t ema = AsU64(Int(parent.ema_block_cost) -
         ShiftU64(parent.ema_block_cost, profile.ema_shift) +
         (account_block_cost >> profile.ema_shift), "next EMA width");
@@ -265,7 +493,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
                 explicit_burn - expired_burned_atoms;
     // history_root stays zero: only the caller holds the block's history frontier
     // and must set it. Copying the parent's root would hide a forgotten update.
-    return {{reserve, tail, WorkBytes(work), ema},
+    return {{reserve, tail, WorkBytes(work), ema, Hash{}, acc},
             bootstrap,
             subsidy,
             fee,

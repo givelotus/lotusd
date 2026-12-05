@@ -461,6 +461,7 @@ private:
     std::vector<MempoolOverlayLayer> frozen_epochs_;
 };
 
+// Profile and genesis record of the active network.
 const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept;
 MonetaryState GetInitialV2MonetaryState();
 
