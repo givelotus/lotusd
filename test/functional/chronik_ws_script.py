@@ -41,6 +41,7 @@ class ChronikWsScriptTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avalanchestakingpreconsensus=0",
+            "-avalanchepreconsensus=1",
             "-chronik",
         ],
     ]
