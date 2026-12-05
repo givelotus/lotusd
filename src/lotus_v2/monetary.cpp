@@ -174,6 +174,10 @@ constexpr MonetaryProfile kMainnetMonetaryProfile =
 constexpr MonetaryProfile kTestnetMonetaryProfile =
     LaunchMonetaryProfile(4'295'032'833ULL);
 
+// Tests only: the same rules at regtest's genesis target, 0x207fffff.
+constexpr MonetaryProfile kRegtestLaunchMonetaryProfile =
+    LaunchMonetaryProfile(2);
+
 std::atomic<MonetaryNetwork> g_active_monetary_network{
     MonetaryNetwork::Development};
 thread_local const MonetaryNetwork *g_scoped_monetary_network{nullptr};
@@ -304,6 +308,8 @@ const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
             return kMainnetMonetaryProfile;
         case MonetaryNetwork::Testnet:
             return kTestnetMonetaryProfile;
+        case MonetaryNetwork::RegtestLaunch:
+            return kRegtestLaunchMonetaryProfile;
         case MonetaryNetwork::Development:
             break;
     }
