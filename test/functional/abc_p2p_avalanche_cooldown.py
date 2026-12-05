@@ -34,6 +34,7 @@ class AvalancheCooldownTest(BitcoinTestFramework):
             "-avaproofstakeutxoconfirmations=1",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
+            "-avalanchepreconsensus=1",
             # Keep rejection checks inside the cooldown on loaded hosts.
             # Expiry is checked separately after restarting with 100 ms.
             "-avacooldown=600000",
