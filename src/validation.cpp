@@ -1657,7 +1657,8 @@ bool MemPoolAccept::Finalize(const ATMPArgs &args, Workspace &ws,
         if (deferred_notifications) {
             deferred_notifications->push_back({ws.m_ptx, std::move(coins), seq});
         } else {
-            m_pool.m_opts.signals->TransactionAddedToMempool(ws.m_ptx, std::move(coins), seq);
+            m_pool.m_opts.signals->TransactionAddedToMempool(
+                ws.m_ptx, std::move(coins), seq, args.m_accept_time);
         }
     }
 
@@ -2462,7 +2463,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
 
     if (m_pool.m_opts.signals && !deferred_notifications.empty()) {
         m_pool.m_opts.signals->TransactionsAddedToMempoolBatch(
-            std::move(deferred_notifications));
+            std::move(deferred_notifications), args.m_accept_time);
     }
 
     return PackageMempoolAcceptResult(package_state, std::move(results));
