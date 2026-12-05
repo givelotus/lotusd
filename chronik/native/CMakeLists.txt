@@ -2,7 +2,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-# Native C++ Chronik (CHRONIK_IMPLEMENTATION=native).
+# Native C++ Chronik.
 #
 # This directory builds either as part of the node (added from
 # chronik/CMakeLists.txt) or standalone, for fast iteration on the core and its
@@ -43,11 +43,7 @@ find_package(Boost 1.73 REQUIRED CONFIG)
 # Storage backends. The core only knows the KvStore interface; each backend is
 # its own library so a host links exactly the backends it uses (e.g. BCHN can
 # build LevelDB-only, with no MDBX code linked).
-option(CHRONIK_NATIVE_MDBX "Build the MDBX storage backend (default backend)" ON)
-option(CHRONIK_NATIVE_LEVELDB "Build the optional LevelDB storage backend" OFF)
-if(NOT CHRONIK_NATIVE_MDBX AND NOT CHRONIK_NATIVE_LEVELDB)
-    message(FATAL_ERROR "The native Chronik needs at least one storage backend")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/storage_options.cmake")
 
 # ---- Source lists ----
 # Each area of the core keeps its own source list in <area>/sources.cmake,
@@ -134,8 +130,6 @@ if(NOT CHRONIK_NATIVE_STANDALONE)
     )
     target_include_directories(chronik_native_host_abc
         PUBLIC
-            # Provides <chronik-cpp/chronik.h>, the entry points init.cpp uses.
-            "${CHRONIK_NATIVE_REPO_ROOT}/chronik"
             # Provides <hosts/abc/abc_host.h> to the node's unit tests.
             "${CHRONIK_NATIVE_ROOT}"
     )
