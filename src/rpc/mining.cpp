@@ -744,6 +744,14 @@ static RPCHelpMan getchainconfig() {
             receiving.pushKV("template", "keyhash");
             UniValue wallet(UniValue::VOBJ);
             wallet.pushKV("native_receiving", std::move(receiving));
+            UniValue sending(UniValue::VOBJ);
+#ifdef ENABLE_WALLET
+            sending.pushKV("available", true);
+#else
+            sending.pushKV("available", false);
+#endif
+            sending.pushKV("method", "walletcreatefundednativepsbt");
+            wallet.pushKV("native_sending", std::move(sending));
             result.pushKV("wallet", std::move(wallet));
             result.pushKV("node", std::move(node));
             return result;
