@@ -24,7 +24,7 @@ class ConnectionStartupLoggingTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), 0)
         self.stop_node(0)
         # Keep all files in this test's datadir; only change how startup names it.
-        parent = Path(node.datadir).parent
+        parent = Path(node.datadir).resolve().parent
         relative = Path(node.datadir).name
         self.start_node(0, [*self.extra_args[0], f"-datadir={relative}"], cwd=parent)
         assert_equal(node.getblockcount(), 0)
