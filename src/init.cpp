@@ -109,7 +109,7 @@
 #include <boost/signals2/signal.hpp>
 
 #if ENABLE_CHRONIK
-#include <chronik-cpp/chronik.h>
+#include <chronik/native/abc.h>
 #endif
 
 #if ENABLE_ZMQ
@@ -1023,94 +1023,8 @@ void SetupServerArgs(NodeContext &node) {
 #endif
     argsman.AddArg("-chronikscripthashindex",
                    "Enable the scripthash index for the Chronik indexer "
-                   "(default: 1 if chronikelectrumbind is set, 0 otherwise) ",
+                   "(default: 0)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumbind=<addr>[:port][:t|s|w|y]",
-        strprintf(
-            "Bind the Chronik Electrum interface to the given "
-            "address:port:protocol. If not set, the Electrum interface will "
-            "not start. This option can be specified multiple times. The "
-            "protocol is selected by a single letter, where 't' means TCP, 's' "
-            "means TLS, 'w' means WS and 'y' means WSS. If TLS and/or WSS is "
-            "selected, the certificate chain and private key must both be "
-            "passed (see -chronikelectrumcert and -chronikelectrumprivkey "
-            "(default: disabled; default port: %u, testnet: %u, regtest: %u; "
-            "default protocol: TLS)",
-            defaultBaseParams->ChronikElectrumPort(),
-            testnetBaseParams->ChronikElectrumPort(),
-            regtestBaseParams->ChronikElectrumPort()),
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION |
-            ArgsManager::NETWORK_ONLY,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumcert",
-        "Path to the certificate file to be used by the Chronik Electrum "
-        "server when the TLS protocol is selected. The file should contain "
-        "the whole certificate chain (typically a .pem file). If used the "
-        "-chronikelectrumprivkey must be set as well.",
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION |
-            ArgsManager::NETWORK_ONLY,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumprivkey",
-        "Path to the private key file to be used by the Chronik Electrum "
-        "server when the TLS protocol is selected. If used the "
-        "-chronikelectrumcert must be set as well.",
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION |
-            ArgsManager::NETWORK_ONLY,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumurl",
-        "The URL to advertise to the Electrum peers. This needs to be set to "
-        "the server public URL to instruct the other Electrum peers that they "
-        "don't have to drop the connection. See the 'hosts' key in "
-        "https://electrum-cash-protocol.readthedocs.io/en/latest/"
-        "protocol-methods.html#server.features (default: 127.0.0.1).",
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION |
-            ArgsManager::NETWORK_ONLY,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrummaxhistory",
-        strprintf("Largest tx history we are willing to serve. (default: %u)",
-                  chronik::DEFAULT_ELECTRUM_MAX_HISTORY),
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumdonationaddress",
-        strprintf(
-            "The server donation address. No checks are done on the server "
-            "side to ensure this is a valid eCash address, it is just relayed "
-            "to clients verbatim as a text string (%u characters maximum).",
-            chronik::MAX_LENGTH_DONATION_ADDRESS),
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumpeersvalidationinterval",
-        strprintf(
-            "The peers submitted via the Chronik Electrum server.add_peer "
-            "endpoint are periodically checked for validity and are only "
-            "returned after they passed the validation. This option controls "
-            "the interval duration between successive peers validation "
-            "processes in seconds (default: %u). Setting this value to 0 "
-            "disables the peer validation completely.",
-            std::chrono::duration_cast<std::chrono::seconds>(
-                chronik::DEFAULT_ELECTRUM_PEER_VALIDATION_INTERVAL)
-                .count()),
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
-        OptionsCategory::CHRONIK);
-    argsman.AddArg(
-        "-chronikelectrumidletimeout",
-        strprintf(
-            "Drop Chronik Electrum clients that send no data for this many "
-            "seconds (default: %u). Set to 0 to disable. Healthy Electrum ABC "
-            "clients send server.ping every 5 minutes, so the default keeps "
-            "them connected while reclaiming silent or abandoned sessions.",
-            std::chrono::duration_cast<std::chrono::seconds>(
-                chronik::DEFAULT_ELECTRUM_IDLE_TIMEOUT)
-                .count()),
-        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
-        OptionsCategory::CHRONIK);
     argsman.AddArg(
         "-chronikmaxsubs",
         strprintf(
