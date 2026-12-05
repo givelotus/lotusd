@@ -359,6 +359,9 @@ mkdir -p "$DISTSRC"
       -DCMAKE_INSTALL_PREFIX="${INSTALLPATH}" \
       -DCCACHE=OFF \
       -DBUILD_CHRONIK=ON \
+      -DBUILD_WALLET=ON \
+      -DWALLET_PWA_BUNDLE="${WALLET_PWA_BUNDLE:?missing wallet PWA archive}" \
+      -DWALLET_PWA_BUNDLE_SHA256="${WALLET_PWA_BUNDLE_SHA256:?missing wallet PWA checksum}" \
       -DBUILD_PROOF_MANAGER_CLI=ON \
       "${CMAKE_EXTRA_OPTIONS[@]}" \
       "${CMAKE_C_FLAGS}" \
