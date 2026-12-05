@@ -2,13 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_CHRONIK_CPP_CHRONIK_H
-#define BITCOIN_CHRONIK_CPP_CHRONIK_H
+#ifndef BITCOIN_CHRONIK_NATIVE_ABC_H
+#define BITCOIN_CHRONIK_NATIVE_ABC_H
 
-#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
+class ArgsManager;
 class Config;
 namespace node {
 struct NodeContext;
@@ -28,8 +30,6 @@ static const size_t DEFAULT_TX_NUM_CACHE_BUCKETS = 10;
 // of memory.
 static const size_t DEFAULT_TX_NUM_CACHE_BUCKET_SIZE = 100'000;
 
-static const uint32_t DEFAULT_ELECTRUM_MAX_HISTORY{200'000};
-
 // Defaults for Chronik subscription caps.
 static constexpr uint64_t DEFAULT_MAX_SUBS{10'000'000};
 static constexpr uint64_t DEFAULT_MAX_SUBS_PER_IP{75'000};
@@ -41,23 +41,11 @@ static constexpr uint64_t DEFAULT_SUBSCRIPTION_MAX_SCRIPT_SIZE{201};
 // some extra data.
 static constexpr uint64_t DEFAULT_SUBSCRIPTION_MAX_PLUGIN_SIZE{100};
 
-static constexpr size_t MAX_LENGTH_DONATION_ADDRESS{80};
-
-// 0 disables Electrum peer validation; server.add_peer rejects peers and
-// server.peers.subscribe advertises none.
-static constexpr auto DEFAULT_ELECTRUM_PEER_VALIDATION_INTERVAL{0s};
-
-/**
- * Drop Electrum clients that send no data for this long; 0 disables the
- * timeout.
- */
-static constexpr auto DEFAULT_ELECTRUM_IDLE_TIMEOUT{10min};
-
 // Registers Chronik indexer as ValidationInterface, listens to HTTP queries
 bool Start(const ArgsManager &args, const Config &config,
            const node::NodeContext &node, bool fWipe);
 
-// Stops the HTTP and Electrum servers, keeping the indexer running. Must run
+// Stops the HTTP and WebSocket servers, keeping the indexer running. Must run
 // before the node subsystems the request handlers use are shut down.
 void Interrupt();
 
@@ -67,4 +55,4 @@ void Stop();
 
 } // namespace chronik
 
-#endif // BITCOIN_CHRONIK_CPP_CHRONIK_H
+#endif // BITCOIN_CHRONIK_NATIVE_ABC_H

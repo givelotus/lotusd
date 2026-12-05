@@ -250,7 +250,6 @@ builds:
             - Cargo.lock
         cmake_flags:
             - '-DBUILD_CHRONIK=ON'
-            - '-DBUILD_CHRONIK_PLUGINS=ON'
         targets:
             - - all
         post_build: |
@@ -269,22 +268,7 @@ builds:
         cmake_flags:
             - '-DBUILD_CHRONIK=ON'
         targets:
-            - - check-crates
-            - - all
-              - install
-            - - check
-              - check-functional
-
-    build-chronik-plugins:
-        runOnDiffRegex:
-            - chronik/
-            - Cargo.toml
-            - Cargo.lock
-        cmake_flags:
-            - '-DBUILD_CHRONIK=ON'
-            - '-DBUILD_CHRONIK_PLUGINS=ON'
-        targets:
-            - - check-crates
+            - - check-chronik-native
             - - all
               - install
             - - check
@@ -299,9 +283,8 @@ builds:
         cmake_flags:
             - '-DCMAKE_BUILD_TYPE=Debug'
             - '-DBUILD_CHRONIK=ON'
-            - '-DBUILD_CHRONIK_PLUGINS=ON'
         targets:
-            - - check-crates
+            - - check-chronik-native
             - - all
               - install
             - - check
@@ -466,7 +449,6 @@ builds:
         cmake_flags:
             - '-DBUILD_CHAINSTATE=ON'
             - '-DBUILD_CHRONIK=ON'
-            - '-DBUILD_CHRONIK_PLUGINS=ON'
         Werror: true
         targets:
             - - all
@@ -1106,34 +1088,6 @@ builds:
         templates:
             - js-mocha
 
-    ecash-agora-integration-tests:
-        cmake_flags:
-            - '-DBUILD_CHRONIK=ON'
-            - '-DBUILD_CHRONIK_PLUGINS=ON'
-        targets:
-            - - all
-        runOnDiffRegex:
-            - pnpm-lock.yaml
-            - chronik/
-            - modules/chronik-client/
-            - modules/ecash-agora/
-            - modules/ecash-lib/
-            - modules/ecash-lib-wasm/
-            - modules/ecashaddrjs/
-            - modules/ecash-wallet/
-            - src/secp256k1/
-            - Cargo.toml
-            - Cargo.lock
-        env:
-            JS_PROJECT_ROOT: modules/ecash-agora
-        depends:
-            - ecashaddrjs
-            - chronik-client
-            - ecash-lib
-            - ecash-wallet
-        templates:
-            - js-mocha-integration-tests
-
     ecash-lib-integration-tests:
         cmake_flags:
             - '-DBUILD_CHRONIK=ON'
@@ -1177,7 +1131,6 @@ builds:
     ecash-wallet-integration-tests:
         cmake_flags:
             - '-DBUILD_BITCOIN_CHRONIK=ON'
-            - '-DBUILD_BITCOIN_CHRONIK_PLUGINS=ON'
         targets:
             - - all
         runOnDiffRegex:
@@ -1199,7 +1152,6 @@ builds:
     chronik-client-integration-tests:
         cmake_flags:
             - '-DBUILD_CHRONIK=ON'
-            - '-DBUILD_CHRONIK_PLUGINS=ON'
         targets:
             - - all
         runOnDiffRegex:
@@ -1230,15 +1182,6 @@ builds:
             - electrum/
         targets:
             - - check-electrum
-
-    electrum-functional-tests:
-        cmake_flags:
-            - '-DBUILD_CHRONIK=ON'
-        targets:
-            - - check-electrum-functional
-        runOnDiffRegex:
-            - electrum/
-            - chronik/chronik-http/
 
     preview-e.cash:
         docker:
