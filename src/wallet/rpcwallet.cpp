@@ -4762,7 +4762,10 @@ static RPCHelpMan walletcreatefundednativepsbt() {
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR, "psbt", "Unsigned native PSBT"},
             {RPCResult::Type::STR_AMOUNT, "fee", "Exact fee in XPI"},
-            {RPCResult::Type::NUM, "changepos", "Change position, or -1"}
+            {RPCResult::Type::NUM, "changepos", "Change position, or -1"},
+            {RPCResult::Type::ARR, "recipient_amounts", "Exact recipient amounts in request order", {
+                {RPCResult::Type::STR_AMOUNT, "", "Net amount in XPI"}
+            }}
         }},
         RPCExamples{HelpExampleCli("walletcreatefundednativepsbt",
                                    "'[{\"rxpi...\":1}]'")},
