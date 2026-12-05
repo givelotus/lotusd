@@ -147,6 +147,8 @@ std::string ScriptTypeDebug(script::ScriptType type) {
         return "P2SH";
     case script::ScriptType::P2PK:
         return "P2PK";
+    case script::ScriptType::P2TR:
+        return "P2TR";
     case script::ScriptType::Other:
         return "Other";
     }
