@@ -75,6 +75,26 @@ bool ReadDiskChainContext(const DiskStateMetadata &meta, const HeaderChainProfil
     std::vector<uint8_t> body(bytes.begin() + end, bytes.end());
     history = std::move(decoded); block = std::move(body); error.clear(); return true;
 }
+// Byte fees on an indexed profile are priced by the monetary state of the
+// active block coinbase_maturity below the parent. Leaves the context empty
+// when the parent is that block, or when the state is not retained; the
+// block rules then report the missing state.
+static void LoadFeeIndexState(const DiskStateStore &store,
+                              const MonetaryProfile &mp,
+                              uint64_t coinbase_maturity,
+                              OrdinaryParentContext &parent) {
+    if (!UsesSubsidyIndex(mp) || parent.header.height == UINT64_MAX) return;
+    const uint64_t ancestor =
+        FeeIndexAncestorHeight(parent.header.height + 1, coinbase_maturity);
+    if (ancestor == parent.header.height) return;
+    DiskStateError failure;
+    std::optional<Hash> id;
+    std::optional<RetainedDiskState> retained;
+    if (!store.ReadActiveId(ancestor, id, failure) || !id ||
+        !store.ReadRetainedState(*id, retained, failure) || !retained)
+        return;
+    parent.fee_index_state = DecodeMonetaryState(retained->metadata.monetary);
+}
 static CandidateCheckResult ConnectDiskBlockImpl(
     const std::vector<uint8_t> &, const std::vector<Header> &,
     const HeaderChainProfile &, const OrdinaryCandidateProfile &,
@@ -150,6 +170,7 @@ BlockPreviewResult PreviewStoredBlockTemplate(
             error = "stored parent header encoding"; return Result::StorageError;
         }
         parent.monetary = DecodeMonetaryState(before.monetary); Hash parent_id;
+        LoadFeeIndexState(store, mp, op.coinbase_maturity, parent);
         if (!BlockId(parent.chain_id, parent.header, parent_id) || parent_id != before.tip ||
             StateRoot(parent.chain_id, parent.header.height, root, parent.monetary) != parent.header.state_root) {
             error = "stored parent tip or state mismatch"; return Result::StorageError;
@@ -235,6 +256,7 @@ static CandidateCheckResult ConnectDiskBlockImpl(
             error = "stored parent header encoding"; return Result::StorageError;
         }
         parent.monetary = DecodeMonetaryState(before.monetary);
+        LoadFeeIndexState(store, mp, op.coinbase_maturity, parent);
         Hash parent_id;
         if (!BlockId(parent.chain_id, parent.header, parent_id) || parent_id != before.tip ||
             StateRoot(parent.chain_id, parent.header.height, store.Root(), parent.monetary) !=
