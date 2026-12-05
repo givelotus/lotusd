@@ -64,6 +64,14 @@ struct MonetaryTransition {
     MonetaryInteger burned_total{};
 };
 
+// What a coinbase of a given size may pay in a block.
+struct CoinbaseAllowance {
+    uint64_t subsidy{};                    // S = B + T
+    MonetaryInteger entitlement{};         // S + floor(G / 2) + bounty
+    MonetaryInteger required_underclaim{}; // max(K, max(0, R - BurnedFees))
+    MonetaryInteger max_claim{};           // entitlement - required_underclaim
+};
+
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
 inline constexpr uint64_t MOVING_TAIL_FORMULA_VERSION = 2;
 inline constexpr uint32_t MAX_REF_SHIFT = 32;
@@ -253,6 +261,22 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &expired_burned_atoms = 0,
     const MonetaryFeeContext *fee = nullptr);
 
+// The state a block leaves for its child. It depends only on the parent state,
+// the block's work and its accounting cost, so a node can commit it before the
+// coinbase is final. It checks no fee and no claim; AdvanceMonetary does.
+MonetaryState NextMonetaryState(const MonetaryProfile &profile,
+                                const MonetaryState &parent,
+                                const MonetaryInteger &work,
+                                const MonetaryInteger &account_block_cost);
+// The most a coinbase of coinbase_bytes may pay over these transactions.
+// Throws as AdvanceMonetary does, including when the required burn exceeds
+// the entitlement, in which case no coinbase makes the block valid.
+CoinbaseAllowance CoinbaseAllowanceFor(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    const std::vector<MonetaryOrdinaryTx> &transactions,
+    uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
+    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count = 0,
+    const MonetaryFeeContext *fee = nullptr);
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const MonetaryInteger &work,
