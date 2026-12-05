@@ -1,25 +1,27 @@
-Bitcoin ABC
-=====================
+Lotus
+=====
 
-Intro
------
-Bitcoin is a free open source peer-to-peer electronic cash system that is
-completely decentralized, without the need for a central server or trusted
-parties.  Users hold the crypto keys to their own money and transact directly
-with each other, with the help of a P2P network to check for double-spending.
-
+Lotus is a peer-to-peer electronic cash network. Lotusd is the full node;
+wallet keys remain in the local node. Synchronization can take time.
 
 Setup
 -----
-Unpack the files into a directory and run bitcoind.exe. There is no graphical
-wallet; use lotus-cli to control the node.
+Extract the ZIP archive, or install using the Windows installer. Open a
+terminal in the directory containing lotusd.exe and lotus-cli.exe (bin
+in the ZIP, daemon in the installer).
 
-Bitcoin ABC is based on Bitcoin Core, which is the original Bitcoin client and
-builds the backbone of the network. It downloads and stores the entire history
-of Bitcoin transactions; depending on the speed of your computer and network
-connection, the synchronization process can take anywhere from a few hours to
-a day or more.
+For a testnet preview, start the node:
 
-See the bitcoin wiki at:
-  https://en.bitcoin.it/wiki/Main_Page
-for more help and information.
+    .\lotusd.exe -testnet
+
+In another terminal in the same directory, get the local wallet URL:
+
+    .\lotus-cli.exe -testnet getwalletpwaurl
+
+Open the returned URL in your browser. It is a private local access link;
+do not share it or expose the node RPC port to the internet. Testnet XPI
+has no monetary value. The embedded browser wallet replaces the old Qt
+desktop wallet. For commands and options, use lotusd.exe -help and
+lotus-cli.exe -help.
+
+More information: https://lotus.net/downloads
