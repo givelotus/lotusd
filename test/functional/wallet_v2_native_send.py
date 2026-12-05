@@ -62,6 +62,7 @@ class NativeSendTest(BitcoinTestFramework):
         prepared = wallet.walletcreatefundednativepsbt(outputs)
         assert prepared["fee"] > 0
         assert_equal(prepared["changepos"], 1)
+        assert_equal(prepared["recipient_amounts"], [Decimal("1")])
         decoded = node.decodepsbt(prepared["psbt"])
         assert_equal(decoded["psbt_version"], 0x4C560001)
         assert_equal(node.getrawmempool(), [])
@@ -90,6 +91,7 @@ class NativeSendTest(BitcoinTestFramework):
         self.log.info("Subtract-fee uses the exact reviewed signed size and native change")
         dest2 = recipient.getnewaddress("subtract", "native")
         prepared2 = wallet.walletcreatefundednativepsbt([{dest2: 2}], [0])
+        assert_equal(prepared2["recipient_amounts"], [Decimal("2") - prepared2["fee"]])
         signed2 = wallet.walletprocesspsbt(prepared2["psbt"], True, "DEFAULT")
         assert_equal(signed2["complete"], True)
         txid2 = node.sendrawtransaction(node.finalizepsbt(signed2["psbt"])["hex"])
@@ -103,6 +105,7 @@ class NativeSendTest(BitcoinTestFramework):
         multi = wallet.walletcreatefundednativepsbt([{dest3: 4000}, {dest4: 2000}])
         assert len(node.decodepsbt(multi["psbt"])["inputs"]) >= 2
         assert multi["fee"] > 0
+        assert_equal(multi["recipient_amounts"], [Decimal("4000"), Decimal("2000")])
         multisigned = wallet.walletprocesspsbt(multi["psbt"], True, "DEFAULT")
         assert_equal(multisigned["complete"], True)
         multiraw = node.finalizepsbt(multisigned["psbt"])["hex"]
