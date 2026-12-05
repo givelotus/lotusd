@@ -160,6 +160,17 @@ private:
     bool stop_ = false;
 };
 } // namespace
+namespace {
+// The cached tail must be the one the profile's formula derives from the
+// record. A record of the other formula's layout never matches.
+bool ParentTailMatches(const MonetaryProfile &mp, const MonetaryState &parent) {
+    try {
+        return parent.tail_subsidy == StateTail(mp, parent);
+    } catch (const std::invalid_argument &) {
+        return false;
+    }
+}
+} // namespace
 Hash BlockValidationProfileDigest(const HeaderChainProfile &hp,
                                   const OrdinaryCandidateProfile &op,
                                   const MonetaryProfile &mp,
@@ -214,13 +225,22 @@ Hash BlockValidationProfileDigest(const HeaderChainProfile &hp,
     put(mp.ema_min);
     put(mp.linear_shift);
     put(mp.quad_shift);
-    put(mp.tail_min);
-    put(mp.tail_max);
+    // Version 1 profiles keep their original stream, clip bounds included.
+    // Version 2 has no bounds; it binds the reference shift and the subsidy
+    // index anchor instead, after the anchors.
+    if (mp.ref_shift == 0) {
+        put(mp.tail_min);
+        put(mp.tail_max);
+    }
     put(mp.dust_limit);
     put(mp.min_fee_per_kb);
-    put(ABSOLUTE_TAIL_FORMULA_VERSION);
+    put(TailFormulaVersion(mp));
     put(mp.genesis_tail);
     bytes.insert(bytes.end(), mp.genesis_work.begin(), mp.genesis_work.end());
+    if (mp.ref_shift != 0) {
+        put(mp.ref_shift);
+        put(mp.index_tail);
+    }
     put(cp.hash_base);
     put(cp.hash_byte);
     put(cp.resolve_byte);
@@ -787,9 +807,7 @@ BlockPreviewResult PreviewBlockTemplate(
             error = "preview parent storage or monetary work mismatch";
             return Result::StorageError;
         }
-        if (parent.monetary.tail_subsidy < mp.tail_min ||
-            parent.monetary.tail_subsidy > mp.tail_max ||
-            parent.monetary.tail_subsidy != AbsoluteTail(mp, Integer(parent.monetary.prev_work)) || time > MAX_TIME ||
+        if (!ParentTailMatches(mp, parent.monetary) || time > MAX_TIME ||
             time <= *mtp) {
             error = "preview monetary tail or candidate time context";
             return Result::Inconclusive;
@@ -981,9 +999,7 @@ CandidateCheckResult StageCompleteBlock(
         }
         // Invalid parent monetary state is a local-context problem. Validation
         // of a child must never certify an invalid-root fact from it.
-        if (parent.monetary.tail_subsidy < mp.tail_min ||
-            parent.monetary.tail_subsidy > mp.tail_max ||
-            parent.monetary.tail_subsidy != AbsoluteTail(mp, parent_work)) {
+        if (!ParentTailMatches(mp, parent.monetary)) {
             error = "parent monetary tail context";
             return Result::Inconclusive;
         }

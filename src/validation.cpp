@@ -4794,7 +4794,7 @@ bool Chainstate::PeelFastSyncBlock(
     CBlockIndex *parent_index = pindex->pprev;
     const lotus::v2::Header parent_hdr =
         parent_index->GetBlockHeader().ToV2Header();
-    // BLOCKUNDO carries the 56 monetary bytes only. The parent's history root
+    // BLOCKUNDO carries the core monetary record only. The parent's history root
     // comes from local headers, and the header comparison below authenticates it.
     lotus::v2::Hash256 parent_block_hash_v2{};
     std::memcpy(parent_block_hash_v2.data(),
@@ -12728,7 +12728,7 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
     const lotus::v2::HeaderHistoryFrontier base_frontier =
         WITH_LOCK(::cs_main,
                   return BuildAncestorHistoryFrontier(snapshot_start_block));
-    // The compiled-in anchor holds the 56 monetary bytes. Its history root is
+    // The compiled-in anchor holds the core monetary record. Its history root is
     // derived from the snapshot base's headers and checked by the header below.
     lotus::v2::MonetaryState anchor_monetary = *au_data.native_monetary_state;
     anchor_monetary.history_root = lotus::v2::HeaderHistoryRoot(

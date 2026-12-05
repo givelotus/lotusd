@@ -4,6 +4,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -221,6 +222,208 @@ void MixedTokenBurnAdapter() {
     Check(result.spendable_supply_delta == -1017,
           "token burn does not destroy native token units");
 }
+// Test-side little-endian writer, independent of the codec under test.
+void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
+    for (size_t i = 0; i < width; ++i) {
+        out.push_back(static_cast<uint8_t>((value & 255).convert_to<unsigned>()));
+        value >>= 8;
+    }
+    Check(value == 0, "test integer width");
+}
+std::vector<uint8_t> MovingWire(const Int &reserve, const Int &tail,
+                                const Int &work, const Int &acc, const Int &ema) {
+    std::vector<uint8_t> wire;
+    PutInt(wire, reserve, 16);
+    PutInt(wire, tail, 8);
+    PutInt(wire, work, 32);
+    PutInt(wire, acc, 36);
+    PutInt(wire, ema, 8);
+    return wire;
+}
+Int IntOf(std::span<const uint8_t> bytes) {
+    Int value = 0;
+    for (size_t i = bytes.size(); i > 0; --i) value = (value << 8) + bytes[i - 1];
+    return value;
+}
+std::string Hex(std::span<const uint8_t> bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string text;
+    for (uint8_t byte : bytes) { text += digits[byte >> 4]; text += digits[byte & 15]; }
+    return text;
+}
+MonetaryProfile Moving(uint64_t tail, uint32_t ref_shift, const Int &work,
+                       uint32_t boot_shift = 22) {
+    MonetaryProfile p{boot_shift, 18, 10, uint64_t{1} << 34, 32, 32, 0, 0, 546,
+                      1000, tail, Hash{}, ref_shift, 0};
+    Int value = work;
+    for (auto &byte : p.genesis_work) {
+        byte = static_cast<uint8_t>((value & 255).convert_to<unsigned>());
+        value >>= 8;
+    }
+    return p;
+}
+// Tail formula version 2 on the accepted constants (P06, 2026-12-05).
+void MovingReference() {
+    const Int work = Int("1800000641450944");
+    const uint64_t tail = 2'400'000ULL * ATOMS_PER_XPI;
+    const MonetaryProfile &launch = MonetaryProfileFor(MonetaryNetwork::Mainnet);
+    Check(launch.boot_shift == 22 && launch.ref_shift == 19 &&
+          launch.genesis_tail == tail && launch.index_tail == 7'000'000'000ULL &&
+          IntOf(launch.genesis_work) == work && launch.tail_min == 0 &&
+          launch.tail_max == 0 && TailFormulaVersion(launch) == 2 &&
+          MonetaryRecordBytes(launch) == 100, "accepted mainnet constants");
+    const MonetaryProfile &testnet = MonetaryProfileFor(MonetaryNetwork::Testnet);
+    Check(testnet.ref_shift == 19 && testnet.genesis_tail == tail &&
+          IntOf(testnet.genesis_work) == Int("4295032833"),
+          "testnet uses the accepted constants at its own genesis work");
+    Check(TailFormulaVersion(MonetaryProfileFor(MonetaryNetwork::Development)) == 1,
+          "development profile keeps formula version 1");
+    const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
+    const Int reserve = Int("42000000000000000000");
+    const auto wire = EncodeMonetaryState(genesis);
+    Check(wire.size() == 100 &&
+          std::vector<uint8_t>(wire.begin(), wire.end()) ==
+              MovingWire(reserve, tail, work, work << 19, Int(1) << 34),
+          "100-byte genesis record");
+    Check(DecodeMonetaryState({wire.begin(), wire.end()}) == genesis,
+          "100-byte record round trip");
+    Check(StateTail(launch, genesis) == tail, "T_0 is the base tail");
+    Check(EncodeMonetaryState(InitialMonetaryStateFor(MonetaryNetwork::Development))
+              .size() == 56, "development record stays 56 bytes");
+    // Steady work pays the base tail at any level.
+    for (const Int mult : {Int(1), Int(1000), Int(1000000000)}) {
+        Check(MovingTail(launch, work * mult, (work * mult) << 19) == tail,
+              "steady work pays the base tail");
+    }
+    // Hard ceiling: 724 times the base tail at any work.
+    const Int ceiling = TailCeiling(launch);
+    Check(ceiling > Int(724) * tail && ceiling < Int(725) * tail, "724x ceiling");
+    for (const Int w : {Int(1), (Int(1) << 19) - 1, Int(1) << 19, (Int(1) << 20) - 1,
+                        Int(1) << 200, (Int(1) << 256) - 1}) {
+        for (const Int acc : {Int(1) << 19, Int(work << 19)}) {
+            Check(MovingTail(launch, w, NextReference(launch, acc, w)) <= ceiling,
+                  "tail never exceeds the ceiling");
+        }
+    }
+    // The reference never reaches zero.
+    Int acc = Int(1) << 19;
+    for (int i = 0; i < 1000; ++i) {
+        acc = NextReference(launch, acc, 1);
+        Check((acc >> 19) >= 1, "reference stays positive");
+    }
+    // One issuance step from genesis: B_0 = R_0 >> 22, T_0 = T_g.
+    const auto block1 = AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1,
+                                        2000, 2000);
+    Check(block1.bootstrap_issued == 10'013'580'322'265ULL &&
+          block1.subsidy == 10'013'580'322'265ULL + tail &&
+          block1.state.tail_subsidy == tail &&
+          block1.state.bootstrap_reserve == genesis.bootstrap_reserve - 10'013'580'322'265ULL &&
+          block1.state.ref_work_acc == genesis.ref_work_acc &&
+          block1.state.HasMovingReference(), "first moving-reference step");
+    // A 100-fold rise in work pays just under ten times the base tail.
+    const auto leap = AdvanceMonetary(launch, genesis, work * 100, {}, 0, 0, 300,
+                                      1, 2000, 2000);
+    Check(leap.state.tail_subsidy > Int(999) * tail / 100 &&
+          leap.state.tail_subsidy < Int(10) * tail, "tail follows a rise in work");
+    Check(StateTail(launch, leap.state) == leap.state.tail_subsidy,
+          "cached tail matches the carried reference");
+    // Layout and formula must agree.
+    Reject([&] { StateTail(launch, State(9, 200, 9, 4)); },
+           "56-byte record under a moving-reference profile");
+    Reject([&] { StateTail(P, genesis); },
+           "100-byte record under the fixed-reference profile");
+    Reject([&] { AbsoluteTail(launch, 9); }, "fixed formula under version 2");
+    Reject([&] { MovingTail(P, 9, 9); }, "moving formula under version 1");
+    auto tampered = genesis; tampered.tail_subsidy += 1;
+    Reject([&] { AdvanceMonetary(launch, tampered, work, {}, 0, 0, 300, 1, 2000,
+                                 2000); }, "tampered moving tail");
+    tampered = genesis; tampered.ref_work_acc[0] ^= 1;
+    Reject([&] { InitializeMonetaryGenesis(launch, tampered, 0); },
+           "genesis reference mismatch");
+    auto bounded = launch; bounded.tail_max = 1;
+    Reject([&] { ValidateMonetaryProfile(bounded); }, "version 2 has no clip");
+    auto wide_shift = launch; wide_shift.ref_shift = 33;
+    Reject([&] { ValidateMonetaryProfile(wide_shift); }, "reference shift range");
+    auto wide_work = launch; wide_work.genesis_work[16] = 1;
+    Reject([&] { ValidateMonetaryProfile(wide_work); }, "W_g below 2^128");
+    // C16a: the largest subsidy must fit the per-amount limit.
+    Reject([&] { GenesisMonetaryState(launch, Int(1) << 100, 1); },
+           "first bootstrap payment above the per-amount limit");
+    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(100)); },
+           "zero work in a 100-byte record");
+    auto zero_acc = MovingWire(1, 1, 1, 0, 1);
+    Reject([&] { DecodeMonetaryState(zero_acc); }, "zero reference work");
+    auto with_history = MovingWire(1, 2, 3, 4, 5);
+    with_history.resize(132, 7);
+    const auto decoded = DecodeMonetaryState(with_history);
+    Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
+          decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
+          "132-byte record with history root");
+    // StateRoot over a 100-byte genesis record: 0x00 || ChainID || height ||
+    // UtxoRoot || 0x64 || record. The expected root was computed outside this
+    // code from the P02 preimage (BLAKE3, domain "Lotus/v2/state").
+    auto unhex = [](const char *text) {
+        Hash out{};
+        auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i] = static_cast<uint8_t>(digit(text[2 * i]) * 16 + digit(text[2 * i + 1]));
+        }
+        return out;
+    };
+    const MonetaryProfile easy = [&] {
+        auto profile = launch;
+        profile.genesis_work = Hash{};
+        profile.genesis_work[2] = 2; // 131072, the work of target 0x1e7fffff
+        return profile;
+    }();
+    const MonetaryState easy_genesis =
+        GenesisMonetaryState(easy, reserve, uint64_t{1} << 34);
+    Check(StateRoot(unhex("cb673694c6030b48577df30d655bff56db7ec5ad25b8df72c1c405d3a592d6d8"),
+                    0,
+                    unhex("8006a077938a575c157a0d537fea697a65538c100ce5c6a8ad750e7226418e7c"),
+                    easy_genesis) ==
+              unhex("1911d0889a60e74ea8e0275541b058d844ab8944db30ad18fd95abcf101fec86"),
+          "state root over the 100-byte record");
+    MonetaryState too_wide = State(9, 200, 9, 4);
+    too_wide.bootstrap_reserve = MonetaryReserve(1) << 64;
+    Reject([&] { EncodeMonetaryState(too_wide); }, "56-byte reserve width");
+}
+// Differential rows for check_reference.py, one operation per line.
+void MovingVectors() {
+    std::string op;
+    while (std::cin >> op) {
+        try {
+            if (op == "tail") {
+                uint64_t tg; uint32_t k; Int wg, work, acc;
+                std::cin >> tg >> k >> wg >> work >> acc;
+                std::cout << MovingTail(Moving(tg, k, wg), work, acc) << '\n';
+            } else if (op == "next") {
+                uint64_t tg; uint32_t k; Int wg, acc, work;
+                std::cin >> tg >> k >> wg >> acc >> work;
+                std::cout << NextReference(Moving(tg, k, wg), acc, work) << '\n';
+            } else if (op == "enc") {
+                Int reserve, tail, work, acc, ema;
+                std::cin >> reserve >> tail >> work >> acc >> ema;
+                const auto state = DecodeMonetaryState(MovingWire(reserve, tail, work, acc, ema));
+                const auto wire = EncodeMonetaryState(state);
+                std::cout << Hex({wire.data(), wire.size()}) << '\n';
+            } else if (op == "adv") {
+                uint64_t tg; uint32_t k, boot; Int wg, reserve, tail, prev, acc, ema, work;
+                std::cin >> tg >> k >> wg >> boot >> reserve >> tail >> prev >> acc >> ema >> work;
+                const auto profile = Moving(tg, k, wg, boot);
+                const auto parent = DecodeMonetaryState(MovingWire(reserve, tail, prev, acc, ema));
+                const auto r = AdvanceMonetary(profile, parent, work, {}, 0, 0, 300, 1, 2000, 2000);
+                const auto wire = EncodeMonetaryState(r.state);
+                std::cout << Hex({wire.data(), wire.size()}) << ' '
+                          << r.bootstrap_issued << ' ' << r.subsidy << '\n';
+            } else {
+                throw std::runtime_error("unknown vector operation");
+            }
+        } catch (const std::invalid_argument &) {
+            std::cout << "ERR\n";
+        }
+    }
+}
 void Vectors() {
     uint64_t r, t, w, e, work, fee, bytes, tokens, burn, payout, cb_burn;
     uint64_t cb_bytes, prefix, account, enforce;
@@ -232,7 +435,7 @@ void Vectors() {
                                   static_cast<uint16_t>(tokens), burn};
             auto result = AdvanceMonetary(P, State(r, t, w, e), work,
                 {tx}, payout, cb_burn, cb_bytes, prefix, account, enforce);
-            std::cout << result.state.bootstrap_reserve << ' '
+            std::cout << uint64_t(result.state.bootstrap_reserve) << ' '
                       << result.state.tail_subsidy << ' '
                       << static_cast<unsigned>(result.state.prev_work[0]) << ' '
                       << result.state.ema_block_cost << ' '
@@ -254,7 +457,12 @@ int main(int argc, char **argv) {
             Vectors();
             return EXIT_SUCCESS;
         }
+        if (argc == 2 && std::string(argv[1]) == "--moving-vectors") {
+            MovingVectors();
+            return EXIT_SUCCESS;
+        }
         HandCalculated();
+        MovingReference();
         NativeTransactionAdapter();
         MixedTokenBurnAdapter();
         std::cout << "monetary arithmetic checks passed\n";
