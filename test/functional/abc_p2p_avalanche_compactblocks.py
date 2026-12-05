@@ -49,6 +49,7 @@ class AvalancheTxCompactBlockTest(BitcoinTestFramework):
             # Accelerate the test
             "-avacooldown=0",
             "-avastalevotethreshold=256",
+            "-avalanchepreconsensus=1",
             "-avalanchestakingpreconsensus=0",
         ]
     ]

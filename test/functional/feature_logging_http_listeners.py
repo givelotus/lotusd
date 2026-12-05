@@ -22,7 +22,7 @@ class HTTPListenerLoggingTest(BitcoinTestFramework):
                 "-logformat=json",
                 "-rpcthreads=2",
                 "-rpciothreads=1",
-                "-p2pwebsocket=1",
+                "-p2pwslisten=1",
                 f"-publicbind={self.listener}",
             ]
         ]
