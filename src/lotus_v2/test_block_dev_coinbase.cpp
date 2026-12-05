@@ -111,7 +111,7 @@ struct World {
     IncrementalUtxoSet utxo;
     MonetaryState monetary;
     OrdinaryParentContext parent;
-    std::array<uint8_t, 56> monetary_bytes{};
+    MonetaryBytes monetary_bytes{};
     Hash utxo_root{};
     Coin funding{};
     bool funded = false;
