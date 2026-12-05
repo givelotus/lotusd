@@ -353,15 +353,31 @@ BOOST_AUTO_TEST_CASE(adaptive_ancestry_size_survives_pruned_index_roundtrip) {
                            old_pruned_bytes.begin() + prefix.size() + encoded_size.size());
     std::copy(old_tag.begin(), old_tag.end(), old_pruned_bytes.begin());
     old_pruned_bytes >> old_pruned;
-    BOOST_CHECK_EQUAL(old_pruned.nSize, 0);
+    // The Lotus header stores the size as well, so it is never lost.
+    BOOST_CHECK_EQUAL(old_pruned.nSize, index.nSize);
     BOOST_CHECK(old_pruned_bytes.empty());
 
-    DataStream future, future_tag;
-    future << unpruned;
-    version = 320402;
-    future_tag << VARINT_MODE(version, VarIntMode::NONNEGATIVE_SIGNED);
-    std::copy(future_tag.begin(), future_tag.end(), future.begin());
-    BOOST_CHECK_THROW(future >> legacy_loaded, std::ios_base::failure);
+    // Records from before 2023 carry the writer's client version, which is
+    // larger than any tag above. They use the conditional-size layout.
+    for (int client_version : {1000000, 11060100, 12070200}) {
+        DataStream client_bytes, client_tag;
+        CDiskBlockIndex client_loaded;
+        client_bytes << pruned;
+        client_bytes.erase(client_bytes.begin() + prefix.size(),
+                           client_bytes.begin() + prefix.size() +
+                               encoded_size.size());
+        client_tag << VARINT_MODE(client_version,
+                                  VarIntMode::NONNEGATIVE_SIGNED);
+        // Swap the tag, which may be longer than the 320401 one.
+        client_bytes.erase(client_bytes.begin(),
+                           client_bytes.begin() + old_tag.size());
+        client_bytes.insert(client_bytes.begin(), client_tag.begin(),
+                            client_tag.end());
+        client_bytes >> client_loaded;
+        BOOST_CHECK(client_bytes.empty());
+        BOOST_CHECK_EQUAL(client_loaded.nHeight, index.nHeight);
+        BOOST_CHECK_EQUAL(client_loaded.nSize, index.nSize);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(adaptive_block_message_bound_tracks_current_capacity) {
