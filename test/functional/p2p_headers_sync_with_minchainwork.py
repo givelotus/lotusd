@@ -156,9 +156,10 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
         # Send a group of 2000 headers, forking from genesis.
         new_blocks = []
         hashPrevBlock = int(node.getblockhash(0), 16)
+        tmpl = node.getblocktemplate()
         for i in range(2000):
             block = create_block(
-                hashprev=hashPrevBlock, tmpl=node.getblocktemplate(), height=i + 1
+                hashprev=hashPrevBlock, tmpl=tmpl, height=i + 1
             )
             block.solve()
             new_blocks.append(block)
