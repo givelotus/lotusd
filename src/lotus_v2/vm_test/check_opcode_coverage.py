@@ -16,8 +16,8 @@ here = Path(__file__).resolve().parent
 inventory = json.loads((here / "opcode_coverage.json").read_text())
 entries = inventory["entries"]
 assert inventory["schema"] == "lotus/v2/native-vm-opcode-coverage/v1"
-assert len(entries) == 225
-assert len({entry["byte"] for entry in entries}) == 225
+assert len(entries) == 226
+assert len({entry["byte"] for entry in entries}) == 226
 assert all(entry["status"] in {"push", "control", "implemented", "unsupported",
                                "invalid", "prefix"}
            for entry in entries)
@@ -25,7 +25,7 @@ assert all(entry["status"] in {"push", "control", "implemented", "unsupported",
 assert [e["byte"] for e in entries if e["status"] == "invalid"] == ["6c"]
 assert [e["byte"] for e in entries if e["status"] == "prefix"] == ["ff"]
 success = sorted(set(range(256)) - {int(e["byte"], 16) for e in entries})
-assert success == [0x5e, 0x5f, 0x67, 0x68, 0x6d, 0x6e, 0x6f,
+assert success == [0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f,
                    *range(0x82, 0x88), 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7,
                    0xc4, 0xc5, 0xc6, 0xc7, *range(0xf7, 0xff)]
 
@@ -41,11 +41,13 @@ dispatch = source[source.index("                switch (op) {"):
                   source.index('                    default:\n                        throw VmFailure("assigned opcode not implemented"')]
 cases = {int(value, 16) for value in re.findall(r"case 0x([0-9a-f]{2}):", dispatch)}
 push = set(range(0x00, 0x5e))
-control = {0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x69, 0x6a, 0x6b}
+control = {0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x69, 0x6a, 0x6b,
+           0x6d}
 assert {int(e["byte"], 16) for e in entries if e["status"] == "push"} == push
 assert {int(e["byte"], 16) for e in entries if e["status"] == "control"} == control
 assert cases == {int(e["byte"], 16) for e in entries
                  if e["status"] == "implemented"} | {0x60, 0x65, 0x66, 0x6b,
+                                                     0x6d,
                                                      # EMITLOG: simulation only
                                                      0x6c}
 assert 'throw VmFailure("assigned opcode not implemented",\n                                        true)' in source
