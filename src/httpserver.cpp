@@ -587,7 +587,9 @@ static bool InitHTTPAllowList() {
     for (const CSubNet &subnet : rpc_allow_subnets) {
         strAllowed += subnet.ToString() + " ";
     }
-    LogDebug(BCLog::HTTP, "Allowing HTTP connections from: %s\n", strAllowed);
+    LogEvent(BCLog::HTTP, "http_allowed_subnets_configured",
+             "Allowing HTTP connections from: {subnet}")
+        .Field(BCLog::LogField::Subnet, strAllowed);
     return true;
 }
 
@@ -757,29 +759,34 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn) {
         // Public listeners serve only explicit public endpoints. WebSocket
         // and Chronik are handled before dispatch; WT discovery uses a fixed
         // handler on the bounded worker queue: never RPC, wallet or REST.
-        LogDebug(BCLog::HTTP,
-                 "Request for %s on a public listener from %s rejected\n",
-                 SanitizeString(hreq->GetURI(), SAFE_CHARS_URI).substr(0, 100),
-                 hreq->GetPeer().ToStringAddrPort());
+        LogEvent(BCLog::HTTP, "http_public_request_rejected",
+                 "Request for {http_path} on a public listener from {addr} rejected")
+            .Field(BCLog::LogField::HttpPath,
+                   SanitizeString(hreq->GetURI(), SAFE_CHARS_URI).substr(0, 100))
+            .Field(BCLog::LogField::Addr, hreq->GetPeer().ToStringAddrPort());
         hreq->WriteReply(HTTP_NOT_FOUND);
     } else if (!conn.public_only && !ClientAllowed(hreq->GetPeer())) {
         // Early address-based allow check
-        LogDebug(BCLog::HTTP,
-                 "HTTP request from %s rejected: Client network is not allowed "
-                 "RPC access\n",
-                 hreq->GetPeer().ToStringAddrPort());
+        LogEvent(
+            BCLog::HTTP, "http_request_client_disallowed",
+            "HTTP request from {addr} rejected: Client network is not allowed RPC access")
+            .Field(BCLog::LogField::Addr, hreq->GetPeer().ToStringAddrPort());
         hreq->WriteReply(HTTP_FORBIDDEN);
     } else if (hreq->GetRequestMethod() == HTTPRequest::UNKNOWN) {
         // Early reject unknown HTTP methods
-        LogDebug(BCLog::HTTP,
-                 "HTTP request from %s rejected: Unknown HTTP request method\n",
-                 hreq->GetPeer().ToStringAddrPort());
+        LogEvent(
+            BCLog::HTTP, "http_request_method_unknown",
+            "HTTP request from {addr} rejected: Unknown HTTP request method")
+            .Field(BCLog::LogField::Addr, hreq->GetPeer().ToStringAddrPort());
         hreq->WriteReply(HTTP_BAD_METHOD);
     } else {
-        LogDebug(BCLog::HTTP, "Received a %s request for %s from %s\n",
-                 RequestMethodString(hreq->GetRequestMethod()),
-                 SanitizeString(hreq->GetURI(), SAFE_CHARS_URI).substr(0, 100),
-                 hreq->GetPeer().ToStringAddrPort());
+        LogEvent(BCLog::HTTP, "http_request_received",
+                 "Received a {method} request for {http_path} from {addr}")
+            .Field(BCLog::LogField::Method,
+                   RequestMethodString(hreq->GetRequestMethod()))
+            .Field(BCLog::LogField::HttpPath,
+                   SanitizeString(hreq->GetURI(), SAFE_CHARS_URI).substr(0, 100))
+            .Field(BCLog::LogField::Addr, hreq->GetPeer().ToStringAddrPort());
 
         // Find registered handler for prefix
         std::string strURI = hreq->GetURI();
@@ -1338,8 +1345,10 @@ static asio::awaitable<void> AcceptP2PWebSocket(Stream &stream,
     auto [aec] =
         co_await ws.async_accept(req, asio::as_tuple(asio::use_awaitable));
     if (aec) {
-        LogDebug(BCLog::NET, "P2P WebSocket handshake with %s failed: %s\n",
-                 conn.peer.ToStringAddrPort(), aec.message());
+        LogEvent(BCLog::NET, "http_websocket_handshake_failed",
+                 "P2P WebSocket handshake with {addr} failed: {error}")
+            .Field(BCLog::LogField::Addr, conn.peer.ToStringAddrPort())
+            .Field(BCLog::LogField::Error, aec.message());
         co_return;
     }
     if (conn.disarm_deadline) {
@@ -1379,9 +1388,14 @@ static asio::awaitable<void> AcceptP2PWebSocket(Stream &stream,
         }
         // CConnman owns the socket now: don't shut it down with the server.
         g_connections.RemoveConnection(conn.connection_id);
-        LogDebug(BCLog::NET, "P2P WebSocket peer %s connected (%s, %s)\n",
-                 peer.ToStringAddrPort(), conn.is_tls ? "wss" : "ws",
-                 P2PWebSocketCompressionName(compression));
+        LogEvent(BCLog::NET, "http_websocket_peer_connected",
+                 "P2P WebSocket peer {addr} connected ({transport}, {compression})")
+            .Field(BCLog::LogField::Addr, peer.ToStringAddrPort())
+            .Field(BCLog::LogField::Transport,
+                   conn.is_tls ? BCLog::LogStatic("wss")
+                               : BCLog::LogStatic("ws"))
+            .Field(BCLog::LogField::Compression,
+                   P2PWebSocketCompressionName(compression));
         acceptor(std::make_unique<WebSocketSock>(
                      SOCKET(fd), WebSocketCodec::Role::SERVER, info,
                      std::move(layer), std::move(initial)),
@@ -1410,9 +1424,14 @@ static asio::awaitable<void> AcceptP2PWebSocket(Stream &stream,
         ::close(pair->second);
         co_return;
     }
-    LogDebug(BCLog::NET, "P2P WebSocket peer %s connected (%s, %s, bridged)\n",
-             peer.ToStringAddrPort(), conn.is_tls ? "wss" : "ws",
-             P2PWebSocketCompressionName(compression));
+    LogEvent(
+        BCLog::NET, "http_websocket_peer_connected_bridged",
+        "P2P WebSocket peer {addr} connected ({transport}, {compression}, bridged)")
+        .Field(BCLog::LogField::Addr, peer.ToStringAddrPort())
+        .Field(BCLog::LogField::Transport,
+               conn.is_tls ? BCLog::LogStatic("wss") : BCLog::LogStatic("ws"))
+        .Field(BCLog::LogField::Compression,
+               P2PWebSocketCompressionName(compression));
     acceptor(std::make_unique<Sock>(static_cast<SOCKET>(pair->first)),
              CAddress{peer, NODE_NONE},
              CAddress{conn.local, NODE_NONE}, info);
@@ -1665,8 +1684,12 @@ RelayToPublicFallback(Stream &stream, beast::flat_buffer &buffer,
         cec = ec;
     }
     if (cec) {
-        LogDebug(BCLog::HTTP, "-publicfallback %s:%u unreachable: %s\n",
-                 g_public_fallback.host, g_public_fallback.port, cec.message());
+        LogEvent(
+            BCLog::HTTP, "http_public_fallback_unreachable",
+            "-publicfallback {peer_address}:{peer_port} unreachable: {error}")
+            .Field(BCLog::LogField::PeerAddress, g_public_fallback.host)
+            .Field(BCLog::LogField::PeerPort, g_public_fallback.port)
+            .Field(BCLog::LogField::Error, cec.message());
         BeastResponse res{MakeSimpleResponse(502, header.version())};
         res.keep_alive(false);
         co_await WriteResponse(stream, res);
@@ -1834,8 +1857,10 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
             }
             // Malformed or oversized request line/headers (libevent also
             // answered these with 400).
-            LogDebug(BCLog::HTTP, "Bad HTTP request from %s: %s\n",
-                     conn.peer.ToStringAddrPort(), hdr_ec.message());
+            LogEvent(BCLog::HTTP, "http_request_malformed",
+                     "Bad HTTP request from {addr}: {error}")
+                .Field(BCLog::LogField::Addr, conn.peer.ToStringAddrPort())
+                .Field(BCLog::LogField::Error, hdr_ec.message());
             BeastResponse res{MakeSimpleResponse(HTTP_BAD_REQUEST, 11)};
             res.keep_alive(false);
             co_await WriteResponse(stream, res);
@@ -2437,8 +2462,13 @@ AcceptP2PWebSocketH2(std::shared_ptr<H2Tunnel> tunnel, const BeastRequest &req,
     if (conn.disarm_deadline) conn.disarm_deadline();
     tunnel->Accept(200, headers);
     const CService peer{P2PWebSocketPeerAddress(req, conn)};
-    LogDebug(BCLog::NET, "P2P WebSocket peer %s connected (wss, %s, HTTP/2)\n",
-             peer.ToStringAddrPort(), P2PWebSocketCompressionName(compression));
+    LogEvent(
+        BCLog::NET, "http_websocket_h2_peer_connected",
+        "P2P WebSocket peer {addr} connected (wss, {compression}, HTTP/2)")
+        .Field(BCLog::LogField::Addr, peer.ToStringAddrPort())
+        .Field(BCLog::LogField::Transport, BCLog::LogStatic("wss"))
+        .Field(BCLog::LogField::Compression,
+               P2PWebSocketCompressionName(compression));
     acceptor(std::make_unique<WebSocketSock>(
                  SOCKET(pair->first), WebSocketCodec::Role::SERVER, info,
                  std::make_unique<PlainByteLayer>()),
@@ -2489,8 +2519,9 @@ public:
 
     asio::awaitable<void> Run(beast::flat_buffer &buffer) {
         auto self{shared_from_this()};
-        LogDebug(BCLog::HTTP, "HTTP/2 connection from %s\n",
-                 m_conn.peer.ToStringAddrPort());
+        LogEvent(BCLog::HTTP, "http2_connection_opened",
+                 "HTTP/2 connection from {addr}")
+            .Field(BCLog::LogField::Addr, m_conn.peer.ToStringAddrPort());
         // Anything already read past the TLS handshake (normally nothing).
         if (buffer.size() > 0) {
             const auto data{buffer.cdata()};
@@ -2764,10 +2795,14 @@ private:
             }
             m_last_activity = std::chrono::steady_clock::now();
             if (!m_session.Receive({buf.data(), n})) {
-                LogDebug(BCLog::HTTP, "HTTP/2 connection from %s: %s\n",
-                         m_conn.peer.ToStringAddrPort(),
-                         m_session.Flooded() ? "flood, closing"
-                                             : "protocol error, closing");
+                LogEvent(BCLog::HTTP, "http2_connection_error",
+                         "HTTP/2 connection from {addr}: {reason}")
+                    .Field(BCLog::LogField::Addr,
+                           m_conn.peer.ToStringAddrPort())
+                    .Field(BCLog::LogField::Reason,
+                           m_session.Flooded()
+                               ? BCLog::LogStatic("flood, closing")
+                               : BCLog::LogStatic("protocol error, closing"));
                 m_reading = false;
             }
             SpawnNewRequests();
@@ -2862,9 +2897,11 @@ private:
             const auto now{std::chrono::steady_clock::now()};
             for (const int32_t id : self->m_session.IncompleteRequestsSince(
                      now - g_server_timeout)) {
-                LogDebug(BCLog::HTTP,
-                         "HTTP/2 request from %s timed out (stream %d)\n",
-                         self->m_conn.peer.ToStringAddrPort(), id);
+                LogEvent(BCLog::HTTP, "http2_request_timed_out",
+                         "HTTP/2 request from {addr} timed out (stream {stream_id})")
+                    .Field(BCLog::LogField::Addr,
+                           self->m_conn.peer.ToStringAddrPort())
+                    .Field(BCLog::LogField::StreamId, id);
                 self->m_session.Reset(id, NGHTTP2_CANCEL);
                 // The connection is idle from now on, not before: an idle
                 // GOAWAY in the same tick would cancel the reset.
@@ -3091,8 +3128,9 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             const auto proxied{
                 co_await ReadProxyHeader(sock, buffer, plain_prefetched)};
             if (!proxied) {
-                LogDebug(BCLog::HTTP, "Bad PROXY header from %s\n",
-                         conn.peer.ToStringAddrPort());
+                LogEvent(BCLog::HTTP, "http_proxy_header_invalid",
+                         "Bad PROXY header from {addr}")
+                    .Field(BCLog::LogField::Addr, conn.peer.ToStringAddrPort());
                 co_return;
             }
             if (proxied->source) {
@@ -3138,10 +3176,11 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             }
             if (protocol != P2PPortProtocol::WEBSOCKET) {
                 if (protocol == P2PPortProtocol::PLAIN) {
-                    LogDebug(BCLog::NET,
-                             "connection from %s dropped: raw P2P is not "
-                             "accepted (-p2prawlisten=0)\n",
-                             conn.peer.ToStringAddrPort());
+                    LogEvent(
+                        BCLog::NET, "http_p2p_port_raw_rejected",
+                        "connection from {addr} dropped: raw P2P is not accepted (-p2prawlisten=0)")
+                        .Field(BCLog::LogField::Addr,
+                               conn.peer.ToStringAddrPort());
                 }
                 g_connections.RemoveConnection(conn_id);
                 co_return;
@@ -3169,9 +3208,9 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             co_await ServeHTTP(stream, buffer, conn);
             sock.shutdown(tcp::socket::shutdown_send, ec);
         } else if (tls::SslPtr ssl{NewServerSsl()}; !ssl) {
-            LogDebug(BCLog::HTTP,
-                     "TLS connection from %s rejected: TLS is disabled\n",
-                     conn.peer.ToStringAddrPort());
+            LogEvent(BCLog::HTTP, "http_tls_rejected_disabled",
+                     "TLS connection from {addr} rejected: TLS is disabled")
+                .Field(BCLog::LogField::Addr, conn.peer.ToStringAddrPort());
         } else {
             if (HTTP2Allowed(public_only)) {
                 tls::AllowServerAlpnH2(ssl.get());
@@ -3187,9 +3226,11 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
                     metrics->http_tls_handshakes.Add(hs_ec ? 1 : 0);
                 }
                 if (hs_ec) {
-                    LogDebug(BCLog::HTTP,
-                             "TLS handshake with %s failed: %s\n",
-                             conn.peer.ToStringAddrPort(), tls::ErrorString());
+                    LogEvent(BCLog::HTTP, "http_tls_handshake_failed",
+                             "TLS handshake with {addr} failed: {error}")
+                        .Field(BCLog::LogField::Addr,
+                               conn.peer.ToStringAddrPort())
+                        .Field(BCLog::LogField::Error, tls::ErrorString());
                 } else {
                     conn.is_tls = true;
                     conn.alpn = tls::NegotiatedAlpn(tls_stream.native_handle());
@@ -3235,8 +3276,10 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             }
         }
     } catch (const std::exception &e) {
-        LogDebug(BCLog::HTTP, "HTTP connection from %s ended: %s\n",
-                 conn.peer.ToStringAddrPort(), e.what());
+        LogEvent(BCLog::HTTP, "http_connection_ended",
+                 "HTTP connection from {addr} ended: {error}")
+            .Field(BCLog::LogField::Addr, conn.peer.ToStringAddrPort())
+            .Field(BCLog::LogField::Error, e.what());
     }
     g_connections.RemoveConnection(conn_id);
 }
@@ -3250,7 +3293,9 @@ static asio::awaitable<void> AcceptLoop(tcp::acceptor &acceptor,
             if (ec == asio::error::operation_aborted || !acceptor.is_open()) {
                 break;
             }
-            LogDebug(BCLog::HTTP, "HTTP accept failed: %s\n", ec.message());
+            LogEvent(BCLog::HTTP, "http_accept_failed",
+                     "HTTP accept failed: {error}")
+                .Field(BCLog::LogField::Error, ec.message());
             // Back off on resource exhaustion (e.g. EMFILE).
             asio::steady_timer t{acceptor.get_executor(),
                                  std::chrono::milliseconds{50}};
@@ -3347,8 +3392,10 @@ static bool HTTPBindAddresses() {
     for (std::vector<std::pair<std::string, uint16_t>>::iterator i =
              endpoints.begin();
          i != endpoints.end(); ++i) {
-        LogDebug(BCLog::HTTP, "Binding RPC on address %s port %i\n", i->first,
-                 i->second);
+        LogEvent(BCLog::HTTP, "http_rpc_binding",
+                 "Binding RPC on address {listen_address} port {listen_port}")
+            .Field(BCLog::LogField::ListenAddress, i->first)
+            .Field(BCLog::LogField::ListenPort, i->second);
         if (BindEndpoint(i->first, i->second, /*public_only=*/false)) {
             const std::optional<CNetAddr> addr{LookupHost(i->first, false)};
             if (i->first.empty() || (addr.has_value() && addr->IsBindAny())) {
@@ -3594,7 +3641,8 @@ bool InitHTTPServer(Config &config) {
         return false;
     }
 
-    LogPrintf("Using %s\n", tls::LibraryDescription());
+    LogInfoEvent(BCLog::ALL, "http_tls_library", "Using {value}")
+        .Field(BCLog::LogField::Value, tls::LibraryDescription());
     if (!InitTLS()) {
         return false;
     }
@@ -3700,8 +3748,13 @@ bool InitHTTPServer(Config &config) {
                              int64_t max) {
             const int64_t v{gArgs.GetIntArg(name, def)};
             if (v < min || v > max) {
-                LogPrintf("Error: %s=%d is out of range (%d-%d)\n", name, v,
-                          min, max);
+                LogInfoEvent(
+                    BCLog::ALL, "http_config_out_of_range",
+                    "Error: {config_option}={config_value} is out of range ({min_value}-{max_value})")
+                    .Field(BCLog::LogField::ConfigOption, name)
+                    .Field(BCLog::LogField::ConfigValue, v)
+                    .Field(BCLog::LogField::MinValue, min)
+                    .Field(BCLog::LogField::MaxValue, max);
                 ok = false;
             }
             return v;
@@ -3734,14 +3787,16 @@ bool InitHTTPServer(Config &config) {
         g_http2_limits = l;
     }
     if (g_http2_enabled) {
-        LogPrintf("HTTP/2 offered on TLS listeners (nghttp2 %s)\n",
-                  nghttp2_version(0)->version_str);
+        LogInfoEvent(BCLog::ALL, "http2_enabled",
+                     "HTTP/2 offered on TLS listeners (nghttp2 {value})")
+            .Field(BCLog::LogField::Value, nghttp2_version(0)->version_str);
     }
 #else
     g_http2_enabled = false;
     if (gArgs.GetBoolArg("-http2", false)) {
-        LogPrintf("Warning: -http2 is ignored: this build has no HTTP/2 "
-                  "support (configure with -DENABLE_HTTP2=ON)\n");
+        LogInfoEvent(
+            BCLog::ALL, "http2_unsupported_ignored",
+            "Warning: -http2 is ignored: this build has no HTTP/2 support (configure with -DENABLE_HTTP2=ON)");
     }
 #endif
 
@@ -3766,7 +3821,9 @@ bool InitHTTPServer(Config &config) {
     LogEvent(BCLog::HTTP, "http_server_initialized", "Initialized HTTP server");
     int workQueueDepth = std::max(
         (long)gArgs.GetIntArg("-rpcworkqueue", DEFAULT_HTTP_WORKQUEUE), 1L);
-    LogDebug(BCLog::HTTP, "creating work queue of depth %d\n", workQueueDepth);
+    LogEvent(BCLog::HTTP, "http_work_queue_created",
+             "creating work queue of depth {work_queue_depth}")
+        .Field(BCLog::LogField::WorkQueueDepth, workQueueDepth);
 
     g_work_queue = std::make_unique<HTTPCoroutinePool>(workQueueDepth);
     return true;
@@ -3833,8 +3890,9 @@ void StopHTTPServer() {
     if (!g_thread_http_io.empty()) {
         // Let the I/O threads flush replies of requests already handled.
         if (const auto n{g_connections.CountActiveRequests()}; n != 0) {
-            LogDebug(BCLog::HTTP,
-                     "Waiting for %d requests to stop HTTP server\n", n);
+            LogEvent(BCLog::HTTP, "http_stop_waiting_requests",
+                     "Waiting for {count} requests to stop HTTP server")
+                .Field(BCLog::LogField::Count, n);
         }
         g_connections.WaitUntilNoActiveRequests();
     }
@@ -3995,8 +4053,10 @@ std::string HTTPRequest::ReadBody() {
     if (ce != m_impl->beast_req.end() && beast::iequals(ce->value(), "zstd")) {
         auto decoded = ZstdDecompressBounded(body, m_impl->max_body_size);
         if (!decoded) {
-            LogDebug(BCLog::HTTP, "Invalid zstd request body from %s\n",
-                     m_impl->peer_address.ToStringAddrPort());
+            LogEvent(BCLog::HTTP, "http_zstd_body_invalid",
+                     "Invalid zstd request body from {addr}")
+                .Field(BCLog::LogField::Addr,
+                       m_impl->peer_address.ToStringAddrPort());
             return "";
         }
         return std::move(*decoded);
@@ -4223,8 +4283,10 @@ void RegisterHTTPHandler(const std::string &prefix, bool exactMatch,
 
 void RegisterHTTPAsyncHandler(const std::string &prefix, bool exactMatch,
                               const HTTPAsyncRequestHandler &handler) {
-    LogDebug(BCLog::HTTP, "Registering HTTP handler for %s (exactmatch %d)\n",
-             prefix, exactMatch);
+    LogEvent(BCLog::HTTP, "http_handler_registered",
+             "Registering HTTP handler for {http_path} (exactmatch {exact_match})")
+        .Field(BCLog::LogField::HttpPath, prefix)
+        .Field(BCLog::LogField::ExactMatch, exactMatch);
     pathHandlers.push_back(HTTPPathHandler(prefix, exactMatch, handler));
 }
 
@@ -4244,10 +4306,12 @@ void HandOffP2PPortConnection(std::unique_ptr<Sock> &&sock,
         size_t &from_addr{g_p2p_port_pending_by_addr[peer]};
         if (g_p2p_port_pending >= MAX_P2P_PORT_PENDING ||
             from_addr >= MAX_P2P_PORT_PENDING_PER_ADDR) {
-            LogDebug(BCLog::NET,
-                     "P2P port WebSocket connection from %s dropped: %u "
-                     "pending (%u from this address)\n",
-                     peer.ToStringAddrPort(), g_p2p_port_pending, from_addr);
+            LogEvent(
+                BCLog::NET, "http_p2p_port_ws_pending_limit",
+                "P2P port WebSocket connection from {addr} dropped: {pending_count} pending ({per_addr_pending_count} from this address)")
+                .Field(BCLog::LogField::Addr, peer.ToStringAddrPort())
+                .Field(BCLog::LogField::PendingCount, g_p2p_port_pending)
+                .Field(BCLog::LogField::PerAddrPendingCount, from_addr);
             if (from_addr == 0) {
                 g_p2p_port_pending_by_addr.erase(peer);
             }
@@ -4269,8 +4333,10 @@ void HandOffP2PPortConnection(std::unique_ptr<Sock> &&sock,
     const SOCKET fd{sock->Release()};
     socket.assign(local.IsIPv6() ? tcp::v6() : tcp::v4(), fd, ec);
     if (ec) {
-        LogDebug(BCLog::NET, "P2P port connection from %s dropped: %s\n",
-                 peer.ToStringAddrPort(), ec.message());
+        LogEvent(BCLog::NET, "http_p2p_port_assign_failed",
+                 "P2P port connection from {addr} dropped: {error}")
+            .Field(BCLog::LogField::Addr, peer.ToStringAddrPort())
+            .Field(BCLog::LogField::Error, ec.message());
         // Close it.
         const Sock closing{fd};
         return;
@@ -4292,7 +4358,9 @@ void SetP2PWebSocketAcceptor(P2PWebSocketAcceptor acceptor) {
 }
 
 void RegisterPublicHTTPPrefix(const std::string &prefix) {
-    LogDebug(BCLog::HTTP, "Registering public HTTP prefix %s\n", prefix);
+    LogEvent(BCLog::HTTP, "http_public_prefix_registered",
+             "Registering public HTTP prefix {http_path}")
+        .Field(BCLog::LogField::HttpPath, prefix);
     g_public_prefixes.push_back(prefix);
 }
 
@@ -4305,9 +4373,11 @@ void UnregisterHTTPHandler(const std::string &prefix, bool exactMatch) {
         }
     }
     if (i != iend) {
-        LogDebug(BCLog::HTTP,
-                 "Unregistering HTTP handler for %s (exactmatch %d)\n", prefix,
-                 exactMatch);
+        LogEvent(
+            BCLog::HTTP, "http_handler_unregistered",
+            "Unregistering HTTP handler for {http_path} (exactmatch {exact_match})")
+            .Field(BCLog::LogField::HttpPath, prefix)
+            .Field(BCLog::LogField::ExactMatch, exactMatch);
         pathHandlers.erase(i);
     }
 }
