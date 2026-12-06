@@ -268,11 +268,10 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         m, profile = self.m, self.profile
         assert_equal(height, len(self.states))
         linears = [coinbase[1]] + [tx[1] for tx in ordinary]
-        # No charge for the header or block framing: the block's cost is the
-        # sum of its transactions' costs, and the coinbase's own cost counts
-        # in it without a linear charge.
+        # The block's cost is the sum of its transactions' costs. It feeds
+        # the average the state carries and nothing else: no rule compares
+        # it with what the block burns.
         cost = m.block_cost(0, tuple(linears), profile)
-        own = m.block_cost(0, (linears[0],), profile)
         return m.advance(
             profile,
             self.states[height - 1],
@@ -286,8 +285,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             tx_frame_prefix_bytes=0,
             account_block_cost=cost,
             enforce_block_cost=cost,
-            enforce_own_cost=own,
-            fee_index=self.byte_fee_index(height),
         )
 
     def max_claim(self, height, coinbase, ordinary):
@@ -295,7 +292,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         return unclaimed.actual_underclaim - unclaimed.required_underclaim
 
     def relay_fee(self, height, size, linear_cost):
-        """P05 recommended fee of the first transaction of block `height`."""
+        """P05 relay fee of a transaction meant for block `height`: policy,
+        not a rule a block must meet."""
         m, profile = self.m, self.profile
         parent = self.states[height - 1]
         cu_index = m.subsidy_index(parent, profile)
@@ -303,14 +301,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         cost = m.transaction_cost(linear_cost, profile)
         x_up = -(-cost * price // (1 << profile.linear_shift))
         linear = ceil_isqrt(m._index_radicand(x_up, cu_index, profile))
-        excess = max(0, cost - profile.ema_min)
-        q_up = max(
-            -(-cost * cost // (1 << profile.quad_shift)),
-            -(-cu_index.subsidy * excess * excess // (profile.ema_min**2)),
-        )
-        q_base = m.concentration(0, cu_index.subsidy, profile)
         byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
-        return max(byte_fee, 2 * linear + 2 * (q_up - q_base))
+        return max(byte_fee, 2 * linear)
 
     # ---- the node -----------------------------------------------------------
 
@@ -443,8 +435,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert fee > byte_fee
 
         def spend(paying):
+            # The wallet reads a fee of zero as "use the fee rate".
             created = wallet.create_self_transfer(
-                utxo_to_spend=utxo, fee=Decimal(paying) / ATOMS
+                utxo_to_spend=utxo,
+                fee=Decimal(paying) / ATOMS,
+                fee_rate=Decimal(0),
             )
             assert_equal(self.shape(created["tx"]), (size, linear))
             return created
@@ -463,11 +458,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         claim, expected, transition = self.check_block(block_hash, values)
         assert_equal(claim, expected)
         assert_equal(transition.total_fees, fee)
-        # Half of the fee burns. At the recommended fee that half covers the
-        # burn the transaction adds, so the miner keeps the other half.
+        # Half of the fee burns and the miner keeps the other half.
         assert_equal(claim, transition.subsidy + fee // 2)
+        assert_equal(transition.required_underclaim, 0)
 
-        self.log.info("Consensus refuses a transaction below the indexed byte fee")
+        self.log.info("A block may hold a transaction that pays any fee, or none")
         wallet.rescan_utxos()
         height = node.getblockcount() + 1
         tip = int(node.getbestblockhash(), 16)
@@ -481,28 +476,43 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             tx = created["tx"]
             entry = self.shape(tx) + (input_atoms, input_atoms - paying)
             _, probe = block_paying(0, [tx], height)
-            try:
-                allowed = self.max_claim(height, self.shape(probe), [entry])
-            except ValueError:
-                # The model refuses the transaction; any claim is invalid.
-                allowed = 0
+            allowed = self.max_claim(height, self.shape(probe), [entry])
             block, _ = block_paying(allowed, [tx], height)
-            return block, tx, entry
+            over, _ = block_paying(allowed + 1, [tx], height)
+            return block, over, tx, entry
 
-        low, _, _ = block_with(byte_fee - 1)
-        assert_equal(node.submitblock(low.serialize().hex()), "bad-txns-fee-floor")
-        assert_equal(node.getblockcount(), height - 1)
-        floor, tx, entry = block_with(byte_fee)
-        assert_equal(node.submitblock(floor.serialize().hex()), None)
-        assert_equal(node.getbestblockhash(), floor.hash_hex)
-        alone = self.max_claim(height, self.shape(floor.vtx[0]), [])
-        claim, expected, transition = self.check_block(
-            floor.hash_hex, {tx.txid_hex: entry[2:]}
-        )
-        assert_equal(claim, expected)
-        # At the bare byte fee the miner pays for the transaction: the burn
-        # floor it adds exceeds the half of the fee the coinbase may keep.
-        assert claim < alone
+        # The relay fee is what a node asks before it accepts a transaction.
+        # A miner may include one that pays less: here, one atom under the
+        # byte fee, and then nothing at all. The coinbase claims the subsidy
+        # and half of whatever the block's transactions did pay, never less.
+        for paying in (byte_fee - 1, 0):
+            height = node.getblockcount() + 1
+            tip = int(node.getbestblockhash(), 16)
+            tip_time = node.getblockheader(node.getbestblockhash())["time"]
+            assert_raises_rpc_error(
+                -26,
+                "indexed fee floor not met",
+                node.sendrawtransaction,
+                spend(paying)["hex"],
+                0,
+            )
+            low, over, tx, entry = block_with(paying)
+            assert_equal(node.submitblock(over.serialize().hex()), "bad-cb-amount")
+            assert_equal(node.submitblock(low.serialize().hex()), None)
+            assert_equal(node.getbestblockhash(), low.hash_hex)
+            alone = self.max_claim(height, self.shape(low.vtx[0]), [])
+            claim, expected, transition = self.check_block(
+                low.hash_hex, {tx.txid_hex: entry[2:]}
+            )
+            assert_equal(claim, expected)
+            assert_equal(claim, alone + paying // 2)
+            assert_equal(transition.required_underclaim, 0)
+            wallet.rescan_utxos()
+            utxo = wallet.get_utxo(confirmed_only=True)
+            input_atoms = int(utxo["value"] * ATOMS)
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
 
         self.log.info("Blocks of many transaction shapes cost what the reference prices")
         secret = (7).to_bytes(32, "big")
