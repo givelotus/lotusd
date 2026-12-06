@@ -127,10 +127,10 @@ add_record(1, 1, 1, 0, 1)          # zero reference
 add_record(1 << 64, 7, 1 << 255, 1 << 287, 9)
 
 # StateRoot over the 100-byte record (P02), at genesis and at random.
-def add_root(chain, height, utxo, state):
-    add(("root", chain.hex(), height, utxo.hex(), state.bootstrap_reserve, state.tail_subsidy,
-         state.prev_work, state.ref_work_acc, state.ema_block_cost),
-        attempt(lambda: state_root(chain, height, utxo, state).hex()))
+def add_root(chain, height, utxo, state, history=bytes(32)):
+    add(("root", chain.hex(), height, utxo.hex(), history.hex(), state.bootstrap_reserve,
+         state.tail_subsidy, state.prev_work, state.ref_work_acc, state.ema_block_cost),
+        attempt(lambda: state_root(chain, height, utxo, state, history).hex()))
 
 
 add_root(bytes(32), 0, empty_utxo_root(), MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC))
@@ -140,7 +140,8 @@ for _ in range(40):
              root_rng.randbytes(32),
              MonetaryState(root_rng.randrange(1 << 128), root_rng.randrange(1 << 64),
                            root_rng.randrange(1, 1 << 256), root_rng.randrange(1 << 64),
-                           root_rng.randrange(1, 1 << 288)))
+                           root_rng.randrange(1, 1 << 288)),
+             root_rng.randbytes(32))
 
 # Issuance steps from the accepted genesis state, including a long leap.
 genesis = MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC)
@@ -319,7 +320,7 @@ for _ in range(600):
     cost = rng.randrange(1, 1 << rng.choice((12, 30, 36)))
     add(("burn", *args(p), own, own + cost, parent.ema_block_cost, parent.to_bytes().hex()),
         attempt(lambda: " ".join(map(str, (
-            (own * max(parent.ema_block_cost, E_MIN)) >> 32,
+            0,  # the coinbase carries no linear charge
             (cost * max(parent.ema_block_cost, E_MIN)) >> 32,
             indexed_linear((cost * max(parent.ema_block_cost, E_MIN)) >> 32, index, p),
             concentration(own + cost, index.subsidy, p),
