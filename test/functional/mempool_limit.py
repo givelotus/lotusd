@@ -16,10 +16,11 @@ from test_framework.util import (
     assert_raises_rpc_error,
     fill_mempool,
 )
-from test_framework.wallet import DEFAULT_FEE, DEFAULT_FEE_ATOMS, MiniWallet
+from test_framework.wallet import DEFAULT_FEE_ATOMS, MiniWallet
 
 
 class MempoolLimitTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
     noban_tx_relay = True
@@ -70,6 +71,11 @@ class MempoolLimitTest(BitcoinTestFramework):
         )
         # Already in mempool when package is submitted.
         assert mempool_evicted_tx["txid"] in node.getrawmempool()
+        # The limit is on memory: measure what a transaction of a given size
+        # takes on this node.
+        usage_after = node.getmempoolinfo()["usage"]
+        usage_per_byte = (usage_after - current_info["usage"]) / evicted_size
+        remaining_usage = current_info["maxmempool"] - usage_after
 
         # This parent spends the above mempool transaction that exists when its inputs are first
         # looked up, but disappears later. It is rejected for being too low fee (but eligible for
@@ -91,11 +97,12 @@ class MempoolLimitTest(BitcoinTestFramework):
 
         # Series of parents that don't need CPFP and are submitted individually. Each one is large and
         # high feerate, which means they should trigger eviction but not be evicted.
-        parent_size = 25000
+        # One fits in what is left of the memory limit, three do not.
+        parent_size = int(remaining_usage / usage_per_byte / 2)
         num_big_parents = 3
         assert_greater_than(
-            parent_size * num_big_parents,
-            current_info["maxmempool"] - current_info["usage"],
+            parent_size * usage_per_byte * num_big_parents,
+            remaining_usage,
         )
         parent_fee = (100 * mempoolmin_feerate / 1000) * parent_size
 
@@ -108,7 +115,8 @@ class MempoolLimitTest(BitcoinTestFramework):
             package_hex.append(parent["hex"])
             big_parent_txids.append(parent["txid"])
             # There is room for each of these transactions independently
-            assert node.testmempoolaccept([parent["hex"]])[0]["allowed"]
+            # (the fee rate is far above the RPC's default safety cap)
+            assert node.testmempoolaccept([parent["hex"]], 0)[0]["allowed"]
 
         # Create a child spending everything, bumping cpfp_parent just above mempool minimum
         # feerate. It's important not to bump too much as otherwise mempool_evicted_tx would not be
@@ -186,7 +194,20 @@ class MempoolLimitTest(BitcoinTestFramework):
         # bumped by the child.
         tx_poor = miniwallet.create_self_transfer(fee_rate=relayfee)
         tx_rich = miniwallet.create_self_transfer(fee=0, fee_rate=0)
-        node.prioritisetransaction(tx_rich["txid"], 0, DEFAULT_FEE_ATOMS)
+        # The rolling minimum after eviction depends on how many flooding
+        # transactions fit in the memory limit, so the delta that makes this
+        # parent pay for itself is derived from it as well.
+        rich_fee_sats = max(
+            DEFAULT_FEE_ATOMS,
+            ceil(
+                2
+                * node.getmempoolinfo()["mempoolminfee"]
+                * tx_rich["tx"].billable_size()
+                * XEC
+                / 1000
+            ),
+        )
+        node.prioritisetransaction(tx_rich["txid"], 0, rich_fee_sats)
         package_txns = [tx_rich, tx_poor]
         coins = [tx["new_utxo"] for tx in package_txns]
         # DEFAULT_FEE
@@ -227,7 +248,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         # The "rich" parent does not require CPFP so its effective feerate is
         # just its individual feerate.
         assert_fee_amount(
-            DEFAULT_FEE,
+            Decimal(rich_fee_sats) / XEC,
             tx_rich["tx"].billable_size(),
             rich_parent_result["fees"]["effective-feerate"],
         )
@@ -262,16 +283,24 @@ class MempoolLimitTest(BitcoinTestFramework):
             "Check a package that passes mempoolminfee but is evicted immediately after submission"
         )
 
-        # Fill up the mempool until 60k < remaining_mempool_bytes < 90k
+        # Fill up the mempool until one of the package's transactions fits
+        # in what remains and two do not. The limit is on memory, and how
+        # much memory a transaction of a given size takes depends on the
+        # node, so measure it on the first one.
+        target_size_each = 50000
         max_mempool = node.getmempoolinfo()["maxmempool"]
         num_txs_to_almost_fill = (max_mempool - 90000) // 30000 + 1
         self.generate(miniwallet, num_txs_to_almost_fill)
         self.generate(node, 1)
         tx_size = 30000
         fee = node.getmempoolinfo()["mempoolminfee"] / 1000 * tx_size
+        usage_before = node.getmempoolinfo()["usage"]
+        miniwallet.send_self_transfer(from_node=node, target_size=tx_size, fee=fee)
+        usage_per_byte = (node.getmempoolinfo()["usage"] - usage_before) / tx_size
+        target_usage_each = int(target_size_each * usage_per_byte)
         while (
             remaining_mempool_bytes := max_mempool - node.getmempoolinfo()["usage"]
-        ) > 100000:
+        ) > 1.9 * target_usage_each:
             miniwallet.send_self_transfer(from_node=node, target_size=tx_size, fee=fee)
 
         mempoolmin_feerate = node.getmempoolinfo()["mempoolminfee"]
@@ -282,9 +311,8 @@ class MempoolLimitTest(BitcoinTestFramework):
             worst_feerate_xecvb = min(worst_feerate_xecvb, entry["fees"]["modified"])
 
         # Needs to be large enough to trigger eviction
-        target_size_each = 50000
-        assert_greater_than(remaining_mempool_bytes, target_size_each)
-        assert_greater_than(target_size_each * 2, remaining_mempool_bytes)
+        assert_greater_than(remaining_mempool_bytes, target_usage_each)
+        assert_greater_than(target_usage_each * 2, remaining_mempool_bytes)
 
         # Should be a true CPFP: parent's feerate is just below mempool min feerate
         parent_fee = mempoolmin_feerate / 1000 * target_size_each - Decimal("10")
