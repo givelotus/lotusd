@@ -222,6 +222,10 @@ static inline bool ExtractTokenIdAndValue(const CTxOut &txout, uint256 &tok_id,
     return false;
 }
 
+static_assert(lotus::v2::MAX_ASSET_TOTAL_ATOMS ==
+                  static_cast<__uint128_t>(MAX_MONEY / SATOSHI),
+              "the per-asset total of a transaction is capped at MAX_MONEY");
+
 std::array<uint8_t, 32> TokenKey(const uint256 &id) {
     std::array<uint8_t, 32> key;
     std::memcpy(key.data(), id.begin(), key.size());
@@ -404,10 +408,15 @@ bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
         uint256 tok_id;
         uint64_t tok_val = 0;
         if (ExtractTokenIdAndValue(out, tok_id, tok_val)) {
-            if (out.nValue < Amount::zero() ||
-                !tokens.AddOutput(Consensus::TokenKey(tok_id), tok_val)) {
+            if (out.nValue < Amount::zero()) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                      "bad-txns-vout-negative");
+            }
+            // The outputs of one token, minted amounts included, total at
+            // most MAX_MONEY, as the native outputs do.
+            if (!tokens.AddOutput(Consensus::TokenKey(tok_id), tok_val)) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-txouttotal-toolarge");
             }
         }
     }
@@ -486,10 +495,15 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
         uint256 tok_id;
         uint64_t tok_val = 0;
         if (ExtractTokenIdAndValue(out, tok_id, tok_val)) {
-            if (out.nValue < Amount::zero() ||
-                !tokens.AddOutput(Consensus::TokenKey(tok_id), tok_val)) {
+            if (out.nValue < Amount::zero()) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                      "bad-txns-vout-negative");
+            }
+            // The outputs of one token, minted amounts included, total at
+            // most MAX_MONEY, as the native outputs do.
+            if (!tokens.AddOutput(Consensus::TokenKey(tok_id), tok_val)) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-txouttotal-toolarge");
             }
         }
     }
