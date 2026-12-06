@@ -19,6 +19,7 @@ from test_framework.wallet_util import test_address
 
 
 class WalletTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     # FIXME: a "descriptors" variant (--descriptors) fails.
 
     num_nodes = 4

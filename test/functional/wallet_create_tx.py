@@ -8,6 +8,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class CreateTxWalletTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
 

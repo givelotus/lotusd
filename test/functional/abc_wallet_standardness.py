@@ -26,6 +26,7 @@ SATOSHI = Decimal("0.01")
 
 
 class WalletStandardnessTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 2
     extra_args = [["-acceptnonstdtxn=0"], ["-acceptnonstdtxn=1"]]

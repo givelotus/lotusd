@@ -10,6 +10,7 @@ from test_framework.util import assert_approx, assert_equal
 
 
 class WalletGroupTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 5
     noban_tx_relay = True

@@ -152,6 +152,7 @@ def get_rand_amount():
 
 
 class ImportRescanTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2 + len(IMPORT_NODES)
     supports_cli = False
     rpc_timeout = 120

@@ -16,6 +16,7 @@ from test_framework.util import (
 
 
 class WalletSendTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2
     noban_tx_relay = True
 

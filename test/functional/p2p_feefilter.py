@@ -43,6 +43,7 @@ class TestP2PConn(P2PInterface):
 
 
 class FeeFilterTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2
     noban_tx_relay = True
     # We lower the various required feerates for this test
