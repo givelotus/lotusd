@@ -862,8 +862,12 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         }
     }
 
+    // A launch profile charges nothing for the header or block framing: the
+    // block's cost is the sum of its transactions' costs. The development
+    // profile keeps its stand-in envelope.
     const lotus::v2::MonetaryInteger envelope_cost =
-        138 + uint64_t(block.vtx.size()) * 64;
+        V2IssuanceGovernsCoinbase() ? 0
+                                    : 138 + uint64_t(block.vtx.size()) * 64;
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
         envelope_cost, tx_linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
     state.mon_state = AdvanceV2MonetaryStateForBlock(state.mon_state,
@@ -1007,10 +1011,14 @@ V2BlockCost ComputeV2BlockCost(const CBlock &block) {
         linear.push_back(V2TransactionLinearCost(*ptx));
     }
     V2BlockCost cost;
+    // No charge for the header or framing; `own` is the coinbase's cost,
+    // which counts in the block's cost but is not billed linearly.
+    const bool launch = V2IssuanceGovernsCoinbase();
     cost.block = lotus::v2::BlockEffectiveCost(
-        138 + uint64_t(block.vtx.size()) * 64, linear, profile);
+        launch ? 0 : 138 + uint64_t(block.vtx.size()) * 64, linear, profile);
     if (!block.vtx.empty()) {
-        cost.own = lotus::v2::BlockEffectiveCost(138 + 64, {linear[0]}, profile);
+        cost.own = lotus::v2::BlockEffectiveCost(launch ? 0 : 138 + 64,
+                                                 {linear[0]}, profile);
         cost.coinbase_bytes = ::GetSerializeSize(*block.vtx[0]);
     }
     return cost;
@@ -1734,8 +1742,12 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
             work = 1;
         }
     }
+    // A launch profile charges nothing for the header or block framing: the
+    // block's cost is the sum of its transactions' costs. The development
+    // profile keeps its stand-in envelope.
     const lotus::v2::MonetaryInteger envelope_cost =
-        138 + uint64_t(block.vtx.size()) * 64;
+        V2IssuanceGovernsCoinbase() ? 0
+                                    : 138 + uint64_t(block.vtx.size()) * 64;
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
         envelope_cost, tx_linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
     return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
