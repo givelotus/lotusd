@@ -210,9 +210,9 @@ BOOST_AUTO_TEST_CASE(smt_lookup_parallel_owned_snapshots_during_updates) {
     const auto digest = SmtRoot(snapshot);
     std::atomic<size_t> errors{0};
     std::barrier rounds(5);
-    std::array<std::jthread, 4> readers;
+    std::array<std::thread, 4> readers;
     for (auto &reader : readers) {
-        reader = std::jthread([owned = snapshot, &coins, &errors, &rounds] {
+        reader = std::thread([owned = snapshot, &coins, &errors, &rounds] {
             for (size_t round = 0; round < 8; ++round) {
                 rounds.arrive_and_wait();
                 for (const auto &coin : coins) {
