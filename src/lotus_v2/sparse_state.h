@@ -220,8 +220,15 @@ inline bool IsMonetaryRecordSize(size_t size) noexcept {
 
 // Throws std::invalid_argument when a version 1 record's reserve exceeds u64.
 MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
-// Accepts the core record (56 or 100 bytes) with or without a trailing
-// 32-byte history root.
+// The bytes a block commits for its monetary state, as StateRoot hashes them:
+// the core record followed by the 32-byte header history root. A
+// moving-reference state always carries the root (zero at genesis), so its
+// committed form is 132 bytes at every height. A fixed-reference state
+// carries it only once it is non-zero (56 or 88 bytes).
+std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
+// Accepts the committed form, and the core record (56 or 100 bytes) alone,
+// which decodes with a zero history root. DecodeMonetaryState inverts
+// EncodeCommittedMonetaryState.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state);
