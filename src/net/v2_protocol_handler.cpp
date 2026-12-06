@@ -798,6 +798,9 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     // twice.
     if (m_sealed_block_sink &&
         !m_sealed_block_sink->RequestSealedHeaderBlock(pfrom, *pindex)) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
+        LOCK(m_mutex);
+        ++m_stats.sealedheader_rejected;
         return;
     }
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
