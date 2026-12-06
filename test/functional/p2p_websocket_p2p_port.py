@@ -2,12 +2,13 @@
 # Copyright (c) 2026 The Bitcoin developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test raw P2P and P2P over WebSocket sharing the P2P port.
+"""Test P2P over WebSocket, plain and TLS, on the P2P port.
 
 Each connection on the P2P port is classified by its first bytes: a TLS
 ClientHello or an HTTP GET goes to the WebSocket endpoint, anything else
-(the network magic) is raw P2P, exactly as before. The P2P port serves only
-the P2P WebSocket path: never JSON-RPC, REST, Chronik or health checks.
+(the network magic of raw P2P, which Lotus does not speak) is closed. The P2P
+port serves only the P2P WebSocket path: never JSON-RPC, REST, Chronik or
+health checks.
 """
 
 import base64
@@ -17,8 +18,8 @@ import ssl
 import threading
 import time
 
-from test_framework.messages import msg_ping
-from test_framework.p2p import P2PInterface
+from test_framework.messages import NODE_NETWORK, msg_ping, msg_version
+from test_framework.p2p import NET_MAGIC_BYTES, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, get_auth_cookie, p2p_port, rpc_port
 
@@ -74,10 +75,9 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
 
     def skip_test_if_missing_module(self):
         try:
-            import websocket  # noqa: F401
             import zstandard  # noqa: F401
         except ImportError:
-            raise SkipTest("websocket-client and zstandard are required")
+            raise SkipTest("zstandard is required")
 
     def ws_client(self, scheme, port=None, **kwargs):
         from test_framework.p2p_websocket import P2PWebSocketClient
@@ -137,33 +137,26 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
         self.test_all_transports_on_one_port()
         self.test_no_rpc_rest_chronik_on_p2p_port()
         self.test_fallback_site()
-        self.test_raw_off()
-        self.test_ws_off()
+        self.test_raw_refused()
         self.test_slow_clients()
 
     def test_all_transports_on_one_port(self):
         node0 = self.nodes[0]
-        self.log.info("A stock-style raw P2P peer proceeds as before")
-        with node0.assert_debug_log(
-            ["connection from 127.0.0.1"],
-            unexpected_msgs=["is HTTP/TLS"],
-        ):
-            stock = node0.add_p2p_connection(P2PInterface())
-            stock.sync_with_ping()
-        assert_equal([p["transport"] for p in self.peers()], ["tcp"])
+        self.log.info("The test framework's peer speaks P2P over WebSocket")
+        stock = node0.add_p2p_connection(P2PInterface())
+        stock.sync_with_ping()
+        assert_equal([p["transport"] for p in self.peers()], ["ws"])
         node0.disconnect_p2ps()
         self.wait_until(lambda: len(self.peers()) == 0)
 
-        self.log.info("Raw, ws:// and wss:// peers share the P2P port and sync")
+        self.log.info("ws:// and wss:// peers share the P2P port and sync")
         port = p2p_port(0)
+        # A peer known by a private address is dialed over ws://.
         self.nodes[1].addnode(f"127.0.0.1:{port}", "onetry")
         self.nodes[2].addnode(f"ws://127.0.0.1:{port}/p2p/ws", "onetry")
         self.nodes[3].addnode(f"wss://127.0.0.1:{port}/p2p/ws", "onetry")
         self.wait_until(lambda: len(self.peers()) == 3)
-        assert_equal(sorted(p["transport"] for p in self.peers()), ["tcp", "ws", "wss"])
-        # With raw P2P on, a WebSocket peer on the P2P port is first a raw
-        # P2P node, dropped when its first bytes are HTTP or TLS: it takes
-        # a second node id.
+        assert_equal(sorted(p["transport"] for p in self.peers()), ["ws", "ws", "wss"])
         assert all(p["inbound"] for p in self.peers())
         for p in self.peers():
             # The address reached is the P2P port in every case.
@@ -217,8 +210,8 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
             status, body = self.http_on_p2p_port(
                 "POST", "/", tls=tls, body=rpc_body, headers=rpc_headers
             )
-            # Plain text that is not a GET is not HTTP to the P2P port: raw
-            # P2P rejects it. Over TLS the request is read and refused.
+            # Plain text that is not a GET is not HTTP to the P2P port: it is
+            # closed. Over TLS the request is read and refused.
             assert_equal(status, 404 if tls else None)
             assert b"result" not in body
         assert_equal(self.peers(), [])
@@ -241,23 +234,26 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
         site.stop()
         self.restart([])
 
-    def test_raw_off(self):
-        self.log.info("-p2prawlisten=0: raw P2P closed, WebSocket accepted")
-        self.restart(["-p2prawlisten=0"])
+    def test_raw_refused(self):
+        self.log.info("Raw P2P is closed, WebSocket accepted")
+        self.restart([])
         node0 = self.nodes[0]
+        version = msg_version()
+        version.nServices = NODE_NETWORK
+        payload = version.serialize()
+        header = (
+            NET_MAGIC_BYTES[self.chain]
+            + b"version".ljust(12, b"\x00")
+            + len(payload).to_bytes(4, "little")
+        )
         with node0.assert_debug_log(["raw P2P is not accepted"], timeout=10):
-            # Closed after its version message: it may never look connected.
-            raw = node0.add_p2p_connection(
-                P2PInterface(), wait_for_connection=False, wait_for_verack=False
-            )
-        raw.wait_until(lambda: not raw.is_connected, check_connected=False)
-        assert "version" not in raw.last_message
-        node0.disconnect_p2ps()
+            with socket.create_connection(("127.0.0.1", p2p_port(0)), timeout=10) as raw:
+                raw.sendall(header + b"\x00" * 4 + payload)
+                assert self.closed_within(raw, 10)
         peer = self.ws_client("ws")
         peer.handshake()
         assert_equal([p["transport"] for p in self.peers()], ["ws"])
-        # Neither the refused raw peer nor the WebSocket one passed through
-        # a raw P2P node first: this is the first node.
+        # The refused raw connection never became a peer: this is the first.
         assert_equal(self.peers()[0]["id"], 0)
         peer.close()
         self.wait_until(lambda: len(self.peers()) == 0)
@@ -268,31 +264,9 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
         self.nodes[2].disconnectnode(nodeid=self.nodes[2].getpeerinfo()[0]["id"])
         self.wait_until(lambda: len(self.peers()) == 0)
 
-    def test_ws_off(self):
-        self.log.info("-p2pwslisten=0: WebSocket refused, raw P2P accepted")
-        import websocket
-
-        self.restart(["-p2pwslisten=0"])
-        node0 = self.nodes[0]
-        for scheme in ("ws", "wss"):
-            try:
-                self.ws_client(scheme).close()
-                raise AssertionError(f"{scheme}:// accepted with -p2pwslisten=0")
-            except (
-                websocket.WebSocketException,
-                ConnectionError,
-                ssl.SSLError,
-            ):
-                pass
-        stock = node0.add_p2p_connection(P2PInterface())
-        stock.sync_with_ping()
-        assert_equal([p["transport"] for p in self.peers()], ["tcp"])
-        node0.disconnect_p2ps()
-        self.wait_until(lambda: len(self.peers()) == 0)
-
     def test_slow_clients(self):
         self.log.info("Silent and partial-header clients are closed at the deadline")
-        self.restart(["-p2prawlisten=0"])
+        self.restart([])
         port = p2p_port(0)
         silent = socket.create_connection(("127.0.0.1", port))
         partial_http = socket.create_connection(("127.0.0.1", port))
@@ -337,16 +311,6 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
         peer = self.ws_client("ws")
         peer.handshake()
         peer.close()
-
-        self.log.info("With raw P2P on, a silent client is a raw P2P peer, as before")
-        self.restart([])
-        silent = socket.create_connection(("127.0.0.1", port))
-        self.wait_until(lambda: len(self.peers()) == 1)
-        assert_equal(self.peers()[0]["transport"], "tcp")
-        time.sleep(HANDSHAKE_TIMEOUT + 1)
-        assert_equal(len(self.peers()), 1)
-        silent.close()
-        self.wait_until(lambda: len(self.peers()) == 0)
 
 
 if __name__ == "__main__":
