@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "aa337a17b51d89876bd7fee9b586e2e6a8f6ac5f96f0eacc9a2f8d967715b014",
+  "spec_sha256": "4f27514148063f37813fd866eeb6d2d0824fedbfc9af27c4d88c70a34092b054",
   "entries": [
     {
       "byte": "00",
@@ -631,6 +631,12 @@
       "name": "EMITLOG",
       "group": "control",
       "status": "invalid"
+    },
+    {
+      "byte": "6d",
+      "name": "COND_BREAK",
+      "group": "control",
+      "status": "control"
     },
     {
       "byte": "70",

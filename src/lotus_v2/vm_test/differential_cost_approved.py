@@ -6,8 +6,6 @@ Usage: python3 differential_cost_approved.py PYTHON_REFERENCE_ROOT NATIVE_RUNNER
 The scripts are those of differential_cost.py plus signature and Merkle
 selector cases, priced with the approved opcode charges
 (lotus_v2_reference.approved_cost.approved_vm_profile, ApprovedVmCostProfile).
-Scripts containing BREAK (6b) are left out: the reference and the native VM
-assign that opcode differently, which differential_cost.py reports.
 """
 import random
 import subprocess
@@ -41,8 +39,10 @@ cases = [
     ("7d", (b"a"*3, b"b"*100, number(0)), 0, 0, False),
     ("4e69796a4e", (), 0, 0, False),
     ("4e697a6a", (), 0, 0, False),
-    ("c969794e4e6b6a", (), 1, 0, False),
-    ("c9694e4e6b6a", (), 1, 0, False),
+    ("c969794e6b6a", (), 1, 0, False),
+    ("c9694e6b6a", (), 1, 0, False),
+    ("c969794e4e6d6a", (), 1, 0, False),
+    ("c9694e4e6d6a", (), 1, 0, False),
     ("c969ca69796a796a", (), 3, 4, False),
     ("00e7", (), 0, 0, True),
     ("e7", (number(0),), 0, 0, True),
@@ -113,9 +113,11 @@ for _ in range(256):
     if rng.getrandbits(1): script += bytes((0x61,0x4e,0x63,0x00,0x64))
     cases.append((script.hex(), (), 0, 0, False))
 
-arms = ("79", "4e", "b8", "4e7a", "4c00", "4e4e6b")
-bodies = ("79", "7a", "4e4e6b", "794e4e6b", "00614e4e6b637964", "ca69796a79")
-for _ in range(200):
+arms = ("79", "4e", "b8", "4e7a", "4c00", "4e6b", "4e4e6d", "004e6d", "6d")
+bodies = ("79", "7a", "4e6b", "794e6b", "00614e6b637964", "ca69796a79",
+          "4e4e6d", "794e4e6d", "7a4e6d", "00614e4e6d637964", "4f6b", "6d",
+          "ca69794f6b6a79", "ca69794e4f6d6a79", "ca697a4f6d6a")
+for _ in range(400):
     if rng.getrandbits(1):
         then_arm, else_arm = rng.choice(arms), rng.choice(arms)
         script = "0061" + then_arm + "63" + else_arm + "64b8"
@@ -127,11 +129,49 @@ for _ in range(200):
         inputs, outputs = rng.randrange(0, 5), rng.randrange(0, 5)
     cases.append((script, args, inputs, outputs, False))
 
+# BREAK (6b) pops N(depth) and always exits; COND_BREAK (6d) also pops a
+# Boolean beneath the depth and exits only when it is true.
+break_scripts = (
+    # Three scripts from a consensus review.
+    "4e4e6d", "4e697a4e4e6d6a4e", "4e697a4e6b6a4e",
+    # BREAK: taken at depth 1 and 2, with work after it, leaving an item.
+    "00506979984e6b6a4ea74e", "00506979984e6b666a4ea74e",
+    "004f69794f6979984f6b6a6a4ea74e", "004f69794f6979984e6b6a6a4fa74e",
+    "4e69794e4e6b6a", "4e6979004e6b6a4e", "5269794e6b6a4e",
+    "00506979984e6b03616263b8796a4ea74e",
+    # BREAK: depth 0, negative, beyond the nesting, outside a loop,
+    # underflow, a depth that is not numeric, never executed.
+    "4e6979006b6a4e", "4e69794d6b6a4e", "4e69794f6b6a4e", "4e6b4e", "4e6b",
+    "4e614e6b644e", "4e69796b6a4e", "6b", "4e697901016b6a4e",
+    "00614d6b644e", "00694d6b6a4e", "4e694e6b6a4e",
+    # COND_BREAK: false and true conditions at depth 1 and 2.
+    "0050697998004e6d6a50a74e", "00506979984e4e6d6a4ea74e",
+    "00506979984e4e6d666a4ea74e", "0050697998004e6d666a4e",
+    "004f69794f6979984e4f6d6a6a4ea74e", "004f69794f697998004f6d6a6a51a74e",
+    "004f69794f6979984e4e6d6a6a4fa74e", "5269794e4e6d6a4e",
+    "0050697998004e6d03616263b8796a50a74e",
+    "00506979984e4e6d03616263b8796a4ea74e",
+    # COND_BREAK: bad depth with either condition and with none, outside a
+    # loop, non-Boolean condition, underflow, never executed, beside a byte
+    # that is still unassigned.
+    "4e6979004f6d6a4e", "4e697900006d6a4e", "4e69794e4d6d6a4e",
+    "4e69794e4f6d6a4e", "4e69794f6d6a4e", "004e6d4e", "4e4e6d4e",
+    "4e61004e6d644e", "4e69794f4e6d6a4e", "4e69794d4e6d6a4e",
+    "4e69794e6d6a4e", "6d", "00614d4d6d644e", "00694d4d6d6a4e",
+    "666d", "00616d644e", "6d4c", "5e6d", "6d5e",
+)
+cases += [(script, (), 0, 0, False) for script in break_scripts]
+# Operands of unknown and of non-16-byte size.
+cases += [(script, args, 0, 0, False)
+          for script in ("6b", "6d", "4e6d", "4e69796b6a", "4e69796d6a",
+                         "4e69794e6d666a4e")
+          for args in ((), (b"x" * 5,), (b"x" * 32, b"y" * 64))]
+
 # The approved P05 schedule: per-KiB coefficients, signature checks priced by
 # profile, Merkle opcodes by a base plus a per-step price.
 from lotus_v2_reference.approved_cost import approved_vm_profile  # noqa: E402
 
-approved_cases = [case for case in cases if "6b" not in case[0]] + [
+approved_cases = cases + [
     # CHECKDATASIG: a constant selector picks the profile, else the dearest.
     (selector + "bd", (b"s" * 64, b"m" * 32, b"k" * 32), 0, 0, False)
     for selector in ("00", "4e", "4f", "50", "51", "4d")
