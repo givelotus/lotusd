@@ -166,8 +166,8 @@ int main(int argc, char **argv) {
                                         "invalid p2p-v2 frame");
                                 if (!p.rx->Complete()) continue;
                                 bool reject = false;
-                                auto m = p.rx->GetMessage(
-                                    std::chrono::microseconds(Now()), reject);
+                                auto m =
+                                    p.rx->GetMessage(NodeClock::now(), reject);
                                 if (reject)
                                     throw std::runtime_error("invalid command");
                                 p.messages.emplace_back(m.m_type, Now());
