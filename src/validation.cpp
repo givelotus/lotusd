@@ -5443,6 +5443,26 @@ bool Chainstate::PeelFastSyncBlock(
     // Parent commitments authenticate the reconstruction; complete execution
     // provenance is established only after peeling reaches genesis.
     m_blockman.m_dirty_blockindex.insert(pindex);
+    // Until then this block has its data but no transaction count for its
+    // chain, because blocks below it are still missing. The block index
+    // records every such block in m_blocks_unlinked under its parent: that
+    // is what loading the index from disk does for it after a restart, and
+    // what CheckBlockIndex requires whenever it runs, which it does as soon
+    // as another block is accepted.
+    const auto unlinked_entry = [&](CBlockIndex *block_index) {
+        auto range =
+            m_blockman.m_blocks_unlinked.equal_range(block_index->pprev);
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second == block_index) {
+                return it;
+            }
+        }
+        return m_blockman.m_blocks_unlinked.end();
+    };
+    if (!pindex->HaveNumChainTxs() &&
+        unlinked_entry(pindex) == m_blockman.m_blocks_unlinked.end()) {
+        m_blockman.m_blocks_unlinked.emplace(pindex->pprev, pindex);
+    }
     // Publish progress only after the historical body/index and authenticated
     // predecessor snapshot exist. An interrupted earlier attempt can be replayed.
     if (!m_blockman.FlushBlockFile(pindex->nFile, false, false)) {
@@ -5471,6 +5491,11 @@ bool Chainstate::PeelFastSyncBlock(
                     blk->pprev->m_chain_tx_count + blk->nTx;
                 blk->RaiseValidity(BlockValidity::SCRIPTS);
                 m_blockman.m_dirty_blockindex.insert(blk);
+                // The block is linked to genesis now.
+                if (const auto entry = unlinked_entry(blk);
+                    entry != m_blockman.m_blocks_unlinked.end()) {
+                    m_blockman.m_blocks_unlinked.erase(entry);
+                }
             }
         }
         m_blockman.WriteBlockIndexDB();
