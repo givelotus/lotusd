@@ -9,11 +9,14 @@ average, the tail, the 100-byte MonetaryState record and one issuance step of a
 coinbase-only block, and StateRoot over that record. Every row is computed by the reference model and by the
 native test executable's --moving-vectors mode, and must agree exactly.
 
-Then the P05 subsidy index: every wallet vector in the reference's
-vectors/fee_vectors.json (byte fee, the inputs of the cost share, the
-recommended fee, the block burn floor R and the extra underclaim of the block
-that holds the transaction alone) and randomized whole blocks with
-transactions, against --fee-vectors.
+Then the launch-profile fee rules, against --fee-vectors. Relay policy: every
+vector in the reference's vectors/fee_vectors.json and randomized quotes (the
+indexed byte fee, the inputs of the cost share and the recommended fee).
+Consensus: the block that holds each vector's transaction alone, the same
+block with the transaction paying nothing, named blocks far above E_min, and
+randomized whole blocks. A block on a profile with an index tail owes no burn
+beyond half of its fees and its token burn, so every accepted row has a
+required underclaim of zero.
 """
 import json
 import random
@@ -24,8 +27,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
 from lotus_v2_reference.block import empty_utxo_root, state_root  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
-    FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, concentration, indexed_linear,
-    moving_tail, next_reference, required_block_burn, subsidy_index)
+    FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, moving_tail, next_reference,
+    recommended_fee, subsidy_index)
 
 U256 = (1 << 256) - 1
 XPI = 10**6
@@ -79,7 +82,10 @@ def add_record(reserve, tail, work, acc, ema):
 
 
 def step(p, state, work):
-    """One coinbase-only block of 2,000 cu that claims nothing."""
+    """One coinbase-only block of 2,000 cu that claims nothing.
+
+    These profiles name no index tail, so the reference applies its frozen
+    development rule and needs the two development-only arguments."""
     result = advance(p, state, work=work, transactions=(), coinbase_native_outputs=0,
                      coinbase_native_burn=0, coinbase_bytes=300, tx_frame_prefix_bytes=1,
                      account_block_cost=2000, enforce_block_cost=2000, enforce_own_cost=2000,
@@ -186,12 +192,12 @@ accepted = sum(value != "ERR" for value in expected)
 assert accepted >= 400, f"too few valid rows: {accepted}"
 print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} accepted)")
 
-# ---- P05: the subsidy index ------------------------------------------------
-# Every shared wallet vector (tools/lotus-v2-reference/vectors/fee_vectors.json)
-# and randomized whole blocks, against --fee-vectors.
+# ---- P05: fees on a profile with an index tail ------------------------------
+# Relay policy (quotes) and consensus (blocks), against --fee-vectors.
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
+assert shared["schema"] == "lotus-v2/fee-vectors/2", shared["schema"]
 vp = shared["profile"]
 VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=vp["tx_knee_shift"], ema_shift=vp["ema_shift"],
              ema_min=int(vp["ema_min"]), linear_shift=vp["linear_shift"], quad_shift=vp["quad_shift"],
@@ -206,29 +212,36 @@ def args(p):
     return (p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, p.fee_index_tail)
 
 
-def compact_size_bytes(n):
-    return 1 if n < 253 else 3 if n <= 0xFFFF else 5 if n <= 0xFFFFFFFF else 9
-
-
-def block_line(p, parent, byte_state, work, own, enforce, account, payout, cb_burn, cb_bytes,
-               prefix, txs):
+def quote_line(p, cost, ema, cu_state, byte_state, size, tokens):
+    """The relay fee of one transaction: byte_fee x_up radicand linear cu_share token_burn fee."""
     def run():
-        result = advance(p, parent, work=work, transactions=tuple(txs),
-                         coinbase_native_outputs=payout, coinbase_native_burn=cb_burn,
-                         coinbase_bytes=cb_bytes, tx_frame_prefix_bytes=prefix,
-                         account_block_cost=account, enforce_block_cost=enforce,
-                         enforce_own_cost=own, fee_index=subsidy_index(byte_state, p))
-        return result
+        q = recommended_fee(p, cost, ema, subsidy_index(cu_state, p), subsidy_index(byte_state, p),
+                            size, tokens)
+        return " ".join(map(str, (q.byte_fee, q.x_up, q.radicand, q.linear, q.cu_share,
+                                  q.token_burn, q.fee)))
+    want = attempt(run)
+    add(("quote", *args(p), cost, ema, cu_state.to_bytes().hex(), byte_state.to_bytes().hex(),
+         size, tokens), want)
+    return want
+
+
+def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, prefix, txs):
+    """One block through the consensus step. No fee index and no own cost:
+    the block is priced by nothing but its parent state."""
     flat = [field for tx in txs for field in (tx.native_inputs, tx.native_outputs,
                                               tx.serialized_bytes, tx.token_outputs,
                                               tx.explicit_native_burn)]
-    row = ("block", *args(p), parent.to_bytes().hex(), byte_state.to_bytes().hex(), work, own,
-           enforce, account, payout, cb_burn, cb_bytes, prefix, len(txs), *flat)
+    row = ("block", *args(p), parent.to_bytes().hex(), work, enforce, account, payout, cb_burn,
+           cb_bytes, prefix, len(txs), *flat)
     try:
-        result = run()
+        result = advance(p, parent, work=work, transactions=tuple(txs),
+                         coinbase_native_outputs=payout, coinbase_native_burn=cb_burn,
+                         coinbase_bytes=cb_bytes, tx_frame_prefix_bytes=prefix,
+                         account_block_cost=account, enforce_block_cost=enforce)
     except (ValueError, OverflowError):
         add(row, "ERR")
         return None
+    assert result.required_underclaim == 0, "an indexed profile requires no underclaim"
     add(row, " ".join(map(str, (
         result.state.to_bytes().hex(), result.bootstrap_issued, result.subsidy, result.total_fees,
         result.token_burn, result.burned_fees, result.required_underclaim,
@@ -237,46 +250,71 @@ def block_line(p, parent, byte_state, work, own, enforce, account, payout, cb_bu
 
 
 for vector in shared["vectors"]:
-    inputs, cost, alone = vector["inputs"], vector["cost"], vector["block_alone"]
+    inputs, cost, alone = vector["inputs"], vector["cost"], vector["consensus_block_alone"]
     cu_state = MonetaryState.from_bytes(bytes.fromhex(inputs["cu_index"]["monetary_state_hex"]))
     byte_state = MonetaryState.from_bytes(bytes.fromhex(inputs["byte_fee_index"]["monetary_state_hex"]))
     ema = int(inputs["ema_block_cost"])
     assert cu_state.ema_block_cost == ema, vector["name"]
     share = vector["cu_share"]
-    # The wallet fee: byte fee, the cu-share inputs and the recommended fee.
-    add(("quote", *args(VP), cost["transaction_cost_cu"], vector["base_cost_cu"], ema,
-         cu_state.to_bytes().hex(), byte_state.to_bytes().hex(), vector["size_bytes"],
-         vector["token_outputs"]),
-        " ".join((vector["byte_fee"]["byte_fee_atoms"], share["x_up_cu"], share["radicand"],
-                  share["linear_atoms"], share["q_up_atoms"], share["q_floor_base_atoms"],
-                  share["cu_share_atoms"], vector["token_burn_atoms"],
-                  vector["recommended_fee_atoms"])))
-    # R of the one-transaction block.
-    add(("burn", *args(VP), alone["own_cost_cu"], alone["block_cost_cu"], ema,
-         cu_state.to_bytes().hex()),
-        " ".join((alone["l_own_atoms"], alone["x_txs_cu"], alone["l_tx_atoms"], alone["q_atoms"],
-                  alone["r_atoms"])))
-    # The block itself, then the coinbase-only block: the difference of their
-    # required underclaims is what the miner still burns to include the transaction.
-    fee = int(vector["fee_paid_atoms"])
-    tx = OrdinaryTx(fee + 10**7, 10**7, vector["size_bytes"], vector["token_outputs"], 0)
-    with_tx = block_line(VP, cu_state, byte_state, cu_state.prev_work, alone["own_cost_cu"],
-                         alone["block_cost_cu"], alone["block_cost_cu"],
-                         int(alone["coinbase_payout_atoms"]), 0, alone["coinbase_size_bytes"],
-                         alone["frame_prefix_bytes"], [tx])
-    own_prefix = alone["frame_prefix_bytes"] - compact_size_bytes(vector["size_bytes"])
-    only = block_line(VP, cu_state, byte_state, cu_state.prev_work, alone["own_cost_cu"],
-                      alone["own_cost_cu"], alone["own_cost_cu"], 0, 0,
-                      alone["coinbase_size_bytes"], own_prefix, [])
-    assert with_tx is not None and only is not None, vector["name"]
-    assert str(with_tx.required_underclaim) == alone["required_underclaim_atoms"], vector["name"]
-    assert str(with_tx.burned_fees) == alone["burned_fees_atoms"], vector["name"]
-    assert str(only.required_underclaim) == alone["coinbase_only_required_underclaim_atoms"], vector["name"]
-    assert str(with_tx.required_underclaim - only.required_underclaim) == alone["extra_underclaim_atoms"], vector["name"]
+    # Relay policy: the committed vector, the reference function and the node agree.
+    quoted = quote_line(VP, cost["transaction_cost_cu"], ema, cu_state, byte_state,
+                        vector["size_bytes"], vector["token_outputs"])
+    assert quoted == " ".join((vector["byte_fee"]["byte_fee_atoms"], share["x_up_cu"],
+                               share["radicand"], share["linear_atoms"], share["cu_share_atoms"],
+                               vector["token_burn_atoms"], vector["recommended_fee_atoms"])), vector["name"]
+    # Consensus: the block holding the transaction alone. Its coinbase claims
+    # the subsidy plus the unburned half of the fee, and one atom more fails.
+    fee, burn = int(vector["fee_paid_atoms"]), int(vector["token_burn_atoms"])
+    payout = int(alone["coinbase_payout_atoms"])
+    block, size, tokens = alone["block_cost_cu"], vector["size_bytes"], vector["token_outputs"]
+    shape = (alone["coinbase_size_bytes"], alone["frame_prefix_bytes"])
+    paid = block_line(VP, cu_state, cu_state.prev_work, block, block, payout, 0, *shape,
+                      [OrdinaryTx(fee + 10**7, 10**7, size, tokens, 0)])
+    assert paid is not None, vector["name"]
+    assert str(paid.burned_fees) == alone["burned_fees_atoms"], vector["name"]
+    assert (paid.required_underclaim, paid.actual_underclaim) == (0, 0), vector["name"]
+    assert block_line(VP, cu_state, cu_state.prev_work, block, block, payout + 1, 0, *shape,
+                      [OrdinaryTx(fee + 10**7, 10**7, size, tokens, 0)]) is None, vector["name"]
+    # The same transaction paying only its token burn (nothing at all when it
+    # has no token outputs) is still valid in a block: the relay fee is not a
+    # block rule. The coinbase then claims the subsidy alone.
+    least = block_line(VP, cu_state, cu_state.prev_work, block, block, paid.subsidy, 0, *shape,
+                       [OrdinaryTx(burn + 10**7, 10**7, size, tokens, 0)])
+    assert least is not None and least.total_fees == burn < fee, vector["name"]
+    assert (least.burned_fees, least.required_underclaim, least.actual_underclaim) == (0, 0, 0)
+    if burn:  # one atom below the token burn is the only fee a block refuses
+        assert block_line(VP, cu_state, cu_state.prev_work, block, block, 0, 0, *shape,
+                          [OrdinaryTx(burn - 1 + 10**7, 10**7, size, tokens, 0)]) is None
 shared_rows = len(rows)
 
+# Named consensus rows on the launch constants: blocks whose cost is far above
+# E_min, at a quiet and at a loaded EMA, built only of transactions that pay
+# nothing or next to nothing. Each is accepted with no required underclaim,
+# and the coinbase claims the whole subsidy plus the unburned half of the fees.
+named_parent = MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC)
+loaded_parent = MonetaryState(R_0, T_G, W_G, 1 << 50, GENESIS_ACC)
+named = []
+for parent in (named_parent, loaded_parent):
+    subsidy = subsidy_index(parent, VP).subsidy
+    zero_fee = OrdinaryTx(10**7, 10**7, 287, 0, 0)
+    one_atom = OrdinaryTx(10**7 + 1, 10**7, 287, 0, 0)
+    for cost, txs, fees in ((1_926, [zero_fee], 0),               # one free payment
+                            (1 << 44, [zero_fee] * 3, 0),          # 1,024 E_min, all free
+                            (1 << 44, [one_atom] * 250, 250),      # 1,024 E_min, 250 atoms of fees
+                            ((1 << 64) - 1, [zero_fee], 0),        # the largest u64 cost
+                            (1 << 64, [zero_fee], 0)):             # past it: only the EMA width decides
+        claim = subsidy + fees // 2
+        result = block_line(VP, parent, W_G, cost, cost, claim, 0, 103, 4, txs)
+        if result is not None:
+            assert (result.total_fees, result.required_underclaim, result.actual_underclaim) == (fees, 0, 0)
+            assert block_line(VP, parent, W_G, cost, cost, claim + 1, 0, 103, 4, txs) is None
+        named.append(result is not None)
+# Every named block is valid except where the next EMA would not fit u64.
+assert named[:4] == [True] * 4 and named[5:9] == [True] * 4, named
+named_rows = len(rows) - shared_rows
+
 rng = random.Random(0x05F33)
-for _ in range(600):
+for _ in range(1500):
     k = rng.choice((1, 5, 19, 19, 32))
     wg = rng.randrange(1, 1 << rng.choice((8, 51, 100, 128)))
     tail = rng.randrange(1, 1 << rng.choice((8, 41, 44)))
@@ -303,28 +341,22 @@ for _ in range(600):
     txs = []
     for _ in range(rng.randrange(0, 4)):
         size = rng.randrange(60, 5000)
-        fee = rng.randrange(0, 1 << rng.choice((8, 16, 30, 50)))
+        tokens = rng.choice((0, 0, 0, 1, 2))
+        # Nothing, exactly the token burn, one atom less, or any amount.
+        fee = rng.choice((0, 1092 * tokens, max(0, 1092 * tokens - 1),
+                          rng.randrange(0, 1 << rng.choice((8, 16, 30, 50)))))
         out = rng.randrange(0, 1 << 40)
-        txs.append(OrdinaryTx(out + fee, out, size, rng.randrange(0, 3), rng.randrange(0, out + 1)))
-    own = rng.randrange(300, 3000)
-    enforce = own + rng.randrange(0, 1 << rng.choice((1, 20, 34, 36, 63)))
+        txs.append(OrdinaryTx(out + fee, out, size, tokens, rng.randrange(0, out + 1)))
+    enforce = rng.randrange(300, 1 << rng.choice((12, 20, 34, 36, 63, 70)))
     account = rng.randrange(0, enforce + 1)
-    payout = rng.randrange(0, 1 << rng.choice((1, 40, 60)))
-    block_line(p, parent, byte_state, rng.randrange(1, 1 << rng.choice((8, 51, 128))), own,
-               enforce, account, payout, rng.randrange(0, 2) * rng.randrange(0, payout + 1),
+    payout = rng.randrange(0, 1 << rng.choice((1, 8, 20, 40, 60)))
+    block_line(p, parent, rng.randrange(1, 1 << rng.choice((8, 51, 128))), enforce, account,
+               payout, rng.randrange(0, 2) * rng.randrange(0, payout + 1),
                rng.randrange(60, 400), rng.randrange(1, 12), txs)
-    try:
-        index = subsidy_index(parent, p)
-    except ValueError:
-        continue  # the subsidy does not fit u64; the block row above covers it
-    cost = rng.randrange(1, 1 << rng.choice((12, 30, 36)))
-    add(("burn", *args(p), own, own + cost, parent.ema_block_cost, parent.to_bytes().hex()),
-        attempt(lambda: " ".join(map(str, (
-            0,  # the coinbase carries no linear charge
-            (cost * max(parent.ema_block_cost, E_MIN)) >> 32,
-            indexed_linear((cost * max(parent.ema_block_cost, E_MIN)) >> 32, index, p),
-            concentration(own + cost, index.subsidy, p),
-            required_block_burn(own, own + cost, parent.ema_block_cost, index, p))))))
+    # A relay quote from the same two states: the priced block's index and the lagged one.
+    quote_line(p, rng.randrange(1, 1 << rng.choice((12, 18, 30, 36, 64))), parent.ema_block_cost,
+               parent, byte_state, rng.randrange(0, 1 << rng.choice((9, 14, 20))),
+               rng.randrange(0, 4))
 
 result = subprocess.run([sys.argv[1], "--fee-vectors"], input="\n".join(rows) + "\n",
                         text=True, capture_output=True, check=True)
@@ -333,7 +365,11 @@ assert len(actual) == len(expected), (len(actual), len(expected), result.stderr)
 for index, (got, want) in enumerate(zip(actual, expected)):
     if got != want:
         raise AssertionError(f"fee vector {index}: got {got!r}, want {want!r}; {rows[index]}")
-accepted = sum(value != "ERR" for value in expected[shared_rows:])
-assert accepted >= 300, f"too few valid randomized rows: {accepted}"
-print(f"{len(shared['vectors'])} shared fee vectors ({shared_rows} rows) and "
-      f"{len(rows) - shared_rows} randomized fee rows passed ({accepted} accepted)")
+randomized = list(zip(rows, expected))[shared_rows + named_rows:]
+blocks = sum(row.startswith("block") and want != "ERR" for row, want in randomized)
+quotes = sum(row.startswith("quote") and want != "ERR" for row, want in randomized)
+refused = sum(row.startswith("block") and want == "ERR" for row, want in randomized)
+assert blocks >= 300 and quotes >= 300 and refused >= 100, (
+    f"too few randomized rows: {blocks} blocks and {quotes} quotes accepted, {refused} blocks refused")
+print(f"{len(shared['vectors'])} shared fee vectors ({shared_rows} rows), {named_rows} named block rows "
+      f"and {len(randomized)} randomized fee rows passed ({blocks} blocks and {quotes} quotes accepted)")

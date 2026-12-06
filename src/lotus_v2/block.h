@@ -27,11 +27,6 @@ struct OrdinaryParentContext {
     Header header;
     ChainId chain_id{};
     MonetaryState monetary{};
-    // Under a profile that uses the subsidy index: the MonetaryState at
-    // FeeIndexAncestorHeight(child height, coinbase_maturity), which prices
-    // the child's byte fees. It may be left empty only while that height is
-    // the parent's own; otherwise the block is refused.
-    std::optional<MonetaryState> fee_index_state{};
 };
 
 // One UTXO change, in application order. created=false is a coin removed by
