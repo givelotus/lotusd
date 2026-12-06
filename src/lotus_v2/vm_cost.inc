@@ -56,28 +56,53 @@ VmCostUnits RawMul(VmCostUnits a, VmCostUnits b) {
     VmCostUnits result;
     return __builtin_mul_overflow(a, b, &result) ? ~VmCostUnits(0) : result;
 }
+// Approved P05 prices that are not per-opcode table entries.
+constexpr VmCostUnits APPROVED_SIG_BIP340 = 210;
+constexpr VmCostUnits APPROVED_SIG_P256 = 620;
+constexpr VmCostUnits APPROVED_SIG_ED25519 = 49'400;
+constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 210;
+constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
+constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
+VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector) {
+    if (selector && *selector >= 0 && *selector <= 3) {
+        constexpr std::array<VmCostUnits, 4> table{
+            APPROVED_SIG_BIP340, APPROVED_SIG_P256, APPROVED_SIG_ED25519,
+            APPROVED_SIG_ECDSA_K1};
+        return table[size_t(*selector)];
+    }
+    // A nonconstant selector pays the most expensive profile.
+    return APPROVED_SIG_ED25519;
+}
 VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                    std::span<const size_t> results,
-                   const VmCostProfile &profile, bool enforce = true) {
+                   const VmCostProfile &profile, bool enforce = true,
+                   const std::optional<Int> &selector = std::nullopt) {
     const auto &formula = IsVmExt2(op) ? profile.ext_opcode[op & 0xff]
                                        : profile.opcode[op & 0xff];
-    VmCostUnits cost = formula.base;
+    if (profile.approved_pricing && !IsVmExt2(op)) {
+        if (op == 0xbd) return ApprovedCheckDataSigCost(selector);
+        if (op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
+    }
+    auto add = [&](VmCostUnits a, VmCostUnits b) {
+        return enforce ? CostAdd(a, b, profile) : RawAdd(a, b);
+    };
+    auto mul = [&](VmCostUnits a, VmCostUnits b) {
+        return enforce ? CostMul(a, b, profile) : RawMul(a, b);
+    };
+    VmCostUnits sized = 0;
     for (size_t bound : operands)
-        cost = enforce
-                   ? CostAdd(cost,
-                             CostMul(formula.per_operand_byte, bound, profile),
-                             profile)
-                   : RawAdd(cost, RawMul(formula.per_operand_byte, bound));
+        sized = add(sized, mul(formula.per_operand_byte, bound));
     for (size_t bound : results)
-        cost = enforce
-                   ? CostAdd(cost,
-                             CostMul(formula.per_result_byte, bound, profile),
-                             profile)
-                   : RawAdd(cost, RawMul(formula.per_result_byte, bound));
-    return cost;
+        sized = add(sized, mul(formula.per_result_byte, bound));
+    if (profile.approved_pricing) {
+        // Coefficients are per KiB; a started unit is charged whole.
+        sized = sized / 1024 + (sized % 1024 != 0);
+    }
+    return add(formula.base, sized);
 }
 VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
-                        const VmCostProfile &profile) {
+                        const VmCostProfile &profile,
+                        const std::optional<Int> &selector = std::nullopt) {
     std::vector<size_t> operands(6, limit);
     if (op == 0xeb) // ENFORCEOUTPUT: claim, template, value, 16 roots,
                     // state root and output index
@@ -96,7 +121,7 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
     }
     std::array<size_t, 4> results;
     results.fill(limit);
-    return OpCost(op, operands, results, profile, false);
+    return OpCost(op, operands, results, profile, false, selector);
 }
 void CheckCostProfile(const VmCostProfile &cost, const VmProfile &vm_profile) {
     if (!cost.max_invocation_cost || !cost.structural_byte_cost)
@@ -229,17 +254,34 @@ class SizePass {
                                     output_count, schedule)
                           : 0;
     }
-    VmCostUnits Worst(VmOpcode op) const {
+    // `previous` is the instruction just before `op`, when the caller has
+    // it: under approved pricing a constant selector pushed there fixes the
+    // signature profile or the Merkle hash.
+    VmCostUnits Worst(VmOpcode op, const Instruction *previous = nullptr) const {
+        const std::optional<Int> selector =
+            schedule.approved_pricing ? LiteralValue(previous) : std::nullopt;
         VmCostUnits cost =
-            CostAdd(WorstOpCost(op, limit, schedule), ScanCost(op), schedule);
-        if (op == 0xc0 || op == 0xc1)
-            cost = CostAdd(cost, CostMul(
-                MerkleStepCost(std::nullopt),
-                op == 0xc0 ? 64 : std::min<size_t>(256, limit / 32),
-                schedule), schedule);
+            CostAdd(WorstOpCost(op, limit, schedule, selector), ScanCost(op),
+                    schedule);
+        if (op == 0xc0 || op == 0xc1) {
+            const size_t steps =
+                op == 0xc0 ? (schedule.approved_pricing
+                                  ? std::min<size_t>(64, limit / 32)
+                                  : 64)
+                           : std::min<size_t>(256, limit / 32);
+            cost = CostAdd(cost,
+                           CostMul(MerkleStepCost(selector), steps, schedule),
+                           schedule);
+        }
         return cost;
     }
     VmCostUnits MerkleStepCost(std::optional<Int> selector) const {
+        if (schedule.approved_pricing) {
+            if (selector && *selector >= 0 && *selector <= 3)
+                return APPROVED_MERKLE_STEP[size_t(*selector)];
+            return *std::max_element(APPROVED_MERKLE_STEP.begin(),
+                                     APPROVED_MERKLE_STEP.end());
+        }
         // Tagged nodes include their domain prefix and marker; 96 bytes is a
         // conservative bound for both branch and indexed-node preimages.
         const std::array<size_t, 1> tagged{96}, pair{64};
@@ -262,7 +304,7 @@ class SizePass {
     TransferResult Transfer(const Instruction &ins, SizeState state,
                             const Instruction *previous) const {
         const VmOpcode op = ins.op;
-        if (!state.known) return {UnknownSizes(), Worst(op)};
+        if (!state.known) return {UnknownSizes(), Worst(op, previous)};
         auto &main = state.main;
         auto &alt = state.alt;
         std::vector<size_t> operands, results;
@@ -598,10 +640,14 @@ class SizePass {
             } else
                 return {UnknownSizes(), Worst(op)};
         } catch (const std::out_of_range &) {
-            return {UnknownSizes(), Worst(op)};
+            return {UnknownSizes(), Worst(op, previous)};
         }
-        VmCostUnits charged = CostAdd(OpCost(op, operands, results, schedule),
-                                      ScanCost(op), schedule);
+        VmCostUnits charged = CostAdd(
+            OpCost(op, operands, results, schedule, true,
+                   op == 0xbd && schedule.approved_pricing
+                       ? LiteralValue(previous)
+                       : std::nullopt),
+            ScanCost(op), schedule);
         if (op == 0xc0 || op == 0xc1) {
             const size_t cap = op == 0xc0 ? 64 : 256;
             charged = CostAdd(
@@ -775,7 +821,7 @@ class SizePass {
                     part = changed.cost;
                     if (out.state) out.state = changed.state;
                 }
-                worst = Worst(op);
+                worst = Worst(op, previous);
                 previous = &ins;
             }
             out.cost = CostAdd(out.cost, part, schedule);
