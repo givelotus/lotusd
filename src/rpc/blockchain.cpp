@@ -2106,7 +2106,8 @@ static RPCHelpMan getblockmonetarystate() {
             {
                 {RPCResult::Type::NUM, "height", "The block height"},
                 {RPCResult::Type::STR_HEX, "record",
-                 "The encoded record, without the header history root"},
+                 "The encoded record. The state a block commits is this record "
+                 "followed by its 32-byte header history root"},
                 {RPCResult::Type::STR, "bootstrap_reserve",
                  "Remaining bootstrap reserve in atoms"},
                 {RPCResult::Type::STR, "tail_subsidy",

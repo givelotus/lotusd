@@ -98,8 +98,8 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
  *   is symbolic only.
  */
 static constexpr bool V2_GENESIS_IS_PLACEHOLDER = true;
-static constexpr uint64_t MAINNET_GENESIS_NONCE = 4449348245;
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 14459730932;
+static constexpr uint64_t MAINNET_GENESIS_NONCE = 3632882251;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 14285648120;
 
 static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
                                         const char *v1GenesisHash,
@@ -259,8 +259,8 @@ public:
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("0000000041bbfbd9c5597b149a7400836da058e37d936b3af1ede8"
-                        "63c4296e48"));
+               uint256S("0000000091d0fc17a746411d514ee9b1feb6285ec5b6cf1c47e6349b"
+                        "cd2b8886"));
         assert(genesis.hashMerkleRoot ==
                uint256S("0bc8e349384b1f9d8ae011f36f4918e506b399660006c67948323c"
                         "4d87a7095f"));
@@ -367,8 +367,8 @@ public:
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("0000000030a04868258f624f79f4756734059ccadc3c64b4706fd3"
-                        "90168c7923"));
+               uint256S("00000000fb90f332c1f88e2c59bfa4aba21ee3450063c1fdfb9176be"
+                        "3c7b0214"));
         assert(genesis.hashMerkleRoot ==
                uint256S("115fe6433817c727964e871daefe5d7a4a1ecd3c59c4f8276e8a7c"
                         "c7e17ab7b9"));
