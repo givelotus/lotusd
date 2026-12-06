@@ -9,6 +9,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class CreateWalletWatchonlyTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "cli": {"usecli": True}}
 
     num_nodes = 1
