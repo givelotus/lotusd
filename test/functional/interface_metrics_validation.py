@@ -110,9 +110,17 @@ class ValidationMetricsTest(BitcoinTestFramework):
             self.delta(s, before, m("utxo_cache_flush_seconds_count"), mode="flush")
             >= 1
         )
-        utxo = wallet.get_utxo(mark_as_spent=False)
-        assert node.gettxout(utxo["txid"], utxo["vout"]) is not None
-        assert node.gettxout("00" * 32, 0) is None
+        # gettxout answers from the chain snapshot on Lotus and never touches
+        # the cache; checking a spend against the mempool does.
+        spend = wallet.create_self_transfer()
+        assert node.testmempoolaccept([spend["hex"]])[0]["allowed"]
+        missing = wallet.create_self_transfer(
+            utxo_to_spend={**spend["new_utxo"], "txid": "00" * 32}
+        )
+        assert_equal(
+            node.testmempoolaccept([missing["hex"]])[0]["reject-reason"],
+            "missing-inputs",
+        )
         s2 = self.fresh_scrape()
         name = m("utxo_cache_lookups_total")
         assert self.delta(s2, s, name, result="miss") >= 1
@@ -142,7 +150,9 @@ class ValidationMetricsTest(BitcoinTestFramework):
         self.log.info("A block invalid by consensus, and a parked block")
         before = s
         assert_equal(
-            self.submit_block_with(node, [], coinbase_value=10**12), "bad-cb-amount"
+            # More than the subsidy, yet a valid amount (in XPI)
+            self.submit_block_with(node, [], coinbase_value=10**8),
+            "bad-cb-amount",
         )
         node.parkblock(node.getbestblockhash())
         s = self.fresh_scrape()
