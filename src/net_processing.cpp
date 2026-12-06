@@ -828,7 +828,8 @@ struct CNodeState {
 };
 
 class PeerManagerImpl final : public PeerManager,
-                              public lotus::v2::net::TxRelayEpochProvider {
+                              public lotus::v2::net::TxRelayEpochProvider,
+                              public lotus::v2::net::SealedHeaderBlockSink {
 public:
     PeerManagerImpl(CConnman &connman, AddrMan &addrman, BanMan *banman,
                     ChainstateManager &chainman, CTxMemPool &pool,
@@ -871,6 +872,12 @@ public:
                                        uint64_t) override {
         m_txrelay_index.Remove(tx->GetId());
     }
+
+    /** Implement SealedHeaderBlockSink (for the Merklix handler) */
+    void ProcessSealedHeaderBlock(
+        CNode &pfrom, const std::shared_ptr<const CBlock> &block) override;
+    bool RequestSealedHeaderBlock(CNode &pfrom,
+                                  const CBlockIndex &pindex) override;
 
     /** Implement TxRelayEpochProvider (for the Merklix handler) */
     std::optional<std::pair<uint64_t, uint64_t>>
@@ -3302,6 +3309,7 @@ PeerManagerImpl::PeerManagerImpl(CConnman &connman, AddrMan &addrman,
       m_v2_protocol_handler{m_chainman, m_mempool, m_connman, *this},
       m_block_messages{opts.block_message_cache_bytes} {
     m_v2_protocol_handler.SetTxRelayEpochProvider(this);
+    m_v2_protocol_handler.SetSealedHeaderBlockSink(this);
     m_v2_protocol_handler.SetServeUtxoShards(
         gArgs.GetBoolArg("-serveutxoshards", true));
     if (m_opts.parallel_admission) {
@@ -6361,6 +6369,50 @@ static uint32_t getAvalancheVoteForProof(const avalanche::Processor &avalanche,
         return -2;
     });
 };
+
+void PeerManagerImpl::ProcessSealedHeaderBlock(
+    CNode &pfrom, const std::shared_ptr<const CBlock> &block) {
+    const BlockHash hash{block->GetHash()};
+    {
+        LOCK(cs_main);
+        // As for a reconstructed compact block: the sender is not punished
+        // if the block is invalid (its header was valid and it never sent
+        // us the transactions), and it becomes a high-bandwidth compact
+        // block peer if the block is valid.
+        mapBlockSource.emplace(hash, std::make_pair(pfrom.GetId(), false));
+    }
+    ProcessBlock(m_chainman.GetConfig(), pfrom, block,
+                 /*force_processing=*/true, /*min_pow_checked=*/true);
+    LOCK(cs_main);
+    const CBlockIndex *pindex{m_chainman.m_blockman.LookupBlockIndex(hash)};
+    if (pindex && pindex->IsValid(BlockValidity::TRANSACTIONS)) {
+        // Clear any download of this block from another peer.
+        RemoveBlockRequest(hash, std::nullopt);
+    }
+}
+
+bool PeerManagerImpl::RequestSealedHeaderBlock(CNode &pfrom,
+                                               const CBlockIndex &pindex) {
+    LOCK(cs_main);
+    const CNodeState *state{State(pfrom.GetId())};
+    if (!state) {
+        return false;
+    }
+    const BlockHash &hash{pindex.GetBlockHash()};
+    size_t in_flight{0};
+    for (auto range = mapBlocksInFlight.equal_range(hash);
+         range.first != range.second; range.first++) {
+        if (range.first->second.first == pfrom.GetId()) {
+            return false;
+        }
+        ++in_flight;
+    }
+    if (in_flight >= MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK ||
+        state->vBlocksInFlight.size() >= MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
+        return false;
+    }
+    return BlockRequested(m_chainman.GetConfig(), pfrom.GetId(), pindex);
+}
 
 void PeerManagerImpl::ProcessBlock(const Config &config, CNode &node,
                                    const std::shared_ptr<const CBlock> &block,

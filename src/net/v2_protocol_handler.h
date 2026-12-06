@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+class CBlockIndex;
 class ChainstateManager;
 class CTxMemPool;
 class PeerManager;
@@ -220,6 +221,31 @@ public:
 };
 
 /**
+ * Block download bookkeeping for blocks that arrive as a sealed header
+ * (implemented by the peer manager, which owns the in-flight block table and
+ * the record of which peer supplied each block).
+ */
+class SealedHeaderBlockSink {
+public:
+    virtual ~SealedHeaderBlockSink() = default;
+    /**
+     * Validate a block rebuilt from pfrom's sealed header, crediting pfrom as
+     * its source the way a reconstructed compact block credits its sender.
+     */
+    virtual void
+    ProcessSealedHeaderBlock(CNode &pfrom,
+                             const std::shared_ptr<const CBlock> &block) = 0;
+    /**
+     * The block could not be rebuilt and is about to be requested from pfrom
+     * as a compact block: record it as in flight from pfrom. Returns false if
+     * it must not be requested (it already is from this peer, or the peer or
+     * the block has no download slot left).
+     */
+    virtual bool RequestSealedHeaderBlock(CNode &pfrom,
+                                          const CBlockIndex &pindex) = 0;
+};
+
+/**
  * Constructor-injected handler for Lotus P2P protocol messages:
  * - SealedHeader ("sealedheader") fast-path O(1) block reconstruction and
  *   automatic getdata fallback.
@@ -253,6 +279,10 @@ public:
     /** Set once, before any message is handled */
     void SetTxRelayEpochProvider(const TxRelayEpochProvider *provider) {
         m_relay_epochs = provider;
+    }
+    /** Set once, before any message is handled */
+    void SetSealedHeaderBlockSink(SealedHeaderBlockSink *sink) {
+        m_sealed_block_sink = sink;
     }
     /** Whether (scope, context_id, k0, k1) is a relay epoch and its key */
     bool IsRelayEpoch(ReconScope scope, const uint256 &context_id, uint64_t k0,
@@ -570,6 +600,7 @@ private:
     CConnman &m_connman;
     PeerManager &m_peerman;
     const TxRelayEpochProvider *m_relay_epochs{nullptr};
+    SealedHeaderBlockSink *m_sealed_block_sink{nullptr};
     std::atomic<bool> m_serve_utxo_shards{true};
 
     std::optional<bool> m_snapsync_enabled_override GUARDED_BY(m_mutex);
