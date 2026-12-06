@@ -17,7 +17,11 @@ from test_framework.signature_hash import (
     SignatureHashForkId,
 )
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than,
+    assert_raises_rpc_error,
+)
 from test_framework.wallet import MiniWallet, MiniWalletMode
 
 
@@ -86,11 +90,11 @@ class AtomicTxBatchTest(BitcoinTestFramework):
             submitted = node.submitrawtxbatch(raw, 0)
             # Give local-origin transactions a real relay opportunity without
             # bypassing the normal privacy-preserving inventory timer.
-            for relay_node in self.nodes:
-                relay_node.bumpmocktime(60)
+            node.bumpmocktime(60)
         assert submitted["accepted"]
         assert_equal(submitted["txids"], ids)
         self.sync_mempools()
+        peer.bumpmocktime(60)
         assert_equal(sorted(node.getrawmempool()), sorted(ids))
         assert_equal(sorted(peer.getrawmempool()), sorted(ids))
         template = node.getblocktemplate()
@@ -102,6 +106,10 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         # Exercise the deferred Schnorr path with enough transactions to run
         # multiple script workers. A bad final signature must publish nothing.
         signing_wallet = MiniWallet(node, mode=MiniWalletMode.RAW_P2PK)
+        sealed_headers_before = sum(
+            "received: sealedheader" in line
+            for line in open(peer.debug_log_path, encoding="utf-8")
+        )
         self.generate(signing_wallet, 101)
         key = ECKey()
         key.set((1).to_bytes(32, "big"), True)
@@ -138,10 +146,21 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         assert_equal(peer.getrawmempool(), [])
         assert node.testrawtxbatch(signed, 0)["allowed"]
         assert_equal(node.getrawmempool(), [])
-        assert node.submitrawtxbatch(signed, 0)["accepted"]
-        for relay_node in self.nodes:
-            relay_node.bumpmocktime(60)
+        # The peer's clock has not moved since before those 101 blocks, so
+        # their announcements all fell in one of its one-second rate-limit
+        # windows and used up its limit for reconciliation messages. Only
+        # the sender's clock moves before the push: the push is the sender's
+        # only copy, and the peer must take it in that same window.
+        sealed_headers = sum(
+            "received: sealedheader" in line
+            for line in open(peer.debug_log_path, encoding="utf-8")
+        )
+        assert_greater_than(sealed_headers - sealed_headers_before, 32)
+        with node.assert_debug_log(["sending shorttx"]):
+            assert node.submitrawtxbatch(signed, 0)["accepted"]
+            node.bumpmocktime(60)
         self.sync_mempools()
+        peer.bumpmocktime(60)
         assert_equal(sorted(node.getrawmempool()), sorted(signed_ids))
         assert_equal(sorted(peer.getrawmempool()), sorted(signed_ids))
         self.generate(node, 1)
