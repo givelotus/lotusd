@@ -4557,7 +4557,7 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
         const lotus::v2::FeeQuote quote = lotus::v2::RecommendedFee(
             profile,
             lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            /*base_cost=*/0, parent.ema_block_cost,
+            parent.ema_block_cost,
             lotus::v2::SubsidyIndex(profile, parent),
             lotus::v2::SubsidyIndex(profile, ancestor_state), wire_bytes,
             uint16_t(std::min<size_t>(token_outputs, UINT16_MAX)));
@@ -4575,9 +4575,7 @@ V2IssuanceResult CheckV2BlockIssuance(
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
     const std::vector<std::optional<uint64_t>> &tx_linear_costs,
-    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms,
-    bool require_fee_ancestor,
-    const lotus::v2::MonetaryState *known_fee_ancestor) {
+    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms) {
     V2IssuanceResult result;
     if (!V2IssuanceGovernsCoinbase()) {
         return result;
@@ -4601,7 +4599,6 @@ V2IssuanceResult CheckV2BlockIssuance(
                                             parent)) {
         return local_fault("parent monetary state is unavailable");
     }
-    const uint64_t height = uint64_t(pindexPrev->nHeight) + 1;
     if (tx_linear_costs.size() != block.vtx.size()) {
         return local_fault("block transactions were not all priced");
     }
@@ -4617,36 +4614,9 @@ V2IssuanceResult CheckV2BlockIssuance(
         linear.push_back(*cost);
     }
     try {
-        lotus::v2::MonetaryFeeContext fee;
+        // The block's cost only feeds the average the state carries: no
+        // rule compares it, or any fee, with what the block burns.
         const V2BlockCost cost = ComputeV2BlockCost(block, linear);
-        fee.enforce_own_cost = cost.own;
-        if (lotus::v2::UsesSubsidyIndex(profile)) {
-            // C14b: byte fees follow the index COINBASE_MATURITY back.
-            const uint64_t ancestor_height =
-                lotus::v2::FeeIndexAncestorHeight(height, COINBASE_MATURITY);
-            const CBlockIndex *ancestor =
-                pindexPrev->GetAncestor(int(ancestor_height));
-            lotus::v2::MonetaryState ancestor_state;
-            if (ancestor_height == uint64_t(pindexPrev->nHeight)) {
-                fee.byte_fee_index = lotus::v2::SubsidyIndex(profile, parent);
-            } else if (known_fee_ancestor != nullptr) {
-                fee.byte_fee_index =
-                    lotus::v2::SubsidyIndex(profile, *known_fee_ancestor);
-            } else if (ancestor != nullptr &&
-                       GetV2CommittedMonetaryState(ancestor->GetBlockHash(),
-                                                   ancestor_height,
-                                                   ancestor_state)) {
-                fee.byte_fee_index =
-                    lotus::v2::SubsidyIndex(profile, ancestor_state);
-            } else if (require_fee_ancestor) {
-                return local_fault("fee index ancestor state is unavailable");
-            } else {
-                // History below a verified pivot: the state that priced these
-                // byte fees is not held. A zero index leaves the byte-fee
-                // floor at zero; the claim and burn floor are still checked.
-                fee.byte_fee_index = lotus::v2::FeeIndex{0, 1};
-            }
-        }
         lotus::v2::MonetaryInteger claimed = 0, burned = 0;
         for (const CTxOut &out : block.vtx[0]->vout) {
             if ((out.nFlags & 0x01) != 0) {
@@ -4662,8 +4632,7 @@ V2IssuanceResult CheckV2BlockIssuance(
                 profile, parent, V2WorkFromBits(block.nBits), transactions,
                 claimed, burned, cost.coinbase_bytes,
                 /*tx_frame_prefix_bytes=*/0, cost.block, cost.block,
-                swept_count, swept_atoms,
-                lotus::v2::UsesSubsidyIndex(profile) ? &fee : nullptr);
+                swept_count, swept_atoms);
         result.subsidy = int64_t(transition.subsidy) * SATOSHI;
     } catch (const std::invalid_argument &failure) {
         const std::string why = failure.what();
@@ -4680,55 +4649,6 @@ V2IssuanceResult CheckV2BlockIssuance(
         }
     }
     return result;
-}
-
-V2IssuanceResult CheckV2BlockIssuanceFromUndo(
-    const CBlock &block, const CBlockIndex *pindexPrev,
-    const CBlockUndo &blockundo,
-    const lotus::v2::MonetaryState *known_fee_ancestor) {
-    V2IssuanceResult result;
-    if (!V2IssuanceGovernsCoinbase()) {
-        return result;
-    }
-    auto local_fault = [&](std::string why) {
-        result.applies = true;
-        result.local_fault = true;
-        result.debug = std::move(why);
-        return result;
-    };
-    if (pindexPrev == nullptr || block.vtx.empty() ||
-        blockundo.vtxundo.size() + 1 != block.vtx.size()) {
-        return local_fault("undo data does not match the block");
-    }
-    std::vector<lotus::v2::MonetaryOrdinaryTx> transactions;
-    std::vector<std::optional<uint64_t>> costs;
-    transactions.reserve(block.vtx.size() - 1);
-    costs.reserve(block.vtx.size());
-    costs.push_back(V2TransactionLinearCost(
-        *block.vtx[0], lotus::v2::ResolvedCoins(block.vtx[0]->vin.size())));
-    for (size_t i = 1; i < block.vtx.size(); ++i) {
-        const CTransaction &tx = *block.vtx[i];
-        const std::vector<Coin> &spent = blockundo.vtxundo[i - 1].vprevout;
-        Amount txfee = Amount::zero();
-        TxValidationState tx_state;
-        if (spent.size() != tx.vin.size() ||
-            !Consensus::CheckTxInputsFromSpentCoins(
-                tx, spent, tx_state, pindexPrev->nHeight + 1, txfee)) {
-            return local_fault("undo data does not match the block");
-        }
-        transactions.push_back(V2OrdinaryAccounting(tx, txfee));
-        costs.push_back(V2TransactionLinearCost(tx, V2SpentOutputs(tx, spent)));
-    }
-    lotus::v2::MonetaryInteger swept_atoms = 0;
-    for (const ExpiredCoinUndo &swept : blockundo.vexpired) {
-        if ((swept.coin.GetTxOut().nFlags & 0x01) == 0) {
-            swept_atoms += swept.coin.GetTxOut().nValue / SATOSHI;
-        }
-    }
-    return CheckV2BlockIssuance(block, pindexPrev, nullptr, transactions, costs,
-                                blockundo.vexpired.size(), swept_atoms,
-                                /*require_fee_ancestor=*/true,
-                                known_fee_ancestor);
 }
 
 CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
@@ -5216,47 +5136,6 @@ bool Chainstate::PeelFastSyncBlock(
         return false;
     }
 
-    // The parent's state, authenticated above, prices the byte fees of the
-    // block COINBASE_MATURITY above this one. That block was accepted with
-    // its byte-fee floor open, by an earlier step of this verification or by
-    // ConnectBlock above the pivot. Check it now, before this step writes
-    // or records anything: a chain holding a block below the floor never
-    // verifies. A step interrupted later is repeated after a restart, and
-    // checks again.
-    // Blocks priced by the genesis state were checked when first seen.
-    const int deferred_height = pindex->nHeight + COINBASE_MATURITY;
-    if (lotus::v2::UsesSubsidyIndex(lotus::v2::GetDefaultV2MonetaryProfile()) &&
-        parent_index->nHeight > 0 && deferred_height <= m_chain.Height()) {
-        const CBlockIndex *deferred = m_chain[deferred_height];
-        CBlock deferred_block;
-        CBlockUndo deferred_undo;
-        if (deferred == nullptr || !deferred->nStatus.hasData() ||
-            !deferred->nStatus.hasUndo() ||
-            !m_blockman.ReadBlock(deferred_block, *deferred) ||
-            !m_blockman.ReadBlockUndo(deferred_undo, *deferred)) {
-            err_out = strprintf(
-                "Cannot read block %d to check its byte fees", deferred_height);
-            return false;
-        }
-        const V2IssuanceResult deferred_check = CheckV2BlockIssuanceFromUndo(
-            deferred_block, deferred->pprev, deferred_undo, &parent_mon_state);
-        if (deferred_check.local_fault || deferred_check.invalid) {
-            err_out = strprintf(
-                "Block %d (%s) fails the fee rules against the state of "
-                "block %d: %s",
-                deferred_height, deferred->GetBlockHash().ToString(),
-                parent_index->nHeight,
-                deferred_check.invalid ? deferred_check.reject_reason + ", " +
-                                             deferred_check.debug
-                                       : deferred_check.debug);
-            LogPrintf("%s\n", err_out);
-            return false;
-        }
-        LogPrintf("Checked the byte fees of block %d against the state of "
-                  "block %d\n",
-                  deferred_height, parent_index->nHeight);
-    }
-
     // Forward-verify all transaction inputs, sequence locks, fees, scripts,
     // and locally construct CBlockUndo from the StateRoot-authenticated parent
     // coins before persisting rev*.dat.
@@ -5392,8 +5271,7 @@ bool Chainstate::PeelFastSyncBlock(
             cleaningBounty;
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
             block, pindex->pprev, &parent_mon_state, issuance_txs,
-            peeled_costs, swept_count, swept_atoms,
-            /*require_fee_ancestor=*/false);
+            peeled_costs, swept_count, swept_atoms);
         if (issuance.local_fault || issuance.invalid) {
             err_out = "Issuance rules failed on peeled block: " +
                       issuance.debug;
@@ -7292,22 +7170,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         cleaningBounty;
     if (state.IsValid()) {
         // A profile that pays by the committed monetary state checks the
-        // claim, the fee floors and the burn against the parent state. The
-        // development profile keeps the inherited limit.
-        // A node that joined from a snapshot does not yet hold the state
-        // that prices this block's byte fees when that state lies below the
-        // history it has verified. The floor is left open here, and
-        // PeelFastSyncBlock checks this block again when its backwards
-        // verification reaches that state.
-        const uint64_t fee_ancestor_height = lotus::v2::FeeIndexAncestorHeight(
-            uint64_t(pindex->nHeight), COINBASE_MATURITY);
-        const bool fee_ancestor_unverified =
-            m_fast_sync_active && fee_ancestor_height != 0 &&
-            fee_ancestor_height < uint64_t(m_earliest_verified_height);
+        // claim and the burn of half the fees against the parent state. It
+        // needs no other state, so a node that joined from a snapshot checks
+        // the blocks above its pivot in full. The development profile keeps
+        // the inherited limit.
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
             block, pindex->pprev, nullptr, issuance_txs, issuance_costs,
-            swept_count, swept_atoms,
-            /*require_fee_ancestor=*/!fee_ancestor_unverified);
+            swept_count, swept_atoms);
         if (issuance.local_fault) {
             return state.Error(issuance.debug);
         }
