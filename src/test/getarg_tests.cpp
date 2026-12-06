@@ -3,9 +3,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <common/system.h>
+#include <init/common.h>
 #include <logging.h>
+#include <util/fs.h>
 #include <util/settings.h>
 #include <util/strencodings.h>
+#include <util/translation.h>
 
 #include <test/util/setup_common.h>
 
@@ -13,6 +16,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -473,6 +477,58 @@ BOOST_AUTO_TEST_CASE(logargs) {
                  std::string{sensitive_value} + "\"\n")
                     .find(sensitive_value) != std::string::npos);
 
+}
+
+BOOST_AUTO_TEST_CASE(reject_legacy_lotus_datadir) {
+    const fs::path root = m_args.GetDataDirBase() / "legacy_datadir_guard";
+
+    const auto touch = [](const fs::path &p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p).put('\n');
+    };
+
+    // Empty directory is accepted.
+    const fs::path clean_dir = root / "clean";
+    fs::create_directories(clean_dir);
+    BOOST_CHECK(!init::CheckNotLegacyLotusDataDir(clean_dir, clean_dir));
+
+    // Directory with only lotus.conf is rejected as Lotus Legacy.
+    const fs::path legacy_conf_dir = root / "legacy_conf";
+    touch(legacy_conf_dir / "lotus.conf");
+    const auto conf_err =
+        init::CheckNotLegacyLotusDataDir(legacy_conf_dir, legacy_conf_dir);
+    BOOST_REQUIRE(conf_err.has_value());
+    BOOST_CHECK(conf_err->original.find("Lotus Legacy") != std::string::npos);
+    BOOST_CHECK(conf_err->original.find("lotus.conf") != std::string::npos);
+
+    // If lotusd.conf is also present, the lotus.conf check does not trigger.
+    touch(legacy_conf_dir / "lotusd.conf");
+    BOOST_CHECK(
+        !init::CheckNotLegacyLotusDataDir(legacy_conf_dir, legacy_conf_dir));
+
+    // Directory with legacy LevelDB chainstate/CURRENT and no MDBX DB is
+    // rejected.
+    const fs::path legacy_chainstate_dir = root / "legacy_chainstate";
+    touch(legacy_chainstate_dir / "chainstate" / "CURRENT");
+    const auto chainstate_err = init::CheckNotLegacyLotusDataDir(
+        legacy_chainstate_dir, legacy_chainstate_dir);
+    BOOST_REQUIRE(chainstate_err.has_value());
+    BOOST_CHECK(chainstate_err->original.find("Lotus Legacy") !=
+                std::string::npos);
+
+    // Directory with legacy LevelDB blocks/index/CURRENT and no MDBX DB is
+    // rejected.
+    const fs::path legacy_index_dir = root / "legacy_index";
+    touch(legacy_index_dir / "blocks" / "index" / "CURRENT");
+    const auto index_err = init::CheckNotLegacyLotusDataDir(legacy_index_dir,
+                                                            legacy_index_dir);
+    BOOST_REQUIRE(index_err.has_value());
+    BOOST_CHECK(index_err->original.find("Lotus Legacy") != std::string::npos);
+
+    // Once MDBX is present, the directory is recognized as Lotus storage.
+    touch(legacy_chainstate_dir / "chainstate" / "mdbx.dat");
+    BOOST_CHECK(!init::CheckNotLegacyLotusDataDir(legacy_chainstate_dir,
+                                                  legacy_chainstate_dir));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

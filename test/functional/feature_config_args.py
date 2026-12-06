@@ -461,6 +461,45 @@ class ConfArgsTest(BitcoinTestFramework):
         self.nodes[0].datadir = new_data_dir_2
         self.start_node(0, [f"-datadir={new_data_dir_2}", f"-conf={conf_file}"])
         assert os.path.exists(os.path.join(new_data_dir_2, self.chain, "blocks"))
+        self.stop_node(0)
+
+        # Refuse to start when -datadir points at a Lotus Legacy directory
+        legacy_conf_dir = os.path.join(default_data_dir, "legacy_lotus_conf")
+        os.mkdir(legacy_conf_dir)
+        with open(
+            os.path.join(legacy_conf_dir, "lotus.conf"), "w", encoding="utf8"
+        ) as f:
+            f.write("regtest=1\n")
+        self.nodes[0].datadir = legacy_conf_dir
+        self.nodes[0].assert_start_raises_init_error(
+            ["-regtest", f"-datadir={legacy_conf_dir}"],
+            expected_msg=r"appears to contain Lotus Legacy data \(lotus\.conf\)",
+            match=ErrorMatch.PARTIAL_REGEX,
+        )
+
+        legacy_leveldb_dir = os.path.join(
+            default_data_dir, "legacy_lotus_leveldb"
+        )
+        os.makedirs(
+            os.path.join(legacy_leveldb_dir, self.chain, "chainstate")
+        )
+        with open(
+            os.path.join(
+                legacy_leveldb_dir, self.chain, "chainstate", "CURRENT"
+            ),
+            "w",
+            encoding="utf8",
+        ) as f:
+            f.write("MANIFEST-000001\n")
+        self.nodes[0].datadir = legacy_leveldb_dir
+        self.nodes[0].assert_start_raises_init_error(
+            ["-regtest", f"-datadir={legacy_leveldb_dir}"],
+            expected_msg=(
+                r"appears to contain Lotus Legacy data "
+                r"\(legacy LevelDB chainstate or block index\)"
+            ),
+            match=ErrorMatch.PARTIAL_REGEX,
+        )
 
 
 if __name__ == "__main__":

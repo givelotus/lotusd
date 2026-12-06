@@ -17,6 +17,7 @@
 #include <util/translation.h>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 using node::DEFAULT_PRINTPRIORITY;
@@ -304,5 +305,39 @@ void LogPackageVersion() {
                  "{client_name} version {client_version} for the Lotus network")
         .Field(BCLog::LogField::ClientName, CLIENT_NAME)
         .Field(BCLog::LogField::ClientVersion, version_string);
+}
+
+std::optional<bilingual_str> CheckNotLegacyLotusDataDir(const fs::path &base_dir,
+                                                        const fs::path &net_dir) {
+    const bool has_legacy_conf =
+        fs::exists(base_dir / "lotus.conf") &&
+        !fs::exists(base_dir / BITCOIN_CONF_FILENAME);
+    if (has_legacy_conf) {
+        return strprintf(
+            _("Data directory %s appears to contain Lotus Legacy data "
+              "(lotus.conf). Lotus cannot share a data directory with Lotus "
+              "Legacy. Use a separate data directory such as %s."),
+            fs::quoted(fs::PathToString(base_dir)),
+            fs::quoted(fs::PathToString(GetDefaultDataDir())));
+    }
+
+    const bool has_mdbx_db =
+        fs::exists(net_dir / "chainstate" / "mdbx.dat") ||
+        fs::exists(net_dir / "blocks" / "index" / "mdbx.dat");
+    const bool has_legacy_leveldb =
+        !has_mdbx_db &&
+        (fs::exists(net_dir / "chainstate" / "CURRENT") ||
+         fs::exists(net_dir / "blocks" / "index" / "CURRENT"));
+    if (has_legacy_leveldb) {
+        return strprintf(
+            _("Data directory %s appears to contain Lotus Legacy data "
+              "(legacy LevelDB chainstate or block index). Lotus cannot share "
+              "a data directory with Lotus Legacy. Use a separate data "
+              "directory such as %s."),
+            fs::quoted(fs::PathToString(base_dir)),
+            fs::quoted(fs::PathToString(GetDefaultDataDir())));
+    }
+
+    return std::nullopt;
 }
 } // namespace init
