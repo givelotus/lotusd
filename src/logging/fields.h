@@ -247,7 +247,29 @@
     X(WriteMs, write_ms, FLOAT, "", "") \
     X(InvalidChain, invalid_chain, BOOL, "", "") \
     X(ParkedChain, parked_chain, BOOL, "", "") \
-    X(MissingData, missing_data, BOOL, "", "")
+    X(MissingData, missing_data, BOOL, "", "") \
+    X(HttpStatus, http_status, INT, "", "") \
+    X(Compression, compression, STRING, "", "") \
+    X(PeerKey, peer_key, STRING, "", "") \
+    X(PinnedKey, pinned_key, STRING, "", "") \
+    X(StreamId, stream_id, INT, "", "") \
+    X(ExactMatch, exact_match, BOOL, "", "") \
+    X(MinValue, min_value, INT, "", "") \
+    X(MaxValue, max_value, INT, "", "") \
+    X(ConfigValue, config_value, INT, "", "") \
+    X(WorkQueueDepth, work_queue_depth, INT, "", "") \
+    X(PendingCount, pending_count, UINT, "", "") \
+    X(PerAddrPendingCount, per_addr_pending_count, UINT, "", "") \
+    X(LastSeenHours, last_seen_hours, FLOAT, "", "") \
+    X(ProxyAddr, proxy_addr, STRING, "", "") \
+    X(MessageStart, message_start, STRING, "", "") \
+    X(ExpectedChecksum, expected_checksum, STRING, "", "") \
+    X(ActualChecksum, actual_checksum, STRING, "", "") \
+    X(HasReceived, has_received, INT, "", "") \
+    X(HasSent, has_sent, INT, "", "") \
+    X(TransportSuffix, transport_suffix, STRING, "", "") \
+    X(TryAnotherOutbound, try_another_outbound, BOOL, "", "") \
+    X(DisconnectFilterSuffix, disconnect_filter_suffix, STRING, "", "")
 
 namespace BCLog {
 

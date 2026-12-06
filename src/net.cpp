@@ -314,10 +314,11 @@ bool AddLocal(const CService &addr, int nScore) {
 
     if (!g_listen_plain_p2p && !addr.IsWSS()) {
         // Peers could not use it: we accept no plain P2P connections.
-        LogDebug(BCLog::NET,
-                 "AddLocal(%s,%i) ignored: plain P2P is not accepted "
-                 "(-p2prawlisten=0)\n",
-                 addr.ToStringAddrPort(), nScore);
+        LogEvent(
+            BCLog::NET, "local_address_plain_ignored",
+            "AddLocal({addr},{local_score}) ignored: plain P2P is not accepted (-p2prawlisten=0)")
+            .Field(BCLog::LogField::Addr, addr.ToStringAddrPort())
+            .Field(BCLog::LogField::LocalScore, nScore);
         return false;
     }
 
@@ -511,8 +512,8 @@ static CAddress GetBindAddress(const Sock &sock) {
         addr_bind.SetSockAddr((const struct sockaddr *)&sockaddr_bind,
                               sockaddr_bind_len);
     } else {
-        LogPrintLevel(BCLog::NET, BCLog::Level::Warning,
-                      "getsockname failed\n");
+        LogWarningEvent(BCLog::NET, "socket_getsockname_failed",
+                        "getsockname failed");
     }
     return addr_bind;
 }
@@ -621,11 +622,13 @@ CNode *CConnman::ConnectNode(CAddress addrConnect, const char *pszDest,
         }
     }
 
-    LogPrintLevel(BCLog::NET, BCLog::Level::Debug,
-                  "trying connection %s lastseen=%.1fhrs\n",
-                  pszDest ? pszDest : addrConnect.ToStringAddrPort(),
-                  Ticks<HoursDouble>(
-                      pszDest ? 0h : Now<NodeSeconds>() - addrConnect.nTime));
+    LogEvent(BCLog::NET, "connection_attempt",
+             "trying connection {addr} lastseen={last_seen_hours:.1f}hrs")
+        .Field(BCLog::LogField::Addr,
+               pszDest ? std::string{pszDest} : addrConnect.ToStringAddrPort())
+        .Field(BCLog::LogField::LastSeenHours,
+               Ticks<HoursDouble>(
+                   pszDest ? 0h : Now<NodeSeconds>() - addrConnect.nTime));
 
     // Resolve
     const uint16_t default_port{pszDest != nullptr
@@ -639,9 +642,11 @@ CNode *CConnman::ConnectNode(CAddress addrConnect, const char *pszDest,
                 resolved[FastRandomContext().randrange(resolved.size())],
                 NODE_NONE);
             if (!addrConnect.IsValid()) {
-                LogDebug(BCLog::NET,
-                         "Resolver returned invalid address %s for %s\n",
-                         addrConnect.ToStringAddrPort(), pszDest);
+                LogEvent(BCLog::NET, "connection_resolver_invalid_address",
+                         "Resolver returned invalid address {addr} for {name}")
+                    .Field(BCLog::LogField::Addr,
+                           addrConnect.ToStringAddrPort())
+                    .Field(BCLog::LogField::Name, pszDest);
                 return nullptr;
             }
             // It is possible that we already have a connection to the IP/port
@@ -680,14 +685,18 @@ CNode *CConnman::ConnectNode(CAddress addrConnect, const char *pszDest,
                             : IsReachable(NET_IPV4) || IsReachable(NET_IPV6);
         }
         if (!reachable) {
-            LogPrintf("Not connecting to %s: plain P2P to network %s is not "
-                      "allowed by -onlynet\n",
-                      pszDest ? pszDest : addrConnect.ToStringAddrPort(),
-                      !addrConnect.IsValid() ? "ipv4/ipv6"
-                      : addrConnect.IsIPv4() ? "ipv4"
-                      : addrConnect.IsIPv6()
-                          ? "ipv6"
-                          : GetNetworkName(addrConnect.GetNetwork()));
+            LogInfoEvent(
+                BCLog::ALL, "connection_onlynet_plain_rejected",
+                "Not connecting to {addr}: plain P2P to network {network} is not allowed by -onlynet")
+                .Field(BCLog::LogField::Addr,
+                       pszDest ? std::string{pszDest}
+                               : addrConnect.ToStringAddrPort())
+                .Field(BCLog::LogField::Network,
+                       !addrConnect.IsValid() ? std::string{"ipv4/ipv6"}
+                       : addrConnect.IsIPv4() ? std::string{"ipv4"}
+                       : addrConnect.IsIPv6()
+                           ? std::string{"ipv6"}
+                           : GetNetworkName(addrConnect.GetNetwork()));
             return nullptr;
         }
     }
@@ -740,10 +749,12 @@ CNode *CConnman::ConnectNode(CAddress addrConnect, const char *pszDest,
                 addr_bind = CAddress{conn.me, NODE_NONE};
             }
         } else if (use_proxy) {
-            LogPrintLevel(BCLog::PROXY, BCLog::Level::Debug,
-                          "Using proxy: %s to connect to %s:%s\n",
-                          proxy.ToString(), addrConnect.ToStringAddr(),
-                          addrConnect.GetPort());
+            LogEvent(BCLog::PROXY, "proxy_connection_attempt",
+                     "Using proxy: {proxy_addr} to connect to {peer_address}:{peer_port}")
+                .Field(BCLog::LogField::ProxyAddr, proxy.ToString())
+                .Field(BCLog::LogField::PeerAddress,
+                       addrConnect.ToStringAddr())
+                .Field(BCLog::LogField::PeerPort, addrConnect.GetPort());
             sock = ConnectThroughProxy(proxy, addrConnect.ToStringAddr(),
                                        addrConnect.GetPort(),
                                        proxyConnectionFailed);
@@ -850,10 +861,12 @@ void CNode::SetAddrLocal(const CService &addrLocalIn) {
     AssertLockNotHeld(m_addr_local_mutex);
     LOCK(m_addr_local_mutex);
     if (addrLocal.IsValid()) {
-        LogError(
-            "Addr local already set for node: %i. Refusing to change from %s "
-            "to %s\n",
-            id, addrLocal.ToStringAddrPort(), addrLocalIn.ToStringAddrPort());
+        LogErrorEvent(
+            BCLog::ALL, "peer_local_addr_already_set",
+            "Addr local already set for node: {peer_id}. Refusing to change from {existing_addr} to {local_addr}")
+            .Field(BCLog::LogField::PeerId, id)
+            .Field(BCLog::LogField::ExistingAddr, addrLocal.ToStringAddrPort())
+            .Field(BCLog::LogField::LocalAddr, addrLocalIn.ToStringAddrPort());
     } else {
         addrLocal = addrLocalIn;
     }
@@ -1026,9 +1039,10 @@ int V1TransportDeserializer::readHeader(const Config &config,
     if (memcmp(std::begin(hdr.pchMessageStart),
                std::begin(m_config.GetChainParams().NetMagic()),
                CMessageHeader::MESSAGE_START_SIZE) != 0) {
-        LogDebug(BCLog::NET,
-                 "Header error: Wrong MessageStart %s received, peer=%d\n",
-                 HexStr(hdr.pchMessageStart), m_node_id);
+        LogEvent(BCLog::NET, "peer_message_start_invalid",
+                 "Header error: Wrong MessageStart {message_start} received, peer={peer_id}")
+            .Field(BCLog::LogField::MessageStart, HexStr(hdr.pchMessageStart))
+            .Field(BCLog::LogField::PeerId, m_node_id);
         return -1;
     }
 
@@ -1097,14 +1111,17 @@ CNetMessage V1TransportDeserializer::GetMessage(NodeClock::time_point time,
     // Check checksum and header command string
     if (memcmp(hash.begin(), hdr.pchChecksum, CMessageHeader::CHECKSUM_SIZE) !=
         0) {
-        LogDebug(
-            BCLog::NET,
-            "Header error: Wrong checksum (%s, %u bytes), expected %s was %s, "
-            "peer=%d\n",
-            SanitizeString(msg.m_type), msg.m_message_size,
-            HexStr(Span<uint8_t>(hash.begin(),
-                                 hash.begin() + CMessageHeader::CHECKSUM_SIZE)),
-            HexStr(hdr.pchChecksum), m_node_id);
+        LogEvent(
+            BCLog::NET, "peer_message_checksum_invalid",
+            "Header error: Wrong checksum ({msg_type}, {bytes} bytes), expected {expected_checksum} was {actual_checksum}, peer={peer_id}")
+            .Field(BCLog::LogField::MsgType, SanitizeString(msg.m_type))
+            .Field(BCLog::LogField::Bytes, msg.m_message_size)
+            .Field(BCLog::LogField::ExpectedChecksum,
+                   HexStr(Span<uint8_t>(
+                       hash.begin(),
+                       hash.begin() + CMessageHeader::CHECKSUM_SIZE)))
+            .Field(BCLog::LogField::ActualChecksum, HexStr(hdr.pchChecksum))
+            .Field(BCLog::LogField::PeerId, m_node_id);
         reject_message = true;
     } else if (!hdr.IsMessageTypeValid()) {
         LogEvent(BCLog::NET, "peer_message_type_invalid",
@@ -1181,8 +1198,10 @@ std::pair<size_t, bool> CConnman::SocketSendData(CNode &node) const {
             int nErr = WSAGetLastError();
             if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE &&
                 nErr != WSAEINTR && nErr != WSAEINPROGRESS) {
-                LogDebug(BCLog::NET, "socket send error for peer=%d: %s\n",
-                         node.GetId(), NetworkErrorString(nErr));
+                LogEvent(BCLog::NET, "peer_socket_send_error",
+                         "socket send error for peer={peer_id}: {error}")
+                    .Field(BCLog::LogField::PeerId, node.GetId())
+                    .Field(BCLog::LogField::Error, NetworkErrorString(nErr));
                 node.CloseSocketDisconnect();
             }
 
@@ -1266,10 +1285,12 @@ bool CConnman::AttemptToEvictConnection() {
     LOCK(m_nodes_mutex);
     for (CNode *pnode : m_nodes) {
         if (pnode->GetId() == *node_id_to_evict) {
-            LogDebug(
-                BCLog::NET,
-                "selected %s connection for eviction peer=%d; disconnecting\n",
-                pnode->ConnectionTypeAsString(), pnode->GetId());
+            LogEvent(
+                BCLog::NET, "peer_evicted",
+                "selected {conn_type} connection for eviction peer={peer_id}; disconnecting")
+                .Field(BCLog::LogField::ConnType,
+                       pnode->ConnectionTypeAsString())
+                .Field(BCLog::LogField::PeerId, pnode->GetId());
             pnode->fDisconnect = true;
             return true;
         }
@@ -1286,15 +1307,16 @@ void CConnman::AcceptConnection(const ListenSocket &hListenSocket) {
     if (!sock) {
         const int nErr = WSAGetLastError();
         if (nErr != WSAEWOULDBLOCK) {
-            LogPrintf("socket error accept failed: %s\n",
-                      NetworkErrorString(nErr));
+            LogInfoEvent(BCLog::ALL, "socket_accept_error",
+                         "socket error accept failed: {error}")
+                .Field(BCLog::LogField::Error, NetworkErrorString(nErr));
         }
         return;
     }
 
     if (!addr.SetSockAddr((const struct sockaddr *)&sockaddr, len)) {
-        LogPrintLevel(BCLog::NET, BCLog::Level::Warning,
-                      "Unknown socket family\n");
+        LogWarningEvent(BCLog::NET, "socket_unknown_family",
+                        "Unknown socket family");
     }
 
     const CAddress addr_bind = GetBindAddress(*sock);
@@ -1327,16 +1349,17 @@ bool CConnman::MayAcceptInbound(const CAddress &addr,
     AddWhitelistPermissionFlags(permission_flags, addr,
                                 vWhitelistedRangeIncoming);
     if (!fNetworkActive) {
-        LogDebug(BCLog::NET,
-                 "connection from %s dropped: not accepting new connections\n",
-                 addr.ToStringAddrPort());
+        LogEvent(BCLog::NET, "connection_rejected_not_accepting",
+                 "connection from {addr} dropped: not accepting new connections")
+            .Field(BCLog::LogField::Addr, addr.ToStringAddrPort());
         return false;
     }
     const bool noban{
         NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan)};
     if (!noban && m_banman && m_banman->IsBanned(addr)) {
-        LogDebug(BCLog::NET, "connection from %s dropped (banned)\n",
-                 addr.ToStringAddrPort());
+        LogEvent(BCLog::NET, "connection_rejected_banned",
+                 "connection from {addr} dropped (banned)")
+            .Field(BCLog::LogField::Addr, addr.ToStringAddrPort());
         return false;
     }
     const int max_inbound{nMaxConnections - m_max_outbound};
@@ -1349,14 +1372,15 @@ bool CConnman::MayAcceptInbound(const CAddress &addr,
     }
     if (!noban && inbound + 1 >= max_inbound && m_banman &&
         m_banman->IsDiscouraged(addr)) {
-        LogDebug(BCLog::NET, "connection from %s dropped (discouraged)\n",
-                 addr.ToStringAddrPort());
+        LogEvent(BCLog::NET, "connection_rejected_discouraged",
+                 "connection from {addr} dropped (discouraged)")
+            .Field(BCLog::LogField::Addr, addr.ToStringAddrPort());
         return false;
     }
     // Eviction itself is left to the node's creation, after the upgrade.
     if (inbound >= max_inbound && !SelectEvictionCandidate()) {
-        LogDebug(BCLog::NET, "failed to find an eviction candidate - "
-                             "connection dropped (full)\n");
+        LogEvent(BCLog::NET, "connection_rejected_full",
+                 "failed to find an eviction candidate - connection dropped (full)");
         return false;
     }
     return true;
@@ -1439,10 +1463,11 @@ bool CConnman::ClassifyP2PPortNode(CNode &node,
         if (g_listen_plain_p2p) {
             return true;
         }
-        LogDebug(BCLog::NET,
-                 "connection from %s dropped: raw P2P is not accepted "
-                 "(-p2prawlisten=0) peer=%d\n",
-                 node.addr.ToStringAddrPort(), node.GetId());
+        LogEvent(
+            BCLog::NET, "peer_raw_p2p_rejected",
+            "connection from {addr} dropped: raw P2P is not accepted (-p2prawlisten=0) peer={peer_id}")
+            .Field(BCLog::LogField::Addr, node.addr.ToStringAddrPort())
+            .Field(BCLog::LogField::PeerId, node.GetId());
         node.CloseSocketDisconnect();
         return false;
     }
@@ -1458,10 +1483,11 @@ bool CConnman::ClassifyP2PPortNode(CNode &node,
         node.m_sock.reset();
     }
     node.fDisconnect = true;
-    LogDebug(BCLog::NET,
-             "connection from %s on the P2P port is HTTP/TLS: handed to the "
-             "WebSocket endpoint (peer=%d dropped)\n",
-             node.addr.ToStringAddrPort(), node.GetId());
+    LogEvent(
+        BCLog::NET, "peer_handed_to_websocket",
+        "connection from {addr} on the P2P port is HTTP/TLS: handed to the WebSocket endpoint (peer={peer_id} dropped)")
+        .Field(BCLog::LogField::Addr, node.addr.ToStringAddrPort())
+        .Field(BCLog::LogField::PeerId, node.GetId());
     m_p2p_port_websocket(std::move(sock), node.addr, node.addrBind);
     return false;
 }
@@ -1647,9 +1673,13 @@ CNode *CConnman::ConnectWebSocketNode(const std::string &url,
     }
     const bool onion{parsed->host.ends_with(".onion")};
     if (!IsReachable(onion ? NET_ONION : NET_WSS)) {
-        LogPrintf("Not connecting to %s: network %s is not reachable "
-                  "(-onlynet)\n",
-                  RedactWebSocketURL(url), onion ? "onion" : "wss");
+        LogInfoEvent(
+            BCLog::ALL, "websocket_onlynet_unreachable",
+            "Not connecting to {addr}: network {network} is not reachable (-onlynet)")
+            .Field(BCLog::LogField::Addr, RedactWebSocketURL(url))
+            .Field(BCLog::LogField::Network,
+                   onion ? BCLog::LogStatic("onion")
+                         : BCLog::LogStatic("wss"));
         return nullptr;
     }
     if (!parsed->tls && !onion) {
@@ -1663,10 +1693,10 @@ CNode *CConnman::ConnectWebSocketNode(const std::string &url,
                 ? IsReachable(NET_IPV6)
                 : IsReachable(NET_IPV4) || IsReachable(NET_IPV6)};
         if (!reachable) {
-            LogPrintf("Not connecting to %s: unencrypted ws:// needs network "
-                      "ipv4 or ipv6, which -onlynet does not allow (use "
-                      "wss://)\n",
-                      RedactWebSocketURL(url));
+            LogInfoEvent(
+                BCLog::ALL, "websocket_onlynet_ws_rejected",
+                "Not connecting to {addr}: unencrypted ws:// needs network ipv4 or ipv6, which -onlynet does not allow (use wss://)")
+                .Field(BCLog::LogField::Addr, RedactWebSocketURL(url));
             return nullptr;
         }
     }
@@ -1678,8 +1708,9 @@ CNode *CConnman::ConnectWebSocketNode(const std::string &url,
             .Field(BCLog::LogField::Addr, RedactWebSocketURL(url));
         return nullptr;
     }
-    LogPrintLevel(BCLog::NET, BCLog::Level::Debug,
-                  "trying WebSocket connection %s\n", RedactWebSocketURL(url));
+    LogEvent(BCLog::NET, "websocket_connection_attempt",
+             "trying WebSocket connection {addr}")
+        .Field(BCLog::LogField::Addr, RedactWebSocketURL(url));
 
     // Open the TCP connection exactly as for TCP peers: through the proxy
     // (which resolves the name: no local DNS lookup) when one applies,
@@ -1706,7 +1737,9 @@ CNode *CConnman::ConnectWebSocketNode(const std::string &url,
         const std::vector<CService> resolved{
             Lookup(parsed->host, parsed->port, fNameLookup, 8)};
         if (resolved.empty()) {
-            LogDebug(BCLog::NET, "Cannot resolve %s\n", parsed->host);
+            LogEvent(BCLog::NET, "websocket_resolve_failed",
+                     "Cannot resolve {name}")
+                .Field(BCLog::LogField::Name, parsed->host);
             return nullptr;
         }
         for (const CService &candidate : resolved) {
@@ -1804,12 +1837,15 @@ void CConnman::AcceptWebSocketPeer(
         info->pinned = known;
     }
     if (m_websocket_require_known_key && !known) {
-        LogDebug(BCLog::NET,
-                 "WebSocket peer %s dropped: %s (-p2pwebsocketrequirecert)\n",
-                 addr.ToStringAddrPort(),
-                 info && !info->peer_spki.empty()
-                     ? "its key is not listed in -p2pwebsocketpeer"
-                     : "no client certificate");
+        LogEvent(
+            BCLog::NET, "websocket_peer_cert_rejected",
+            "WebSocket peer {addr} dropped: {reason} (-p2pwebsocketrequirecert)")
+            .Field(BCLog::LogField::Addr, addr.ToStringAddrPort())
+            .Field(BCLog::LogField::Reason,
+                   info && !info->peer_spki.empty()
+                       ? BCLog::LogStatic(
+                             "its key is not listed in -p2pwebsocketpeer")
+                       : BCLog::LogStatic("no client certificate"));
         return;
     }
     CreateNodeFromAcceptedSocket(std::move(sock), flags, addr_bind, addr,
@@ -1843,12 +1879,15 @@ void CConnman::AcceptWebTransportPeer(
         info->pinned = known;
     }
     if (m_websocket_require_known_key && !known) {
-        LogDebug(BCLog::NET,
-                 "WebTransport peer %s dropped: %s (-p2pwebsocketrequirecert)\n",
-                 addr.ToStringAddrPort(),
-                 info && !info->peer_spki.empty()
-                     ? "its key is not listed in -p2pwebsocketpeer"
-                     : "no client certificate");
+        LogEvent(
+            BCLog::NET, "webtransport_peer_cert_rejected",
+            "WebTransport peer {addr} dropped: {reason} (-p2pwebsocketrequirecert)")
+            .Field(BCLog::LogField::Addr, addr.ToStringAddrPort())
+            .Field(BCLog::LogField::Reason,
+                   info && !info->peer_spki.empty()
+                       ? BCLog::LogStatic(
+                             "its key is not listed in -p2pwebsocketpeer")
+                       : BCLog::LogStatic("no client certificate"));
         return;
     }
     CreateNodeFromAcceptedSocket(std::move(sock), flags, addr_bind, addr,
@@ -1863,23 +1902,28 @@ CNode *CConnman::ConnectWebTransportNode(const std::string &url,
     if (dial_error) *dial_error = WebTransportDialError::NONE;
     const auto parsed{ParseWebTransportURL(url)};
     if (!parsed) {
-        LogPrintf("Not connecting to %s: invalid WebTransport peer URL\n",
-                  RedactWebTransportURL(url));
+        LogInfoEvent(
+            BCLog::ALL, "webtransport_url_invalid",
+            "Not connecting to {addr}: invalid WebTransport peer URL")
+            .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
         return nullptr;
     }
     const WebTransportDialer dialer{GetWebTransportDialer()};
     if (!dialer) {
-        LogPrintf("Cannot connect to %s: P2P over WebTransport is "
-                  "unavailable (-p2pwebtransport)\n",
-                  RedactWebTransportURL(url));
+        LogInfoEvent(
+            BCLog::ALL, "webtransport_unavailable",
+            "Cannot connect to {addr}: P2P over WebTransport is unavailable (-p2pwebtransport)")
+            .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
         return nullptr;
     }
     // QUIC is UDP: it cannot go through a SOCKS5 proxy. Fail closed
     // rather than reveal our address by dialing directly.
     Proxy proxy;
     if (parsed->host.ends_with(".onion") || GetNameProxy(proxy)) {
-        LogPrintf("Not connecting to %s: WebTransport cannot use a proxy\n",
-                  RedactWebTransportURL(url));
+        LogInfoEvent(
+            BCLog::ALL, "webtransport_proxy_unsupported",
+            "Not connecting to {addr}: WebTransport cannot use a proxy")
+            .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
         return nullptr;
     }
     std::optional<CService> target;
@@ -1897,9 +1941,10 @@ CNode *CConnman::ConnectWebTransportNode(const std::string &url,
                               : candidate.IsIPv6() ? NET_IPV6
                                                    : candidate.GetNetwork()};
         if (GetProxy(network, proxy)) {
-            LogPrintf("Not connecting to %s: WebTransport cannot use a "
-                      "proxy\n",
-                      RedactWebTransportURL(url));
+            LogInfoEvent(
+                BCLog::ALL, "webtransport_proxy_unsupported",
+                "Not connecting to {addr}: WebTransport cannot use a proxy")
+                .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
             return nullptr;
         }
         if (!IsReachable(network)) {
@@ -1909,19 +1954,21 @@ CNode *CConnman::ConnectWebTransportNode(const std::string &url,
         break;
     }
     if (!target) {
-        LogDebug(BCLog::NET, "Cannot resolve %s or its network is not "
-                             "reachable (-onlynet)\n",
-                 parsed->host);
+        LogEvent(
+            BCLog::NET, "webtransport_resolve_failed",
+            "Cannot resolve {name} or its network is not reachable (-onlynet)")
+            .Field(BCLog::LogField::Name, parsed->host);
         return nullptr;
     }
     if (FindNode(discovered ? static_cast<const CService &>(*discovered)
                             : *target)) {
-        LogPrintf("Failed to open new connection, already connected\n");
+        LogInfoEvent(BCLog::ALL, "connection_already_present",
+                     "Failed to open new connection, already connected");
         return nullptr;
     }
-    LogPrintLevel(BCLog::NET, BCLog::Level::Debug,
-                  "trying WebTransport connection %s\n",
-                  RedactWebTransportURL(url));
+    LogEvent(BCLog::NET, "webtransport_connection_attempt",
+             "trying WebTransport connection {addr}")
+        .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
     WebTransportDialError error{WebTransportDialError::NONE};
     std::optional<WebTransportDialResult> dialed{
         dialer(*target, *parsed,
@@ -1929,8 +1976,10 @@ CNode *CConnman::ConnectWebTransportNode(const std::string &url,
                interruptNet, error)};
     if (dial_error) *dial_error = error;
     if (!dialed) {
-        LogDebug(BCLog::NET, "WebTransport connection to %s failed: %s\n",
-                 RedactWebTransportURL(url), WebTransportDialErrorName(error));
+        LogEvent(BCLog::NET, "webtransport_connection_failed",
+                 "WebTransport connection to {addr} failed: {error}")
+            .Field(BCLog::LogField::Addr, RedactWebTransportURL(url))
+            .Field(BCLog::LogField::Error, WebTransportDialErrorName(error));
         return nullptr;
     }
     const CAddress addrConnect{discovered ? *discovered
@@ -2083,11 +2132,13 @@ void CConnman::CreateNodeFromAcceptedSocket(
         interface->InitializeNode(*config, *pnode, GetLocalServices());
     }
 
-    LogDebug(BCLog::NET, "connection from %s accepted%s\n",
-             addr.ToStringAddrPort(),
-             pnode->m_websocket_info ? " (WebSocket)"
-             : pnode->m_quic_info    ? " (WebTransport)"
-                                     : "");
+    LogEvent(BCLog::NET, "connection_accepted",
+             "connection from {addr} accepted{transport_suffix}")
+        .Field(BCLog::LogField::Addr, addr.ToStringAddrPort())
+        .Field(BCLog::LogField::TransportSuffix,
+               pnode->m_websocket_info ? BCLog::LogStatic(" (WebSocket)")
+               : pnode->m_quic_info    ? BCLog::LogStatic(" (WebTransport)")
+                                       : BCLog::LogStatic(""));
 
     {
         LOCK(m_nodes_mutex);
@@ -2157,9 +2208,9 @@ void CConnman::DisconnectNodes() {
             // Disconnect any connected nodes
             for (CNode *pnode : m_nodes) {
                 if (!pnode->fDisconnect) {
-                    LogDebug(BCLog::NET,
-                             "Network not active, dropping peer=%d\n",
-                             pnode->GetId());
+                    LogEvent(BCLog::NET, "peer_dropped_network_inactive",
+                             "Network not active, dropping peer={peer_id}")
+                        .Field(BCLog::LogField::PeerId, pnode->GetId());
                     pnode->fDisconnect = true;
                 }
             }
@@ -2234,31 +2285,43 @@ bool CConnman::InactivityCheck(const CNode &node,
     const bool has_sent{last_send > NodeClock::epoch};
 
     if (!has_received || !has_sent) {
-        LogDebug(BCLog::NET,
-                 "socket no message in first %i seconds, %d %d peer=%d\n",
-                 count_seconds(m_peer_connect_timeout), has_received, has_sent,
-                 node.GetId());
+        LogEvent(
+            BCLog::NET, "peer_socket_no_initial_message",
+            "socket no message in first {wait_seconds} seconds, {has_received} {has_sent} peer={peer_id}")
+            .Field(BCLog::LogField::WaitSeconds,
+                   count_seconds(m_peer_connect_timeout))
+            .Field(BCLog::LogField::HasReceived, int(has_received))
+            .Field(BCLog::LogField::HasSent, int(has_sent))
+            .Field(BCLog::LogField::PeerId, node.GetId());
         return true;
     }
 
     if (now > last_send + TIMEOUT_INTERVAL) {
-        LogDebug(BCLog::NET, "socket sending timeout: %is peer=%d\n",
-                 Ticks<std::chrono::seconds>(now - last_send), node.GetId());
+        LogEvent(BCLog::NET, "peer_socket_send_timeout",
+                 "socket sending timeout: {wait_seconds}s peer={peer_id}")
+            .Field(BCLog::LogField::WaitSeconds,
+                   Ticks<std::chrono::seconds>(now - last_send))
+            .Field(BCLog::LogField::PeerId, node.GetId());
         return true;
     }
 
     if (now > last_recv + TIMEOUT_INTERVAL) {
-        LogDebug(BCLog::NET, "socket receive timeout: %is peer=%d\n",
-                 Ticks<std::chrono::seconds>(now - last_recv), node.GetId());
+        LogEvent(BCLog::NET, "peer_socket_recv_timeout",
+                 "socket receive timeout: {wait_seconds}s peer={peer_id}")
+            .Field(BCLog::LogField::WaitSeconds,
+                   Ticks<std::chrono::seconds>(now - last_recv))
+            .Field(BCLog::LogField::PeerId, node.GetId());
         return true;
     }
 
     if (node.fPauseSend) {
         const auto last_pause{node.m_pause_send_since.load()};
         if (now > last_pause + TIMEOUT_INTERVAL) {
-            LogDebug(BCLog::NET, "send buffer full for %is, peer=%d\n",
-                     Ticks<std::chrono::seconds>(now - last_pause),
-                     node.GetId());
+            LogEvent(BCLog::NET, "peer_send_buffer_full_timeout",
+                     "send buffer full for {wait_seconds}s, peer={peer_id}")
+                .Field(BCLog::LogField::WaitSeconds,
+                       Ticks<std::chrono::seconds>(now - last_pause))
+                .Field(BCLog::LogField::PeerId, node.GetId());
             return true;
         }
     }
@@ -2268,11 +2331,13 @@ bool CConnman::InactivityCheck(const CNode &node,
         // First check if the peer started sending us a message, but then
         // stalled without finishing it.
         if (now > last_recv + m_peer_connect_timeout) {
-            LogDebug(BCLog::NET,
-                     "socket receive timeout: stalled message, last data "
-                     "received %i seconds ago, bytes=%d peer=%d\n",
-                     Ticks<std::chrono::seconds>(now - last_recv),
-                     inflight_bytes, node.GetId());
+            LogEvent(
+                BCLog::NET, "peer_socket_recv_stalled_data",
+                "socket receive timeout: stalled message, last data received {wait_seconds} seconds ago, bytes={bytes} peer={peer_id}")
+                .Field(BCLog::LogField::WaitSeconds,
+                       Ticks<std::chrono::seconds>(now - last_recv))
+                .Field(BCLog::LogField::Bytes, inflight_bytes)
+                .Field(BCLog::LogField::PeerId, node.GetId());
             return true;
         }
 
@@ -2280,11 +2345,13 @@ bool CConnman::InactivityCheck(const CNode &node,
         // complete it in reasonable time (~2.13Mb/s for a 32MB block under
         // default settings).
         if (now > last_msg_start + 2 * m_peer_connect_timeout) {
-            LogDebug(BCLog::NET,
-                     "socket receive timeout: stalled message started %i "
-                     "seconds ago, bytes=%d peer=%d\n",
-                     Ticks<std::chrono::seconds>(now - last_msg_start),
-                     inflight_bytes, node.GetId());
+            LogEvent(
+                BCLog::NET, "peer_socket_recv_stalled_message",
+                "socket receive timeout: stalled message started {wait_seconds} seconds ago, bytes={bytes} peer={peer_id}")
+                .Field(BCLog::LogField::WaitSeconds,
+                       Ticks<std::chrono::seconds>(now - last_msg_start))
+                .Field(BCLog::LogField::Bytes, inflight_bytes)
+                .Field(BCLog::LogField::PeerId, node.GetId());
             return true;
         }
     }
@@ -2526,9 +2593,11 @@ void CConnman::SocketHandlerConnected(
                 if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE &&
                     nErr != WSAEINTR && nErr != WSAEINPROGRESS) {
                     if (!pnode->fDisconnect) {
-                        LogDebug(BCLog::NET,
-                                 "socket recv error for peer=%d: %s\n",
-                                 pnode->GetId(), NetworkErrorString(nErr));
+                        LogEvent(BCLog::NET, "peer_socket_recv_error",
+                                 "socket recv error for peer={peer_id}: {error}")
+                            .Field(BCLog::LogField::PeerId, pnode->GetId())
+                            .Field(BCLog::LogField::Error,
+                                   NetworkErrorString(nErr));
                     }
                     pnode->CloseSocketDisconnect();
                 }
@@ -2743,8 +2812,10 @@ void CConnman::DumpAddresses() {
 
     DumpPeerAddresses(config->GetChainParams(), ::gArgs, addrman);
 
-    LogDebug(BCLog::NET, "Flushed %d addresses to peers.dat  %dms\n",
-             addrman.size(), GetTimeMillis() - nStart);
+    LogEvent(BCLog::NET, "addrman_peers_flushed",
+             "Flushed {count} addresses to peers.dat  {elapsed_milliseconds}ms")
+        .Field(BCLog::LogField::Count, addrman.size())
+        .Field(BCLog::LogField::ElapsedMilliseconds, GetTimeMillis() - nStart);
 }
 
 void CConnman::ProcessAddrFetch() {
@@ -2772,8 +2843,9 @@ bool CConnman::GetTryNewOutboundPeer() const {
 
 void CConnman::SetTryNewOutboundPeer(bool flag) {
     m_try_another_outbound_peer = flag;
-    LogDebug(BCLog::NET, "setting try another outbound peer=%s\n",
-             flag ? "true" : "false");
+    LogEvent(BCLog::NET, "network_try_outbound_peer_set",
+             "setting try another outbound peer={try_another_outbound}")
+        .Field(BCLog::LogField::TryAnotherOutbound, flag);
 }
 
 // Return the number of peers we have over our outbound connection limit.
@@ -3047,9 +3119,10 @@ void CConnman::ThreadOpenConnections(
                     continue;
                 }
                 addrConnect = addr;
-                LogDebug(BCLog::NET,
-                         "Trying to make an anchor connection to %s\n",
-                         addrConnect.ToStringAddrPort());
+                LogEvent(BCLog::NET, "connection_anchor_attempt",
+                         "Trying to make an anchor connection to {addr}")
+                    .Field(BCLog::LogField::Addr,
+                           addrConnect.ToStringAddrPort());
                 break;
             }
             // If we didn't find an appropriate destination after trying 100
@@ -3165,8 +3238,10 @@ void CConnman::ThreadOpenConnections(
                             FEELER_SLEEP_WINDOW))) {
                     return;
                 }
-                LogDebug(BCLog::NET, "Making feeler connection to %s\n",
-                         addrConnect.ToStringAddrPort());
+                LogEvent(BCLog::NET, "connection_feeler_attempt",
+                         "Making feeler connection to {addr}")
+                    .Field(BCLog::LogField::Addr,
+                           addrConnect.ToStringAddrPort());
             }
 
             // This mock is for testing purpose only. It prevents the thread
@@ -3501,8 +3576,9 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
         strError =
             strprintf(Untranslated("Bind address family for %s not supported"),
                       addrBind.ToStringAddrPort());
-        LogPrintLevel(BCLog::NET, BCLog::Level::Error, "%s\n",
-                      strError.original);
+        LogErrorEvent(BCLog::NET, "network_bind_family_unsupported", "{error}")
+            .Field(BCLog::LogField::Error, strError.original)
+            .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
         return false;
     }
 
@@ -3513,8 +3589,9 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
             strprintf(Untranslated("Couldn't open socket for incoming "
                                    "connections (socket returned error %s)"),
                       NetworkErrorString(WSAGetLastError()));
-        LogPrintLevel(BCLog::NET, BCLog::Level::Error, "%s\n",
-                      strError.original);
+        LogErrorEvent(BCLog::NET, "network_bind_socket_create_failed", "{error}")
+            .Field(BCLog::LogField::Error, strError.original)
+            .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
         return false;
     }
 
@@ -3526,7 +3603,9 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
             Untranslated(
                 "Error setting SO_REUSEADDR on socket: %s, continuing anyway"),
             NetworkErrorString(WSAGetLastError()));
-        LogPrintf("%s\n", strError.original);
+        LogInfoEvent(BCLog::ALL, "network_bind_reuseaddr_failed", "{error}")
+            .Field(BCLog::LogField::Error, strError.original)
+            .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
     }
 
     // Some systems don't have IPV6_V6ONLY but are always v6only; others do have
@@ -3539,7 +3618,9 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
             strError = strprintf(Untranslated("Error setting IPV6_V6ONLY on "
                                               "socket: %s, continuing anyway"),
                                  NetworkErrorString(WSAGetLastError()));
-            LogPrintf("%s\n", strError.original);
+            LogInfoEvent(BCLog::ALL, "network_bind_ipv6_v6only_failed", "{error}")
+                .Field(BCLog::LogField::Error, strError.original)
+                .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
         }
 #endif
 #ifdef WIN32
@@ -3551,7 +3632,10 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
                 strprintf(Untranslated("Error setting IPV6_PROTECTION_LEVEL on "
                                        "socket: %s, continuing anyway"),
                           NetworkErrorString(WSAGetLastError()));
-            LogPrintf("%s\n", strError.original);
+            LogInfoEvent(BCLog::ALL, "network_bind_ipv6_protection_failed",
+                         "{error}")
+                .Field(BCLog::LogField::Error, strError.original)
+                .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
         }
 #endif
     }
@@ -3570,8 +3654,9 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
                                  NetworkErrorString(nErr));
         }
 
-        LogPrintLevel(BCLog::NET, BCLog::Level::Error, "%s\n",
-                      strError.original);
+        LogErrorEvent(BCLog::NET, "network_bind_failed", "{error}")
+            .Field(BCLog::LogField::Error, strError.original)
+            .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
         return false;
     }
     LogInfoEvent(BCLog::ALL, "network_listener_bound", "Bound to {addr}")
@@ -3582,8 +3667,9 @@ bool CConnman::BindListenPort(const CService &addrBind, bilingual_str &strError,
         strError = strprintf(_("Listening for incoming connections "
                                "failed (listen returned error %s)"),
                              NetworkErrorString(WSAGetLastError()));
-        LogPrintLevel(BCLog::NET, BCLog::Level::Error, "%s\n",
-                      strError.original);
+        LogErrorEvent(BCLog::NET, "network_listen_failed", "{error}")
+            .Field(BCLog::LogField::Error, strError.original)
+            .Field(BCLog::LogField::Addr, addrBind.ToStringAddrPort());
         return false;
     }
 
@@ -4077,9 +4163,13 @@ bool CConnman::GetNodeStats(NodeId id, CNodeStats &stats) const {
 bool CConnman::DisconnectNode(const std::string &strNode) {
     LOCK(m_nodes_mutex);
     if (CNode *pnode = FindNode(strNode)) {
-        LogDebug(BCLog::NET,
-                 "disconnect by address%s matched peer=%d; disconnecting\n",
-                 (fLogIPs ? strprintf("=%s", strNode) : ""), pnode->GetId());
+        LogEvent(
+            BCLog::NET, "peer_disconnect_by_address",
+            "disconnect by address{disconnect_filter_suffix} matched peer={peer_id}; disconnecting")
+            .Field(BCLog::LogField::DisconnectFilterSuffix,
+                   fLogIPs ? strprintf("=%s", strNode) : std::string{})
+            .Field(BCLog::LogField::Addr, fLogIPs ? strNode : std::string{})
+            .Field(BCLog::LogField::PeerId, pnode->GetId());
         pnode->fDisconnect = true;
         return true;
     }
@@ -4091,10 +4181,15 @@ bool CConnman::DisconnectNode(const CSubNet &subnet) {
     LOCK(m_nodes_mutex);
     for (CNode *pnode : m_nodes) {
         if (subnet.Match(pnode->addr)) {
-            LogDebug(BCLog::NET,
-                     "disconnect by subnet%s matched peer=%d; disconnecting\n",
-                     (fLogIPs ? strprintf("=%s", subnet.ToString()) : ""),
-                     pnode->GetId());
+            LogEvent(
+                BCLog::NET, "peer_disconnect_by_subnet",
+                "disconnect by subnet{disconnect_filter_suffix} matched peer={peer_id}; disconnecting")
+                .Field(BCLog::LogField::DisconnectFilterSuffix,
+                       fLogIPs ? strprintf("=%s", subnet.ToString())
+                               : std::string{})
+                .Field(BCLog::LogField::Subnet,
+                       fLogIPs ? subnet.ToString() : std::string{})
+                .Field(BCLog::LogField::PeerId, pnode->GetId());
             pnode->fDisconnect = true;
             disconnected = true;
         }
