@@ -3,10 +3,12 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """
 Test the getcurrencyinfo RPC.
-On Lotus V2, XPI has six decimal places and the inherited -ecash option
-is rejected rather than changing the denomination or selecting another chain.
+On Lotus V2, XPI has six decimal places. The inherited -ecash option restates
+the same atoms in XEC for legacy tests on regtest only; every other chain
+refuses it, and it never selects another chain.
 """
 
+import os
 from decimal import Decimal
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
@@ -64,15 +66,66 @@ class ECashRPCTest(BitcoinTestFramework):
             {ADDRESS_ECREG_UNSPENDABLE: Decimal("0.0000001")},
         )
 
+        expected_msg = (
+            "Error: The -ecash option is only supported as -ecash=1 on regtest, "
+            "for legacy tests. Amounts use XPI (1 XPI = 1000000 atoms); "
+            "this option does not select an eCash chain."
+        )
+
+        # Regtest restates the same atoms in XEC, and nothing else changes.
+        self.restart_node(0, extra_args=["-ecash=1", "-fallbackfee=0"])
+        self.test_currency(ticker="XEC", satoshis_per_unit=100, decimals=2)
+        assert_equal(
+            node.validateaddress(ADDRESS_ECREG_UNSPENDABLE)["isvalid"], True
+        )
+        raw = node.createrawtransaction(
+            [], {ADDRESS_ECREG_UNSPENDABLE: Decimal("12345.67")}
+        )
+        assert_equal(FromHex(CTransaction(), raw).vout[0].nValue, 1_234_567)
+        assert_equal(
+            node.decoderawtransaction(raw)["vout"][0]["value"], Decimal("12345.67")
+        )
+        assert_raises_rpc_error(
+            -3,
+            "Invalid amount",
+            node.createrawtransaction,
+            [],
+            {ADDRESS_ECREG_UNSPENDABLE: Decimal("0.001")},
+        )
+
+        # Turning it off would select another address prefix, so regtest only
+        # takes -ecash=1.
         self.stop_node(0)
-        for option in ("-ecash=0", "-ecash=1"):
+        for option in ("-ecash=0", "-noecash"):
             node.assert_start_raises_init_error(
-                extra_args=[option],
-                expected_msg="Error: The -ecash option is not supported on Lotus V2. "
-                "Amounts use XPI (1 XPI = 1000000 atoms); "
-                "this option does not select an eCash chain.",
+                extra_args=[option], expected_msg=expected_msg
             )
 
+        # A real network refuses the option whatever its value.
+        conf_path = os.path.join(node.datadir, "lotusd.conf")
+        with open(conf_path, encoding="utf8") as f:
+            regtest_conf = f.read()
+        assert regtest_conf.startswith("regtest=1\n[regtest]\n")
+        chain_confs = {
+            "testnet": "testnet=1\n[test]\n",
+            "mainnet": "[main]\n",
+        }
+        try:
+            for chain, header in chain_confs.items():
+                with open(conf_path, "w", encoding="utf8") as f:
+                    f.write(header + regtest_conf.split("\n", 2)[2])
+                for option in ("-ecash=1", "-ecash=0", "-ecash"):
+                    self.log.info(f"{option} is refused on {chain}")
+                    node.assert_start_raises_init_error(
+                        extra_args=[option], expected_msg=expected_msg
+                    )
+        finally:
+            with open(conf_path, "w", encoding="utf8") as f:
+                f.write(regtest_conf)
+
+        # The option was never applied: the node is back on XPI.
+        self.start_node(0)
+        self.test_currency(ticker="XPI", satoshis_per_unit=1_000_000, decimals=6)
 
 if __name__ == "__main__":
     ECashRPCTest().main()
