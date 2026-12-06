@@ -433,9 +433,13 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state) {
     // 0x00 || ChainID || height:u64 || UtxoRoot || Bytes(MonetaryState),
-    // where the record is followed by history_root once it is non-zero.
+    // where the record is followed by history_root. A moving-reference
+    // (tail formula version 2) state always carries the root, written as 32
+    // zero bytes at genesis, so its preimage is 206 bytes at every height. A
+    // fixed-reference state carries it only once it is non-zero.
     const auto monetary = EncodeMonetaryState(state);
-    const bool history = state.history_root != Hash{};
+    const bool history =
+        state.HasMovingReference() || state.history_root != Hash{};
     std::array<uint8_t, 74 + MOVING_REFERENCE_MONETARY_BYTES + 32> input{};
     input[0] = 0;
     std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
