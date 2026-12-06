@@ -20,8 +20,11 @@ void Check(bool value, const std::string &why) {
     if (!value) throw std::runtime_error(why);
 }
 std::string FreshPath() {
-    char pattern[] = "/private/tmp/lotus-v2-initializer-XXXXXX";
-    Check(mkdtemp(pattern) != nullptr, "temporary path");
+    std::string pattern =
+        (std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+         "lotus-v2-initializer-XXXXXX")
+            .string();
+    Check(mkdtemp(pattern.data()) != nullptr, "temporary path");
     std::filesystem::remove_all(pattern);
     return pattern;
 }
