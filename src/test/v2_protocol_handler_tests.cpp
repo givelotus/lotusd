@@ -411,7 +411,9 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_mempool_scans, 1U);
     // Nor another request: the block is in flight from this peer.
     BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_fallback_getdata, 1U);
-    BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_rejected, 3U);
+    // The repeats are valid headers that needed no request, not rejections.
+    BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_not_requested, 3U);
+    BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_rejected, 0U);
     {
         LOCK(peer_node.cs_vSend);
         BOOST_CHECK(peer_node.vSendMsg.empty());
@@ -449,8 +451,12 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
         metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::FALLBACK)),
         1U);
     BOOST_CHECK_EQUAL(
-        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REJECTED)),
+        metrics.m.sealed_headers.Value(
+            size_t(SealedHeaderOutcome::NOT_REQUESTED)),
         3U);
+    BOOST_CHECK_EQUAL(
+        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REJECTED)),
+        0U);
     BOOST_CHECK_EQUAL(
         metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REBUILT)),
         1U);
