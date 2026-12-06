@@ -43,6 +43,7 @@ def create_transactions(node, address, amt, fees):
 
 
 class WalletTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 2

@@ -45,6 +45,7 @@ def assert_net_servicesnames(servicesflag, servicenames):
 
 
 class NetTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2
     extra_args = [
         [

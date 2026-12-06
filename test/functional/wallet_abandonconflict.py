@@ -18,6 +18,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error, satoshi_r
 
 
 class AbandonConflictTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2
     extra_args = [["-minrelaytxfee=10"], []]
     noban_tx_relay = True

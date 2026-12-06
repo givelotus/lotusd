@@ -19,6 +19,7 @@ from test_framework.util import (
 
 
 class PSBTTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     # FIXME: a "descriptors" variant (--descriptors) fails.
 
     num_nodes = 3
