@@ -102,7 +102,7 @@ BOOST_AUTO_TEST_CASE(overlay_mismatch_does_not_publish_state_or_supply) {
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
     BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
-    BOOST_CHECK_EQUAL(GetV2BlockCirculatingSupply(BlockHash{}), 777);
+    BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 777);
     BOOST_CHECK(ComputeV2StateRootFromOverlay(coinbase, overlay, 0x207fffff, 1, 0,
                                              true, &hash, &expected) == expected);
     BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, monetary));
@@ -177,7 +177,7 @@ BOOST_AUTO_TEST_CASE(failed_import_is_not_published_and_can_retry) {
     BOOST_REQUIRE(GetV2BlockStateSnapshot(BlockHash{}, root, monetary));
     BOOST_CHECK(!AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true); }));
     BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
-    BOOST_CHECK_EQUAL(GetV2BlockCirculatingSupply(BlockHash{}), 777);
+    BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 777);
     std::filesystem::remove(dir);
     std::filesystem::create_directory(dir);
     BOOST_REQUIRE(AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true); }));
@@ -197,7 +197,7 @@ BOOST_AUTO_TEST_CASE(state_flush_reports_write_failure_and_retries) {
     const BlockHash hash{uint256::ONE};
     SetV2BlockCirculatingSupplyForTest(hash, 42);
     BOOST_CHECK(!AttemptStateImport([] { return FlushV2BlockStatesToDisk(); }));
-    BOOST_CHECK_EQUAL(GetV2BlockCirculatingSupply(hash), 42);
+    BOOST_CHECK(GetV2BlockCirculatingSupply(hash) == 42);
     std::filesystem::remove(dir);
     std::filesystem::create_directory(dir);
     BOOST_REQUIRE(AttemptStateImport([] { return FlushV2BlockStatesToDisk(); }));
@@ -220,13 +220,13 @@ BOOST_AUTO_TEST_CASE(repeated_failed_eviction_keeps_cache_bounded_and_supply_ato
     for (unsigned n = 1; n <= 64; ++n) SetV2BlockCirculatingSupplyForTest(hash(n), n);
     for (unsigned n = 65; n <= 164; ++n) {
         BOOST_CHECK_THROW(SetV2BlockCirculatingSupplyForTest(hash(n), n), std::runtime_error);
-        BOOST_CHECK_EQUAL(GetV2BlockCirculatingSupply(BlockHash{}), 64);
+        BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 64);
         std::shared_ptr<const lotus::v2::SmtNode> root;
         lotus::v2::MonetaryState monetary;
         BOOST_CHECK(!GetV2BlockStateSnapshot(hash(n), root, monetary));
     }
     for (unsigned n = 1; n <= 64; ++n)
-        BOOST_CHECK_EQUAL(GetV2BlockCirculatingSupply(hash(n)), n);
+        BOOST_CHECK(GetV2BlockCirculatingSupply(hash(n)) == n);
     // Retrying after restoring writable storage can evict/persist the old entry.
     std::filesystem::remove(path);
     std::filesystem::create_directory(path);
@@ -267,4 +267,59 @@ BOOST_AUTO_TEST_CASE(snapshot_disk_read_does_not_hold_cache_mutex) {
     std::filesystem::remove_all(dir);
 }
 #endif
+// The value total of the UTXO tree counts native atoms only and does not wrap
+// at 2^64: five coins of 2^62 atoms sum to 5 * 2^62, a token coin of 2^63
+// units adds nothing, and erasing coins subtracts exactly.
+BOOST_AUTO_TEST_CASE(utxo_tree_value_total_is_wide_and_native_only) {
+    const uint64_t big = uint64_t{1} << 62;
+    auto coin_at = [](uint8_t n, uint64_t value, bool token) {
+        lotus::v2::Coin coin;
+        coin.outpoint.tx_id.fill(n);
+        coin.outpoint.index = n;
+        const uint8_t script[1] = {V2_OP_TRUE};
+        coin.output = V0LeafV2Output(1 * SATOSHI, script);
+        coin.output.value = value;
+        if (token) {
+            coin.output.flags |= 1;
+            coin.output.token_id.fill(0x77);
+        }
+        coin.creation_height = 1;
+        return coin;
+    };
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    for (uint8_t n = 1; n <= 5; ++n) {
+        lotus::v2::SmtInsert(root, coin_at(n, big, false));
+    }
+    BOOST_REQUIRE(root != nullptr);
+    BOOST_CHECK_EQUAL(root->count, 5U);
+    BOOST_CHECK(lotus::v2::SmtTotal(root) == lotus::v2::SmtValue{5} * big);
+    BOOST_CHECK(lotus::v2::SmtTotal(root) > lotus::v2::SmtValue{UINT64_MAX});
+
+    lotus::v2::SmtInsert(root, coin_at(9, uint64_t{1} << 63, true));
+    BOOST_CHECK_EQUAL(root->count, 6U);
+    BOOST_CHECK(lotus::v2::SmtTotal(root) == lotus::v2::SmtValue{5} * big);
+
+    lotus::v2::SmtErase(root, coin_at(2, big, false).outpoint);
+    lotus::v2::SmtErase(root, coin_at(9, 0, true).outpoint);
+    BOOST_CHECK_EQUAL(root->count, 4U);
+    BOOST_CHECK(lotus::v2::SmtTotal(root) == lotus::v2::SmtValue{4} * big);
+
+    // The batch path builds the same totals.
+    std::shared_ptr<const lotus::v2::SmtNode> batched;
+    std::vector<lotus::v2::Coin> coins;
+    for (uint8_t n = 1; n <= 40; ++n) {
+        coins.push_back(coin_at(n, big, n % 8 == 0));
+    }
+    lotus::v2::SmtBatchUpdateParallel(batched, {}, coins);
+    BOOST_REQUIRE(batched != nullptr);
+    BOOST_CHECK_EQUAL(batched->count, 40U);
+    BOOST_CHECK(lotus::v2::SmtTotal(batched) == lotus::v2::SmtValue{35} * big);
+
+    // And the supply a block state reports is that total.
+    const BlockHash hash{uint256::ONE};
+    SetV2BlockCirculatingSupplyForTest(hash, lotus::v2::SmtTotal(batched));
+    BOOST_CHECK(GetV2BlockCirculatingSupply(hash) == lotus::v2::SmtValue{35} * big);
+    SetV2BlockCirculatingSupplyForTest(hash, 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
