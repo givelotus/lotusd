@@ -13,6 +13,7 @@ from test_framework.util import assert_equal
 
 
 class ResendWalletTransactionsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
 
     requires = {"wallet"}
