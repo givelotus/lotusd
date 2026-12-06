@@ -518,8 +518,19 @@ void ConservationKinds() {
         CHECK(native.AddOutput(11));
         CHECK(native.Check() == ConservationFailure::NativeInflation &&
               !native.Final(error) && error == "native-inflation");
+        // One transaction's native inputs, and its native outputs, total
+        // at most 2^62 atoms each. A refused amount leaves the total as it
+        // was.
+        const __uint128_t cap = MAX_ASSET_TOTAL_ATOMS;
+        CHECK(cap == __uint128_t{1} << 62);
         NativeConservation huge;
-        CHECK(huge.AddInput(~__uint128_t{0}) && !huge.AddInput(1));
+        CHECK(huge.AddInput(cap) && !huge.AddInput(1) &&
+              huge.Inputs() == cap);
+        CHECK(huge.AddOutput(cap - 1) && huge.AddOutput(1) &&
+              !huge.AddOutput(1) && huge.Outputs() == cap);
+        NativeConservation wide;
+        CHECK(!wide.AddInput(cap + 1) && !wide.AddInput(~__uint128_t{0}) &&
+              wide.Inputs() == 0);
     }
     Hash32 a{}, b{};
     a.fill(0xaa);
@@ -547,6 +558,36 @@ void ConservationKinds() {
         token.AddMint(b);
         CHECK(token.Check() == ConservationFailure::MintWithoutDelta &&
               !token.Final(error) && error == "mint-without-positive-delta");
+    }
+    {
+        // The per-transaction cap of 2^62 atoms applies to each token id
+        // on its own, to inputs and to outputs, exactly as to native value.
+        const __uint128_t cap = MAX_ASSET_TOTAL_ATOMS;
+        TokenConservation token;
+        // Two inputs of 2^62 of one token: the second is refused.
+        CHECK(token.AddInput(a, cap) && !token.AddInput(a, cap) &&
+              !token.AddInput(a, 1));
+        // Another token id has its own total.
+        CHECK(token.AddInput(b, cap));
+        // Outputs summing to exactly 2^62 pass; one atom more is refused.
+        CHECK(token.AddOutput(a, cap - 1) && token.AddOutput(a, 1) &&
+              !token.AddOutput(a, 1));
+        CHECK(token.PerToken().at(a).inputs == cap &&
+              token.PerToken().at(a).outputs == cap &&
+              token.Check() == ConservationFailure::None);
+        // A mint does not lift the cap: the minted amount is part of the
+        // output total, which is refused before conservation is judged.
+        TokenConservation mint;
+        mint.AddMint(a);
+        CHECK(mint.AddOutput(a, cap) &&
+              mint.Check() == ConservationFailure::None);
+        CHECK(!mint.AddOutput(a, 1));
+        // A single amount above the cap is refused on its own, including
+        // one that would wrap a 64-bit sum.
+        TokenConservation single;
+        CHECK(!single.AddInput(a, cap + 1) &&
+              !single.AddOutput(a, ~uint64_t{0}) &&
+              !single.AddOutput(a, ~__uint128_t{0}));
     }
 }
 
