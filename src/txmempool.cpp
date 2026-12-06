@@ -605,7 +605,8 @@ void CTxMemPool::WarmMerklixOverlayIfNeeded(const BlockHash &tip_hash,
     }
     TRY_LOCK(cs, lock_mp);
     if (!lock_mp) {
-        LogDebug(BCLog::MEMPOOL, "Merklix overlay warm deferred: mempool lock busy\n");
+        LogEvent(BCLog::MEMPOOL, "mempool_merklix_warm_deferred",
+                 "Merklix overlay warm deferred: mempool lock busy");
         return;
     }
     if (mapTx.empty()) {
@@ -667,9 +668,10 @@ void CTxMemPool::check(const CCoinsViewCache &active_coins_tip,
 
     AssertLockHeld(::cs_main);
     LOCK(cs);
-    LogDebug(BCLog::MEMPOOL,
-             "Checking mempool with %u transactions and %u inputs\n",
-             (unsigned int)mapTx.size(), (unsigned int)mapNextTx.size());
+    LogEvent(BCLog::MEMPOOL, "mempool_check_started",
+             "Checking mempool with {count} transactions and {input_count} inputs")
+        .Field(BCLog::LogField::Count, mapTx.size())
+        .Field(BCLog::LogField::InputCount, mapNextTx.size());
 
     uint64_t checkTotal = 0;
     Amount check_total_fee{Amount::zero()};
@@ -868,28 +870,32 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
         TxValidationState state;
         if (!ContextualCheckTransactionForCurrentBlock(active_chain_tip, params,
                                                        entry->GetTx(), state)) {
-            LogDebug(BCLog::AVALANCHE,
-                     "Delay storing finalized tx %s that would cause the block "
-                     "to be invalid%s (%s)\n",
-                     tx->GetTx().GetId().ToString(),
-                     entry->GetSharedTx()->GetId() == tx->GetSharedTx()->GetId()
-                         ? ""
-                         : strprintf(" for parent %s",
-                                     entry->GetSharedTx()->GetId().ToString()),
-                     state.ToString());
+            LogEvent(
+                BCLog::AVALANCHE, "avalanche_finalized_tx_delayed_invalid",
+                "Delay storing finalized tx {txid} that would cause the block to be invalid{parent_suffix} ({error})")
+                .Field(BCLog::LogField::TxId, tx->GetTx().GetId())
+                .Field(
+                    BCLog::LogField::ParentSuffix,
+                    entry->GetSharedTx()->GetId() == tx->GetSharedTx()->GetId()
+                        ? std::string{}
+                        : strprintf(" for parent %s",
+                                    entry->GetSharedTx()->GetId().ToString()))
+                .Field(BCLog::LogField::Error, state.ToString());
             return false;
         }
 
         if (m_finalizedTxsFitter.isBelowBlockMinFeeRate(
                 entry->GetModifiedFeeRate())) {
-            LogDebug(BCLog::AVALANCHE,
-                     "Delay storing finalized tx %s due to fee rate below the "
-                     "block mininmum%s (see -blockmintxfee)\n",
-                     tx->GetTx().GetId().ToString(),
-                     entry->GetSharedTx()->GetId() == tx->GetSharedTx()->GetId()
-                         ? ""
-                         : strprintf(" for parent %s",
-                                     entry->GetSharedTx()->GetId().ToString()));
+            LogEvent(
+                BCLog::AVALANCHE, "avalanche_finalized_tx_delayed_fee_rate",
+                "Delay storing finalized tx {txid} due to fee rate below the block mininmum{parent_suffix} (see -blockmintxfee)")
+                .Field(BCLog::LogField::TxId, tx->GetTx().GetId())
+                .Field(
+                    BCLog::LogField::ParentSuffix,
+                    entry->GetSharedTx()->GetId() == tx->GetSharedTx()->GetId()
+                        ? std::string{}
+                        : strprintf(" for parent %s",
+                                    entry->GetSharedTx()->GetId().ToString()));
             return false;
         }
 
@@ -912,15 +918,18 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
             const CBlockIndex *pindex =
                 active_chainstate.m_chain[coin.GetHeight()];
             if (!active_chainstate.IsBlockAvalancheFinalized(pindex)) {
-                LogDebug(
+                LogEvent(
                     BCLog::AVALANCHE,
-                    "Delay storing finalized tx %s as it spends a "
-                    "coin from a non-finalized block%s\n",
-                    tx->GetTx().GetId().ToString(),
-                    entry->GetSharedTx()->GetId() == tx->GetSharedTx()->GetId()
-                        ? ""
-                        : strprintf(" for parent %s",
-                                    entry->GetSharedTx()->GetId().ToString()));
+                    "avalanche_finalized_tx_delayed_unfinalized_coin",
+                    "Delay storing finalized tx {txid} as it spends a coin from a non-finalized block{parent_suffix}")
+                    .Field(BCLog::LogField::TxId, tx->GetTx().GetId())
+                    .Field(BCLog::LogField::ParentSuffix,
+                           entry->GetSharedTx()->GetId() ==
+                                   tx->GetSharedTx()->GetId()
+                               ? std::string{}
+                               : strprintf(
+                                     " for parent %s",
+                                     entry->GetSharedTx()->GetId().ToString()));
                 return false;
             }
         }
@@ -930,10 +939,10 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
     }
 
     if (!m_finalizedTxsFitter.testTxFits(sumOfTxSize, sumOfTxSigChecks)) {
-        LogDebug(
-            BCLog::AVALANCHE,
-            "Delay storing finalized tx %s as it won't fit in the next block\n",
-            tx->GetTx().GetId().ToString());
+        LogEvent(
+            BCLog::AVALANCHE, "avalanche_finalized_tx_delayed_block_fit",
+            "Delay storing finalized tx {txid} as it won't fit in the next block")
+            .Field(BCLog::LogField::TxId, tx->GetTx().GetId());
         return false;
     }
 
@@ -1267,10 +1276,16 @@ void CTxMemPool::RemoveUnbroadcastTx(const TxId &txid, const bool unchecked) {
     if (!unchecked) {
         node::PublishMempoolUnbroadcastSnapshot(*this, txid, false);
     }
-    LogDebug(
-        BCLog::MEMPOOL, "Removed %i from set of unbroadcast txns%s\n",
-        txid.GetHex(),
-        (unchecked ? " before confirmation that txn was sent out" : ""));
+    LogEvent(
+        BCLog::MEMPOOL, "mempool_tx_unbroadcast_removed",
+        "Removed {txid} from set of unbroadcast txns{unchecked_suffix}")
+        .Field(BCLog::LogField::TxId, txid)
+        .Field(BCLog::LogField::Unchecked, unchecked)
+        .Field(BCLog::LogField::UncheckedSuffix,
+               unchecked
+                   ? BCLog::LogStatic(
+                         " before confirmation that txn was sent out")
+                   : BCLog::LogStatic(""));
 }
 
 void CTxMemPool::RemoveStaged(const setEntries &stage,
@@ -1311,8 +1326,9 @@ int CTxMemPool::Expire(std::chrono::seconds time,
     }
 
     if (skippedFinalizedTxs > 0) {
-        LogDebug(BCLog::MEMPOOL, "Not expiring %u finalized transaction\n",
-                 skippedFinalizedTxs);
+        LogEvent(BCLog::MEMPOOL, "mempool_finalized_expiry_skipped",
+                 "Not expiring {count} finalized transaction")
+            .Field(BCLog::LogField::Count, skippedFinalizedTxs);
     }
 
     setEntries stage;
@@ -1343,8 +1359,9 @@ void CTxMemPool::LimitSize(CCoinsViewCache &coins_cache) {
     const std::function<bool(const TxId &)> keep{m_policy->TrimKeep()};
     int expired = Expire(expire_before, keep);
     if (expired != 0) {
-        LogDebug(BCLog::MEMPOOL,
-                 "Expired %i transactions from the memory pool\n", expired);
+        LogEvent(BCLog::MEMPOOL, "mempool_transactions_expired",
+                 "Expired {count} transactions from the memory pool")
+            .Field(BCLog::LogField::Count, uint64_t(expired));
     }
 
     std::vector<COutPoint> vNoSpendsRemaining;
@@ -1504,9 +1521,9 @@ void CTxMemPool::TrimToSize(size_t sizelimit,
     }
 
     if (finalizedTxsSkipped > 0) {
-        LogDebug(BCLog::AVALANCHE,
-                 "Not evicting %u finalized txn for low fee\n",
-                 finalizedTxsSkipped);
+        LogEvent(BCLog::AVALANCHE, "avalanche_finalized_eviction_skipped",
+                 "Not evicting {count} finalized txn for low fee")
+            .Field(BCLog::LogField::Count, finalizedTxsSkipped);
     }
 }
 
