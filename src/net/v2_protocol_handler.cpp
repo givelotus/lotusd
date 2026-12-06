@@ -798,9 +798,10 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     // twice.
     if (m_sealed_block_sink &&
         !m_sealed_block_sink->RequestSealedHeaderBlock(pfrom, *pindex)) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
+        // Nothing is wrong with the header; the block downloader has it.
+        node::CountSealedHeader(node::SealedHeaderOutcome::NOT_REQUESTED);
         LOCK(m_mutex);
-        ++m_stats.sealedheader_rejected;
+        ++m_stats.sealedheader_not_requested;
         return;
     }
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
