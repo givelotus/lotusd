@@ -12,6 +12,7 @@ from test_framework.util import assert_equal
 
 
 class DumpCoinsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
     setup_clean_chain = True
 
