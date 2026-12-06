@@ -45,6 +45,7 @@ def cleanup(func):
 
 
 class PackageRelayTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
     extra_args = [
