@@ -75,6 +75,7 @@ def assert_balances(node, mine):
 
 
 class AvoidReuseTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 2
