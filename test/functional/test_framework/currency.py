@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Exact RPC denomination helpers; serialized fixture amounts remain atoms."""
 
+import os
+import sys
 import unittest
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, localcontext
@@ -76,6 +78,50 @@ class RpcCurrency:
 # Only the V2 layer uses this default before a node is available (configuration
 # files and free functions). Node-attached helpers obtain their currency via RPC.
 XPI_RPC_CURRENCY = RpcCurrency(1_000_000, 6, "XPI")
+
+# The denomination of a node started with -ecash=1, which lotusd accepts on
+# regtest only. Tests inherited from eCash that state their amounts in XEC
+# select it with BitcoinTestFramework.legacy_xec_amounts.
+XEC_RPC_CURRENCY = RpcCurrency(100, 2, "XEC")
+
+_default_rpc_currency = XPI_RPC_CURRENCY
+
+# Module-level constants that are stated in RPC units, as (XPI, XEC) values.
+# The fee is the same 10,000 atoms in both.
+_UNIT_CONSTANTS = {
+    "XEC": (XPI_RPC_CURRENCY.atoms_per_unit, XEC_RPC_CURRENCY.atoms_per_unit),
+    "DEFAULT_FEE": (
+        XPI_RPC_CURRENCY.from_atoms(10000),
+        XEC_RPC_CURRENCY.from_atoms(10000),
+    ),
+}
+
+
+def default_rpc_currency():
+    """The denomination used before a node can be asked for its own."""
+    return _default_rpc_currency
+
+
+def select_legacy_xec_amounts():
+    """Make this test process state RPC amounts in XEC (100 atoms).
+
+    A test declares its denomination as a class attribute, which is only known
+    after the test and the framework modules have imported the unit constants.
+    They are therefore rebound in every loaded functional test module, which
+    covers each use inside a function. A constant derived from them at import
+    time would keep its XPI value, so a legacy test must not define one.
+    """
+    global _default_rpc_currency
+    _default_rpc_currency = XEC_RPC_CURRENCY
+    tests_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for module in list(sys.modules.values()):
+        path = getattr(module, "__file__", None)
+        if not path or not os.path.abspath(path).startswith(tests_dir + os.sep):
+            continue
+        for name, (native, legacy) in _UNIT_CONSTANTS.items():
+            value = vars(module).get(name)
+            if type(value) is type(native) and value == native:
+                setattr(module, name, legacy)
 
 
 class RpcCurrencyTest(unittest.TestCase):
