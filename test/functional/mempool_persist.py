@@ -51,6 +51,7 @@ from test_framework.wallet import MiniWallet
 
 
 class MempoolPersistTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 3
     extra_args = [[], ["-persistmempool=0"], []]
 

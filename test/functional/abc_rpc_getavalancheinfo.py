@@ -39,6 +39,7 @@ AVALANCHE_DANGLING_PROOF_TIMEOUT = 15 * 60
 
 
 class GetAvalancheInfoTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
     conflicting_proof_cooldown = 100
     noban_tx_relay = True

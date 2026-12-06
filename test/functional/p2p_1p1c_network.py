@@ -22,6 +22,7 @@ FEERATE_1SAT_VB = Decimal("10")
 
 
 class PackageRelayTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 4
     noban_tx_relay = True
