@@ -1710,7 +1710,8 @@ BOOST_AUTO_TEST_CASE(util_ParseMoney) {
     BOOST_CHECK(ParseMoney("123.456789", ret));
     BOOST_CHECK_EQUAL(ret, 123456789 * SATOSHI);
 
-    BOOST_CHECK(ParseMoney("2100000000.00", ret));
+    // 2^62 atoms, the largest single amount.
+    BOOST_CHECK(ParseMoney("4611686018427.387904", ret));
     BOOST_CHECK_EQUAL(ret, MAX_MONEY);
 
     const auto XPI = Currency::get().baseunit;
@@ -1778,9 +1779,15 @@ BOOST_AUTO_TEST_CASE(util_ParseMoney) {
     // Max possible value with the max number of digits
     BOOST_CHECK(ParseMoney("999999999999.999999", ret));
     BOOST_CHECK_EQUAL(ret, int64_t(999999999999999999) * SATOSHI);
+    // One more whole digit is needed for the 2^62 limit.
+    BOOST_CHECK(ParseMoney("1000000000000.000000", ret));
+    BOOST_CHECK_EQUAL(ret, int64_t(1000000000000000000) * SATOSHI);
+    BOOST_CHECK(ParseMoney("9223372036854.775807", ret));
+    BOOST_CHECK_EQUAL(ret, std::numeric_limits<int64_t>::max() * SATOSHI);
     // Attempted 63 bit overflow should fail
-    BOOST_CHECK(!ParseMoney("1000000000000.000000", ret));
     BOOST_CHECK(!ParseMoney("9223372036854.775808", ret));
+    BOOST_CHECK(!ParseMoney("9999999999999.999999", ret));
+    BOOST_CHECK(!ParseMoney("10000000000000.000000", ret));
 
     // Parsing negative amounts must fail
     BOOST_CHECK(!ParseMoney("-1", ret));

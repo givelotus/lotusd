@@ -147,10 +147,22 @@ bool DecompressScript(CScript &script, unsigned int nSize,
 // * if e==9, we only know the resulting number is not zero, so output 1 + 10*(n
 // - 1) + 9
 // (this is decodable, as d is in [1-9] and e is in [0-9])
+// The decimal form below multiplies by up to 90, so it is exact only for
+// amounts up to about 2 * 10^17. A single Lotus amount may be as large as
+// 2^62, so an amount above 10^18 is stored as itself with the top bit set.
+// The decimal form of anything at or below 10^18 is below 2^63, so the two
+// cannot be confused and earlier data reads back unchanged.
+static constexpr uint64_t COMPRESS_DECIMAL_MAX = 1'000'000'000'000'000'000;
+static constexpr uint64_t COMPRESS_RAW_FLAG = uint64_t{1} << 63;
+
 uint64_t CompressAmount(Amount amt) {
     uint64_t n = amt / SATOSHI;
     if (n == 0) {
         return 0;
+    }
+    if (n > COMPRESS_DECIMAL_MAX) {
+        assert(n < COMPRESS_RAW_FLAG);
+        return COMPRESS_RAW_FLAG | n;
     }
     int e = 0;
     while (((n % 10) == 0) && e < 9) {
@@ -171,6 +183,9 @@ Amount DecompressAmount(uint64_t x) {
     // x = 0  OR  x = 1+10*(9*n + d - 1) + e  OR  x = 1+10*(n - 1) + 9
     if (x == 0) {
         return Amount::zero();
+    }
+    if (x & COMPRESS_RAW_FLAG) {
+        return int64_t(x & ~COMPRESS_RAW_FLAG) * SATOSHI;
     }
     x--;
     // x = 10*(9*n + d - 1) + e

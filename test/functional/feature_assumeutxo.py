@@ -246,9 +246,10 @@ class AssumeutxoTest(BitcoinTestFramework):
                 None,
                 "[snapshot] bad snapshot data after deserializing 0 coins",
             ],
-            # Amount exceeds MAX_MONEY
+            # Amount exceeds MAX_MONEY: 2^62 + 1 atoms, stored uncompressed
+            # behind the raw-amount flag bit.
             [
-                b"\xca\xd2\x8f\x5a\x00",
+                b"\x80\xbe\xfe\xfe\xfe\xfe\xfe\xfe\xff\x01\x00",
                 40,
                 None,
                 "[snapshot] bad snapshot data after deserializing 0 coins - bad tx out value",
