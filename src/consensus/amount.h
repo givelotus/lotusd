@@ -24,6 +24,28 @@ struct Amount {
 private:
     int64_t amount;
 
+    static constexpr int64_t SaturatedAdd(int64_t a, int64_t b) noexcept {
+        int64_t out = 0;
+        if (__builtin_add_overflow(a, b, &out)) {
+            return b < 0 ? INT64_MIN : INT64_MAX;
+        }
+        return out;
+    }
+    static constexpr int64_t SaturatedSub(int64_t a, int64_t b) noexcept {
+        int64_t out = 0;
+        if (__builtin_sub_overflow(a, b, &out)) {
+            return b > 0 ? INT64_MIN : INT64_MAX;
+        }
+        return out;
+    }
+    static constexpr int64_t SaturatedMul(int64_t a, int64_t b) noexcept {
+        int64_t out = 0;
+        if (__builtin_mul_overflow(a, b, &out)) {
+            return (a < 0) != (b < 0) ? INT64_MIN : INT64_MAX;
+        }
+        return out;
+    }
+
     explicit constexpr Amount(int64_t _amount) : amount(_amount) {}
 
 public:
@@ -39,12 +61,16 @@ public:
     /**
      * Implement standard operators
      */
+    // Sums saturate at the limits of int64_t instead of overflowing. One
+    // amount may be as large as 2^62, so two valid amounts can add to 2^63;
+    // a saturated sum is above MAX_MONEY and fails MoneyRange. Totals over
+    // many outputs or blocks that pass 2^63 - 1 atoms stay pinned there.
     Amount &operator+=(const Amount a) {
-        amount += a.amount;
+        amount = SaturatedAdd(amount, a.amount);
         return *this;
     }
     Amount &operator-=(const Amount a) {
-        amount -= a.amount;
+        amount = SaturatedSub(amount, a.amount);
         return *this;
     }
 
@@ -77,16 +103,18 @@ public:
     /**
      * Unary minus
      */
-    constexpr Amount operator-() const { return Amount(-amount); }
+    constexpr Amount operator-() const {
+        return Amount(SaturatedSub(0, amount));
+    }
 
     /**
      * Addition and subtraction.
      */
     friend constexpr Amount operator+(const Amount a, const Amount b) {
-        return Amount(a.amount + b.amount);
+        return Amount(SaturatedAdd(a.amount, b.amount));
     }
     friend constexpr Amount operator-(const Amount a, const Amount b) {
-        return a + -b;
+        return Amount(SaturatedSub(a.amount, b.amount));
     }
     /** Amount addition with integer overflow check. */
     [[nodiscard]] std::optional<Amount>
@@ -99,10 +127,10 @@ public:
      * Multiplication
      */
     friend constexpr Amount operator*(const int64_t a, const Amount b) {
-        return Amount(a * b.amount);
+        return Amount(SaturatedMul(a, b.amount));
     }
     friend constexpr Amount operator*(const int a, const Amount b) {
-        return Amount(a * b.amount);
+        return Amount(SaturatedMul(a, b.amount));
     }
 
     /**
@@ -180,7 +208,10 @@ struct Currency {
  * critical; in unusual circumstances like a(nother) overflow bug that allowed
  * for the creation of coins out of thin air modification could lead to a fork.
  */
-static constexpr Amount MAX_MONEY = 21000000 * COIN;
+// Lotus: 2^62 atoms, about 4.61 trillion XPI, a limit on each single amount
+// (an output, a fee, a stake). It is not a supply cap: the bootstrap reserve
+// alone is larger and lives in a 128-bit state field.
+static constexpr Amount MAX_MONEY = (int64_t{1} << 62) * SATOSHI;
 inline bool MoneyRange(const Amount nValue) {
     return nValue >= Amount::zero() && nValue <= MAX_MONEY;
 }

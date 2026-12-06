@@ -5,6 +5,8 @@
 
 #include <util/moneystr.h>
 
+#include <limits>
+
 #include <consensus/amount.h>
 #include <tinyformat.h>
 #include <util/strencodings.h>
@@ -78,16 +80,22 @@ bool ParseMoney(const std::string &money_string, Amount &nRet) {
     // decimal (or more) currency anyway.
     assert(currency.decimals <= 18);
 
-    // guard against 63 bit overflow
-    if (strWhole.size() > (size_t(18) - currency.decimals)) {
+    // Guard against 63 bit overflow. The largest amount, 2^62 base units,
+    // has one more whole digit than 18 - decimals, so that digit is allowed
+    // and the product is checked.
+    if (strWhole.size() > (size_t(19) - currency.decimals)) {
         return false;
     }
     if (nUnits < Amount::zero() || nUnits > currency.baseunit) {
         return false;
     }
+    const int64_t whole = LocaleIndependentAtoi<int64_t>(strWhole);
+    if (whole > (std::numeric_limits<int64_t>::max() - nUnits / SATOSHI) /
+                    (currency.baseunit / SATOSHI)) {
+        return false;
+    }
 
-    Amount nWhole =
-        LocaleIndependentAtoi<int64_t>(strWhole) * currency.baseunit;
+    Amount nWhole = whole * currency.baseunit;
 
     nRet = nWhole + Amount(nUnits);
     return true;
