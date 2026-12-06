@@ -17,6 +17,7 @@ from test_framework.wallet import DEFAULT_FEE, MiniWallet
 
 
 class RPCPackagesTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
     setup_clean_chain = True
     noban_tx_relay = True
