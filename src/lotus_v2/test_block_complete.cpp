@@ -242,8 +242,11 @@ void DiskHistoryRolloverChecks() {
     const auto monetary_bytes = EncodeMonetaryState(money);
     seed.monetary.assign(monetary_bytes.begin(), monetary_bytes.end());
     seed.auxiliary = EncodeDiskChainContext(history, {});
-    char directory[] = "/private/tmp/lotus-v2-disk-rollover-XXXXXX";
-    Check(mkdtemp(directory) != nullptr, "rollover directory");
+    std::string directory =
+        (std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+         "lotus-v2-disk-rollover-XXXXXX")
+            .string();
+    Check(mkdtemp(directory.data()) != nullptr, "rollover directory");
     {
         DiskStateOptions options;
         options.cache_bytes = 1024;
@@ -583,8 +586,11 @@ void CompleteChecks() {
               throwing.coins.empty() && throwing.writes == 2,
           "backend exception after mutation aborts as operational failure");
 #ifdef LOTUS_V2_TEST_DISK
-    char directory[] = "/private/tmp/lotus-v2-disk-block-XXXXXX";
-    Check(mkdtemp(directory) != nullptr, "disk test directory");
+    std::string directory =
+        (std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+         "lotus-v2-disk-block-XXXXXX")
+            .string();
+    Check(mkdtemp(directory.data()) != nullptr, "disk test directory");
     {
         DiskStateOptions options;
         options.cache_bytes = 1024;
