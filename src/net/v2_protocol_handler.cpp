@@ -704,7 +704,10 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         LOCK(m_mutex);
         m_sealed_header_gaps.insert(pfrom.GetId());
     }
-    const bool min_pow_checked = WITH_LOCK(cs_main, {
+    // A peer with the noban permission is trusted not to feed us a low-work
+    // chain, as it is for a headers message.
+    const bool min_pow_checked = pfrom.HasPermission(NetPermissionFlags::NoBan) ||
+                                 WITH_LOCK(cs_main, {
         const CBlockIndex *prev =
             m_chainman.m_blockman.LookupBlockIndex(sealed.header.hashPrevBlock);
         const CBlockIndex *tip = m_chainman.ActiveTip();
@@ -743,8 +746,12 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     // become the tip, which takes real work to produce, and the O(mempool)
     // candidate gets one attempt per header. A later copy still checks the
     // announced candidates, which may have arrived since.
+    // Nor for a chain below the minimum chain work, whose blocks are not
+    // downloaded either (a noban peer's header gets this far).
     if (!pindex || !WITH_LOCK(cs_main, return pindex->nChainWork >
-                                              m_chainman.ActiveTip()->nChainWork)) {
+                                              m_chainman.ActiveTip()->nChainWork &&
+                                          pindex->nChainWork >=
+                                              m_chainman.MinimumChainWork())) {
         node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_rejected;
