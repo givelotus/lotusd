@@ -27,7 +27,7 @@ class ToolWalletTest(BitcoinTestFramework):
     def bitcoin_wallet_process(self, *args):
         binary = (
             self.config["environment"]["BUILDDIR"]
-            + "/src/bitcoin-wallet"
+            + "/src/ecash-wallet"
             + self.config["environment"]["EXEEXT"]
         )
         args = [f"-datadir={self.nodes[0].datadir}", f"-chain={self.chain}"] + list(
