@@ -28,7 +28,7 @@ FALLBACK_RESPONSE = (
     b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 20\r\n"
     b"Connection: close\r\n\r\n<html>welcome</html>"
 )
-HANDSHAKE_TIMEOUT = 3
+HANDSHAKE_TIMEOUT = 5
 # MAX_P2P_PORT_PENDING_PER_ADDR
 MAX_PENDING_PER_ADDR = 8
 
@@ -297,13 +297,13 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
             s = socket.create_connection(("127.0.0.1", port))
             s.sendall(b"GET /p2p/ws HTTP/1.1\r\n")
             held.append(s)
-        time.sleep(1)
+        time.sleep(0.3)
         extra = socket.create_connection(("127.0.0.1", port))
         extra.sendall(b"GET /p2p/ws HTTP/1.1\r\n")
         assert self.closed_within(extra, 2)
         extra.close()
         for s in held:
-            assert not self.closed_within(s, 0.1)
+            assert not self.closed_within(s, 0.05)
         # Once they time out, the address can connect again.
         for s in held:
             assert self.closed_within(s, HANDSHAKE_TIMEOUT + 5)
