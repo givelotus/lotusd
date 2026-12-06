@@ -74,7 +74,10 @@ class BindExtraTest(BitcoinTestFramework):
         self.stop_node(0)
         self.nodes[0].assert_start_raises_init_error(
             extra_args=[f"-bind=127.0.0.1:{self.onion_port}=onion"],
-            expected_msg="cannot be used with -p2prawlisten=0",
+            expected_msg=(
+                "Error: -bind=...=onion is the target of a Tor onion service, "
+                "which carries raw P2P, so it cannot be used with -p2prawlisten=0"
+            ),
         )
         self.start_node(0, extra_args=self.expected[0][0])
 
