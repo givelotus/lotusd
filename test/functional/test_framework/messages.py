@@ -41,7 +41,8 @@ MAX_BLOOM_HASH_FUNCS = 50
 COIN = 100000000
 # 1 XPI in satoshis, the unit RPC amounts are in (the name is inherited)
 XEC = 1000000
-MAX_MONEY = 21000000 * COIN
+# The largest single amount: 2^62 atoms.
+MAX_MONEY = 1 << 62
 
 # Maximum length of incoming protocol messages
 MAX_PROTOCOL_MESSAGE_LENGTH = 2 * 1024 * 1024
