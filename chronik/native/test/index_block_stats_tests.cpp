@@ -11,6 +11,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 using namespace chronik::native;
 using namespace chronik::native::index;
 using chronik::native::test::MakeInputsTx;
@@ -78,6 +80,41 @@ BOOST_AUTO_TEST_CASE(test_block_stats) {
     }
     auto txn = db->BeginRead();
     BOOST_CHECK(BlockStatsReader(*db, *txn).ByHeight(1) == std::nullopt);
+}
+
+// Sums stop at the largest value the record holds instead of wrapping: three
+// outputs of 2^62 atoms, spent again in the same block.
+BOOST_AUTO_TEST_CASE(test_block_stats_sums_do_not_wrap) {
+    TestDb db("block_stats_wide");
+    const TxWriter tx_writer(*db);
+    TxsMemData txs_mem_data;
+    const BlockStatsWriter stats_writer(*db);
+
+    const int64_t big = int64_t{1} << 62;
+    const int64_t most = std::numeric_limits<int64_t>::max();
+    std::vector<Tx> block = {
+        MakeInputsTx(0x01, {{0x00, UINT32_MAX, 0xffff}}, {big, big, big}),
+        MakeInputsTx(0x02, {{0x01, 0, big}, {0x01, 1, big}, {0x01, 2, big}},
+                     {big, big, big}),
+    };
+    std::vector<TxEntry> block_txs;
+    for (const Tx &tx : block) {
+        TxEntry entry;
+        entry.txid = tx.txid;
+        block_txs.push_back(entry);
+    }
+    {
+        auto txn = db->BeginWrite();
+        const TxNum first_tx_num =
+            tx_writer.Insert(*txn, BlockTxs{block_txs, 1}, txs_mem_data);
+        const std::vector<IndexTx> index_txs =
+            PrepareIndexedTxs(*db, *txn, first_tx_num, block);
+        stats_writer.Insert(*txn, 1, 500, index_txs);
+        txn->Commit();
+    }
+    auto txn = db->BeginRead();
+    BOOST_CHECK(BlockStatsReader(*db, *txn).ByHeight(1) ==
+                (BlockStats{500, 2, 4, 6, most, most, most, 0}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
