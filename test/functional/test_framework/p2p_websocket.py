@@ -289,10 +289,16 @@ class P2PWebSocketClient:
         ver.nVersion = version
         ver.strSubVer = "/p2p_websocket.py/"
         ver.relay = 1
+        if addr_recv is not None:
+            ver.addrTo.ip, ver.addrTo.port = addr_recv
         self.send_message(ver)
         their_version = self.wait_for(b"version")
         self.wait_for(b"verack")
         self.send_message(msg_verack())
+        if sendaddrv2:
+            # This node accepts it after the handshake (BIP155 places it
+            # before verack, which it treats as misbehaving).
+            self.send_message(msg_sendaddrv2())
         return their_version
 
     def close(self):
