@@ -2590,9 +2590,18 @@ bool AppInitBasicSetup(const ArgsManager &args, std::atomic<int> &exit_status) {
 
 bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     if (args.IsArgSet("-ecash")) {
-        return InitError(_("The -ecash option is not supported on Lotus V2. "
-                           "Amounts use XPI (1 XPI = 1000000 atoms); "
-                           "this option does not select an eCash chain."));
+        // Tests inherited from eCash state their amounts in XEC. Regtest can
+        // run them unchanged; a real network only ever speaks XPI, and
+        // turning the option off would select the pre-eCash address prefix.
+        if (args.GetChainType() != ChainType::REGTEST ||
+            !args.GetBoolArg("-ecash", DEFAULT_ECASH)) {
+            return InitError(
+                _("The -ecash option is only supported as -ecash=1 on "
+                  "regtest, for legacy tests. Amounts use XPI (1 XPI = "
+                  "1000000 atoms); this option does not select an eCash "
+                  "chain."));
+        }
+        Currency::SelectLegacyXecForRegtest();
     }
 
     if (const auto labels{
