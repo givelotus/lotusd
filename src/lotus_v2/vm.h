@@ -129,7 +129,16 @@ struct VmCostProfile {
     // may only be larger. Without a context, an absent vector uses
     // MAX_ELEMENT_BYTES.
     std::map<uint8_t, std::vector<size_t>> field_sizes;
+    // The approved P05 schedule. When set, per_operand_byte and
+    // per_result_byte are cost units per KiB of operand and result bounds
+    // (the sized part is rounded up to a whole unit), CHECKDATASIG is priced
+    // by its constant signature profile selector, and a Merkle opcode pays a
+    // fixed base plus a per-step price by its constant hash selector.
+    bool approved_pricing = false;
 };
+// The approved P05 opcode schedule (resource pricing decision of 2026-11-18)
+// with the given per-invocation cap.
+VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost);
 // Same schedule checks used by charged execution; useful for rejecting a local
 // configuration before opening chainstate. Does not execute a program.
 bool ValidateVmCostProfile(const VmProfile &, const VmCostProfile &, std::string &);
@@ -270,6 +279,22 @@ VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   uint16_t output_count = 0,
                                   const VmExecutionContext *context = nullptr,
                                   BatchSigCollector *batch_sigs = nullptr);
+
+// The static P05 charge of every script invocation of `tx`, summed, without
+// executing anything: what EvaluateVmCharged would charge for each witness of
+// each spend and mint input, with field sizes taken from the transaction and
+// its resolved coins. `resolved` has one entry per input. An input whose
+// resolved coin is a legacy output runs no VM script and is charged
+// `legacy_input_charge` once. Returns false if a script cannot be charged
+// (it is malformed or over the per-invocation cap); such a transaction is
+// invalid.
+bool TransactionStaticInvocationCost(const Transaction &tx,
+                                     const TxProfile &tx_profile,
+                                     const ResolvedCoins &resolved,
+                                     const VmProfile &profile,
+                                     const VmCostProfile &cost_profile,
+                                     VmCostUnits legacy_input_charge,
+                                     VmCostUnits &total, std::string &error);
 
 } // namespace lotus::v2
 #endif
