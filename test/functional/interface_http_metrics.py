@@ -34,6 +34,8 @@ class HTTPMetricsTest(BitcoinTestFramework):
         self.extra_args = [
             [
                 "-metrics",
+                # Lotus nodes do not accept WebSocket peers by default
+                "-p2pwslisten=1",
                 "-metricslabel=region=test-1",
                 '-metricslabel=role=edge "a\\b"',
                 "-trustedproxy=127.0.0.1",
