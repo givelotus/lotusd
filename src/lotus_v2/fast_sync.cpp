@@ -980,7 +980,8 @@ bool ImportVerifiedFastSyncPivotToDisk(
     meta.header.assign(raw_hdr.begin(), raw_hdr.end());
     meta.monetary.assign(roots_msg.monetary_state.begin(),
                          roots_msg.monetary_state.end());
-    if (roots_msg.history_root != Hash{}) {
+    if (roots_msg.monetary_state.size() == MOVING_REFERENCE_MONETARY_BYTES ||
+        roots_msg.history_root != Hash{}) {
         meta.monetary.insert(meta.monetary.end(),
                              roots_msg.history_root.begin(),
                              roots_msg.history_root.end());
