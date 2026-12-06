@@ -48,6 +48,7 @@ def test_load_unload(node, name, timeout=60.0):
 
 
 class MultiWalletTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {
         "default": {},
         "cli": {"usecli": True},
