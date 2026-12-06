@@ -4,6 +4,7 @@
 #include <helpers/memenv/memenv.h>
 #include <leveldb/db.h>
 #include <leveldb/env.h>
+#include <filesystem>
 #include <iostream>
 using namespace lotus::v2;
 using namespace runtime_fixture;
@@ -15,8 +16,11 @@ struct BatchHome {
     DiskStateStore store;
     std::vector<Hash> ids;
     explicit BatchHome(uint64_t pending = 64 << 20, uint64_t reads = 100000) {
-        char name[] = "/private/tmp/lotus-v2-avalanche-batch-XXXXXX";
-        Check(mkdtemp(name) != nullptr, "temporary home");
+        std::string name =
+            (std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+             "lotus-v2-avalanche-batch-XXXXXX")
+                .string();
+        Check(mkdtemp(name.data()) != nullptr, "temporary home");
         path = name;
         config.directory = path;
         config.genesis_wire = Bytes(genesis_wire);
