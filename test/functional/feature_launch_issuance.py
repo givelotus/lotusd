@@ -72,7 +72,10 @@ def reference_path():
     if configured:
         return Path(configured)
     # daemon/lotusd/test/functional/<this file> inside a Lotus checkout.
-    return Path(__file__).resolve().parents[4] / "tools" / "lotus-v2-reference"
+    parents = Path(__file__).resolve().parents
+    if len(parents) <= 4:
+        return None
+    return parents[4] / "tools" / "lotus-v2-reference"
 
 
 def work_of(bits):
@@ -94,7 +97,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
     def skip_test_if_missing_module(self):
         path = reference_path()
-        if not (path / "lotus_v2_reference" / "monetary.py").is_file():
+        if path is None or not (path / "lotus_v2_reference" / "monetary.py").is_file():
             raise SkipTest(f"reference model not found at {path}")
         sys.path.insert(0, str(path))
 
