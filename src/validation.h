@@ -204,6 +204,7 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
 lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
                                         const std::vector<Coin> &spent_coins);
 
+class CBlockUndo;
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.
     bool applies{false};
@@ -226,9 +227,11 @@ struct V2IssuanceResult {
  * block in block order, the coinbase first. A transaction that cannot be
  * priced makes the block invalid.
  *
- * known_parent supplies the parent state when the caller already holds it.
- * With require_fee_ancestor false, a missing byte-fee ancestor state disables
- * the byte-fee floor instead of failing.
+ * known_parent supplies the parent state when the caller already holds it,
+ * and known_fee_ancestor the state that prices the block's byte fees.
+ * With require_fee_ancestor false, a missing byte-fee ancestor state leaves
+ * the byte-fee floor open instead of failing; the caller must see that the
+ * block is checked again once that state is held.
  */
 V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
@@ -236,7 +239,21 @@ V2IssuanceResult CheckV2BlockIssuance(
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
     const std::vector<std::optional<uint64_t>> &tx_linear_costs,
     size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms,
-    bool require_fee_ancestor);
+    bool require_fee_ancestor,
+    const lotus::v2::MonetaryState *known_fee_ancestor = nullptr);
+/**
+ * The same check of a block already accepted, from the block and its undo
+ * data: the coins each transaction spent and the coins the block swept.
+ *
+ * A node that joins from a snapshot accepts the blocks around its pivot
+ * before it holds the state that prices their byte fees. When its backwards
+ * verification authenticates that state it passes it here as
+ * known_fee_ancestor, and the byte-fee floor left open is checked.
+ */
+V2IssuanceResult CheckV2BlockIssuanceFromUndo(
+    const CBlock &block, const CBlockIndex *pindexPrev,
+    const CBlockUndo &blockundo,
+    const lotus::v2::MonetaryState *known_fee_ancestor);
 
 bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
