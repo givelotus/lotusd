@@ -249,6 +249,60 @@ void InvalidVmAndContext() {
     RejectWithoutMutation(fixture.tx, profile, fixture.view, fixture.chain);
 }
 
+// A coin locked by a script that uses COND_BREAK (0x6d) is spent by running
+// that script. When 0x6d was unassigned the script succeeded without running,
+// so any witness could take the coin.
+void CondBreakLockIsEnforced() {
+    auto spend = [](const std::vector<uint8_t> &lock,
+                    const std::vector<std::vector<uint8_t>> &arguments) {
+        Fixture fixture;
+        fixture.view.begin()->second.output.branches = {BranchLeaf(lock)};
+        fixture.tx.inputs[0].witnesses = {BranchWitness{lock, {}, arguments}};
+        OrdinaryCandidateEffects effects;
+        std::string error;
+        const bool accepted =
+            ApplyOrdinaryCandidate(fixture.tx, Profile(), fixture.chain,
+                                   fixture.view, effects, error);
+        if (accepted) return std::string{};
+        CHECK(!error.empty());
+        return error;
+    };
+    std::vector<uint8_t> one(16);
+    one[0] = 1;
+    // ONE ONE COND_BREAK outside a loop, and a loop whose taken COND_BREAK
+    // leaves two extra items: neither can be satisfied by any witness.
+    const std::vector<uint8_t> outside{0x4e, 0x4e, 0x6d};
+    const std::vector<uint8_t> unclean{0x4e, 0x69, 0x7a, 0x4e,
+                                       0x4e, 0x6d, 0x6a, 0x4e};
+    for (const auto &arguments :
+         {std::vector<std::vector<uint8_t>>{},
+          std::vector<std::vector<uint8_t>>{one},
+          std::vector<std::vector<uint8_t>>{one, one},
+          std::vector<std::vector<uint8_t>>{{0xde, 0xad}}}) {
+        CHECK(spend(outside, arguments).starts_with(
+            "witness VM invalid/unsupported: "));
+        CHECK(spend(unclean, arguments).starts_with(
+            "witness VM invalid/unsupported: "));
+    }
+    CHECK(spend(outside, {}) ==
+          "witness VM invalid/unsupported: COND_BREAK depth");
+    // A lock that opens only for a true argument: one loop iteration drops
+    // the index, leaves the loop if the argument is N(1), and otherwise
+    // reaches RETURN.
+    const std::vector<uint8_t> gated{0x4e, 0x69, 0x79, 0x4e,
+                                     0x6d, 0x66, 0x6a, 0x4e};
+    CHECK(spend(gated, {one}).empty());
+    CHECK(spend(gated, {std::vector<uint8_t>(16)}) ==
+          "witness VM invalid/unsupported: RETURN");
+    CHECK(spend(gated, {}) ==
+          "witness VM invalid/unsupported: stack underflow");
+    CHECK(spend(gated, {{0x01}}) ==
+          "witness VM invalid/unsupported: operand is not N");
+    // A script with a byte that is still unassigned does succeed unrun,
+    // which is what the 0x6d scripts used to do.
+    CHECK(spend({0x4e, 0x4e, 0x6e}, {{0xde, 0xad}}).empty());
+}
+
 void WideNativeAggregates() {
     Fixture fixture;
     const uint64_t max = UINT64_MAX;
@@ -513,6 +567,7 @@ int main() {
     ValidMintAndAccounting();
     InvalidAccountingAndCoverage();
     InvalidVmAndContext();
+    CondBreakLockIsEnforced();
     WideNativeAggregates();
     CompilerMintAndTransfer();
     std::cout << "V2 ordinary candidate checks and atomic application pass\n";
