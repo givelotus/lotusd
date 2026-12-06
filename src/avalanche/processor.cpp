@@ -1056,9 +1056,16 @@ bool Processor::isQuorumEstablished() const NO_THREAD_SAFETY_ANALYSIS {
 
     if (minQuorumSupplyPermille > 0) {
         const BlockHash tipHash = WITH_LOCK(cs_activeTipHash, return m_activeTipHash);
-        const uint64_t supply = GetV2BlockCirculatingSupply(tipHash);
-        if (supply > 0 && uint64_t(std::max<int64_t>(0, quorum.totalStakedSatoshis)) * 1000 <
-                              supply * minQuorumSupplyPermille) return false;
+        // Both products are taken in 128 bits: the supply can pass 2^64
+        // atoms, and either side times a thousand would overflow 64 bits
+        // long before that.
+        const V2Supply supply = GetV2BlockCirculatingSupply(tipHash);
+        const V2Supply staked =
+            uint64_t(std::max<int64_t>(0, quorum.totalStakedSatoshis));
+        if (supply > 0 &&
+            staked * 1000 < supply * V2Supply(minQuorumSupplyPermille)) {
+            return false;
+        }
     }
 
     quorumIsEstablished.store(true);

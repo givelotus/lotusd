@@ -280,9 +280,16 @@ void RecordV2BlockState(const CBlock &block,
                         uint64_t nHeight,
                         uint64_t nParentMtp,
                         bool allow_uncommitted_state_root);
-uint64_t GetV2BlockCirculatingSupply(const BlockHash &blockHash);
+/**
+ * Native atoms held by the unspent coins of a block's state: the sum of the
+ * values of its non-token coins. The supply can pass 2^64 atoms, so the sum
+ * is 128 bits wide. It is not part of any commitment and is not stored; it is
+ * rebuilt from the coins.
+ */
+using V2Supply = unsigned __int128;
+V2Supply GetV2BlockCirculatingSupply(const BlockHash &blockHash);
 void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
-                                        uint64_t circulating_supply);
+                                        V2Supply circulating_supply);
 uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
                                     const lotus::v2::Hash &subtree_a_root);
 uint256 ComputeV2StateRootFromOverlay(
