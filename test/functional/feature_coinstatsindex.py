@@ -19,6 +19,7 @@ from test_framework.wallet import MiniWallet, getnewdestination
 
 
 class CoinStatsIndexTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 2
     supports_cli = False
