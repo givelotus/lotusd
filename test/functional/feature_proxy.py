@@ -72,6 +72,10 @@ ONION_UNIX_IDX = 5
 class ProxyTest(BitcoinTestFramework):
     num_nodes = 6
     setup_clean_chain = True
+    # The nodes are not connected to each other: a Lotus node dials every
+    # peer over WebSocket through its name proxy, local test nodes included,
+    # and those dials would be mixed in with the ones this test inspects.
+    topology = "none"
 
     def setup_nodes(self):
         self.have_ipv6 = test_ipv6_local()
@@ -419,10 +423,14 @@ class ProxyTest(BitcoinTestFramework):
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info(
-            "Test passing -onlynet=onion without -proxy or -onion but with -listenonion=1 is ok"
+            "Test passing -listenonion=1 is refused: there is no raw P2P listener"
         )
-        self.start_node(1, extra_args=["-onlynet=onion", "-listenonion=1"])
-        self.stop_node(1)
+        self.nodes[1].extra_args = ["-onlynet=onion", "-listenonion=1"]
+        msg = (
+            "Error: -listenonion creates a Tor onion service for plain P2P, so it "
+            "cannot be used with -p2prawlisten=0"
+        )
+        self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info(
             "Test passing unknown network to -onlynet raises expected init error"
