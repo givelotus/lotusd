@@ -9872,6 +9872,17 @@ bool IsBlockMutated(const CBlock &block) {
         return true;
     }
 
+    // The transaction root is the same for any order of the transactions
+    // after the coinbase, and only the canonical order is valid: another
+    // order is a mutation of the same block.
+    for (size_t i = 2; i < block.vtx.size(); ++i) {
+        if (!(block.vtx[i - 1]->GetId() < block.vtx[i]->GetId())) {
+            LogPrintLevel(BCLog::VALIDATION, BCLog::Level::Debug,
+                          "Block mutated: transactions out of order\n");
+            return true;
+        }
+    }
+
     if (block.vtx.empty() || !block.vtx[0]->IsCoinBase()) {
         // Consider the block mutated if any transaction is 64 bytes in size
         // (see 3.1 in "Weaknesses in Bitcoin’s Merkle Root Construction":
@@ -10026,8 +10037,12 @@ static bool ContextualCheckBlock(const CBlock &block,
                                                tx.GetId().ToString()));
             }
 
+            // The transaction root commits to the set of transactions, not
+            // to their order, so anyone can reorder a valid block's
+            // transactions without changing its hash. That makes this copy
+            // of the block unusable, not the block the header names.
             return state.Invalid(
-                BlockValidationResult::BLOCK_CONSENSUS, "tx-ordering",
+                BlockValidationResult::BLOCK_MUTATED, "tx-ordering",
                 strprintf("Transaction order is invalid (%s < %s)",
                           tx.GetId().ToString(),
                           prevTx->GetId().ToString()));
