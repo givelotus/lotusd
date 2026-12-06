@@ -58,6 +58,7 @@ TIME_RANGE_END = TIME_GENESIS_BLOCK + HEIGHT * TIME_RANGE_STEP
 
 
 class BlockchainTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
     supports_cli = False

@@ -16,6 +16,7 @@ def descriptors(out):
 
 
 class ScantxoutsetTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
 
     def sendtodestination(self, destination, amount):

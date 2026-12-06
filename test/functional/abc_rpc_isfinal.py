@@ -22,6 +22,7 @@ QUORUM_NODE_COUNT = 16
 
 
 class AvalancheIsFinalTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
     extra_args = [
