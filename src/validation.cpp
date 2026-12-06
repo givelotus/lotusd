@@ -5333,11 +5333,9 @@ bool Chainstate::PeelFastSyncBlock(
                 return false;
             }
             issuance_txs.push_back(V2OrdinaryAccounting(tx, txfee));
+            // No range check: MAX_MONEY limits one transaction's totals,
+            // not a block's (see the note in ConnectBlock).
             nFees += txfee;
-            if (!MoneyRange(nFees)) {
-                err_out = "Accumulated fee out of range in peeled block";
-                return false;
-            }
 
             prevheights.resize(tx.vin.size());
             for (size_t j = 0; j < tx.vin.size(); ++j) {
@@ -7196,12 +7194,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             nFees += txfee;
         }
 
-        if (!MoneyRange(nFees)) {
-            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                          "bad-txns-accumulated-fee-outofrange",
-                          "accumulated fee in the block out of range");
-            break;
-        }
+        // The fees of a block are not limited by MAX_MONEY: that limit is
+        // on the totals of one transaction. The launch issuance rules sum
+        // the fees in a wide integer (CheckV2BlockIssuance). nFees is an
+        // Amount, whose sums stay pinned at 2^63 - 1 atoms instead of
+        // wrapping. It is compared only with amounts of at most MAX_MONEY
+        // (a coinbase's outputs, the cleaning bounty), so a pinned total
+        // decides every such comparison as the true total would.
 
         // Check that transaction is BIP68 final. BIP68 lock checks (as
         // opposed to nLockTime checks) must be in ConnectBlock because they
