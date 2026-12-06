@@ -11,6 +11,7 @@ from test_framework.util import assert_equal
 
 
 class UTXOSetHashTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
     setup_clean_chain = True
 

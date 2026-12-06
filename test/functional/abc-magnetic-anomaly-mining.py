@@ -14,6 +14,7 @@ from test_framework.test_framework import BitcoinTestFramework
 
 
 class CTORMiningTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     def set_test_params(self):
         # Setup two nodes so we can getblocktemplate
         # it errors out if it is not connected to other nodes

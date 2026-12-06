@@ -41,6 +41,7 @@ def filter_output_indices_by_value(vouts, value):
 
 
 class RESTTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 2
     extra_args = [["-rest", "-blockfilterindex=1"], []]

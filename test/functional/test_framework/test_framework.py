@@ -27,6 +27,7 @@ from . import coverage, p2p, timeline
 from .address import ADDRESS_ECREG_P2SH_OP_TRUE, ADDRESS_ECREG_UNSPENDABLE
 from .authproxy import JSONRPCException
 from .avatools import get_proof_ids
+from .currency import select_legacy_xec_amounts
 from .messages import XEC
 from .p2p import NetworkThread
 from .test_node import TestNode
@@ -218,6 +219,12 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     # A long test that test_runner.py runs only with --extended, or when it is
     # named on the command line: True, or the names of the extended variants.
     extended: Union[bool, AbstractSet[str]] = False
+    # A test inherited from eCash that states its RPC amounts in XEC (100
+    # atoms) rather than XPI (1,000,000 atoms). Its nodes run with -ecash=1,
+    # which lotusd accepts on regtest only, and the framework's unit constants
+    # (XEC, DEFAULT_FEE) take their eCash values. Tests written for Lotus leave
+    # this unset.
+    legacy_xec_amounts: bool = False
 
     def __init__(self, argv=None):
         """Sets test framework defaults. Do not override this method. Instead, override the set_test_params() method
@@ -255,6 +262,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         if "extra_args" not in vars(self) and hasattr(type(self), "extra_args"):
             self.extra_args = [list(args) for args in type(self).extra_args]
         self.set_test_params()
+        if self.legacy_xec_amounts:
+            assert_equal(self.chain, "regtest")
+            select_legacy_xec_amounts()
         assert self.wallet_names is None or len(self.wallet_names) <= self.num_nodes
         if self.options.timeout_factor == 0:
             self.options.timeout_factor = 99999

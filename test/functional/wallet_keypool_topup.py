@@ -19,6 +19,7 @@ from test_framework.util import assert_equal
 
 
 class KeypoolRestoreTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     setup_clean_chain = True

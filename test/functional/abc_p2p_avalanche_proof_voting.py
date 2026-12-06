@@ -37,6 +37,7 @@ AVALANCHE_INVALID_AVAPROOFS_INTERVAL = 60 * 60
 
 
 class AvalancheProofVotingTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
     avaproof_stake_utxo_confirmations = 1
