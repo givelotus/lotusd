@@ -774,20 +774,18 @@ class SizePass {
                 i = ins.peer;
                 previous = nullptr;
             } else {
-                if (op == 0x6b) {
-                    // Pops N(depth) then Boolean(cond). A true condition
-                    // exits (recorded per depth below); a false one falls
-                    // through, so the sequence continues after BREAK.
+                if (op == 0x6b || op == 0x6d) {
+                    // BREAK pops N(depth) and always exits, so nothing
+                    // after it in this sequence is reachable. COND_BREAK
+                    // also pops Boolean(cond) beneath the depth and falls
+                    // through when it is false. Either way the exit state
+                    // is recorded for every depth the instruction can name.
+                    const size_t popped = op == 0x6b ? 1 : 2;
                     SizeState after = starting;
-                    size_t depth_bound = limit, cond_bound = limit;
-                    if (after.known && after.main.size() >= 2) {
-                        depth_bound = after.main.back();
-                        after.main.pop_back();
-                        cond_bound = after.main.back();
-                        after.main.pop_back();
-                    } else {
+                    if (after.known && after.main.size() >= popped)
+                        after.main.resize(after.main.size() - popped);
+                    else
                         after = UnknownSizes();
-                    }
                     const auto literal = LiteralValue(previous);
                     const bool only_one =
                         literal && *literal == 1 && !entries.empty();
@@ -800,10 +798,23 @@ class SizePass {
                         out.exits[depth] =
                             MergeSizes(out.exits[depth], exit_state);
                     }
-                    const std::array<size_t, 2> operands{depth_bound,
-                                                         cond_bound};
-                    part = OpCost(op, operands, {}, schedule);
-                    if (out.state) out.state = after;
+                    // The depth is charged as one 16-byte numeric whenever
+                    // the stack shape is known, as the reference model does.
+                    const size_t depth_bound = starting.known ? 16 : limit;
+                    if (op == 0x6b) {
+                        const std::array<size_t, 1> operand{depth_bound};
+                        part = OpCost(op, operand, {}, schedule);
+                        out.state = std::nullopt;
+                    } else {
+                        const size_t cond_bound =
+                            starting.known && starting.main.size() >= 2
+                                ? starting.main[starting.main.size() - 2]
+                                : limit;
+                        const std::array<size_t, 2> operands{depth_bound,
+                                                             cond_bound};
+                        part = OpCost(op, operands, {}, schedule);
+                        if (out.state) out.state = after;
+                    }
                 } else if (op == 0x65) {
                     SizeState after = starting;
                     const size_t bound = after.known && !after.main.empty()
