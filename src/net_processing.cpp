@@ -6398,6 +6398,14 @@ bool PeerManagerImpl::RequestSealedHeaderBlock(CNode &pfrom,
     if (!state) {
         return false;
     }
+    // As for an unsolicited compact block: only near our tip, where the
+    // block can connect once it arrives. The block downloader fetches
+    // anything else in order, the header being known now.
+    if (!CanDirectFetch() ||
+        pindex.nHeight > m_chainman.ActiveChain().Height() + 2 ||
+        pindex.nChainWork < m_chainman.MinimumChainWork()) {
+        return false;
+    }
     const BlockHash &hash{pindex.GetBlockHash()};
     size_t in_flight{0};
     for (auto range = mapBlocksInFlight.equal_range(hash);
