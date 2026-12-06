@@ -29,12 +29,12 @@ class P2PIgnoreInv(P2PInterface):
         # The node will send us invs for other blocks. Ignore them.
         pass
 
-    def on_addr(self, message):
+    def on_addrv2(self, message):
         self.firstAddrnServices = message.addrs[0].nServices
 
     def wait_for_addr(self, timeout=5):
         def test_function():
-            return self.last_message.get("addr")
+            return self.last_message.get("addrv2")
 
         self.wait_until(test_function, timeout=timeout)
 
@@ -47,7 +47,18 @@ class P2PIgnoreInv(P2PInterface):
 class NodeNetworkLimitedTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 3
-    extra_args = [["-prune=550", "-addrmantest", "-defersnapsynctree=0"], [], []]
+    # Lotus advertises itself by the name of its WebSocket endpoint only
+    # (eCash's -addrmantest advertises a loopback raw P2P address).
+    extra_args = [
+        [
+            "-prune=550",
+            "-discover=1",
+            "-externaldomain=node0.example.com",
+            "-defersnapsynctree=0",
+        ],
+        [],
+        [],
+    ]
 
     def disconnect_all(self):
         self.disconnect_nodes(0, 1)
@@ -94,7 +105,8 @@ class NodeNetworkLimitedTest(BitcoinTestFramework):
 
         self.log.info("Check local address relay, do a fresh connection.")
         self.nodes[0].disconnect_p2ps()
-        node1 = self.nodes[0].add_p2p_connection(P2PIgnoreInv())
+        # A name only fits in an addrv2 message.
+        node1 = self.nodes[0].add_p2p_connection(P2PIgnoreInv(support_addrv2=True))
         node1.send_without_ping(msg_verack())
 
         node1.wait_for_addr()
