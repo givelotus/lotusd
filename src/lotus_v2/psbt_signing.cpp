@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 #include "psbt_signing.h"
+#include "block_cost.h"
 
 #include "address.h"
 
@@ -154,11 +155,27 @@ namespace {
         const __uint128_t token_floor =
             __uint128_t{2} * context.profile.dust_limit * token_outputs;
         if (context.indexed_fee) {
+            // Price the transaction as it will be when signed: the
+            // placeholder signatures above have their final sizes, and the
+            // static script charges do not depend on their bytes.
+            VmCostUnits invocation = 0;
+            uint64_t linear = 0;
+            try {
+                if (!TransactionStaticInvocationCost(
+                        projected, context.profile.transaction,
+                        prepared.resolved, context.profile.vm,
+                        context.profile.vm_cost, SCHEDULED_LEGACY_INPUT_CHARGE,
+                        invocation, error))
+                    return false;
+                linear = ScheduledTransactionLinearCost(
+                    projected, context.profile.transaction, prepared.resolved,
+                    invocation, ApprovedCostSchedule);
+            } catch (const std::invalid_argument &failure) {
+                return Fail(error, failure.what());
+            }
             // The indexed fee already includes the byte fee and token burn.
             if (prepared.review.native_fee <
-                context.indexed_fee(projected.inputs.size(),
-                                    projected.outputs.size(), token_outputs,
-                                    wire.size())) {
+                context.indexed_fee(linear, token_outputs, wire.size())) {
                 return Fail(error,
                             "native PSBT fee is below the indexed fee floor");
             }
