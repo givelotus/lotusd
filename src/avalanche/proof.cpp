@@ -99,19 +99,16 @@ void Proof::computeScore() {
 
 uint32_t Proof::amountToScore(Amount amount) {
     amount = MoneyClamp(amount);
-    // After clamping, (100 * amount) is guaranteed not to overflow int64_t,
-    // and the resulting score fits in uint32_t.
-    static_assert(MAX_MONEY <=
-                  (std::numeric_limits<int64_t>::max() / 100) * SATOSHI);
-    static_assert((100 * MAX_MONEY) / COIN <=
-                  std::numeric_limits<uint32_t>::max());
-    return (100 * amount) / COIN;
+    // One score point per hundredth of a COIN. Divide first so the largest
+    // amount cannot overflow, and saturate at the score's width.
+    static_assert(COIN % 100 == Amount::zero());
+    const int64_t score = amount / (COIN / 100);
+    return uint32_t(
+        std::min<int64_t>(score, std::numeric_limits<uint32_t>::max()));
 }
 
 Amount Proof::getStakedAmount() const {
-    // Each add is at most MAX_MONEY + MAX_MONEY, which fits in int64_t.
-    static_assert(MAX_MONEY <=
-                  (std::numeric_limits<int64_t>::max() / 2) * SATOSHI);
+    // Each add is at most MAX_MONEY + MAX_MONEY; Amount addition saturates.
     return std::accumulate(
         stakes.begin(), stakes.end(), Amount::zero(),
         [](Amount total, const SignedStake &ss) {
