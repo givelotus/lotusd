@@ -625,7 +625,7 @@ def run_tests(
         # pgrep exits with code zero when one or more matching processes found
         if (
             subprocess.run(
-                ["pgrep", "-x", "bitcoind"], stdout=subprocess.DEVNULL
+                ["pgrep", "-x", "lotusd"], stdout=subprocess.DEVNULL
             ).returncode
             == 0
         ):

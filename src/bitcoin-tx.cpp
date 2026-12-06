@@ -146,10 +146,10 @@ static int AppInitRawTx(int argc, char *argv[]) {
         } else {
             strUsage +=
                 "\n"
-                "Usage:  lotus-tx [options] <hex-tx> [commands]  Update "
-                "hex-encoded bitcoin transaction\n"
-                "or:     lotus-tx [options] -create [commands]   Create "
-                "hex-encoded bitcoin transaction\n"
+                "Usage:  lotus-tx [options] <hex-tx> [commands]    Update "
+                "hex-encoded transaction\n"
+                "or:     lotus-tx [options] -create [commands]     Create "
+                "hex-encoded transaction\n"
                 "\n";
             strUsage += gArgs.GetHelpMessage();
         }

@@ -33,7 +33,7 @@ class StartupIdentityLoggingTest(BitcoinTestFramework):
         )
         assert_equal(
             identity["message"],
-            f"{identity['client_name']} version {identity['client_version']} for the eCash network",
+            f"{identity['client_name']} version {identity['client_version']} for the Lotus network",
         )
         completed = events["block_index_startup_completed"]
         elapsed = completed["elapsed_milliseconds"]
