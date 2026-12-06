@@ -38,7 +38,7 @@ class WebTransportLimitsTest(BitcoinTestFramework):
     def setup_network(self):
         self.add_nodes(self.num_nodes, self.extra_args)
         for node in self.nodes[1:]:
-            config = Path(node.datadir) / "bitcoin.conf"
+            config = Path(node.datadir) / "ecashd.conf"
             config.write_text(
                 "\n".join(
                     line
