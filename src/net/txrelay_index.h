@@ -44,6 +44,7 @@ namespace txrelay {
 enum Feature : uint64_t {
     TXRELAY_INVSHORT = 1 << 0,
     TXRELAY_RECON = 1 << 1,
+    TXRELAY_SNOWSTORM = 1 << 16,
 };
 /** Version of the sendinvshort message we send */
 static constexpr uint32_t SENDINVSHORT_VERSION{1};
