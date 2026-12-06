@@ -325,8 +325,20 @@ enum class ConservationFailure {
 // their own reasons instead).
 const char *ConservationFailureName(ConservationFailure failure);
 
+// C16a: within one transaction the amounts of one asset (native value, or
+// one token id) spent by its inputs may total at most 2^62 atoms, and so may
+// the amounts of that asset in its outputs, burns and minted amounts
+// included. Conservation compares these two totals per asset; with each of
+// them at most 2^62 the comparison and their difference fit a signed 64-bit
+// integer on every implementation. The limit is per transaction and per
+// asset. Totals over a block or over the chain (fees of a block, supply) are
+// not limited by it and are held in wider integers.
+inline constexpr __uint128_t MAX_ASSET_TOTAL_ATOMS = __uint128_t{1} << 62;
+
 // Native conservation: one counter per transaction. Inputs add, outputs
 // (including burns) subtract; the remainder is the fee and must be >= 0.
+// AddInput and AddOutput return false when the total would pass
+// MAX_ASSET_TOTAL_ATOMS, and leave it unchanged.
 class NativeConservation final : public DeferredAccumulator {
 public:
     bool AddInput(__uint128_t value);
@@ -347,6 +359,8 @@ private:
 // (including burns) subtract. Final: every token whose outputs exceed its
 // inputs (a positive delta) is matched by exactly one mint input for that
 // token, and every mint input names a token with a positive delta.
+// AddInput and AddOutput return false when that token's total would pass
+// MAX_ASSET_TOTAL_ATOMS, and leave it unchanged.
 class TokenConservation final : public DeferredAccumulator {
 public:
     struct Totals {
