@@ -12,6 +12,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class WalletHDTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     setup_clean_chain = True

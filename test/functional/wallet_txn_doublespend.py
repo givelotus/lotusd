@@ -10,6 +10,7 @@ from test_framework.util import assert_equal, find_output
 
 
 class TxnMallTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "mineblock": {"mine_block": True}}
 
     num_nodes = 3
