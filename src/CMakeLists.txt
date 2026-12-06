@@ -20,12 +20,12 @@ option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract te
 # snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
 option(BUILD_ZMQ "Activate the ZeroMQ functionalities" ON)
-option(BUILD_CLI "Build bitcoin-cli" ON)
-option(BUILD_TX "Build bitcoin-tx" ON)
+option(BUILD_CLI "Build ecash-cli" ON)
+option(BUILD_TX "Build ecash-tx" ON)
 option(BUILD_QT "Build bitcoin-qt" ON)
 option(BUILD_SEEDER "Build bitcoin-seeder" ON)
 option(BUILD_LIBBITCOINCONSENSUS "Build the bitcoinconsenus shared library" ON)
-option(BUILD_CHAINSTATE "Build bitcoin-chainstate" OFF)
+option(BUILD_CHAINSTATE "Build ecash-chainstate" OFF)
 option(BUILD_IGUANA "Activate the Iguana debugger" ON)
 option(ENABLE_BIP70 "Enable BIP70 (payment protocol) support in GUI" ON)
 option(ENABLE_HARDENING "Harden the executables" ON)
@@ -887,19 +887,19 @@ if(BUILD_WALLET)
 	add_subdirectory(wallet)
 	target_link_libraries(server wallet)
 
-	# bitcoin-wallet
-	add_executable(bitcoin-wallet bitcoin-wallet.cpp)
-	generate_windows_version_info(bitcoin-wallet
+	# ecash-wallet
+	add_executable(ecash-wallet bitcoin-wallet.cpp)
+	generate_windows_version_info(ecash-wallet
 		DESCRIPTION "CLI tool for ${PACKAGE_NAME} wallets"
 	)
 
-	target_link_libraries(bitcoin-wallet wallet-tool common util)
+	target_link_libraries(ecash-wallet wallet-tool common util)
 
-	add_to_symbols_check(bitcoin-wallet)
-	add_to_security_check(bitcoin-wallet)
+	add_to_symbols_check(ecash-wallet)
+	add_to_security_check(ecash-wallet)
 
-	install_target(bitcoin-wallet)
-	install_manpages(bitcoin-wallet)
+	install_target(ecash-wallet)
+	install_manpages(ecash-wallet)
 else()
 	target_sources(server PRIVATE dummywallet.cpp)
 endif()
@@ -923,39 +923,39 @@ if(BUILD_SEEDER)
 	add_subdirectory(seeder)
 endif()
 
-# bitcoin-cli
+# ecash-cli
 if(BUILD_CLI)
-	add_executable(bitcoin-cli bitcoin-cli.cpp)
-	generate_windows_version_info(bitcoin-cli
+	add_executable(ecash-cli bitcoin-cli.cpp)
+	generate_windows_version_info(ecash-cli
 		DESCRIPTION "JSON-RPC client for ${PACKAGE_NAME}"
 	)
 
-	target_link_libraries(bitcoin-cli common rpcclient)
+	target_link_libraries(ecash-cli common rpcclient)
 
-	add_to_symbols_check(bitcoin-cli)
-	add_to_security_check(bitcoin-cli)
+	add_to_symbols_check(ecash-cli)
+	add_to_security_check(ecash-cli)
 
-	install_target(bitcoin-cli)
-	install_manpages(bitcoin-cli)
+	install_target(ecash-cli)
+	install_manpages(ecash-cli)
 endif()
 
-# bitcoin-tx
+# ecash-tx
 if(BUILD_TX)
-	add_executable(bitcoin-tx bitcoin-tx.cpp)
-	generate_windows_version_info(bitcoin-tx
-		DESCRIPTION "CLI Bitcoin transaction editor utility"
+	add_executable(ecash-tx bitcoin-tx.cpp)
+	generate_windows_version_info(ecash-tx
+		DESCRIPTION "CLI transaction editor utility for ${PACKAGE_NAME}"
 	)
 
-	target_link_libraries(bitcoin-tx bitcoinconsensus)
+	target_link_libraries(ecash-tx bitcoinconsensus)
 
-	add_to_symbols_check(bitcoin-tx)
-	add_to_security_check(bitcoin-tx)
+	add_to_symbols_check(ecash-tx)
+	add_to_security_check(ecash-tx)
 
-	install_target(bitcoin-tx)
-	install_manpages(bitcoin-tx)
+	install_target(ecash-tx)
+	install_manpages(ecash-tx)
 endif()
 
-# bitcoin-chainstate
+# ecash-chainstate
 if(BUILD_CHAINSTATE)
 	# TODO: libbitcoinkernel is a work in progress consensus engine library, as more
 	#       and more modules are decoupled from the consensus engine, this list will
@@ -1124,29 +1124,29 @@ if(BUILD_CHAINSTATE)
 		link_windows_dependencies(bitcoinkernel)
 	endif()
 
-	add_executable(bitcoin-chainstate bitcoin-chainstate.cpp)
+	add_executable(ecash-chainstate bitcoin-chainstate.cpp)
 
-	target_link_libraries(bitcoin-chainstate bitcoinkernel)
+	target_link_libraries(ecash-chainstate bitcoinkernel)
 
-	generate_windows_version_info(bitcoin-chainstate
+	generate_windows_version_info(ecash-chainstate
 		DESCRIPTION "CLI Datadir information utility (experimental)"
 	)
 
-	add_to_symbols_check(bitcoin-chainstate)
-	add_to_security_check(bitcoin-chainstate)
+	add_to_symbols_check(ecash-chainstate)
+	add_to_security_check(ecash-chainstate)
 endif()
 
-# bitcoind
-add_executable(bitcoind bitcoind.cpp)
-target_link_libraries(bitcoind server)
-generate_windows_version_info(bitcoind
-	DESCRIPTION "Bitcoin node with a JSON-RPC server"
+# ecashd
+add_executable(ecashd bitcoind.cpp)
+target_link_libraries(ecashd server)
+generate_windows_version_info(ecashd
+	DESCRIPTION "eCash node with a JSON-RPC server"
 )
-add_to_symbols_check(bitcoind)
-add_to_security_check(bitcoind)
+add_to_symbols_check(ecashd)
+add_to_security_check(ecashd)
 
-install_target(bitcoind)
-install_manpages(bitcoind)
+install_target(ecashd)
+install_manpages(ecashd)
 
 # Bitcoin-qt
 if(BUILD_QT)
