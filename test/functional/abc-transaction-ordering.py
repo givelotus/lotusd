@@ -172,7 +172,9 @@ class TransactionOrderingTest(BitcoinTestFramework):
             [block(5557, out[17], tx_count=16)],
             node,
             success=False,
-            reject_reason="tx-ordering",
+            # The transaction root is the same for any order, so this is a
+            # mutated copy of a block rather than an invalid block.
+            reject_reason="Block mutated: transactions out of order",
         )
 
         # Rewind bad block.
