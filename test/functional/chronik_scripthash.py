@@ -135,7 +135,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                         ),
                         block_height=0,
                         is_coinbase=True,
-                        sats=50_000_000 * XEC,
+                        sats=5000 * XEC,
                         is_final=False,
                     )
                 ],
@@ -437,6 +437,12 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         self.log.info("Uncompressed P2PK with an invalid pubkey")
         # Same x and same parity of y as the genesis pubkey, but invalid
         pk = bytes.fromhex(GENESIS_CB_PK)
+        # The Lotus genesis output is a native leaf rather than this P2PK
+        # script, so pay the valid key once: its history must stay apart from
+        # the invalid key's.
+        self.valid_pk_txid, _ = self.op_true_wallet.send_to(
+            from_node=self.node, scriptPubKey=CScript([pk, OP_CHECKSIG]), amount=1000
+        )
         self.invalid_pk = pk[:-1] + bytes([pk[-1] ^ 0x02])
         script = CScript([self.invalid_pk, OP_CHECKSIG])
         self.invalid_pk_outpoint = self.op_true_wallet.send_to(
@@ -456,7 +462,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                 tx.txid
                 for tx in self.chronik.script("p2pk", GENESIS_CB_PK).history().ok().txs
             ],
-            [bytes.fromhex(GENESIS_CB_TXID)[::-1]],
+            [bytes.fromhex(self.valid_pk_txid)[::-1]],
         )
         script = CScript([self.invalid_pk, OP_CHECKSIG])
         txid, out_idx = self.invalid_pk_outpoint
@@ -478,6 +484,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                             ),
                             block_height=block_height,
                             sats=1000,
+                            is_legacy=True,
                         )
                     ],
                 ),

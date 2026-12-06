@@ -4,6 +4,7 @@
 """Test whether Chronik sends WebSocket messages correctly."""
 
 import time
+from decimal import Decimal
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.blocktools import create_block, create_coinbase
@@ -257,7 +258,10 @@ class ChronikWsTest(BitcoinTestFramework):
         assert_equal(ws.recv(), msg)
         assert_equal(ws_all.recv(), msg)
 
-        conflicting_tx = wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=1000)
+        # 100,000 atoms per kB
+        conflicting_tx = wallet.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.1")
+        )
 
         now += 101
         node.setmocktime(now)
@@ -442,11 +446,15 @@ class ChronikWsTest(BitcoinTestFramework):
 
         # Create a new tx that will be invalidated
         utxo = wallet.get_utxo()
-        tx2 = wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=1000)
+        tx2 = wallet.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.1")
+        )
         txid2 = tx2["txid"]
         chronik_sub_txid(ws, node, txid2)
 
-        tx3 = wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=2000)
+        tx3 = wallet.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.2")
+        )
         txid3 = tx3["txid"]
         chronik_sub_txid(ws, node, txid3)
 
