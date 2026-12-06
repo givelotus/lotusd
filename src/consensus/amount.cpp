@@ -10,6 +10,7 @@
 
 #include <tinyformat.h>
 
+#include <atomic>
 #include <charconv>
 
 using namespace std::string_view_literals;
@@ -19,8 +20,19 @@ using namespace std::string_view_literals;
 // XPI.
 static constexpr Currency XPI{1000000 * SATOSHI, SATOSHI, 6, "XPI"sv};
 
+// The denomination of the eCash tests this code base inherits. It is only a
+// way to state the same atoms in RPC requests and results, selected by -ecash
+// on regtest; no chain and no serialized amount depends on it.
+static constexpr Currency LEGACY_XEC{100 * SATOSHI, SATOSHI, 2, "XEC"sv};
+
+static std::atomic<const Currency *> g_currency{&XPI};
+
+void Currency::SelectLegacyXecForRegtest() {
+    g_currency.store(&LEGACY_XEC, std::memory_order_relaxed);
+}
+
 const Currency &Currency::get() {
-    return XPI;
+    return *g_currency.load(std::memory_order_relaxed);
 }
 
 std::string Amount::ToString() const {
