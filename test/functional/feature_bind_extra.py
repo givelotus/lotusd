@@ -18,7 +18,7 @@ class BindExtraTest(BitcoinTestFramework):
     # Avoid any -bind= on the command line. Force the framework to avoid
     # adding -bind=127.0.0.1.
     bind_to_localhost_only = False
-    num_nodes = 3
+    num_nodes = 2
 
     def setup_network(self):
         # Due to OS-specific network stats queries, we only run on Linux.
@@ -30,31 +30,26 @@ class BindExtraTest(BitcoinTestFramework):
 
         # Start custom ports by reusing unused p2p ports
         port = p2p_port(self.num_nodes)
+        self.onion_port = port
+        port += 1
 
         # Array of tuples [command line arguments, expected bind addresses].
         self.expected = []
 
-        # Node0, no normal -bind=... with -bind=...=onion, thus only the tor
-        # target.
-        self.expected.append(
-            [[f"-bind=127.0.0.1:{port}=onion"], [(loopback_ipv4, port)]],
-        )
-        port += 1
-
-        # Node1, both -bind=... and -bind=...=onion.
-        self.expected.append(
-            [
-                [f"-bind=127.0.0.1:{port}", f"-bind=127.0.0.1:{port + 1}=onion"],
-                [(loopback_ipv4, port), (loopback_ipv4, port + 1)],
-            ],
-        )
-        port += 2
-
-        # Node2, no -bind=...=onion, thus no extra port for Tor target.
+        # Node0, single explicit -bind=...
         self.expected.append(
             [[f"-bind=127.0.0.1:{port}"], [(loopback_ipv4, port)]],
         )
         port += 1
+
+        # Node1, multiple explicit -bind=... addresses
+        self.expected.append(
+            [
+                [f"-bind=127.0.0.1:{port}", f"-bind=127.0.0.1:{port + 1}"],
+                [(loopback_ipv4, port), (loopback_ipv4, port + 1)],
+            ],
+        )
+        port += 2
 
         self.extra_args = [e[0] for e in self.expected]
         self.setup_nodes()
@@ -73,6 +68,15 @@ class BindExtraTest(BitcoinTestFramework):
             # Remove RPC ports. They are not relevant for this test.
             binds = set(filter(lambda e: e[1] != rpc_port(i), binds))
             assert_equal(binds, set(expected_services))
+
+        # Lotus uses WebSocket-only peering (-p2prawlisten=0), so -bind=...=onion
+        # must be rejected at startup.
+        self.stop_node(0)
+        self.nodes[0].assert_start_raises_init_error(
+            extra_args=[f"-bind=127.0.0.1:{self.onion_port}=onion"],
+            expected_msg="cannot be used with -p2prawlisten=0",
+        )
+        self.start_node(0, extra_args=self.expected[0][0])
 
 
 if __name__ == "__main__":
