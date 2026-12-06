@@ -77,8 +77,8 @@ class HTTPMetricsTest(BitcoinTestFramework):
             assert name.startswith((NAMESPACE, "process_")), name
         samples.check_constant_labels(
             {
-                "client": "ecashd",
-                "network": "ecash-regtest",
+                "client": "lotusd",
+                "network": "lotus-regtest",
                 "region": "test-1",
                 "role": 'edge "a\\b"',
             }
