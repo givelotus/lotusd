@@ -2105,9 +2105,16 @@ static RPCHelpMan getblockmonetarystate() {
             "",
             {
                 {RPCResult::Type::NUM, "height", "The block height"},
-                {RPCResult::Type::STR_HEX, "record",
-                 "The encoded record. The state a block commits is this record "
-                 "followed by its 32-byte header history root"},
+                {RPCResult::Type::STR_HEX, "committed",
+                 "The bytes the block's state root commits for its monetary "
+                 "state: the core record followed by the header history root "
+                 "(132 bytes on a network that pays the moving-reference "
+                 "tail)"},
+                {RPCResult::Type::STR_HEX, "core",
+                 "The core record alone, without the header history root (100 "
+                 "bytes on such a network)"},
+                {RPCResult::Type::STR_HEX, "history_root",
+                 "The header history root the block commits with the record"},
                 {RPCResult::Type::STR, "bootstrap_reserve",
                  "Remaining bootstrap reserve in atoms"},
                 {RPCResult::Type::STR, "tail_subsidy",
@@ -2148,14 +2155,17 @@ static RPCHelpMan getblockmonetarystate() {
             }
             const lotus::v2::MonetaryProfile &profile =
                 lotus::v2::GetDefaultV2MonetaryProfile();
-            monetary.history_root = lotus::v2::Hash{};
+            const std::vector<uint8_t> committed =
+                lotus::v2::EncodeCommittedMonetaryState(monetary);
             const auto record = lotus::v2::EncodeMonetaryState(monetary);
             const uint64_t bootstrap = lotus::v2::BootstrapPayment(
                 profile, monetary.bootstrap_reserve);
             UniValue result(UniValue::VOBJ);
             result.pushKV("height", height);
-            result.pushKV("record", HexStr(Span<const uint8_t>(
-                                        record.data(), record.size())));
+            result.pushKV("committed", HexStr(committed));
+            result.pushKV("core", HexStr(Span<const uint8_t>(record.data(),
+                                                             record.size())));
+            result.pushKV("history_root", HexStr(monetary.history_root));
             result.pushKV(
                 "bootstrap_reserve",
                 lotus::v2::MonetaryInteger(
