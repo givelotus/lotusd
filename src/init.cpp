@@ -25,6 +25,7 @@
 #include <chainparamsbase.h>
 #include <clientversion.h>
 #include <common/args.h>
+#include <common/legacy_import.h>
 #include <common/messages.h>
 #include <config.h>
 #include <consensus/amount.h>
@@ -756,6 +757,12 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-datadir=<dir>", "Specify data directory",
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg(
+        "-importbitcoindatadir=<dir>",
+        "Safely import read-only configuration and block files from a legacy "
+        "Bitcoin ABC data directory on first run (default: enabled on first "
+        "run with default datadir on non-regtest networks, 0 to disable)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-dbbackend=<backend>",
         "Database storage backend to use for node and Chronik indexes "
@@ -3526,6 +3533,17 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     bool do_reindex{args.GetBoolArg("-reindex", false)};
     const bool do_reindex_chainstate{
         args.GetBoolArg("-reindex-chainstate", false)};
+
+    if (node.legacy_import) {
+        const auto import_result = common::ImportLegacyBitcoinBlocks(
+            args, *node.legacy_import, BaseParams().DataDir());
+        if (!import_result.ok) {
+            return InitError(Untranslated(import_result.error));
+        }
+        if (import_result.imported_blocks) {
+            do_reindex = true;
+        }
+    }
 
     node.fee_policy = std::make_unique<lotus::v2::FeePolicyWorker>(
         lotus::v2::GetGlobalFeeHysteresisController());

@@ -33,7 +33,8 @@
 #include <string>
 #include <variant>
 
-const char *const BITCOIN_CONF_FILENAME = "bitcoin.conf";
+const char *const BITCOIN_CONF_FILENAME = "ecashd.conf";
+const char *const LEGACY_BITCOIN_CONF_FILENAME = "bitcoin.conf";
 const char *const BITCOIN_SETTINGS_FILENAME = "settings.json";
 
 ArgsManager gArgs;
@@ -730,6 +731,31 @@ std::string HelpMessageOpt(const std::string &option,
 }
 
 fs::path GetDefaultDataDir() {
+    // Windows: C:\Users\Username\AppData\Roaming\Ecashd
+    // macOS: ~/Library/Application Support/Ecashd
+    // Unix-like: ~/.ecashd
+#ifdef WIN32
+    // Windows
+    return GetSpecialFolderPath(CSIDL_APPDATA) / "Ecashd";
+#else
+    fs::path pathRet;
+    char *pszHome = getenv("HOME");
+    if (pszHome == nullptr || strlen(pszHome) == 0) {
+        pathRet = fs::path("/");
+    } else {
+        pathRet = fs::path(pszHome);
+    }
+#ifdef MAC_OSX
+    // macOS
+    return pathRet / "Library/Application Support/Ecashd";
+#else
+    // Unix-like
+    return pathRet / ".ecashd";
+#endif
+#endif
+}
+
+fs::path GetLegacyBitcoinDataDir() {
     // Windows: C:\Users\Username\AppData\Roaming\Bitcoin
     // macOS: ~/Library/Application Support/Bitcoin
     // Unix-like: ~/.bitcoin

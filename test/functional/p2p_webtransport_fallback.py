@@ -49,7 +49,7 @@ class WebTransportFallbackTest(BitcoinTestFramework):
         ]
 
         self.add_nodes(self.num_nodes, self.extra_args)
-        config = Path(self.nodes[1].datadir) / "bitcoin.conf"
+        config = Path(self.nodes[1].datadir) / "ecashd.conf"
         config.write_text(
             "\n".join(
                 line for line in config.read_text().splitlines() if line != "connect=0"

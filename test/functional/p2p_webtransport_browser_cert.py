@@ -37,7 +37,7 @@ class WebTransportBrowserCertificateTest(BitcoinTestFramework):
             ["-p2pwebtransport=1", "-listen=0"],
         ]
         self.add_nodes(self.num_nodes, self.extra_args)
-        config = Path(self.nodes[1].datadir) / "bitcoin.conf"
+        config = Path(self.nodes[1].datadir) / "ecashd.conf"
         config.write_text(
             "\n".join(
                 line

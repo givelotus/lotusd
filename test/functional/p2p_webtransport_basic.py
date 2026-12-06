@@ -35,7 +35,7 @@ class WebTransportBasicTest(BitcoinTestFramework):
         self.add_nodes(self.num_nodes, self.extra_args)
         # The framework's clean config binds TCP loopback by default;
         # stock -listen=0 correctly rejects that combination.
-        config = Path(self.nodes[1].datadir) / "bitcoin.conf"
+        config = Path(self.nodes[1].datadir) / "ecashd.conf"
         config.write_text(
             "\n".join(
                 line

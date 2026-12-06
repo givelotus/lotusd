@@ -210,6 +210,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		headers_sync_chainwork_tests.cpp
 		httpserver_tests.cpp
 		i2p_tests.cpp
+		legacy_import_tests.cpp
 		interfaces_tests.cpp
 		inv_tests.cpp
 		key_io_tests.cpp
