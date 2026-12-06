@@ -46,6 +46,7 @@ class multidict(dict):
 
 # Create one-input, one-output, no-fee transaction:
 class RawTransactionsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 3
