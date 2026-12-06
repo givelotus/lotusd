@@ -1162,6 +1162,11 @@ namespace {
             executed_cost = RawAdd(executed_cost, delta);
         }
         VmCostUnits MerkleStepCost(Int selector) const {
+            if (cost_profile.approved_pricing)
+                return selector >= 0 && selector <= 3
+                           ? APPROVED_MERKLE_STEP[size_t(selector)]
+                           : *std::max_element(APPROVED_MERKLE_STEP.begin(),
+                                               APPROVED_MERKLE_STEP.end());
             const std::array<size_t, 1> tagged{96}, pair{64};
             const std::array<size_t, 1> digest{32};
             const std::array<VmCostUnits, 4> cost{
@@ -3147,6 +3152,108 @@ VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                        context, &cost_profile, &cost, batch_sigs);
     return {std::move(invocation), cost, cost, cost != 0};
 }
+VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
+    VmCostProfile c{};
+    c.approved_pricing = true;
+    c.max_invocation_cost = max_invocation_cost;
+    c.structural_byte_cost = 1;
+    // Dispatch, releasing the operands and copying the result.
+    for (auto &op : c.opcode) op = {1, 1, 1};
+    for (uint8_t op : {0x98, 0x99, 0x9a, 0x9b, 0x9e, 0x9f, 0xad, 0xae})
+        c.opcode[op] = {2, 20, 20}; // numeric, additive
+    for (uint8_t op : {0x9c, 0x9d, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa,
+                       0xab, 0xac, 0xaf})
+        c.opcode[op] = {2, 25, 1}; // numeric, comparing
+    c.opcode[0xeb] = {2, 0, 0, 1}; // ENFORCEOUTPUT, plus 1 per tx output
+    c.opcode[0x88] = {1, 0, 1};    // CAT
+    c.opcode[0x8a] = {2, 25, 4};   // NUM2BIN
+    c.opcode[0x8b] = {2, 17, 17};  // BIN2NUM
+    c.opcode[0x94] = {1, 11, 1};   // RAWLEFTBITSHIFT
+    c.opcode[0xa0] = {2, 7, 7};    // MUL (operands include the limb surcharge)
+    c.opcode[0xa1] = {2, 24, 24};  // DIV
+    c.opcode[0xa2] = {2, 24, 24};  // MOD
+    c.opcode[0xa3] = {2, 25, 25};  // MULPOW2
+    c.opcode[0xb0] = {2, 9, 9};    // ADDCARRY
+    c.opcode[0xb1] = {2, 9, 9};    // SUBCARRY
+    c.opcode[0xb2] = {2, 8, 8};    // MUL128_WIDE
+    c.opcode[0xb3] = {3, 175, 1};  // LOG
+    c.opcode[0xb4] = {4, 34, 1};   // SQRT
+    c.opcode[0xb8] = {3, 5, 0};    // SHA256
+    c.opcode[0xb9] = {4, 5, 0};    // HASH256
+    c.opcode[0xba] = {2, 11, 0};   // BLAKE3
+    c.opcode[0xbe] = {2, 14, 0};   // LEAFHASH
+    c.opcode[0xbf] = {3, 0, 0};    // NODEHASH
+    c.opcode[0xc2] = {4, 0, 1};    // SIGHASH
+    c.opcode[0xc3] = {2, 11, 0};   // STATEHASH
+    // One charge per signature check, key parsing and preimage included.
+    c.opcode[0xbb] = {uint64_t(APPROVED_SIG_BIP340), 0, 0}; // CHECKSIG
+    c.opcode[0xbc] = {uint64_t(APPROVED_SIG_BIP340), 0, 0}; // CHECKSIGVERIFY
+    // CHECKDATASIG and the Merkle opcodes are priced by selector; these
+    // entries only mark the opcodes as priced.
+    c.opcode[0xbd] = {uint64_t(APPROVED_SIG_ED25519), 0, 0};
+    c.opcode[0xc0] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
+    c.opcode[0xc1] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
+    return c;
+}
+bool TransactionStaticInvocationCost(const Transaction &tx,
+                                     const TxProfile &tx_profile,
+                                     const ResolvedCoins &resolved,
+                                     const VmProfile &profile,
+                                     const VmCostProfile &cost_profile,
+                                     VmCostUnits legacy_input_charge,
+                                     VmCostUnits &total, std::string &error) {
+    total = 0;
+    try {
+        if (tx.inputs.size() > UINT16_MAX || tx.outputs.size() > UINT16_MAX ||
+            resolved.size() != tx.inputs.size())
+            throw VmFailure("transaction count width");
+        CheckCostProfile(cost_profile, profile);
+        // Field sizes come from this transaction and its resolved coins, as
+        // they do when an invocation is charged with its context.
+        VmCostProfile cost = cost_profile;
+        const ChainId unused_chain{};
+        const VmExecutionContext context{tx,      tx_profile, unused_chain,
+                                         resolved, 0,          0,
+                                         std::nullopt};
+        ApplyDerivedFieldSizes(cost, context);
+        for (size_t i = 0; i < tx.inputs.size(); ++i) {
+            const Input &input = tx.inputs[i];
+            if (input.flags != 1 && input.flags != 3) continue;
+            if (input.flags == 1) {
+                if (!resolved[i]) throw VmFailure("unresolved coin");
+                if (resolved[i]->legacy_script) {
+                    total = CostAdd(total, legacy_input_charge, cost);
+                    continue;
+                }
+            }
+            for (const auto &witness : input.witnesses) {
+                if (witness.script.size() > profile.max_script_bytes ||
+                    witness.arguments.size() > profile.max_arguments)
+                    throw VmFailure("invocation framing limit");
+                std::vector<Instruction> code;
+                VmCostUnits charge = CostMul(witness.script.size(),
+                                             cost.structural_byte_cost, cost);
+                if (!Scan(witness.script, profile, code, false, false)) {
+                    Structure(code, profile);
+                    charge = CostAdd(
+                        charge,
+                        SizePass(code, profile, cost, witness.script.size(),
+                                 uint16_t(tx.inputs.size()),
+                                 uint16_t(tx.outputs.size()))
+                            .Charge(witness.arguments, input.flags == 3),
+                        cost);
+                }
+                if (charge > cost.max_invocation_cost)
+                    throw VmFailure("static cost cap exceeded");
+                total = CostAdd(total, charge, cost);
+            }
+        }
+        return true;
+    } catch (const std::exception &failure) {
+        error = failure.what();
+        return false;
+    }
+}
 VmOpcodeClass ClassifyVmOpcode(uint8_t op) {
     if (op == VM_EXT2_PREFIX) return VmOpcodeClass::Ext2Prefix;
     if (op == OP_EMITLOG) return VmOpcodeClass::SimulationOnly;
@@ -3178,6 +3285,9 @@ Hash VmProfileDigest(const VmProfile &vm, const VmCostProfile &cost) {
         le(sizes.size(), 8);
         for (size_t size : sizes) le(size, 8);
     }
+    // Appended only for the approved schedule, so the digest of every
+    // earlier profile is unchanged.
+    if (cost.approved_pricing) le(1, 1);
     return TaggedHash(HashDomain::VmProfile, out);
 }
 namespace detail {
