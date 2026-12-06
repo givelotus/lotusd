@@ -23,10 +23,10 @@ if(BUILD_ZMQ)
 	message(FATAL_ERROR "ZeroMQ is not part of Lotus V2; remove -DBUILD_ZMQ=ON")
 endif()
 option(BUILD_CLI "Build lotus-cli" ON)
-option(BUILD_TX "Build bitcoin-tx" ON)
+option(BUILD_TX "Build lotus-tx" ON)
 option(BUILD_SEEDER "Build bitcoin-seeder" ON)
 option(BUILD_LIBBITCOINCONSENSUS "Build the bitcoinconsenus shared library" ON)
-option(BUILD_CHAINSTATE "Build bitcoin-chainstate" OFF)
+option(BUILD_CHAINSTATE "Build lotus-chainstate" OFF)
 option(BUILD_IGUANA "Activate the Iguana debugger" ON)
 option(ENABLE_HARDENING "Harden the executables" ON)
 option(ENABLE_REDUCE_EXPORTS "Reduce the amount of exported symbols" OFF)
@@ -882,19 +882,19 @@ if(BUILD_WALLET)
 	add_subdirectory(wallet)
 	target_link_libraries(server wallet)
 
-	# bitcoin-wallet
-	add_executable(bitcoin-wallet bitcoin-wallet.cpp)
-	generate_windows_version_info(bitcoin-wallet
+	# lotus-wallet
+	add_executable(lotus-wallet bitcoin-wallet.cpp)
+	generate_windows_version_info(lotus-wallet
 		DESCRIPTION "CLI tool for ${PACKAGE_NAME} wallets"
 	)
 
-	target_link_libraries(bitcoin-wallet wallet-tool common util)
+	target_link_libraries(lotus-wallet wallet-tool common util)
 
-	add_to_symbols_check(bitcoin-wallet)
-	add_to_security_check(bitcoin-wallet)
+	add_to_symbols_check(lotus-wallet)
+	add_to_security_check(lotus-wallet)
 
-	install_target(bitcoin-wallet)
-	install_manpages(bitcoin-wallet)
+	install_target(lotus-wallet)
+	install_manpages(lotus-wallet)
 else()
 	target_sources(server PRIVATE dummywallet.cpp)
 endif()
@@ -928,23 +928,23 @@ if(BUILD_CLI)
 	install_manpages(lotus-cli)
 endif()
 
-# bitcoin-tx
+# lotus-tx
 if(BUILD_TX)
-	add_executable(bitcoin-tx bitcoin-tx.cpp)
-	generate_windows_version_info(bitcoin-tx
-		DESCRIPTION "CLI Bitcoin transaction editor utility"
+	add_executable(lotus-tx bitcoin-tx.cpp)
+	generate_windows_version_info(lotus-tx
+		DESCRIPTION "CLI transaction editor utility for ${PACKAGE_NAME}"
 	)
 
-	target_link_libraries(bitcoin-tx bitcoinconsensus)
+	target_link_libraries(lotus-tx bitcoinconsensus)
 
-	add_to_symbols_check(bitcoin-tx)
-	add_to_security_check(bitcoin-tx)
+	add_to_symbols_check(lotus-tx)
+	add_to_security_check(lotus-tx)
 
-	install_target(bitcoin-tx)
-	install_manpages(bitcoin-tx)
+	install_target(lotus-tx)
+	install_manpages(lotus-tx)
 endif()
 
-# bitcoin-chainstate
+# lotus-chainstate
 if(BUILD_CHAINSTATE)
 	# TODO: libbitcoinkernel is a work in progress consensus engine library, as more
 	#       and more modules are decoupled from the consensus engine, this list will
@@ -1112,16 +1112,16 @@ if(BUILD_CHAINSTATE)
 		link_windows_dependencies(bitcoinkernel)
 	endif()
 
-	add_executable(bitcoin-chainstate bitcoin-chainstate.cpp)
+	add_executable(lotus-chainstate bitcoin-chainstate.cpp)
 
-	target_link_libraries(bitcoin-chainstate bitcoinkernel)
+	target_link_libraries(lotus-chainstate bitcoinkernel)
 
-	generate_windows_version_info(bitcoin-chainstate
+	generate_windows_version_info(lotus-chainstate
 		DESCRIPTION "CLI Datadir information utility (experimental)"
 	)
 
-	add_to_symbols_check(bitcoin-chainstate)
-	add_to_security_check(bitcoin-chainstate)
+	add_to_symbols_check(lotus-chainstate)
+	add_to_security_check(lotus-chainstate)
 endif()
 
 # lotusd
