@@ -1249,9 +1249,12 @@ ShortTxResponse DecodeShortTxResponse(DataStream &stream) {
 
 void V2PeerProtocolHandler::HandleShortTx(
     CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
-    ShortTxResponse resp;
+    // The scope and context pick the rate limit. Read them alone, so that a
+    // message over the limit is dropped before its transactions are decoded.
+    uint8_t wire_scope{0};
+    uint256 context_id;
     try {
-        resp = DecodeShortTxResponse(vRecv);
+        SpanReader{MakeUCharSpan(vRecv)} >> wire_scope >> context_id;
     } catch (const std::exception &) {
         if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
             return;
@@ -1263,11 +1266,42 @@ void V2PeerProtocolHandler::HandleShortTx(
 
     // Responses to relay-epoch requests come every tick: their own limit.
     const bool relay_epoch{
-        resp.scope == static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL) &&
-        m_relay_epochs && !resp.context_id.IsNull() &&
-        m_relay_epochs->RelayEpochKey(resp.context_id).has_value()};
-    if (!(relay_epoch ? CheckPeerRelayRateLimit(pfrom.GetId(), time_received)
-                      : CheckPeerRateLimit(pfrom.GetId(), time_received))) {
+        wire_scope == static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL) &&
+        m_relay_epochs && !context_id.IsNull() &&
+        m_relay_epochs->RelayEpochKey(context_id).has_value()};
+    // Only this node's own choices count: a peer it picked to announce
+    // blocks, a peer it negotiated body push with, a permission or an option
+    // it was given. What the peer asked to receive from us (sendcmpct) says
+    // nothing about what we take from it.
+    const bool high_bandwidth_opt_in = WITH_LOCK(
+        m_mutex,
+        return pfrom.m_bip152_highbandwidth_to.load() ||
+               m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
+               pfrom.HasPermission(NetPermissionFlags::Relay) ||
+               gArgs.GetBoolArg("-highbandwidthtx", false));
+    // So do the bodies a peer pushes because we accept them unrequested: one
+    // message per relay tick, the only copy this peer will send. Counting
+    // them against the reconciliation limit, which sealed headers share, lost
+    // them whenever a burst of blocks or more than 32 busy ticks fell in the
+    // same second: the sender had already marked them as known to us.
+    const bool relay_push{
+        high_bandwidth_opt_in && context_id.IsNull() &&
+        wire_scope == static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL)};
+    if (!(relay_epoch || relay_push
+              ? CheckPeerRelayRateLimit(pfrom.GetId(), time_received)
+              : CheckPeerRateLimit(pfrom.GetId(), time_received))) {
+        LogDebug(BCLog::NET,
+                 "shorttx over the rate limit, dropping %u bytes peer=%d\n",
+                 vRecv.size(), pfrom.GetId());
+        return;
+    }
+
+    ShortTxResponse resp;
+    try {
+        resp = DecodeShortTxResponse(vRecv);
+    } catch (const std::exception &) {
+        LOCK(m_mutex);
+        ++m_stats.malformed_messages;
         return;
     }
 
@@ -1287,16 +1321,6 @@ void V2PeerProtocolHandler::HandleShortTx(
     }
 
     const ReconScope scope = static_cast<ReconScope>(resp.scope);
-    // Only this node's own choices count: a peer it picked to announce
-    // blocks, a peer it negotiated body push with, a permission or an option
-    // it was given. What the peer asked to receive from us (sendcmpct) says
-    // nothing about what we take from it.
-    const bool high_bandwidth_opt_in = WITH_LOCK(
-        m_mutex,
-        return pfrom.m_bip152_highbandwidth_to.load() ||
-               m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
-               pfrom.HasPermission(NetPermissionFlags::Relay) ||
-               gArgs.GetBoolArg("-highbandwidthtx", false));
     if (relay_epoch) {
         // Relay requests already live in the ordinary request tracker. A
         // second 4096-ID set cannot represent all requests outstanding in it.
@@ -1315,9 +1339,6 @@ void V2PeerProtocolHandler::HandleShortTx(
         return;
     }
 
-    const bool relay_push = high_bandwidth_opt_in &&
-                            resp.context_id.IsNull() &&
-                            scope == ReconScope::LIVE_MEMPOOL;
     std::vector<CTransactionRef> solicited_txs;
     {
         LOCK(m_mutex);

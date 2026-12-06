@@ -262,8 +262,9 @@ class V2PeerProtocolHandler {
 public:
     static constexpr size_t MAX_SYNC_MESSAGES_PER_WINDOW = 32;
     /**
-     * getshorttx/shorttx exchanged for relay-epoch short-id announcements
-     * (one per peer per relay tick at most each way, plus slack)
+     * getshorttx/shorttx exchanged for relay-epoch short-id announcements,
+     * and shorttx pushed unrequested to a peer that accepts it (one of each
+     * per peer per relay tick at most each way, plus slack)
      */
     static constexpr size_t MAX_RELAY_MESSAGES_PER_WINDOW = 1000;
     static constexpr size_t MAX_SHARD_MESSAGES_PER_WINDOW = 512;
