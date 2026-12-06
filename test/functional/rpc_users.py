@@ -70,7 +70,7 @@ class HTTPBasicsTest(BitcoinTestFramework):
         self.password = lines[3]
 
         with open(
-            os.path.join(get_datadir_path(self.options.tmpdir, 0), "bitcoin.conf"),
+            os.path.join(get_datadir_path(self.options.tmpdir, 0), "ecashd.conf"),
             "a",
             encoding="utf8",
         ) as f:
@@ -78,7 +78,7 @@ class HTTPBasicsTest(BitcoinTestFramework):
             f.write(f"{rpcauth2}\n")
             f.write(f"{rpcauth3}\n")
         with open(
-            os.path.join(get_datadir_path(self.options.tmpdir, 1), "bitcoin.conf"),
+            os.path.join(get_datadir_path(self.options.tmpdir, 1), "ecashd.conf"),
             "a",
             encoding="utf8",
         ) as f:
