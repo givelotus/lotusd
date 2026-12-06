@@ -9,6 +9,7 @@
 #include <addrman.h>
 #include <avalanche/processor.h>
 #include <banman.h>
+#include <common/legacy_import.h>
 #include <interfaces/chain.h>
 #include <kernel/context.h>
 #include <net.h>
@@ -21,7 +22,9 @@
 #include <validation.h>
 
 namespace node {
-NodeContext::NodeContext() : snapshot_publisher(GetGlobalSnapshotPublisherPtr()) {}
+NodeContext::NodeContext()
+    : snapshot_publisher(GetGlobalSnapshotPublisherPtr()),
+      legacy_import(std::make_unique<common::LegacyImportState>()) {}
 NodeContext::~NodeContext() {
     rpc_admission.reset();
 }
