@@ -142,7 +142,7 @@ class ValidationMetricsTest(BitcoinTestFramework):
         self.log.info("A block invalid by consensus, and a parked block")
         before = s
         assert_equal(
-            self.submit_block_with(node, [], coinbase_value=10**12), "bad-cb-amount"
+            self.submit_block_with(node, [], coinbase_value=10**6), "bad-cb-amount"
         )
         node.parkblock(node.getbestblockhash())
         s = self.fresh_scrape()
