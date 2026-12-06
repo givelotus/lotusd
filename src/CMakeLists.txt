@@ -544,6 +544,7 @@ add_library(common
 	common/args.cpp
 	common/bloom.cpp
 	common/init.cpp
+	common/legacy_import.cpp
 	common/configfile.cpp
 	common/messages.cpp
 	common/netif.cpp

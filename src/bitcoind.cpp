@@ -183,7 +183,8 @@ static bool AppInit(NodeContext &node, int argc, char *argv[]) {
     TokenPipeEnd daemon_ep;
 #endif
     try {
-        if (auto err = common::InitConfig(args)) {
+        if (auto err = common::InitConfig(args, nullptr,
+                                          node.legacy_import.get())) {
             return InitError(err->message, err->details);
         }
 
