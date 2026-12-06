@@ -33,6 +33,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class MempoolAcceptanceTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
     extra_args = [
         [

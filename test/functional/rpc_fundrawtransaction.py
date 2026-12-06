@@ -25,6 +25,7 @@ def get_unspent(listunspent, amount):
 
 
 class RawTransactionsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     extended = {"descriptors"}

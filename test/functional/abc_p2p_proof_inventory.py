@@ -53,6 +53,7 @@ class ProofInvStoreP2PInterface(P2PInterface):
 
 
 class ProofInventoryTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 5
     noban_tx_relay = True
     extra_args = [
