@@ -3400,6 +3400,39 @@ BOOST_AUTO_TEST_CASE(quorum_node_count_and_circulating_supply_gate) {
         SetV2BlockCirculatingSupplyForTest(tipHash, 0);
         setArg("-avaminquorumsupplypermille", "0");
     }
+
+    // 4. The supply gate does not wrap. A supply of 2^64 + 1 atoms is above
+    // what 64 bits hold; read through a 64-bit sum it would be one atom and
+    // any stake would pass. One percent of it is far more than is staked.
+    {
+        setArg("-avaminquorumnodes", "8");
+        setArg("-avaminquorumsupplypermille", "10");
+        SetV2BlockCirculatingSupplyForTest(tipHash,
+                                           (V2Supply{1} << 64) + 1);
+
+        bilingual_str error;
+        auto processor = Processor::MakeProcessor(
+            *m_node.args, *m_node.chain, m_node.connman.get(), chainman,
+            m_node.mempool.get(), *m_node.scheduler, error);
+        BOOST_REQUIRE(processor != nullptr);
+        auto proof = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
+        processor->withPeerManager([&](avalanche::PeerManager &pm) {
+            BOOST_CHECK(pm.registerProof(proof));
+            for (NodeId n = 0; n < 8; n++) {
+                BOOST_CHECK(pm.addNode(n, proof->getId(),
+                                       DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+            }
+        });
+        BOOST_CHECK(!processor->isQuorumEstablished());
+
+        // The same stake passes once the supply is small enough for it.
+        SetV2BlockCirculatingSupplyForTest(
+            tipHash, 50ULL * uint64_t(PROOF_DUST_THRESHOLD / SATOSHI));
+        BOOST_CHECK(processor->isQuorumEstablished());
+
+        SetV2BlockCirculatingSupplyForTest(tipHash, 0);
+        setArg("-avaminquorumsupplypermille", "0");
+    }
 }
 
 

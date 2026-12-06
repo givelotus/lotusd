@@ -1487,7 +1487,8 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
 
 BOOST_AUTO_TEST_CASE(smt_node_pure_v7) {
     // Verify SmtNode and OverlayTxEntry no longer carry dual-state script_pubkey vectors
-    static_assert(sizeof(lotus::v2::SmtNode) <= 128,
+    // 128 bytes before the value total was widened to 128 bits, 136 with it.
+    static_assert(sizeof(lotus::v2::SmtNode) <= 136,
                   "SmtNode must remain compact without dual-state script_pubkey");
 
     const CTransactionRef legacy_cb = MakeCoinbaseTx(42, 500 * SATOSHI);
