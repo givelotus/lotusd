@@ -377,6 +377,13 @@ target_link_libraries(test_lotus_v2_header_context PRIVATE lotus_v2_validation)
 add_executable(test_lotus_v2_monetary test_monetary.cpp)
 target_link_libraries(test_lotus_v2_monetary PRIVATE lotus_v2_validation)
 
+# Runners for the Python/native differential scripts (not CTest cases):
+#   scheduled_cost_test/check_reference.py and vm_test/differential_cost.py.
+add_executable(lotus_v2_scheduled_cost_runner scheduled_cost_test/runner.cpp)
+target_link_libraries(lotus_v2_scheduled_cost_runner PRIVATE lotus_v2_validation)
+add_executable(lotus_v2_vm_cost_runner vm_test/runner.cpp)
+target_link_libraries(lotus_v2_vm_cost_runner PRIVATE lotus_v2_validation)
+
 add_executable(test_lotus_v2_ordinary_validation test_ordinary_validation.cpp)
 target_link_libraries(test_lotus_v2_ordinary_validation PRIVATE lotus_v2_validation)
 
