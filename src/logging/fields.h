@@ -227,7 +227,27 @@
     X(OfferedServices, offered_services, UINT, "", "") \
     X(ExpectedServices, expected_services, UINT, "", "") \
     X(Flags, flags, UINT, "", "") \
-    X(PingTimeoutSeconds, ping_timeout_seconds, FLOAT, "", "")
+    X(PingTimeoutSeconds, ping_timeout_seconds, FLOAT, "", "") \
+    X(MaxCommitments, max_commitments, UINT, "", "") \
+    X(RedownloadHeight, redownload_height, INT, "", "") \
+    X(InputCount, input_count, UINT, "", "") \
+    X(ParentSuffix, parent_suffix, STRING, "", "") \
+    X(UncheckedSuffix, unchecked_suffix, STRING, "", "") \
+    X(Unchecked, unchecked, BOOL, "", "") \
+    X(PrevBlockHash, prev_block_hash, HASH, "", "") \
+    X(TotalSeconds, total_seconds, FLOAT, "", "") \
+    X(AvgMsPerBlock, avg_ms_per_block, FLOAT, "", "") \
+    X(AvgMsPerTx, avg_ms_per_tx, FLOAT, "", "") \
+    X(AvgMsPerTxin, avg_ms_per_txin, FLOAT, "", "") \
+    X(Attempted, attempted, BOOL, "", "") \
+    X(PrepMs, prep_ms, FLOAT, "", "") \
+    X(DispatchMs, dispatch_ms, FLOAT, "", "") \
+    X(ParallelJoin, parallel_join, BOOL, "", "") \
+    X(TailMs, tail_ms, FLOAT, "", "") \
+    X(WriteMs, write_ms, FLOAT, "", "") \
+    X(InvalidChain, invalid_chain, BOOL, "", "") \
+    X(ParkedChain, parked_chain, BOOL, "", "") \
+    X(MissingData, missing_data, BOOL, "", "")
 
 namespace BCLog {
 
