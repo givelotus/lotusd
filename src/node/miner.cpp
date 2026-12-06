@@ -536,7 +536,46 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             accounting.push_back(V2OrdinaryAccounting(*entry.tx, entry.fees));
         }
         pblock->vtx[0] = MakeTransactionRef(coinbaseTx);
-        const V2BlockCost cost = ComputeV2BlockCost(*pblock);
+        // Price every transaction of the template against the coins it
+        // spends: outputs of the template or coins of the parent's state.
+        std::unordered_map<lotus::v2::Outpoint, lotus::v2::Output,
+                           lotus::v2::OutpointHasher>
+            template_created;
+        for (const auto &ptx : pblock->vtx) {
+            lotus::v2::Hash id{};
+            std::memcpy(id.data(), ptx->GetId().begin(), 32);
+            for (size_t j = 0; j < ptx->vout.size(); ++j) {
+                template_created.emplace(lotus::v2::Outpoint{id, uint32_t(j)},
+                                         ptx->vout[j].ToV2Output());
+            }
+        }
+        const auto parent_utxo_root =
+            GetV2BlockUtxoRoot(pindexPrev->GetBlockHash(), nullptr);
+        const V2OutputFinder find_spent =
+            [&](const lotus::v2::Outpoint &op)
+            -> std::optional<lotus::v2::Output> {
+            const auto created = template_created.find(op);
+            if (created != template_created.end()) {
+                return created->second;
+            }
+            if (auto found = lotus::v2::SmtFind(parent_utxo_root, op)) {
+                return found->output;
+            }
+            return std::nullopt;
+        };
+        std::vector<uint64_t> linear_costs;
+        linear_costs.reserve(pblock->vtx.size());
+        for (const auto &ptx : pblock->vtx) {
+            const std::optional<uint64_t> linear = V2TransactionLinearCost(
+                *ptx, V2ResolveSpentOutputs(*ptx, find_spent));
+            if (!linear) {
+                throw std::runtime_error(strprintf(
+                    "%s: transaction %s cannot be priced", __func__,
+                    ptx->GetId().ToString()));
+            }
+            linear_costs.push_back(*linear);
+        }
+        const V2BlockCost cost = ComputeV2BlockCost(*pblock, linear_costs);
         const lotus::v2::MonetaryProfile &profile =
             lotus::v2::GetDefaultV2MonetaryProfile();
         lotus::v2::MonetaryState parent_state;
