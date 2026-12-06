@@ -1062,8 +1062,9 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     const CTransaction &tx = *ws.m_ptx;
     const TxId &txid = ws.m_ptx->GetId();
 
-    LogDebug(BCLog::TXPACKAGES, "tx-admission-precheck txid=%s\n",
-             txid.ToString());
+    LogEvent(BCLog::TXPACKAGES, "tx_admission_precheck",
+             "tx-admission-precheck txid={txid}")
+        .Field(BCLog::LogField::TxId, txid);
 
     // Copy/alias what we need out of args
     std::vector<COutPoint> &coins_to_uncache = args.m_coins_to_uncache;
@@ -3919,11 +3920,16 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
     const auto time_1{SteadyClock::now()};
     m_chainman.time_check += time_1 - time_start;
-    LogDebug(BCLog::BENCH, "    - Sanity checks: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_1 - time_start),
-             Ticks<SecondsDouble>(m_chainman.time_check),
-             Ticks<MillisecondsDouble>(m_chainman.time_check) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_sanity_checks",
+        "    - Sanity checks: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_1 - time_start))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_check))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_check) /
+                   m_chainman.num_blocks_total);
 
     // Do not allow blocks that contain transactions which 'overwrite' older
     // transactions, unless those are already completely spent. If such
@@ -4046,19 +4052,25 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
     const auto time_2{SteadyClock::now()};
     m_chainman.time_forks += time_2 - time_1;
-    LogDebug(BCLog::BENCH, "    - Fork checks: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_2 - time_1),
-             Ticks<SecondsDouble>(m_chainman.time_forks),
-             Ticks<MillisecondsDouble>(m_chainman.time_forks) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_fork_checks",
+        "    - Fork checks: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_2 - time_1))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_forks))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_forks) /
+                   m_chainman.num_blocks_total);
 
     // Deterministic process-crash coverage pauses inside the real connection,
     // rather than inferring an in-flight operation from asynchronous logs.
     // Parameter interaction rejects this hidden option outside regtest.
     if (!fJustCheck && params.GetChainType() == ChainType::REGTEST &&
         gArgs.GetIntArg("-testblockconnectpauseheight", -1) == pindex->nHeight) {
-        LogInfo("Pausing block connection at test height %d\n",
-                pindex->nHeight);
+        LogInfoEvent(BCLog::ALL, "validation_block_connect_test_paused",
+                     "Pausing block connection at test height {height}")
+            .Field(BCLog::LogField::Height, pindex->nHeight);
         LogInstance().Flush();
         while (!m_chainman.m_interrupt) {
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
@@ -4405,18 +4417,23 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     const auto time_3{SteadyClock::now()};
     m_chainman.time_connect += time_3 - time_2;
-    LogDebug(BCLog::BENCH,
-             "      - Connect %u transactions: %.2fms (%.3fms/tx, %.3fms/txin) "
-             "[%.2fs (%.2fms/blk)]\n",
-             (unsigned)block.vtx.size(),
-             Ticks<MillisecondsDouble>(time_3 - time_2),
-             Ticks<MillisecondsDouble>(time_3 - time_2) / block.vtx.size(),
-             nInputs <= 1
-                 ? 0
-                 : Ticks<MillisecondsDouble>(time_3 - time_2) / (nInputs - 1),
-             Ticks<SecondsDouble>(m_chainman.time_connect),
-             Ticks<MillisecondsDouble>(m_chainman.time_connect) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_connect_txs",
+        "      - Connect {count} transactions: {elapsed_ms:.2f}ms ({avg_ms_per_tx:.3f}ms/tx, {avg_ms_per_txin:.3f}ms/txin) [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::Count, block.vtx.size())
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_3 - time_2))
+        .Field(BCLog::LogField::AvgMsPerTx,
+               Ticks<MillisecondsDouble>(time_3 - time_2) / block.vtx.size())
+        .Field(BCLog::LogField::AvgMsPerTxin,
+               nInputs <= 1 ? 0.0
+                            : Ticks<MillisecondsDouble>(time_3 - time_2) /
+                                  (nInputs - 1))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_connect))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_connect) /
+                   m_chainman.num_blocks_total);
 
     const Amount blockReward =
         nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
@@ -4641,16 +4658,21 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     const auto time_4{SteadyClock::now()};
     m_chainman.time_verify += time_4 - time_2;
-    LogDebug(
-        BCLog::BENCH,
-        "    - Verify %u txins: %.2fms (%.3fms/txin) [%.2fs (%.2fms/blk)]\n",
-        nInputs - 1, Ticks<MillisecondsDouble>(time_4 - time_2),
-        nInputs <= 1
-            ? 0
-            : Ticks<MillisecondsDouble>(time_4 - time_2) / (nInputs - 1),
-        Ticks<SecondsDouble>(m_chainman.time_verify),
-        Ticks<MillisecondsDouble>(m_chainman.time_verify) /
-            m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_verify_txins",
+        "    - Verify {count} txins: {elapsed_ms:.2f}ms ({avg_ms_per_txin:.3f}ms/txin) [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::Count, uint64_t(nInputs - 1))
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_4 - time_2))
+        .Field(BCLog::LogField::AvgMsPerTxin,
+               nInputs <= 1 ? 0.0
+                            : Ticks<MillisecondsDouble>(time_4 - time_2) /
+                                  (nInputs - 1))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_verify))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_verify) /
+                   m_chainman.num_blocks_total);
 
     if (fJustCheck) {
         return true;
@@ -4664,16 +4686,22 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     if (!undo_mode.empty()) {
         const auto write_time = SteadyClock::now() - append_begin;
-        LogDebug(BCLog::BENCH,
-                 "undo_prepare height=%d attempted=%d bytes=%u prep_ms=%.6f "
-                 "dispatch_including_prep_ms=%.6f parallel_join=%d "
-                 "caller_return_tail_ms=%.6f write_ms=%.6f\n",
-                 pindex->nHeight, attempted_prepare,
-                 unsigned(prepared_undo ? prepared_undo->payload.size() : 0),
-                 Ticks<MillisecondsDouble>(undo_prepare_time),
-                 Ticks<MillisecondsDouble>(dispatch_time), timed_parallel_join,
-                 Ticks<MillisecondsDouble>(executor_tail),
-                 Ticks<MillisecondsDouble>(write_time));
+        LogEvent(
+            BCLog::BENCH, "validation_bench_undo_prepare",
+            "undo_prepare height={height} attempted={attempted} bytes={bytes} prep_ms={prep_ms:.6f} dispatch_including_prep_ms={dispatch_ms:.6f} parallel_join={parallel_join} caller_return_tail_ms={tail_ms:.6f} write_ms={write_ms:.6f}")
+            .Field(BCLog::LogField::Height, pindex->nHeight)
+            .Field(BCLog::LogField::Attempted, attempted_prepare)
+            .Field(BCLog::LogField::Bytes,
+                   prepared_undo ? prepared_undo->payload.size() : size_t{0})
+            .Field(BCLog::LogField::PrepMs,
+                   Ticks<MillisecondsDouble>(undo_prepare_time))
+            .Field(BCLog::LogField::DispatchMs,
+                   Ticks<MillisecondsDouble>(dispatch_time))
+            .Field(BCLog::LogField::ParallelJoin, timed_parallel_join)
+            .Field(BCLog::LogField::TailMs,
+                   Ticks<MillisecondsDouble>(executor_tail))
+            .Field(BCLog::LogField::WriteMs,
+                   Ticks<MillisecondsDouble>(write_time));
     }
 
     if (!use_async_script_pipeline && !pindex->IsValid(BlockValidity::SCRIPTS)) {
@@ -4693,11 +4721,16 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     node::RecordBlockStage(node::BlockStage::CONNECT, time_3 - time_2);
     node::RecordBlockStage(node::BlockStage::VERIFY, time_4 - time_3);
     node::RecordBlockStage(node::BlockStage::INDEX, time_5 - time_4);
-    LogDebug(BCLog::BENCH, "    - Index writing: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_5 - time_4),
-             Ticks<SecondsDouble>(m_chainman.time_index),
-             Ticks<MillisecondsDouble>(m_chainman.time_index) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_index_writing",
+        "    - Index writing: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_5 - time_4))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_index))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_index) /
+                   m_chainman.num_blocks_total);
 
     TRACE6(validation, block_connected, block_hash.data(), pindex->nHeight,
            block.vtx.size(), nInputs, nSigChecksRet,
@@ -4798,8 +4831,10 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                 }
 
                 if (limiting_lock) {
-                    LogDebug(BCLog::PRUNE, "%s limited pruning to height %d\n",
-                             limiting_lock.value(), last_prune);
+                    LogEvent(BCLog::PRUNE, "prune_limited_by_lock",
+                             "{name} limited pruning to height {height}")
+                        .Field(BCLog::LogField::Name, limiting_lock.value())
+                        .Field(BCLog::LogField::Height, last_prune);
                 }
 
                 if (nManualPruneHeight > 0) {
@@ -5002,8 +5037,9 @@ static void SyncAdaptiveCapacityTip(const CBlockIndex *tip)
     const bool available = controller.HasCompleteAdaptiveHistory();
     controller.SyncActiveTip(tip, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
     if (available && !controller.HasCompleteAdaptiveHistory()) {
-        LogWarning("Adaptive capacity history unavailable (missing ancestor block size); "
-                   "using configured baseline capacity. Complete ancestry and restart to reconstruct.\n");
+        LogWarningEvent(
+            BCLog::ALL, "validation_adaptive_capacity_history_unavailable",
+            "Adaptive capacity history unavailable (missing ancestor block size); using configured baseline capacity. Complete ancestry and restart to reconstruct.");
     }
 }
 
@@ -5098,8 +5134,10 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
         // local CCoinsViewCache goes out of scope
         view.Flush(/*reallocate_cache=*/false);
     }
-    LogDebug(BCLog::BENCH, "- Disconnect block: %.2fms\n",
-             Ticks<MillisecondsDouble>(SteadyClock::now() - time_start));
+    LogEvent(BCLog::BENCH, "validation_bench_disconnect_block",
+             "- Disconnect block: {elapsed_ms:.2f}ms")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(SteadyClock::now() - time_start));
 
     {
         // Prune locks that began at or after the tip should be moved backward
@@ -5111,8 +5149,10 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
             }
 
             prune_lock.second.height_first = max_height_first;
-            LogDebug(BCLog::PRUNE, "%s prune lock moved back to %d\n",
-                     prune_lock.first, max_height_first);
+            LogEvent(BCLog::PRUNE, "prune_lock_moved_back",
+                     "{name} prune lock moved back to {height}")
+                .Field(BCLog::LogField::Name, prune_lock.first)
+                .Field(BCLog::LogField::Height, max_height_first);
         }
     }
 
@@ -5196,8 +5236,10 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
     SteadyClock::time_point time_3;
     // When adding aggregate statistics in the future, keep in mind that
     // num_blocks_total may be zero until the ConnectBlock() call below.
-    LogDebug(BCLog::BENCH, "  - Load block from disk: %.2fms\n",
-             Ticks<MillisecondsDouble>(time_2 - time_1));
+    LogEvent(BCLog::BENCH, "validation_bench_load_block",
+             "  - Load block from disk: {elapsed_ms:.2f}ms")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_2 - time_1));
     {
         Amount blockFees{Amount::zero()};
         const auto coinbase_overwrites_cached =
@@ -5346,12 +5388,16 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
         time_3 = SteadyClock::now();
         m_chainman.time_connect_total += time_3 - time_2;
         assert(m_chainman.num_blocks_total > 0);
-        LogDebug(BCLog::BENCH,
-                 "  - Connect total: %.2fms [%.2fs (%.2fms/blk)]\n",
-                 Ticks<MillisecondsDouble>(time_3 - time_2),
-                 Ticks<SecondsDouble>(m_chainman.time_connect_total),
-                 Ticks<MillisecondsDouble>(m_chainman.time_connect_total) /
-                     m_chainman.num_blocks_total);
+        LogEvent(
+            BCLog::BENCH, "validation_bench_connect_total",
+            "  - Connect total: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+            .Field(BCLog::LogField::ElapsedMs,
+                   Ticks<MillisecondsDouble>(time_3 - time_2))
+            .Field(BCLog::LogField::TotalSeconds,
+                   Ticks<SecondsDouble>(m_chainman.time_connect_total))
+            .Field(BCLog::LogField::AvgMsPerBlock,
+                   Ticks<MillisecondsDouble>(m_chainman.time_connect_total) /
+                       m_chainman.num_blocks_total);
         if (!use_direct_tip) {
             // No need to reallocate since it only has capacity for 1 block
             view.Flush(/*reallocate_cache=*/false);
@@ -5360,11 +5406,16 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
 
     const auto time_4{SteadyClock::now()};
     m_chainman.time_flush += time_4 - time_3;
-    LogDebug(BCLog::BENCH, "  - Flush: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_4 - time_3),
-             Ticks<SecondsDouble>(m_chainman.time_flush),
-             Ticks<MillisecondsDouble>(m_chainman.time_flush) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_flush",
+        "  - Flush: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_4 - time_3))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_flush))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_flush) /
+                   m_chainman.num_blocks_total);
 
     if (g_active_script_pipeline != nullptr) {
         m_chain.SetTip(*pindexNew);
@@ -5381,12 +5432,16 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
     }
     const auto time_5{SteadyClock::now()};
     m_chainman.time_chainstate += time_5 - time_4;
-    LogDebug(BCLog::BENCH,
-             "  - Writing chainstate: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_5 - time_4),
-             Ticks<SecondsDouble>(m_chainman.time_chainstate),
-             Ticks<MillisecondsDouble>(m_chainman.time_chainstate) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_write_chainstate",
+        "  - Writing chainstate: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_5 - time_4))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_chainstate))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_chainstate) /
+                   m_chainman.num_blocks_total);
     // Remove conflicting transactions from the mempool.
     if (m_mempool) {
         disconnectpool.removeForBlock(blockConnecting.vtx, *m_mempool);
@@ -5419,17 +5474,26 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
     node::RecordBlockStage(node::BlockStage::CHAINSTATE, time_5 - time_4);
     node::RecordBlockStage(node::BlockStage::POST_CONNECT, time_6 - time_5);
     m_chainman.time_total += time_6 - time_1;
-    LogDebug(BCLog::BENCH,
-             "  - Connect postprocess: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_6 - time_5),
-             Ticks<SecondsDouble>(m_chainman.time_post_connect),
-             Ticks<MillisecondsDouble>(m_chainman.time_post_connect) /
-                 m_chainman.num_blocks_total);
-    LogDebug(BCLog::BENCH, "- Connect block: %.2fms [%.2fs (%.2fms/blk)]\n",
-             Ticks<MillisecondsDouble>(time_6 - time_1),
-             Ticks<SecondsDouble>(m_chainman.time_total),
-             Ticks<MillisecondsDouble>(m_chainman.time_total) /
-                 m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_connect_postprocess",
+        "  - Connect postprocess: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_6 - time_5))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_post_connect))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_post_connect) /
+                   m_chainman.num_blocks_total);
+    LogEvent(
+        BCLog::BENCH, "validation_bench_connect_block",
+        "- Connect block: {elapsed_ms:.2f}ms [{total_seconds:.2f}s ({avg_ms_per_block:.2f}ms/blk)]")
+        .Field(BCLog::LogField::ElapsedMs,
+               Ticks<MillisecondsDouble>(time_6 - time_1))
+        .Field(BCLog::LogField::TotalSeconds,
+               Ticks<SecondsDouble>(m_chainman.time_total))
+        .Field(BCLog::LogField::AvgMsPerBlock,
+               Ticks<MillisecondsDouble>(m_chainman.time_total) /
+                   m_chainman.num_blocks_total);
 
     // If we are the background validation chainstate, check to see if we are
     // done validating the snapshot (i.e. our tip has reached the snapshot's
@@ -5606,12 +5670,17 @@ CBlockIndex *Chainstate::FindMostWorkChain(
                 m_chainman.m_best_parked = pindexNew;
             }
 
-            LogPrintf("Considered switching to better tip %s but that chain "
-                      "contains a%s%s%s block.\n",
-                      pindexNew->GetBlockHash().ToString(),
-                      fInvalidChain ? "n invalid" : "",
-                      fParkedChain ? " parked" : "",
-                      fMissingData ? " missing-data" : "");
+            LogInfoEvent(
+                BCLog::ALL, "validation_better_tip_rejected",
+                "Considered switching to better tip {block_hash} but that chain contains a{reason} block.")
+                .Field(BCLog::LogField::BlockHash, pindexNew->GetBlockHash())
+                .Field(BCLog::LogField::InvalidChain, fInvalidChain)
+                .Field(BCLog::LogField::ParkedChain, fParkedChain)
+                .Field(BCLog::LogField::MissingData, fMissingData)
+                .Field(BCLog::LogField::Reason,
+                       strprintf("%s%s%s", fInvalidChain ? "n invalid" : "",
+                                 fParkedChain ? " parked" : "",
+                                 fMissingData ? " missing-data" : ""));
 
             CBlockIndex *pindexFailed = pindexNew;
             // Remove the entire chain from the set.
@@ -6938,10 +7007,10 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
     }
 
     if (!m_chain.Contains(pindex)) {
-        LogDebug(BCLog::AVALANCHE,
-                 "The block to mark finalized by avalanche is not on the "
-                 "active chain: %s\n",
-                 pindex->GetBlockHash().ToString());
+        LogEvent(
+            BCLog::AVALANCHE, "avalanche_finalized_block_not_active",
+            "The block to mark finalized by avalanche is not on the active chain: {block_hash}")
+            .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash());
         return false;
     }
 
@@ -7285,8 +7354,9 @@ bool HasValidProofOfWork(const std::vector<CBlockHeader> &headers,
 bool IsBlockMutated(const CBlock &block) {
     BlockValidationState state;
     if (!CheckMerkleRoot(block, state)) {
-        LogPrintLevel(BCLog::VALIDATION, BCLog::Level::Debug,
-                      "Block mutated: %s\n", state.ToString());
+        LogEvent(BCLog::VALIDATION, "validation_block_mutated",
+                 "Block mutated: {error}")
+            .Field(BCLog::LogField::Error, state.ToString());
         return true;
     }
 
@@ -7343,7 +7413,9 @@ static bool ContextualCheckBlockHeader(
 
     // Check proof of work
     if (block.nBits != GetNextWorkRequired(pindexPrev, &block, params)) {
-        LogPrintf("bad bits after height: %d\n", pindexPrev->nHeight);
+        LogInfoEvent(BCLog::ALL, "validation_bad_bits",
+                     "bad bits after height: {height}")
+            .Field(BCLog::LogField::Height, pindexPrev->nHeight);
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
                              "bad-diffbits", "incorrect proof of work");
     }
@@ -7356,9 +7428,11 @@ static bool ContextualCheckBlockHeader(
         // Check that the block chain matches the known block chain up to a
         // checkpoint.
         if (!Checkpoints::CheckBlock(checkpoints, nHeight, block.GetHash())) {
-            LogDebug(BCLog::VALIDATION,
-                     "ERROR: %s: rejected by checkpoint lock-in at %d\n",
-                     __func__, nHeight);
+            LogEvent(
+                BCLog::VALIDATION, "validation_checkpoint_rejected",
+                "ERROR: {source_function}: rejected by checkpoint lock-in at {height}")
+                .Field(BCLog::LogField::SourceFunction, __func__)
+                .Field(BCLog::LogField::Height, nHeight);
             return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT,
                                  "checkpoint mismatch");
         }
@@ -7370,10 +7444,11 @@ static bool ContextualCheckBlockHeader(
         const CBlockIndex *pcheckpoint =
             blockman.GetLastCheckpoint(checkpoints);
         if (pcheckpoint && nHeight < pcheckpoint->nHeight) {
-            LogDebug(BCLog::VALIDATION,
-                     "ERROR: %s: forked chain older than last checkpoint "
-                     "(height %d)\n",
-                     __func__, nHeight);
+            LogEvent(
+                BCLog::VALIDATION, "validation_fork_before_checkpoint",
+                "ERROR: {source_function}: forked chain older than last checkpoint (height {height})")
+                .Field(BCLog::LogField::SourceFunction, __func__)
+                .Field(BCLog::LogField::Height, nHeight);
             return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT,
                                  "bad-fork-prior-to-checkpoint");
         }
@@ -7521,8 +7596,10 @@ bool ChainstateManager::AcceptBlockHeader(
             }
 
             if (pindex->nStatus.isInvalid()) {
-                LogDebug(BCLog::VALIDATION, "%s: block %s is marked invalid\n",
-                         __func__, hash.ToString());
+                LogEvent(BCLog::VALIDATION, "validation_header_cached_invalid",
+                         "{source_function}: block {block_hash} is marked invalid")
+                    .Field(BCLog::LogField::SourceFunction, __func__)
+                    .Field(BCLog::LogField::BlockHash, hash);
                 return state.Invalid(
                     BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
             }
@@ -7532,9 +7609,11 @@ bool ChainstateManager::AcceptBlockHeader(
 
         if (!CheckBlockHeader(block, state, chainparams.GetConsensus(),
                               BlockValidationOptions(config))) {
-            LogDebug(BCLog::VALIDATION,
-                     "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__,
-                     hash.ToString(), state.ToString());
+            LogEvent(BCLog::VALIDATION, "validation_header_check_failed",
+                     "{source_function}: Consensus::CheckBlockHeader: {block_hash}, {error}")
+                .Field(BCLog::LogField::SourceFunction, __func__)
+                .Field(BCLog::LogField::BlockHash, hash)
+                .Field(BCLog::LogField::Error, state.ToString());
             return false;
         }
 
@@ -7542,9 +7621,11 @@ bool ChainstateManager::AcceptBlockHeader(
         BlockMap::iterator mi{
             m_blockman.m_block_index.find(block.hashPrevBlock)};
         if (mi == m_blockman.m_block_index.end()) {
-            LogDebug(BCLog::VALIDATION,
-                     "header %s has prev block not found: %s\n",
-                     hash.ToString(), block.hashPrevBlock.ToString());
+            LogEvent(
+                BCLog::VALIDATION, "validation_header_prev_missing",
+                "header {block_hash} has prev block not found: {prev_block_hash}")
+                .Field(BCLog::LogField::BlockHash, hash)
+                .Field(BCLog::LogField::PrevBlockHash, block.hashPrevBlock);
             return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV,
                                  "prev-blk-not-found");
         }
@@ -7552,9 +7633,11 @@ bool ChainstateManager::AcceptBlockHeader(
         CBlockIndex *pindexPrev = &((*mi).second);
         assert(pindexPrev);
         if (pindexPrev->nStatus.isInvalid()) {
-            LogDebug(BCLog::VALIDATION,
-                     "header %s has prev block invalid: %s\n", hash.ToString(),
-                     block.hashPrevBlock.ToString());
+            LogEvent(
+                BCLog::VALIDATION, "validation_header_prev_invalid",
+                "header {block_hash} has prev block invalid: {prev_block_hash}")
+                .Field(BCLog::LogField::BlockHash, hash)
+                .Field(BCLog::LogField::PrevBlockHash, block.hashPrevBlock);
             return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV,
                                  "bad-prevblk");
         }
@@ -7562,9 +7645,12 @@ bool ChainstateManager::AcceptBlockHeader(
         if (!ContextualCheckBlockHeader(
                 block, state, m_blockman, *this, pindexPrev,
                 m_options.adjusted_time_callback(), test_checkpoints)) {
-            LogDebug(BCLog::VALIDATION,
-                     "%s: Consensus::ContextualCheckBlockHeader: %s, %s\n",
-                     __func__, hash.ToString(), state.ToString());
+            LogEvent(
+                BCLog::VALIDATION, "validation_header_contextual_check_failed",
+                "{source_function}: Consensus::ContextualCheckBlockHeader: {block_hash}, {error}")
+                .Field(BCLog::LogField::SourceFunction, __func__)
+                .Field(BCLog::LogField::BlockHash, hash)
+                .Field(BCLog::LogField::Error, state.ToString());
             return false;
         }
 
@@ -7603,9 +7689,12 @@ bool ChainstateManager::AcceptBlockHeader(
                         m_blockman.m_dirty_blockindex.insert(invalid_walk);
                         invalid_walk = invalid_walk->pprev;
                     }
-                    LogDebug(BCLog::VALIDATION,
-                             "header %s has prev block invalid: %s\n",
-                             hash.ToString(), block.hashPrevBlock.ToString());
+                    LogEvent(
+                        BCLog::VALIDATION, "validation_header_prev_invalid",
+                        "header {block_hash} has prev block invalid: {prev_block_hash}")
+                        .Field(BCLog::LogField::BlockHash, hash)
+                        .Field(BCLog::LogField::PrevBlockHash,
+                               block.hashPrevBlock);
                     return state.Invalid(
                         BlockValidationResult::BLOCK_INVALID_PREV,
                         "bad-prevblk");
@@ -7614,10 +7703,11 @@ bool ChainstateManager::AcceptBlockHeader(
         }
     }
     if (!min_pow_checked) {
-        LogDebug(BCLog::VALIDATION,
-                 "%s: not adding new block header %s, missing anti-dos "
-                 "proof-of-work validation\n",
-                 __func__, hash.ToString());
+        LogEvent(
+            BCLog::VALIDATION, "validation_header_low_work",
+            "{source_function}: not adding new block header {block_hash}, missing anti-dos proof-of-work validation")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::BlockHash, hash);
         return state.Invalid(BlockValidationResult::BLOCK_HEADER_LOW_WORK,
                              "too-little-chainwork");
     }
@@ -7635,13 +7725,16 @@ bool ChainstateManager::AcceptBlockHeader(
     // across many nodes in the network, this might be an indication of selfish
     // mining. Having this log by default when not in IBD ensures broad
     // availability of this data in case investigation is merited.
-    const auto msg = strprintf("Saw new header hash=%s height=%d",
-                               hash.ToString(), pindex->nHeight);
-
     if (IsInitialBlockDownload()) {
-        LogPrintLevel(BCLog::VALIDATION, BCLog::Level::Debug, "%s\n", msg);
+        LogEvent(BCLog::VALIDATION, "validation_header_seen",
+                 "Saw new header hash={block_hash} height={height}")
+            .Field(BCLog::LogField::BlockHash, hash)
+            .Field(BCLog::LogField::Height, pindex->nHeight);
     } else {
-        LogPrintf("%s\n", msg);
+        LogInfoEvent(BCLog::ALL, "validation_header_seen",
+                     "Saw new header hash={block_hash} height={height}")
+            .Field(BCLog::LogField::BlockHash, hash)
+            .Field(BCLog::LogField::Height, pindex->nHeight);
     }
 
     return true;
@@ -8103,19 +8196,25 @@ bool Chainstate::LoadChainTip() {
     if (auto saved = CoinsDB().GetFastSyncSnapshot()) {
         auto *pivot = m_blockman.LookupBlockIndex(saved->first);
         if (!pivot || !m_chain.Contains(pivot) || !IsSnapSyncEnabled()) {
-            LogError("Cannot resume provisional SnapSync pivot; enable -snapsync and -reversesync or reindex");
+            LogErrorEvent(
+                BCLog::ALL, "snapsync_provisional_pivot_resume_unavailable",
+                "Cannot resume provisional SnapSync pivot; enable -snapsync and -reversesync or reindex");
             return false;
         }
         FastSyncBlockState state;
         std::string error;
         if (!ExportV2BlockStateCoinsAndMonetary(pivot, state, error)) {
-            LogError("Cannot reconstruct SnapSync restart state: %s", error);
+            LogErrorEvent(BCLog::ALL, "snapsync_restart_state_reconstruct_failed",
+                          "Cannot reconstruct SnapSync restart state: {error}")
+                .Field(BCLog::LogField::Error, error);
             return false;
         }
         uint256 root;
         std::copy(state.utxo_root.begin(), state.utxo_root.end(), root.begin());
         if (root != saved->second) {
-            LogError("SnapSync restart state does not match authenticated pivot root");
+            LogErrorEvent(
+                BCLog::ALL, "snapsync_restart_state_root_mismatch",
+                "SnapSync restart state does not match authenticated pivot root");
             return false;
         }
         SetFastSyncStateAnchor(saved->first, state.utxo_root);
@@ -8731,14 +8830,19 @@ bool Chainstate::LoadGenesisBlock() {
         const CBlock &block = params.GenesisBlock();
         FlatFilePos blockPos{m_blockman.WriteBlock(block, 0)};
         if (blockPos.IsNull()) {
-            LogError("%s: writing genesis block to disk failed\n", __func__);
+            LogErrorEvent(BCLog::ALL, "genesis_block_write_failed",
+                          "{source_function}: writing genesis block to disk failed")
+                .Field(BCLog::LogField::SourceFunction, __func__);
             return false;
         }
         CBlockIndex *pindex =
             m_blockman.AddToBlockIndex(block, m_chainman.m_best_header);
         m_chainman.ReceivedBlockTransactions(block, pindex, blockPos);
     } catch (const std::runtime_error &e) {
-        LogError("%s: failed to write genesis block: %s\n", __func__, e.what());
+        LogErrorEvent(BCLog::ALL, "genesis_block_write_exception",
+                      "{source_function}: failed to write genesis block: {error}")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::Error, e.what());
         return false;
     }
 
@@ -8822,11 +8926,13 @@ void ChainstateManager::LoadExternalBlockFile(
                     // detect out of order blocks, and store them for later
                     if (hash != params.GetConsensus().hashGenesisBlock &&
                         !m_blockman.LookupBlockIndex(header.hashPrevBlock)) {
-                        LogDebug(
-                            BCLog::REINDEX,
-                            "%s: Out of order block %s, parent %s not known\n",
-                            __func__, hash.ToString(),
-                            header.hashPrevBlock.ToString());
+                        LogEvent(
+                            BCLog::REINDEX, "block_import_out_of_order_block",
+                            "{source_function}: Out of order block {block_hash}, parent {prev_block_hash} not known")
+                            .Field(BCLog::LogField::SourceFunction, __func__)
+                            .Field(BCLog::LogField::BlockHash, hash)
+                            .Field(BCLog::LogField::PrevBlockHash,
+                                   header.hashPrevBlock);
                         if (dbp && blocks_with_unknown_parent) {
                             blocks_with_unknown_parent->emplace(
                                 header.hashPrevBlock, *dbp);
@@ -8855,10 +8961,11 @@ void ChainstateManager::LoadExternalBlockFile(
                         }
                     } else if (hash != params.GetConsensus().hashGenesisBlock &&
                                pindex->nHeight % 1000 == 0) {
-                        LogDebug(
-                            BCLog::REINDEX,
-                            "Block Import: already had block %s at height %d\n",
-                            hash.ToString(), pindex->nHeight);
+                        LogEvent(
+                            BCLog::REINDEX, "block_import_already_had_block",
+                            "Block Import: already had block {block_hash} at height {height}")
+                            .Field(BCLog::LogField::BlockHash, hash)
+                            .Field(BCLog::LogField::Height, pindex->nHeight);
                     }
                 }
 
@@ -8893,9 +9000,11 @@ void ChainstateManager::LoadExternalBlockFile(
                     for (auto c : GetAll()) {
                         BlockValidationState state;
                         if (!c->ActivateBestChain(state, pblock, avalanche)) {
-                            LogDebug(BCLog::REINDEX,
-                                     "failed to activate chain (%s)\n",
-                                     state.ToString());
+                            LogEvent(BCLog::REINDEX,
+                                     "block_import_activate_chain_failed",
+                                     "failed to activate chain ({error})")
+                                .Field(BCLog::LogField::Error,
+                                       state.ToString());
                             activation_failure = true;
                             break;
                         }
@@ -8926,11 +9035,14 @@ void ChainstateManager::LoadExternalBlockFile(
                             std::make_shared<CBlock>();
                         if (m_blockman.ReadBlock(*pblockrecursive,
                                                  it->second)) {
-                            LogDebug(
+                            LogEvent(
                                 BCLog::REINDEX,
-                                "%s: Processing out of order child %s of %s\n",
-                                __func__, pblockrecursive->GetHash().ToString(),
-                                head.ToString());
+                                "block_import_out_of_order_child",
+                                "{source_function}: Processing out of order child {block_hash} of {prev_block_hash}")
+                                .Field(BCLog::LogField::SourceFunction, __func__)
+                                .Field(BCLog::LogField::BlockHash,
+                                       pblockrecursive->GetHash())
+                                .Field(BCLog::LogField::PrevBlockHash, head);
                             LOCK(cs_main);
                             BlockValidationState dummy;
                             if (AcceptBlock(pblockrecursive, dummy, true,
@@ -8964,10 +9076,12 @@ void ChainstateManager::LoadExternalBlockFile(
                 // knowledge of the fact that the block files are not entirely
                 // pristine in order to prepare a set of pristine, and perhaps
                 // ordered, block files for later reindexing.
-                LogDebug(BCLog::REINDEX,
-                         "%s: unexpected data at file offset 0x%x - %s. "
-                         "continuing\n",
-                         __func__, (nRewind - 1), e.what());
+                LogEvent(
+                    BCLog::REINDEX, "block_import_unexpected_data",
+                    "{source_function}: unexpected data at file offset 0x{file_offset:x} - {error}. continuing")
+                    .Field(BCLog::LogField::SourceFunction, __func__)
+                    .Field(BCLog::LogField::FileOffset, uint64_t(nRewind - 1))
+                    .Field(BCLog::LogField::Error, e.what());
             }
         }
     } catch (const std::runtime_error &e) {
@@ -9494,10 +9608,10 @@ double GuessVerificationProgress(const ChainTxData &data,
         return 0.0;
     }
     if (pindex->m_chain_tx_count == 0) {
-        LogPrintLevel(BCLog::VALIDATION, BCLog::Level::Debug,
-                      "Block %d has unset m_chain_tx_count. Unable to "
-                      "estimate verification progress.\n",
-                      pindex->nHeight);
+        LogEvent(
+            BCLog::VALIDATION, "validation_tx_count_unset",
+            "Block {height} has unset m_chain_tx_count. Unable to estimate verification progress.")
+            .Field(BCLog::LogField::Height, pindex->nHeight);
         return 0.0;
     }
 
@@ -9577,9 +9691,12 @@ Chainstate &ChainstateManager::InitializeChainstate(CTxMemPool *mempool) {
                            fs::PathToString(node::SNAPSHOT_BLOCKHASH_FILENAME));
             }
         } catch (const fs::filesystem_error &e) {
-            LogWarning("[snapshot] failed to remove file %s: %s\n",
-                       fs::PathToString(base_blockhash_path),
-                       e.code().message());
+            LogWarningEvent(
+                BCLog::ALL, "snapshot_base_blockhash_remove_failed",
+                "[snapshot] failed to remove file {path}: {error}")
+                .Field(BCLog::LogField::Path,
+                       fs::PathToString(base_blockhash_path))
+                .Field(BCLog::LogField::Error, e.code().message());
         }
     }
 
@@ -10149,7 +10266,9 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation() {
             PACKAGE_NAME, snapshot_tip_height, snapshot_base_height,
             snapshot_base_height, PACKAGE_BUGREPORT);
 
-        LogPrintf("[snapshot] !!! %s\n", user_error.original);
+        LogInfoEvent(BCLog::ALL, "snapshot_validation_error",
+                     "[snapshot] !!! {error}")
+            .Field(BCLog::LogField::Error, user_error.original);
         LogInfoEvent(BCLog::ALL, "snapshot_validation_reverting",
                      "[snapshot] deleting snapshot, reverting to validated "
                      "chain, and stopping node");
@@ -11191,7 +11310,10 @@ bool ChainstateManager::WarmDeferredFastSyncTree(const std::function<bool()> &st
             1, target->nHeight - int(Chainstate::MAX_CACHED_FAST_SYNC_STATES) + 1);
         for (const auto *index = target; index->nHeight >= earliest; index = index->pprev) {
             if (!index->nStatus.hasData() || !index->nStatus.hasUndo()) {
-                LogWarning("Deferred SnapSync history unavailable at %d", index->nHeight);
+                LogWarningEvent(BCLog::ALL,
+                                "deferred_snapsync_history_unavailable",
+                                "Deferred SnapSync history unavailable at {height}")
+                    .Field(BCLog::LogField::Height, index->nHeight);
                 return true;
             }
         }
@@ -11207,12 +11329,17 @@ bool ChainstateManager::WarmDeferredFastSyncTree(const std::function<bool()> &st
             BlockValidationState state;
             const auto flush_started = SteadyClock::now();
             if (!original->FlushStateToDisk(state, FlushStateMode::ALWAYS)) {
-                LogWarning("Deferred SnapSync checkpoint flush failed: %s", state.ToString());
+                LogWarningEvent(BCLog::ALL,
+                                "deferred_snapsync_checkpoint_flush_failed",
+                                "Deferred SnapSync checkpoint flush failed: {error}")
+                    .Field(BCLog::LogField::Error, state.ToString());
                 return true;
             }
             flush = SteadyClock::now() - flush_started;
             if (original->CoinsDB().GetBestBlock() != target->GetBlockHash()) {
-                LogWarning("Deferred SnapSync checkpoint flush left a stale tip");
+                LogWarningEvent(
+                    BCLog::ALL, "deferred_snapsync_checkpoint_stale_tip",
+                    "Deferred SnapSync checkpoint flush left a stale tip");
                 return true;
             }
             checkpoint = target;
@@ -11251,7 +11378,10 @@ bool ChainstateManager::WarmDeferredFastSyncTree(const std::function<bool()> &st
             *handle, m_blockman, *checkpoint, *target, cancelled, states, error,
             select_target, &timings)) {
         if (!stop()) {
-            LogWarning("Deferred SnapSync reconstruction will retry: %s", error);
+            LogWarningEvent(
+                BCLog::ALL, "deferred_snapsync_reconstruction_retry",
+                "Deferred SnapSync reconstruction will retry: {error}")
+                .Field(BCLog::LogField::Error, error);
         }
         return true;
     }
@@ -11275,7 +11405,9 @@ bool ChainstateManager::WarmDeferredFastSyncTree(const std::function<bool()> &st
         publish_wait = publish_acquired - publish_started;
         published = current_tip();
         if (cancelled() || !published || published->GetBlockHash() != built_hash) {
-            LogWarning("Deferred SnapSync tip changed before publication");
+            LogWarningEvent(
+                BCLog::ALL, "deferred_snapsync_tip_changed",
+                "Deferred SnapSync tip changed before publication");
             return true;
         }
         const auto &built_root = replacement.at(built_hash).smt_root;
