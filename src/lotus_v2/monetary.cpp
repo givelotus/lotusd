@@ -208,21 +208,6 @@ uint64_t FeeIndexAncestorHeight(uint64_t height, uint64_t coinbase_maturity) {
     return height - 1 > coinbase_maturity ? height - 1 - coinbase_maturity : 0;
 }
 
-FeeIndex ByteFeeIndex(const MonetaryProfile &profile,
-                      const MonetaryState &parent, uint64_t parent_height,
-                      uint64_t coinbase_maturity,
-                      const MonetaryState *ancestor) {
-    Require(parent_height != UINT64_MAX, "height overflow");
-    if (ancestor == nullptr) {
-        Require(FeeIndexAncestorHeight(parent_height + 1, coinbase_maturity) ==
-                    parent_height,
-                "fee index ancestor state required");
-        ancestor = &parent;
-    }
-    ValidateState(profile, *ancestor);
-    return SubsidyIndex(profile, *ancestor);
-}
-
 MonetaryInteger IndexedLinear(const MonetaryInteger &value,
                               const FeeIndex &index,
                               const MonetaryProfile &profile) {
@@ -237,66 +222,20 @@ uint64_t IndexedByteFee(uint64_t bytes, const FeeIndex &index,
                  "byte fee width");
 }
 
-MonetaryInteger ConcentrationBurn(const MonetaryInteger &block_cost,
-                                  uint64_t subsidy,
-                                  const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    Range(block_cost, U128, "block cost width");
-    Require(profile.ema_min != 0, "zero minimum EMA");
-    const Int excess = block_cost > profile.ema_min
-                           ? Int(block_cost - profile.ema_min) : Int(0);
-    const Int fixed = (block_cost * block_cost) >> profile.quad_shift;
-    const Int by_subsidy =
-        Int(subsidy) * excess * excess / (Int(profile.ema_min) * profile.ema_min);
-    return std::max(fixed, by_subsidy);
-}
-
-MonetaryInteger RequiredBlockBurn(const MonetaryInteger &own_cost,
-                                  const MonetaryInteger &block_cost,
-                                  uint64_t ema, const FeeIndex &index,
-                                  const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    Range(block_cost, U128, "block cost width");
-    Range(own_cost, U128, "own cost width");
-    Require(own_cost <= block_cost, "own cost exceeds block cost");
-    // Q alone would be at least 2^96, above anything a block can burn.
-    Require(block_cost <= U64, "block cost of 2^64 cu or more cannot be paid");
-    const Int price = std::max(ema, profile.ema_min);
-    // The coinbase's cost counts in block_cost, for Q and the average, but
-    // carries no linear charge: a miner is not billed for the coinbase, the
-    // header or block framing.
-    const Int txs = IndexedLinear(
-        Int(((block_cost - own_cost) * price) >> profile.linear_shift), index,
-        profile);
-    return txs + ConcentrationBurn(block_cost, index.subsidy, profile);
-}
-
 FeeQuote RecommendedFee(const MonetaryProfile &profile,
-                        uint64_t transaction_cost,
-                        const MonetaryInteger &base_cost, uint64_t ema,
+                        uint64_t transaction_cost, uint64_t ema,
                         const FeeIndex &cu_index,
                         const FeeIndex &byte_fee_index,
                         uint64_t serialized_bytes, uint16_t token_outputs) {
     ValidateProfile(profile);
-    Range(base_cost, U64, "base cost width");
     Require(profile.ema_min != 0, "zero minimum EMA");
     FeeQuote quote;
     const Int price = std::max(ema, profile.ema_min);
-    // Rounding is up on the transaction's side and down on the base.
     quote.x_up = CeilDiv(Int(transaction_cost) * price,
                          Int(1) << profile.linear_shift);
     quote.radicand = IndexRadicand(quote.x_up, cu_index, profile);
     quote.linear = CeilIsqrt(quote.radicand);
-    const Int floor_square = Int(profile.ema_min) * profile.ema_min;
-    const Int total = base_cost + transaction_cost;
-    const Int total_excess =
-        total > profile.ema_min ? Int(total - profile.ema_min) : Int(0);
-    quote.q_up = std::max(
-        CeilDiv(total * total, Int(1) << profile.quad_shift),
-        CeilDiv(Int(cu_index.subsidy) * total_excess * total_excess, floor_square));
-    quote.q_floor_base =
-        ConcentrationBurn(base_cost, cu_index.subsidy, profile);
-    quote.cu_share = 2 * quote.linear + 2 * (quote.q_up - quote.q_floor_base);
+    quote.cu_share = 2 * quote.linear;
     quote.byte_fee = IndexedByteFee(serialized_bytes, byte_fee_index, profile);
     quote.token_burn = Int(2) * profile.dust_limit * token_outputs;
     quote.fee = std::max(Int(quote.byte_fee),
@@ -491,10 +430,8 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
 MonetaryOrdinaryTx AccountValidatedOrdinary(
     const Transaction &tx, const OrdinaryCandidateEffects &effects,
     const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes, const FeeIndex *byte_fee_index) {
+    const uint64_t *precomputed_wire_bytes) {
     ValidateProfile(profile);
-    Require(!UsesSubsidyIndex(profile) || byte_fee_index != nullptr,
-            "byte fee index required");
     uint64_t wire_size = 0;
     if (precomputed_wire_bytes != nullptr) {
         wire_size = *precomputed_wire_bytes;
@@ -528,10 +465,9 @@ MonetaryOrdinaryTx AccountValidatedOrdinary(
     Range(token_burn, U128, "token burn width");
     Require(Int(effects.token_output_burn_floor) == token_burn,
             "ordinary token floor mismatch");
+    // On an indexed profile the byte fee is relay policy, not a block rule.
     const uint64_t byte_floor =
-        UsesSubsidyIndex(profile)
-            ? IndexedByteFee(wire_size, *byte_fee_index, profile)
-            : ByteFee(wire_size, profile);
+        UsesSubsidyIndex(profile) ? 0 : ByteFee(wire_size, profile);
     Require(fee >= byte_floor && fee >= token_burn, "ordinary fee floor");
     return {native_inputs, total_outputs, wire_size,
             static_cast<uint16_t>(tokens), explicit_burn};
@@ -587,15 +523,14 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count,
-    const MonetaryFeeContext *fee) {
+    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count) {
     // A block that claims nothing passes every claim check, so its transition
     // carries the entitlement and the required underclaim of any coinbase of
     // this size. Work does not enter either.
     const MonetaryTransition t = AdvanceMonetary(
         profile, parent, 1, transactions, 0, 0, coinbase_bytes,
         tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost,
-        expired_swept_count, 0, fee);
+        expired_swept_count, 0);
     return {t.subsidy, t.actual_underclaim, t.required_underclaim,
             t.actual_underclaim - t.required_underclaim};
 }
@@ -608,12 +543,10 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
     const MonetaryInteger &enforce_block_cost,
     size_t expired_swept_count,
-    const MonetaryInteger &expired_burned_atoms,
-    const MonetaryFeeContext *fee_context) {
+    const MonetaryInteger &expired_burned_atoms) {
     ValidateProfile(profile);
     ValidateState(profile, parent);
     const bool indexed = UsesSubsidyIndex(profile);
-    Require(!indexed || fee_context != nullptr, "fee index context required");
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
     Range(account_block_cost, U128, "account block cost width");
@@ -642,10 +575,10 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Int tx_fee = tx.native_inputs - tx.native_outputs;
         Int token_burn = Int(2) * profile.dust_limit * tx.token_outputs;
         Range(token_burn, U128, "token burn width");
+        // On an indexed profile a transaction in a block owes only its
+        // token burn: the byte fee is what a node asks before it relays.
         const uint64_t byte_floor =
-            indexed ? IndexedByteFee(tx.serialized_bytes,
-                                     fee_context->byte_fee_index, profile)
-                    : ByteFee(tx.serialized_bytes, profile);
+            indexed ? 0 : ByteFee(tx.serialized_bytes, profile);
         Require(tx_fee >= byte_floor && tx_fee >= token_burn,
                 "ordinary fee floor");
         fees.push_back(tx_fee);
@@ -670,17 +603,14 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Range(entitlement, U128, "coinbase entitlement width");
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
     uint64_t charged_bytes = AsU64(Int(coinbase_bytes) + overhead, "coinbase charge bytes");
-    // On an indexed profile the coinbase pays no byte fee and the header and
-    // block framing are not charged. The fixed-floor development profile is
-    // frozen with its original charge K on those bytes.
+    // An indexed profile requires no burn of a block beyond the burned half
+    // of its fees: no charge on the coinbase, header or framing, and no floor
+    // that follows the block's cost. A block is never invalid for what its
+    // transactions cost or paid. The fixed-floor development profile is
+    // frozen with its original charge K and its floor.
     Int k = indexed ? Int(0) : Int(ByteFee(charged_bytes, profile));
-    // The floor is priced by the block's own index: its subsidy and its
-    // parent's work.
     Int floor = indexed
-        ? RequiredBlockBurn(fee_context->enforce_own_cost, enforce_block_cost,
-                            parent.ema_block_cost,
-                            FeeIndex{subsidy, WorkInteger(parent.prev_work)},
-                            profile)
+        ? Int(0)
         : RequiredBlockBurn(enforce_block_cost, parent.ema_block_cost, profile);
     Int burn_shortfall = floor - burned_fees;
     Int required = std::max(k, std::max(Int(0), burn_shortfall));

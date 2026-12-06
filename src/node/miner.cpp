@@ -524,58 +524,15 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     PadCoinbaseToMinSize(coinbaseTx);
 
     if (V2IssuanceGovernsCoinbase()) {
-        // The coinbase may not collect every fee: half of the fees burn, and
-        // the block's own byte charge and burn floor come out of the claim.
-        // Its size is final here, so the largest valid claim is known. The
-        // other outputs keep their amounts and the miner's output takes the
-        // rest.
+        // The coinbase may not collect every fee: half of the fees burn.
+        // The other outputs keep their amounts and the miner's output takes
+        // the rest.
         std::vector<lotus::v2::MonetaryOrdinaryTx> accounting;
         accounting.reserve(pblocktemplate->entries.size());
         for (size_t i = 1; i < pblocktemplate->entries.size(); ++i) {
             const CBlockTemplateEntry &entry = pblocktemplate->entries[i];
             accounting.push_back(V2OrdinaryAccounting(*entry.tx, entry.fees));
         }
-        pblock->vtx[0] = MakeTransactionRef(coinbaseTx);
-        // Price every transaction of the template against the coins it
-        // spends: outputs of the template or coins of the parent's state.
-        std::unordered_map<lotus::v2::Outpoint, lotus::v2::Output,
-                           lotus::v2::OutpointHasher>
-            template_created;
-        for (const auto &ptx : pblock->vtx) {
-            lotus::v2::Hash id{};
-            std::memcpy(id.data(), ptx->GetId().begin(), 32);
-            for (size_t j = 0; j < ptx->vout.size(); ++j) {
-                template_created.emplace(lotus::v2::Outpoint{id, uint32_t(j)},
-                                         ptx->vout[j].ToV2Output());
-            }
-        }
-        const auto parent_utxo_root =
-            GetV2BlockUtxoRoot(pindexPrev->GetBlockHash(), nullptr);
-        const V2OutputFinder find_spent =
-            [&](const lotus::v2::Outpoint &op)
-            -> std::optional<lotus::v2::Output> {
-            const auto created = template_created.find(op);
-            if (created != template_created.end()) {
-                return created->second;
-            }
-            if (auto found = lotus::v2::SmtFind(parent_utxo_root, op)) {
-                return found->output;
-            }
-            return std::nullopt;
-        };
-        std::vector<uint64_t> linear_costs;
-        linear_costs.reserve(pblock->vtx.size());
-        for (const auto &ptx : pblock->vtx) {
-            const std::optional<uint64_t> linear = V2TransactionLinearCost(
-                *ptx, V2ResolveSpentOutputs(*ptx, find_spent));
-            if (!linear) {
-                throw std::runtime_error(strprintf(
-                    "%s: transaction %s cannot be priced", __func__,
-                    ptx->GetId().ToString()));
-            }
-            linear_costs.push_back(*linear);
-        }
-        const V2BlockCost cost = ComputeV2BlockCost(*pblock, linear_costs);
         const lotus::v2::MonetaryProfile &profile =
             lotus::v2::GetDefaultV2MonetaryProfile();
         lotus::v2::MonetaryState parent_state;
@@ -585,38 +542,31 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             throw std::runtime_error(strprintf(
                 "%s: parent monetary state is unavailable", __func__));
         }
+        // The claim is the subsidy plus the unburned half of the fees. It
+        // does not depend on what the transactions cost or on which fee each
+        // of them pays, so no selection of transactions, from an overlay or
+        // from the mempool, can leave the template without a valid coinbase.
+        // The block's cost is therefore not computed here.
+        //
+        // No cleaning bounty is claimed. Block validation counts the expired
+        // coins it removes in the coins cache of the block being connected,
+        // which is not the set this node could predict, and a claim above
+        // the count a validating node arrives at is an invalid block.
+        // Claiming none is valid whatever that count is.
         lotus::v2::MonetaryInteger max_claim = 0;
         try {
-            lotus::v2::MonetaryFeeContext fee;
-            fee.enforce_own_cost = cost.own;
-            if (lotus::v2::UsesSubsidyIndex(profile)) {
-                const uint64_t ancestor_height =
-                    lotus::v2::FeeIndexAncestorHeight(uint64_t(nHeight),
-                                                      COINBASE_MATURITY);
-                const CBlockIndex *ancestor =
-                    pindexPrev->GetAncestor(int(ancestor_height));
-                lotus::v2::MonetaryState ancestor_state;
-                if (ancestor == nullptr ||
-                    !GetV2CommittedMonetaryState(ancestor->GetBlockHash(),
-                                                 ancestor_height,
-                                                 ancestor_state)) {
-                    throw std::runtime_error(strprintf(
-                        "%s: fee index ancestor state is unavailable",
-                        __func__));
-                }
-                fee.byte_fee_index =
-                    lotus::v2::SubsidyIndex(profile, ancestor_state);
-            }
             max_claim = lotus::v2::CoinbaseAllowanceFor(
                             profile, parent_state, accounting,
-                            cost.coinbase_bytes, /*tx_frame_prefix_bytes=*/0,
-                            cost.block, /*expired_swept_count=*/0,
-                            lotus::v2::UsesSubsidyIndex(profile) ? &fee
-                                                                 : nullptr)
+                            GetSerializeSize(coinbaseTx),
+                            /*tx_frame_prefix_bytes=*/0,
+                            /*enforce_block_cost=*/0,
+                            /*expired_swept_count=*/0)
                             .max_claim;
         } catch (const std::invalid_argument &failure) {
+            // Only a transaction that is itself invalid in a block (a fee
+            // below its token burn) or a sum out of range reaches this.
             throw std::runtime_error(strprintf(
-                "%s: no valid coinbase for this template: %s", __func__,
+                "%s: template holds an invalid transaction: %s", __func__,
                 failure.what()));
         }
         lotus::v2::MonetaryInteger others = 0;
