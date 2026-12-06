@@ -1,0 +1,810 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license; see COPYING.
+#include "set_class_model.h"
+#include <algorithm>
+
+namespace snowstorm_v2_oracle::set_class {
+void default_idle_behaviour(Model &model, IdleEvent event, const IdleArgs &args) {
+    switch (event) {
+    case IdleEvent::discovery_open_body:
+        model.note_idle_disclosure();
+        model.note_due(true);
+        return;
+    case IdleEvent::discovery_dormant:
+        model.note_idle_disclosure();
+        model.note_due(true);
+        return;
+    case IdleEvent::discovery_new: {
+        Record record;
+        record.recovery_epoch = 0;
+        record.donors.push_back(args.donor);
+        record.fetch_from = args.donor;
+        model.mutable_records().emplace(args.id, std::move(record));
+        args.discovery->fetch = true;
+        args.discovery->registered = true;
+        model.note_idle_disclosure();
+        model.note_due(true);
+        return;
+    }
+    case IdleEvent::return_step:
+        // §5.4 from v5.28, the owner's decision on Q1: every active and retired body keeps its
+        // class and item state, and every live record keeps its recovery_epoch, item state and
+        // final_in_waiting state. Only the root run clears, which this model doesn't hold.
+        return;
+    }
+}
+
+Model::Model(Config config, IdleBehaviour idle) : config_(config), idle_(std::move(idle)), marks_(config.contested_bound, config.max_mark_records, config.contested_min_time) {}
+void Model::note_due(bool discovery) {
+    if (discovery && !config_.auto_cut) return;
+    due_ = true;
+}
+std::vector<const Tracked *> Model::open_bodies_under(u64 id) const {
+    std::vector<const Tracked *> out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::open && t.body.id == id) out.push_back(&t);
+    }
+    return out;
+}
+bool Model::id_in_prefix(u64 id) const {
+    return std::any_of(bodies_.begin(), bodies_.end(), [&](const auto &e) { return e.second.cls == Class::frozen && e.second.body.id == id; });
+}
+bool Model::id_retired(u64 id) const {
+    // §8.4 v5.28: a later claim for a FINAL-out marker's ID is one for a retired ID.
+    if (markers_.contains(id)) return true;
+    return std::any_of(bodies_.begin(), bodies_.end(), [&](const auto &e) { return e.second.cls == Class::retired && e.second.body.id == id; });
+}
+constraint::Result Model::evaluate() const {
+    std::vector<constraint::Active> active;
+    std::vector<Body> prefix, outside;
+    constraint::Context context;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::active) {
+            const auto &item = items_.at(t.body.id);
+            active.push_back({t.body, item.stored_in, item.finality, item.count_in, item.count_out, contested(key)});
+        } else if (t.cls == Class::frozen) {
+            prefix.push_back(t.body);
+        } else {
+            outside.push_back(t.body);
+            if (t.cls == Class::retired) context.retired.insert(key);
+        }
+    }
+    return constraint::evaluate(active, prefix, outside, 16, context);
+}
+std::vector<Body> Model::tracked_not_frozen() const {
+    std::vector<Body> out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls != Class::frozen) out.push_back(t.body);
+    }
+    return out;
+}
+std::vector<Body> Model::live_final_in() const {
+    std::vector<Body> out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls != Class::active) continue;
+        const auto item = items_.find(t.body.id);
+        if (item != items_.end() && item->second.finality == Final::in) out.push_back(t.body);
+    }
+    return out;
+}
+bool Model::contested(const Key &key) const {
+    const auto it = bodies_.find(key);
+    if (it == bodies_.end() || it->second.cls == Class::frozen) return false;
+    return marks_.contested(it->second.body) || marks_.contested_with_no_record(all_tracked(), final_or_frozen()).contains(key);
+}
+std::vector<Body> Model::all_tracked() const {
+    std::vector<Body> out;
+    for (const auto &[key, t] : bodies_) out.push_back(t.body);
+    return out;
+}
+std::set<Key> Model::final_or_frozen() const {
+    std::set<Key> keys;
+    for (const auto &body : live_final_in()) keys.insert(body.key);
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::frozen) keys.insert(key);
+    }
+    return keys;
+}
+// §8.5's bound needs a set with no frozen or FINAL-in member, so the frozen spenders go in too.
+void Model::round_ended(u64 now) {
+    marks_.advance_time(now);
+    marks_.round_end(all_tracked(), {}, final_or_frozen());
+}
+void Model::advance_time(u64 now) { marks_.advance_time(now); }
+std::set<Key> Model::working() const { return evaluate().working; }
+IdSet Model::working_ids() const {
+    IdSet out;
+    for (const auto &key : working()) out.insert(bodies_.at(key).body.id);
+    return out;
+}
+IdSet Model::advertised() const {
+    IdSet out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::active) out.insert(t.body.id);
+    }
+    return out;
+}
+IdSet Model::exclusions() const {
+    auto out = advertised();
+    for (const u64 id : working_ids()) out.erase(id);
+    return out;
+}
+IdSet Model::pending() const {
+    IdSet out;
+    const auto own = advertised();
+    for (const auto &[id, r] : records_) {
+        if (r.recovery_epoch == epoch_ && !own.contains(id)) out.insert(id);
+    }
+    return out;
+}
+IdSet Model::reference() const {
+    auto out = advertised();
+    for (const u64 id : pending()) {
+        if (!probation_.contains(id)) out.insert(id);
+    }
+    return out;
+}
+std::set<Key> Model::open_set() const {
+    std::set<Key> out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::open) out.insert(key);
+    }
+    return out;
+}
+std::set<Key> Model::retired() const {
+    std::set<Key> out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::retired) out.insert(key);
+    }
+    return out;
+}
+std::set<Key> Model::frozen_set() const {
+    std::set<Key> out;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::frozen) out.insert(key);
+    }
+    return out;
+}
+std::optional<Class> Model::class_of(const Key &key) const {
+    const auto it = bodies_.find(key);
+    if (it == bodies_.end()) return std::nullopt;
+    return it->second.cls;
+}
+void Model::register_donor(Record &record, u64 donor) {
+    if (std::find(record.donors.begin(), record.donors.end(), donor) != record.donors.end()) return;
+    if (record.donors.size() < config_.max_donors) record.donors.push_back(donor);
+}
+AdmitEffect Model::admit(const Body &body) {
+    const auto effect = admit_body(body);
+    const auto it = bodies_.find(body.key);
+    if (it != bodies_.end() && it->second.cls != Class::frozen) marks_.admitted(body, tracked_not_frozen());
+    return effect;
+}
+AdmitEffect Model::admit_body(const Body &body) {
+    AdmitEffect effect;
+    const auto existing = bodies_.find(body.key);
+    if (existing != bodies_.end()) {
+        auto &t = existing->second;
+        if (t.cls == Class::frozen && !t.live) {
+            // §5.2: archived readmission marks it live; it enters no other set.
+            t.live = true;
+            t.body.incarnation = body.incarnation;
+            effect.ignored = true;
+            return effect;
+        }
+        if (t.body.incarnation == body.incarnation) {
+            effect.ignored = true;
+            return effect;
+        }
+        effect.contract_error = true;
+        return effect;
+    }
+    if (rejected_.contains(body.id) || local_rejected_.contains(body.id)) {
+        effect.rejected_id_counted = rejected_.contains(body.id);
+        local_rejected_.erase(body.id); // §7.3: until tip reset or independent admission.
+    }
+    const auto record = records_.find(body.id);
+    const bool hash_matches = record != records_.end() && (!record->second.expected || *record->second.expected == body.key.hash);
+    const bool current = record != records_.end() && record->second.recovery_epoch == epoch_;
+    // §7.4 row 1, v5.28: with W empty or not. A record kept across an idle cut still targets the
+    // current epoch, so its tally carries to the body.
+    if (current && hash_matches) {
+        bool conflict = false;
+        for (const auto &[key, t] : bodies_) {
+            conflict = conflict || (t.cls == Class::frozen && directly_conflict(body, t.body));
+        }
+        effect.record_consumed = true;
+        if (conflict) {
+            effect.frozen_conflict_anomaly = record->second.item && record->second.item->finality == Final::in;
+            records_.erase(record);
+            items_.erase(body.id);
+            bodies_[body.key] = {body, Class::open, true};
+            effect.entered_u = true;
+            note_due(false);
+            return effect;
+        }
+        if (!items_.contains(body.id) && record->second.item) items_[body.id] = *record->second.item;
+        records_.erase(record);
+        bodies_[body.key] = {body, Class::active, true};
+        effect.activated = true;
+        return effect;
+    }
+    if (record != records_.end() && hash_matches && !current) {
+        records_.erase(record);
+        effect.record_consumed = true;
+    }
+    bodies_[body.key] = {body, Class::open, true};
+    effect.entered_u = true;
+    note_due(false);
+    return effect;
+}
+void Model::admit_refused_for_capacity(const Body &body) {
+    const auto record = records_.find(body.id);
+    if (record != records_.end() && (!record->second.expected || *record->second.expected == body.key.hash)) {
+        records_.erase(record);
+        if (!advertised().contains(body.id)) items_.erase(body.id);
+    }
+}
+bool Model::remove(const Key &key, u64 incarnation) {
+    const auto it = bodies_.find(key);
+    if (it == bodies_.end() || it->second.body.incarnation != incarnation || !it->second.live) return false;
+    auto &t = it->second;
+    const u64 id = t.body.id;
+    switch (t.cls) {
+    case Class::open:
+        bodies_.erase(it);
+        note_due(false);
+        break;
+    case Class::active: {
+        const bool had_working = !idle();
+        bodies_.erase(it);
+        if (!advertised().contains(id)) items_.erase(id);
+        if (had_working && idle() && (!advertised().empty() || !retired().empty())) note_due(false);
+        break;
+    }
+    case Class::retired:
+        bodies_.erase(it);
+        if (!id_retired(id)) final_out_items_.erase(id); // Removal ends the item lifetime.
+        break;
+    case Class::frozen:
+        t.live = false;
+        break;
+    }
+    return true;
+}
+Discovery Model::discover(u64 id, u64 donor, bool over_quota) {
+    Discovery out;
+    const auto own = advertised();
+    const auto record = records_.find(id);
+    const bool is_idle = idle();
+    // Row 1.
+    if (reference().contains(id) || id_retired(id) || id_in_prefix(id)) {
+        out.row = Row::one;
+        if (record != records_.end() && !over_quota) {
+            register_donor(record->second, donor);
+            out.registered = true;
+        }
+        return out;
+    }
+    // Row 2.
+    const auto open = open_bodies_under(id);
+    if (!open.empty()) {
+        out.row = Row::two;
+        if (is_idle) {
+            // §7.1 row 2's idle column: a contested open body becomes active and makes no cut due.
+            // Any other stays in U, and the idle seam makes a cut due.
+            bool other = false, any_contested = false;
+            for (const auto *t : open) {
+                if (contested(t->body.key)) {
+                    bodies_.at(t->body.key).cls = Class::active;
+                    any_contested = true;
+                } else {
+                    other = true;
+                }
+            }
+            if (any_contested) items_[id] = Item{false, 0, 0, Final::none};
+            if (other) idle_(*this, IdleEvent::discovery_open_body, {id, donor, &out});
+        } else {
+            // §7.1 row 2: all open bodies under x, contested ones too: they stay effectively OUT.
+            for (const auto *t : open) bodies_.at(t->body.key).cls = Class::active;
+            items_[id] = Item{false, 0, 0, Final::none};
+        }
+        return out;
+    }
+    // Row 3.
+    if (over_quota) {
+        out.row = Row::three;
+        out.refused = true;
+        return out;
+    }
+    // Row 4.
+    if (rejected_.contains(id) || local_rejected_.contains(id) || hold_backoff_.contains(id) || donor_backoff_.contains({id, donor})) {
+        out.row = Row::four;
+        return out;
+    }
+    // Row 5.
+    if (record != records_.end() && record->second.recovery_epoch != epoch_) {
+        out.row = Row::five;
+        out.registered = true;
+        if (is_idle) {
+            register_donor(record->second, donor);
+            idle_(*this, IdleEvent::discovery_dormant, {id, donor, &out});
+            return out;
+        }
+        register_donor(record->second, donor);
+        if (!suspended_ || record->second.state == RecordState::awaiting) {
+            record->second.recovery_epoch = epoch_;
+            record->second.item = Item{false, 0, 0, Final::none};
+        }
+        return out;
+    }
+    // Row 6.
+    if (suspended_) {
+        out.row = Row::six;
+        return out;
+    }
+    // Row 7.
+    if (probation_.contains(id)) {
+        out.row = Row::seven;
+        const bool usable = !unavailable_.contains({donor, id});
+        if (record == records_.end()) {
+            if (records_.size() >= config_.max_records) {
+                out.refused = true;
+                return out;
+            }
+            Record created;
+            created.recovery_epoch = is_idle ? 0 : epoch_;
+            if (!is_idle) created.item = Item{false, 0, 0, Final::none};
+            if (usable) {
+                created.donors.push_back(donor);
+                created.fetch_from = donor;
+                out.fetch = true;
+                out.registered = true;
+            }
+            if (usable) records_.emplace(id, std::move(created));
+        } else if (usable) {
+            register_donor(record->second, donor);
+            out.registered = true;
+        }
+        return out;
+    }
+    // Row 8.
+    out.row = Row::eight;
+    if (record != records_.end()) {
+        // A current-epoch record outside Ref can only be a probation one, handled above.
+        return out;
+    }
+    if (records_.size() >= config_.max_records) {
+        out.refused = true;
+        return out;
+    }
+    if (is_idle) {
+        idle_(*this, IdleEvent::discovery_new, {id, donor, &out});
+        return out;
+    }
+    Record created;
+    created.recovery_epoch = epoch_;
+    created.donors.push_back(donor);
+    created.fetch_from = donor;
+    created.item = Item{false, 0, 0, Final::none};
+    records_.emplace(id, std::move(created));
+    out.fetch = true;
+    out.registered = true;
+    return out;
+}
+OutcomeEffect Model::outcome(u64 id, u64 donor, Outcome result, const std::optional<Hash32> &hash, std::span<const Outpoint> conflict_outpoints) {
+    OutcomeEffect effect;
+    const auto it = records_.find(id);
+    if (it == records_.end()) return effect;
+    auto &record = it->second;
+    const bool final_in = record.item && record.item->finality == Final::in;
+    const auto end = [&] {
+        records_.erase(it);
+        effect.record_ended = true;
+    };
+    switch (result) {
+    case Outcome::admitted_matched:
+    case Outcome::held_matched: // §7.3: same effect for both, since the core can't tell residency.
+        record.state = RecordState::awaiting;
+        record.expected = hash;
+        record.fetch_from = 0;
+        return effect;
+    case Outcome::not_found:
+    case Outcome::invalid_unbound: {
+        effect.punished = true;
+        unavailable_.insert({donor, id});
+        probation_.insert(id);
+        record.donors.erase(std::remove(record.donors.begin(), record.donors.end(), donor), record.donors.end());
+        record.fetch_from = 0;
+        if (!record.donors.empty()) {
+            record.fetch_from = record.donors.front();
+            effect.retry_from = record.fetch_from;
+            return effect;
+        }
+        if (final_in) {
+            record.state = RecordState::final_wait;
+            effect.entered_final_wait = true;
+            return effect;
+        }
+        end();
+        return effect;
+    }
+    case Outcome::invalid_matched:
+        effect.punished = true;
+        rejected_.insert(id);
+        effect.final_in_consensus_invalid = final_in;
+        end();
+        return effect;
+    case Outcome::refused_hold_limit:
+    case Outcome::refused_hold_budget:
+    case Outcome::refused_hold_budget_donor:
+        // §7.3: nonpunitive, charges no donor. Only hold_limit sets marks, on the outpoints it lists. hold_budget's backoff
+        // follows hold_scope: on the ID for node, as for hold_limit, and on (donor, ID) for donor.
+        if (result == Outcome::refused_hold_limit) marks_.deny(conflict_outpoints, all_tracked(), live_final_in());
+        if (result == Outcome::refused_hold_budget_donor) donor_backoff_.insert({id, donor});
+        else hold_backoff_.insert(id);
+        effect.entered_hold_backoff = true;
+        if (final_in) {
+            record.state = RecordState::final_wait;
+            record.fetch_from = 0;
+            record.expected = hash;
+            effect.entered_final_wait = true;
+            return effect;
+        }
+        end();
+        return effect;
+    case Outcome::refused_frozen_conflict:
+        // §7.3: the record ends and x is locally rejected, with no charge to any donor.
+        local_rejected_.insert(id);
+        effect.final_in_frozen_conflict = final_in;
+        end();
+        return effect;
+    case Outcome::refused_matched:
+        if (final_in) {
+            record.state = RecordState::final_wait;
+            record.fetch_from = 0;
+            record.expected = hash;
+            effect.entered_final_wait = true;
+            return effect;
+        }
+        local_rejected_.insert(id);
+        end();
+        return effect;
+    }
+    return effect;
+}
+std::map<u64, u64> Model::disconnect(u64 peer) {
+    std::map<u64, u64> refetched;
+    for (auto it = records_.begin(); it != records_.end();) {
+        auto &record = it->second;
+        record.donors.erase(std::remove(record.donors.begin(), record.donors.end(), peer), record.donors.end());
+        if (record.state == RecordState::in_flight && record.fetch_from == peer) {
+            record.fetch_from = 0;
+            if (!record.donors.empty()) {
+                record.fetch_from = record.donors.front();
+                refetched[it->first] = record.fetch_from;
+            } else if (record.item && record.item->finality == Final::in) {
+                record.state = RecordState::final_wait;
+            } else {
+                it = records_.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+    return refetched;
+}
+CutEffect Model::cut() {
+    CutEffect effect;
+    if (!idle() || resync_pending_) return effect;
+    idle_(*this, IdleEvent::return_step, {});
+    effect.performed = true;
+    std::vector<Body> open, prefix, retired_bodies, kept_active;
+    std::set<u64> final_out_ids(markers_.begin(), markers_.end());
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::open) open.push_back(t.body);
+        else if (t.cls == Class::frozen) prefix.push_back(t.body);
+        else if (t.cls == Class::active) kept_active.push_back(t.body);
+        else if (t.cls == Class::retired) {
+            retired_bodies.push_back(t.body);
+            final_out_ids.insert(t.body.id);
+        }
+    }
+    std::set<Key> contested_open;
+    for (const auto &body : open) {
+        if (contested(body.key)) contested_open.insert(body.key);
+    }
+    const auto selection = cut::select(open, prefix, retired_bodies, contested_open, kept_active, final_out_ids);
+    effect.selected = selection.selected.size();
+    effect.active_out = selection.active_out.size();
+    effect.deferred = selection.deferred.size();
+    for (const auto &key : selection.selected) {
+        auto &t = bodies_.at(key);
+        t.cls = Class::active;
+        items_.try_emplace(t.body.id, Item{true, 0, 0, Final::none});
+    }
+    // §5.4: both sides of a conflict are voted on.
+    for (const auto &key : selection.active_out) {
+        auto &t = bodies_.at(key);
+        t.cls = Class::active;
+        items_.try_emplace(t.body.id, Item{false, 0, 0, Final::none});
+    }
+    due_ = false;
+    return effect;
+}
+FreezeEffect Model::freeze() {
+    FreezeEffect effect;
+    const auto batch = working();
+    effect.batch.assign(batch.begin(), batch.end());
+    effect.epoch = epoch_;
+    for (auto &[key, t] : bodies_) {
+        if (batch.contains(key)) t.cls = Class::frozen;
+        else if (t.cls == Class::active || t.cls == Class::retired) t.cls = Class::open;
+    }
+    for (auto &[id, record] : records_) record.item.reset();
+    items_.clear();
+    markers_.clear(); // §8.4: a marker lasts until the freeze or the tip.
+    final_out_items_.clear();
+    // §5.5 item 4: contested marks and clocks stay.
+    batches_.push_back(effect.batch);
+    ++epoch_;
+    // §5.5 step 2 changes U.
+    note_due(false);
+    if (config_.auto_cut) effect.cut = cut();
+    return effect;
+}
+void Model::tip(std::span<const Body> surviving) {
+    bodies_.clear();
+    items_.clear();
+    records_.clear();
+    probation_.clear();
+    rejected_.clear();
+    local_rejected_.clear();
+    hold_backoff_.clear();
+    donor_backoff_.clear();
+    markers_.clear();
+    final_out_items_.clear();
+    yield_directions_.clear(); // §6.11 S1: directions are per tip.
+    marks_.reset();
+    unavailable_.clear();
+    batches_.clear();
+    epoch_ = 1;
+    due_ = false;
+    resync_pending_ = false;
+    suspended_ = false;
+    for (const auto &body : surviving) bodies_[body.key] = {body, Class::open, true};
+    if (config_.auto_cut) cut();
+}
+Item *Model::item(u64 id) {
+    const auto it = items_.find(id);
+    if (it != items_.end()) return &it->second;
+    const auto r = records_.find(id);
+    if (r != records_.end() && r->second.item) return &*r->second.item;
+    return nullptr;
+}
+void Model::final_out(u64 id) {
+    const auto r = records_.find(id);
+    if (r != records_.end() && !advertised().contains(id)) {
+        // §8.4 v5.28: the record ends, and the item stays as a FINAL-out marker until the freeze
+        // or the tip, at most P of them. At the cap no marker is kept, which is counted.
+        auto kept = r->second.item.value_or(Item{});
+        records_.erase(r);
+        if (markers_.size() < config_.max_final_out_markers) {
+            markers_.insert(id);
+            kept.finality = Final::out;
+            final_out_items_[id] = kept; // §6.11: a yield restores the marker's counters.
+        } else {
+            ++final_out_markers_refused_;
+        }
+        return;
+    }
+    for (auto &[key, t] : bodies_) {
+        if (t.cls == Class::active && t.body.id == id) t.cls = Class::retired;
+    }
+    if (const auto it = items_.find(id); it != items_.end()) {
+        auto kept = it->second;
+        kept.finality = Final::out;
+        final_out_items_[id] = kept; // §5.4 v5.28: the retired body keeps its item state.
+    }
+    items_.erase(id);
+}
+void Model::final_in(u64 id) {
+    // §8.4: reaching FINAL-in sets the stored preference to IN, and the counters keep their values.
+    if (auto *entry = item(id)) {
+        entry->finality = Final::in;
+        entry->stored_in = true;
+    }
+    // §8.5 exit 1: FINAL-in lifts every mark on the outpoints it spends.
+    for (const auto &[key, t] : bodies_) {
+        if (t.body.id == id && t.cls == Class::active) marks_.lift(t.body);
+    }
+}
+std::optional<u64> Model::final_wait_retry(u64 id, u64 max_retries) {
+    const auto it = records_.find(id);
+    if (it == records_.end() || it->second.state != RecordState::final_wait) return std::nullopt;
+    auto &record = it->second;
+    if (record.donors.empty() || record.retries >= max_retries) return std::nullopt;
+    ++record.retries;
+    record.state = RecordState::in_flight;
+    record.fetch_from = record.donors.front();
+    return record.fetch_from;
+}
+void Model::end_record(u64 id) { records_.erase(id); }
+bool Model::dependency_closed() const {
+    const auto w = working();
+    for (const auto &key : w) {
+        const auto &child = bodies_.at(key).body;
+        for (const auto &[other, t] : bodies_) {
+            if (other != key && spends(child, t.body) && !w.contains(other) && t.cls != Class::frozen) return false;
+        }
+    }
+    return true;
+}
+bool Model::veto() const {
+    const auto own = advertised();
+    return std::any_of(records_.begin(), records_.end(), [&](const auto &e) {
+        return e.second.recovery_epoch == epoch_ && !own.contains(e.first) && e.second.item && e.second.item->finality == Final::in;
+    });
+}
+// §6.11 "Yielding to the network", from the v5.29 and v5.30 text. It changes because the owner
+// changed the rule (H1, then the symmetric yield), not to match an implementation.
+u64 Model::yield_cap(u64 id) const {
+    // §8.2: an item in a conflict set has the larger cap.
+    for (const auto &[key, t] : bodies_) {
+        if (t.body.id != id || t.cls == Class::frozen) continue;
+        for (const auto &[other, u] : bodies_) {
+            if (other != key && u.cls != Class::frozen && directly_conflict(t.body, u.body)) return vote::CONFLICT_COUNTER_CAP;
+        }
+    }
+    return vote::COUNTER_CAP;
+}
+IdSet Model::yield_eligible() const {
+    IdSet out(markers_.begin(), markers_.end());
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::retired) out.insert(t.body.id);
+    }
+    // v5.30: an in-rival, an ID whose tracked body directly conflicts with a live FINAL-in body.
+    for (const auto &final_in : live_final_in()) {
+        for (const auto &[key, t] : bodies_) {
+            if (t.cls != Class::frozen && t.body.id != final_in.id && directly_conflict(t.body, final_in)) out.insert(t.body.id);
+        }
+    }
+    return out;
+}
+YieldPlan Model::plan_yield(const IdSet &supported) const {
+    using vote::yield::Direction;
+    YieldPlan plan;
+    const auto eligible = yield_eligible();
+    for (const auto id : supported) {
+        if (eligible.contains(id)) plan.candidates.insert(id);
+    }
+    const auto allows = [&](u64 id, Direction d) {
+        const auto it = yield_directions_.find(id);
+        return it == yield_directions_.end() || it->second == d;
+    };
+    // A candidate an earlier yield moved OUT can't be moved IN: it isn't taken.
+    IdSet taken;
+    for (const auto id : plan.candidates) {
+        if (allows(id, Direction::in)) taken.insert(id);
+    }
+    const auto under = [&](const IdSet &ids, const Tracked &t) { return ids.contains(t.body.id) && t.cls != Class::frozen; };
+    // Followers: supported active stored-OUT nonfinal items spending a candidate's or follower's
+    // body, and supported bodies in U whose unfrozen in-tip parents are all candidates or followers.
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (const auto &[key, t] : bodies_) {
+            const u64 id = t.body.id;
+            if (!supported.contains(id) || taken.contains(id) || plan.followers.contains(id) || !allows(id, Direction::in)) continue;
+            bool any_parent = false, all_parents = true;
+            for (const auto &[pk, p] : bodies_) {
+                if (pk == key || p.cls == Class::frozen || !spends(t.body, p.body)) continue;
+                const bool lead = taken.contains(p.body.id) || plan.followers.contains(p.body.id);
+                any_parent = any_parent || lead;
+                all_parents = all_parents && lead;
+            }
+            bool follows = false;
+            if (t.cls == Class::active) {
+                const auto item = items_.find(id);
+                follows = any_parent && item != items_.end() && !item->second.stored_in && item->second.finality == Final::none;
+            } else if (t.cls == Class::open) {
+                follows = any_parent && all_parents;
+            }
+            if (follows) {
+                plan.followers.insert(id);
+                grew = true;
+            }
+        }
+    }
+    // Direct rivals of a taken candidate's body, not frozen, taken OUT unless an earlier yield
+    // moved them IN, in which case they stay as they are (and the candidate loses to them).
+    std::set<Key> rival_keys;
+    for (const auto &[key, t] : bodies_) {
+        if (!under(taken, t)) continue;
+        for (const auto &[rk, r] : bodies_) {
+            if (rk == key || r.cls == Class::frozen || taken.contains(r.body.id) || plan.followers.contains(r.body.id)) continue;
+            if (directly_conflict(t.body, r.body)) rival_keys.insert(rk);
+        }
+    }
+    // §8.5 over the taken states.
+    std::vector<constraint::Active> active;
+    std::vector<Body> prefix, outside;
+    constraint::Context context;
+    for (const auto &[key, t] : bodies_) {
+        const u64 id = t.body.id;
+        if (t.cls == Class::frozen) {
+            prefix.push_back(t.body);
+            continue;
+        }
+        const bool is_candidate = under(taken, t);
+        const bool is_follower = plan.followers.contains(id);
+        const bool is_rival = rival_keys.contains(key);
+        if (t.cls != Class::active && !is_candidate && !is_follower) {
+            outside.push_back(t.body);
+            if (t.cls == Class::retired) context.retired.insert(key);
+            continue;
+        }
+        Item state;
+        if (const auto it = items_.find(id); it != items_.end()) state = it->second;
+        else if (const auto f = final_out_items_.find(id); f != final_out_items_.end()) state = f->second;
+        const u64 cap = yield_cap(id);
+        if (is_candidate || is_follower) {
+            if (!(is_candidate && state.finality == Final::in)) { // S2: a FINAL-in candidate stays as it is.
+                state.finality = Final::none;
+                state.stored_in = true;
+                state.count_in = state.count_out + cap;
+            }
+        } else if (is_rival && allows(id, Direction::out)) {
+            state.finality = Final::none;
+            state.stored_in = false;
+            state.count_out = state.count_in + cap;
+            plan.rivals.insert(key);
+        }
+        active.push_back({t.body, state.stored_in, state.finality, state.count_in, state.count_out, contested(key)});
+    }
+    plan.yield_working = constraint::evaluate(active, prefix, outside, 16, context).working;
+    for (const auto &key : plan.yield_working) {
+        const u64 id = bodies_.at(key).body.id;
+        if (taken.contains(id)) plan.ready.insert(id);
+    }
+    // Only a ready candidate's rivals move.
+    for (auto it = plan.rivals.begin(); it != plan.rivals.end();) {
+        bool of_ready = false;
+        for (const auto &[key, t] : bodies_) {
+            if (plan.ready.contains(t.body.id) && t.cls != Class::frozen && directly_conflict(t.body, bodies_.at(*it).body)) of_ready = true;
+        }
+        it = of_ready ? std::next(it) : plan.rivals.erase(it);
+    }
+    return plan;
+}
+void Model::apply_yield(const YieldPlan &plan) {
+    using vote::yield::Direction;
+    const auto take_in = [&](u64 id) {
+        Item state{};
+        if (const auto it = items_.find(id); it != items_.end()) state = it->second;
+        else if (const auto f = final_out_items_.find(id); f != final_out_items_.end()) state = f->second;
+        if (state.finality != Final::in) {
+            state.finality = Final::none;
+            state.stored_in = true;
+            state.count_in = state.count_out + yield_cap(id);
+        }
+        items_[id] = state;
+        final_out_items_.erase(id);
+        markers_.erase(id);
+        for (auto &[key, t] : bodies_) {
+            if (t.body.id == id && (t.cls == Class::retired || t.cls == Class::open)) t.cls = Class::active;
+        }
+        yield_directions_[id] = Direction::in;
+    };
+    for (const auto id : plan.ready) take_in(id);
+    for (const auto id : plan.followers) take_in(id);
+    for (const auto &key : plan.rivals) {
+        const u64 id = bodies_.at(key).body.id;
+        auto &state = items_[id];
+        state.finality = Final::none;
+        state.stored_in = false;
+        state.count_out = state.count_in + yield_cap(id);
+        yield_directions_[id] = Direction::out;
+    }
+}
+} // namespace snowstorm_v2_oracle::set_class
