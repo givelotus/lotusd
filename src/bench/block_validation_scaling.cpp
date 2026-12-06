@@ -22,6 +22,7 @@
 #include <uint256.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <cassert>
 #include <vector>
 
@@ -47,6 +48,14 @@ CBlock MakeSyntheticBlock(size_t n_txs) {
                                              << std::vector<uint8_t>(20, 3)
                                              << OP_EQUALVERIFY << OP_CHECKSIG;
         block.vtx.push_back(MakeTransactionRef(std::move(mtx)));
+    }
+    // A block's transactions after the coinbase are in ascending order of
+    // id; any other order is a mutated block.
+    if (block.vtx.size() > 2) {
+        std::sort(block.vtx.begin() + 1, block.vtx.end(),
+                  [](const CTransactionRef &a, const CTransactionRef &b) {
+                      return a->GetId() < b->GetId();
+                  });
     }
     block.hashMerkleRoot = BlockMerkleRoot(block);
     return block;
