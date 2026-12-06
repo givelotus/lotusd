@@ -1465,6 +1465,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         if not self.is_cli_compiled():
             raise SkipTest("bitcoin-cli has not been compiled.")
 
+    def skip_if_no_snowstorm(self):
+        if not self.config["components"].getboolean("ENABLE_SNOWSTORM", fallback=False):
+            raise SkipTest("Snowstorm is not compiled")
+
     def skip_if_no_http2(self):
         """Skip the test if the node was built without HTTP/2, or the Python
         h2 package (used as an independent HTTP/2 client) is missing."""
