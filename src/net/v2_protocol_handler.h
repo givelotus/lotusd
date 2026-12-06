@@ -148,6 +148,9 @@ struct V2ProtocolHandlerStats {
     uint64_t sealedheader_mempool_scans{0};
     uint64_t sealedheader_invalid{0};
     uint64_t sealedheader_rejected{0};
+    //! Valid sealed headers whose block was not requested from the sender
+    //! (already in flight, no download slot, or away from the tip)
+    uint64_t sealedheader_not_requested{0};
     uint64_t getshorttx_received{0};
     uint64_t shorttx_received{0};
     uint64_t unsolicited_shorttx{0};
