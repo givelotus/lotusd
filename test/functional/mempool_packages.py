@@ -12,6 +12,7 @@ MAX_ANCESTORS = 50
 
 
 class MempoolPackagesTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2
     noban_tx_relay = True
     extra_args = [["-maxorphantx=1000"]] * num_nodes

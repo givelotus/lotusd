@@ -10,6 +10,7 @@ from test_framework.util import assert_array_result, assert_equal
 
 
 class ListTransactionsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 2

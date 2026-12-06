@@ -15,6 +15,7 @@ from test_framework.wallet_util import test_address
 
 
 class ReceivedByTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 2
     noban_tx_relay = True
 
