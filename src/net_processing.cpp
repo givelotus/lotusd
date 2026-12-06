@@ -6413,6 +6413,15 @@ bool PeerManagerImpl::RequestSealedHeaderBlock(CNode &pfrom,
         state->vBlocksInFlight.size() >= MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
         return false;
     }
+    // As for parallel compact block downloads: the last slot is kept for an
+    // outbound peer unless one is already downloading the block. Inbound
+    // connections are cheap to make, and peers that announce a block and
+    // never deliver it would otherwise hold every slot until they time out.
+    if (in_flight > 0 && pfrom.IsInboundConn() &&
+        !IsBlockRequestedFromOutbound(hash) &&
+        in_flight >= MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK - 1) {
+        return false;
+    }
     return BlockRequested(m_chainman.GetConfig(), pfrom.GetId(), pindex);
 }
 
