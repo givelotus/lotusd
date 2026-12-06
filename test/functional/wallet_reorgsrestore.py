@@ -21,6 +21,7 @@ from test_framework.util import assert_equal
 
 
 class ReorgsRestoreTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 3
     extra_args = [["-noparkdeepreorg"]] * num_nodes
 
