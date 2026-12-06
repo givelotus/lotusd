@@ -7,9 +7,13 @@
 #include <common/args.h>
 
 void SetupCurrencyUnitOptions(ArgsManager &argsman) {
-    // Recognize the inherited option solely to provide a clear startup error.
-    // V2 has one denomination; XEC/BCHA modes belong to the shared eCash tier.
-    argsman.AddArg("-ecash", "Unsupported on Lotus V2; amounts use XPI",
+    // V2 has one denomination, XPI. The inherited option survives as a
+    // regtest-only way to state amounts in XEC for tests written for eCash;
+    // start-up refuses it on every other chain.
+    argsman.AddArg("-ecash",
+                   "State RPC amounts in XEC (100 atoms) instead of XPI. "
+                   "Regtest only, for legacy tests; it does not select an "
+                   "eCash chain.",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::OPTIONS);
 }
