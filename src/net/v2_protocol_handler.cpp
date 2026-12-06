@@ -1256,8 +1256,28 @@ void V2PeerProtocolHandler::HandleShortTx(
         resp.scope == static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL) &&
         m_relay_epochs && !resp.context_id.IsNull() &&
         m_relay_epochs->RelayEpochKey(resp.context_id).has_value()};
-    if (!(relay_epoch ? CheckPeerRelayRateLimit(pfrom.GetId(), time_received)
-                      : CheckPeerRateLimit(pfrom.GetId(), time_received))) {
+    const bool high_bandwidth_opt_in = WITH_LOCK(
+        m_mutex,
+        return pfrom.m_bip152_highbandwidth_to.load() ||
+               pfrom.m_bip152_highbandwidth_from.load() ||
+               m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
+               pfrom.HasPermission(NetPermissionFlags::Relay) ||
+               gArgs.GetBoolArg("-highbandwidthtx", false));
+    // So do the bodies a peer pushes because we accept them unrequested: one
+    // message per relay tick, the only copy this peer will send. Counting
+    // them against the reconciliation limit, which sealed headers share, lost
+    // them whenever a burst of blocks or more than 32 busy ticks fell in the
+    // same second: the sender had already marked them as known to us.
+    const bool relay_push{
+        high_bandwidth_opt_in && resp.context_id.IsNull() &&
+        resp.scope == static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL)};
+    if (!(relay_epoch || relay_push
+              ? CheckPeerRelayRateLimit(pfrom.GetId(), time_received)
+              : CheckPeerRateLimit(pfrom.GetId(), time_received))) {
+        LogDebug(BCLog::NET,
+                 "shorttx over the rate limit, dropping %u transactions "
+                 "peer=%d\n",
+                 resp.txs.size(), pfrom.GetId());
         return;
     }
 
@@ -1277,13 +1297,6 @@ void V2PeerProtocolHandler::HandleShortTx(
     }
 
     const ReconScope scope = static_cast<ReconScope>(resp.scope);
-    const bool high_bandwidth_opt_in = WITH_LOCK(
-        m_mutex,
-        return pfrom.m_bip152_highbandwidth_to.load() ||
-               pfrom.m_bip152_highbandwidth_from.load() ||
-               m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
-               pfrom.HasPermission(NetPermissionFlags::Relay) ||
-               gArgs.GetBoolArg("-highbandwidthtx", false));
     if (relay_epoch) {
         // Relay requests already live in the ordinary request tracker. A
         // second 4096-ID set cannot represent all requests outstanding in it.
