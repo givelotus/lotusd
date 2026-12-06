@@ -21,6 +21,64 @@ using namespace lotus::v2;
     } while (false)
 
 namespace {
+// A script is charged before it runs, from its bytes, and that charge is all
+// it pays; so the work metered while it runs must never pass the charge.
+// Every script this file runs is held to that. A run with prices is checked
+// as it is, and a run without prices and without a transaction is repeated at
+// the launch prices. A breach is printed where it happens and fails the run
+// at its end.
+std::set<std::string> charge_breaches;
+size_t charged_runs = 0;
+VmChargedResult HeldToItsCharge(std::span<const uint8_t> script,
+                                VmChargedResult run) {
+    if (!run.charged) return run;
+    ++charged_runs;
+    if (run.invocation.executed_cost > run.accounting_cost) {
+        std::string hex;
+        for (const uint8_t byte : script) {
+            hex += "0123456789abcdef"[byte >> 4];
+            hex += "0123456789abcdef"[byte & 15];
+        }
+        const std::string breach =
+            "metered " + std::to_string(uint64_t(run.invocation.executed_cost)) +
+            ", charged " + std::to_string(uint64_t(run.accounting_cost)) +
+            ", " + (run.invocation.status == VmStatus::Success
+                        ? std::string("succeeded")
+                        : "failed (" + run.invocation.error + ")") +
+            ": " + hex;
+        if (charge_breaches.insert(breach).second)
+            std::cerr << "metered work exceeds the static charge: " << breach
+                      << "\n";
+    }
+    return run;
+}
+VmChargedResult
+ChargedAndHeld(std::span<const uint8_t> script,
+               const std::vector<VmBytes> &arguments, const VmProfile &profile,
+               const VmCostProfile &cost_profile, uint16_t input_count = 0,
+               uint16_t output_count = 0,
+               const VmExecutionContext *context = nullptr,
+               BatchSigCollector *batch_sigs = nullptr) {
+    return HeldToItsCharge(script,
+                           EvaluateVmCharged(script, arguments, profile,
+                                             cost_profile, input_count,
+                                             output_count, context, batch_sigs));
+}
+VmResult RunAndHeld(std::span<const uint8_t> script,
+                    const std::vector<VmBytes> &arguments,
+                    const VmProfile &profile, uint16_t input_count = 0,
+                    uint16_t output_count = 0,
+                    BatchSigCollector *batch_sigs = nullptr) {
+    static const VmCostProfile launch = ApprovedVmCostProfile(1'000'000);
+    HeldToItsCharge(script, EvaluateVmCharged(script, arguments, profile,
+                                              launch, input_count,
+                                              output_count));
+    return EvaluateVm(script, arguments, profile, input_count, output_count,
+                      batch_sigs);
+}
+#define EvaluateVmCharged ChargedAndHeld
+#define EvaluateVm RunAndHeld
+
 const VmProfile PROFILE{512, 8, 128, 16, 8, 256, 8, 100000};
 VmBytes Hex(std::string hex) {
     hex.erase(std::remove(hex.begin(), hex.end(), ' '), hex.end());
@@ -2781,5 +2839,8 @@ int main() {
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
 #endif
-    std::cout << "Lotus V2 VM core vectors pass\n";
+    CHECK(charge_breaches.empty());
+    CHECK(charged_runs > 1000);
+    std::cout << "Lotus V2 VM core vectors pass; " << charged_runs
+              << " charged runs within their charge\n";
 }
