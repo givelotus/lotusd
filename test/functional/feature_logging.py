@@ -133,7 +133,7 @@ class LoggingTest(BitcoinTestFramework):
             }, record
             assert record["source_line"].isdigit(), record
         assert any(
-            record["message"].startswith("Bitcoin ABC version") for record in records
+            record["message"].startswith("lotusd version") for record in records
         )
 
     def test_gcp_format(self):
@@ -153,7 +153,7 @@ class LoggingTest(BitcoinTestFramework):
             assert set(location) == {"file", "line", "function"}
             assert isinstance(location["line"], str)
         assert any(
-            record["message"].startswith("Bitcoin ABC version") for record in records
+            record["message"].startswith("lotusd version") for record in records
         )
 
     def test_ecs_format(self):
@@ -186,7 +186,7 @@ class LoggingTest(BitcoinTestFramework):
             assert isinstance(record["log.origin.file.line"], int)
             assert "source" not in record
         assert any(
-            record["message"].startswith("Bitcoin ABC version") for record in records
+            record["message"].startswith("lotusd version") for record in records
         )
 
     def test_syslog_format(self):
@@ -212,7 +212,7 @@ class LoggingTest(BitcoinTestFramework):
                 records.append(json.loads(payload))
         assert len(records) > 20
         assert any(
-            record["message"].startswith("Bitcoin ABC version") for record in records
+            record["message"].startswith("lotusd version") for record in records
         )
         assert any(record["message"] == "Shutdown: done" for record in records)
 
@@ -350,7 +350,7 @@ class LoggingTest(BitcoinTestFramework):
         msgs = [r["message"] for r in records]
         # Lines logged before the log file was opened are buffered and
         # written in the selected format too.
-        assert any(m.startswith("Bitcoin ABC version") for m in msgs)
+        assert any(m.startswith("lotusd version") for m in msgs)
         assert any("UpdateTip: new best=" in m and "height=1 " in m for m in msgs)
         assert any(r["category"] == "net" and r["level"] == "debug" for r in records)
         assert any(r["thread"] == "init" for r in records)
