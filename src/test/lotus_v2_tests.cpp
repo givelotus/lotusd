@@ -2851,5 +2851,137 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
     }
 }
 
+// C16a: one transaction's inputs of one asset total at most MAX_MONEY, and so
+// do its outputs of that asset. The rule holds for every token id exactly as
+// for native value, with minted and burned amounts counted in the outputs.
+BOOST_AUTO_TEST_CASE(c16a_per_asset_transaction_totals) {
+    const int64_t cap = MAX_MONEY / SATOSHI;
+    BOOST_REQUIRE_EQUAL(cap, int64_t{1} << 62);
+    lotus::v2::Hash32 token_a{}, token_b{};
+    token_a.fill(0xaa);
+    token_b.fill(0xbb);
+    const auto output = [](int64_t atoms, const lotus::v2::Hash32 *token,
+                           uint8_t extra_flags = 0) {
+        lotus::v2::Output out;
+        out.value = uint64_t(atoms);
+        out.flags = (token ? 0x01 : 0x00) | extra_flags;
+        if (token) {
+            out.token_id = *token;
+        }
+        out.branches = {lotus::v2::Hash32{1}};
+        // A burn output has no spend path.
+        if ((extra_flags & 0x02) == 0) {
+            out.paths = {{0}};
+        }
+        return CTxOut::FromV2Output(out);
+    };
+
+    CCoinsView base;
+    CCoinsViewCache cache(&base);
+    uint8_t next_coin = 1;
+    // Check a transaction spending coins of the given outputs, creating
+    // `created`, with `mints` mint inputs. Returns the reject reason, empty
+    // when the transaction passes.
+    const auto check = [&](const std::vector<CTxOut> &spent,
+                           const std::vector<CTxOut> &created,
+                           const std::vector<lotus::v2::Hash32> &mints = {}) {
+        CMutableTransaction mtx;
+        mtx.nVersion = 7;
+        // The scripts are not run here; an input only needs a well-formed
+        // witness for the transaction to have an id.
+        lotus::v2::BranchWitness witness;
+        witness.script = {0x4e};
+        for (const CTxOut &coin : spent) {
+            uint256 id;
+            *id.begin() = next_coin++;
+            const COutPoint outpoint{TxId(id), 0};
+            cache.AddCoin(outpoint,
+                          ::Coin(coin, 10, false, 0, 1'000'000ULL), false);
+            CTxIn in(outpoint);
+            in.nFlags = 1;
+            in.vWitnesses = {witness};
+            mtx.vin.push_back(in);
+        }
+        for (const lotus::v2::Hash32 &token : mints) {
+            uint256 id;
+            std::memcpy(id.begin(), token.data(), 32);
+            CTxIn in(COutPoint{TxId(id), 0});
+            in.nFlags = 3;
+            in.vWitnesses = {witness};
+            mtx.vin.push_back(in);
+        }
+        mtx.vout = created;
+        TxValidationState state;
+        Amount fee = Amount::zero();
+        const bool ok = Consensus::CheckTxInputs(CTransaction(mtx), state,
+                                                 cache, 100, fee);
+        BOOST_CHECK_EQUAL(ok, state.GetRejectReason().empty());
+        return state.GetRejectReason();
+    };
+    const CTxOut native_fee = output(1000, nullptr);
+
+    // Token inputs: exactly 2^62 in total passes, in one coin or in two.
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a)},
+                            {output(cap, &token_a)}), "");
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap - 1, &token_a),
+                             output(1, &token_a)},
+                            {output(cap, &token_a)}), "");
+    // Two inputs of 2^62 of one token: refused, whatever the outputs are.
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a),
+                             output(cap, &token_a)},
+                            {output(cap, &token_a)}),
+                      "bad-txns-inputvalues-outofrange");
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a),
+                             output(1, &token_a)},
+                            {output(1, &token_a)}),
+                      "bad-txns-inputvalues-outofrange");
+    // The total is per token id: 2^62 of each of two tokens passes.
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a),
+                             output(cap, &token_b)},
+                            {output(cap, &token_a), output(cap, &token_b)}),
+                      "");
+
+    // Token outputs summing to 2^62 + 1: refused before conservation is
+    // judged, so the reason is the total and not inflation. A burn output
+    // counts in the total.
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a)},
+                            {output(cap, &token_a), output(1, &token_a)}),
+                      "bad-txns-txouttotal-toolarge");
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a)},
+                            {output(cap, &token_a),
+                             output(1, &token_a, /*IS_BURN*/ 0x02)}),
+                      "bad-txns-txouttotal-toolarge");
+    // One more atom out than in, below the cap, is ordinary inflation.
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap - 1, &token_a)},
+                            {output(cap, &token_a)}),
+                      "bad-txns-token-inflation");
+
+    // A mint may bring the output total to 2^62 and not past it.
+    BOOST_CHECK_EQUAL(check({native_fee}, {output(cap, &token_a)}, {token_a}),
+                      "");
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap - 5, &token_a)},
+                            {output(cap, &token_a)}, {token_a}), "");
+    BOOST_CHECK_EQUAL(check({native_fee},
+                            {output(cap, &token_a), output(1, &token_a)},
+                            {token_a}),
+                      "bad-txns-txouttotal-toolarge");
+    BOOST_CHECK_EQUAL(check({native_fee, output(cap, &token_a)},
+                            {output(cap, &token_a), output(1, &token_a)},
+                            {token_a}),
+                      "bad-txns-txouttotal-toolarge");
+
+    // Native value follows the same rule.
+    BOOST_CHECK_EQUAL(check({output(cap, nullptr)}, {output(cap, nullptr)}),
+                      "");
+    BOOST_CHECK_EQUAL(check({output(cap, nullptr), output(1, nullptr)},
+                            {output(cap, nullptr)}),
+                      "bad-txns-inputvalues-outofrange");
+    // Token amounts do not count toward the native totals, nor native
+    // amounts toward a token's.
+    BOOST_CHECK_EQUAL(check({output(cap, nullptr), output(cap, &token_a)},
+                            {output(cap, nullptr), output(cap, &token_a)}),
+                      "");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
