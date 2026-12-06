@@ -45,6 +45,19 @@ BOOST_AUTO_TEST_CASE(compress_amounts) {
     BOOST_CHECK(TestPair(50 * COIN, 0x32));
     BOOST_CHECK(TestPair(21000000 * COIN, 0x1406f40));
 
+    // Amounts up to the 2^62 limit read back exactly. Above 10^18 the
+    // amount is stored as itself with the top bit set.
+    const int64_t e18 = 1'000'000'000'000'000'000;
+    for (const int64_t atoms :
+         {e18 - 1, e18, e18 + 1, int64_t{4097328896637083058},
+          int64_t{8223793596884617984} / 2, (int64_t{1} << 62) - 1,
+          int64_t{1} << 62}) {
+        BOOST_CHECK(TestEncode(atoms * SATOSHI));
+    }
+    BOOST_CHECK_EQUAL(CompressAmount(MAX_MONEY),
+                      (uint64_t{1} << 63) | (uint64_t{1} << 62));
+    BOOST_CHECK(CompressAmount(e18 * SATOSHI) < (uint64_t{1} << 63));
+
     for (int64_t i = 1; i <= NUM_MULTIPLES_UNIT; i++) {
         BOOST_CHECK(TestEncode(i * SATOSHI));
     }
