@@ -93,14 +93,15 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus-v2/tools/opcodes.json) leaves exactly these
-// 31 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
-// itself against vm_test/opcode_coverage.json.
+// 30 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
+// of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
-    0x5e, 0x5f, 0x67, 0x68, 0x6d, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xc4, 0xc5, 0xc6,
-    0xc7, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
+    0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
+    0x86, 0x87, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xc4, 0xc5,
+    0xc6, 0xc7, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 31);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 30);
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -149,14 +150,14 @@ void RegistryAllocation() {
 }
 void ControlAndArithmetic() {
     for (const auto &valid :
-         {"4d4e9e00a6", "00696a4e", "4e69614e4e6b646a4e",
-          "c96979c969794e4f6b6a666a4e",
+         {"4d4e9e00a6", "00696a4e", "4e69614e6b646a4e",
+          "c96979c969794f6b6a666a4e",
           "4e7a91", "4c004c00914e91"})
         Expect(valid, VmStatus::Success, {}, PROFILE, 1);
     Expect("006179634e64", VmStatus::Success);
-    Expect("00614e4e6b634e64", VmStatus::Success); // BREAK in skipped arm
+    Expect("00614e6b634e64", VmStatus::Success); // BREAK in skipped arm
     Expect("00696b6a4e", VmStatus::Success); // BREAK in zero-iteration loop
-    Expect("4e614e4e6b634e64", VmStatus::Invalid); // executed outside loop
+    Expect("4e614e6b634e64", VmStatus::Invalid); // executed outside loop
     Expect("00616b", VmStatus::Invalid); // still requires complete syntax
     Expect("006b6a", VmStatus::Invalid);
     Expect("61", VmStatus::Invalid, {Number(2)});
@@ -1649,7 +1650,7 @@ void ChargedAccounting() {
     CHECK(loop_dynamic.charged && loop_dynamic.accounting_cost == 4646 &&
           loop_dynamic.invocation.status == VmStatus::Success &&
           loop_dynamic.invocation.executed_cost == 56);
-    auto loop_break = charge("5269794e4e6b6a4e");
+    auto loop_break = charge("5269794e6b6a4e");
     CHECK(loop_break.charged &&
           loop_break.invocation.status == VmStatus::Success &&
           loop_break.invocation.executed_cost > 0 &&
@@ -1777,59 +1778,146 @@ void EnumerateIdiom() {
     // Three nested loops never decode, whatever their bounds.
     Expect("c969c969c9696a6a6a4e", VmStatus::Invalid, {}, PROFILE, 1);
 }
-// BREAK pops Boolean(cond) and N(depth): N(1) exits `depth` loops, N(0)
-// continues. The depth is checked even when the condition is false.
-void ConditionalBreak() {
-    // acc=0; 3 iterations of acc+=1, each followed by a BREAK.
-    Expect("00 5069 7998 004e6b 6a 50a7 4e", VmStatus::Success);   // cond 0
-    Expect("00 5069 7998 4e4e6b 6a 4ea7 4e", VmStatus::Success);   // cond 1
-    Expect("00 5069 7998 4e4e6b 66 6a 4ea7 4e", VmStatus::Success); // rest skipped
-    Expect("00 5069 7998 004e6b 66 6a 4e", VmStatus::Invalid);     // rest runs
-    // Depth 2 leaves both loops; depth 2 with cond 0 runs all 4 bodies.
-    Expect("00 4f69 79 4f69 7998 4e4f6b 6a6a 4ea7 4e", VmStatus::Success);
-    Expect("00 4f69 79 4f69 7998 004f6b 6a6a 51a7 4e", VmStatus::Success);
-    Expect("00 4f69 79 4f69 7998 4e4e6b 6a6a 4fa7 4e", VmStatus::Success);
-    // A depth out of range errors even when cond is 0.
-    for (const auto &bad : {"4e69 79 004f6b 6a 4e", "4e69 79 00006b 6a 4e",
-                            "004e6b 4e", "4e4e6b 4e"}) {
-        const auto result = EvaluateVm(Hex(bad), {}, PROFILE);
-        CHECK(result.status == VmStatus::Invalid &&
-              result.error == "BREAK depth");
-    }
-    // Non-Boolean conditions error; so does a missing operand.
-    for (const auto &bad : {"4e69 79 4f4e6b 6a 4e", "4e69 79 4d4e6b 6a 4e"})
-        CHECK(EvaluateVm(Hex(bad), {}, PROFILE).error ==
-              "noncanonical Boolean");
+// BREAK (6b) pops N(depth) and always exits `depth` enclosing loops.
+// COND_BREAK (6d) pops N(depth), then Boolean(cond), and exits only when the
+// condition is N(1). Both require 1 <= depth <= the number of active loops,
+// and COND_BREAK checks that before it reads the condition. Every status and
+// every static charge asserted here was first obtained from the Python
+// reference model (lotus_v2_reference.vm and .vm_cost).
+void BreakAndCondBreak() {
+    auto error_of = [](const char *script,
+                       const std::vector<VmBytes> &args = {}) {
+        const auto result = EvaluateVm(Hex(script), args, PROFILE);
+        CHECK(result.status == VmStatus::Invalid);
+        return result.error;
+    };
+
+    // BREAK. acc=0; up to 3 iterations of acc+=1, each followed by BREAK 1.
+    Expect("00 5069 7998 4e6b 6a 4ea7 4e", VmStatus::Success);
+    Expect("00 5069 7998 4e6b 66 6a 4ea7 4e", VmStatus::Success); // rest skipped
+    // Depth 2 leaves both loops after one body; depth 1 leaves the inner
+    // loop only, so the outer loop runs both of its iterations.
+    Expect("00 4f69 79 4f69 7998 4f6b 6a6a 4ea7 4e", VmStatus::Success);
+    Expect("00 4f69 79 4f69 7998 4e6b 6a6a 4fa7 4e", VmStatus::Success);
+    // BREAK takes no condition: the item beneath the depth stays on the
+    // stack, and a false one does not keep the loop running.
+    Expect("4e69 79 4e 4e6b 6a", VmStatus::Success);
+    CHECK(error_of("4e69 79 00 4e6b 6a 4e") == "unclean final stack");
+    // Depth 0, a negative depth, a depth beyond the nesting, and BREAK
+    // outside any loop (directly or inside a taken IF) all fail.
+    for (const auto &bad : {"4e69 79 006b 6a 4e", "4e69 79 4d6b 6a 4e",
+                            "4e69 79 4f6b 6a 4e", "4e6b 4e", "4e6b",
+                            "4e 61 4e6b 64 4e"})
+        CHECK(error_of(bad) == "BREAK depth");
+    CHECK(error_of("4e69 79 6b 6a 4e") == "stack underflow");
+    CHECK(error_of("6b") == "stack underflow");
+    CHECK(error_of("4e69 79 0101 6b 6a 4e") == "operand is not N");
+    // Skipped arms and zero-iteration loops never execute it.
+    Expect("00 61 4d6b 64 4e", VmStatus::Success);
+    Expect("00 69 4d6b 6a 4e", VmStatus::Success);
+
+    // COND_BREAK with a false condition runs all three iterations; with a
+    // true one it stops after the first.
+    Expect("00 5069 7998 004e6d 6a 50a7 4e", VmStatus::Success);
+    Expect("00 5069 7998 4e4e6d 6a 4ea7 4e", VmStatus::Success);
+    Expect("00 5069 7998 4e4e6d 66 6a 4ea7 4e", VmStatus::Success);
+    CHECK(error_of("00 5069 7998 004e6d 66 6a 4e") == "RETURN");
+    // Depth 2 leaves both loops; with cond 0 all four bodies run.
+    Expect("00 4f69 79 4f69 7998 4e4f6d 6a6a 4ea7 4e", VmStatus::Success);
+    Expect("00 4f69 79 4f69 7998 004f6d 6a6a 51a7 4e", VmStatus::Success);
+    Expect("00 4f69 79 4f69 7998 4e4e6d 6a6a 4fa7 4e", VmStatus::Success);
+    // A depth out of range fails whatever the condition is, and before the
+    // condition is read: a missing condition still reports the depth.
+    for (const auto &bad : {"4e69 79 004f6d 6a 4e", "4e69 79 00006d 6a 4e",
+                            "4e69 79 4e4d6d 6a 4e", "4e69 79 4e4f6d 6a 4e",
+                            "4e69 79 4f6d 6a 4e", "004e6d 4e", "4e4e6d 4e",
+                            "4e 61 004e6d 64 4e"})
+        CHECK(error_of(bad) == "COND_BREAK depth");
+    // Non-Boolean conditions fail; so does a missing operand.
+    for (const auto &bad : {"4e69 79 4f4e6d 6a 4e", "4e69 79 4d4e6d 6a 4e"})
+        CHECK(error_of(bad) == "noncanonical Boolean");
     VmBytes long_true(17);
     long_true[0] = 1;
-    CHECK(EvaluateVm(Hex("4e69 79 7a 4e6b 6a 794e"), {long_true}, PROFILE)
-              .error == "noncanonical Boolean");
-    CHECK(EvaluateVm(Hex("4e69 79 4e6b 6a 4e"), {}, PROFILE).error ==
-          "stack underflow");
-    // Skipped arms and zero-iteration loops never execute BREAK.
-    Expect("00 61 4d4d6b 64 4e", VmStatus::Success);
-    Expect("00 69 4d4d6b 6a 4e", VmStatus::Success);
-    // The size pass continues after BREAK: with cond 0 the straight-line
-    // body is charged exactly, including work after the BREAK.
-    auto schedule = IllustrativeCost();
+    CHECK(error_of("4e69 79 7a 4e6d 6a 794e", {long_true}) ==
+          "noncanonical Boolean");
+    CHECK(error_of("4e69 79 4e6d 6a 4e") == "stack underflow");
+    CHECK(error_of("6d") == "stack underflow");
+    Expect("00 61 4d4d6d 64 4e", VmStatus::Success);
+    Expect("00 69 4d4d6d 6a 4e", VmStatus::Success);
+
+    // 0x6d is an assigned opcode. While it was unassigned, any script
+    // containing it succeeded without running, whatever the witness.
+    for (const auto &script : {"6d", "4e4e6d", "6d4c", "666d", "00616d644e"})
+        CHECK(EvaluateVm(Hex(script), {}, PROFILE).status !=
+              VmStatus::AutomaticSuccess);
+    CHECK(ClassifyVmOpcode(0x6b) == VmOpcodeClass::Assigned &&
+          ClassifyVmOpcode(0x6d) == VmOpcodeClass::Assigned &&
+          ClassifyVmOpcode(0x6e) == VmOpcodeClass::Success);
+
+    // Three scripts from a consensus review, with their static charge under
+    // the illustrative schedule and under the approved one.
+    //   4e4e6d            ONE ONE COND_BREAK outside a loop: bad depth.
+    //   4e697a4e4e6d6a4e  one iteration: DUP, then a taken COND_BREAK, so
+    //                     two copies of the index remain beneath the final ONE.
+    //   4e697a4e6b6a4e    the same with BREAK.
+    const auto illustrative = IllustrativeCost();
+    const auto approved = ApprovedVmCostProfile(10'000'000);
+    struct Reviewed {
+        const char *script;
+        const char *error;
+        unsigned illustrative_cost, approved_cost;
+    };
+    for (const Reviewed &c :
+         {Reviewed{"4e4e6d", "COND_BREAK depth", 70, 9},
+          Reviewed{"4e697a4e4e6d6a4e", "unclean final stack", 6448, 28},
+          Reviewed{"4e697a4e6b6a4e", "unclean final stack", 5166, 24}}) {
+        const auto a = EvaluateVmCharged(Hex(c.script), {}, PROFILE, illustrative);
+        const auto b = EvaluateVmCharged(Hex(c.script), {}, PROFILE, approved);
+        CHECK(a.charged && a.invocation.status == VmStatus::Invalid &&
+              a.invocation.error == c.error &&
+              a.accounting_cost == c.illustrative_cost);
+        CHECK(b.charged && b.invocation.status == VmStatus::Invalid &&
+              b.invocation.error == c.error &&
+              b.accounting_cost == c.approved_cost);
+    }
+
+    // Static charges of scripts that succeed, in both schedules.
+    struct Priced {
+        const char *script;
+        unsigned illustrative_cost, approved_cost;
+    };
+    for (const Priced &c :
+         {Priced{"5269794e6b6a4e", 318, 48},     // BREAK
+          Priced{"5269794e4e6d6a4e", 484, 59},   // COND_BREAK, taken
+          Priced{"00 5069 7998 4e6b 6a 4ea7 4e", 384, 54},
+          Priced{"00 5069 7998 004e6d 6a 50a7 4e", 484, 61},
+          Priced{"00 5069 7998 4e4e6d 6a 4ea7 4e", 484, 61},
+          Priced{"00 4f69 79 4f69 7998 4f6b 6a6a 4ea7 4e", 577, 82},
+          Priced{"00 4f69 79 4f69 7998 004f6d 6a6a 51a7 4e", 710, 91}}) {
+        const auto a = EvaluateVmCharged(Hex(c.script), {}, PROFILE, illustrative);
+        const auto b = EvaluateVmCharged(Hex(c.script), {}, PROFILE, approved);
+        CHECK(a.charged && a.invocation.status == VmStatus::Success &&
+              a.accounting_cost == c.illustrative_cost);
+        CHECK(b.charged && b.invocation.status == VmStatus::Success &&
+              b.accounting_cost == c.approved_cost);
+    }
+
+    // A COND_BREAK that falls through leaves a straight-line body, which is
+    // charged exactly, work after the opcode included.
     const auto fall = EvaluateVmCharged(
-        Hex("00 5069 7998 004e6b 03616263b879 6a 50a7 4e"), {}, PROFILE,
-        schedule);
+        Hex("00 5069 7998 004e6d 03616263b879 6a 50a7 4e"), {}, PROFILE,
+        illustrative);
     CHECK(fall.charged && fall.invocation.status == VmStatus::Success &&
+          fall.accounting_cost == 709 &&
           fall.invocation.executed_cost == fall.accounting_cost);
-    // A taken BREAK costs less than the static bound, never more.
-    const auto taken = EvaluateVmCharged(
-        Hex("00 5069 7998 4e4e6b 03616263b879 6a 4ea7 4e"), {}, PROFILE,
-        schedule);
-    CHECK(taken.charged && taken.invocation.status == VmStatus::Success &&
-          taken.invocation.executed_cost < taken.accounting_cost);
-    // Wide operands are charged at their size in both views.
-    VmBytes wide_one(32);
-    wide_one[0] = 1;
-    const auto wide = EvaluateVmCharged(Hex("4e69 79 007c 6b 6a 794e"),
-                                        {wide_one}, PROFILE, schedule);
-    CHECK(wide.charged && wide.invocation.status == VmStatus::Success &&
-          wide.invocation.executed_cost <= wide.accounting_cost);
+    // A taken exit runs less than the static charge, for either opcode.
+    for (const auto &script : {"00 5069 7998 4e4e6d 03616263b879 6a 4ea7 4e",
+                               "00 5069 7998 4e6b 03616263b879 6a 4ea7 4e"}) {
+        const auto taken =
+            EvaluateVmCharged(Hex(script), {}, PROFILE, illustrative);
+        CHECK(taken.charged && taken.invocation.status == VmStatus::Success &&
+              taken.invocation.executed_cost < taken.accounting_cost);
+    }
 }
 void AuthenticatedPayment() {
     const auto wire =
@@ -2515,7 +2603,7 @@ int main() {
     HashAndBounds();
     ChargedAccounting();
     EnumerateIdiom();
-    ConditionalBreak();
+    BreakAndCondBreak();
     AuthenticatedPayment();
     AuthenticatedFieldSizeHints();
     PreparedTransactionOwnership();
