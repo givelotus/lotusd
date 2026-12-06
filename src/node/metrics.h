@@ -503,6 +503,8 @@ enum class SealedHeaderOutcome : size_t {
     FALLBACK,
     INVALID,
     REJECTED,
+    //! A valid header whose block we chose not to ask this peer for
+    NOT_REQUESTED,
 };
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
 enum class AdaptiveLimit : size_t { MAX, TARGET, MAX_GENERATED, EMA };
