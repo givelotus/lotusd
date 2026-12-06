@@ -18,6 +18,7 @@ from test_framework.wallet_util import test_address
 
 
 class WalletLabelsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     setup_clean_chain = True
