@@ -17,6 +17,11 @@
 namespace lotus::v2 {
 
 namespace {
+// What a coin adds to SmtNode::total_value: its native atoms. The value field
+// of a token coin is a token amount.
+SmtValue NativeValue(const Coin &coin) {
+    return coin.output.HasToken() ? SmtValue{0} : SmtValue{coin.output.value};
+}
 
 
 /**
@@ -141,7 +146,7 @@ std::shared_ptr<const SmtNode> MakeSmtLeaf(
     auto node = std::make_shared<SmtNode>();
     node->digest = leaf_hash;
     node->count = 1;
-    node->total_value = stored.output.value;
+    node->total_value = NativeValue(stored);
     node->min_expiration_height =
         ClampExpirationHeight32(stored.expiration_height);
     node->key = key;
@@ -163,7 +168,7 @@ JoinSmtLeaves(const std::shared_ptr<const SmtNode> &existing,
     while (SmtKeyBit(existing->key, split) == SmtKeyBit(added->key, split)) {
         ++split;
     }
-    const uint64_t pair_value = existing->total_value + added->total_value;
+    const SmtValue pair_value = SmtTotal(existing) + SmtTotal(added);
     const uint32_t pair_min_exp = ChildMinExpiration(existing, added);
     auto subtree = std::make_shared<SmtNode>();
     subtree->count = 2;
@@ -213,8 +218,8 @@ SmtInsertAt(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     next->child[bit] = std::move(new_child);
     next->count = (next->child[0] ? next->child[0]->count : 0) +
                   (next->child[1] ? next->child[1]->count : 0);
-    next->total_value = (next->child[0] ? next->child[0]->total_value : 0) +
-                        (next->child[1] ? next->child[1]->total_value : 0);
+    next->total_value = SmtTotal(next->child[0]) +
+                        SmtTotal(next->child[1]);
     next->min_expiration_height =
         ChildMinExpiration(next->child[0], next->child[1]);
     next->Refresh(depth);
@@ -247,8 +252,8 @@ SmtEraseAt(const std::shared_ptr<const SmtNode> &node,
     auto next = std::make_shared<SmtNode>(*node);
     next->child[bit] = std::move(new_child);
     next->count = new_count;
-    next->total_value = (next->child[0] ? next->child[0]->total_value : 0) +
-                        (next->child[1] ? next->child[1]->total_value : 0);
+    next->total_value = SmtTotal(next->child[0]) +
+                        SmtTotal(next->child[1]);
     next->min_expiration_height =
         ChildMinExpiration(next->child[0], next->child[1]);
     next->Refresh(depth);
@@ -264,7 +269,7 @@ JoinSmtLeavesBatch(const std::shared_ptr<const SmtNode> &existing,
     while (SmtKeyBit(existing->key, split) == SmtKeyBit(added->key, split)) {
         ++split;
     }
-    const uint64_t pair_value = existing->total_value + added->total_value;
+    const SmtValue pair_value = SmtTotal(existing) + SmtTotal(added);
     const uint64_t pair_min_exp = ChildMinExpiration(existing, added);
     auto subtree = std::make_shared<SmtNode>();
     subtree->count = 2;
@@ -319,8 +324,8 @@ SmtInsertBatchAt(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
         mut->count = (mut->child[0] ? mut->child[0]->count : 0) +
                      (mut->child[1] ? mut->child[1]->count : 0);
         mut->total_value =
-            (mut->child[0] ? mut->child[0]->total_value : 0) +
-            (mut->child[1] ? mut->child[1]->total_value : 0);
+            SmtTotal(mut->child[0]) +
+            SmtTotal(mut->child[1]);
         mut->min_expiration_height =
             ChildMinExpiration(mut->child[0], mut->child[1]);
         return node;
@@ -330,8 +335,8 @@ SmtInsertBatchAt(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     next->child[bit] = std::move(new_child);
     next->count = (next->child[0] ? next->child[0]->count : 0) +
                   (next->child[1] ? next->child[1]->count : 0);
-    next->total_value = (next->child[0] ? next->child[0]->total_value : 0) +
-                        (next->child[1] ? next->child[1]->total_value : 0);
+    next->total_value = SmtTotal(next->child[0]) +
+                        SmtTotal(next->child[1]);
     next->min_expiration_height =
         ChildMinExpiration(next->child[0], next->child[1]);
     return next;
@@ -373,8 +378,8 @@ SmtEraseBatchAt(const std::shared_ptr<const SmtNode> &node,
         mut->child[bit] = std::move(new_child);
         mut->count = new_count;
         mut->total_value =
-            (mut->child[0] ? mut->child[0]->total_value : 0) +
-            (mut->child[1] ? mut->child[1]->total_value : 0);
+            SmtTotal(mut->child[0]) +
+            SmtTotal(mut->child[1]);
         mut->min_expiration_height =
             ChildMinExpiration(mut->child[0], mut->child[1]);
         return node;
@@ -383,8 +388,8 @@ SmtEraseBatchAt(const std::shared_ptr<const SmtNode> &node,
     next->child[1 - bit] = other;
     next->child[bit] = std::move(new_child);
     next->count = new_count;
-    next->total_value = (next->child[0] ? next->child[0]->total_value : 0) +
-                        (next->child[1] ? next->child[1]->total_value : 0);
+    next->total_value = SmtTotal(next->child[0]) +
+                        SmtTotal(next->child[1]);
     next->min_expiration_height =
         ChildMinExpiration(next->child[0], next->child[1]);
     return next;
@@ -400,8 +405,8 @@ void FinalizeSmtBatch(const std::shared_ptr<const SmtNode> &node,
     auto *mut = const_cast<SmtNode *>(node.get());
     mut->count = (mut->child[0] ? mut->child[0]->count : 0) +
                  (mut->child[1] ? mut->child[1]->count : 0);
-    mut->total_value = (mut->child[0] ? mut->child[0]->total_value : 0) +
-                       (mut->child[1] ? mut->child[1]->total_value : 0);
+    mut->total_value = SmtTotal(mut->child[0]) +
+                       SmtTotal(mut->child[1]);
     mut->min_expiration_height =
         ChildMinExpiration(mut->child[0], mut->child[1]);
     mut->Refresh(depth);
@@ -446,7 +451,7 @@ ZipSmtFromDepth4(unsigned depth, unsigned prefix,
     auto branch = std::make_shared<SmtNode>();
     branch->count = total;
     branch->total_value =
-        (left ? left->total_value : 0) + (right ? right->total_value : 0);
+        SmtTotal(left) + SmtTotal(right);
     branch->min_expiration_height = ChildMinExpiration(left, right);
     branch->child[0] = std::move(left);
     branch->child[1] = std::move(right);
@@ -1219,7 +1224,7 @@ UtxoOverlayArena::ExportSmtNode(uint32_t node_idx) const {
     smt->digest = n.digest;
     smt->count = n.count;
     if (n.is_leaf) {
-        smt->total_value = n.coin ? n.coin->output.value : 0;
+        smt->total_value = n.coin ? NativeValue(*n.coin) : SmtValue{0};
         smt->min_expiration_height =
             n.coin ? ClampExpirationHeight32(ComputeUtxoExpirationHeight(*n.coin))
                    : UINT32_MAX;
@@ -1231,8 +1236,8 @@ UtxoOverlayArena::ExportSmtNode(uint32_t node_idx) const {
         (n.child[0] != kNullIdx) ? ExportSmtNode(n.child[0]) : n.base_child[0];
     smt->child[1] =
         (n.child[1] != kNullIdx) ? ExportSmtNode(n.child[1]) : n.base_child[1];
-    smt->total_value = (smt->child[0] ? smt->child[0]->total_value : 0) +
-                       (smt->child[1] ? smt->child[1]->total_value : 0);
+    smt->total_value = SmtTotal(smt->child[0]) +
+                       SmtTotal(smt->child[1]);
     smt->min_expiration_height = ChildMinExpiration(smt->child[0], smt->child[1]);
     return smt;
 }
