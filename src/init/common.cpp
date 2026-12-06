@@ -301,7 +301,7 @@ void LogPackageVersion() {
     version_string += " (release build)";
 #endif
     LogInfoEvent(BCLog::ALL, "client_version_announced",
-                 "{client_name} version {client_version} for the eCash network")
+                 "{client_name} version {client_version} for the Lotus network")
         .Field(BCLog::LogField::ClientName, CLIENT_NAME)
         .Field(BCLog::LogField::ClientVersion, version_string);
 }
