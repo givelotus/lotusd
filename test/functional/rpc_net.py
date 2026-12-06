@@ -102,7 +102,10 @@ class NetTest(BitcoinTestFramework):
         # timer can announce this transaction before the next synchronization.
         first_block_time = time_now
         time_now += 60
-        for node in self.nodes:
+        # The receiving node's clock moves first: node 0 announces the
+        # transaction as soon as its own clock moves, and node 1 must record
+        # it at the new time.
+        for node in reversed(self.nodes):
             node.setmocktime(time_now)
         self.sync_mempools()
         tip = self.generate(self.nodes[1], 1)[0]
