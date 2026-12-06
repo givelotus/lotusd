@@ -5,6 +5,7 @@
 #include "../block_template.h"
 #include "../dev_genesis.h"
 #include "../development_runtime_test/fixtures.h"
+#include <filesystem>
 #include <leveldb/db.h>
 namespace assembler_fixture {
 using namespace lotus::v2;
@@ -21,8 +22,11 @@ struct Home {
     std::vector<uint8_t> genesis{Bytes(runtime_fixture::genesis_wire)};
     DiskStateStore store;
     explicit Home(bool insufficient = false) {
-        char name[] = "/private/tmp/lotus-v2-assembler-XXXXXX";
-        Check(mkdtemp(name) != nullptr, "assembler temporary home");
+        std::string name =
+            (std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+             "lotus-v2-assembler-XXXXXX")
+                .string();
+        Check(mkdtemp(name.data()) != nullptr, "assembler temporary home");
         path = name;
         if (insufficient) {
             // Existing bare toy monetary fixture: no invented funding.
