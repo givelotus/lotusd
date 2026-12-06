@@ -55,6 +55,8 @@ MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60
 # Coinbase transaction outputs can only be spent after this number of new blocks
 # (network rule)
 COINBASE_MATURITY = 100
+# 5000 XPI, whatever unit the test states its RPC amounts in
+REGTEST_INITIAL_SUBSIDY_ATOMS = 5_000_000_000
 
 MIN_BLOCKS_TO_KEEP = 288
 
@@ -123,12 +125,13 @@ def create_coinbase(
     pubkey: Optional[bytes] = None,
     *,
     script_pubkey: Optional[bytes] = None,
-    nValue: int = 5000,
+    nValue: Optional[int] = None,
 ) -> CTransaction:
     """Create a coinbase transaction, assuming no miner fees.
 
     If pubkey is passed in, the coinbase output will be a P2PK output;
-    otherwise an anyone-can-spend output."""
+    otherwise an anyone-can-spend output. nValue is in whole RPC units; by
+    default the output is the regtest subsidy at that height."""
     coinbase = CTransaction()
     coinbase._height = height
     coinbase.vin.append(
@@ -137,10 +140,11 @@ def create_coinbase(
         )
     )
     coinbaseoutput = CTxOut()
-    coinbaseoutput.nValue = nValue * XEC
-    if nValue == 5000:
+    if nValue is None:
         halvings = int(height / 150)  # regtest
-        coinbaseoutput.nValue >>= halvings
+        coinbaseoutput.nValue = REGTEST_INITIAL_SUBSIDY_ATOMS >> halvings
+    else:
+        coinbaseoutput.nValue = nValue * XEC
     if pubkey is not None:
         coinbaseoutput.scriptPubKey = CScript([pubkey, OP_CHECKSIG])
     elif script_pubkey is not None:
