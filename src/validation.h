@@ -179,14 +179,14 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
                                                    Amount txfee);
 
 /**
- * Fee the next block's rules ask of a transaction entering the pool, on a
- * profile whose fee floors follow the subsidy index: the larger of the indexed
- * byte fee and the fee whose burned half covers the transaction's share of the
- * block burn floor, plus its token-output burn (P05 RecommendedFee, priced as
- * the first transaction of the block). spent_coins is the coin each input
- * spends. nullopt on a profile with fixed floors,
- * where the relay fee rate alone applies. Throws std::runtime_error when the
- * node does not hold the states that price it.
+ * Fee this node asks of a transaction entering the pool, on a profile whose
+ * fees follow the subsidy index: the larger of the indexed byte fee and twice
+ * the indexed price of the transaction's cost, plus its token-output burn
+ * (P05 RecommendedFee). It is relay policy only: a block may hold a
+ * transaction that pays less. spent_coins is the coin each input spends.
+ * nullopt on a profile with fixed floors, where the relay fee rate alone
+ * applies. Throws std::runtime_error when the node does not hold the states
+ * that price it.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const std::vector<Coin> &spent_coins,
@@ -217,43 +217,26 @@ struct V2IssuanceResult {
     Amount subsidy{Amount::zero()};
 };
 /**
- * Issuance and fee rules of a profile that pays by the committed monetary
- * state: every ordinary transaction pays the byte-fee floor (indexed where the
- * profile indexes it) and its token-output burn, half of the remaining fees
- * burn, and the coinbase claims no more than the subsidy of the parent state
- * plus the unburned fees, less the block's required underclaim.
+ * Issuance rules of a profile that pays by the committed monetary state:
+ * every ordinary transaction pays at least its token-output burn, half of the
+ * remaining fees burn, and the coinbase claims no more than the subsidy of
+ * the parent state plus the unburned fees and the cleaning bounty. No rule
+ * here depends on what the block's transactions cost or on a fee rate: a
+ * block may hold a transaction that pays nothing.
  *
  * tx_linear_costs is V2TransactionLinearCost of every transaction of the
- * block in block order, the coinbase first. A transaction that cannot be
- * priced makes the block invalid.
+ * block in block order, the coinbase first; their sum feeds the average block
+ * cost the state carries. A transaction that cannot be priced makes the
+ * block invalid.
  *
- * known_parent supplies the parent state when the caller already holds it,
- * and known_fee_ancestor the state that prices the block's byte fees.
- * With require_fee_ancestor false, a missing byte-fee ancestor state leaves
- * the byte-fee floor open instead of failing; the caller must see that the
- * block is checked again once that state is held.
+ * known_parent supplies the parent state when the caller already holds it.
  */
 V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
     const std::vector<std::optional<uint64_t>> &tx_linear_costs,
-    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms,
-    bool require_fee_ancestor,
-    const lotus::v2::MonetaryState *known_fee_ancestor = nullptr);
-/**
- * The same check of a block already accepted, from the block and its undo
- * data: the coins each transaction spent and the coins the block swept.
- *
- * A node that joins from a snapshot accepts the blocks around its pivot
- * before it holds the state that prices their byte fees. When its backwards
- * verification authenticates that state it passes it here as
- * known_fee_ancestor, and the byte-fee floor left open is checked.
- */
-V2IssuanceResult CheckV2BlockIssuanceFromUndo(
-    const CBlock &block, const CBlockIndex *pindexPrev,
-    const CBlockUndo &blockundo,
-    const lotus::v2::MonetaryState *known_fee_ancestor);
+    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms);
 
 bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
