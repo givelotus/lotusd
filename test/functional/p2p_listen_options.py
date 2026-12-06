@@ -4,18 +4,23 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the P2P transport listening options.
 
--listen is the master switch for inbound peers; -p2prawlisten (plain P2P)
-and -p2pwslisten (P2P over WebSocket) select the
-transports it accepts. A WebSocket-only node has no plain P2P listening
-socket and never advertises an address for plain P2P.
+-listen is the master switch for inbound peers and -p2pwslisten turns P2P
+over WebSocket off. Lotus has no raw P2P: -p2prawlisten=1 is refused, the P2P
+port closes a raw P2P peer, and a node never advertises an address for plain
+P2P.
 """
 
 import http.client
 import socket
 import time
 
-from test_framework.messages import CAddress, msg_getaddr
-from test_framework.p2p import P2PInterface
+from test_framework.messages import (
+    NODE_NETWORK,
+    CAddress,
+    msg_getaddr,
+    msg_version,
+)
+from test_framework.p2p import NET_MAGIC_BYTES, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, p2p_port, rpc_port
@@ -36,9 +41,10 @@ DOMAIN = "node0.example.com"
 # WebSocket only. The test framework's configuration has bind=127.0.0.1,
 # which is now a P2P port listener for WebSocket.
 WS_ONLY = ["-p2prawlisten=0"]
-# No transport: then -bind is refused. Without it, connect=0 in the test
+# No transport while listening, which Lotus refuses. connect=0 in the test
 # framework's configuration turns -listen off unless it is set.
 NO_TRANSPORT = ["-p2prawlisten=0", "-p2pwslisten=0", "-nobind", "-listen=1"]
+NO_TRANSPORT_ERROR = "-p2pwslisten=0 needs -listen=0"
 
 
 class P2PListenOptionsTest(BitcoinTestFramework):
@@ -52,10 +58,9 @@ class P2PListenOptionsTest(BitcoinTestFramework):
 
     def skip_test_if_missing_module(self):
         try:
-            import websocket  # noqa: F401
             import zstandard  # noqa: F401
         except ImportError:
-            raise SkipTest("websocket-client and zstandard are required")
+            raise SkipTest("zstandard is required")
 
     def ws_client(self, port, **kwargs):
         from test_framework.p2p_websocket import P2PWebSocketClient
@@ -72,6 +77,25 @@ class P2PListenOptionsTest(BitcoinTestFramework):
                 return True
         except ConnectionRefusedError:
             return False
+
+    def assert_raw_p2p_refused(self, n):
+        """Speak the raw P2P protocol to node n's P2P port: it closes."""
+        version = msg_version()
+        version.nServices = NODE_NETWORK
+        payload = version.serialize()
+        header = (
+            NET_MAGIC_BYTES[self.chain]
+            + b"version".ljust(12, b"\x00")
+            + len(payload).to_bytes(4, "little")
+        )
+        with self.nodes[n].assert_debug_log(["raw P2P is not accepted"], timeout=10):
+            with socket.create_connection(("127.0.0.1", p2p_port(n)), timeout=10) as s:
+                s.sendall(header + b"\x00" * 4 + payload)
+                try:
+                    reply = s.recv(64)
+                except ConnectionResetError:
+                    reply = b""
+        assert_equal(reply, b"")
 
     def upgrade_status(self, n):
         conn = http.client.HTTPConnection("127.0.0.1", rpc_port(n), timeout=30)
@@ -98,8 +122,6 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         """Restart node 0 with extra_args, connect a WebSocket peer that sees
         it as NODE_IP_SEEN, and collect the addresses it sends us. Stops
         `window` seconds after `until` matched (or after window seconds)."""
-        import websocket
-
         # A public listener: the RPC port only serves -rpcallowip clients,
         # which our forwarded address is not.
         public_port = p2p_port(self.num_nodes)
@@ -116,13 +138,13 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         peer.send_message(msg_getaddr())
         self.wait_until(lambda: len(self.peers(0, "ws")) == 1)
         assert_equal(self.peers(0, "ws")[0]["addr"].split(":")[0], PEER_IP)
-        peer.ws.settimeout(0.5)
+        peer.sock.settimeout(0.5)
         seen = []
         deadline = time.time() + 30 if until else time.time() + window
         while time.time() < deadline:
             try:
                 msgtype, msg = peer.recv_message()
-            except websocket.WebSocketTimeoutException:
+            except socket.timeout:
                 continue
             if msgtype in (b"addr", b"addrv2"):
                 seen.extend(msg.addrs)
@@ -143,14 +165,17 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         self.test_option_errors()
 
     def test_defaults(self):
-        self.log.info("Defaults: plain P2P and WebSocket are both accepted")
+        self.log.info("Defaults: WebSocket is accepted, raw P2P is not")
         node = self.nodes[0]
+        # The P2P port is bound, for WebSocket.
         assert self.plain_p2p_port_open(0)
+        self.assert_raw_p2p_refused(0)
+        # The test framework's peers speak P2P over WebSocket.
         node.add_p2p_connection(P2PInterface())
         peer = self.ws_client(rpc_port(0))
         peer.handshake()
-        self.wait_until(lambda: len(self.peers(0, "ws")) == 1)
-        assert_equal(len(self.peers(0, "tcp")), 1)
+        self.wait_until(lambda: len(self.peers(0, "ws")) == 2)
+        assert_equal(self.peers(0, "tcp"), [])
         peer.close()
         node.disconnect_p2ps()
         self.wait_until(lambda: len(self.peers(0)) == 0)
@@ -161,13 +186,7 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         node0, node1 = self.nodes
         # The P2P port is bound for WebSocket, but closes raw P2P.
         assert self.plain_p2p_port_open(0)
-        with node0.assert_debug_log(["raw P2P is not accepted"], timeout=10):
-            raw = node0.add_p2p_connection(
-                P2PInterface(), wait_for_connection=False, wait_for_verack=False
-            )
-        raw.wait_until(lambda: not raw.is_connected, check_connected=False)
-        assert "version" not in raw.last_message
-        node0.disconnect_p2ps()
+        self.assert_raw_p2p_refused(0)
         assert_equal(node0.getnetworkinfo()["localaddresses"], [])
 
         self.log.info("... but WebSocket peers connect and sync a block")
@@ -180,29 +199,18 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         assert_equal(node0.getbestblockhash(), node1.getbestblockhash())
         self.disconnect_all()
 
-        self.log.info("Neither transport: no listening socket at all")
+        self.log.info("Neither transport while listening is refused")
         self.stop_node(0)
-        self.start_node(0, NO_TRANSPORT)
-        assert not self.plain_p2p_port_open(0)
-        self.stop_node(
-            0,
-            expected_stderr="Warning: -p2prawlisten=0 and -p2pwslisten=0: no "
-            "inbound P2P connections will be accepted, as with -listen=0",
+        node0.assert_start_raises_init_error(
+            NO_TRANSPORT, NO_TRANSPORT_ERROR, match=ErrorMatch.PARTIAL_REGEX
         )
         self.start_node(0)
 
     def test_no_plain_self_advertisement(self):
-        self.log.info(
-            "Control: plain P2P on, the node advertises the address a peer saw"
-        )
-        # The test framework's configuration has discover=0.
-        nodes_ip = self.self_advertisements(
-            ["-discover=1"],
-            until=lambda a: a.net == CAddress.NET_IPV4 and a.ip == NODE_IP_SEEN,
-        )
-        assert any(a.ip == NODE_IP_SEEN for a in nodes_ip)
-
-        self.log.info("-p2prawlisten=0: only the -externaldomain is advertised")
+        # There is no control with plain P2P on, which would advertise the
+        # address a peer saw: Lotus cannot turn it on. The test framework's
+        # configuration has discover=0.
+        self.log.info("Only the -externaldomain is advertised")
         seen = self.self_advertisements(
             WS_ONLY + ["-discover=1", f"-externaldomain={DOMAIN}"],
             until=lambda a: a.net == CAddress.NET_WSS,
@@ -242,56 +250,54 @@ class P2PListenOptionsTest(BitcoinTestFramework):
 
     def test_listen_zero(self):
         self.log.info("-listen=0 accepts no WebSocket peer, even with -p2pwslisten=1")
-        import websocket
+        from test_framework.p2p_websocket import WebSocketRefused
 
         self.restart_node(0, ["-listen=0", "-nobind", "-p2pwslisten=1"])
         assert not self.plain_p2p_port_open(0)
         try:
             self.ws_client(rpc_port(0))
             raise AssertionError("WebSocket peer accepted with -listen=0")
-        except websocket.WebSocketBadStatusException as e:
+        except WebSocketRefused as e:
             # As before these options: the endpoint exists, P2P does not
             # take peers.
-            assert_equal(e.status_code, 503)
+            assert_equal(e.status_line.split()[1], "503")
         assert_equal(self.peers(0), [])
 
     def test_option_errors(self):
         node = self.nodes[0]
         self.log.info("-p2pwslisten=0 stops serving /p2p/ws")
-        for args, served in [(["-p2pwslisten=0"], False), (["-p2pwslisten=1"], True)]:
+        # Without WebSocket nothing can connect, so it needs -listen=0.
+        for args, served in [
+            (["-p2pwslisten=0", "-listen=0", "-nobind"], False),
+            (["-p2pwslisten=1"], True),
+        ]:
             self.restart_node(0, args)
             # A served endpoint answers a bare upgrade request instead of 404.
             assert_equal(self.upgrade_status(0) != 404, served)
         self.stop_node(0)
 
-        self.log.info("Options needing raw P2P are refused")
+        self.log.info("Raw P2P and the options needing it are refused")
         for args, needle in [
+            (["-p2prawlisten=1"], "does not accept raw P2P"),
+            (["-p2pwslisten=0"], NO_TRANSPORT_ERROR),
             (WS_ONLY + [f"-bind=127.0.0.1:{p2p_port(0) + 1}=onion"], "=onion"),
             (WS_ONLY + ["-externalip=1.2.3.4"], "-externalip advertises"),
             (WS_ONLY + ["-listenonion=1"], "-listenonion creates"),
-            (
-                NO_TRANSPORT + [f"-bind=127.0.0.1:{p2p_port(0)}"],
-                "-bind and -whitebind",
-            ),
+            (NO_TRANSPORT + [f"-bind=127.0.0.1:{p2p_port(0)}"], NO_TRANSPORT_ERROR),
             (
                 NO_TRANSPORT + [f"-whitebind=noban@127.0.0.1:{p2p_port(0)}"],
-                "-bind and -whitebind",
+                NO_TRANSPORT_ERROR,
             ),
         ]:
             node.assert_start_raises_init_error(
                 args, needle, match=ErrorMatch.PARTIAL_REGEX
             )
 
-        self.log.info("No transport at all: allowed, with a warning")
-        with node.assert_debug_log(["no inbound P2P connections will be accepted"]):
-            self.start_node(0, NO_TRANSPORT)
+        self.log.info("No transport needs -listen=0, and then nothing is bound")
+        self.start_node(0, ["-p2pwslisten=0", "-nobind", "-listen=0"])
         assert not self.plain_p2p_port_open(0)
         assert_equal(self.upgrade_status(0), 404)
-        self.stop_node(
-            0,
-            expected_stderr="Warning: -p2prawlisten=0 and -p2pwslisten=0: no "
-            "inbound P2P connections will be accepted, as with -listen=0",
-        )
+        self.stop_node(0)
         self.start_node(0)
 
 
