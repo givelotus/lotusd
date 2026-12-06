@@ -206,15 +206,16 @@ HandshakeHTTP2(const DialerState &state, std::unique_ptr<HandshakeSock> sock,
     };
     // RFC 8441 3: only after the server's SETTINGS allow it.
     if (!pump_until([&] { return h2->SettingsReceived(); })) {
-        LogDebug(BCLog::NET, "HTTP/2 connection to %s: no SETTINGS\n",
-                 url.authority);
+        LogEvent(BCLog::NET, "websocket_h2_settings_missing",
+                 "HTTP/2 connection to {addr}: no SETTINGS")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     if (!h2->ConnectProtocolAllowed()) {
-        LogDebug(BCLog::NET,
-                 "WebSocket upgrade to %s (HTTP/2): the server does not accept "
-                 "WebSockets (no SETTINGS_ENABLE_CONNECT_PROTOCOL)\n",
-                 url.authority);
+        LogEvent(
+            BCLog::NET, "websocket_h2_connect_protocol_unsupported",
+            "WebSocket upgrade to {addr} (HTTP/2): the server does not accept WebSockets (no SETTINGS_ENABLE_CONNECT_PROTOCOL)")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     std::vector<std::pair<std::string, std::string>> headers{
@@ -229,26 +230,33 @@ HandshakeHTTP2(const DialerState &state, std::unique_ptr<HandshakeSock> sock,
     }
     if (!h2->SubmitConnect(url.authority, url.target, headers) ||
         !pump_until([&] { return h2->Status().has_value(); })) {
-        LogDebug(BCLog::NET, "WebSocket upgrade to %s (HTTP/2): no response\n",
-                 url.authority);
+        LogEvent(BCLog::NET, "websocket_h2_upgrade_no_response",
+                 "WebSocket upgrade to {addr} (HTTP/2): no response")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     const std::string selected{h2->ResponseHeader("sec-websocket-protocol")};
     if (*h2->Status() != 200) {
-        LogDebug(BCLog::NET, "WebSocket upgrade to %s (HTTP/2) refused: %d\n",
-                 url.authority, *h2->Status());
+        LogEvent(BCLog::NET, "websocket_h2_upgrade_refused",
+                 "WebSocket upgrade to {addr} (HTTP/2) refused: {http_status}")
+            .Field(BCLog::LogField::Addr, url.authority)
+            .Field(BCLog::LogField::HttpStatus, *h2->Status());
         return std::nullopt;
     }
     if (!h2->ResponseHeader("sec-websocket-extensions").empty() ||
         !OfferedProtocol(state.protocols, selected)) {
-        LogDebug(BCLog::NET,
-                 "WebSocket upgrade to %s (HTTP/2): invalid response\n",
-                 url.authority);
+        LogEvent(BCLog::NET, "websocket_h2_upgrade_invalid_response",
+                 "WebSocket upgrade to {addr} (HTTP/2): invalid response")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     info->compression = CompressionForProtocol(selected);
-    LogDebug(BCLog::NET, "WebSocket P2P connection to %s (wss, %s, HTTP/2)\n",
-             url.authority, P2PWebSocketCompressionName(info->compression));
+    LogEvent(BCLog::NET, "websocket_h2_connected",
+             "WebSocket P2P connection to {addr} (wss, {compression}, HTTP/2)")
+        .Field(BCLog::LogField::Addr, url.authority)
+        .Field(BCLog::LogField::Transport, BCLog::LogStatic("wss"))
+        .Field(BCLog::LogField::Compression,
+               P2PWebSocketCompressionName(info->compression));
     return WebSocketDialResult{
         .sock = std::make_unique<WebSocketSock>(std::move(*sock),
                                                 WebSocketCodec::Role::CLIENT,
@@ -271,8 +279,9 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
         }
     }
     if (pin && !url.tls) {
-        LogPrintf("Not connecting to %s: a key pin needs wss://\n",
-                  url.authority);
+        LogInfoEvent(BCLog::ALL, "websocket_pin_requires_tls",
+                     "Not connecting to {addr}: a key pin needs wss://")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     auto sock{std::make_unique<HandshakeSock>(std::move(*tcp))};
@@ -294,10 +303,10 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
             // proxies route by name, as every browser sends it.
             SSL_set_tlsext_host_name(ssl.get(), url.host.c_str());
         } else {
-            LogPrintf("Dialing %s: TLS to an IP address carries no server "
-                      "name, which is unusual for web traffic; prefer a host "
-                      "name to blend in\n",
-                      url.authority);
+            LogInfoEvent(
+                BCLog::ALL, "websocket_tls_ip_sni_omitted",
+                "Dialing {addr}: TLS to an IP address carries no server name, which is unusual for web traffic; prefer a host name to blend in")
+                .Field(BCLog::LogField::Addr, url.authority);
         }
         SSL_set_connect_state(ssl.get());
         while (true) {
@@ -308,15 +317,18 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
             }
             const int err{SSL_get_error(ssl.get(), r)};
             if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
-                LogDebug(BCLog::NET, "TLS handshake with %s failed: %s\n",
-                         url.authority, tls::ErrorString());
+                LogEvent(BCLog::NET, "websocket_tls_handshake_failed",
+                         "TLS handshake with {addr} failed: {error}")
+                    .Field(BCLog::LogField::Addr, url.authority)
+                    .Field(BCLog::LogField::Error, tls::ErrorString());
                 return std::nullopt;
             }
             if (!WaitFor(*sock,
                          err == SSL_ERROR_WANT_READ ? Sock::RECV : Sock::SEND,
                          deadline, interrupt)) {
-                LogDebug(BCLog::NET, "TLS handshake with %s timed out\n",
-                         url.authority);
+                LogEvent(BCLog::NET, "websocket_tls_handshake_timed_out",
+                         "TLS handshake with {addr} timed out")
+                    .Field(BCLog::LogField::Addr, url.authority);
                 return std::nullopt;
             }
         }
@@ -329,9 +341,12 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
         if (pin) {
             if (spki.size() != pin->size() ||
                 CRYPTO_memcmp(spki.data(), pin->data(), spki.size()) != 0) {
-                LogPrintf("Not connecting to %s: its key %s does not match "
-                          "the pinned key %s\n",
-                          url.authority, info->peer_spki, EncodeSpkiPin(*pin));
+                LogInfoEvent(
+                    BCLog::ALL, "websocket_pin_mismatch",
+                    "Not connecting to {addr}: its key {peer_key} does not match the pinned key {pinned_key}")
+                    .Field(BCLog::LogField::Addr, url.authority)
+                    .Field(BCLog::LogField::PeerKey, info->peer_spki)
+                    .Field(BCLog::LogField::PinnedKey, EncodeSpkiPin(*pin));
                 return std::nullopt;
             }
             info->pinned = true;
@@ -372,21 +387,25 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
     }
     request += "\r\n";
     if (!WriteAll(*layer, *sock, request, deadline, interrupt)) {
-        LogDebug(BCLog::NET, "WebSocket upgrade to %s: write failed\n",
-                 url.authority);
+        LogEvent(BCLog::NET, "websocket_upgrade_write_failed",
+                 "WebSocket upgrade to {addr}: write failed")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     auto response{ReadResponseHead(*layer, *sock, deadline, interrupt)};
     if (!response) {
-        LogDebug(BCLog::NET, "WebSocket upgrade to %s: no response\n",
-                 url.authority);
+        LogEvent(BCLog::NET, "websocket_upgrade_no_response",
+                 "WebSocket upgrade to {addr}: no response")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     const auto lines{util::SplitString(response->first, '\n')};
     if (lines.empty() || !lines[0].starts_with("HTTP/1.1 101")) {
-        LogDebug(BCLog::NET, "WebSocket upgrade to %s refused: %s\n",
-                 url.authority,
-                 lines.empty() ? std::string{} : util::TrimString(lines[0]));
+        LogEvent(BCLog::NET, "websocket_upgrade_refused",
+                 "WebSocket upgrade to {addr} refused: {reason}")
+            .Field(BCLog::LogField::Addr, url.authority)
+            .Field(BCLog::LogField::Reason,
+                   lines.empty() ? std::string{} : util::TrimString(lines[0]));
         return std::nullopt;
     }
     std::map<std::string, std::string> headers;
@@ -407,14 +426,19 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
         header("sec-websocket-accept") != SecWebSocketAccept(key) ||
         !header("sec-websocket-extensions").empty() ||
         !OfferedProtocol(state.protocols, selected)) {
-        LogDebug(BCLog::NET, "WebSocket upgrade to %s: invalid response\n",
-                 url.authority);
+        LogEvent(BCLog::NET, "websocket_upgrade_invalid_response",
+                 "WebSocket upgrade to {addr}: invalid response")
+            .Field(BCLog::LogField::Addr, url.authority);
         return std::nullopt;
     }
     info->compression = CompressionForProtocol(selected);
-    LogDebug(BCLog::NET, "WebSocket P2P connection to %s (%s, %s)\n",
-             url.authority, url.tls ? "wss" : "ws",
-             P2PWebSocketCompressionName(info->compression));
+    LogEvent(BCLog::NET, "websocket_connected",
+             "WebSocket P2P connection to {addr} ({transport}, {compression})")
+        .Field(BCLog::LogField::Addr, url.authority)
+        .Field(BCLog::LogField::Transport,
+               url.tls ? BCLog::LogStatic("wss") : BCLog::LogStatic("ws"))
+        .Field(BCLog::LogField::Compression,
+               P2PWebSocketCompressionName(info->compression));
     return WebSocketDialResult{
         .sock = std::make_unique<WebSocketSock>(
             std::move(*sock), WebSocketCodec::Role::CLIENT, info,
@@ -441,9 +465,10 @@ bool StartP2PWebSocketDialer(const std::optional<fs::path> &client_cert,
                            ? std::nullopt
                            : DecodeSpkiPin(std::string_view{entry}.substr(eq + 1))};
         if (!pin || eq == 0) {
-            LogPrintf("Error: invalid -p2pwebsocketpin=%s (expected "
-                      "<host>=<base64url SHA-256 of the public key>)\n",
-                      entry);
+            LogInfoEvent(
+                BCLog::ALL, "websocket_pin_config_invalid",
+                "Error: invalid -p2pwebsocketpin={value} (expected <host>=<base64url SHA-256 of the public key>)")
+                .Field(BCLog::LogField::Value, entry);
             return false;
         }
         state->pins[ToLower(entry.substr(0, eq))] = *pin;
@@ -460,10 +485,13 @@ bool StartP2PWebSocketDialer(const std::optional<fs::path> &client_cert,
         if (t == P2P_WS_PROTOCOL_ZSTD_DICT || t == P2P_WS_PROTOCOL_ZSTD) {
             state->protocols += (state->protocols.empty() ? "" : ", ") + t;
         } else if (t == "permessage-deflate") {
-            LogPrintf("-p2pwebsocketoffer: permessage-deflate is only "
-                      "accepted from inbound clients, not offered\n");
+            LogInfoEvent(
+                BCLog::ALL, "websocket_offer_deflate_ignored",
+                "-p2pwebsocketoffer: permessage-deflate is only accepted from inbound clients, not offered");
         } else if (t != "none") {
-            LogPrintf("Ignoring unknown -p2pwebsocketoffer entry %s\n", t);
+            LogInfoEvent(BCLog::ALL, "websocket_offer_unknown_ignored",
+                         "Ignoring unknown -p2pwebsocketoffer entry {value}")
+                .Field(BCLog::LogField::Value, t);
         }
     }
     WITH_LOCK(g_dialer_mutex, g_dialer = state);
