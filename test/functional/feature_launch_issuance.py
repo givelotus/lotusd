@@ -122,9 +122,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         m, profile = self.m, self.profile
         assert_equal(height, len(self.states))
         linears = [linear_cost(*coinbase)] + [linear_cost(*tx[:3]) for tx in ordinary]
-        envelope = 138 + 64 * len(linears)
-        cost = m.block_cost(envelope, tuple(linears), profile)
-        own = m.block_cost(138 + 64, (linears[0],), profile)
+        # No charge for the header or block framing: the block's cost is the
+        # sum of its transactions' costs, and the coinbase's own cost counts
+        # in it without a linear charge.
+        cost = m.block_cost(0, tuple(linears), profile)
+        own = m.block_cost(0, (linears[0],), profile)
         return m.advance(
             profile,
             self.states[height - 1],
@@ -213,9 +215,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             block_hash = self.generate(wallet, 1)[0]
             claim, expected, transition = self.check_block(block_hash)
             assert_equal(claim, expected)
-            # A coinbase-only block claims the subsidy less its own charge.
-            assert claim < transition.subsidy
-            assert transition.subsidy - claim < 10_000
+            # A coinbase-only block burns nothing: it claims the whole subsidy.
+            assert_equal(claim, transition.subsidy)
             first_subsidy = first_subsidy or transition.subsidy
         assert_equal(first_subsidy, (42_000_000_000_000 * ATOMS >> 22) + 2_400_000 * ATOMS)
         # The bootstrap decays, so the subsidy falls from block to block.
@@ -286,10 +287,9 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         claim, expected, transition = self.check_block(block_hash, values)
         assert_equal(claim, expected)
         assert_equal(transition.total_fees, fee)
-        # Half of the fee burns and the block's burn floor comes out of the
-        # rest, so the miner gains less than half of it.
-        assert_equal(transition.burned_fees, fee - fee // 2)
-        assert claim < transition.subsidy + fee // 2
+        # Half of the fee burns. At the recommended fee that half covers the
+        # burn the transaction adds, so the miner keeps the other half.
+        assert_equal(claim, transition.subsidy + fee // 2)
 
         self.log.info("Consensus refuses a transaction below the indexed byte fee")
         wallet.rescan_utxos()
