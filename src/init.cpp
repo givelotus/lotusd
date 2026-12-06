@@ -2709,6 +2709,11 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                       args.GetArg("-blocksdir", "")));
     }
 
+    if (const auto error{init::CheckNotLegacyLotusDataDir(
+            args.GetDataDirBase(), args.GetDataDirNet())}) {
+        return InitError(*error);
+    }
+
     if (const auto error{walletpwa::CheckWalletPwaArgs(args)}) {
         return InitError(Untranslated(*error));
     }
