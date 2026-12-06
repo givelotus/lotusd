@@ -2608,16 +2608,22 @@ void PeerManagerImpl::PushNodeVersion(const Config &config, CNode &pnode,
         nNodeStartingHeight, tx_relay, extraEntropy);
 
     if (fLogIPs) {
-        LogDebug(BCLog::NET,
-                 "send version message: version %d, blocks=%d, them=%s, "
-                 "txrelay=%d, peer=%d\n",
-                 PROTOCOL_VERSION, nNodeStartingHeight,
-                 addr_you.ToStringAddrPort(), tx_relay, nodeid);
+        LogEvent(
+            BCLog::NET, "peer_version_sent",
+            "send version message: version {version}, blocks={height}, them={addr}, txrelay={tx_relay}, peer={peer_id}")
+            .Field(BCLog::LogField::Version, PROTOCOL_VERSION)
+            .Field(BCLog::LogField::Height, nNodeStartingHeight)
+            .Field(BCLog::LogField::Addr, addr_you.ToStringAddrPort())
+            .Field(BCLog::LogField::TxRelay, tx_relay)
+            .Field(BCLog::LogField::PeerId, nodeid);
     } else {
-        LogDebug(BCLog::NET,
-                 "send version message: version %d, blocks=%d, "
-                 "txrelay=%d, peer=%d\n",
-                 PROTOCOL_VERSION, nNodeStartingHeight, tx_relay, nodeid);
+        LogEvent(
+            BCLog::NET, "peer_version_sent",
+            "send version message: version {version}, blocks={height}, txrelay={tx_relay}, peer={peer_id}")
+            .Field(BCLog::LogField::Version, PROTOCOL_VERSION)
+            .Field(BCLog::LogField::Height, nNodeStartingHeight)
+            .Field(BCLog::LogField::TxRelay, tx_relay)
+            .Field(BCLog::LogField::PeerId, nodeid);
     }
 }
 
@@ -6594,8 +6600,11 @@ void PeerManagerImpl::ProcessMessage(
     const std::atomic<bool> &interruptMsgProc) {
     AssertLockHeld(g_msgproc_mutex);
 
-    LogDebug(BCLog::NETDEBUG, "received: %s (%u bytes) peer=%d\n",
-             SanitizeString(msg_type), vRecv.size(), pfrom.GetId());
+    LogEvent(BCLog::NETDEBUG, "peer_message_received",
+             "received: {msg_type} ({bytes} bytes) peer={peer_id}")
+        .Field(BCLog::LogField::MsgType, SanitizeString(msg_type))
+        .Field(BCLog::LogField::Bytes, vRecv.size())
+        .Field(BCLog::LogField::PeerId, pfrom.GetId());
 
     PeerRef peer = GetPeerRef(pfrom.GetId());
     if (peer == nullptr) {
@@ -6612,8 +6621,9 @@ void PeerManagerImpl::ProcessMessage(
     if (msg_type == NetMsgType::VERSION) {
         // Each connection can only send one version message
         if (pfrom.nVersion != 0) {
-            LogDebug(BCLog::NET, "redundant version message from peer=%d\n",
-                     pfrom.GetId());
+            LogEvent(BCLog::NET, "peer_version_redundant",
+                     "redundant version message from peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             return;
         }
 
@@ -6639,30 +6649,34 @@ void PeerManagerImpl::ProcessMessage(
         }
         if (pfrom.ExpectServicesFromConn() &&
             !HasAllDesirableServiceFlags(nServices)) {
-            LogDebug(BCLog::NET,
-                     "peer=%d does not offer the expected services "
-                     "(%08x offered, %08x expected); disconnecting\n",
-                     pfrom.GetId(), nServices,
-                     GetDesirableServiceFlags(nServices));
+            LogEvent(
+                BCLog::NET, "peer_services_missing",
+                "peer={peer_id} does not offer the expected services ({offered_services:08x} offered, {expected_services:08x} expected); disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId())
+                .Field(BCLog::LogField::OfferedServices, uint64_t{nServices})
+                .Field(BCLog::LogField::ExpectedServices,
+                       uint64_t{GetDesirableServiceFlags(nServices)});
             pfrom.fDisconnect = true;
             return;
         }
 
         if (pfrom.IsAvalancheOutboundConnection() &&
             !(nServices & NODE_AVALANCHE)) {
-            LogDebug(
-                BCLog::AVALANCHE,
-                "peer=%d does not offer the avalanche service; disconnecting\n",
-                pfrom.GetId());
+            LogEvent(
+                BCLog::AVALANCHE, "peer_avalanche_service_missing",
+                "peer={peer_id} does not offer the avalanche service; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
             return;
         }
 
         if (nVersion < MIN_PEER_PROTO_VERSION) {
             // disconnect from peers older than this proto version
-            LogDebug(BCLog::NET,
-                     "peer=%d using obsolete version %i; disconnecting\n",
-                     pfrom.GetId(), nVersion);
+            LogEvent(
+                BCLog::NET, "peer_version_obsolete",
+                "peer={peer_id} using obsolete version {version}; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId())
+                .Field(BCLog::LogField::Version, nVersion);
             pfrom.fDisconnect = true;
             return;
         }
@@ -6810,17 +6824,20 @@ void PeerManagerImpl::ProcessMessage(
             m_addrman.Good(pfrom.addr);
         }
 
-        std::string remoteAddr;
-        if (fLogIPs) {
-            remoteAddr = ", peeraddr=" + pfrom.addr.ToStringAddrPort();
-        }
-
-        LogDebug(BCLog::NET,
-                 "receive version message: [%s] %s: version %d, blocks=%d, "
-                 "us=%s, txrelay=%d, peer=%d%s\n",
-                 pfrom.addr.ToStringAddrPort(), cleanSubVer, pfrom.nVersion,
-                 peer->m_starting_height, addrMe.ToStringAddrPort(), fRelay,
-                 pfrom.GetId(), remoteAddr);
+        LogEvent(
+            BCLog::NET, "peer_version_received",
+            "receive version message: [{addr}] {user_agent}: version {version}, blocks={height}, us={local_addr}, txrelay={tx_relay}, peer={peer_id}{peer_address_suffix}")
+            .Field(BCLog::LogField::Addr, pfrom.addr.ToStringAddrPort())
+            .Field(BCLog::LogField::UserAgent, cleanSubVer)
+            .Field(BCLog::LogField::Version, pfrom.nVersion.load())
+            .Field(BCLog::LogField::Height, peer->m_starting_height.load())
+            .Field(BCLog::LogField::LocalAddr, addrMe.ToStringAddrPort())
+            .Field(BCLog::LogField::TxRelay, fRelay)
+            .Field(BCLog::LogField::PeerId, pfrom.GetId())
+            .Field(BCLog::LogField::PeerAddressSuffix,
+                   fLogIPs ? strprintf(", peeraddr=%s",
+                                       pfrom.addr.ToStringAddrPort())
+                           : std::string{});
 
         int64_t currentTime = GetTime();
         int64_t nTimeOffset = nTime - currentTime;
@@ -6837,9 +6854,9 @@ void PeerManagerImpl::ProcessMessage(
 
         // Feeler connections exist only to verify if address is online.
         if (pfrom.IsFeelerConn()) {
-            LogDebug(BCLog::NET,
-                     "feeler connection completed peer=%d; disconnecting\n",
-                     pfrom.GetId());
+            LogEvent(BCLog::NET, "peer_feeler_completed",
+                     "feeler connection completed peer={peer_id}; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
         }
         return;
@@ -6853,9 +6870,9 @@ void PeerManagerImpl::ProcessMessage(
 
     if (msg_type == NetMsgType::VERACK) {
         if (pfrom.fSuccessfullyConnected) {
-            LogDebug(BCLog::NET,
-                     "ignoring redundant verack message from peer=%d\n",
-                     pfrom.GetId());
+            LogEvent(BCLog::NET, "peer_verack_redundant",
+                     "ignoring redundant verack message from peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             return;
         }
 
@@ -7098,9 +7115,10 @@ void PeerManagerImpl::ProcessMessage(
         // AddrFetch: Require multiple addresses to avoid disconnecting on
         // self-announcements
         if (pfrom.IsAddrFetchConn() && vAddr.size() > 1) {
-            LogDebug(BCLog::NET,
-                     "addrfetch connection completed peer=%d; disconnecting\n",
-                     pfrom.GetId());
+            LogEvent(
+                BCLog::NET, "peer_addrfetch_completed",
+                "addrfetch connection completed peer={peer_id}; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
         }
         return;
@@ -7126,8 +7144,11 @@ void PeerManagerImpl::ProcessMessage(
                 ? flags & OurTxRelayFeatures()
                 : 0;
         MaybeAnnounceSnowstormPeer(pfrom, *peer);
-        LogDebug(BCLog::NET, "sendinvshort version=%u flags=%u peer=%d\n",
-                 version, flags, pfrom.GetId());
+        LogEvent(BCLog::NET, "peer_sendinvshort_received",
+                 "sendinvshort version={version} flags={flags} peer={peer_id}")
+            .Field(BCLog::LogField::Version, version)
+            .Field(BCLog::LogField::Flags, flags)
+            .Field(BCLog::LogField::PeerId, pfrom.GetId());
         return;
     }
 
@@ -9736,8 +9757,10 @@ void PeerManagerImpl::ProcessMessage(
     }
 
     // Ignore unknown commands for extensibility
-    LogDebug(BCLog::NET, "Unknown command \"%s\" from peer=%d\n",
-             SanitizeString(msg_type), pfrom.GetId());
+    LogEvent(BCLog::NET, "peer_unknown_command",
+             "Unknown command \"{msg_type}\" from peer={peer_id}")
+        .Field(BCLog::LogField::MsgType, SanitizeString(msg_type))
+        .Field(BCLog::LogField::PeerId, pfrom.GetId());
     return;
 }
 
@@ -9792,8 +9815,9 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode &pnode, Peer &peer) {
 
     // Normal case: Disconnect the peer only, but discourage all nodes sharing
     // the address
-    LogDebug(BCLog::NET, "Disconnecting and discouraging peer %d!\n",
-             peer.m_id);
+    LogEvent(BCLog::NET, "peer_discouraged_disconnecting",
+             "Disconnecting and discouraging peer {peer_id}!")
+        .Field(BCLog::LogField::PeerId, peer.m_id);
     CountDiscouragement(node::DiscourageOutcome::DISCOURAGED);
     if (m_banman) {
         m_banman->Discourage(pnode.addr);
@@ -10461,9 +10485,11 @@ void PeerManagerImpl::MaybeSendPing(CNode &node_to, Peer &peer,
         now > peer.m_ping_start.load() + TIMEOUT_INTERVAL) {
         // The ping timeout is using mocktime. To disable the check during
         // testing, increase -peertimeout.
-        LogDebug(BCLog::NET, "ping timeout: %fs peer=%d\n",
-                 Ticks<SecondsDouble>(now - peer.m_ping_start.load()),
-                 peer.m_id);
+        LogEvent(BCLog::NET, "peer_ping_timeout",
+                 "ping timeout: {ping_timeout_seconds:f}s peer={peer_id}")
+            .Field(BCLog::LogField::PingTimeoutSeconds,
+                   Ticks<SecondsDouble>(now - peer.m_ping_start.load()))
+            .Field(BCLog::LogField::PeerId, peer.m_id);
         node_to.fDisconnect = true;
         return;
     }
