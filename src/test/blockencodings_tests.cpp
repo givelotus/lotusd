@@ -53,6 +53,10 @@ static CBlock BuildBlockTestCase(FastRandomContext &ctx) {
         tx.vin[i].prevout = InsecureRandOutPoint(ctx);
     }
     block.vtx[2] = MakeTransactionRef(tx);
+    // Canonical order: any other is a mutated block.
+    if (block.vtx[2]->GetId() < block.vtx[1]->GetId()) {
+        std::swap(block.vtx[1], block.vtx[2]);
+    }
 
     bool mutated;
     block.hashMerkleRoot = BlockMerkleRoot(block, &mutated);
