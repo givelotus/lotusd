@@ -34,9 +34,10 @@ struct MonetaryProfile {
     // Version 2 has no clip, so its profiles must leave both bounds zero.
     uint32_t ref_shift{0};
     // Tail anchor T_idx of the P05 subsidy index, a constant of its own. When
-    // it is set, ordinary byte fees and the transactions' share of the block
-    // burn floor follow the subsidy paid per unit of work. 0 leaves the
-    // profile on the fixed floors (the development profile).
+    // it is set, the fee a node asks before it relays a transaction follows
+    // the subsidy paid per unit of work, and a block owes no byte charge and
+    // no burn floor: its coinbase claims the subsidy plus half of the fees.
+    // 0 leaves the profile on the fixed floors (the development profile).
     uint64_t index_tail{0};
 };
 
@@ -68,7 +69,7 @@ struct MonetaryTransition {
 struct CoinbaseAllowance {
     uint64_t subsidy{};                    // S = B + T
     MonetaryInteger entitlement{};         // S + floor(G / 2) + bounty
-    MonetaryInteger required_underclaim{}; // max(K, max(0, R - BurnedFees))
+    MonetaryInteger required_underclaim{}; // 0; development: max(K, R - BurnedFees)
     MonetaryInteger max_claim{};           // entitlement - required_underclaim
 };
 
@@ -154,16 +155,6 @@ struct FeeIndex {
     MonetaryInteger work{}; // its parent's per-block work, positive u256
 };
 
-// What an indexed profile needs beyond the parent state to price a block.
-struct MonetaryFeeContext {
-    // C_own under the enforcement schedule: the coinbase-only envelope plus
-    // the coinbase's C_tx. Never indexed.
-    MonetaryInteger enforce_own_cost{};
-    // Index of the block COINBASE_MATURITY back (FeeIndexAncestorHeight),
-    // which prices C14b byte fees.
-    FeeIndex byte_fee_index{};
-};
-
 constexpr bool UsesSubsidyIndex(const MonetaryProfile &profile) noexcept {
     return profile.index_tail != 0;
 }
@@ -173,54 +164,37 @@ uint64_t BootstrapPayment(const MonetaryProfile &, MonetaryReserve reserve);
 // Index of the block built on parent: the subsidy it pays and parent's work.
 // Throws when parent's cached tail is not the one the profile derives.
 FeeIndex SubsidyIndex(const MonetaryProfile &, const MonetaryState &parent);
-// Height of the MonetaryState that prices block height's byte fees:
-// max(0, height - coinbase_maturity - 1). Block h reads the index of block
-// max(1, h - COINBASE_MATURITY), computed from the state one block earlier,
-// so a reorg shallower than the maturity sees the same index on both branches.
+// Height of the MonetaryState that prices the relay byte fee of a transaction
+// meant for block height: max(0, height - coinbase_maturity - 1). It is the
+// index of block max(1, h - COINBASE_MATURITY), computed from the state one
+// block earlier, so a reorg shallower than the maturity leaves the relay fee
+// the same on both branches.
 uint64_t FeeIndexAncestorHeight(uint64_t height, uint64_t coinbase_maturity);
-// Byte-fee index for the child of the block at parent_height. ancestor is the
-// MonetaryState at FeeIndexAncestorHeight(parent_height + 1, maturity); it may
-// be null only when that height is the parent's own, and the call throws
-// otherwise rather than price the block from the wrong state.
-FeeIndex ByteFeeIndex(const MonetaryProfile &, const MonetaryState &parent,
-                      uint64_t parent_height, uint64_t coinbase_maturity,
-                      const MonetaryState *ancestor);
 // floor(value * sqrt(I)), exactly: isqrt(floor(floor(value^2 S W_g / W) / T_idx)).
 MonetaryInteger IndexedLinear(const MonetaryInteger &value, const FeeIndex &,
                               const MonetaryProfile &);
-// C14b: the ceiling square root of the same radicand at
+// The relay byte fee: the ceiling square root of the same radicand at
 // value = ceil(min_fee_per_kb * bytes / 1000).
 uint64_t IndexedByteFee(uint64_t bytes, const FeeIndex &,
                         const MonetaryProfile &);
-// Q = max(C^2 >> S_quad, floor(S * max(0, C - E_min)^2 / E_min^2)).
-MonetaryInteger ConcentrationBurn(const MonetaryInteger &block_cost,
-                                  uint64_t subsidy, const MonetaryProfile &);
-// P05 floor R = L_own + L_tx + Q for the block priced by its own index.
-// own_cost is never indexed. A block of 2^64 cu or more is invalid.
-MonetaryInteger RequiredBlockBurn(const MonetaryInteger &own_cost,
-                                  const MonetaryInteger &block_cost,
-                                  uint64_t ema, const FeeIndex &,
-                                  const MonetaryProfile &);
 
-// Relay and wallet fee policy of P05 (not consensus): the fee that makes the
-// burned half of a transaction's fee cover its share of the block floor.
+// Relay and wallet fee policy of P05. It is not consensus: no block is invalid
+// for what its transactions paid. A node asks this fee before it accepts or
+// relays a transaction.
 struct FeeQuote {
     MonetaryInteger x_up{};      // ceil(C_tx * max(E, E_min) / 2^S_linear)
     MonetaryInteger radicand{};  // floor(floor(X^2 S W_g / W) / T_idx)
     MonetaryInteger linear{};    // its ceiling square root
-    MonetaryInteger q_up{};      // Q rounded up at base + C_tx
-    MonetaryInteger q_floor_base{}; // Q rounded down at base
-    MonetaryInteger cu_share{};  // 2 * linear + 2 * (q_up - q_floor_base)
+    MonetaryInteger cu_share{};  // 2 * linear
     uint64_t byte_fee{};         // IndexedByteFee at the lagged index
     MonetaryInteger token_burn{}; // 2 * DUST_LIMIT * token outputs
     MonetaryInteger fee{};       // max(byte_fee, token_burn + cu_share)
 };
-// transaction_cost is C_tx; base_cost the cost of the block already selected
-// ahead of the transaction. cu_index is the index of the block the
+// transaction_cost is C_tx. cu_index is the index of the block the
 // transaction is priced for, byte_fee_index the lagged one.
 FeeQuote RecommendedFee(const MonetaryProfile &, uint64_t transaction_cost,
-                        const MonetaryInteger &base_cost, uint64_t ema,
-                        const FeeIndex &cu_index, const FeeIndex &byte_fee_index,
+                        uint64_t ema, const FeeIndex &cu_index,
+                        const FeeIndex &byte_fee_index,
                         uint64_t serialized_bytes, uint16_t token_outputs);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
@@ -240,18 +214,20 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
 
 // This adapter derives output counts and explicit burn values from the native
 // transaction. effects must come from a successful CheckOrdinaryCandidate;
-// this function does not repeat authorization or UTXO resolution. An indexed
-// profile needs the lagged byte-fee index.
+// this function does not repeat authorization or UTXO resolution. On a
+// profile that uses the subsidy index the only fee floor of a transaction in
+// a block is its token burn; the byte fee is relay policy there.
 MonetaryOrdinaryTx AccountValidatedOrdinary(
     const Transaction &tx, const OrdinaryCandidateEffects &effects,
     const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes = nullptr,
-    const FeeIndex *byte_fee_index = nullptr);
+    const uint64_t *precomputed_wire_bytes = nullptr);
 
 // Costs and frame byte counts are supplied by an independent block verifier.
-// account_block_cost drives EMA; enforce_block_cost drives the burn floor.
-// A profile that uses the subsidy index requires fee; without one the block
-// is refused, never priced by the fixed floors.
+// account_block_cost drives EMA. On a profile that uses the subsidy index (the
+// launch profiles) a block owes no burn beyond half of its fees and its
+// transactions owe no byte fee: required_underclaim is zero and
+// enforce_block_cost is only range-checked. The fixed-floor development
+// profile keeps its original byte charge and burn floor on enforce_block_cost.
 MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryState &parent, const MonetaryInteger &work,
     const std::vector<MonetaryOrdinaryTx> &transactions,
@@ -260,8 +236,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
     const MonetaryInteger &enforce_block_cost,
     size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0,
-    const MonetaryFeeContext *fee = nullptr);
+    const MonetaryInteger &expired_burned_atoms = 0);
 
 // The state a block leaves for its child. It depends only on the parent state,
 // the block's work and its accounting cost, so a node can commit it before the
@@ -271,14 +246,14 @@ MonetaryState NextMonetaryState(const MonetaryProfile &profile,
                                 const MonetaryInteger &work,
                                 const MonetaryInteger &account_block_cost);
 // The most a coinbase of coinbase_bytes may pay over these transactions.
-// Throws as AdvanceMonetary does, including when the required burn exceeds
-// the entitlement, in which case no coinbase makes the block valid.
+// Throws as AdvanceMonetary does. On the development profile that includes a
+// required burn above the entitlement; on a launch profile nothing is
+// required and the claim is the subsidy plus the unburned half of the fees.
 CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count = 0,
-    const MonetaryFeeContext *fee = nullptr);
+    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count = 0);
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const MonetaryInteger &work,
@@ -288,13 +263,12 @@ inline MonetaryTransition AdvanceMonetaryState(
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
     const MonetaryInteger &enforce_block_cost,
     size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0,
-    const MonetaryFeeContext *fee = nullptr) {
+    const MonetaryInteger &expired_burned_atoms = 0) {
     return AdvanceMonetary(profile, parent, work, transactions,
                            coinbase_native_outputs, coinbase_native_burn,
                            coinbase_bytes, tx_frame_prefix_bytes,
                            account_block_cost, enforce_block_cost,
-                           expired_swept_count, expired_burned_atoms, fee);
+                           expired_swept_count, expired_burned_atoms);
 }
 
 } // namespace lotus::v2
