@@ -90,7 +90,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.extra_args = [["-regtestlaunchissuance", "-acceptnonstdtxn=1"]]
+        self.extra_args = [["-regtestlaunchissuance", "-acceptnonstdtxn=1", "-coinstatsindex"]]
 
     def skip_test_if_missing_module(self):
         path = reference_path()
@@ -373,9 +373,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         wallet = MiniWallet(node)
         blocks = COINBASE_MATURITY + 10
         first_subsidy = None
+        claims = []
         for _ in range(blocks):
             block_hash = self.generate(wallet, 1)[0]
             claim, expected, transition = self.check_block(block_hash)
+            claims.append(claim)
             assert_equal(claim, expected)
             # A coinbase-only block burns nothing: it claims the whole subsidy.
             assert_equal(claim, transition.subsidy)
@@ -387,6 +389,18 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             int(node.getblockmonetarystate(node.getbestblockhash())["next_subsidy"]),
             m.subsidy_index(self.states[-1], profile).subsidy,
         )
+
+        self.log.info("The coin statistics index counts the subsidy the parent's state pays")
+        self.wait_until(lambda: node.getindexinfo()["coinstatsindex"]["synced"])
+        # A coinbase-only block claims its whole subsidy, so nothing is left
+        # unclaimed. With the inherited height schedule the index would
+        # report the difference between the two subsidies here.
+        for height in (1, 2, COINBASE_MATURITY, blocks):
+            info = node.gettxoutsetinfo("muhash", height)
+            assert_equal(info["block_info"]["coinbase"] * ATOMS, claims[height - 1])
+            assert_equal(info["block_info"]["unspendables"]["unclaimed_rewards"], 0)
+            assert_equal(info["block_info"]["unspendable"], 0)
+            assert_equal(info["total_amount"] * ATOMS, sum(claims[:height]))
 
         self.log.info("A coinbase one atom over the claim is rejected")
         height = node.getblockcount() + 1
