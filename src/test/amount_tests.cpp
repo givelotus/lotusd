@@ -218,4 +218,31 @@ BOOST_AUTO_TEST_CASE(XPIDenominationTest) {
     BOOST_CHECK(!ParseMoney("1.2345678", parsed));
 }
 
+BOOST_AUTO_TEST_CASE(SaturatingArithmeticTest) {
+    // The limit is 2^62 atoms, so two in-range amounts always sum in range
+    // of the type, and three can pass its end. Sums stop at the end of the
+    // type instead of wrapping, so a MoneyRange check on a sum cannot be
+    // fooled by a wrapped total.
+    const Amount top = std::numeric_limits<int64_t>::max() * SATOSHI;
+    const Amount bottom = std::numeric_limits<int64_t>::min() * SATOSHI;
+    BOOST_CHECK_EQUAL(MAX_MONEY, (int64_t{1} << 62) * SATOSHI);
+    BOOST_CHECK_EQUAL(MAX_MONEY + MAX_MONEY, top);
+    BOOST_CHECK(!MoneyRange(MAX_MONEY + MAX_MONEY));
+    BOOST_CHECK_EQUAL(MAX_MONEY + MAX_MONEY + MAX_MONEY, top);
+    BOOST_CHECK(!MoneyRange(MAX_MONEY + MAX_MONEY + MAX_MONEY + MAX_MONEY));
+    Amount sum = Amount::zero();
+    for (int i = 0; i < 8; ++i) {
+        sum += MAX_MONEY;
+    }
+    BOOST_CHECK_EQUAL(sum, top);
+    BOOST_CHECK_EQUAL(top + SATOSHI, top);
+    BOOST_CHECK_EQUAL(bottom - SATOSHI, bottom);
+    BOOST_CHECK_EQUAL(Amount::zero() - MAX_MONEY - MAX_MONEY - MAX_MONEY,
+                      bottom);
+    BOOST_CHECK_EQUAL(-bottom, top);
+    BOOST_CHECK_EQUAL(3 * MAX_MONEY, top);
+    BOOST_CHECK_EQUAL(-3 * MAX_MONEY, bottom);
+    BOOST_CHECK_EQUAL(MAX_MONEY - MAX_MONEY, Amount::zero());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
