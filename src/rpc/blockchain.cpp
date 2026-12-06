@@ -1127,7 +1127,15 @@ static RPCHelpMan gettxoutsetinfo() {
                 if (hash_type == CoinStatsHashType::MUHASH) {
                     ret.pushKV("muhash", stats.hashSerialized.GetHex());
                 }
-                CHECK_NONFATAL(stats.total_amount.has_value());
+                // The sum is checked: once the unspent outputs hold more
+                // than an amount field can, say so instead of reporting a
+                // wrapped or clamped figure.
+                if (!stats.total_amount.has_value()) {
+                    throw JSONRPCError(
+                        RPC_MISC_ERROR,
+                        "The total amount of the UTXO set exceeds the range "
+                        "of an amount field");
+                }
                 ret.pushKV("total_amount", stats.total_amount.value());
                 if (!stats.index_used) {
                     ret.pushKV("transactions",
@@ -2390,6 +2398,17 @@ static RPCHelpMan getblockstats() {
                     maxfeerate = std::max(maxfeerate, feerate);
                     minfeerate = std::min(minfeerate, feerate);
                 }
+            }
+
+            // Amount sums saturate at the top of their range. A block whose
+            // outputs or fees sum to more than an amount field holds has no
+            // correct figure to report, so say so.
+            const Amount amount_limit =
+                std::numeric_limits<int64_t>::max() * SATOSHI;
+            if (total_out == amount_limit || totalfee == amount_limit) {
+                throw JSONRPCError(RPC_MISC_ERROR,
+                                   "A total of this block exceeds the range "
+                                   "of an amount field");
             }
 
             UniValue ret_all(UniValue::VOBJ);
