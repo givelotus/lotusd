@@ -3226,9 +3226,13 @@ class msg_utxoroots:
         self.raw_payload = data
         self.pivot_block_id = data[:32]
         self.height = int.from_bytes(data[32:40], "little")
-        self.monetary_state = data[40:96]
+        # The monetary record is 56 bytes on the development profile and 100
+        # on a launch profile; every other field is fixed-width, so the total
+        # length names the layout.
+        monetary_size = len(data) - (32 + 8 + 256 * 33 + 32)
+        self.monetary_state = data[40 : 40 + monetary_size]
         self.shards = []
-        offset = 96
+        offset = 40 + monetary_size
         for _ in range(256):
             tag = data[offset]
             root = data[offset + 1 : offset + 33]
