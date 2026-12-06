@@ -593,6 +593,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         }
         coinbaseTx.vout[0].nValue =
             (max_claim - others).convert_to<int64_t>() * SATOSHI;
+        // A native output's script is the encoding of the whole output, its
+        // value included, so it follows the new amount.
+        if (!coinbaseTx.vout[0].IsLegacy() &&
+            !coinbaseTx.vout[0].scriptPubKey.empty()) {
+            coinbaseTx.vout[0].scriptPubKey =
+                CTxOut::V2ScriptPubKey(coinbaseTx.vout[0].ToV2Output());
+        }
     }
 
     pblocktemplate->entries[0].tx = MakeTransactionRef(coinbaseTx);
