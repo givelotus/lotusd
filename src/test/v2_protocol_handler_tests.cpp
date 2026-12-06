@@ -345,6 +345,9 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     V2PeerProtocolHandler *v2_handler = peerman->GetV2ProtocolHandler();
     BOOST_REQUIRE(v2_handler != nullptr);
 
+    // The block is only requested from the peer when our tip is recent.
+    SetMockTime(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockTime()));
+
     // 1. Fallback path: send a sealedheader whose merkle root involves a missing
     // transaction not in the local mempool or candidate overlay.
     FastRandomContext rng(uint256{123});
@@ -406,8 +409,12 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
                                 again, NodeClock::time_point{1000us + 1s + resend * 1s}, interrupt);
     }
     BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_mempool_scans, 1U);
+    // Nor another request: the block is in flight from this peer.
+    BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_fallback_getdata, 1U);
+    BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_rejected, 3U);
     {
         LOCK(peer_node.cs_vSend);
+        BOOST_CHECK(peer_node.vSendMsg.empty());
         peer_node.vSendMsg.clear();
     }
 
@@ -436,11 +443,14 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     const auto stats_after_hit = v2_handler->GetStats();
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_received, 5U);
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_reconstructed, 1U);
-    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_fallback_getdata, 4U);
+    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_fallback_getdata, 1U);
     // The metrics count the same outcomes
     BOOST_CHECK_EQUAL(
         metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::FALLBACK)),
-        4U);
+        1U);
+    BOOST_CHECK_EQUAL(
+        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REJECTED)),
+        3U);
     BOOST_CHECK_EQUAL(
         metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REBUILT)),
         1U);
