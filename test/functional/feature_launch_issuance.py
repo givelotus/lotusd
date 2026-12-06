@@ -10,13 +10,19 @@ at regtest's trivial proof-of-work target. Every block is replayed through the
 separate Python reference model (tools/lotus-v2-reference in the Lotus
 repository), which is given only what a block contains:
 
-- the monetary state each block commits equals the model's, block by block;
+- every transaction's cost is the reference's price of it under the approved
+  cost schedule (wire bytes, hashes, storage reads, state keys and the static
+  charge of its scripts), so the monetary state each block commits equals the
+  model's, block by block, for coinbases, legacy payments, native payments,
+  bridged legacy coins, signature checks and many-output transactions;
 - each mined coinbase pays exactly the model's largest valid claim;
 - a coinbase claiming one atom more is rejected, the exact claim accepted;
 - a transaction one atom below the indexed relay fee is refused by the mempool
   and one at that fee is accepted and mined;
 - a block holding a transaction one atom below the indexed consensus byte fee
-  is rejected, and one at exactly that fee is accepted.
+  is rejected, and one at exactly that fee is accepted;
+- a coinbase of 257 outputs is rejected, and one of 256 is accepted and
+  priced as the model prices it.
 
 The reference model lives outside this repository. Set LOTUS_REFERENCE_PATH to
 its directory; when unset, the path it has in a Lotus checkout is tried. The
@@ -32,10 +38,28 @@ from pathlib import Path
 from test_framework.blocktools import create_block, create_coinbase
 from io import BytesIO
 
-from test_framework.messages import CBlock
+from test_framework.key import SECP256K1, SECP256K1_G
+from test_framework.messages import (
+    COutPoint,
+    CBlock,
+    CTxOut,
+    _lotus_v2_to_output,
+    lotus_v2_branch_leaf,
+)
+from test_framework.script import OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.v7tx import (
+    V2_OP_TRUE,
+    V2Coin,
+    bip340_sign,
+    new_v7_tx,
+    signing_message,
+    v2_op_true_txout,
+    v2_txout,
+    v7_input,
+)
 from test_framework.wallet import MiniWallet
 
 COINBASE_MATURITY = 100
@@ -62,11 +86,6 @@ def ceil_isqrt(value):
     return root + (root * root < value)
 
 
-def linear_cost(size, inputs, outputs):
-    """The node's cost of one transaction: its bytes plus 64 per input and output."""
-    return size + 64 * (inputs + outputs)
-
-
 class LaunchIssuanceTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
@@ -84,7 +103,53 @@ class LaunchIssuanceTest(BitcoinTestFramework):
     def load_reference(self):
         from lotus_v2_reference import monetary
 
+        try:
+            import blake3  # noqa: F401
+        except ImportError:
+            # The reference imports the blake3 package for its hashes. Pricing
+            # a transaction hashes nothing, so where the package is missing
+            # the framework's own BLAKE3 stands in to let the import succeed.
+            import types
+
+            from test_framework.messages import blake3_single_chunk
+
+            class _Blake3:
+                def __init__(self, data=b""):
+                    self._data = bytes(data)
+
+                def update(self, data):
+                    self._data += bytes(data)
+                    return self
+
+                def digest(self):
+                    return blake3_single_chunk(self._data)
+
+            shim = types.ModuleType("blake3")
+            shim.blake3 = _Blake3
+            sys.modules["blake3"] = shim
+        from lotus_v2_reference import approved_cost
+        from lotus_v2_reference.encoding import Profile as OutputProfile
+        from lotus_v2_reference.signing import TxProfile
+
         self.m = monetary
+        self.approved_cost = approved_cost
+        # The node's limits: its transaction profile and VM profile, with the
+        # approved opcode charges and the node's per-invocation cap.
+        self.tx_profile = TxProfile(256, 256, 256, 10000, 65535, 8192, 64)
+        self.output_profile = OutputProfile(16, 16, 844, 8192)
+        self.vm = approved_cost.approved_vm_profile(
+            max_script_bytes=10000,
+            max_arguments=65535,
+            max_element_bytes=8192,
+            max_stack_items=1000,
+            max_altstack_items=1000,
+            max_vm_bytes=65536,
+            max_ast_depth=64,
+            max_invocation_cost=1000000,
+        )
+        # Every output seen, by outpoint: the output and whether its coin is
+        # native (an output of a version 7 transaction) or legacy.
+        self.coins = {}
         self.profile = monetary.Profile(
             boot_shift=22,
             tx_knee_shift=18,
@@ -115,13 +180,94 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         ancestor = self.m.fee_index_ancestor_height(height, COINBASE_MATURITY)
         return self.m.subsidy_index(self.states[ancestor], self.profile)
 
+    def remember(self, tx):
+        for n, txout in enumerate(tx.vout):
+            self.coins[(tx.txid_hex, n)] = (txout, tx.nVersion == 7)
+
+    def linear_cost(self, tx):
+        """The reference's L(tx) of a transaction as the node holds it.
+
+        A legacy transaction is priced as the node projects it: each input
+        one witness whose script is the scriptSig, each output a one-branch
+        native output. A legacy coin is priced as a legacy coin. The wire
+        charge is for the bytes the transaction actually travels in."""
+        from lotus_v2_reference.encoding import Output
+        from lotus_v2_reference.legacy import LegacyOutput
+        from lotus_v2_reference.signing import (
+            Input,
+            Transaction,
+            Witness,
+            encode_transaction,
+        )
+
+        ac = self.approved_cost
+        self.remember(tx)
+
+        def output(txout):
+            flags, value, token, branches, paths = _lotus_v2_to_output(txout)
+            return Output(
+                flags,
+                value,
+                token if flags & 1 else None,
+                tuple(branches),
+                tuple(tuple(path) for path in paths),
+            )
+
+        native = tx.nVersion == 7
+        coinbase = len(tx.vin) == 1 and (
+            getattr(tx.vin[0], "nFlags", 0) == 2
+            or (tx.vin[0].prevout.txid == 0 and tx.vin[0].prevout.n == 0xFFFFFFFF)
+        )
+        inputs, resolved = [], []
+        for txin in tx.vin:
+            flags = 2 if coinbase else getattr(txin, "nFlags", 1) if native else 1
+            previous = f"{txin.prevout.txid:064x}"
+            if flags == 2:
+                data = bytes(getattr(txin, "vCoinbaseData", txin.scriptSig))
+                inputs.append(Input(bytes(32), 0, 0xFFFFFFFF, 2, coinbase_data=data or None))
+                resolved.append(None)
+                continue
+            witnesses = getattr(txin, "vWitnesses", None) if native else None
+            if witnesses is None:
+                witnesses = [(bytes(txin.scriptSig) or b"\x4e", [], [])]
+            inputs.append(
+                Input(
+                    bytes.fromhex(previous),
+                    txin.prevout.n,
+                    txin.nSequence,
+                    flags,
+                    getattr(txin, "nPathIndex", 0),
+                    tuple(
+                        Witness(bytes(script), tuple(siblings), tuple(arguments))
+                        for script, siblings, arguments in witnesses
+                    ),
+                )
+            )
+            if flags != 1:
+                resolved.append(None)
+                continue
+            spent, spent_native = self.coins[(previous, txin.prevout.n)]
+            resolved.append(
+                output(spent)
+                if spent_native
+                else LegacyOutput(int(spent.nValue), bytes(spent.scriptPubKey))
+            )
+        projected = Transaction(0, tuple(inputs), tuple(output(o) for o in tx.vout))
+        charges = ac.static_invocation_charges(
+            projected, resolved, self.vm, self.output_profile
+        )
+        cost = ac.transaction_linear_cost(projected, self.tx_profile, resolved, charges)
+        # The schedule charges 2 per wire byte of the bytes on the wire.
+        projected_bytes = len(encode_transaction(projected, self.tx_profile))
+        return cost + 2 * (len(tx.serialize()) - projected_bytes)
+
     def model_block(self, height, coinbase, ordinary, claim):
         """Run block `height` through the model. `coinbase` and each entry of
-        `ordinary` are (size, inputs, outputs); an ordinary entry also carries
+        `ordinary` are (size, linear cost); an ordinary entry also carries
         its native input and output sums. Returns the model's transition."""
         m, profile = self.m, self.profile
         assert_equal(height, len(self.states))
-        linears = [linear_cost(*coinbase)] + [linear_cost(*tx[:3]) for tx in ordinary]
+        linears = [coinbase[1]] + [tx[1] for tx in ordinary]
         # No charge for the header or block framing: the block's cost is the
         # sum of its transactions' costs, and the coinbase's own cost counts
         # in it without a linear charge.
@@ -132,7 +278,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             self.states[height - 1],
             work=work_of(REGTEST_BITS),
             transactions=tuple(
-                m.OrdinaryTx(tx[3], tx[4], tx[0], 0, 0) for tx in ordinary
+                m.OrdinaryTx(tx[2], tx[3], tx[0], 0, 0) for tx in ordinary
             ),
             coinbase_native_outputs=claim,
             coinbase_native_burn=0,
@@ -148,13 +294,13 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         unclaimed = self.model_block(height, coinbase, ordinary, 0)
         return unclaimed.actual_underclaim - unclaimed.required_underclaim
 
-    def relay_fee(self, height, size, inputs, outputs):
+    def relay_fee(self, height, size, linear_cost):
         """P05 recommended fee of the first transaction of block `height`."""
         m, profile = self.m, self.profile
         parent = self.states[height - 1]
         cu_index = m.subsidy_index(parent, profile)
         price = max(parent.ema_block_cost, profile.ema_min)
-        cost = m.transaction_cost(linear_cost(size, inputs, outputs), profile)
+        cost = m.transaction_cost(linear_cost, profile)
         x_up = -(-cost * price // (1 << profile.linear_shift))
         linear = ceil_isqrt(m._index_radicand(x_up, cu_index, profile))
         excess = max(0, cost - profile.ema_min)
@@ -169,7 +315,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
     # ---- the node -----------------------------------------------------------
 
     def shape(self, tx):
-        return (len(tx.serialize()), len(tx.vin), len(tx.vout))
+        return (len(tx.serialize()), self.linear_cost(tx))
 
     def check_block(self, block_hash, ordinary_values=None):
         """Replay a connected block through the model and compare."""
@@ -179,6 +325,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(int(header["bits"], 16), REGTEST_BITS)
         block = node.getblock(block_hash, 0)
         txs = block_transactions(block)
+        for tx in txs:
+            self.remember(tx)
         coinbase = txs[0]
         ordinary = []
         for tx in txs[1:]:
@@ -258,8 +406,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         height = node.getblockcount() + 1
         utxo = wallet.get_utxo(confirmed_only=True)
         trial = wallet.create_self_transfer(utxo_to_spend=utxo, fee=Decimal("1"))["tx"]
-        size, inputs, outputs = self.shape(trial)
-        fee = self.relay_fee(height, size, inputs, outputs)
+        size, linear = self.shape(trial)
+        fee = self.relay_fee(height, size, linear)
         byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
         # At launch the index is far above one: both floors exceed the fixed
         # one atom per byte, and the cost share exceeds the byte fee.
@@ -270,7 +418,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             created = wallet.create_self_transfer(
                 utxo_to_spend=utxo, fee=Decimal(paying) / ATOMS
             )
-            assert_equal(self.shape(created["tx"]), (size, inputs, outputs))
+            assert_equal(self.shape(created["tx"]), (size, linear))
             return created
 
         cheap = spend(fee - 1)
@@ -321,12 +469,212 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(node.getbestblockhash(), floor.hash_hex)
         alone = self.max_claim(height, self.shape(floor.vtx[0]), [])
         claim, expected, transition = self.check_block(
-            floor.hash_hex, {tx.txid_hex: entry[3:]}
+            floor.hash_hex, {tx.txid_hex: entry[2:]}
         )
         assert_equal(claim, expected)
         # At the bare byte fee the miner pays for the transaction: the burn
         # floor it adds exceeds the half of the fee the coinbase may keep.
         assert claim < alone
+
+        self.log.info("Blocks of many transaction shapes cost what the reference prices")
+        secret = (7).to_bytes(32, "big")
+        point = SECP256K1.affine(
+            SECP256K1.mul([(SECP256K1_G, int.from_bytes(secret, "big"))])
+        )
+        checksig_script = b"\x20" + point[0].to_bytes(32, "big") + b"\xbb"
+        checksig_leaf = lotus_v2_branch_leaf(checksig_script)
+
+        def submit(spends):
+            """Submit a block of (transaction, native input atoms) pairs at the
+            model's largest claim, and replay it through the model."""
+            txs = [tx for tx, _ in spends]
+            for tx in txs:
+                self.remember(tx)
+            values = {
+                tx.txid_hex: (atoms, sum(out.nValue for out in tx.vout))
+                for tx, atoms in spends
+            }
+            probe_block, probe = block_paying(0, txs, height)
+            entries = [
+                self.shape(tx) + values[tx.txid_hex] for tx in probe_block.vtx[1:]
+            ]
+            allowed = self.max_claim(height, self.shape(probe), entries)
+            block, _ = block_paying(allowed, txs, height)
+            over, _ = block_paying(allowed + 1, txs, height)
+            assert_equal(node.submitblock(over.serialize().hex()), "bad-cb-amount")
+            assert_equal(node.submitblock(block.serialize().hex()), None)
+            assert_equal(node.getbestblockhash(), block.hash_hex)
+            claim, expected, _ = self.check_block(block.hash_hex, values)
+            assert_equal(claim, expected)
+            return [self.shape(tx)[1] for tx in probe_block.vtx[1:]]
+
+        def at_fee(build, atoms):
+            """`build(output atoms)` at twice the model's relay fee."""
+            size, linear = self.shape(build(atoms))
+            tx = build(atoms - 2 * self.relay_fee(height, size, linear))
+            assert_equal(len(tx.serialize()), size)
+            self.remember(tx)
+            return tx, atoms
+
+        def native(inputs, outputs):
+            tx = new_v7_tx()
+            tx.vin, tx.vout = inputs, outputs
+            return tx
+
+        def outpoint(utxo):
+            return COutPoint(int(utxo["txid"], 16), utxo["vout"])
+
+        wallet.rescan_utxos()
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        legacy = [wallet.get_utxo(confirmed_only=True) for _ in range(5)]
+        atoms_of = [int(utxo["value"] * ATOMS) for utxo in legacy]
+
+        # A legacy coin bridged into four native coins and a burn: three that
+        # anyone can spend, one behind a signature check.
+        def bridge(total):
+            share = total // 4
+            return native(
+                [v7_input(outpoint(legacy[0]), bytes(CScript([OP_TRUE])), [])],
+                [
+                    v2_op_true_txout(share),
+                    v2_op_true_txout(share),
+                    v2_op_true_txout(share),
+                    v2_txout(total - 3 * share, checksig_leaf),
+                    CTxOut(0, b"\x6a\x04burn"),
+                ],
+            )
+
+        bridged, bridged_atoms = at_fee(bridge, atoms_of[0])
+        # A legacy payment of two inputs to twenty outputs.
+        fanned = wallet.create_self_transfer_multi(
+            utxos_to_spend=legacy[1:3], num_outputs=20, fee_per_output=400_000
+        )["tx"]
+        costs = submit([(bridged, bridged_atoms), (fanned, atoms_of[1] + atoms_of[2])])
+        assert_equal(len(set(costs)), 2)
+
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        coin = [COutPoint(int(bridged.txid_hex, 16), n) for n in range(4)]
+        value = [out.nValue for out in bridged.vout]
+
+        # One native coin to one output; two native coins to forty outputs,
+        # one of them spent in the block that creates it; a signature check;
+        # and a legacy payment beside them.
+        single, single_atoms = at_fee(
+            lambda total: native(
+                [v7_input(coin[0], V2_OP_TRUE)], [v2_op_true_txout(total)]
+            ),
+            value[0],
+        )
+
+        def fan(total):
+            share = total // 40
+            return native(
+                [
+                    v7_input(coin[1], V2_OP_TRUE),
+                    v7_input(COutPoint(int(single.txid_hex, 16), 0), V2_OP_TRUE),
+                ],
+                [v2_op_true_txout(share)] * 39
+                + [v2_op_true_txout(total - 39 * share)],
+            )
+
+        fan_tx, fan_atoms = at_fee(fan, value[1] + single.vout[0].nValue)
+
+        def signed(total):
+            tx = native(
+                [v7_input(coin[3], checksig_script, [bytes(64)])],
+                [v2_op_true_txout(total)],
+            )
+            spent = [V2Coin(_lotus_v2_to_output(bridged.vout[3]))]
+            signature = bip340_sign(secret, signing_message(tx, spent, 0, 0))
+            tx.vin[0].vWitnesses[0] = (checksig_script, [], [signature])
+            return tx
+
+        signed_tx, signed_atoms = at_fee(signed, value[3])
+        plain = wallet.create_self_transfer(
+            utxo_to_spend=legacy[3], fee=Decimal("2")
+        )["tx"]
+        costs = submit(
+            [
+                (single, single_atoms),
+                (fan_tx, fan_atoms),
+                (signed_tx, signed_atoms),
+                (plain, atoms_of[3]),
+            ]
+        )
+        assert_equal(len(set(costs)), 4)
+        # The signature check is charged whether or not the block is ever
+        # replayed: its script's static charge is in the transaction's cost.
+        assert self.shape(signed_tx)[1] > self.shape(single)[1] + 200
+
+        self.log.info("The mempool and the miner price a native transaction the same way")
+        height = node.getblockcount() + 1
+
+        def native_spend(fee):
+            return native(
+                [v7_input(coin[2], V2_OP_TRUE)], [v2_op_true_txout(value[2] - fee)]
+            )
+
+        size, linear = self.shape(native_spend(0))
+        fee = self.relay_fee(height, size, linear)
+        assert_raises_rpc_error(
+            -26,
+            "indexed fee floor not met",
+            node.sendrawtransaction,
+            native_spend(fee - 1).serialize().hex(),
+        )
+        paid = native_spend(fee)
+        self.remember(paid)
+        txid = node.sendrawtransaction(paid.serialize().hex())
+        block_hash = self.generate(wallet, 1)[0]
+        assert txid in node.getblock(block_hash)["tx"]
+        claim, expected, transition = self.check_block(
+            block_hash, {paid.txid_hex: (value[2], value[2] - fee)}
+        )
+        assert_equal(claim, expected)
+        assert_equal(claim, transition.subsidy + fee // 2)
+
+        self.log.info("A coinbase is held to the output limit and priced by its size")
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+
+        def wide_block(outputs, claim=None):
+            coinbase = create_coinbase(height)
+            coinbase.vout[0].nValue = 0
+            # create_coinbase has already padded with a data output.
+            coinbase.vout += [
+                CTxOut(0, CScript([OP_TRUE]))
+                for _ in range(outputs - len(coinbase.vout))
+            ]
+            assert_equal(len(coinbase.vout), outputs)
+            if claim is None:
+                claim = self.max_claim(height, self.shape(coinbase), [])
+            coinbase.vout[0].nValue = claim
+            block = create_block(tip, coinbase, tip_time + 1, height=height)
+            block.solve()
+            return block, claim
+
+        too_wide, _ = wide_block(257, claim=0)
+        assert_equal(
+            node.submitblock(too_wide.serialize().hex()),
+            "bad-txns-v2-too-many-outputs",
+        )
+        narrow_claim = self.max_claim(height, self.shape(create_coinbase(height)), [])
+        widest, wide_claim = wide_block(256)
+        # A coinbase pays no linear charge for its own cost, and this one is
+        # far below the size where the concentration charge starts, so the
+        # output limit is what bounds it: the claim is the narrow one's.
+        assert_equal(wide_claim, narrow_claim)
+        over, _ = wide_block(256, claim=wide_claim + 1)
+        assert_equal(node.submitblock(over.serialize().hex()), "bad-cb-amount")
+        assert_equal(node.submitblock(widest.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), widest.hash_hex)
+        claim, expected, _ = self.check_block(widest.hash_hex)
+        assert_equal(claim, expected)
 
 
 def block_transactions(block_hex):
