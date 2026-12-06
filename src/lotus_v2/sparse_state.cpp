@@ -430,30 +430,33 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
     return state;
 }
 
+std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state) {
+    const auto record = EncodeMonetaryState(state);
+    std::vector<uint8_t> out(record.begin(), record.end());
+    if (state.HasMovingReference() || state.history_root != Hash{}) {
+        out.insert(out.end(), state.history_root.begin(),
+                   state.history_root.end());
+    }
+    return out;
+}
+
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state) {
     // 0x00 || ChainID || height:u64 || UtxoRoot || Bytes(MonetaryState),
-    // where the record is followed by history_root. A moving-reference
-    // (tail formula version 2) state always carries the root, written as 32
-    // zero bytes at genesis, so its preimage is 206 bytes at every height. A
-    // fixed-reference state carries it only once it is non-zero.
-    const auto monetary = EncodeMonetaryState(state);
-    const bool history =
-        state.HasMovingReference() || state.history_root != Hash{};
+    // where the bytes are the committed form of the state: 132 bytes at
+    // every height for a moving-reference (tail formula version 2) state, so
+    // its preimage is 206 bytes.
+    const std::vector<uint8_t> committed = EncodeCommittedMonetaryState(state);
     std::array<uint8_t, 74 + MOVING_REFERENCE_MONETARY_BYTES + 32> input{};
     input[0] = 0;
     std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
     PutLE(input, 33, height, 8);
     std::copy(utxo_root.begin(), utxo_root.end(), input.begin() + 41);
-    size_t size = monetary.size() + (history ? 32 : 0);
-    input[73] = static_cast<uint8_t>(size); // CompactSize, below 0xfd.
-    std::copy(monetary.begin(), monetary.end(), input.begin() + 74);
-    if (history) {
-        std::copy(state.history_root.begin(), state.history_root.end(),
-                  input.begin() + 74 + monetary.size());
-    }
+    input[73] = static_cast<uint8_t>(committed.size()); // CompactSize, below 0xfd.
+    std::copy(committed.begin(), committed.end(), input.begin() + 74);
     return TaggedHash(HashDomain::State,
-                      std::span<const uint8_t>(input.data(), 74 + size));
+                      std::span<const uint8_t>(input.data(),
+                                               74 + committed.size()));
 }
 
 } // namespace lotus::v2

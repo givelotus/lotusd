@@ -338,7 +338,12 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         self.states.append(transition.state)
         committed = node.getblockmonetarystate(block_hash)
         assert_equal(committed["height"], height)
-        assert_equal(committed["record"], transition.state.to_bytes().hex())
+        assert_equal(committed["core"], transition.state.to_bytes().hex())
+        # The committed bytes are the core record followed by the block's
+        # header history root, which is zero at genesis only.
+        assert_equal(committed["committed"], committed["core"] + committed["history_root"])
+        assert_equal(len(committed["committed"]), 2 * 132)
+        assert committed["history_root"] != "00" * 32
         assert_equal(int(committed["bootstrap_reserve"]), transition.state.bootstrap_reserve)
         assert_equal(int(committed["tail_subsidy"]), transition.state.tail_subsidy)
         return claim, expected, transition
@@ -350,7 +355,16 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
         self.log.info("Genesis commits the launch monetary state")
         genesis = node.getblockmonetarystate(node.getblockhash(0))
-        assert_equal(genesis["record"], self.states[0].to_bytes().hex())
+        assert_equal(genesis["core"], self.states[0].to_bytes().hex())
+        assert_equal(genesis["history_root"], "00" * 32)
+        assert_equal(genesis["committed"], genesis["core"] + "00" * 32)
+        # The genesis header's state root is the reference's hash of those
+        # 132 bytes over the empty UTXO tree.
+        from lotus_v2_reference.block import empty_utxo_root, state_root
+        from test_framework.messages import V2_REGTEST_CHAIN_ID
+        assert_equal(
+            node.getblockheader(node.getblockhash(0))["stateroot"],
+            state_root(V2_REGTEST_CHAIN_ID, 0, empty_utxo_root(), self.states[0])[::-1].hex())
         assert_equal(genesis["tail_formula_version"], 2)
         assert_equal(genesis["fees_indexed"], True)
         assert_equal(len(self.states[0].to_bytes()), 100)
