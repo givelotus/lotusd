@@ -161,6 +161,13 @@ struct Currency {
 
     static const Currency &get();
     static std::string getTicker() { return std::string{get().ticker}; }
+
+    /**
+     * State RPC amounts in XEC (100 atoms, two decimals) instead of XPI for
+     * the rest of the process. Only regtest start-up calls this, for tests
+     * inherited from eCash; the atoms on the wire and on disk are unchanged.
+     */
+    static void SelectLegacyXecForRegtest();
 };
 
 /**
