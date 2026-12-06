@@ -17,6 +17,7 @@ give, so no valid coinbase existed and every block template failed.
 This test fills the mempool with that set: 190 transactions of 16 inputs,
 each input running a script of two nested 256-round loops. It checks that
 - the node mines them all in one block;
+- getblocktemplate offers them to an external miner with the same claim;
 - the coinbase claims exactly the subsidy plus half of the fees paid;
 - a second node accepts the block;
 - mining continues afterwards.
@@ -131,9 +132,11 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
         # the relay fee says so.
         assert_greater_than(min(sent.values()), 1000 * ATOMS)
 
-        self.log.info("One block holds them and its coinbase claims half the fees")
+        self.log.info("A template holds them and its coinbase claims half the fees")
         self.connect_nodes(0, 1)
         self.sync_blocks()
+        template = node.getblocktemplate()
+        assert_equal(len(template["transactions"]), TRANSACTIONS)
 
         mined = self.mine(1)[0]
         block = node.getblock(mined)
@@ -142,6 +145,8 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
         assert_equal(node.getrawmempool(), [])
         subsidy, claim = self.subsidy_and_claim(mined)
         assert_equal(claim, subsidy + sum(sent.values()) // 2)
+        # The template offered to an external miner names the same claim.
+        assert_equal(template["coinbasevalue"], claim)
         assert_equal(other.getbestblockhash(), mined)
 
         self.log.info("Mining continues")

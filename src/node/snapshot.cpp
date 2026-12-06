@@ -783,6 +783,26 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
     }
 
     tmpl.block_reward = tmpl.total_fees + snap.next_subsidy;
+    if (V2IssuanceGovernsCoinbase()) {
+        // On the launch issuance rules half of the fees burn, after each
+        // transaction's token burn is taken out of them: the coinbase may
+        // claim the subsidy plus the other half and no more. No cleaning
+        // bounty is claimed (see BlockAssembler::CreateNewBlock).
+        const uint64_t burn_per_token_output =
+            2 * lotus::v2::GetDefaultV2MonetaryProfile().dust_limit;
+        Amount token_burn = Amount::zero();
+        for (const CTransactionRef &tx : tmpl.non_coinbase_txs) {
+            for (const CTxOut &out : tx->vout) {
+                if ((out.nFlags & 0x01) != 0) {
+                    token_burn += int64_t(burn_per_token_output) * SATOSHI;
+                }
+            }
+        }
+        const Amount shared = tmpl.total_fees > token_burn
+                                  ? tmpl.total_fees - token_burn
+                                  : Amount::zero();
+        tmpl.block_reward = snap.next_subsidy + (shared / SATOSHI / 2) * SATOSHI;
+    }
 
     if (tmpl.non_coinbase_txs.empty() &&
         (tmpl.has_tip_utxo_snapshot || tmpl.next_height <= 1)) {
