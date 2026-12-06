@@ -155,9 +155,12 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     try {
         const std::string mode = argv[1];
+        const bool approved = mode == "--charge-approved" ||
+                              mode == "--charge-approved-fields";
         const bool charged = mode == "--charge" || mode == "--charge-fields" ||
-                             mode == "--charge-bigint";
-        const bool fields = mode == "--charge-fields";
+                             mode == "--charge-bigint" || approved;
+        const bool fields = mode == "--charge-fields" ||
+                            mode == "--charge-approved-fields";
         const bool bigint = mode == "--bigint" || mode == "--charge-bigint";
         const int offset = (charged || bigint) ? 1 : 0;
         if (argc < 4 + offset) return 2;
@@ -179,6 +182,7 @@ int main(int argc, char **argv) {
             cost.structural_byte_cost = 1;
             for (auto &op : cost.opcode)
                 op = {1, 1, 1};
+            if (approved) cost = ApprovedVmCostProfile(10000000);
             if (fields) cost.field_sizes[0xe7] = {45, 812};
             const auto result =
                 EvaluateVmCharged(script, args, profile, cost, uint16_t(inputs),

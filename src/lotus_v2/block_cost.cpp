@@ -120,6 +120,93 @@ TransactionCosts AuthenticatedTransactionCostsResolved(const Transaction &tx,
     uint64_t result = Narrow(total);
     return {result, result};
 }
+uint64_t ScheduledTransactionLinearCost(const Transaction &tx,
+                                        const TxProfile &profile,
+                                        const ResolvedCoins &resolved,
+                                        VmCostUnits invocation,
+                                        const ScheduledCostProfile &s,
+                                        const uint64_t *wire_bytes) {
+    Require(!tx.inputs.empty() && !tx.outputs.empty() &&
+                resolved.size() == tx.inputs.size(),
+            "cost transaction shape");
+    std::string error;
+    // One unit per started 64-byte block, 64 bytes reserved for the tag.
+    const auto hash = [&](const Int &bytes) {
+        return Int(s.hash_block) * ((bytes + 64 + 63) / 64);
+    };
+    // The record of the coin holding `output`. Every field but the output
+    // has a fixed width, so the length does not depend on them.
+    const auto coin_bytes = [&](const Output &output) {
+        Coin coin;
+        coin.output = output;
+        std::vector<uint8_t> raw;
+        Require(EncodeCoin(coin, raw), "cost coin encoding");
+        return raw.size();
+    };
+    const auto state_key = [&](size_t coin_length) {
+        return hash(36) +
+               hash(1 + 32 + CompactSizeWidth(coin_length) + coin_length) +
+               Int(s.key_levels) * hash(67) + s.key_read;
+    };
+    Int total = 0;
+    if (wire_bytes != nullptr) {
+        total = *wire_bytes;
+    } else {
+        std::vector<uint8_t> raw;
+        Require(EncodeTransaction(tx, profile, raw, error),
+                "cost transaction encoding");
+        total = raw.size();
+    }
+    total *= s.wire_byte;
+    Int vm = static_cast<uint64_t>(invocation >> 64);
+    vm <<= 64;
+    vm += static_cast<uint64_t>(invocation);
+    total += vm;
+    // The transaction's two identities.
+    total += 2 * hash(112);
+    size_t spends = 0;
+    for (size_t i = 0; i < tx.inputs.size(); ++i) {
+        const Input &input = tx.inputs[i];
+        std::vector<uint8_t> core, full;
+        Require(EncodeInputCore(input, profile, core, error) &&
+                    EncodeInputFull(input, profile, full, error),
+                "cost input encoding");
+        total += hash(core.size()) + hash(full.size());
+        for (const auto &w : input.witnesses)
+            total += s.invocation_base +
+                     hash(1 + CompactSizeWidth(w.script.size()) +
+                          w.script.size()) +
+                     Int(w.siblings.size()) * hash(65);
+        if (input.flags == 1) {
+            ++spends;
+            Require(resolved[i].has_value(), "cost unresolved coin");
+            std::vector<uint8_t> output;
+            Require(EncodeCoinOutput(*resolved[i], output, error),
+                    "cost resolved encoding");
+            const size_t coin_length = coin_bytes(*resolved[i]);
+            const size_t framed =
+                CompactSizeWidth(output.size()) + output.size();
+            total += s.coin_read + Int(s.coin_byte) * coin_length;
+            total += hash(framed) + hash(core.size() + framed);
+            total += s.path_match + state_key(coin_length);
+        } else if (input.flags == 3) {
+            total += hash(0) + s.mint_lookup;
+        }
+    }
+    const bool coinbase = tx.inputs.front().flags == 2;
+    total += (Int(coinbase ? 4 : 6) * tx.inputs.size() +
+              Int(2) * tx.outputs.size()) *
+             hash(66);
+    for (const auto &output : tx.outputs) {
+        std::vector<uint8_t> bytes;
+        Require(EncodeCoinOutput(output, bytes, error), "cost output encoding");
+        total += hash(CompactSizeWidth(bytes.size()) + bytes.size());
+        if (!output.IsBurn()) total += state_key(coin_bytes(output));
+    }
+    total += Int(s.asset_record) *
+             (tx.inputs.size() + tx.outputs.size() + spends);
+    return Narrow(total);
+}
 TransactionCosts AuthenticatedTransactionCosts(
     const Transaction &tx, const TxProfile &profile,
     const DevelopmentUtxoView &view, uint64_t height, uint64_t mtp,
