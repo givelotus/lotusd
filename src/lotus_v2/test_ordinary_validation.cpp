@@ -303,24 +303,31 @@ void CondBreakLockIsEnforced() {
     CHECK(spend({0x4e, 0x4e, 0x6e}, {{0xde, 0xad}}).empty());
 }
 
-void WideNativeAggregates() {
+void NativeAggregatesAtTheCap() {
+    // Two inputs that together reach the per-asset total cap of 2^62 atoms.
     Fixture fixture;
-    const uint64_t max = UINT64_MAX;
-    fixture.view.begin()->second.output.value = max;
+    const uint64_t half = uint64_t{1} << 61;
+    fixture.view.begin()->second.output.value = half;
     Coin second = fixture.view.begin()->second;
     second.outpoint.tx_id[0] = 0x72;
     CHECK(fixture.view.emplace(second.outpoint, second).second);
     Input second_spend = fixture.tx.inputs[0];
     second_spend.prev_txid = second.outpoint.tx_id;
     fixture.tx.inputs.insert(fixture.tx.inputs.begin() + 1, second_spend);
-    fixture.tx.outputs = {Native(max), Native(max - 1000),
+    fixture.tx.outputs = {Native(half), Native(half - 1000),
                           Token(10, fixture.token_id)};
     OrdinaryCandidateEffects effects;
     std::string error;
     CHECK(CheckOrdinaryCandidate(fixture.tx, Profile(), fixture.chain,
                                  fixture.view, effects, error));
     CHECK(effects.native_fee == 1000);
+    // Outputs above the inputs are refused.
     fixture.tx.outputs.push_back(Native(1001));
+    RejectWithoutMutation(fixture.tx, Profile(), fixture.view,
+                          fixture.chain);
+    fixture.tx.outputs.pop_back();
+    // One atom over the cap on the input side is refused.
+    fixture.view.begin()->second.output.value = half + 1;
     RejectWithoutMutation(fixture.tx, Profile(), fixture.view,
                           fixture.chain);
 }
@@ -568,7 +575,7 @@ int main() {
     InvalidAccountingAndCoverage();
     InvalidVmAndContext();
     CondBreakLockIsEnforced();
-    WideNativeAggregates();
+    NativeAggregatesAtTheCap();
     CompilerMintAndTransfer();
     std::cout << "V2 ordinary candidate checks and atomic application pass\n";
 }
