@@ -8,6 +8,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class GenerateBlockTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     num_nodes = 1
 
     requires = {"wallet"}
@@ -127,7 +128,7 @@ class GenerateBlockTest(BitcoinTestFramework):
 
         self.log.info("Fail to generate block with invalid address/descriptor")
         assert_raises_rpc_error(
-            -5, "Invalid address or descriptor", self.generateblock, node, "1234", []
+            -5, "Invalid legacy address", self.generateblock, node, "1234", []
         )
 
         self.log.info("Fail to generate block with a ranged descriptor")
