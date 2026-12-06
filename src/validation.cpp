@@ -1505,9 +1505,17 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     // Validate input scripts against standard script flags.
     const uint32_t scriptVerifyFlags =
         ws.m_next_block_script_verify_flags | extraFlags;
+    // When blocks are also held to standardness, ConnectBlock checks scripts
+    // with exactly these flags (next block flags | standard flags, with
+    // Taproot and SIGHASH_LOTUS re-enabled after Second Samuel). Store the
+    // result so the block can reuse it instead of executing the scripts
+    // again. The cache key includes the flags, so it only answers that
+    // identical check.
+    const bool cacheForBlock =
+        fRequireStandardConsensus && m_pool.m_opts.require_standard;
     if (!CheckInputScriptsReusing(
             tx, state, m_view, scriptVerifyFlags, /*sigCacheStore=*/true,
-            /*scriptCacheStore=*/false, ws.m_precomputed,
+            /*scriptCacheStore=*/cacheForBlock, ws.m_precomputed,
             ws.m_precomputed ? &ws.m_precomputed->standard : nullptr,
             GetValidationCache(), ws.m_sig_checks_standard)) {
         // State filled in by CheckInputScripts
