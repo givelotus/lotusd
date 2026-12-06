@@ -183,17 +183,26 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
  * profile whose fee floors follow the subsidy index: the larger of the indexed
  * byte fee and the fee whose burned half covers the transaction's share of the
  * block burn floor, plus its token-output burn (P05 RecommendedFee, priced as
- * the first transaction of the block). nullopt on a profile with fixed floors,
+ * the first transaction of the block). spent_coins is the coin each input
+ * spends. nullopt on a profile with fixed floors,
  * where the relay fee rate alone applies. Throws std::runtime_error when the
  * node does not hold the states that price it.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
+                                        const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip);
-/** The same fee from a transaction's shape. */
-std::optional<Amount> V2IndexedRelayFee(size_t inputs, size_t outputs,
+/** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
+std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
                                         uint64_t wire_bytes,
                                         const CBlockIndex *tip);
+/**
+ * The outputs `tx` spends, for V2TransactionLinearCost, from the coin spent
+ * by each input (the order and length of tx.vin; entries of coinbase and mint
+ * inputs are ignored).
+ */
+lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
+                                        const std::vector<Coin> &spent_coins);
 
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.
@@ -213,6 +222,10 @@ struct V2IssuanceResult {
  * burn, and the coinbase claims no more than the subsidy of the parent state
  * plus the unburned fees, less the block's required underclaim.
  *
+ * tx_linear_costs is V2TransactionLinearCost of every transaction of the
+ * block in block order, the coinbase first. A transaction that cannot be
+ * priced makes the block invalid.
+ *
  * known_parent supplies the parent state when the caller already holds it.
  * With require_fee_ancestor false, a missing byte-fee ancestor state disables
  * the byte-fee floor instead of failing.
@@ -221,6 +234,7 @@ V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs,
     size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms,
     bool require_fee_ancestor);
 
