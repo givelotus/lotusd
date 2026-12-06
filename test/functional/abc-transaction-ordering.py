@@ -6,6 +6,7 @@ This test checks that the node software accepts transactions in
 non topological order once the feature is activated.
 """
 
+import copy
 import random
 import time
 from collections import deque
@@ -15,8 +16,14 @@ from test_framework.blocktools import (
     create_coinbase,
     make_conform_to_ctor,
 )
-from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
-from test_framework.p2p import P2PDataStore
+from test_framework.messages import (
+    COutPoint,
+    CTransaction,
+    CTxIn,
+    CTxOut,
+    msg_block,
+)
+from test_framework.p2p import P2PDataStore, P2PInterface
 from test_framework.script import OP_RETURN, OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -219,6 +226,69 @@ class TransactionOrderingTest(BitcoinTestFramework):
         peer.send_blocks_and_test(
             [self.tip], node, success=False, reject_reason="bad-txns-BIP30"
         )
+
+        # Rewind bad block.
+        self.set_tip(4448)
+
+        # The transaction root is the same for any order of the transactions,
+        # so anyone can make a reordered copy of a valid block under the same
+        # header. Such a copy must be refused without condemning the header:
+        # the honest block has to remain acceptable afterwards. The peers so
+        # far were noban; restart without that to see an ordinary peer punished.
+        # out[19] was only spent by a block that was rejected.
+        honest = ordered_block(4450, out[19])
+        reordered = copy.deepcopy(honest)
+        reordered.vtx[1], reordered.vtx[2] = reordered.vtx[2], reordered.vtx[1]
+        assert_equal(reordered.calc_merkle_root(), honest.hashMerkleRoot)
+        assert_equal(reordered.serialize()[:134], honest.serialize()[:134])
+
+        def chain_tip_status():
+            return [
+                tip["status"]
+                for tip in node.getchaintips()
+                if tip["hash"] == honest.hash_hex
+            ]
+
+        self.restart_node(
+            0, extra_args=[a for a in node.extra_args if "-whitelist" not in a]
+        )
+
+        self.log.info("An unsolicited reordered block gets its sender dropped")
+        stranger = node.add_p2p_connection(P2PInterface())
+        with node.assert_debug_log(["Block mutated: transactions out of order"]):
+            stranger.send_without_ping(msg_block(reordered))
+            stranger.wait_for_disconnect()
+        # Not even the header was indexed.
+        assert_equal(chain_tip_status(), [])
+
+        self.log.info("Mutated copies leave the header valid")
+        previous_tip = node.getbestblockhash()
+        # Block acceptance has its own ordering check, reached here because
+        # submitblock does not screen for mutation first.
+        assert_equal(node.submitblock(reordered.serialize().hex()), "tx-ordering")
+        assert_equal(chain_tip_status(), ["headers-only"])
+
+        duplicated = copy.deepcopy(honest)
+        duplicated.vtx = (
+            duplicated.vtx[:3] + [duplicated.vtx[2]] + duplicated.vtx[3:]
+        )
+        assert_equal(
+            node.submitblock(duplicated.serialize().hex()), "bad-txns-duplicate"
+        )
+        assert_equal(chain_tip_status(), ["headers-only"])
+
+        truncated = copy.deepcopy(honest)
+        truncated.vtx = truncated.vtx[:-1]
+        assert_equal(
+            node.submitblock(truncated.serialize().hex()), "bad-txnmrklroot"
+        )
+        assert_equal(chain_tip_status(), ["headers-only"])
+        assert_equal(node.getbestblockhash(), previous_tip)
+
+        self.log.info("The honest block is then accepted")
+        assert_equal(node.submitblock(honest.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), honest.hash_hex)
+        assert_equal(chain_tip_status(), ["active"])
 
 
 if __name__ == "__main__":
