@@ -932,7 +932,7 @@ endif()
 if(BUILD_TX)
 	add_executable(lotus-tx bitcoin-tx.cpp)
 	generate_windows_version_info(lotus-tx
-		DESCRIPTION "CLI Bitcoin transaction editor utility"
+		DESCRIPTION "CLI transaction editor utility for ${PACKAGE_NAME}"
 	)
 
 	target_link_libraries(lotus-tx bitcoinconsensus)
