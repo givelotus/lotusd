@@ -14,6 +14,7 @@ import http.client
 import socket
 import time
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.messages import (
     NODE_NETWORK,
     CAddress,
@@ -114,7 +115,11 @@ class P2PListenOptionsTest(BitcoinTestFramework):
     def disconnect_all(self):
         for n in range(self.num_nodes):
             for p in self.nodes[n].getpeerinfo():
-                self.nodes[n].disconnectnode(nodeid=p["id"])
+                try:
+                    self.nodes[n].disconnectnode(nodeid=p["id"])
+                except JSONRPCException as e:
+                    # The other node dropped this connection first.
+                    assert_equal(e.error["code"], -29)
         for n in range(self.num_nodes):
             self.wait_until(lambda n=n: len(self.nodes[n].getpeerinfo()) == 0)
 
