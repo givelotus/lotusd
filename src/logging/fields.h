@@ -221,7 +221,13 @@
     X(UndoMs, undo_ms, INT, "", "") \
     X(PublishWaitMs, publish_wait_ms, INT, "", "") \
     X(PublishHoldMs, publish_hold_ms, INT, "", "") \
-    X(TotalMs, total_ms, INT, "", "")
+    X(TotalMs, total_ms, INT, "", "") \
+    X(TxRelay, tx_relay, BOOL, "", "") \
+    X(LocalAddr, local_addr, STRING, "", "") \
+    X(OfferedServices, offered_services, UINT, "", "") \
+    X(ExpectedServices, expected_services, UINT, "", "") \
+    X(Flags, flags, UINT, "", "") \
+    X(PingTimeoutSeconds, ping_timeout_seconds, FLOAT, "", "")
 
 namespace BCLog {
 
