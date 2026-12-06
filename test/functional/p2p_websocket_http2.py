@@ -10,6 +10,9 @@ extended CONNECT. Either side with -http2=0 falls back to HTTP/1.1. Blocks
 and large transactions cross the HTTP/2 flow control windows.
 """
 
+import random
+
+from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, p2p_port
 from test_framework.wallet import MiniWallet
@@ -36,13 +39,16 @@ class P2PWebSocketHTTP2Test(BitcoinTestFramework):
                 "-http2streamwindow=65535",
                 "-http2connwindow=65535",
             ],
-            # Dialers: HTTP/2 on (default) without compression, so the
-            # bytes on the wire are as many as the P2P bytes; and off
+            # Dialers: HTTP/2 on (default), where the offer is ignored
+            # because Lotus peers always speak p2p-v2; and off
             ["-p2pwebsocketoffer=none"],
             ["-http2=0"],
             # A server with HTTP/2 off
             [f"-publicbind=127.0.0.1:{public_port(3)}", "-http2=0"],
         ]
+        # The large transactions are padded with data outputs.
+        for args in self.extra_args:
+            args.append("-acceptnonstdtxn=1")
 
     def ws_peers(self, n):
         return [p for p in self.nodes[n].getpeerinfo() if p["transport"] == "wss"]
@@ -66,21 +72,31 @@ class P2PWebSocketHTTP2Test(BitcoinTestFramework):
         inbound = self.ws_peers(0)[0]
         assert_equal(out["websocket"]["alpn"], "h2")
         assert_equal(inbound["websocket"]["alpn"], "h2")
-        assert_equal(out["websocket"]["compression"], "none")
-        assert_equal(inbound["websocket"]["compression"], "none")
+        assert_equal(out["websocket"]["compression"], "p2p-v2")
+        assert_equal(inbound["websocket"]["compression"], "p2p-v2")
 
         self.log.info("Initial block download over HTTP/2")
         self.sync_blocks([node0, self.nodes[1]], timeout=120)
 
         self.log.info("Large transactions and blocks cross the flow control windows")
 
-        # About 85 kB each (policy forbids padding with OP_RETURNs), both
-        # ways: the dialer's sends wait for the server's 64 KiB windows.
+        # About 85 kB each, both ways: the dialer's sends wait for the
+        # server's 64 KiB windows. A Lotus transaction has at most 256
+        # outputs, so the size comes from padding rather than 2500 outputs.
+        # The padding is random: p2p-v2 compresses, and the bytes have to
+        # reach the wire.
+        def send_large(sender, wal):
+            tx = wal.create_self_transfer(target_size=85_000)["tx"]
+            for txout in tx.vout:
+                ops = list(CScript(txout.scriptPubKey))
+                if ops and ops[0] == OP_RETURN and len(ops) == 2:
+                    txout.scriptPubKey = CScript(
+                        [OP_RETURN, random.randbytes(len(ops[1]))]
+                    )
+            return sender.sendrawtransaction(tx.serialize().hex())
+
         def relay(sender, wal, receiver):
-            txids = [
-                wal.send_self_transfer_multi(from_node=sender, num_outputs=2500)["txid"]
-                for _ in range(15)
-            ]
+            txids = [send_large(sender, wal) for _ in range(15)]
             self.wait_until(
                 lambda: set(txids) <= set(receiver.getrawmempool()), timeout=120
             )
