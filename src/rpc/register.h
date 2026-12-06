@@ -18,6 +18,7 @@ void RegisterMempoolRPCCommands(CRPCTable &);
 void RegisterTxoutProofRPCCommands(CRPCTable &);
 /** Register P2P networking RPC commands */
 void RegisterNetRPCCommands(CRPCTable &tableRPC);
+void RegisterSnowstormRPCCommands(CRPCTable &tableRPC);
 void RegisterMiscRPCCommands(CRPCTable &tableRPC);
 /** Register the wallet PWA's RPC commands (getwalletpwaurl) */
 void RegisterWalletPwaRPCCommands(CRPCTable &tableRPC);
@@ -31,6 +32,7 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t) {
     RegisterMempoolRPCCommands(t);
     RegisterTxoutProofRPCCommands(t);
     RegisterNetRPCCommands(t);
+    RegisterSnowstormRPCCommands(t);
     RegisterMiscRPCCommands(t);
     RegisterWalletPwaRPCCommands(t);
     RegisterMiningRPCCommands(t);
