@@ -53,11 +53,14 @@ HeadersSyncState::HeadersSyncState(NodeId id,
          MAX_FUTURE_BLOCK_TIME) /
         HEADER_COMMITMENT_PERIOD;
 
-    LogDebug(BCLog::NET,
-             "Initial headers sync started with peer=%d: height=%i, "
-             "max_commitments=%i, min_work=%s\n",
-             m_id, m_current_height, m_max_commitments,
-             m_minimum_required_work.ToString());
+    LogEvent(
+        BCLog::NET, "headers_sync_started",
+        "Initial headers sync started with peer={peer_id}: height={height}, max_commitments={max_commitments}, min_work={minimum_chain_work_hex}")
+        .Field(BCLog::LogField::PeerId, m_id)
+        .Field(BCLog::LogField::Height, m_current_height)
+        .Field(BCLog::LogField::MaxCommitments, m_max_commitments)
+        .Field(BCLog::LogField::MinimumChainWorkHex,
+               m_minimum_required_work.ToString());
 }
 
 /**
@@ -114,11 +117,11 @@ HeadersSyncState::ProcessingResult HeadersSyncState::ProcessNextHeaders(
                 // If we're in PRESYNC and we get a non-full headers
                 // message, then the peer's chain has ended and definitely
                 // doesn't have enough work, so we can stop our sync.
-                LogDebug(
-                    BCLog::NET,
-                    "Initial headers sync aborted with peer=%d: incomplete "
-                    "headers message at height=%i (presync phase)\n",
-                    m_id, m_current_height);
+                LogEvent(
+                    BCLog::NET, "headers_presync_incomplete",
+                    "Initial headers sync aborted with peer={peer_id}: incomplete headers message at height={height} (presync phase)")
+                    .Field(BCLog::LogField::PeerId, m_id)
+                    .Field(BCLog::LogField::Height, m_current_height);
             }
         }
     } else if (m_download_state == State::REDOWNLOAD) {
@@ -145,10 +148,12 @@ HeadersSyncState::ProcessingResult HeadersSyncState::ProcessNextHeaders(
             // be returned and we can clear any leftover internal state.
             if (m_redownloaded_headers.empty() &&
                 m_process_all_remaining_headers) {
-                LogDebug(BCLog::NET,
-                         "Initial headers sync complete with peer=%d: "
-                         "releasing all at height=%i (redownload phase)\n",
-                         m_id, m_redownload_buffer_last_height);
+                LogEvent(
+                    BCLog::NET, "headers_redownload_completed",
+                    "Initial headers sync complete with peer={peer_id}: releasing all at height={height} (redownload phase)")
+                    .Field(BCLog::LogField::PeerId, m_id)
+                    .Field(BCLog::LogField::Height,
+                           m_redownload_buffer_last_height);
             } else if (full_headers_message) {
                 // If the headers message is full, we need to request more.
                 ret.request_more = true;
@@ -157,11 +162,12 @@ HeadersSyncState::ProcessingResult HeadersSyncState::ProcessNextHeaders(
                 // now declining to serve us that full chain again. Give up.
                 // Note that there's no more processing to be done with these
                 // headers, so we can still return success.
-                LogDebug(
-                    BCLog::NET,
-                    "Initial headers sync aborted with peer=%d: incomplete "
-                    "headers message at height=%i (redownload phase)\n",
-                    m_id, m_redownload_buffer_last_height);
+                LogEvent(
+                    BCLog::NET, "headers_redownload_incomplete",
+                    "Initial headers sync aborted with peer={peer_id}: incomplete headers message at height={height} (redownload phase)")
+                    .Field(BCLog::LogField::PeerId, m_id)
+                    .Field(BCLog::LogField::Height,
+                           m_redownload_buffer_last_height);
             }
         }
     }
@@ -190,10 +196,11 @@ bool HeadersSyncState::ValidateAndStoreHeadersCommitments(
         // This might be benign -- perhaps our peer reorged away from the chain
         // they were on. Give up on this sync for now (likely we will start a
         // new sync with a new starting point).
-        LogDebug(BCLog::NET,
-                 "Initial headers sync aborted with peer=%d: non-continuous "
-                 "headers at height=%i (presync phase)\n",
-                 m_id, m_current_height);
+        LogEvent(
+            BCLog::NET, "headers_presync_non_continuous",
+            "Initial headers sync aborted with peer={peer_id}: non-continuous headers at height={height} (presync phase)")
+            .Field(BCLog::LogField::PeerId, m_id)
+            .Field(BCLog::LogField::Height, m_current_height);
         return false;
     }
 
@@ -212,10 +219,13 @@ bool HeadersSyncState::ValidateAndStoreHeadersCommitments(
         m_redownload_buffer_last_hash = m_chain_start->GetBlockHash();
         m_redownload_chain_work = m_chain_start->nChainWork;
         m_download_state = State::REDOWNLOAD;
-        LogDebug(BCLog::NET,
-                 "Initial headers sync transition with peer=%d: reached "
-                 "sufficient work at height=%i, redownloading from height=%i\n",
-                 m_id, m_current_height, m_redownload_buffer_last_height);
+        LogEvent(
+            BCLog::NET, "headers_sync_redownload_started",
+            "Initial headers sync transition with peer={peer_id}: reached sufficient work at height={height}, redownloading from height={redownload_height}")
+            .Field(BCLog::LogField::PeerId, m_id)
+            .Field(BCLog::LogField::Height, m_current_height)
+            .Field(BCLog::LogField::RedownloadHeight,
+                   m_redownload_buffer_last_height);
     }
     return true;
 }
@@ -281,10 +291,11 @@ bool HeadersSyncState::ValidateAndStoreRedownloadedHeader(
     // Ensure that we're working on a header that connects to the chain we're
     // downloading.
     if (header.hashPrevBlock != m_redownload_buffer_last_hash) {
-        LogDebug(BCLog::NET,
-                 "Initial headers sync aborted with peer=%d: non-continuous "
-                 "headers at height=%i (redownload phase)\n",
-                 m_id, next_height);
+        LogEvent(
+            BCLog::NET, "headers_redownload_non_continuous",
+            "Initial headers sync aborted with peer={peer_id}: non-continuous headers at height={height} (redownload phase)")
+            .Field(BCLog::LogField::PeerId, m_id)
+            .Field(BCLog::LogField::Height, next_height);
         return false;
     }
 
@@ -298,10 +309,11 @@ bool HeadersSyncState::ValidateAndStoreRedownloadedHeader(
 
     if (!PermittedDifficultyTransition(m_consensus_params, next_height,
                                        previous_nBits, header.nBits)) {
-        LogDebug(BCLog::NET,
-                 "Initial headers sync aborted with peer=%d: invalid "
-                 "difficulty transition at height=%i (redownload phase)\n",
-                 m_id, next_height);
+        LogEvent(
+            BCLog::NET, "headers_redownload_difficulty_invalid",
+            "Initial headers sync aborted with peer={peer_id}: invalid difficulty transition at height={height} (redownload phase)")
+            .Field(BCLog::LogField::PeerId, m_id)
+            .Field(BCLog::LogField::Height, next_height);
         return false;
     }
 
@@ -321,10 +333,11 @@ bool HeadersSyncState::ValidateAndStoreRedownloadedHeader(
     if (!m_process_all_remaining_headers &&
         next_height % HEADER_COMMITMENT_PERIOD == m_commit_offset) {
         if (m_header_commitments.size() == 0) {
-            LogDebug(BCLog::NET,
-                     "Initial headers sync aborted with peer=%d: commitment "
-                     "overrun at height=%i (redownload phase)\n",
-                     m_id, next_height);
+            LogEvent(
+                BCLog::NET, "headers_redownload_commitment_overrun",
+                "Initial headers sync aborted with peer={peer_id}: commitment overrun at height={height} (redownload phase)")
+                .Field(BCLog::LogField::PeerId, m_id)
+                .Field(BCLog::LogField::Height, next_height);
             // Somehow our peer managed to feed us a different chain and
             // we've run out of commitments.
             return false;
@@ -333,10 +346,11 @@ bool HeadersSyncState::ValidateAndStoreRedownloadedHeader(
         bool expected_commitment = m_header_commitments.front();
         m_header_commitments.pop_front();
         if (commitment != expected_commitment) {
-            LogDebug(BCLog::NET,
-                     "Initial headers sync aborted with peer=%d: commitment "
-                     "mismatch at height=%i (redownload phase)\n",
-                     m_id, next_height);
+            LogEvent(
+                BCLog::NET, "headers_redownload_commitment_mismatch",
+                "Initial headers sync aborted with peer={peer_id}: commitment mismatch at height={height} (redownload phase)")
+                .Field(BCLog::LogField::PeerId, m_id)
+                .Field(BCLog::LogField::Height, next_height);
             return false;
         }
     }
