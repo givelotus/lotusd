@@ -12,6 +12,7 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/validation.h>
+#include <lotus_v2/monetary.h>
 #include <net_processing.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/treasury.h>
@@ -623,6 +624,48 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
                                                               activeWinner));
         BOOST_CHECK(activeWinner == networkOutputs);
     }
+}
+
+// Where issuance follows the committed monetary state, the default treasury
+// fallback is a share of the subsidy the parent's state pays, not of the
+// inherited height schedule. Without the parent's state there is no subsidy
+// to share, so no winner is made up.
+BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
+                        TestingSetup) {
+    const lotus::v2::ScopedMonetaryNetwork launch(
+        lotus::v2::MonetaryNetwork::RegtestLaunch);
+    BOOST_REQUIRE(V2IssuanceGovernsCoinbase());
+    const Consensus::Params &consensusParams = Params().GetConsensus();
+    BOOST_REQUIRE(!consensusParams.defaultTreasuryOutputs.empty());
+
+    const lotus::v2::MonetaryState state =
+        lotus::v2::GetInitialV2MonetaryState();
+    const BlockHash parent{uint256S(
+        "00000000000000000000000000000000000000000000000000000000000000a7")};
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        parent, {}, state, lotus::v2::HeaderHistoryFrontier{},
+        /*is_tip=*/false));
+    const Amount subsidy =
+        int64_t(lotus::v2::SubsidyIndex(lotus::v2::GetDefaultV2MonetaryProfile(),
+                                        state)
+                    .subsidy) *
+        SATOSHI;
+    BOOST_REQUIRE(subsidy > Amount::zero());
+    BOOST_REQUIRE(subsidy != GetBlockSubsidy(1, consensusParams));
+
+    gArgs.ForceSetArg("-avalancheusedefaulttreasury", "1");
+    TreasuryContenderCache cache;
+    std::vector<CTxOut> winner;
+    BOOST_CHECK(cache.getWinner(parent, winner));
+    BOOST_CHECK(winner == ComputeProportionalTreasuryOutputs(
+                              consensusParams.defaultTreasuryOutputs,
+                              GetTreasuryRewardsAmount(subsidy)));
+
+    const BlockHash unknown{uint256S(
+        "00000000000000000000000000000000000000000000000000000000000000a8")};
+    BOOST_CHECK(!cache.getWinner(unknown, winner));
+    BOOST_CHECK(winner.empty());
+    gArgs.ClearForcedArg("-avalancheusedefaulttreasury");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
