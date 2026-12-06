@@ -24,6 +24,27 @@
 
 namespace lotus::v2 {
 
+/** A sum of native coin values, 128 bits wide. */
+using SmtValue = unsigned __int128;
+
+/**
+ * An SmtValue stored as two 64-bit words, so that a tree node holding one
+ * needs 8-byte alignment and 8 more bytes, not the 16 of each that a native
+ * 128-bit member costs.
+ */
+struct SmtStoredValue {
+    uint64_t lo{0};
+    uint64_t hi{0};
+
+    constexpr SmtStoredValue() noexcept = default;
+    constexpr SmtStoredValue(SmtValue value) noexcept
+        : lo(static_cast<uint64_t>(value)),
+          hi(static_cast<uint64_t>(value >> 64)) {}
+    constexpr SmtValue Wide() const noexcept {
+        return (SmtValue{hi} << 64) | lo;
+    }
+};
+
 /**
  * Persistent Sparse Merkle Tree node for UTXO state commitments.
  * Shared across historical block snapshots and mempool overlay layers.
@@ -32,7 +53,11 @@ struct SmtNode {
     Hash digest{};
     uint32_t count{0};
     uint32_t min_expiration_height{UINT32_MAX};
-    uint64_t total_value{0};
+    // Native atoms of every coin below this node; token amounts are not
+    // counted. The supply can pass 2^64 atoms, so the sum is 128 bits wide.
+    // It is bookkeeping only: it is not hashed into the digest and is
+    // rebuilt from the coins whenever a tree is loaded.
+    SmtStoredValue total_value{};
     Hash key{};
     std::shared_ptr<const Coin> coin;
     std::array<std::shared_ptr<const SmtNode>, 2> child;
@@ -43,6 +68,17 @@ struct SmtNode {
     }
     void Refresh(unsigned depth);
 };
+
+/** The native atoms below a node; zero for an empty tree. */
+inline SmtValue SmtTotal(const SmtNode *node) noexcept {
+    return node ? node->total_value.Wide() : SmtValue{0};
+}
+inline SmtValue SmtTotal(const std::shared_ptr<const SmtNode> &node) noexcept {
+    return SmtTotal(node.get());
+}
+inline SmtValue SmtTotal(const std::shared_ptr<SmtNode> &node) noexcept {
+    return SmtTotal(node.get());
+}
 
 bool SmtKeyBit(const Hash &key, unsigned depth) noexcept;
 void SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin);

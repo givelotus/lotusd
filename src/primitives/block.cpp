@@ -58,7 +58,7 @@ struct V2BlockStateSnapshot {
     BlockHash parent_hash{};
     std::vector<lotus::v2::Outpoint> erased_outpoints;
     std::vector<lotus::v2::Coin> inserted_coins;
-    uint64_t circulating_supply{0};
+    V2Supply circulating_supply{0};
     bool persisted_to_disk{false};
     lotus::v2::HeaderHistoryFrontier history_frontier{};
     // Set when the parent's frontier could not be found, so no state root can
@@ -86,7 +86,7 @@ std::list<BlockHash> g_v2_state_lru;
 std::map<BlockHash, std::list<BlockHash>::iterator> g_v2_state_lru_pos;
 std::array<CandidateV2StateCacheEntry, 8> g_v2_candidate_cache{};
 size_t g_v2_candidate_cache_pos = 0;
-uint64_t g_latest_v2_circulating_supply = 0;
+V2Supply g_latest_v2_circulating_supply = 0;
 
 bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                   const V2BlockStateSnapshot &snap);
@@ -543,7 +543,7 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         built.erased_outpoints = std::move(it->erased_outpoints);
         built.inserted_coins = std::move(it->inserted_coins);
         built.circulating_supply =
-            running_root ? running_root->total_value : 0;
+            lotus::v2::SmtTotal(running_root);
         // These states came from complete files, so their cache eviction does
         // not need to rewrite them. Keep only the nearest bounded window: a
         // deep rewind can then reuse its reconstructed parents instead of
@@ -889,7 +889,7 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     state.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
         GetActiveV2ChainId(), state.history_frontier);
     state.circulating_supply =
-        state.utxo_root ? state.utxo_root->total_value : 0;
+        lotus::v2::SmtTotal(state.utxo_root);
 
     {
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
@@ -1255,7 +1255,7 @@ void RecordV2BlockState(const CBlock &block,
     g_latest_v2_circulating_supply = supply;
 }
 
-uint64_t GetV2BlockCirculatingSupply(const BlockHash &blockHash) {
+V2Supply GetV2BlockCirculatingSupply(const BlockHash &blockHash) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     if (blockHash.IsNull()) {
         return g_latest_v2_circulating_supply;
@@ -1267,7 +1267,7 @@ uint64_t GetV2BlockCirculatingSupply(const BlockHash &blockHash) {
     V2BlockStateSnapshot snap;
     if (LoadV2BlockStateFromDiskLocked(lock, blockHash, snap)) {
         snap.persisted_to_disk = true;
-        const uint64_t supply = snap.circulating_supply;
+        const V2Supply supply = snap.circulating_supply;
         if (CacheV2BlockStateLocked(lock, blockHash, std::move(snap)))
             g_latest_v2_circulating_supply = supply;
         return supply;
@@ -1276,7 +1276,7 @@ uint64_t GetV2BlockCirculatingSupply(const BlockHash &blockHash) {
 }
 
 void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
-                                        uint64_t circulating_supply) {
+                                        V2Supply circulating_supply) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     if (!blockHash.IsNull()) {
         V2BlockStateSnapshot snap;
@@ -1405,7 +1405,7 @@ uint256 ComputeV2StateRootFromOverlay(
             next_state.inserted_coins.push_back(std::move(c));
         }
         next_state.circulating_supply =
-            next_state.utxo_root ? next_state.utxo_root->total_value : 0;
+            lotus::v2::SmtTotal(next_state.utxo_root);
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
         const auto supply = next_state.circulating_supply;
         if (!CacheV2BlockStateLocked(lock, *pBlockHash, std::move(next_state)))
@@ -1867,7 +1867,7 @@ bool ImportV2BlockStateCoinsAndMonetary(
         }
     }
     snap.circulating_supply =
-        snap.utxo_root ? snap.utxo_root->total_value : 0;
+        lotus::v2::SmtTotal(snap.utxo_root);
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     const auto generation = g_v2_state_directory_generation;
     const bool persist = !g_v2_state_persist_dir.empty();
