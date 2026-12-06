@@ -11,6 +11,7 @@
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
@@ -345,23 +346,66 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
     bool is_tip = true);
+/**
+ * The monetary state after `block`, from its parent's state and the linear
+ * cost of each of its transactions in block order (V2TransactionLinearCost).
+ */
 lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state);
+    const lotus::v2::MonetaryState &parent_mon_state,
+    const std::vector<uint64_t> &tx_linear_costs);
 /**
- * Cost of a block in this node's cost schedule: every transaction's size plus
- * 64 per input and output, and an envelope of 138 plus 64 per transaction.
- * own is the cost of the same block with its coinbase alone, the part the
- * subsidy index never scales.
+ * Cost of a block from the linear cost of each of its transactions in block
+ * order. A launch profile charges nothing for the header or framing, so the
+ * block's cost is the sum of its transactions' costs; the development profile
+ * adds its stand-in envelope of 138 plus 64 per transaction. own is the cost
+ * of the same block with its coinbase alone.
  */
 struct V2BlockCost {
     lotus::v2::MonetaryInteger block;
     lotus::v2::MonetaryInteger own;
     uint64_t coinbase_bytes{0};
 };
-V2BlockCost ComputeV2BlockCost(const CBlock &block);
-/** A transaction's linear cost in the same schedule. */
-uint64_t V2TransactionLinearCost(const CTransaction &tx);
+V2BlockCost ComputeV2BlockCost(const CBlock &block,
+                               const std::vector<uint64_t> &tx_linear_costs);
+/**
+ * L(tx), a transaction's linear cost.
+ *
+ * On a launch profile this is the approved cost schedule: 2 cost units per
+ * wire byte, the hashes, storage reads and state keys the transaction causes,
+ * and the static charge of every script it runs. It depends on the outputs
+ * the transaction spends, so `spent` has one entry per input: the spent
+ * output for a spend, nothing for a coinbase or mint input. Nothing is
+ * returned for a transaction that cannot be priced (a spent output is
+ * missing, or a script is malformed or over the per-invocation cap); such a
+ * transaction is invalid.
+ *
+ * The development profile keeps its stand-in, the serialized size plus 64 per
+ * input and output, and ignores `spent`.
+ */
+std::optional<uint64_t>
+V2TransactionLinearCost(const CTransaction &tx,
+                        const lotus::v2::ResolvedCoins &spent);
+/** The development profile's stand-in for L(tx). */
+uint64_t V2StandInLinearCost(const CTransaction &tx);
+/**
+ * The launch schedule's pricing function, which needs the script VM. The
+ * validation code registers it at start-up; a program that never validates
+ * does not link it. V2TransactionLinearCost remembers each price by the
+ * transaction's hash, which fixes the transaction and every output it spends.
+ */
+using V2TransactionCostFn = std::optional<uint64_t> (*)(
+    const CTransaction &, const lotus::v2::ResolvedCoins &);
+void SetV2TransactionCostFunction(V2TransactionCostFn fn);
+/**
+ * Looks up the output behind an outpoint, for callers that price transactions
+ * against a UTXO tree.
+ */
+using V2OutputFinder =
+    std::function<std::optional<lotus::v2::Output>(const lotus::v2::Outpoint &)>;
+/** The outputs `tx` spends, found with `find`, for V2TransactionLinearCost. */
+lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
+                                               const V2OutputFinder &find);
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
 /**
