@@ -405,12 +405,15 @@ void SubsidyIndexRules() {
     Check(ConcentrationBurn(e_min, anchor, launch) == (Int(e_min) * e_min) >> 32 &&
           ConcentrationBurn(Int(3) * e_min, first.subsidy, launch) ==
               Int(4) * first.subsidy, "concentration branches");
-    // A coinbase-only block: C_txs = 0, so R is the unindexed share plus Q.
-    Check(RequiredBlockBurn(684, 684, e_min, first, launch) ==
-              ((Int(684) * e_min) >> 32) + ((Int(684) * 684) >> 32),
-          "coinbase-only floor is not indexed");
+    // A coinbase-only block: the coinbase carries no linear charge, so R is
+    // Q alone, which is zero for any coinbase below 2^16 cu and stays tiny
+    // above it.
+    Check(RequiredBlockBurn(684, 684, e_min, first, launch) == 0 &&
+              RequiredBlockBurn(65535, 65535, e_min, first, launch) == 0 &&
+              RequiredBlockBurn(65536, 65536, e_min, first, launch) == 1,
+          "a coinbase-only block burns nothing");
     Check(RequiredBlockBurn(684, 2819, e_min, one, launch) ==
-              ((Int(684) * e_min) >> 32) + ((Int(2135) * e_min) >> 32),
+              ((Int(2135) * e_min) >> 32),
           "floor at I = 1");
     Reject([&] { RequiredBlockBurn(685, 684, e_min, one, launch); },
            "own cost above block cost");
@@ -424,7 +427,7 @@ void SubsidyIndexRules() {
     const MonetaryFeeContext context{2000, first};
     const auto block1 = AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1,
                                         2000, 2000, 0, 0, &context);
-    Check(block1.required_underclaim == ((Int(2000) * e_min) >> 32) &&
+    Check(block1.required_underclaim == 0 &&
           block1.subsidy == first.subsidy, "coinbase-only block under the index");
     // The byte fee of an ordinary transaction follows the lagged index.
     const MonetaryOrdinaryTx cheap{1000 + 250, 1000, 250, 0, 0};
@@ -470,7 +473,8 @@ void FeeVectors() {
                 const auto index = IndexOf(profile, state);
                 const Int price = std::max(ema, profile.ema_min);
                 const Int x_txs = ((block - own) * price) >> profile.linear_shift;
-                std::cout << ((own * price) >> profile.linear_shift) << ' ' << x_txs << ' '
+                // The coinbase carries no linear charge.
+                std::cout << 0 << ' ' << x_txs << ' '
                           << IndexedLinear(x_txs, index, profile) << ' '
                           << ConcentrationBurn(block, index.subsidy, profile) << ' '
                           << RequiredBlockBurn(own, block, ema, index, profile) << '\n';
@@ -518,20 +522,24 @@ void MovingVectors() {
                 std::cin >> tg >> k >> wg >> acc >> work;
                 std::cout << NextReference(Moving(tg, k, wg), acc, work) << '\n';
             } else if (op == "root") {
-                std::string chain_hex, utxo_hex; uint64_t height;
+                std::string chain_hex, utxo_hex, history_hex; uint64_t height;
                 Int reserve, tail, work, acc, ema;
-                std::cin >> chain_hex >> height >> utxo_hex >> reserve >> tail
-                         >> work >> acc >> ema;
-                const auto chain = Unhex(chain_hex), utxo = Unhex(utxo_hex);
-                if (chain.size() != 32 || utxo.size() != 32)
+                std::cin >> chain_hex >> height >> utxo_hex >> history_hex
+                         >> reserve >> tail >> work >> acc >> ema;
+                const auto chain = Unhex(chain_hex), utxo = Unhex(utxo_hex),
+                           history = Unhex(history_hex);
+                if (chain.size() != 32 || utxo.size() != 32 ||
+                    history.size() != 32)
                     throw std::invalid_argument("hash width");
                 Hash chain_id{}, utxo_root{};
                 std::copy(chain.begin(), chain.end(), chain_id.begin());
                 std::copy(utxo.begin(), utxo.end(), utxo_root.begin());
-                const Hash root = StateRoot(
-                    chain_id, height, utxo_root,
-                    DecodeMonetaryState(
-                        MovingWire(reserve, tail, work, acc, ema)));
+                auto committed = DecodeMonetaryState(
+                    MovingWire(reserve, tail, work, acc, ema));
+                std::copy(history.begin(), history.end(),
+                          committed.history_root.begin());
+                const Hash root =
+                    StateRoot(chain_id, height, utxo_root, committed);
                 std::cout << Hex({root.data(), root.size()}) << '\n';
             } else if (op == "enc") {
                 Int reserve, tail, work, acc, ema;
