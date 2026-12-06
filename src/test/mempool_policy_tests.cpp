@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -714,6 +715,10 @@ namespace {
 constexpr size_t LONG_CHAIN{1 << 18};
 //! Far below any platform's default, so a recursive free can't go unnoticed.
 constexpr size_t SMALL_STACK{64 * 1024};
+//! glibc takes a thread's static TLS out of its stack and refuses a stack the
+//! TLS does not fit in. A recursive free of LONG_CHAIN layers needs several
+//! MiB, so a stack up to this size still catches one.
+constexpr size_t MAX_SMALL_STACK{1024 * 1024};
 
 using LayerRef = std::shared_ptr<const TemplateLayer>;
 
@@ -732,13 +737,18 @@ LayerRef MakeChain(size_t length, LayerRef head = nullptr) {
 template <typename Fn> void RunOnSmallStack(Fn fn) {
     pthread_attr_t attr;
     BOOST_REQUIRE_EQUAL(pthread_attr_init(&attr), 0);
-    BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, SMALL_STACK), 0);
     pthread_t thread;
     const auto entry{[](void *arg) -> void * {
         (*static_cast<Fn *>(arg))();
         return nullptr;
     }};
-    BOOST_REQUIRE_EQUAL(pthread_create(&thread, &attr, entry, &fn), 0);
+    int created{EINVAL};
+    for (size_t stack{SMALL_STACK}; created == EINVAL && stack <= MAX_SMALL_STACK;
+         stack *= 2) {
+        BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, stack), 0);
+        created = pthread_create(&thread, &attr, entry, &fn);
+    }
+    BOOST_REQUIRE_EQUAL(created, 0);
     BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
     pthread_attr_destroy(&attr);
 }
