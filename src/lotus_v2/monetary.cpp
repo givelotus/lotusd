@@ -262,11 +262,13 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &own_cost,
     // Q alone would be at least 2^96, above anything a block can burn.
     Require(block_cost <= U64, "block cost of 2^64 cu or more cannot be paid");
     const Int price = std::max(ema, profile.ema_min);
-    const Int own = (own_cost * price) >> profile.linear_shift;
+    // The coinbase's cost counts in block_cost, for Q and the average, but
+    // carries no linear charge: a miner is not billed for the coinbase, the
+    // header or block framing.
     const Int txs = IndexedLinear(
         Int(((block_cost - own_cost) * price) >> profile.linear_shift), index,
         profile);
-    return own + txs + ConcentrationBurn(block_cost, index.subsidy, profile);
+    return txs + ConcentrationBurn(block_cost, index.subsidy, profile);
 }
 
 FeeQuote RecommendedFee(const MonetaryProfile &profile,
@@ -668,9 +670,12 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Range(entitlement, U128, "coinbase entitlement width");
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
     uint64_t charged_bytes = AsU64(Int(coinbase_bytes) + overhead, "coinbase charge bytes");
-    Int k = ByteFee(charged_bytes, profile);
-    // K above is never indexed. The floor is priced by the block's own index:
-    // its subsidy and its parent's work.
+    // On an indexed profile the coinbase pays no byte fee and the header and
+    // block framing are not charged. The fixed-floor development profile is
+    // frozen with its original charge K on those bytes.
+    Int k = indexed ? Int(0) : Int(ByteFee(charged_bytes, profile));
+    // The floor is priced by the block's own index: its subsidy and its
+    // parent's work.
     Int floor = indexed
         ? RequiredBlockBurn(fee_context->enforce_own_cost, enforce_block_cost,
                             parent.ema_block_cost,
