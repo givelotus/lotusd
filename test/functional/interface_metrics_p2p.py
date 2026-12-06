@@ -44,8 +44,9 @@ class P2PMetricsTest(BitcoinTestFramework):
         assert handshakes >= 2
         for i in range(2):
             s = scrape(self.nodes[i])
-            assert s.total(m("p2p_handshake_seconds_count"), transport="tcp") >= 1
-            assert_equal(s.total(m("p2p_handshake_seconds_count"), transport="ws"), 0)
+            # Lotus peers only speak P2P over WebSocket
+            assert s.total(m("p2p_handshake_seconds_count"), transport="ws") >= 1
+            assert_equal(s.total(m("p2p_handshake_seconds_count"), transport="tcp"), 0)
 
         self.log.info("A P2P peer's handshake is inbound, and pings are timed")
         before = self.fresh_scrape()
@@ -65,12 +66,12 @@ class P2PMetricsTest(BitcoinTestFramework):
                 before,
                 m("p2p_handshake_seconds_count"),
                 direction="inbound",
-                transport="tcp",
+                transport="ws",
             ),
             1,
         )
-        assert self.delta(s, before, m("p2p_ping_seconds_count"), transport="tcp") >= 2
-        assert s.value(m("p2p_ping_seconds_sum"), transport="tcp") > 0
+        assert self.delta(s, before, m("p2p_ping_seconds_count"), transport="ws") >= 2
+        assert s.value(m("p2p_ping_seconds_sum"), transport="ws") > 0
 
         self.log.info("Address manager tables")
         before = s
