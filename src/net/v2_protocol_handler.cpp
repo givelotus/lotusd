@@ -780,6 +780,10 @@ void V2PeerProtocolHandler::HandleSealedHeader(
             LOCK(m_mutex);
             ++m_stats.sealedheader_reconstructed;
         }
+        if (m_sealed_block_sink) {
+            m_sealed_block_sink->ProcessSealedHeaderBlock(pfrom, reconstructed);
+            return;
+        }
         bool fNewBlock = false;
         m_chainman.ProcessNewBlock(reconstructed, /*force_processing=*/true,
                                    /*min_pow_checked=*/true, &fNewBlock);
@@ -788,6 +792,17 @@ void V2PeerProtocolHandler::HandleSealedHeader(
 
     // Fast-path candidate overlay missed: fall back to requesting
     // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
+    // The request is recorded as a block in flight from this peer. Otherwise
+    // the block downloader, which only knows the header, asks the same peer
+    // for the full block as well and the block is downloaded and processed
+    // twice.
+    if (m_sealed_block_sink &&
+        !m_sealed_block_sink->RequestSealedHeaderBlock(pfrom, *pindex)) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
+        LOCK(m_mutex);
+        ++m_stats.sealedheader_rejected;
+        return;
+    }
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
     node::CountSealedHeader(node::SealedHeaderOutcome::FALLBACK);
     {
