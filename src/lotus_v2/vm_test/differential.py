@@ -26,16 +26,52 @@ fixed = [
     ("616a64", (), 0, 0), ("4e69610069646a", (), 0, 0),
     ("0069006900696a6a6a", (), 0, 0),
     ("4d4e9e00a6", (), 0, 0), ("00696a4e", (), 0, 0),
-    ("4e69614e4e6b646a4e", (), 0, 0),
-    ("c96979c969794e4f6b6a666a4e", (), 1, 0),
+    ("4e69614e6b646a4e", (), 0, 0),
+    ("c96979c969794f6b6a666a4e", (), 1, 0),
+    ("c96979c969794e4f6d6a666a4e", (), 1, 0),
     ("4e7a91", (), 0, 0), ("4c004c00914e91", (), 0, 0),
     ("006179634e64", (), 0, 0),
     ("03616263b820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad91", (), 0, 0),
     ("03616263ba206437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d8591", (), 0, 0),
     ("61", (number(2),), 0, 0), ("98", (number(2**127-1),), 0, 0),
-    ("4e4e", (), 0, 0), ("4e4e6b", (), 0, 0),
+    ("4e4e", (), 0, 0), ("4e6b", (), 0, 0),
     ("89026263920161924e", (b"abc", number(1)), 0, 0),
 ]
+# BREAK (6b) pops N(depth) and always exits; COND_BREAK (6d) also pops a
+# Boolean beneath the depth and exits only when it is true.
+break_scripts = (
+    # Three scripts from a consensus review.
+    "4e4e6d", "4e697a4e4e6d6a4e", "4e697a4e6b6a4e",
+    # BREAK: taken at depth 1 and 2, with work after it, leaving an item.
+    "00506979984e6b6a4ea74e", "00506979984e6b666a4ea74e",
+    "004f69794f6979984f6b6a6a4ea74e", "004f69794f6979984e6b6a6a4fa74e",
+    "4e69794e4e6b6a", "4e6979004e6b6a4e", "5269794e6b6a4e",
+    "00506979984e6b03616263b8796a4ea74e",
+    # BREAK: depth 0, negative, beyond the nesting, outside a loop,
+    # underflow, a depth that is not numeric, never executed.
+    "4e6979006b6a4e", "4e69794d6b6a4e", "4e69794f6b6a4e", "4e6b4e", "4e6b",
+    "4e614e6b644e", "4e69796b6a4e", "6b", "4e697901016b6a4e",
+    "00614d6b644e", "00694d6b6a4e", "4e694e6b6a4e",
+    # COND_BREAK: false and true conditions at depth 1 and 2.
+    "0050697998004e6d6a50a74e", "00506979984e4e6d6a4ea74e",
+    "00506979984e4e6d666a4ea74e", "0050697998004e6d666a4e",
+    "004f69794f6979984e4f6d6a6a4ea74e", "004f69794f697998004f6d6a6a51a74e",
+    "004f69794f6979984e4e6d6a6a4fa74e", "5269794e4e6d6a4e",
+    "0050697998004e6d03616263b8796a50a74e",
+    "00506979984e4e6d03616263b8796a4ea74e",
+    # COND_BREAK: bad depth with either condition and with none, outside a
+    # loop, non-Boolean condition, underflow, never executed, beside a byte
+    # that is still unassigned.
+    "4e6979004f6d6a4e", "4e697900006d6a4e", "4e69794e4d6d6a4e",
+    "4e69794e4f6d6a4e", "4e69794f6d6a4e", "004e6d4e", "4e4e6d4e",
+    "4e61004e6d644e", "4e69794f4e6d6a4e", "4e69794d4e6d6a4e",
+    "4e69794e6d6a4e", "6d", "00614d4d6d644e", "00694d4d6d6a4e",
+    "666d", "00616d644e", "6d4c", "5e6d", "6d5e",
+)
+fixed += [(script, (), 0, 0) for script in break_scripts]
+# A COND_BREAK whose condition is an argument.
+fixed += [("4e69794e6d666a4e", (arg,), 0, 0)
+          for arg in (number(1), number(0), number(2), b"\x01", number(1, 32))]
 stack_cases = (
     ((1, 2), 0x72, ()),
     ((1, 2), 0x73, (1, 2, 1, 2)),
