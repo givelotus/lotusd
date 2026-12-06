@@ -262,8 +262,22 @@ BOOST_AUTO_TEST_CASE(block_malleation) {
         block.vtx.push_back(create_coinbase_tx());
         block.vtx.push_back(MakeTransactionRef(tx1));
         block.vtx.push_back(MakeTransactionRef(tx2));
+        if (block.vtx[2]->GetId() < block.vtx[1]->GetId()) {
+            std::swap(block.vtx[1], block.vtx[2]);
+        }
         block.hashMerkleRoot = BlockMerkleRoot(block);
         BOOST_CHECK(is_not_mutated(block));
+
+        // The transaction root does not depend on the order of the
+        // transactions after the coinbase, so a reordered block has the same
+        // hash. It is a mutation, not an invalid block.
+        {
+            CBlock reordered{block};
+            std::swap(reordered.vtx[1], reordered.vtx[2]);
+            BOOST_CHECK(reordered.GetHash() == block.GetHash());
+            BOOST_CHECK(BlockMerkleRoot(reordered) == block.hashMerkleRoot);
+            BOOST_CHECK(is_mutated(reordered));
+        }
 
         // Replacing the block with a single 64-byte non-coinbase transaction
         // is detected as mutated by IsBlockMutated.
