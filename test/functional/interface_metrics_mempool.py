@@ -9,6 +9,7 @@ orphan pool."""
 import time
 from decimal import Decimal
 
+from test_framework.currency import RpcCurrency
 from test_framework.messages import COutPoint, msg_tx
 from test_framework.metrics import m, scrape
 from test_framework.p2p import P2PInterface
@@ -55,7 +56,8 @@ class MempoolMetricsTest(BitcoinTestFramework):
         self.log.info("An accepted transaction and its fee rate")
         tx = wallet.send_self_transfer(from_node=node)
         entry = node.getmempoolentry(tx["txid"])
-        fee_sats = int(entry["fees"]["base"] * 100)
+        currency = RpcCurrency.from_node(node)
+        fee_sats = currency.to_atoms(entry["fees"]["base"])
         s = self.fresh_scrape()
         assert_equal(
             s.value(m("mempool_accepted_total"))
@@ -136,12 +138,13 @@ class MempoolMetricsTest(BitcoinTestFramework):
             s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="rolling"), 0
         )
         effective = s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="effective")
-        # XEC per kB -> sats per byte
-        assert effective >= info["minrelaytxfee"] * 100 / 1000
-        # estimatefee reports the same floor (XEC per kB)
-        assert abs(Decimal(str(effective)) - node.estimatefee() * 100 / 1000) < Decimal(
-            "0.001"
-        )
+        # RPC units per kB -> sats per byte
+        assert effective >= currency.to_atoms(info["minrelaytxfee"]) / 1000
+        # estimatefee reports the same floor (RPC units per kB)
+        assert abs(
+            Decimal(str(effective))
+            - Decimal(currency.to_atoms(node.estimatefee())) / 1000
+        ) < Decimal("0.001")
 
         self.log.info("Orphans held, and evicted beyond -maxorphantx")
         peer = node.add_p2p_connection(P2PInterface())
