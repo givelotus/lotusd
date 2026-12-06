@@ -180,7 +180,9 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
     const auto intra_block_spent = IntraBlockSpent(block);
     Amount block_fees = Amount::zero();
     const Amount block_subsidy{
-        GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
+        pindex->pprev
+            ? GetBlockSubsidy(pindex->pprev, Params().GetConsensus())
+            : GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
     m_total_subsidy += block_subsidy;
 
     // Ignore genesis block
@@ -597,7 +599,9 @@ bool CoinStatsIndex::ReverseBlock(const CBlock &block,
     std::pair<BlockHash, DBVal> read_out;
 
     const Amount block_subsidy{
-        GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
+        pindex->pprev
+            ? GetBlockSubsidy(pindex->pprev, Params().GetConsensus())
+            : GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
     m_total_subsidy -= block_subsidy;
 
     // Ignore genesis block
