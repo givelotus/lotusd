@@ -158,10 +158,16 @@ class HTTP2WebSocketTest(BitcoinTestFramework):
         assert_equal(H2WebSocket(c, "/rest/chaininfo.json").status, 404)
         assert_equal(H2WebSocket(c, "/p2p/wsx").status, 404)
         c2 = H2Client("127.0.0.1", rpc_port(0))
-        # A client outside -rpcallowip (via the trusted proxy) on the RPC port
-        ws = H2WebSocket(c2, "/p2p/ws", headers=[("x-forwarded-for", "192.0.2.7")])
-        assert_equal(ws.status, 403)
-        # ...is welcome on the public listener
+        # /p2p/ws is public on every Lotus listener: a client outside
+        # -rpcallowip (via the trusted proxy) is a peer on the RPC port...
+        ws, peer = self.p2p(c2, headers=[("x-forwarded-for", "192.0.2.7")])
+        assert_equal(ws.status, 200)
+        peer.handshake()
+        self.wait_until(lambda: len(self.ws_peers(node)) == 1)
+        assert_equal(self.ws_peers(node)[0]["addr"].split(":")[0], "192.0.2.7")
+        ws.close()
+        self.wait_until(lambda: len(self.ws_peers(node)) == 0)
+        # ...and on the public listener
         ws, peer = self.p2p(c, headers=[("x-forwarded-for", "192.0.2.7")])
         assert_equal(ws.status, 200)
         peer.handshake()
