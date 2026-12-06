@@ -31,6 +31,7 @@ WALLET_NOT_SPECIFIED = "Wallet file not specified"
 
 
 class TestBitcoinCli(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 1
 

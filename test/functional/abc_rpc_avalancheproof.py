@@ -55,6 +55,7 @@ def add_interface_node(test_node) -> str:
 
 
 class AvalancheProofTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 2
     noban_tx_relay = True

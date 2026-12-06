@@ -25,7 +25,7 @@ from typing import Callable, ClassVar, Dict, Optional, Union
 
 from . import coverage
 from .authproxy import AuthServiceProxy, JSONRPCException
-from .currency import XPI_RPC_CURRENCY, RpcCurrency
+from .currency import XEC_RPC_CURRENCY, RpcCurrency, default_rpc_currency
 
 logger = logging.getLogger("TestFramework.utils")
 
@@ -310,7 +310,7 @@ def hex_to_be_bytes(hex_string: str) -> bytes:
 
 
 def satoshi_round(amount):
-    return XPI_RPC_CURRENCY.round_down(amount)
+    return default_rpc_currency().round_down(amount)
 
 
 def iter_chunks(lst: list, n: int):
@@ -578,7 +578,13 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
         f.write("chroniktxnumcachebucketsize=100\n")
         # FIXME fix the doc issues and turn this flag on to prevent new doc bugs
         f.write("rpcdoccheck=0\n")
-        f.write(f"fallbackfee={XPI_RPC_CURRENCY.from_atoms(20000)}\n")
+        currency = default_rpc_currency()
+        if currency == XEC_RPC_CURRENCY:
+            # Only regtest accepts the legacy denomination, and this is the
+            # regtest section of the file.
+            assert chain_name_conf_section == "regtest"
+            f.write("ecash=1\n")
+        f.write(f"fallbackfee={currency.from_atoms(20000)}\n")
         f.write("server=1\n")
         f.write("keypool=1\n")
         f.write("discover=0\n")
