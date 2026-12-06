@@ -38,7 +38,7 @@ if(BUILD_CLI)
 	list(APPEND _TEST_TARGET_DEPENDS lotus-cli)
 endif()
 if(BUILD_WALLET)
-	list(APPEND _TEST_TARGET_DEPENDS bitcoin-wallet)
+	list(APPEND _TEST_TARGET_DEPENDS lotus-wallet)
 endif()
 if(BUILD_CHRONIK)
 	find_package(Protobuf 3.0.0 REQUIRED)
@@ -124,7 +124,7 @@ if(BUILD_TX)
 		CUSTOM_TARGET_ARGS
 			COMMENT "Test Bitcoin utilities..."
 			DEPENDS
-				bitcoin-tx
+				lotus-tx
 				${CMAKE_CURRENT_BINARY_DIR}/util/bitcoin-util-test.py
 	)
 
