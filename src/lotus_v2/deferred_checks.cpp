@@ -420,8 +420,14 @@ const DeferredCheckRegistry &DeferredCheckRegistry::Consensus() {
 // ---------------------------------------------------------------------------
 
 namespace {
+    // Add to one asset's input or output total of a transaction, refusing
+    // a total above MAX_ASSET_TOTAL_ATOMS. Both operands are checked before
+    // they are added, so the sum never leaves 64 bits.
     bool CheckedAdd(__uint128_t &total, __uint128_t value) {
-        if (total + value < total) return false;
+        if (value > MAX_ASSET_TOTAL_ATOMS ||
+            total > MAX_ASSET_TOTAL_ATOMS - value) {
+            return false;
+        }
         total += value;
         return true;
     }
