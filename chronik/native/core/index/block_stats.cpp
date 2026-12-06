@@ -7,6 +7,8 @@
 #include <chronik/native/codec/postcard.h>
 #include <chronik/native/schema.h>
 
+#include <limits>
+
 namespace chronik::native::index {
 
 namespace {
@@ -58,21 +60,31 @@ void BlockStatsWriter::Insert(WriteTxn &txn, BlockHeight block_height,
     int64_t sum_normal_output_sats = 0;
     int64_t sum_coinbase_output_sats = 0;
     int64_t sum_burned_sats = 0;
+    // The record stores each sum in 64 signed bits. A block can move more
+    // than that holds (an output may carry up to 2^62 atoms, and a token
+    // output's amount is counted as well), so a sum stops at the largest
+    // value the field holds instead of wrapping.
+    const auto add = [](int64_t &sum, int64_t value) {
+        if (__builtin_add_overflow(sum, value, &sum)) {
+            sum = value < 0 ? std::numeric_limits<int64_t>::min()
+                            : std::numeric_limits<int64_t>::max();
+        }
+    };
     for (const IndexTx &tx : txs) {
         int64_t tx_output_sats = 0;
         for (const TxOutput &output : tx.tx->outputs) {
             if (IsOpReturn(output.script)) {
-                sum_burned_sats += output.sats;
+                add(sum_burned_sats, output.sats);
             }
-            tx_output_sats += output.sats;
+            add(tx_output_sats, output.sats);
         }
         if (tx.is_coinbase) {
-            sum_coinbase_output_sats += tx_output_sats;
+            add(sum_coinbase_output_sats, tx_output_sats);
         } else {
-            sum_normal_output_sats += tx_output_sats;
+            add(sum_normal_output_sats, tx_output_sats);
             for (const TxInput &input : tx.tx->inputs) {
                 if (input.coin) {
-                    sum_input_sats += input.coin->output.sats;
+                    add(sum_input_sats, input.coin->output.sats);
                 }
             }
         }
