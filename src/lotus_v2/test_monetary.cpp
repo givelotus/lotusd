@@ -311,11 +311,9 @@ void MovingReference() {
         acc = NextReference(launch, acc, 1);
         Check((acc >> 19) >= 1, "reference stays positive");
     }
-    // A coinbase-only block of 2,000 cu; its byte-fee index is unused.
-    const MonetaryFeeContext coinbase_only{2000, SubsidyIndex(launch, genesis)};
     // One issuance step from genesis: B_0 = R_0 >> 22, T_0 = T_g.
     const auto block1 = AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1,
-                                        2000, 2000, 0, 0, &coinbase_only);
+                                        2000, 2000);
     Check(block1.bootstrap_issued == 10'013'580'322'265ULL &&
           block1.subsidy == 10'013'580'322'265ULL + tail &&
           block1.state.tail_subsidy == tail &&
@@ -324,7 +322,7 @@ void MovingReference() {
           block1.state.HasMovingReference(), "first moving-reference step");
     // A 100-fold rise in work pays just under ten times the base tail.
     const auto leap = AdvanceMonetary(launch, genesis, work * 100, {}, 0, 0, 300,
-                                      1, 2000, 2000, 0, 0, &coinbase_only);
+                                      1, 2000, 2000);
     Check(leap.state.tail_subsidy > Int(999) * tail / 100 &&
           leap.state.tail_subsidy < Int(10) * tail, "tail follows a rise in work");
     Check(StateTail(launch, leap.state) == leap.state.tail_subsidy,
@@ -338,7 +336,7 @@ void MovingReference() {
     Reject([&] { MovingTail(P, 9, 9); }, "moving formula under version 1");
     auto tampered = genesis; tampered.tail_subsidy += 1;
     Reject([&] { AdvanceMonetary(launch, tampered, work, {}, 0, 0, 300, 1, 2000,
-                                 2000, 0, 0, &coinbase_only); }, "tampered moving tail");
+                                 2000); }, "tampered moving tail");
     tampered = genesis; tampered.ref_work_acc[0] ^= 1;
     Reject([&] { InitializeMonetaryGenesis(launch, tampered, 0); },
            "genesis reference mismatch");
@@ -420,44 +418,41 @@ void SubsidyIndexRules() {
           FeeIndexAncestorHeight(102, 100) == 1 && FeeIndexAncestorHeight(5, 0) == 4,
           "byte-fee index lag");
     Reject([] { FeeIndexAncestorHeight(0, 100); }, "genesis has no fee index");
-    // Q: the fixed branch below E_min, the subsidy branch above it.
-    const uint64_t e_min = launch.ema_min;
-    Check(ConcentrationBurn(e_min, anchor, launch) == (Int(e_min) * e_min) >> 32 &&
-          ConcentrationBurn(Int(3) * e_min, first.subsidy, launch) ==
-              Int(4) * first.subsidy, "concentration branches");
-    // A coinbase-only block: the coinbase carries no linear charge, so R is
-    // Q alone, which is zero for any coinbase below 2^16 cu and stays tiny
-    // above it.
-    Check(RequiredBlockBurn(684, 684, e_min, first, launch) == 0 &&
-              RequiredBlockBurn(65535, 65535, e_min, first, launch) == 0 &&
-              RequiredBlockBurn(65536, 65536, e_min, first, launch) == 1,
-          "a coinbase-only block burns nothing");
-    Check(RequiredBlockBurn(684, 2819, e_min, one, launch) ==
-              ((Int(2135) * e_min) >> 32),
-          "floor at I = 1");
-    Reject([&] { RequiredBlockBurn(685, 684, e_min, one, launch); },
-           "own cost above block cost");
-    Reject([&] { RequiredBlockBurn(0, Int(1) << 64, e_min, one, launch); },
-           "block of 2^64 cu");
     Reject([&] { IndexedByteFee(1, {1, 0}, launch); }, "zero index work");
     Reject([&] { IndexedByteFee(1, one, P); }, "unindexed profile has no index");
-    // An indexed profile refuses a block priced without its fee context.
-    Reject([&] { AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1, 2000, 2000); },
-           "missing fee context");
-    const MonetaryFeeContext context{2000, first};
-    const auto block1 = AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1,
-                                        2000, 2000, 0, 0, &context);
-    Check(block1.required_underclaim == 0 &&
-          block1.subsidy == first.subsidy, "coinbase-only block under the index");
-    // The byte fee of an ordinary transaction follows the lagged index.
+    // The relay fee: twice the indexed price of the cost, or the byte fee.
+    const FeeQuote quote =
+        RecommendedFee(launch, 1'000'000, launch.ema_min, one, one, 250, 1);
+    Check(quote.x_up == 4'000'000 && quote.linear == 4'000'000 &&
+              quote.cu_share == 8'000'000 && quote.byte_fee == 250 &&
+              quote.token_burn == 2 * launch.dust_limit &&
+              quote.fee == 8'000'000 + 2 * launch.dust_limit,
+          "relay fee at I = 1");
+    // A block on a launch profile owes no burn beyond half of its fees and
+    // its transactions owe no byte fee, whatever the block costs.
+    const auto block1 =
+        AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1, 2000, 2000);
+    Check(block1.required_underclaim == 0 && block1.subsidy == first.subsidy,
+          "coinbase-only block");
+    const MonetaryOrdinaryTx unpaid{1000, 1000, 250, 0, 0};
     const MonetaryOrdinaryTx cheap{1000 + 250, 1000, 250, 0, 0};
-    Reject([&] { AdvanceMonetary(launch, genesis, work, {cheap}, 0, 0, 300, 2,
-                                 4000, 4000, 0, 0, &context); },
-           "unindexed byte fee is below the launch floor");
-    const MonetaryFeeContext flat{2000, one};
-    Check(AdvanceMonetary(launch, genesis, work, {cheap}, 0, 0, 300, 2, 4000,
-                          4000, 0, 0, &flat).total_fees == 250,
-          "byte fee at I = 1");
+    const Int huge = Int(launch.ema_min) * 1000;
+    const auto heavy = AdvanceMonetary(launch, genesis, work, {unpaid, cheap},
+                                       first.subsidy + 125, 0, 300, 2, huge, huge);
+    Check(heavy.required_underclaim == 0 && heavy.total_fees == 250 &&
+              heavy.burned_fees == 125 && heavy.actual_underclaim == 0,
+          "no burn floor and no byte-fee floor in a block");
+    Reject([&] { AdvanceMonetary(launch, genesis, work, {unpaid, cheap},
+                                 first.subsidy + 126, 0, 300, 2, huge, huge); },
+           "the coinbase claims at most the subsidy and half the fees");
+    Check(CoinbaseAllowanceFor(launch, genesis, {unpaid, cheap}, 300, 0, huge)
+                  .max_claim == first.subsidy + 125,
+          "claim allowance is the subsidy plus half the fees");
+    // The token burn is still owed by a transaction in a block.
+    const MonetaryOrdinaryTx token{1000 + 2 * launch.dust_limit - 1, 1000, 250, 1, 0};
+    Reject([&] { AdvanceMonetary(launch, genesis, work, {token}, 0, 0, 300, 2,
+                                 4000, 4000); },
+           "token burn floor");
 }
 MonetaryProfile Indexed(std::istream &in) {
     uint64_t tg, idx; uint32_t k, boot; Int wg;
@@ -476,33 +471,20 @@ void FeeVectors() {
         try {
             if (op == "quote") {
                 const auto profile = Indexed(std::cin);
-                uint64_t cost, ema, bytes; unsigned tokens; Int base;
+                uint64_t cost, ema, bytes; unsigned tokens;
                 std::string cu_state, byte_state;
-                std::cin >> cost >> base >> ema >> cu_state >> byte_state >> bytes >> tokens;
-                const auto q = RecommendedFee(profile, cost, base, ema,
+                std::cin >> cost >> ema >> cu_state >> byte_state >> bytes >> tokens;
+                const auto q = RecommendedFee(profile, cost, ema,
                                               IndexOf(profile, cu_state),
                                               IndexOf(profile, byte_state), bytes,
                                               static_cast<uint16_t>(tokens));
                 std::cout << q.byte_fee << ' ' << q.x_up << ' ' << q.radicand << ' '
-                          << q.linear << ' ' << q.q_up << ' ' << q.q_floor_base << ' '
-                          << q.cu_share << ' ' << q.token_burn << ' ' << q.fee << '\n';
-            } else if (op == "burn") {
-                const auto profile = Indexed(std::cin);
-                Int own, block; uint64_t ema; std::string state;
-                std::cin >> own >> block >> ema >> state;
-                const auto index = IndexOf(profile, state);
-                const Int price = std::max(ema, profile.ema_min);
-                const Int x_txs = ((block - own) * price) >> profile.linear_shift;
-                // The coinbase carries no linear charge.
-                std::cout << 0 << ' ' << x_txs << ' '
-                          << IndexedLinear(x_txs, index, profile) << ' '
-                          << ConcentrationBurn(block, index.subsidy, profile) << ' '
-                          << RequiredBlockBurn(own, block, ema, index, profile) << '\n';
+                          << q.linear << ' ' << q.cu_share << ' ' << q.token_burn << ' ' << q.fee << '\n';
             } else if (op == "block") {
                 const auto profile = Indexed(std::cin);
-                std::string parent_hex, byte_state; Int work, own, enforce, account;
+                std::string parent_hex; Int work, enforce, account;
                 Int payout, cb_burn; uint64_t cb_bytes, prefix; size_t count;
-                std::cin >> parent_hex >> byte_state >> work >> own >> enforce >> account
+                std::cin >> parent_hex >> work >> enforce >> account
                          >> payout >> cb_burn >> cb_bytes >> prefix >> count;
                 std::vector<MonetaryOrdinaryTx> txs;
                 for (size_t i = 0; i < count; ++i) {
@@ -511,10 +493,8 @@ void FeeVectors() {
                     txs.push_back({in, out, bytes, static_cast<uint16_t>(tokens), burn});
                 }
                 const auto parent = DecodeMonetaryState(Unhex(parent_hex));
-                const MonetaryFeeContext context{own, IndexOf(profile, byte_state)};
                 const auto r = AdvanceMonetary(profile, parent, work, txs, payout, cb_burn,
-                                               cb_bytes, prefix, account, enforce, 0, 0,
-                                               &context);
+                                               cb_bytes, prefix, account, enforce);
                 const auto wire = EncodeMonetaryState(r.state);
                 std::cout << Hex({wire.data(), wire.size()}) << ' ' << r.bootstrap_issued
                           << ' ' << r.subsidy << ' ' << r.total_fees << ' ' << r.token_burn
