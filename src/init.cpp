@@ -69,6 +69,7 @@
 #include <node/metrics_collectors.h>
 #include <node/miner.h>
 #include <node/peerman_args.h>
+#include <node/snowstorm.h>
 #include <node/txadmission.h>
 #include <node/transaction.h>
 #include <node/ui_interface.h>
@@ -340,8 +341,13 @@ void Shutdown(NodeContext &node) {
         node.validation_signals->UnregisterValidationInterface(
             node.peerman.get());
     }
-    // The admission thread holds CNode references; release them before the
-    // network deletes its nodes.
+    if (node.snowstorm) {
+        // Its workers use the network and the chainstate. The object outlives
+        // the network, whose last callbacks may still have loaded the pointer.
+        node::SetSnowstorm(nullptr);
+        node.snowstorm->Stop();
+    }
+    // Release the admission thread's node references before stopping the network.
     if (node.peerman) {
         node.peerman->StopTxAdmission();
     }
@@ -371,6 +377,7 @@ void Shutdown(NodeContext &node) {
 
     // After the threads that potentially access these pointers have been
     // stopped, destruct and reset all to nullptr.
+    node.snowstorm.reset();
     node.peerman.reset();
 
     // Destroy various global instances
@@ -557,6 +564,7 @@ void SetupServerArgs(NodeContext &node) {
     std::vector<std::string> hidden_args = {
         "-dbcrashratio",
         "-testblockconnectpauseheight",
+        "-snowstormtestadmitdelayms",
         "-forcecompactdb",
         "-maxaddrtosend",
         "-parkdeepreorg",
@@ -780,6 +788,24 @@ void SetupServerArgs(NodeContext &node) {
                              "megabytes (default: %u)",
                              DEFAULT_MAX_MEMPOOL_SIZE_MB),
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg(
+        "-snowstorm",
+        strprintf("Experimental, regtest only: reconcile the mempool with "
+                  "peers through Snowstorm (default: %d)",
+                  node::DEFAULT_SNOWSTORM),
+        ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    for (const char *name :
+         {"-snowstormmaxset=<n>", "-snowstormcontestedbound=<n>",
+          "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
+          "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>", "-snowstormtemplatelagms=<n>",
+          "-snowstormjournalcap=<n>",
+          "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormwaittransient",
+          "-snowstormholdperdonor=<n>", "-snowstormholdbudgetrate=<n>", "-snowstormexclusive", "-snowstormtrace", "-snowstormcheckmap", "-snowstormholdstepunits=<n>"}) {
+        argsman.AddArg(name,
+                       "Snowstorm host tuning; see src/node/snowstorm_host.cpp",
+                       ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                       OptionsCategory::DEBUG_TEST);
+    }
     argsman.AddArg("-maxorphantx=<n>",
                    strprintf("Keep at most <n> unconnectable transactions in "
                              "memory (default: %u)",
@@ -2646,6 +2672,21 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     const CChainParams &chainparams = config.GetChainParams();
+    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)) {
+        if (!node::SnowstormCompiled()) {
+            return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
+        }
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(Untranslated("-snowstorm is experimental and runs on regtest only"));
+        }
+        if (args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED)) {
+            return InitError(Untranslated("-snowstorm requires -avalanche=0"));
+        }
+        if (!args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
+            return InitError(Untranslated("-snowstorm requires -txrelayshortids=1"));
+        }
+    }
+
     // Step 2: parameter interactions
 
     // also see: InitParameterInteraction()
@@ -2661,6 +2702,13 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
              std::numeric_limits<int>::max())) {
         return InitError(Untranslated(
             "-testblockconnectpauseheight requires regtest and a positive block height."));
+    }
+    if (args.IsArgSet("-snowstormtestadmitdelayms") &&
+        (chain != ChainType::REGTEST ||
+         args.GetIntArg("-snowstormtestadmitdelayms", 0) < 0 ||
+         args.GetIntArg("-snowstormtestadmitdelayms", 0) > 60'000)) {
+        return InitError(Untranslated("-snowstormtestadmitdelayms requires regtest and "
+                                      "a delay of 0 to 60000 ms."));
     }
     bilingual_str errors;
     for (const auto &arg : args.GetUnsuitableSectionOnlyArgs()) {
@@ -3510,6 +3558,14 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     if (const auto err{ApplyArgsManOptions(args, chainparams, mempool_opts)}) {
         return InitError(*err);
     }
+    // A Snowstorm host binds to its mempool's policy once it is built.
+    std::shared_ptr<node::SnowstormPolicy> snowstorm_policy;
+    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        node::SnowstormCompiled()) {
+        snowstorm_policy = std::make_shared<node::SnowstormPolicy>();
+        mempool_opts.policy = snowstorm_policy;
+    }
+
     mempool_opts.check_ratio =
         std::clamp<int>(mempool_opts.check_ratio, 0, 1'000'000);
 
@@ -3710,6 +3766,18 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                                      node.banman.get(), chainman, *node.mempool,
                                      node.avalanche.get(), peerman_opts);
     validation_signals.RegisterValidationInterface(node.peerman.get());
+    if (snowstorm_policy) {
+        try {
+            node.snowstorm = node::MakeSnowstormHost(
+                args, node::SnowstormDependencies{*node.connman, *node.peerman,
+                                                  *node.mempool, chainman,
+                                                  *snowstorm_policy});
+        } catch (const std::invalid_argument &e) {
+            return InitError(
+                Untranslated(strprintf("Invalid Snowstorm option: %s", e.what())));
+        }
+        node::SetSnowstorm(node.snowstorm.get());
+    }
     if (args.GetBoolArg("-server", false)) {
         node.rpc_admission = std::make_unique<node::RpcAdmissionDispatcher>();
     }
@@ -3901,6 +3969,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     if (ShutdownRequested()) {
         return false;
+    }
+
+    if (node.snowstorm) {
+        node.snowstorm->Start();
     }
 
     // Step 12: start node
