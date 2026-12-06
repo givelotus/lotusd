@@ -701,7 +701,8 @@ def fill_mempool(test_framework, node, miniwallet):
     # Generate UTXOs to flood the mempool
     # 1 to create a tx initially that will be evicted from the mempool later
     # 75 transactions each with a fee rate much higher than the previous one
-    test_framework.generate(miniwallet, 1 + (num_of_batches * tx_batch_size))
+    # and 1 for the transaction that makes room at the end
+    test_framework.generate(miniwallet, 2 + (num_of_batches * tx_batch_size))
 
     # Mine 99 blocks so that the UTXOs are allowed to be spent
     test_framework.generate(node, 100 - 1)
@@ -724,6 +725,26 @@ def fill_mempool(test_framework, node, miniwallet):
             create_lots_of_big_transactions(
                 miniwallet, node, fee, tx_batch_size, txouts
             )
+
+    # The flooding transactions are all the same size, so each one evicts
+    # exactly one earlier one and how much room is left depends only on how
+    # the memory limit divides by one transaction's memory use. The callers
+    # go on to add small transactions that must fit without evicting
+    # anything, so make sure there is room: a transaction of half the size
+    # and the highest fee rate evicts a whole one.
+    min_room = 20_000
+    info = node.getmempoolinfo()
+    if info["maxmempool"] - info["usage"] < min_room:
+        test_framework.log.debug("Make room in the mempool")
+        create_lots_of_big_transactions(
+            miniwallet,
+            node,
+            (num_of_batches + 1) * base_fee,
+            1,
+            txouts[: len(txouts) // 2],
+        )
+        info = node.getmempoolinfo()
+        assert_greater_than(info["maxmempool"] - info["usage"], min_room)
 
     test_framework.log.debug("The tx should be evicted by now")
     # The number of transactions created should be greater than the ones
