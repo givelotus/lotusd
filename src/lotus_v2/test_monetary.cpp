@@ -361,6 +361,26 @@ void MovingReference() {
     Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
           decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
           "132-byte record with history root");
+    // The committed form is what the state root hashes: a moving-reference
+    // state is 132 bytes whether or not its history root is zero, and the
+    // decoder inverts it.
+    Check(EncodeCommittedMonetaryState(decoded) == with_history,
+          "committed form round trip");
+    const auto no_history = DecodeMonetaryState(MovingWire(1, 2, 3, 4, 5));
+    const auto committed_zero = EncodeCommittedMonetaryState(no_history);
+    Check(committed_zero.size() == 132 &&
+              std::vector<uint8_t>(committed_zero.begin() + 100,
+                                   committed_zero.end()) ==
+                  std::vector<uint8_t>(32, 0) &&
+              DecodeMonetaryState(committed_zero) == no_history,
+          "committed form with a zero history root");
+    MonetaryState fixed = State(9, 200, 9, 4);
+    Check(EncodeCommittedMonetaryState(fixed).size() == 56,
+          "fixed-reference committed form without a history root");
+    fixed.history_root.fill(3);
+    Check(EncodeCommittedMonetaryState(fixed).size() == 88 &&
+              DecodeMonetaryState(EncodeCommittedMonetaryState(fixed)) == fixed,
+          "fixed-reference committed form with a history root");
     MonetaryState too_wide = State(9, 200, 9, 4);
     too_wide.bootstrap_reserve = MonetaryReserve(1) << 64;
     Reject([&] { EncodeMonetaryState(too_wide); }, "56-byte reserve width");
