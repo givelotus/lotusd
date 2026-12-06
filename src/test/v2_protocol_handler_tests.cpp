@@ -2653,6 +2653,31 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
         BOOST_CHECK(!m_node.mempool->exists(tx->GetId()));
     }
 
+    // A message over the rate limit is dropped before its transactions are
+    // decoded: the stream still holds every body.
+    {
+        for (size_t i = 0;
+             i < V2PeerProtocolHandler::MAX_SYNC_MESSAGES_PER_WINDOW; ++i) {
+            DataStream junk{};
+            peerman->ProcessMessage(config, peer_to, NetMsgType::SEALEDHEADER,
+                                    junk, cur_time, interrupt);
+        }
+        const uint64_t limited_before =
+            v2_handler->GetStats().rate_limited_messages;
+        ShortTxResponse resp;
+        resp.scope = static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL);
+        resp.context_id = uint256::ZERO;
+        resp.txs = valid_batch;
+        DataStream ss{};
+        ss << resp;
+        const size_t sent{ss.size()};
+        peerman->ProcessMessage(config, peer_to, NetMsgType::SHORTTX, ss,
+                                cur_time, interrupt);
+        BOOST_CHECK_EQUAL(v2_handler->GetStats().rate_limited_messages,
+                          limited_before + 1);
+        BOOST_CHECK_EQUAL(ss.size(), sent);
+    }
+
     // 1b. Solicited SHORTTX (matching a recorded GETSHORTTX request) for the
     //     first 2 transactions is accepted and batch-admitted!
     cur_time += 2'000'000us;
@@ -2695,6 +2720,24 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
             peer_from.GetId(), ReconScope::LIVE_MEMPOOL, uint256::ZERO, k0, k1,
             {ComputeMerklixShortId(k0, k1, valid_batch[0]->GetId())});
     }
+    // The push comes once per relay tick and the sender marks its bodies as
+    // known to us, so it has no second copy to send. A burst of block
+    // announcements in the same second (here, undecodable ones, which count
+    // the same) uses up the reconciliation limit; the push must still land.
+    {
+        const uint64_t limited_before =
+            v2_handler->GetStats().rate_limited_messages;
+        for (size_t i = 0;
+             i <= V2PeerProtocolHandler::MAX_SYNC_MESSAGES_PER_WINDOW; ++i) {
+            DataStream junk{};
+            peerman->ProcessMessage(config, peer_from, NetMsgType::SEALEDHEADER,
+                                    junk, cur_time, interrupt);
+        }
+        BOOST_CHECK_EQUAL(v2_handler->GetStats().rate_limited_messages,
+                          limited_before + 1);
+    }
+    const uint64_t limited_before_push =
+        v2_handler->GetStats().rate_limited_messages;
     {
         ShortTxResponse resp;
         resp.scope = static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL);
@@ -2705,6 +2748,8 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
         peerman->ProcessMessage(config, peer_from, NetMsgType::SHORTTX, ss,
                                 cur_time, interrupt);
     }
+    BOOST_CHECK_EQUAL(v2_handler->GetStats().rate_limited_messages,
+                      limited_before_push);
 
     // All 20 transactions must be admitted through ordinary transaction validation.
     for (const auto &tx : valid_batch) {
