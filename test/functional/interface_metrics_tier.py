@@ -39,7 +39,14 @@ class TierMetricsTest(BitcoinTestFramework):
         self.log.info("Every label set is present")
         assert_equal(
             s.label_values(m("sealed_headers_total"), "outcome"),
-            {"rebuilt", "already_have", "fallback", "invalid", "rejected"},
+            {
+                "rebuilt",
+                "already_have",
+                "fallback",
+                "invalid",
+                "rejected",
+                "not_requested",
+            },
         )
         self.log.info("Fast sync is idle")
         assert_equal(s.value(m("snapshot_sync_state"), state="idle"), 1)
