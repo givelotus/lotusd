@@ -3106,9 +3106,11 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
         // Cleared when the socket may no longer be ours (handed to
         // CConnman): a deadline that already fired must not shut it down.
         auto armed{std::make_shared<bool>(true)};
-        deadline.async_wait([fd = sock.native_handle(),
-                             armed](const boost::system::error_code &wec) {
+        auto timed_out{std::make_shared<bool>(false)};
+        deadline.async_wait([fd = sock.native_handle(), armed,
+                             timed_out](const boost::system::error_code &wec) {
             if (!wec && *armed) {
+                *timed_out = true;
                 ::shutdown(fd, SHUT_RDWR);
             }
         });
@@ -3149,12 +3151,12 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             // Raw P2P (the network magic) is not ours: it is classified
             // like CConnman does, from at most 4 bytes, read by none.
             P2PPortProtocol protocol{P2PPortProtocol::UNDECIDED};
-            while (protocol == P2PPortProtocol::UNDECIDED) {
+            while (protocol == P2PPortProtocol::UNDECIDED && !*timed_out) {
                 auto [wait_ec] = co_await sock.async_wait(
                     tcp::socket::wait_read,
                     asio::as_tuple(asio::use_awaitable));
                 uint8_t bytes[4];
-                const ssize_t n{wait_ec
+                const ssize_t n{(wait_ec || *timed_out)
                                     ? -1
                                     : ::recv(sock.native_handle(),
                                              reinterpret_cast<char *>(bytes),
@@ -3165,7 +3167,7 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
                 }
                 protocol = ClassifyP2PPortBytes(
                     Span<const uint8_t>{bytes, size_t(n)}, Params().NetMagic());
-                if (protocol == P2PPortProtocol::UNDECIDED) {
+                if (protocol == P2PPortProtocol::UNDECIDED && !*timed_out) {
                     // Part of the first bytes: the socket stays readable,
                     // so wait a little rather than for readability.
                     asio::steady_timer pause{sock.get_executor(),
@@ -3195,7 +3197,7 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             auto [wait_ec] = co_await sock.async_wait(
                 tcp::socket::wait_read, asio::as_tuple(asio::use_awaitable));
             peeked =
-                wait_ec ? -1
+                (wait_ec || *timed_out) ? -1
                         : ::recv(sock.native_handle(),
                                  reinterpret_cast<char *>(&first), 1, MSG_PEEK);
         }
