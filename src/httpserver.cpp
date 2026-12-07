@@ -3081,7 +3081,8 @@ ReadProxyHeader(tcp::socket &sock, beast::flat_buffer &buffer, bool &plain) {
 
 /** Connection coroutine: detect TLS, then serve HTTP on the resulting stream */
 static asio::awaitable<void>
-HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
+HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false,
+                 std::shared_ptr<void> p2p_port_slot = {}) {
     HTTPConnectionInfo conn;
     conn.public_only = public_only || p2p_port;
     conn.p2p_port = p2p_port;
@@ -3128,9 +3129,11 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
             }
         });
         if (p2p_port) {
-            conn.disarm_deadline = [&deadline, armed] {
+            conn.disarm_deadline = [&deadline, armed,
+                                    slot = std::move(p2p_port_slot)]() mutable {
                 *armed = false;
                 deadline.cancel();
+                slot.reset();
             };
         }
 
@@ -4379,11 +4382,8 @@ void HandOffP2PPortConnection(std::unique_ptr<Sock> &&sock,
     auto executor{socket.get_executor()};
     asio::co_spawn(
         executor,
-        [](tcp::socket socket,
-           std::shared_ptr<void> slot) -> asio::awaitable<void> {
-            co_await HandleConnection(std::move(socket), /*public_only=*/true,
-                                      /*p2p_port=*/true);
-        }(std::move(socket), std::move(slot)),
+        HandleConnection(std::move(socket), /*public_only=*/true,
+                         /*p2p_port=*/true, std::move(slot)),
         asio::detached);
 }
 
