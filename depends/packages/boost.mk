@@ -25,5 +25,8 @@ define $(package)_config_cmds
 endef
 
 define $(package)_stage_cmds
-  cmake --install . --prefix $($(package)_staging_prefix_dir)
+  cmake --install . --prefix $($(package)_staging_prefix_dir) && \
+  for d in ../libs/*/include/boost ../libs/numeric/*/include/boost; do \
+    [ -d "$$d" ] && cp -r "$$d/." "$($(package)_staging_prefix_dir)/include/boost/"; \
+  done
 endef

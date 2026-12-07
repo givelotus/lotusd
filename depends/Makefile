@@ -168,7 +168,9 @@ packages += $(http2_packages)
 endif
 
 ifneq ($(webtransport_packages_),)
+ifneq ($(host_os),mingw32)
 packages += $(webtransport_packages)
+endif
 endif
 
 ifneq ($(jemalloc_packages_),)
