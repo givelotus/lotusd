@@ -33,7 +33,11 @@ ssize_t PlainByteLayer::Write(SOCKET fd, const uint8_t *buf, size_t len) {
 
 namespace {
 bool WouldBlock(int err) {
-    return err == EAGAIN || err == EWOULDBLOCK || err == EINTR;
+    return err == EAGAIN
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+           || err == EWOULDBLOCK
+#endif
+           || err == EINTR;
 }
 
 void AddCounters(WebSocketTransportInfo &info, uint64_t payload_sent,

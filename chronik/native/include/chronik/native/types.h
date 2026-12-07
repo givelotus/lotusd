@@ -89,19 +89,19 @@ struct TxOutput {
      * synthetic native-output frame produced by the V2 adapter. The core never
      * interprets these bytes beyond script classification/compression.
      */
-    Bytes script;
+    Bytes script{};
     /**
      * Lotus V2: the 32-byte state root of a HAS_STATE output
      * (TxOutput.state_root in the protobuf API), empty for every other
      * output. Host-provided for a transaction's own outputs; the core only
      * forwards it.
      */
-    Bytes state_root;
+    Bytes state_root{};
     bool operator==(const TxOutput &) const = default;
 };
 
 struct Coin {
-    TxOutput output;
+    TxOutput output{};
     int32_t height{};
     bool is_coinbase{};
     bool is_legacy{};
@@ -109,12 +109,12 @@ struct Coin {
 };
 
 struct TxInput {
-    OutPoint prev_out;
+    OutPoint prev_out{};
     /** scriptSig, or host-defined (V2: coinbase data / witness[0].script). */
-    Bytes script;
+    Bytes script{};
     uint32_t sequence{};
     /** Spent coin; Coin{} for coinbase (as Rust), nullopt if unresolved (decoded txs). */
-    std::optional<Coin> coin;
+    std::optional<Coin> coin{};
     bool operator==(const TxInput &) const = default;
 };
 

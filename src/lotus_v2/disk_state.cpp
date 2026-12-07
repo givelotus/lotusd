@@ -752,7 +752,10 @@ Inventory ParseInventory(BytesView bytes, const CandidateStoreOptions &limits) {
             i.roots <= limits.max_invalid_roots && i.excluded <= i.speculative, "inventory creation caps"); return i;
 }
 void Increment(uint64_t &n, uint64_t cap = std::numeric_limits<uint64_t>::max()) {
-    if (n >= cap) Fail(DiskStateErrorCode::Resource, "candidate inventory capacity exhausted"); ++n;
+    if (n >= cap) {
+        Fail(DiskStateErrorCode::Resource, "candidate inventory capacity exhausted");
+    }
+    ++n;
 }
 void Decrement(uint64_t &n) { Require(n != 0, "candidate counter underflow"); --n; }
 Bytes RankedKey(const CandidateRankCursor &cursor) {
@@ -780,7 +783,11 @@ struct QueueNode { Hash id{}; std::optional<Hash> after; };
 Bytes EncodeQueue(const QueueNode &q) { Bytes b; PutHash(b, q.id); Put(b, q.after.has_value(), 1); if (q.after) PutHash(b, *q.after); return b; }
 QueueNode ParseQueue(BytesView bytes) {
     Reader r{bytes}; QueueNode q; q.id = r.Digest(); const auto flag = r.Int(1); Require(flag <= 1, "queue cursor flag");
-    if (flag) q.after = r.Digest(); r.End(); return q;
+    if (flag) {
+        q.after = r.Digest();
+    }
+    r.End();
+    return q;
 }
 struct QueryBudget {
     CandidateQueryLimits limits; CandidateQueryUsage used;
@@ -806,7 +813,10 @@ Bytes ReceiptBytes(const CandidateTerminalReceipt &receipt) {
     PutHash(out, receipt.attempt); PutHash(out, receipt.source); PutHash(out, receipt.target);
     PutHash(out, receipt.stable_tip); PutHash(out, receipt.stable_root); PutHash(out, receipt.metadata_digest);
     Put(out, receipt.revision); Put(out, uint8_t(receipt.outcome), 1); Put(out, receipt.failure.has_value(), 1);
-    if (receipt.failure) out += FailureBytes(*receipt.failure); return out;
+    if (receipt.failure) {
+        out += FailureBytes(*receipt.failure);
+    }
+    return out;
 }
 
 struct MdbxWriteBatch {
@@ -1659,7 +1669,8 @@ struct DiskStateStore::Impl {
             const int pfd = ::open(probe_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
             if (pfd >= 0) {
                 Bytes payload = *s_probe_bytes + Bytes(5, '\0');
-                (void)::write(pfd, payload.data(), payload.size());
+                const ssize_t written = ::write(pfd, payload.data(), payload.size());
+                (void)written;
                 ::close(pfd);
             }
         }
@@ -2325,7 +2336,8 @@ bool DiskStateStore::Open(const std::string &directory, const DiskStateOptions &
                 const int pfd = ::open(probe_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
                 if (pfd >= 0) {
                     const Bytes payload = *head + Bytes(5, '\0');
-                    (void)::write(pfd, payload.data(), payload.size());
+                    const ssize_t written = ::write(pfd, payload.data(), payload.size());
+                    (void)written;
                     ::close(pfd);
                 }
             }

@@ -256,8 +256,8 @@ void EventHistogram::Apply(const Sample &s) {
 }
 
 Registry::Registry(std::string name_prefix)
-    : m_uid{g_next_registry_uid.fetch_add(1, std::memory_order_relaxed)},
-      m_name_prefix{std::move(name_prefix)} {}
+    : m_name_prefix{std::move(name_prefix)},
+      m_uid{g_next_registry_uid.fetch_add(1, std::memory_order_relaxed)} {}
 
 std::optional<std::string> Registry::SetConstLabels(
     std::vector<std::pair<std::string, std::string>> labels) {

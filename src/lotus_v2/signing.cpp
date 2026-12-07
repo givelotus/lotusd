@@ -629,10 +629,14 @@ bool SignBip340Message(const std::array<uint8_t, 32> &secret_key,
         error = "signing mode";
         return false;
     }
-    using ContextPtr = std::unique_ptr<secp256k1_context,
-                                       decltype(&secp256k1_context_destroy)>;
-    ContextPtr ctx(secp256k1_context_create(SECP256K1_CONTEXT_SIGN),
-                   secp256k1_context_destroy);
+    struct Secp256k1ContextDeleter {
+        void operator()(secp256k1_context *c) const noexcept {
+            secp256k1_context_destroy(c);
+        }
+    };
+    using ContextPtr =
+        std::unique_ptr<secp256k1_context, Secp256k1ContextDeleter>;
+    ContextPtr ctx(secp256k1_context_create(SECP256K1_CONTEXT_SIGN));
     if (!ctx) {
         error = "secp256k1 context";
         return false;

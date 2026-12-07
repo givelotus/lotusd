@@ -40,10 +40,10 @@ struct LogLine {
     std::chrono::seconds mocktime{0};
     Level level;
     LogFlags category;
-    std::string_view thread;
-    std::source_location loc;
+    std::string_view thread{};
+    std::source_location loc{};
     //! The message, possibly ending with its newline
-    std::string_view message;
+    std::string_view message{};
     //! Continues the thread's previous line, which had no newline
     bool continued{false};
     //! Some call site was rate limited when this was logged
@@ -51,7 +51,7 @@ struct LogLine {
     //! A structured event (then message is empty), or nullptr
     const LogEventSite *event{nullptr};
     //! The event's fields
-    FieldList fields;
+    FieldList fields{};
     //! Some fields did not fit in the record and were left out
     bool fields_truncated{false};
 };

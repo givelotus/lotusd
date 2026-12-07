@@ -4,11 +4,7 @@
 #include "block_transition.h"
 #include "disk_state.h"
 namespace lotus::v2 {
-// Local storage-format fingerprint of all validator parameters. Excludes only
-// per-block candidate height/MTP, which are checked against authenticated history.
-// This is not the network manifest digest or a new consensus hash domain.
-Hash BlockValidationProfileDigest(const HeaderChainProfile &,
-    const OrdinaryCandidateProfile &, const MonetaryProfile &, const BlockCostProfile &);
+// BlockValidationProfileDigest is declared in block_transition.h.
 // Versioned local metadata containing the newest-first header window and exact
 // block bytes. Empty bytes are permitted only for an explicitly trusted initial
 // state supplied by the enclosing genesis initializer; this does not validate it.

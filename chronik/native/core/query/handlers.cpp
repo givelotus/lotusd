@@ -647,19 +647,19 @@ void RegisterQueryRoutes(Router &router, const RouteContext &route_ctx) {
     // exactly like Rust with an empty PluginNameMap.
     router.Get("/plugin/:plugin_name/:group_hex/utxos",
                [](const HttpRequest &req, const PathParams &p) -> HttpResponse {
-                   PluginHistoryRoute(req, p, false);
+                   return PluginHistoryRoute(req, p, false);
                });
     router.Get("/plugin/:plugin_name/:group_hex/confirmed-txs",
                [](const HttpRequest &req, const PathParams &p) -> HttpResponse {
-                   PluginHistoryRoute(req, p, true);
+                   return PluginHistoryRoute(req, p, true);
                });
     router.Get("/plugin/:plugin_name/:group_hex/history",
                [](const HttpRequest &req, const PathParams &p) -> HttpResponse {
-                   PluginHistoryRoute(req, p, true);
+                   return PluginHistoryRoute(req, p, true);
                });
     router.Get("/plugin/:plugin_name/:group_hex/unconfirmed-txs",
                [](const HttpRequest &req, const PathParams &p) -> HttpResponse {
-                   PluginHistoryRoute(req, p, false);
+                   return PluginHistoryRoute(req, p, false);
                });
     router.Get(
         "/plugin/:plugin_name/groups",

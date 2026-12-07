@@ -63,7 +63,7 @@ struct MemPoolOptions {
      * What the mempool asks beyond its own rules. Null chooses
      * OrdinaryPolicy, which changes nothing.
      */
-    std::shared_ptr<MempoolPolicy> policy;
+    std::shared_ptr<MempoolPolicy> policy{};
 };
 } // namespace kernel
 

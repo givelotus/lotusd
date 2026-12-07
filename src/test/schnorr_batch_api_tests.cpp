@@ -37,9 +37,13 @@ BOOST_AUTO_TEST_CASE(batch_weights_use_fresh_secret_seeds) {
 }
 
 BOOST_AUTO_TEST_CASE(bip340_batch_matches_individual_verification) {
-    const std::unique_ptr<secp256k1_context, decltype(&secp256k1_context_destroy)>
-        ctx(secp256k1_context_create(SECP256K1_CONTEXT_NONE),
-            &secp256k1_context_destroy);
+    struct Secp256k1ContextDeleter {
+        void operator()(secp256k1_context *c) const noexcept {
+            secp256k1_context_destroy(c);
+        }
+    };
+    const std::unique_ptr<secp256k1_context, Secp256k1ContextDeleter> ctx(
+        secp256k1_context_create(SECP256K1_CONTEXT_NONE));
     constexpr size_t COUNT = 64;
     std::array<std::array<unsigned char, 64>, COUNT> signatures;
     std::array<secp256k1_xonly_pubkey, COUNT> pubkeys;

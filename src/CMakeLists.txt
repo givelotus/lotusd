@@ -256,7 +256,7 @@ add_compiler_flags(
 )
 
 # Enable warning
-add_c_compiler_flags(-Wnested-externs -Wstrict-prototypes)
+add_c_compiler_flags(-Wnested-externs -Wstrict-prototypes -Wmissing-braces)
 add_compiler_flags(
 	-Wall
 	-Wextra
@@ -265,7 +265,6 @@ add_compiler_flags(
 	-Wvla
 	-Wcast-align
 	-Wunused-parameter
-	-Wmissing-braces
 	-Wno-implicit-fallthrough
 	-Wno-psabi
 	-Wno-unused-parameter

@@ -1564,6 +1564,7 @@ static std::string_view TargetPath(std::string_view target) {
  * Deliberately omit blanket Alt-Svc: the QUIC listener cannot serve the
  * other resources of this HTTP origin. Discovery responses are not cached,
  * so certificate rollover never depends on a stale cached hash list. */
+#ifdef ENABLE_WEBTRANSPORT
 static bool WebTransportInfoResponse(Config &, HTTPRequest *req,
                                      const std::string &) {
     if (!IsWebTransportInfoPath(req->GetURI())) {
@@ -1585,6 +1586,7 @@ static bool WebTransportInfoResponse(Config &, HTTPRequest *req,
                     info.write() + "\n");
     return true;
 }
+#endif
 
 /** Whether a request (header) is a health check this server answers */
 static bool IsHealthRequest(const BeastRequest &header, bool body_done) {

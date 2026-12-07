@@ -202,7 +202,6 @@ FeeQuote RecommendedFee(const MonetaryProfile &, uint64_t transaction_cost,
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value);
-MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
 
 uint64_t TransactionEffectiveCost(uint64_t linear_cost,
                                   const MonetaryProfile &profile);

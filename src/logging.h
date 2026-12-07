@@ -404,14 +404,15 @@ public:
     using OwnedRecord = std::unique_ptr<LogRecord, RecordDeleter>;
 
     struct BufferedLog {
-        SystemClock::time_point now;
-        std::chrono::seconds mocktime;
-        std::string str, threadname;
-        std::source_location source_loc;
-        LogFlags category;
-        Level level;
+        SystemClock::time_point now{};
+        std::chrono::seconds mocktime{0};
+        std::string str{};
+        std::string threadname{};
+        std::source_location source_loc{};
+        LogFlags category{LogFlags::NONE};
+        Level level{};
         //! A structured event logged before StartLogging
-        OwnedRecord record;
+        OwnedRecord record{};
     };
 
     //! How often the logger thread writes queued lines while busy

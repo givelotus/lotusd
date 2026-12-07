@@ -88,7 +88,11 @@ bool WaitFor(const Sock &sock, Sock::Event events, Clock::time_point deadline,
 }
 
 bool WouldBlock() {
-    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    return errno == EAGAIN
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+           || errno == EWOULDBLOCK
+#endif
+           || errno == EINTR;
 }
 
 bool WriteAll(WebSocketByteLayer &layer, const HandshakeSock &sock,
@@ -164,7 +168,8 @@ P2PWebSocketCompression CompressionForProtocol(std::string_view protocol) {
     return P2PWebSocketCompression::NONE;
 }
 
-bool OfferedProtocol(const std::string &offered, const std::string &selected) {
+[[maybe_unused]] bool OfferedProtocol(const std::string &offered,
+                                      const std::string &selected) {
     if (selected.empty()) {
         return true;
     }
