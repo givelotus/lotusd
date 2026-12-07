@@ -1,3 +1,7 @@
+if(__IS_NATIVE_BUILD)
+    return()
+endif()
+
 add_library(lotus_v2_mdbx STATIC
     vendor/libmdbx/mdbx.c
     vendor/libmdbx/mdbx_batch.c

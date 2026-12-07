@@ -12,6 +12,7 @@ $(package)_dependencies=openssl
 # QUIC transport plus the OpenSSL crypto backend only (P2P over WebTransport,
 # -DENABLE_WEBTRANSPORT). nghttp3 is only needed for ngtcp2's examples.
 define $(package)_set_vars
+$(package)_config_env=PKG_CONFIG="pkg-config --static"
 $(package)_config_opts=--enable-lib-only --disable-shared --enable-static
 $(package)_config_opts+=--with-openssl --without-libnghttp3 --without-jemalloc
 $(package)_config_opts+=--without-gnutls --without-boringssl --without-picotls --without-wolfssl
