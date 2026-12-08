@@ -2164,7 +2164,7 @@ private:
     template <typename MutableBuffers>
     asio::awaitable<Result> ReadSome(MutableBuffers buffers) {
         if (asio::buffer_size(buffers) == 0) {
-            co_return Result{{}, 0};
+            co_return Result{boost::system::error_code{}, 0};
         }
         while (m_rx.empty() && !m_rx_eof && !m_closed && !m_read_stopped) {
             m_rx_wait.expires_at(asio::steady_timer::time_point::max());
@@ -2193,7 +2193,7 @@ private:
             }
             m_owner->Session().TunnelConsumed(m_id, n);
             m_owner->WakeWriter();
-            co_return Result{{}, n};
+            co_return Result{boost::system::error_code{}, n};
         }
         if (m_rx_eof || m_read_stopped) {
             co_return Result{asio::error::eof, 0};
@@ -2204,7 +2204,7 @@ private:
     asio::awaitable<Result> WriteSome(std::string data) {
         if (m_capturing) {
             Capture(data);
-            co_return Result{{}, data.size()};
+            co_return Result{boost::system::error_code{}, data.size()};
         }
         size_t queued{0};
         while (!m_closed && !m_ended &&
@@ -2221,7 +2221,7 @@ private:
         const size_t n{std::min(data.size(), MAX_QUEUED - queued)};
         m_owner->Session().TunnelSend(m_id, std::string_view(data).substr(0, n));
         m_owner->WakeWriter();
-        co_return Result{{}, n};
+        co_return Result{boost::system::error_code{}, n};
     }
 
     /** Turn Beast's HTTP/1.1 handshake response into the HTTP/2 one */
