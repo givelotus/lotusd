@@ -26,7 +26,7 @@ endef
 
 define $(package)_stage_cmds
   cmake --install . --prefix $($(package)_staging_prefix_dir) && \
-  for d in ../libs/*/include/boost ../libs/numeric/*/include/boost; do \
-    if [ -d "$$d" ]; then cp -r "$$d/." "$($(package)_staging_prefix_dir)/include/boost/" || exit 1; fi; \
-  done
+  find ../libs -maxdepth 4 -path '*/include/boost' -type d -exec cp -r {}/. $($(package)_staging_prefix_dir)/include/boost/ \; && \
+  test -f $($(package)_staging_prefix_dir)/include/boost/asio/associated_executor.hpp && \
+  test -f $($(package)_staging_prefix_dir)/include/boost/beast/core.hpp
 endef
