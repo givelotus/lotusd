@@ -169,34 +169,49 @@ class V2VmOpcodesTest(BitcoinTestFramework):
             self.extra_args = [self.extra_args[0] + ["-chronik"]]
         super().setup_nodes()
 
-    def chronik_get(self, path: str) -> bytes:
+    def chronik_get(self, path: str, headers=None) -> bytes:
         url = f"http://127.0.0.1:{chronik_port(0)}{path}"
-        with urllib.request.urlopen(url, timeout=10) as response:
+        req = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=10) as response:
             return response.read()
 
+    def chronik_get_json(self, path: str) -> dict:
+        return json.loads(
+            self.chronik_get(path, headers={"Accept": "application/json"})
+        )
+
     def chronik_synced(self):
-        tip = bytes.fromhex(self.node.getbestblockhash())[::-1].hex()
+        import base64
+
+        tip_b64 = base64.b64encode(
+            bytes.fromhex(self.node.getbestblockhash())[::-1]
+        ).decode("ascii")
         deadline = time.time() + 30
         while time.time() < deadline:
-            status = json.loads(self.chronik_get("/v2/explorer/v1/status"))
+            status = self.chronik_get_json("/status")
             anchor = status.get("indexed_anchor") or {}
-            if anchor.get("block_id") == tip:
+            if anchor.get("block_id") == tip_b64:
                 return
             time.sleep(0.2)
         raise AssertionError("Chronik did not index the tip")
 
     def check_chronik_state(self, txid: str, state: bytes):
         """Chronik reports the state root in /tx (TxOutput.state_root, field
-        7) and in the V2 explorer output record."""
+        7) and in the confirmed-index output record."""
         if not self.chronik:
             return
+        import base64
+
         self.chronik_synced()
         tx_pb = self.chronik_get(f"/tx/{txid}")
         assert b"\x3a\x20" + state in tx_pb
         wire_txid = bytes.fromhex(txid)[::-1].hex()
-        record = json.loads(self.chronik_get(f"/v2/explorer/v1/outputs/{wire_txid}/0"))
-        assert_equal(record["data"]["has_state"], True)
-        assert_equal(record["data"]["state_root"], state.hex())
+        record = self.chronik_get_json(f"/outputs/{wire_txid}/0")
+        assert_equal(record["output"]["has_state"], True)
+        assert_equal(
+            record["output"]["state_root"],
+            base64.b64encode(state).decode("ascii"),
+        )
 
     def coinbase(self, height: int):
         block = self.node.getblock(self.node.getblockhash(height), 2)

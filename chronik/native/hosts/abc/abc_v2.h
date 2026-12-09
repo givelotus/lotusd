@@ -64,8 +64,9 @@ lotus_v2::ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx,
  *  - Connect/Disconnect: the block's native form (read from disk, since the
  *    core's Block does not carry the node block), publishing the authority
  *    after each success. Failures are logged and never fail the indexer;
- *  - RegisterRoutes: /v2 and /v2/explorer/v1 (chronik-http v2.rs and
- *    v2_explorer.rs), each request on the then-current service.
+ *  - RegisterRoutes: unified bare-root confirmed-index routes (`/status`,
+ *    `/branches/*`, `/outputs/*`, `/explorer/*`), each request on the
+ *    then-current service.
  */
 class AbcV2ServiceExtension final : public Extension {
 public:
@@ -78,7 +79,7 @@ public:
     void Connect(const Block &block, WriteTxn *) override;
     void Disconnect(const Block &block, WriteTxn *) override;
     void Close() override;
-    /** /v2 and /v2/explorer/v1 over the current service. */
+    /** Unified bare-root confirmed-index routes over the current service. */
     void RegisterRoutes(Router &router) override;
 
     /** The service, once opened (shared with the HTTP layer). */

@@ -17,22 +17,31 @@
 #include <optional>
 
 /**
- * The opt-in confirmed V2 JSON API (port of chronik-http/src/v2.rs) and the
- * explorer schema 1 (v2_explorer.rs), on the native router:
+ * The unified confirmed Lotus index API (Protobuf + canonical Proto3 JSON)
+ * registered directly on the bare-root Chronik router:
  *
- *   GET  /v2/status
- *   POST /v2/branches/utxos
- *   POST /v2/branches/outputs
- *   GET  /v2/utxos/:txid/:out_idx
- *   GET  /v2/explorer/v1/{status, blocks, blocks/by-height/:height,
- *        blocks/:block_id, blocks/:block_id/transactions,
- *        transactions/by-id/:txid, transactions/by-hash/:txhash,
- *        transactions/by-id/:txid/{inputs,outputs,witnesses,wire},
- *        outputs/:txid/:out_idx, assets, assets/:token_id,
- *        assets/:token_id/{events,outputs}}
- *   POST /v2/explorer/v1/branches/{outputs,utxos}
+ *   GET  /status
+ *   POST /branches/utxos
+ *   POST /branches/outputs
+ *   GET  /outputs/:txid/:out_idx
+ *   GET  /explorer/blocks
+ *   GET  /explorer/blocks/by-height/:height
+ *   GET  /explorer/blocks/:block_id
+ *   GET  /explorer/blocks/:block_id/transactions
+ *   GET  /explorer/transactions/by-id/:txid
+ *   GET  /explorer/transactions/by-hash/:txhash
+ *   GET  /explorer/transactions/by-id/:txid/inputs
+ *   GET  /explorer/transactions/by-id/:txid/outputs
+ *   GET  /explorer/transactions/by-id/:txid/witnesses
+ *   GET  /explorer/transactions/by-id/:txid/wire
+ *   GET  /explorer/assets
+ *   GET  /explorer/assets/:token_id
+ *   GET  /explorer/assets/:token_id/events
+ *   GET  /explorer/assets/:token_id/outputs
  *
- * Responses are byte-identical to Rust's serde_json output.
+ * Content negotiation defaults to binary Protobuf (`application/x-protobuf`)
+ * and serves canonical Proto3 JSON (`application/json`) when requested via
+ * `Accept: application/json`.
  */
 namespace chronik::native::lotus_v2 {
 struct SharedV2Db;
@@ -41,7 +50,7 @@ class V2Service;
 
 namespace chronik::native::lotus_v2::http {
 
-/** chronik_http::v2::V2HttpState */
+/** Confirmed-index HTTP state shared across requests. */
 struct V2HttpState {
     /** Operational transition failure; cleared only by successful indexing. */
     std::shared_ptr<std::atomic<bool>> index_error;
@@ -55,7 +64,7 @@ struct V2HttpState {
     query_branches::Sha256Fn sha256;
 };
 
-/** The state of an open service (chronik-lib v2.rs http_state). */
+/** The state of an open service. */
 V2HttpState MakeV2HttpState(const V2Service &service,
                             query_branches::Sha256Fn sha256);
 
@@ -65,7 +74,7 @@ V2HttpState MakeV2HttpState(const V2Service &service,
  */
 using V2HttpStateProvider = std::function<std::optional<V2HttpState>()>;
 
-/** Register /v2 (v2.rs router) and /v2/explorer/v1 (v2_explorer.rs). */
+/** Register the unified 18-route bare-root confirmed-index API. */
 void RegisterV2Routes(Router &router, V2HttpStateProvider provider);
 void RegisterV2ExplorerRoutes(Router &router, V2HttpStateProvider provider);
 
