@@ -1,3 +1,4 @@
+#define JEMALLOC_MANGLE
 #include <jemalloc.h>
 
 int main(void) {

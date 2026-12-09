@@ -31,6 +31,8 @@ void operator delete(void *pointer, std::size_t) noexcept { std::free(pointer); 
 void operator delete(void *pointer, std::align_val_t) noexcept { std::free(pointer); }
 void operator delete(void *pointer, std::size_t, std::align_val_t) noexcept { std::free(pointer); }
 std::uint64_t snowstorm_math_test::heap_probe() noexcept { return heap_calls.load(std::memory_order_relaxed); }
+#elif defined(_WIN32)
+std::uint64_t snowstorm_math_test::heap_probe() noexcept { return 0; }
 #else
 // Weak, so a build with neither facility links and then fails the tests that need it.
 extern "C" int mallctl(const char *name, void *value, std::size_t *size, void *update, std::size_t update_size)
