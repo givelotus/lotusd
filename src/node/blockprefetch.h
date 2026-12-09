@@ -57,6 +57,9 @@ public:
         size_t min_txs{BLOCK_PREFETCH_MIN_TXS};
         size_t min_stripe_keys{BLOCK_PREFETCH_MIN_STRIPE_KEYS};
     };
+#ifdef DUPLICATE
+#undef DUPLICATE
+#endif
     enum class Result { STARTED, DISABLED, SMALL, DUPLICATE, DROPPED };
     struct Stats {
         uint64_t started{0};
