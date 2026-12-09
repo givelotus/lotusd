@@ -195,7 +195,7 @@ add_library(lotus_v2_validation STATIC
     ordinary_validation.cpp
     monetary.cpp block.cpp block_wire.cpp block_cost.cpp header_context.cpp
     asert_candidate.cpp block_transition.cpp block_assembler.cpp
-    chronik_explorer.cpp chronik_sync.cpp disk_state.cpp candidate_store.cpp
+    chronik_explorer.cpp disk_state.cpp candidate_store.cpp
     disk_block.cpp development_chain.cpp disk_body.cpp chain_index.cpp
     header_admission.cpp fast_sync.cpp)
 target_include_directories(lotus_v2_validation PUBLIC
@@ -287,7 +287,7 @@ add_custom_target(check-lotus-v2-candidate-body-pool
     DEPENDS test_lotus_v2_candidate_body_pool)
 
 # Single-owner V4 chain coordination, with no socket or profile defaults.
-add_library(lotus_v2_development_runtime STATIC development_runtime.cpp)
+add_library(lotus_v2_development_runtime STATIC development_runtime.cpp chronik_sync.cpp)
 target_link_libraries(lotus_v2_development_runtime PUBLIC
     lotus_v2_reorg_recovery lotus_v2_candidate_selection lotus_v2_candidate_body_pool)
 add_executable(test_lotus_v2_development_runtime test_development_runtime.cpp)
