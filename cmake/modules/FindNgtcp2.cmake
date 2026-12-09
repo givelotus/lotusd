@@ -53,6 +53,11 @@ if(Ngtcp2_INCLUDE_DIR)
 		INCLUDE_DIRS ${Ngtcp2_INCLUDE_DIRS}
 		PATHS ${PC_Ngtcp2_crypto_ossl_LIBRARY_DIRS}
 	)
+	if(TARGET Ngtcp2::crypto_ossl)
+		set_property(TARGET Ngtcp2::crypto_ossl APPEND PROPERTY
+			INTERFACE_LINK_LIBRARIES Ngtcp2::ngtcp2 OpenSSL::SSL OpenSSL::Crypto
+		)
+	endif()
 endif()
 
 include(FindPackageHandleStandardArgs)
