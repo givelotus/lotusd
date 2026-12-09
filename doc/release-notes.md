@@ -80,3 +80,10 @@ Privacy: relay timing no longer hides which node a transaction entered the
 network at, and a node's own transactions go to all of its peers at once.
 Wallets that care should submit each transaction to several independent
 nodes (`sendrawtransaction` on each).
+
+- The `bitcoin-qt` GUI has been removed, along with its build options
+  (`-DBUILD_QT`, `-DENABLE_QRCODE`, `-DENABLE_BIP70`,
+  `-DENABLE_DBUS_NOTIFICATIONS`) and its depends packages. Passing one of
+  these options now only produces CMake's unused-variable warning. Use the
+  embedded wallet PWA, `ecash-cli`, or the RPC interface to operate the
+  wallet.

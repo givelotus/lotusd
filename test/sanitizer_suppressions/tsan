@@ -9,7 +9,6 @@ race:WalletBatch::WriteHDChain
 race:CZMQAbstractPublishNotifier::SendMessage
 race:BerkeleyBatch
 race:BerkeleyDatabase
-race:bitcoin-qt
 
 # deadlock (TODO fix)
 deadlock:Chainstate::ConnectTip
@@ -20,11 +19,6 @@ deadlock:CConnman::StopNodes
 
 # Intentional deadlock in tests
 deadlock:TestPotentialDeadLockDetected
-
-# Wildcard for all gui tests, should be replaced with non-wildcard suppressions
-mutex:src/qt/test/*
-race:src/qt/test/*
-deadlock:src/qt/test/*
 
 # External libraries
 deadlock:libdb
