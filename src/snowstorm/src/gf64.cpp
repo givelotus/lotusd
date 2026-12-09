@@ -43,13 +43,18 @@ __attribute__((always_inline)) inline std::uint64_t reduce_product(std::uint64_t
 }
 
 #if defined(__aarch64__)
-__attribute__((target("aes"), always_inline)) inline
+#if defined(__clang__)
+#define SNOWSTORM_PMULL_TARGET "aes"
+#else
+#define SNOWSTORM_PMULL_TARGET "+aes"
+#endif
+__attribute__((target(SNOWSTORM_PMULL_TARGET), always_inline)) inline
 std::uint64_t mul_pmull_inline(std::uint64_t a, std::uint64_t b) noexcept {
     const auto product = vmull_p64(a, b);
     const auto words = vreinterpretq_u64_p128(product);
     return reduce_product(vgetq_lane_u64(words, 0), vgetq_lane_u64(words, 1));
 }
-__attribute__((target("aes")))
+__attribute__((target(SNOWSTORM_PMULL_TARGET)))
 std::uint64_t mul_pmull(std::uint64_t a, std::uint64_t b) noexcept { return mul_pmull_inline(a, b); }
 #elif defined(__x86_64__) || defined(__i386__)
 __attribute__((target("pclmul,sse2"), always_inline)) inline
@@ -80,8 +85,8 @@ namespace portable_kernels {
 
 #if defined(__aarch64__)
 namespace hardware_kernels {
-#define KERNEL_ATTRIBUTES __attribute__((target("aes")))
-#define KERNEL_LAMBDA_ATTRIBUTES __attribute__((target("aes")))
+#define KERNEL_ATTRIBUTES __attribute__((target(SNOWSTORM_PMULL_TARGET)))
+#define KERNEL_LAMBDA_ATTRIBUTES __attribute__((target(SNOWSTORM_PMULL_TARGET)))
 #define KERNEL_MUL mul_pmull_inline
 #define KERNEL_SQUARE(x) mul_pmull_inline((x), (x))
 #include "field_kernels.inc"
