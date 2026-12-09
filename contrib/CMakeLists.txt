@@ -20,7 +20,6 @@ exclude_from_source_package(
 	"zmq/"
 
 	# Files
-	"bitcoin-qt.pro"
 	"README.md"
 	"valgrind.supp"
 )
