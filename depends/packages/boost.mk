@@ -25,5 +25,8 @@ define $(package)_config_cmds
 endef
 
 define $(package)_stage_cmds
-  cmake --install . --prefix $($(package)_staging_prefix_dir)
+  cmake --install . --prefix $($(package)_staging_prefix_dir) && \
+  find ../libs -maxdepth 4 -path '*/include/boost' -type d -exec cp -r {}/. $($(package)_staging_prefix_dir)/include/boost/ \; && \
+  test -f $($(package)_staging_prefix_dir)/include/boost/asio/associated_executor.hpp && \
+  test -f $($(package)_staging_prefix_dir)/include/boost/beast/core.hpp
 endef
