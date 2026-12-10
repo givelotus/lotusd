@@ -605,6 +605,7 @@ add_library(bitcoinconsensus
 )
 
 target_link_libraries(bitcoinconsensus script)
+set_target_properties(bitcoinconsensus PROPERTIES LINK_INTERFACE_MULTIPLICITY 3)
 
 include(InstallationHelper)
 if(BUILD_LIBBITCOINCONSENSUS)

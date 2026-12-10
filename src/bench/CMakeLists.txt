@@ -120,6 +120,6 @@ set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY ADDITIONAL_CLEAN_FI
 
 # Standalone transport load tool, not part of the microbenchmark runner.
 if(UNIX)
-	add_executable(p2p-load p2p_load.cpp)
+	add_executable(p2p-load EXCLUDE_FROM_ALL p2p_load.cpp)
 	target_link_libraries(p2p-load server bitcoinconsensus)
 endif()
