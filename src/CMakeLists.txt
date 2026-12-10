@@ -591,7 +591,7 @@ add_library(script
 	script/solver.cpp
 )
 
-target_link_libraries(script common)
+target_link_libraries(script common bitcoinconsensus)
 
 # libbitcoinconsensus
 add_library(bitcoinconsensus
