@@ -6,6 +6,7 @@
 #define CHRONIK_NATIVE_EXT_LOTUS_V2_HTTP_TEST_V2_HTTP_TEST_UTIL_H
 
 #include <chronik/native/http.h>
+#include <chronik/native/proto.h>
 
 #include <ext/lotus_v2/db/test/v2_test_util.h>
 #include <ext/lotus_v2/http/json.h>
@@ -63,7 +64,8 @@ inline V2HttpState MakeState(std::shared_ptr<SharedV2Db> db,
 }
 
 inline HttpResponse Call(const Router &router, std::string method,
-                         std::string target, std::string body = {}) {
+                         std::string target, std::string body = {},
+                         std::vector<HttpHeader> headers = {}) {
     HttpRequest req;
     req.method = std::move(method);
     const size_t q = target.find('?');
@@ -74,8 +76,28 @@ inline HttpResponse Call(const Router &router, std::string method,
     } else {
         req.path = target;
     }
+    req.headers = std::move(headers);
     req.body.assign(body.begin(), body.end());
     return router.Handle(req);
+}
+
+template <typename MsgT> MsgT DecodeProto(const HttpResponse &r) {
+    BOOST_REQUIRE_EQUAL(r.ContentType(), std::string(CONTENT_TYPE_PROTOBUF));
+    MsgT msg;
+    BOOST_REQUIRE_MESSAGE(
+        msg.ParseFromArray(r.body.data(), int(r.body.size())),
+        "response is not valid protobuf");
+    return msg;
+}
+
+inline std::string EncodeProto(const google::protobuf::Message &msg) {
+    std::string out;
+    BOOST_REQUIRE(msg.SerializeToString(&out));
+    return out;
+}
+
+inline std::string BytesFill(uint8_t byte) {
+    return std::string(32, static_cast<char>(byte));
 }
 
 inline std::string BodyStr(const HttpResponse &r) {

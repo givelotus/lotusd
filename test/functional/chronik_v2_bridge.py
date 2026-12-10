@@ -4,6 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Legacy chains, v7 bridge spends and both Chronik projections retain coin kind."""
 
+import base64
 import json
 import urllib.request
 
@@ -27,9 +28,11 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
     requires = {"chronik"}
 
     def json_get(self, path):
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{chronik_port(0)}/v2/explorer/v1/{path}", timeout=10
-        ) as response:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{chronik_port(0)}/{path}",
+            headers={"Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as response:
             return json.load(response)
 
     def run_test(self):
@@ -109,29 +112,37 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
         assert txid in [t.txid[::-1].hex() for t in script_client.history().ok().txs]
         self.generate(node, 1)
         wire_id = bytes.fromhex(txid)[::-1].hex()
+        tip_b64 = base64.b64encode(
+            bytes.fromhex(node.getbestblockhash())[::-1]
+        ).decode("ascii")
         self.wait_until(
             lambda: (
                 (self.json_get("status").get("indexed_anchor") or {}).get("block_id")
-                == bytes.fromhex(node.getbestblockhash())[::-1].hex()
+                == tip_b64
             )
         )
         legacy_id = bytes.fromhex(tip["txid"])[::-1].hex()
         framed_record = self.json_get(
             f"outputs/{bytes.fromhex(framed_id)[::-1].hex()}/0"
-        )["data"]
+        )["output"]
         assert_equal(framed_record["is_legacy"], True)
         assert_equal(framed_record["branches"], [])
         assert_equal(framed_record["has_state"], False)
-        output = self.json_get(f"outputs/{legacy_id}/0")["data"]
+        output = self.json_get(f"outputs/{legacy_id}/0")["output"]
         assert_equal(output["is_legacy"], True)
-        assert_equal(output["legacy_script"], legacy_script.hex())
+        assert_equal(
+            output["legacy_script"],
+            base64.b64encode(legacy_script).decode("ascii"),
+        )
         assert_equal(output["branches"], [])
-        inputs = self.json_get(f"transactions/by-id/{legacy_id}/inputs")["data"][
+        inputs = self.json_get(f"explorer/transactions/by-id/{legacy_id}/inputs")[
             "items"
         ]
         assert_equal(inputs[0]["kind"], "legacy_spend")
-        assert_equal(inputs[0]["witness_count"], "0")
-        inputs = self.json_get(f"transactions/by-id/{wire_id}/inputs")["data"]["items"]
+        assert_equal(inputs[0]["witness_count"], 0)
+        inputs = self.json_get(f"explorer/transactions/by-id/{wire_id}/inputs")[
+            "items"
+        ]
         assert_equal(inputs[0]["kind"], "spend")
         assert_equal(inputs[0]["resolved_coin"]["output"]["is_legacy"], True)
         assert_equal(chronik.raw_tx(txid).ok().raw_tx, raw)

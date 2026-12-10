@@ -2,7 +2,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-# The /v2 and /v2/explorer/v1 JSON routes over the native V2 service.
+# The unified bare-root confirmed-index Protobuf/JSON routes over the native V2 service.
 if(CHRONIK_NATIVE_MDBX)
     list(APPEND CHRONIK_NATIVE_LOTUS_V2_SOURCES
         "${CHRONIK_NATIVE_LOTUS_V2_ROOT}/http/explorer_routes.cpp"

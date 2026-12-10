@@ -2,7 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// Port of the chronik-http/src/v2.rs tests, through the native router.
+// Tests for the bare-root confirmed-index routes (/status, /branches/utxos,
+// /branches/outputs, /outputs/:txid/:out_idx) and Protobuf/Proto3 JSON
+// content negotiation.
 
 #include <ext/lotus_v2/http/test/v2_http_test_util.h>
 #include <ext/lotus_v2/http/util.h>
@@ -13,8 +15,12 @@
 #include <thread>
 
 using chronik::native::Bytes;
+using chronik::native::CONTENT_TYPE_JSON;
+using chronik::native::CONTENT_TYPE_PROTOBUF;
+using chronik::native::HttpHeader;
 using chronik::native::HttpResponse;
 using chronik::native::Router;
+namespace proto = chronik::native::proto;
 using namespace chronik::native::lotus_v2;
 using namespace chronik::native::lotus_v2::http;
 using namespace chronik::native::lotus_v2::http::test;
@@ -71,20 +77,28 @@ struct Fixture : RouterFixture {
     }
 };
 
-std::string Request(size_t page, std::optional<std::string> cursor) {
-    return "{\"any_branch\":[\"" + HexFill(9) +
-           "\"],\"page_size\":" + std::to_string(page) +
-           ",\"cursor\":" + (cursor ? "\"" + *cursor + "\"" : "null") + "}";
+std::string MakeBranchReq(uint32_t page, std::optional<std::string> cursor) {
+    proto::BranchQueryRequest req;
+    req.add_any_branch(BytesFill(9));
+    req.set_page_size(page);
+    if (cursor) {
+        req.set_cursor(*cursor);
+    }
+    return EncodeProto(req);
 }
 
-HttpResponse Branches(const Router &r, const std::string &body,
-                      bool history) {
+HttpResponse Branches(const Router &r, const std::string &body, bool history,
+                      std::vector<HttpHeader> headers = {
+                          {"content-type", std::string(CONTENT_TYPE_PROTOBUF)}}) {
     return Call(r, "POST",
-                history ? "/v2/branches/outputs" : "/v2/branches/utxos", body);
+                history ? "/branches/outputs" : "/branches/utxos", body,
+                std::move(headers));
 }
 
-HttpResponse UtxoCall(const Router &r, const std::string &idx) {
-    return Call(r, "GET", "/v2/utxos/" + HexFill(4) + "/" + idx);
+HttpResponse OutputCall(const Router &r, const std::string &idx,
+                        std::vector<HttpHeader> headers = {}) {
+    return Call(r, "GET", "/outputs/" + HexFill(4) + "/" + idx, {},
+                std::move(headers));
 }
 
 } // namespace
@@ -94,13 +108,18 @@ BOOST_AUTO_TEST_SUITE(lotus_v2_http_tests)
 BOOST_AUTO_TEST_CASE(actual_db_output_paging_spends_reorg_and_stale_cursor) {
     Fixture f;
     const Router r = f.MakeRouter();
-    const JsonNode p = Value(Branches(r, Request(1, std::nullopt), true));
-    BOOST_CHECK_EQUAL(Len(At(p, "outputs")), 1u);
-    BOOST_CHECK_EQUAL(Str(At(p, "outputs", 0, "record", "value")),
-                      std::to_string(UINT64_MAX));
-    const std::string cursor = Str(At(p, "cursor"));
-    const JsonNode second = Value(Branches(r, Request(1, cursor), true));
-    BOOST_CHECK_EQUAL(Num(At(second, "outputs", 0, "record", "out_idx")), 1u);
+    const auto p =
+        DecodeProto<proto::BranchQueryResponse>(Branches(r, MakeBranchReq(1, std::nullopt), true));
+    BOOST_REQUIRE_EQUAL(p.items_size(), 1);
+    BOOST_CHECK_EQUAL(p.items(0).record().value(), UINT64_MAX);
+    BOOST_CHECK(!p.exhausted());
+    const std::string cursor = p.next_cursor();
+    BOOST_REQUIRE(!cursor.empty());
+
+    const auto second =
+        DecodeProto<proto::BranchQueryResponse>(Branches(r, MakeBranchReq(1, cursor), true));
+    BOOST_REQUIRE_EQUAL(second.items_size(), 1);
+    BOOST_CHECK_EQUAL(second.items(0).record().out_idx(), 1u);
 
     const OutPoint op{TxId{Fill(4)}, 0};
     f.state->db->db.Connect(CommittedBlock{
@@ -109,127 +128,180 @@ BOOST_AUTO_TEST_CASE(actual_db_output_paging_spends_reorg_and_stale_cursor) {
         {ConfirmedTx{Loc(B32(6), 1, 7), {}, {SpentInput{op, 0}}, Facts({op})}},
         FixtureHeader(kChild, kParent)});
     f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
-    BOOST_CHECK_EQUAL(Branches(r, Request(1, cursor), true).status, 409);
-    const JsonNode history = Value(Branches(r, Request(100, std::nullopt), true));
-    BOOST_CHECK(At(history, "outputs", 0, "record", "spend")->kind ==
-                JsonNode::Kind::Obj);
-    const JsonNode coins = Value(Branches(r, Request(100, std::nullopt), false));
-    BOOST_CHECK_EQUAL(Len(At(coins, "outputs")), 1u);
+    const HttpResponse stale = Branches(r, MakeBranchReq(1, cursor), true);
+    BOOST_CHECK_EQUAL(stale.status, 409);
+    BOOST_CHECK_EQUAL(DecodeProto<proto::LotusError>(stale).code(),
+                      "stale_cursor");
+
+    const auto history = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), true));
+    BOOST_REQUIRE_EQUAL(history.items_size(), 2);
+    BOOST_CHECK(history.items(0).record().has_spend());
+
+    const auto coins = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), false));
+    BOOST_CHECK_EQUAL(coins.items_size(), 1);
 
     f.state->db->db.Disconnect(kChild);
     f.state->node_anchor = FixedAnchor(Stamp(2, 3, kParent));
-    const JsonNode coins2 =
-        Value(Branches(r, Request(100, std::nullopt), false));
-    BOOST_CHECK_EQUAL(Len(At(coins2, "outputs")), 2u);
-    BOOST_CHECK(Bool(At(Value(Call(r, "GET", "/v2/status")), "ready")));
+    const auto coins2 = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), false));
+    BOOST_CHECK_EQUAL(coins2.items_size(), 2);
+
+    BOOST_CHECK(
+        DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+            .ready());
     f.state->node_anchor = FixedAnchor(Stamp(2, 1, kParent));
-    BOOST_CHECK(Bool(At(Value(Call(r, "GET", "/v2/status")), "ready")));
+    BOOST_CHECK(
+        DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+            .ready());
     f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
-    BOOST_CHECK(!Bool(At(Value(Call(r, "GET", "/v2/status")), "ready")));
+    BOOST_CHECK(
+        !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+             .ready());
+}
+
+BOOST_AUTO_TEST_CASE(content_negotiation_protobuf_default_and_proto3_json) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+
+    // Default (omitted Accept), Accept: */*, and Accept: application/x-protobuf -> binary Protobuf.
+    for (const std::vector<HttpHeader> &hdrs :
+         std::vector<std::vector<HttpHeader>>{
+             {},
+             {{"Accept", "*/*"}},
+             {{"Accept", "application/x-protobuf"}},
+             {{"Accept", "application/x-protobuf, application/json;q=0.9"}},
+         }) {
+        const HttpResponse resp = Call(r, "GET", "/status", {}, hdrs);
+        BOOST_REQUIRE_EQUAL(resp.status, 200);
+        BOOST_CHECK_EQUAL(resp.ContentType(), std::string(CONTENT_TYPE_PROTOBUF));
+        const auto st = DecodeProto<proto::LotusStatusResponse>(resp);
+        BOOST_CHECK(st.ready());
+        BOOST_CHECK_EQUAL(st.reason(), "ready");
+        BOOST_CHECK_EQUAL(st.generation(), 1u);
+        BOOST_CHECK_EQUAL(st.binding().chain_id(), BytesFill(1));
+    }
+
+    // Accept: application/json -> canonical Proto3 JSON.
+    const HttpResponse jresp =
+        Call(r, "GET", "/status", {}, {{"Accept", "application/json"}});
+    BOOST_REQUIRE_EQUAL(jresp.status, 200);
+    BOOST_CHECK_EQUAL(jresp.ContentType(), std::string(CONTENT_TYPE_JSON));
+    const JsonNode jv = Value(jresp);
+    BOOST_CHECK(Bool(At(jv, "ready")));
+    BOOST_CHECK_EQUAL(Str(At(jv, "reason")), "ready");
+    // preserve_proto_field_names = true (snake_case) and uint64 as decimal string.
+    BOOST_CHECK_EQUAL(Str(At(jv, "generation")), "1");
+    BOOST_CHECK_EQUAL(Str(At(jv, "limits", "request_bytes")), "32768");
+    BOOST_CHECK_EQUAL(Str(At(jv, "limits", "response_bytes")), "262144");
+    // always_print_fields_with_no_presence = true (false booleans present).
+    BOOST_CHECK(!Bool(At(jv, "capabilities", "accepted_pool")));
+
+    // POST accepts application/json body and returns application/json when requested.
+    proto::BranchQueryRequest pb_req;
+    pb_req.add_any_branch(BytesFill(9));
+    pb_req.set_page_size(1);
+    std::string req_json;
+    BOOST_REQUIRE(chronik::native::SerializeMessage(
+        pb_req, chronik::native::WireFormat::Json, req_json));
+    const HttpResponse post_json = Branches(
+        r, req_json, false,
+        {{"Content-Type", "application/json"}, {"Accept", "application/json"}});
+    BOOST_REQUIRE_EQUAL(post_json.status, 200);
+    BOOST_CHECK_EQUAL(post_json.ContentType(), std::string(CONTENT_TYPE_JSON));
+    const JsonNode pj = Value(post_json);
+    BOOST_CHECK_EQUAL(Len(At(pj, "items")), 1u);
+    BOOST_CHECK_EQUAL(Str(At(pj, "items", 0, "record", "value")),
+                      std::to_string(UINT64_MAX));
 }
 
 BOOST_AUTO_TEST_CASE(rejects_malformed_unknown_and_caps_before_queries) {
     Fixture f;
     const Router r = f.MakeRouter();
+    const std::vector<HttpHeader> json_hdrs{
+        {"Content-Type", "application/json"}};
     for (const std::string s :
-         {"{", "{\"unknown\":1}", "{\"any_branch\":[\"zz\"]}",
+         {"{", "{\"unknown\":1}", "{\"any_branch\":[\"!!!\"]}",
           "{\"page_size\":101}",
-          "{\"positions\":[{\"position\":256,\"roots\":[]}]}",
+          "{\"positions\":[{\"position\":16,\"roots\":[]}]}",
           "{\"cursor\":\"00\"}"}) {
-        BOOST_CHECK_MESSAGE(Branches(r, s, true).status == 400, s);
+        const HttpResponse resp = Branches(r, s, true, json_hdrs);
+        BOOST_CHECK_MESSAGE(resp.status == 400, s);
+        BOOST_CHECK_EQUAL(resp.ContentType(), std::string(CONTENT_TYPE_PROTOBUF));
     }
-    const HttpResponse big = Branches(r, std::string(32 * 1024 + 1, ' '), true);
+    const HttpResponse big =
+        Branches(r, std::string(32 * 1024 + 1, ' '), true, json_hdrs);
     BOOST_CHECK_EQUAL(big.status, 413);
-    BOOST_CHECK_EQUAL(BodyStr(big), "{\"error\":\"request_limit\"}");
-    BOOST_CHECK_EQUAL(UtxoCall(r, "4294967296").status, 400);
-    BOOST_CHECK_EQUAL(UtxoCall(r, "0").status, 200);
+    BOOST_CHECK_EQUAL(DecodeProto<proto::LotusError>(big).code(),
+                      "request_limit");
+    BOOST_CHECK_EQUAL(OutputCall(r, "4294967296").status, 400);
+    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 200);
 }
 
 BOOST_AUTO_TEST_CASE(error_codes_and_canonical_outpoints) {
     Fixture f;
     const Router r = f.MakeRouter();
-    auto code = [&](const HttpResponse &resp) {
-        return BodyStr(resp);
+    const std::vector<HttpHeader> json_hdrs{
+        {"Content-Type", "application/json"}};
+    auto code = [](const HttpResponse &resp) {
+        return DecodeProto<proto::LotusError>(resp).code();
     };
-    BOOST_CHECK_EQUAL(code(Branches(r, "{\"any_branch\":[\"zz\"]}", true)),
-                      "{\"error\":\"invalid_hex\"}");
-    BOOST_CHECK_EQUAL(code(Branches(r, "{\"page_size\":0}", true)),
-                      "{\"error\":\"invalid_limits\"}");
-    BOOST_CHECK_EQUAL(code(Branches(r, "{\"include_burn\":true}", false)),
-                      "{\"error\":\"invalid_limits\"}");
-    BOOST_CHECK_EQUAL(code(Branches(r, "{\"cursor\":\"00\"}", true)),
-                      "{\"error\":\"invalid_cursor\"}");
-    BOOST_CHECK_EQUAL(code(Branches(r, "{\"page_size\":1.0}", true)),
-                      "{\"error\":\"invalid_request\"}");
-    // Uppercase hex is accepted by v2.rs (not by the explorer).
-    const std::string upper = "{\"any_branch\":[\"" +
-                              std::string(64, 'F') + "\"]}";
-    BOOST_CHECK_EQUAL(Branches(r, upper, true).status, 200);
-    // Struct sequences are serde-valid requests.
     BOOST_CHECK_EQUAL(
-        Branches(r, "[[\"" + HexFill(9) + "\"],[],null,100,false]", true)
-            .status,
-        200);
+        code(Branches(r, "{\"page_size\":0}", true, json_hdrs)),
+        "invalid_limits");
+    BOOST_CHECK_EQUAL(
+        code(Branches(r, "{\"include_burn\":true}", false, json_hdrs)),
+        "invalid_request");
+    BOOST_CHECK_EQUAL(
+        code(Branches(r, "{\"cursor\":\"00\"}", true, json_hdrs)),
+        "invalid_cursor");
+    // Unsupported Content-Type is rejected.
+    BOOST_CHECK_EQUAL(
+        Branches(r, "{}", true, {{"Content-Type", "text/plain"}}).status, 400);
     for (const char *idx : {"+0", "00", "-0", "1x"}) {
-        BOOST_CHECK_EQUAL(code(UtxoCall(r, idx)),
-                          "{\"error\":\"invalid_outpoint\"}");
+        BOOST_CHECK_EQUAL(OutputCall(r, idx).status, 400);
     }
-    const HttpResponse missing = UtxoCall(r, "7");
+    const HttpResponse missing = OutputCall(r, "7");
     BOOST_CHECK_EQUAL(missing.status, 404);
-    BOOST_CHECK_EQUAL(code(missing), "{\"error\":\"utxo_not_found\"}");
-    BOOST_CHECK_EQUAL(missing.ContentType(), "application/json");
-    BOOST_CHECK(!missing.Header("cache-control"));
+    const auto err = DecodeProto<proto::LotusError>(missing);
+    BOOST_CHECK_EQUAL(err.code(), "not_in_covered_chain");
+    BOOST_CHECK(err.has_snapshot());
+    BOOST_CHECK(err.has_coverage());
+    BOOST_REQUIRE(missing.Header("cache-control"));
+    BOOST_CHECK_EQUAL(*missing.Header("cache-control"), "no-store");
 }
 
-BOOST_AUTO_TEST_CASE(router_uses_versioned_routes_without_network) {
+BOOST_AUTO_TEST_CASE(no_legacy_v2_routes_and_method_checks) {
     Fixture f;
     const Router r = f.MakeRouter();
-    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/status").status, 200);
-    BOOST_CHECK_EQUAL(UtxoCall(r, "0").status, 200);
-    BOOST_CHECK_EQUAL(
-        Len(At(Value(Branches(r, Request(100, std::nullopt), true)),
-               "outputs")),
-        2u);
-    // Exact serde_json bytes: sorted keys, decimal strings for heights.
-    const std::string snapshot =
-        "{\"chain_id\":\"" + HexFill(1) + "\",\"height\":\"0\"," +
-        "\"profile_id\":\"" + HexFill(3) + "\",\"tip\":\"" + HexFill(2) +
-        "\"}";
-    BOOST_CHECK_EQUAL(BodyStr(Call(r, "GET", "/v2/status")),
-                      "{\"confirmed_only\":true,\"generation\":\"1\","
-                      "\"pool_indexed\":false,\"ready\":true,\"snapshot\":" +
-                          snapshot + ",\"version\":2}");
-    const std::string location =
-        "{\"block_id\":\"" + HexFill(2) + "\",\"height\":\"0\",\"tx_index\":0,"
-        "\"txhash\":\"" + HexFill(5) + "\",\"txid\":\"" + HexFill(4) + "\"}";
-    BOOST_CHECK_EQUAL(
-        BodyStr(UtxoCall(r, "1")),
-        "{\"confirmed_only\":true,\"generation\":\"1\",\"record\":{"
-        "\"branches\":[\"" + HexFill(9) + "\"],\"creation\":" + location +
-            ",\"flags\":0,\"out_idx\":1,\"paths\":[[0]],\"spend\":null,"
-            "\"token_id\":\"" + HexFill(0) + "\",\"txid\":\"" + HexFill(4) +
-            "\",\"value\":\"18446744073709551615\"},\"snapshot\":" + snapshot +
-            ",\"version\":2}");
-    // Methods and fallbacks of the shared router.
-    BOOST_CHECK_EQUAL(Call(r, "POST", "/v2/status").status, 405);
-    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/branches/utxos").status, 405);
+    // Legacy prefixes must not exist.
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/status").status, 404);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/explorer/v1/status").status, 404);
+    BOOST_CHECK_EQUAL(Call(r, "POST", "/v2/branches/utxos").status, 404);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/utxos/" + HexFill(4) + "/0").status,
+                      404);
+    // Unified bare-root routes work and enforce HTTP methods.
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/status").status, 200);
+    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 200);
+    BOOST_CHECK_EQUAL(Call(r, "POST", "/status").status, 405);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/branches/utxos").status, 405);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/branches/outputs").status, 405);
 }
 
 BOOST_AUTO_TEST_CASE(readiness_fences_unknown_recovery_behind_and_aba) {
     Fixture f;
     const Router r = f.MakeRouter();
     f.state->node_anchor = nullptr;
-    BOOST_CHECK_EQUAL(Branches(r, Request(100, std::nullopt), true).status, 503);
+    BOOST_CHECK_EQUAL(Branches(r, MakeBranchReq(100, std::nullopt), true).status,
+                      503);
     for (const std::optional<Anchor> &anchor :
          {std::optional<Anchor>(), std::optional<Anchor>(kChild)}) {
         f.state->node_anchor = FixedAnchor(Stamp(2, 2, anchor));
-        BOOST_CHECK_EQUAL(Branches(r, Request(100, std::nullopt), false).status,
-                          503);
-        BOOST_CHECK_EQUAL(UtxoCall(r, "0").status, 503);
+        BOOST_CHECK_EQUAL(
+            Branches(r, MakeBranchReq(100, std::nullopt), false).status, 503);
+        BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 503);
     }
-    // The third observation occurs after result construction/encoding.
-    // Changing generation while retaining the same anchor models an ABA or
-    // recovery boundary that bare anchor comparison cannot detect.
     for (const bool point_lookup : {false, true}) {
         for (const std::optional<Anchor> &changed :
              {std::optional<Anchor>(kParent), std::optional<Anchor>(kChild),
@@ -241,13 +313,15 @@ BOOST_AUTO_TEST_CASE(readiness_fences_unknown_recovery_behind_and_aba) {
                              is_changed ? changed : kParent);
             };
             const HttpResponse result =
-                point_lookup ? UtxoCall(r, "0")
-                             : Branches(r, Request(100, std::nullopt), true);
+                point_lookup
+                    ? OutputCall(r, "0")
+                    : Branches(r, MakeBranchReq(100, std::nullopt), true);
             BOOST_CHECK_EQUAL(result.status, 503);
         }
     }
     f.state->node_anchor = FixedAnchor(Stamp(2, 6, kParent));
-    BOOST_CHECK_EQUAL(Branches(r, Request(100, std::nullopt), true).status, 200);
+    BOOST_CHECK_EQUAL(Branches(r, MakeBranchReq(100, std::nullopt), true).status,
+                      200);
 }
 
 BOOST_AUTO_TEST_CASE(held_database_returns_503_on_all_routes_without_waiting) {
@@ -261,19 +335,18 @@ BOOST_AUTO_TEST_CASE(held_database_returns_503_on_all_routes_without_waiting) {
         std::unique_lock<std::mutex> lk(m);
         locked = true;
         cv.notify_all();
-        // Bounded fallback allows a regression to fail instead of hanging.
         cv.wait_for(lk, std::chrono::seconds(5), [&] { return release; });
     });
     {
         std::unique_lock<std::mutex> lk(m);
         cv.wait(lk, [&] { return locked; });
     }
-    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/status").status, 503);
-    BOOST_CHECK_EQUAL(UtxoCall(r, "0").status, 503);
-    BOOST_CHECK_EQUAL(Branches(r, Request(100, std::nullopt), false).status,
-                      503);
-    BOOST_CHECK_EQUAL(Branches(r, Request(100, std::nullopt), true).status, 503);
-    // The owner has not released the DB: every response was immediate.
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/status").status, 503);
+    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 503);
+    BOOST_CHECK_EQUAL(
+        Branches(r, MakeBranchReq(100, std::nullopt), false).status, 503);
+    BOOST_CHECK_EQUAL(
+        Branches(r, MakeBranchReq(100, std::nullopt), true).status, 503);
     {
         std::lock_guard<std::mutex> lk(m);
         BOOST_CHECK(!release);
@@ -283,49 +356,19 @@ BOOST_AUTO_TEST_CASE(held_database_returns_503_on_all_routes_without_waiting) {
     owner.join();
 }
 
-BOOST_AUTO_TEST_CASE(cursor_fixed_encoding_and_binding) {
-    Fixture f;
-    const Router r = f.MakeRouter();
-    const std::string cursor =
-        Str(At(Value(Branches(r, Request(1, std::nullopt), true)), "cursor"));
-    BOOST_REQUIRE_EQUAL(cursor.size(), 348u);
-    // version 01, chain, profile, tip, height LE, digest, present byte 01.
-    BOOST_CHECK_EQUAL(cursor.substr(0, 2), "01");
-    BOOST_CHECK_EQUAL(cursor.substr(2, 64), HexFill(1));
-    BOOST_CHECK_EQUAL(cursor.substr(66, 64), HexFill(3));
-    BOOST_CHECK_EQUAL(cursor.substr(130, 64), HexFill(2));
-    BOOST_CHECK_EQUAL(cursor.substr(194, 16), "0000000000000000");
-    BOOST_CHECK_EQUAL(cursor.substr(274, 2), "01");
-    BOOST_CHECK_EQUAL(cursor.substr(276, 64), HexFill(4));
-    BOOST_CHECK_EQUAL(cursor.substr(340, 8), "00000000");
-    // Uppercase cursors decode too; a bad presence byte or nonzero padding
-    // after an absent key is malformed.
-    std::string upper = cursor;
-    for (char &c : upper) {
-        c = char(std::toupper(c));
-    }
-    BOOST_CHECK_EQUAL(Branches(r, Request(1, upper), true).status, 200);
-    std::string bad = cursor;
-    bad.replace(274, 2, "02");
-    BOOST_CHECK_EQUAL(BodyStr(Branches(r, Request(1, bad), true)),
-                      "{\"error\":\"invalid_cursor\"}");
-    bad.replace(274, 2, "00");
-    BOOST_CHECK_EQUAL(BodyStr(Branches(r, Request(1, bad), true)),
-                      "{\"error\":\"invalid_cursor\"}");
-}
-
 BOOST_AUTO_TEST_CASE(closed_service_is_unavailable) {
     Fixture f;
     const Router r = f.MakeRouter();
     *f.open = false;
     for (const HttpResponse &resp :
-         {Call(r, "GET", "/v2/status"), UtxoCall(r, "0"),
-          Branches(r, Request(1, std::nullopt), true)}) {
+         {Call(r, "GET", "/status"), OutputCall(r, "0"),
+          Branches(r, MakeBranchReq(1, std::nullopt), true)}) {
         BOOST_CHECK_EQUAL(resp.status, 503);
-        BOOST_CHECK_EQUAL(BodyStr(resp), "{\"error\":\"index_unavailable\"}");
+        BOOST_CHECK_EQUAL(DecodeProto<proto::LotusError>(resp).code(),
+                          "index_unavailable");
     }
     // Request validation still precedes the service.
-    BOOST_CHECK_EQUAL(UtxoCall(r, "x").status, 400);
+    BOOST_CHECK_EQUAL(OutputCall(r, "x").status, 400);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

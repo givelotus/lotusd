@@ -200,43 +200,69 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_lifecycle, TestChain100Setup) {
     ext.Close();
 }
 
-// The extension serves /v2 and /v2/explorer/v1 over its current service.
+// The extension serves the unified bare-root confirmed-index routes over its
+// current service (Protobuf default + canonical Proto3 JSON on Accept).
 BOOST_FIXTURE_TEST_CASE(test_v2_service_routes, TestChain100Setup) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
     const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
     cn::abc::AbcV2ServiceExtension ext(m_node, host);
     cn::Router router;
     ext.RegisterRoutes(router);
-    auto get = [&](const std::string &path) {
+    auto get = [&](const std::string &path,
+                   std::vector<cn::HttpHeader> headers = {}) {
         cn::HttpRequest req;
         req.method = "GET";
         req.path = path;
+        req.headers = std::move(headers);
         return router.Handle(req);
     };
     auto body = [](const cn::HttpResponse &r) {
         return std::string(r.body.begin(), r.body.end());
     };
+    // Legacy prefixes are absent.
+    BOOST_CHECK_EQUAL(get("/v2/status").status, 404);
+    BOOST_CHECK_EQUAL(get("/v2/explorer/v1/status").status, 404);
     // Not opened yet: unavailable.
-    BOOST_CHECK_EQUAL(get("/v2/status").status, 503);
-    BOOST_CHECK_EQUAL(get("/v2/explorer/v1/status").status, 503);
+    BOOST_CHECK_EQUAL(get("/status").status, 503);
 
     ext.Open(m_path_root / "indexes", /*wipe=*/false);
     ext.Resync();
     const CBlockIndex &tip = Tip(chainman);
-    const cn::HttpResponse status = get("/v2/status");
+
+    // Default binary Protobuf.
+    const cn::HttpResponse status = get("/status");
     BOOST_CHECK_EQUAL(status.status, 200);
-    BOOST_CHECK(body(status).find("\"ready\":true") != std::string::npos);
+    BOOST_CHECK_EQUAL(status.ContentType(),
+                      std::string(cn::CONTENT_TYPE_PROTOBUF));
+    cn::proto::LotusStatusResponse status_pb;
+    BOOST_REQUIRE(status_pb.ParseFromArray(status.body.data(),
+                                           int(status.body.size())));
+    BOOST_CHECK(status_pb.ready());
+    BOOST_CHECK_EQUAL(status_pb.reason(), "ready");
+
     const cn::HttpResponse block =
-        get("/v2/explorer/v1/blocks/by-height/" + std::to_string(tip.nHeight));
+        get("/explorer/blocks/by-height/" + std::to_string(tip.nHeight));
     BOOST_CHECK_EQUAL(block.status, 200);
-    BOOST_CHECK(body(block).find("\"height\":\"100\"") != std::string::npos);
-    BOOST_CHECK(body(block).find("\"tx_count\":\"1\"") != std::string::npos);
-    const std::string explorer_status = body(get("/v2/explorer/v1/status"));
-    BOOST_CHECK(explorer_status.find("\"reason\":\"ready\"") !=
+    BOOST_CHECK_EQUAL(block.ContentType(),
+                      std::string(cn::CONTENT_TYPE_PROTOBUF));
+    cn::proto::LotusBlockResponse block_pb;
+    BOOST_REQUIRE(
+        block_pb.ParseFromArray(block.body.data(), int(block.body.size())));
+    BOOST_CHECK_EQUAL(block_pb.block().summary().height(), 100u);
+    BOOST_CHECK_EQUAL(block_pb.block().summary().tx_count(), 1u);
+
+    // Canonical Proto3 JSON via Accept: application/json.
+    const cn::HttpResponse status_json =
+        get("/status", {{"Accept", "application/json"}});
+    BOOST_CHECK_EQUAL(status_json.status, 200);
+    BOOST_CHECK_EQUAL(status_json.ContentType(),
+                      std::string(cn::CONTENT_TYPE_JSON));
+    BOOST_CHECK(body(status_json).find("\"ready\":true") != std::string::npos);
+    BOOST_CHECK(body(status_json).find("\"reason\":\"ready\"") !=
                 std::string::npos);
 
     ext.Close();
-    BOOST_CHECK_EQUAL(get("/v2/status").status, 503);
+    BOOST_CHECK_EQUAL(get("/status").status, 503);
 }
 
 BOOST_FIXTURE_TEST_CASE(test_v2_decode_raw_tx, TestChain100Setup) {

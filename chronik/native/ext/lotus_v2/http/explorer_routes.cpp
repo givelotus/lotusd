@@ -2,20 +2,24 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// Port of chronik-http/src/v2_explorer.rs: explorer schema 1 over the single
-// V2 owner. Requests are parsed and bounded before any storage observation;
-// every success is fenced by the authoritative node observation and carries
-// a restart-safe snapshot token. Errors are explicit JSON envelopes.
+// Unified bare-root confirmed Lotus index HTTP API (Protobuf + canonical
+// Proto3 JSON). Requests are parsed and bounded before any storage
+// observation; every success is fenced by the authoritative node observation
+// and carries a restart-safe snapshot token. Errors use the canonical
+// LotusError protobuf envelope.
 
-#include <ext/lotus_v2/http/util.h>
-#include <ext/lotus_v2/http/v2_http.h>
+#include <chronik/native/proto.h>
 
 #include <ext/lotus_v2/db/asset.h>
 #include <ext/lotus_v2/db/branch.h>
+#include <ext/lotus_v2/http/util.h>
+#include <ext/lotus_v2/http/v2_http.h>
 #include <ext/lotus_v2/query/explorer.h>
 #include <ext/lotus_v2/service/service.h>
 
+#include <algorithm>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <span>
 
@@ -27,14 +31,13 @@ using namespace detail;
 namespace qb = query_branches;
 
 constexpr size_t REQUEST_CAP = 32768;
-constexpr size_t JSON_CAP = 262144;
+constexpr size_t RESPONSE_CAP = 262144;
 constexpr size_t TOKEN_CAP = 2048;
-constexpr size_t ITEM_CAP = JSON_CAP - 8192;
-constexpr std::string_view PREFIX = "/v2/explorer/v1";
+constexpr size_t ITEM_CAP = RESPONSE_CAP - 8192;
 
 using Params = std::map<std::string, std::string>;
 
-/** v2_explorer.rs Error(StatusCode, code); thrown, never a std::exception. */
+/** Route error (HTTP status + machine-readable code); thrown, never std::exception. */
 struct Error {
     int status;
     const char *code;
@@ -55,29 +58,6 @@ template <typename F> auto Db(F &&f) -> decltype(f()) {
     } catch (const std::exception &) {
         throw Unavailable();
     }
-}
-
-/** serde_json::to_writer into a capped buffer. */
-std::string Encode(const Json &value, size_t cap) {
-    std::string bytes = value.Dump();
-    if (bytes.size() > cap) {
-        throw RecordLimit();
-    }
-    return bytes;
-}
-
-HttpResponse Response(int status, const Json &value) {
-    std::string bytes = value.Dump();
-    if (bytes.size() > JSON_CAP) {
-        return JsonResponse(
-            413,
-            "{\"api_version\":\"1\",\"error\":{\"code\":\"record_limit\","
-            "\"meaning\":\"The complete record exceeds the response "
-            "limit\"},"
-            "\"snapshot\":null,\"coverage\":null}",
-            /*no_store=*/true);
-    }
-    return JsonResponse(status, std::move(bytes), /*no_store=*/true);
 }
 
 std::string_view Meaning(std::string_view code) {
@@ -112,6 +92,60 @@ std::string_view Meaning(std::string_view code) {
     return "Malformed or unsupported request";
 }
 
+std::string BytesStr(const uint8_t *data, size_t len) {
+    return std::string(reinterpret_cast<const char *>(data), len);
+}
+
+template <typename C> std::string BytesStr(const C &c) {
+    return BytesStr(reinterpret_cast<const uint8_t *>(c.data()), c.size());
+}
+
+std::string EncodeMessage(const google::protobuf::Message &msg,
+                          WireFormat format, size_t cap) {
+    std::string bytes;
+    if (!SerializeMessage(msg, format, bytes)) {
+        throw Unavailable();
+    }
+    if (bytes.size() > cap) {
+        throw RecordLimit();
+    }
+    return bytes;
+}
+
+HttpResponse WireResponse(int status, std::string bytes, WireFormat format) {
+    HttpResponse resp;
+    resp.status = status;
+    resp.body.assign(bytes.begin(), bytes.end());
+    resp.headers.emplace_back(
+        "content-type",
+        std::string(format == WireFormat::Json ? CONTENT_TYPE_JSON
+                                               : CONTENT_TYPE_PROTOBUF));
+    resp.headers.emplace_back("cache-control", "no-store");
+    return resp;
+}
+
+HttpResponse Response(int status, const google::protobuf::Message &msg,
+                      WireFormat format) {
+    std::string bytes;
+    if (!SerializeMessage(msg, format, bytes)) {
+        proto::LotusError err;
+        err.set_code("index_unavailable");
+        err.set_message(std::string(Meaning("index_unavailable")));
+        std::string fallback;
+        SerializeMessage(err, format, fallback);
+        return WireResponse(503, std::move(fallback), format);
+    }
+    if (bytes.size() > RESPONSE_CAP) {
+        proto::LotusError err;
+        err.set_code("record_limit");
+        err.set_message(std::string(Meaning("record_limit")));
+        std::string err_bytes;
+        SerializeMessage(err, format, err_bytes);
+        return WireResponse(413, std::move(err_bytes), format);
+    }
+    return WireResponse(status, std::move(bytes), format);
+}
+
 /** Lowercase-only 64-digit hash. */
 Hash32 ParseHash(std::string_view s) {
     if (s.size() != 64 || !IsLowerHex(s)) {
@@ -121,6 +155,15 @@ Hash32 ParseHash(std::string_view s) {
     for (size_t i = 0; i < 32; ++i) {
         h.b[i] = uint8_t(HexDigit(s[2 * i]) * 16 + HexDigit(s[2 * i + 1]));
     }
+    return h;
+}
+
+Hash32 ParseHashBytes(const std::string &s) {
+    if (s.size() != 32) {
+        throw Invalid();
+    }
+    Hash32 h;
+    std::copy_n(reinterpret_cast<const uint8_t *>(s.data()), 32, h.b.begin());
     return h;
 }
 
@@ -170,9 +213,9 @@ Params Query(const HttpRequest &req) {
     return result;
 }
 
-Json AnchorJson(const Anchor &a) {
-    return Json::Object({{"block_id", Hex(a.block_id)},
-                         {"height", std::to_string(a.height)}});
+void FillAnchor(const Anchor &a, proto::LotusAnchor *out) {
+    out->set_block_id(BytesStr(a.block_id));
+    out->set_height(a.height);
 }
 
 struct Context {
@@ -181,21 +224,23 @@ struct Context {
     Binding binding;
     Anchor anchor;
 
-    Json Snapshot() const {
-        return Json::Object({{"chain_id", Hex(binding.chain_id)},
-                             {"genesis", Hex(binding.genesis)},
-                             {"profile_id", Hex(binding.profile)},
-                             {"tip", Hex(anchor.block_id)},
-                             {"height", std::to_string(anchor.height)},
-                             {"service_epoch", Hex(epoch)},
-                             {"generation", std::to_string(stamp.generation)}});
+    void FillSnapshot(proto::LotusSnapshot *out) const {
+        out->set_chain_id(BytesStr(binding.chain_id));
+        out->set_genesis(BytesStr(binding.genesis));
+        out->set_profile_id(BytesStr(binding.profile));
+        out->set_tip(BytesStr(anchor.block_id));
+        out->set_height(anchor.height);
+        out->set_service_epoch(BytesStr(epoch));
+        out->set_generation(stamp.generation);
     }
-    Json Coverage() const {
-        return Json::Object({{"from_height", "0"},
-                             {"through_height", std::to_string(anchor.height)},
-                             {"complete", true},
-                             {"scope", "canonical_confirmed"}});
+
+    void FillCoverage(proto::LotusCoverage *out) const {
+        out->set_from_height(0);
+        out->set_through_height(anchor.height);
+        out->set_complete(true);
+        out->set_scope("canonical_confirmed");
     }
+
     std::string Token() const {
         Bytes b{1};
         b.insert(b.end(), epoch.begin(), epoch.end());
@@ -211,6 +256,7 @@ struct Context {
         }
         return Hex(b);
     }
+
     void CheckToken(std::string_view s) const {
         if (s.size() != 322 || !IsLowerHex(s)) {
             throw Invalid();
@@ -219,35 +265,35 @@ struct Context {
             throw Error{409, "stale_snapshot"};
         }
     }
-    Json Envelope(Json data) const {
-        return Json::Object({{"api_version", "1"},
-                             {"snapshot_token", Token()},
-                             {"snapshot", Snapshot()},
-                             {"coverage", Coverage()},
-                             {"data", std::move(data)}});
+
+    template <typename RespT> void FillEnvelope(RespT &resp) const {
+        resp.set_snapshot_token(Token());
+        FillSnapshot(resp.mutable_snapshot());
+        FillCoverage(resp.mutable_coverage());
     }
-    std::string Confirmations(uint64_t height) const {
+
+    uint64_t Confirmations(uint64_t height) const {
         if (height > anchor.height || anchor.height - height == UINT64_MAX) {
             throw Unavailable();
         }
-        return std::to_string(anchor.height - height + 1);
+        return anchor.height - height + 1;
     }
 };
 
-HttpResponse Failure(const Error &e, const Context *context) {
-    return Response(
-        e.status,
-        Json::Object(
-            {{"api_version", "1"},
-             {"error", Json::Object({{"code", e.code},
-                                     {"meaning", Meaning(e.code)}})},
-             {"snapshot", context ? context->Snapshot() : Json()},
-             {"coverage", context ? context->Coverage() : Json()}}));
+HttpResponse Failure(const Error &e, const Context *context,
+                     WireFormat format) {
+    proto::LotusError err;
+    err.set_code(e.code);
+    err.set_message(std::string(Meaning(e.code)));
+    if (context) {
+        context->FillSnapshot(err.mutable_snapshot());
+        context->FillCoverage(err.mutable_coverage());
+    }
+    return Response(e.status, err, format);
 }
 
 // ---- cursors ----
 
-/** Cursor fields in declaration order (derived Serialize). */
 struct Cursor {
     uint64_t version = 0;
     std::string token;
@@ -272,7 +318,7 @@ void WriteParams(const Params &params, std::string &out) {
     out += '}';
 }
 
-std::string CapJson(std::string bytes, size_t cap) {
+std::string CapString(std::string bytes, size_t cap) {
     if (bytes.size() > cap) {
         throw RecordLimit();
     }
@@ -288,7 +334,7 @@ std::string FilterDigest(const std::string &route, const Params &params,
     json += ',';
     WriteParams(params, json);
     json += ']';
-    const std::string bytes = CapJson(std::move(json), TOKEN_CAP / 2);
+    const std::string bytes = CapString(std::move(json), TOKEN_CAP / 2);
     uint8_t digest[32];
     sha256(ByteView(reinterpret_cast<const uint8_t *>(bytes.data()),
                     bytes.size()),
@@ -309,7 +355,7 @@ std::string CursorEncode(const Cursor &c) {
     json += ",\"last\":";
     WriteJsonString(c.last, json);
     json += '}';
-    const std::string bytes = CapJson(std::move(json), TOKEN_CAP / 2);
+    const std::string bytes = CapString(std::move(json), TOKEN_CAP / 2);
     return Hex(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
 }
 
@@ -392,8 +438,8 @@ struct Request {
             params_.erase(it);
             context.CheckToken(token);
         }
-        if (route_.starts_with("/assets/") && route_.ends_with("/outputs") &&
-            !params_.count("cursor")) {
+        if (route_.starts_with("/explorer/assets/") &&
+            route_.ends_with("/outputs") && !params_.count("cursor")) {
             params_.emplace("view", "history");
         }
         std::optional<Cursor> continuation;
@@ -488,8 +534,8 @@ uint64_t ReadBigEndian(const Bytes &b) {
     return v;
 }
 
-struct Page {
-    std::vector<Json> items;
+template <typename ItemT> struct Page {
+    std::vector<ItemT> items;
     size_t bytes = 0;
     std::optional<Bytes> last;
     bool exhausted = false;
@@ -502,12 +548,13 @@ struct Page {
         }
         ++reads;
     }
-    bool Push(Bytes key, Json value) {
+
+    bool Push(Bytes key, ItemT value, WireFormat format) {
         if (examined >= 1024) {
             return false;
         }
         ++examined;
-        const size_t n = Encode(value, ITEM_CAP).size();
+        const size_t n = EncodeMessage(value, format, ITEM_CAP).size();
         if (n > ITEM_CAP - std::min(bytes, ITEM_CAP)) {
             if (items.empty()) {
                 throw RecordLimit();
@@ -519,96 +566,97 @@ struct Page {
         last = std::move(key);
         return true;
     }
-    Json Finish(const Request &r, const Context &c,
-                const qb::Sha256Fn &sha256) {
-        Json next;
+
+    template <typename RespT>
+    std::unique_ptr<RespT> Finish(const Request &r, const Context &c,
+                                  const qb::Sha256Fn &sha256) {
+        auto resp = std::make_unique<RespT>();
+        c.FillEnvelope(*resp);
+        for (ItemT &item : items) {
+            *resp->add_items() = std::move(item);
+        }
+        resp->set_exhausted(exhausted);
         if (!exhausted) {
             const std::optional<Bytes> &key = last ? last : r.last;
             if (!key) {
                 throw Unavailable();
             }
-            next = Json(r.Continuation(c, *key, sha256));
+            resp->set_next_cursor(r.Continuation(c, *key, sha256));
         }
-        return Json::Object({{"items", Json::Array(std::move(items))},
-                             {"next_cursor", std::move(next)},
-                             {"exhausted", exhausted}});
+        return resp;
     }
 };
 
-Json Location(const TxLocation &l) {
-    return Json::Object({{"block_id", Hex(l.block_id.b)},
-                         {"height", std::to_string(l.height)},
-                         {"tx_index", std::to_string(l.tx_index)},
-                         {"txid", Hex(l.txid.hash.b)},
-                         {"txhash", Hex(l.txhash.hash.b)}});
+// ---- Protobuf builders ----
+
+void FillLocation(const TxLocation &l, proto::LotusTxLocation *out) {
+    out->set_block_id(BytesStr(l.block_id.b));
+    out->set_height(l.height);
+    out->set_tx_index(l.tx_index);
+    out->set_txid(BytesStr(l.txid.hash.b));
+    out->set_txhash(BytesStr(l.txhash.hash.b));
 }
 
-Json OutputFields(const Output &out) {
+void FillOutputFields(const Output &out, proto::LotusOutputRecord *pb) {
     if (out.legacy_script) {
-        return Json::Object({{"is_legacy", true},
-                             {"value", std::to_string(out.value)},
-                             {"legacy_script", Hex(*out.legacy_script)},
-                             {"branches", Json::Array()},
-                             {"paths", Json::Array()},
-                             {"is_burn", out.IsBurn()},
-                             {"has_token", false},
-                             {"has_state", false}});
+        pb->set_is_legacy(true);
+        pb->set_value(out.value);
+        pb->set_legacy_script(BytesStr(*out.legacy_script));
+        pb->set_is_burn(out.IsBurn());
+        pb->set_has_token(false);
+        pb->set_has_state(false);
+        return;
     }
-    Json branches = Json::Array();
+    pb->set_flags(out.flags);
+    pb->set_value(out.value);
+    pb->set_has_token(out.HasToken());
+    pb->set_token_id(BytesStr(out.token_id.b));
+    pb->set_is_burn(out.IsBurn());
+    pb->set_has_state(out.HasState());
+    pb->set_state_root(BytesStr(out.state_root.b));
     for (const Hash32 &h : out.branches) {
-        branches.Push(Hex(h.b));
+        pb->add_branches(BytesStr(h.b));
     }
-    Json paths = Json::Array();
     for (const auto &path : out.paths) {
-        Json p = Json::Array();
+        auto *p = pb->add_paths();
         for (const uint8_t idx : path) {
-            p.Push(std::to_string(idx));
+            p->add_indices(idx);
         }
-        paths.Push(std::move(p));
     }
-    return Json::Object({{"flags", std::to_string(out.flags)},
-                         {"value", std::to_string(out.value)},
-                         {"has_token", out.HasToken()},
-                         {"token_id", Hex(out.token_id.b)},
-                         {"is_burn", out.IsBurn()},
-                         {"has_state", out.HasState()},
-                         {"state_root", Hex(out.state_root.b)},
-                         {"branches", std::move(branches)},
-                         {"paths", std::move(paths)}});
 }
 
-Json Record(const OutputRecord &r) {
-    Json v = OutputFields(r.output);
-    v.Set("txid", Hex(r.outpoint.txid.hash.b));
-    v.Set("out_idx", std::to_string(r.outpoint.out_idx));
-    v.Set("creation", Location(r.creation));
-    v.Set("spend",
-          r.spend ? Json::Object(
-                        {{"transaction", Location(r.spend->transaction)},
-                         {"input_index",
-                          std::to_string(r.spend->input_index)}})
-                  : Json());
-    return v;
+proto::LotusOutputRecord MakeOutputRecord(const OutputRecord &r) {
+    proto::LotusOutputRecord pb;
+    FillOutputFields(r.output, &pb);
+    pb.set_txid(BytesStr(r.outpoint.txid.hash.b));
+    pb.set_out_idx(r.outpoint.out_idx);
+    FillLocation(r.creation, pb.mutable_creation());
+    if (r.spend) {
+        auto *sp = pb.mutable_spend();
+        FillLocation(r.spend->transaction, sp->mutable_transaction());
+        sp->set_input_index(r.spend->input_index);
+    }
+    return pb;
 }
 
-Json ByteRef(const WireRange &r) {
-    return Json::Object({{"offset", std::to_string(r.offset)},
-                         {"length", std::to_string(r.length)}});
+void FillWireRange(const WireRange &r, proto::LotusWireRange *out) {
+    out->set_offset(r.offset);
+    out->set_length(r.length);
 }
 
-Json TxSummary(const TxMeta &t, const Context &c) {
-    return Json::Object(
-        {{"txid", Hex(t.location.txid.hash.b)},
-         {"txhash", Hex(t.location.txhash.hash.b)},
-         {"location",
-          Json::Object({{"block_id", Hex(t.location.block_id.b)},
-                        {"height", std::to_string(t.location.height)},
-                        {"tx_index", std::to_string(t.location.tx_index)}})},
-         {"status", "confirmed"},
-         {"confirmations", c.Confirmations(t.location.height)},
-         {"input_count", std::to_string(t.input_count)},
-         {"output_count", std::to_string(t.output_count)},
-         {"wire_size", std::to_string(t.wire_size)}});
+void FillTxSummary(const TxMeta &t, const Context &c,
+                   proto::LotusTxSummary *pb) {
+    pb->set_txid(BytesStr(t.location.txid.hash.b));
+    pb->set_txhash(BytesStr(t.location.txhash.hash.b));
+    auto *loc = pb->mutable_location();
+    loc->set_block_id(BytesStr(t.location.block_id.b));
+    loc->set_height(t.location.height);
+    loc->set_tx_index(t.location.tx_index);
+    pb->set_status("confirmed");
+    pb->set_confirmations(c.Confirmations(t.location.height));
+    pb->set_input_count(t.input_count);
+    pb->set_output_count(t.output_count);
+    pb->set_wire_size(t.wire_size);
 }
 
 uint64_t ReadLe(const HeaderWire &w, size_t from, size_t to) {
@@ -619,65 +667,65 @@ uint64_t ReadLe(const HeaderWire &w, size_t from, size_t to) {
     return v;
 }
 
-std::string HexRange(const HeaderWire &w, size_t from, size_t to) {
-    return Hex(w.data() + from, to - from);
+std::string BytesRange(const HeaderWire &w, size_t from, size_t to) {
+    return BytesStr(w.data() + from, to - from);
 }
 
-Json BlockSummary(const BlockMeta &b, const Context &c, bool detail) {
+void FillBlockSummary(const BlockMeta &b, const Context &c,
+                      proto::LotusBlockSummary *pb) {
     const HeaderWire &w = b.header_wire;
-    Json v = Json::Object(
-        {{"block_id", Hex(b.anchor.block_id)},
-         {"prev_id", HexRange(w, 0, 32)},
-         {"height", std::to_string(b.anchor.height)},
-         {"time", std::to_string(ReadLe(w, 36, 42))},
-         {"size", std::to_string(ReadLe(w, 54, 62))},
-         {"tx_count", std::to_string(b.tx_count)},
-         {"status", "confirmed"},
-         {"confirmations", c.Confirmations(b.anchor.height)}});
-    if (detail) {
-        v.Set("header_wire", Hex(w));
-        v.Set("body_availability", "complete");
-        v.Set("finality", "unknown");
-        v.Set("header",
-              Json::Object({{"prev_id", HexRange(w, 0, 32)},
-                            {"bits", std::to_string(ReadLe(w, 32, 36))},
-                            {"time", std::to_string(ReadLe(w, 36, 42))},
-                            {"nonce", std::to_string(ReadLe(w, 42, 50))},
-                            {"version", std::to_string(ReadLe(w, 50, 54))},
-                            {"size", std::to_string(ReadLe(w, 54, 62))},
-                            {"height", std::to_string(ReadLe(w, 62, 70))},
-                            {"tx_root", HexRange(w, 70, 102)},
-                            {"state_root", HexRange(w, 102, 134)}}));
-    }
-    return v;
+    pb->set_block_id(BytesStr(b.anchor.block_id));
+    pb->set_prev_id(BytesRange(w, 0, 32));
+    pb->set_height(b.anchor.height);
+    pb->set_time(ReadLe(w, 36, 42));
+    pb->set_size(ReadLe(w, 54, 62));
+    pb->set_tx_count(b.tx_count);
+    pb->set_status("confirmed");
+    pb->set_confirmations(c.Confirmations(b.anchor.height));
 }
 
-Json AssetSummaryJson(const AssetSummary &a) {
-    return Json::Object(
-        {{"token_id", Hex(a.token_id.b)},
-         {"first_seen", Location(a.first_seen)},
-         {"event_count", std::to_string(a.event_count)},
-         {"output_count", std::to_string(a.output_count)},
-         {"metadata", Json::Object({{"availability", "unknown"},
-                                    {"name", Json()},
-                                    {"symbol", Json()},
-                                    {"decimals", Json()},
-                                    {"issuer", Json()},
-                                    {"mint_cap", Json()}})},
-         {"supply", Json::Object({{"availability", "unknown"}})}});
+void FillBlockDetail(const BlockMeta &b, const Context &c,
+                     proto::LotusBlockDetail *pb) {
+    const HeaderWire &w = b.header_wire;
+    FillBlockSummary(b, c, pb->mutable_summary());
+    pb->set_header_wire(BytesStr(w));
+    pb->set_body_availability("complete");
+    pb->set_finality("unknown");
+    auto *hdr = pb->mutable_header();
+    hdr->set_prev_id(BytesRange(w, 0, 32));
+    hdr->set_bits(uint32_t(ReadLe(w, 32, 36)));
+    hdr->set_time(ReadLe(w, 36, 42));
+    hdr->set_nonce(ReadLe(w, 42, 50));
+    hdr->set_version(uint32_t(ReadLe(w, 50, 54)));
+    hdr->set_size(ReadLe(w, 54, 62));
+    hdr->set_height(ReadLe(w, 62, 70));
+    hdr->set_tx_root(BytesRange(w, 70, 102));
+    hdr->set_state_root(BytesRange(w, 102, 134));
 }
 
-Json AssetEventJson(const AssetEvent &a) {
+proto::LotusAssetSummary MakeAssetSummary(const AssetSummary &a) {
+    proto::LotusAssetSummary pb;
+    pb.set_token_id(BytesStr(a.token_id.b));
+    FillLocation(a.first_seen, pb.mutable_first_seen());
+    pb.set_event_count(a.event_count);
+    pb.set_output_count(a.output_count);
+    pb.mutable_metadata()->set_availability("unknown");
+    pb.mutable_supply()->set_availability("unknown");
+    return pb;
+}
+
+proto::LotusAssetEvent MakeAssetEvent(const AssetEvent &a) {
     using query_explorer::UnsignedDecimal;
-    return Json::Object(
-        {{"token_id", Hex(a.token_id.b)},
-         {"location", Location(a.location)},
-         {"spent_units", UnsignedDecimal(a.spent_units)},
-         {"output_units", UnsignedDecimal(a.output_units)},
-         {"explicit_burn_units", UnsignedDecimal(a.explicit_burn_units)},
-         {"minted_units", UnsignedDecimal(a.minted_units)},
-         {"implicit_burn_units", UnsignedDecimal(a.implicit_burn_units)},
-         {"has_mint_input", a.has_mint_input}});
+    proto::LotusAssetEvent pb;
+    pb.set_token_id(BytesStr(a.token_id.b));
+    FillLocation(a.location, pb.mutable_location());
+    pb.set_spent_units(UnsignedDecimal(a.spent_units));
+    pb.set_output_units(UnsignedDecimal(a.output_units));
+    pb.set_explicit_burn_units(UnsignedDecimal(a.explicit_burn_units));
+    pb.set_minted_units(UnsignedDecimal(a.minted_units));
+    pb.set_implicit_burn_units(UnsignedDecimal(a.implicit_burn_units));
+    pb.set_has_mint_input(a.has_mint_input);
+    return pb;
 }
 
 std::vector<std::string_view> Parts(std::string_view path) {
@@ -701,7 +749,6 @@ std::vector<std::string_view> Parts(std::string_view path) {
 }
 
 using Pat = std::vector<std::string_view>;
-/** Slice pattern match; "_" matches any part. */
 bool Is(const std::vector<std::string_view> &p, const Pat &pat) {
     if (p.size() != pat.size()) {
         return false;
@@ -761,73 +808,23 @@ void ValidateParameter(std::string_view name, std::string_view value) {
     }
 }
 
-struct BranchClause {
-    std::string position;
-    std::vector<std::string> roots;
-};
-
-struct BranchRequest {
-    std::vector<std::string> any_branch;
-    std::vector<BranchClause> positions;
-    std::optional<std::string> page_size;
-    std::optional<std::string> cursor;
-    std::optional<bool> include_burn;
-};
-
-BranchRequest ParseBranchRequest(ByteView body) {
-    std::optional<JsonNode> doc = ParseJson(body);
-    if (!doc) {
+proto::BranchQueryRequest ParseBranchRequest(const HttpRequest &req) {
+    const std::optional<WireFormat> ct_fmt =
+        ParseContentTypeFormat(req, WireFormat::Protobuf);
+    if (!ct_fmt) {
         throw Invalid();
     }
-    BranchRequest r;
-    const std::vector<JsonField> fields = {
-        {"any_branch", true, false,
-         [&](const JsonNode *n) { return DecodeStrings(n, r.any_branch); }},
-        {"positions", true, false,
-         [&](const JsonNode *n) {
-             r.positions.clear();
-             if (!n) {
-                 return true;
-             }
-             if (n->kind != JsonNode::Kind::Arr) {
-                 return false;
-             }
-             for (const JsonNode &item : n->arr) {
-                 BranchClause c;
-                 const std::vector<JsonField> clause = {
-                     {"position", false, false,
-                      [&](const JsonNode *v) {
-                          return DecodeString(v, c.position);
-                      }},
-                     {"roots", false, false,
-                      [&](const JsonNode *v) {
-                          return DecodeStrings(v, c.roots);
-                      }},
-                 };
-                 if (!DecodeStruct(item, clause)) {
-                     return false;
-                 }
-                 r.positions.push_back(std::move(c));
-             }
-             return true;
-         }},
-        {"page_size", false, true,
-         [&](const JsonNode *n) { return DecodeOptString(n, r.page_size); }},
-        {"cursor", false, true,
-         [&](const JsonNode *n) { return DecodeOptString(n, r.cursor); }},
-        {"include_burn", false, true,
-         [&](const JsonNode *n) { return DecodeOptBool(n, r.include_burn); }},
-    };
-    if (!DecodeStruct(*doc, fields)) {
+    proto::BranchQueryRequest pb_req;
+    if (!ParseMessage(req.body, *ct_fmt, pb_req)) {
         throw Invalid();
     }
-    return r;
+    return pb_req;
 }
 
-size_t RootCount(const BranchRequest &r) {
-    size_t n = r.any_branch.size();
-    for (const BranchClause &c : r.positions) {
-        n += c.roots.size();
+size_t RootCount(const proto::BranchQueryRequest &r) {
+    size_t n = size_t(r.any_branch_size());
+    for (const auto &c : r.positions()) {
+        n += size_t(c.roots_size());
     }
     return n;
 }
@@ -837,56 +834,14 @@ size_t RootCount(const BranchRequest &r) {
  * equality is deliberately checked later, on a coherent ready view.
  */
 void ValidateRequest(std::string_view path, const Params &params,
-                     const Bytes &body, const qb::Sha256Fn &sha256) {
+                     const HttpRequest &req, const qb::Sha256Fn &sha256) {
     const std::vector<std::string_view> parts = Parts(path);
     std::vector<std::string_view> allowed;
     std::optional<size_t> key_len;
     if (Is(parts, {"status"})) {
-    } else if (Is(parts, {"blocks"})) {
-        allowed = {"before_height", "page_size"};
-        key_len = 8;
-    } else if (Is(parts, {"blocks", "by-height", "_"})) {
-        Number(parts[2]);
-    } else if (Is(parts, {"blocks", "_"})) {
-        ParseHash(parts[1]);
-    } else if (Is(parts, {"blocks", "_", "transactions"})) {
-        ParseHash(parts[1]);
-        allowed = {"page_size"};
-        key_len = 4;
-    } else if (Is(parts, {"transactions", "by-id", "_"}) ||
-               Is(parts, {"transactions", "by-hash", "_"})) {
-        ParseHash(parts[2]);
-    } else if (Is(parts, {"transactions", "by-id", "_", "inputs"}) ||
-               Is(parts, {"transactions", "by-id", "_", "outputs"})) {
-        ParseHash(parts[2]);
-        allowed = {"page_size"};
-        key_len = 4;
-    } else if (Is(parts, {"transactions", "by-id", "_", "witnesses"})) {
-        ParseHash(parts[2]);
-        if (!params.count("input_index") && !params.count("cursor")) {
-            throw Invalid();
-        }
-        allowed = {"input_index", "page_size"};
-        key_len = 4;
-    } else if (Is(parts, {"transactions", "by-id", "_", "wire"})) {
-        ParseHash(parts[2]);
-        allowed = {"offset", "length"};
     } else if (Is(parts, {"outputs", "_", "_"})) {
         ParseHash(parts[1]);
         Ordinal(parts[2]);
-    } else if (Is(parts, {"assets"})) {
-        allowed = {"page_size"};
-        key_len = 34;
-    } else if (Is(parts, {"assets", "_"})) {
-        ParseHash(parts[1]);
-    } else if (Is(parts, {"assets", "_", "events"})) {
-        ParseHash(parts[1]);
-        allowed = {"page_size"};
-        key_len = 46;
-    } else if (Is(parts, {"assets", "_", "outputs"})) {
-        ParseHash(parts[1]);
-        allowed = {"view", "page_size"};
-        key_len = 50;
     } else if (Is(parts, {"branches", "_"}) &&
                (parts[1] == "outputs" || parts[1] == "utxos")) {
         for (const auto &[k, v] : params) {
@@ -894,32 +849,31 @@ void ValidateRequest(std::string_view path, const Params &params,
                 throw Invalid();
             }
         }
-        const BranchRequest r = ParseBranchRequest(body);
-        if (parts[1] == "utxos" && r.include_burn) {
+        const proto::BranchQueryRequest r = ParseBranchRequest(req);
+        if (parts[1] == "utxos" && r.include_burn()) {
             throw Invalid();
         }
-        if (RootCount(r) > 256 || r.positions.size() > 16) {
+        if (RootCount(r) > 256 || r.positions_size() > 16) {
             throw Limits();
         }
-        for (const std::string &root : r.any_branch) {
-            ParseHash(root);
+        for (const std::string &root : r.any_branch()) {
+            ParseHashBytes(root);
         }
-        for (const BranchClause &p : r.positions) {
-            if (Number(p.position) >= 16) {
+        for (const auto &p : r.positions()) {
+            if (p.position() >= 16) {
                 throw Limits();
             }
-            for (const std::string &root : p.roots) {
-                ParseHash(root);
+            for (const std::string &root : p.roots()) {
+                ParseHashBytes(root);
             }
         }
-        if (r.page_size) {
-            const uint64_t n = Number(*r.page_size);
-            if (n == 0 || n > 100) {
+        if (r.has_page_size()) {
+            if (r.page_size() == 0 || r.page_size() > 100) {
                 throw Limits();
             }
         }
-        if (r.cursor) {
-            const Cursor c = CursorDecode(*r.cursor, sha256);
+        if (!r.cursor().empty()) {
+            const Cursor c = CursorDecode(r.cursor(), sha256);
             std::optional<Bytes> last = HexDecode(c.last);
             if (!last) {
                 throw Invalid();
@@ -932,10 +886,54 @@ void ValidateRequest(std::string_view path, const Params &params,
             ValidateToken(it->second);
         }
         return;
+    } else if (Is(parts, {"explorer", "blocks"})) {
+        allowed = {"before_height", "page_size"};
+        key_len = 8;
+    } else if (Is(parts, {"explorer", "blocks", "by-height", "_"})) {
+        Number(parts[3]);
+    } else if (Is(parts, {"explorer", "blocks", "_"})) {
+        ParseHash(parts[2]);
+    } else if (Is(parts, {"explorer", "blocks", "_", "transactions"})) {
+        ParseHash(parts[2]);
+        allowed = {"page_size"};
+        key_len = 4;
+    } else if (Is(parts, {"explorer", "transactions", "by-id", "_"}) ||
+               Is(parts, {"explorer", "transactions", "by-hash", "_"})) {
+        ParseHash(parts[3]);
+    } else if (Is(parts, {"explorer", "transactions", "by-id", "_", "inputs"}) ||
+               Is(parts,
+                  {"explorer", "transactions", "by-id", "_", "outputs"})) {
+        ParseHash(parts[3]);
+        allowed = {"page_size"};
+        key_len = 4;
+    } else if (Is(parts,
+                  {"explorer", "transactions", "by-id", "_", "witnesses"})) {
+        ParseHash(parts[3]);
+        if (!params.count("input_index") && !params.count("cursor")) {
+            throw Invalid();
+        }
+        allowed = {"input_index", "page_size"};
+        key_len = 4;
+    } else if (Is(parts, {"explorer", "transactions", "by-id", "_", "wire"})) {
+        ParseHash(parts[3]);
+        allowed = {"offset", "length"};
+    } else if (Is(parts, {"explorer", "assets"})) {
+        allowed = {"page_size"};
+        key_len = 34;
+    } else if (Is(parts, {"explorer", "assets", "_"})) {
+        ParseHash(parts[2]);
+    } else if (Is(parts, {"explorer", "assets", "_", "events"})) {
+        ParseHash(parts[2]);
+        allowed = {"page_size"};
+        key_len = 46;
+    } else if (Is(parts, {"explorer", "assets", "_", "outputs"})) {
+        ParseHash(parts[2]);
+        allowed = {"view", "page_size"};
+        key_len = 50;
     } else {
         throw Invalid();
     }
-    if (!body.empty()) {
+    if (!req.body.empty()) {
         throw Invalid();
     }
     for (const auto &[key, value] : params) {
@@ -958,14 +956,14 @@ void ValidateRequest(std::string_view path, const Params &params,
                 }
                 ValidateParameter(name, val);
             }
-            if (Is(parts, {"assets", "_", "events"}) ||
-                Is(parts, {"assets", "_", "outputs"})) {
-                const Hash32 token = ParseHash(parts[1]);
+            if (Is(parts, {"explorer", "assets", "_", "events"}) ||
+                Is(parts, {"explorer", "assets", "_", "outputs"})) {
+                const Hash32 token = ParseHash(parts[2]);
                 const std::string_view prefix =
-                    parts[2] == "events" ? "eE" : "eP";
+                    parts[3] == "events" ? "eE" : "eP";
                 ValidateAssetKey(last, prefix, token, *key_len);
             }
-            if (path == "/assets") {
+            if (path == "/explorer/assets") {
                 ValidateAssetKey(last, "eA", std::nullopt, 34);
             }
         } else if (Allowed(allowed, key)) {
@@ -974,7 +972,7 @@ void ValidateRequest(std::string_view path, const Params &params,
             throw Invalid();
         }
     }
-    if (Is(parts, {"transactions", "by-id", "_", "wire"})) {
+    if (Is(parts, {"explorer", "transactions", "by-id", "_", "wire"})) {
         uint64_t offset = 0;
         if (auto it = params.find("offset"); it != params.end()) {
             offset = Number(it->second);
@@ -1015,40 +1013,40 @@ Error BranchError(const qb::QueryError &e) {
     return Unavailable();
 }
 
-Json Branches(std::string_view path, Params params, const Bytes &body,
-              const ReadSnapshot &v, const Context &c,
-              const qb::Sha256Fn &sha256) {
+std::unique_ptr<google::protobuf::Message>
+Branches(std::string_view path, Params params, const HttpRequest &req,
+         const ReadSnapshot &v, const Context &c, const qb::Sha256Fn &sha256,
+         WireFormat format) {
     for (const auto &[k, val] : params) {
         if (k != "snapshot_token") {
             throw Invalid();
         }
     }
-    BranchRequest req = ParseBranchRequest(body);
+    const proto::BranchQueryRequest pb_req = ParseBranchRequest(req);
     const bool history = path == "/branches/outputs";
-    if (!history && req.include_burn) {
+    if (!history && pb_req.include_burn()) {
         throw Invalid();
     }
-    if (req.positions.size() > 16 || RootCount(req) > 256) {
+    if (pb_req.positions_size() > 16 || RootCount(pb_req) > 256) {
         throw Limits();
     }
     qb::BranchFilter filter;
-    for (const std::string &s : req.any_branch) {
-        filter.any_branch.push_back(ParseHash(s));
+    for (const std::string &s : pb_req.any_branch()) {
+        filter.any_branch.push_back(ParseHashBytes(s));
     }
-    for (const BranchClause &p : req.positions) {
+    for (const auto &p : pb_req.positions()) {
         qb::PositionClause clause;
-        const uint64_t position = Number(p.position);
-        if (position > 255) {
+        if (p.position() >= 16) {
             throw Limits();
         }
-        clause.position = uint8_t(position);
-        for (const std::string &s : p.roots) {
-            clause.roots.push_back(ParseHash(s));
+        clause.position = uint8_t(p.position());
+        for (const std::string &s : p.roots()) {
+            clause.roots.push_back(ParseHashBytes(s));
         }
         filter.positions.push_back(std::move(clause));
     }
     const qb::QueryKind kind =
-        history ? qb::QueryKind::History(req.include_burn.value_or(false))
+        history ? qb::QueryKind::History(pb_req.include_burn())
                 : qb::QueryKind::Utxos();
     qb::Limits caps;
     caps.page_size = 25;
@@ -1062,11 +1060,11 @@ Json Branches(std::string_view path, Params params, const Bytes &body,
         throw BranchError(e);
     }
     params["filter"] = Hex(digest.b);
-    if (req.page_size) {
-        params["page_size"] = *req.page_size;
+    if (pb_req.has_page_size()) {
+        params["page_size"] = std::to_string(pb_req.page_size());
     }
-    if (req.cursor) {
-        params["cursor"] = *req.cursor;
+    if (!pb_req.cursor().empty()) {
+        params["cursor"] = pb_req.cursor();
     }
     static constexpr std::string_view kAllowed[] = {"filter", "page_size"};
     const Request r(std::string(path), std::move(params), c, kAllowed, sha256);
@@ -1097,19 +1095,16 @@ Json Branches(std::string_view path, Params params, const Bytes &body,
     } catch (const std::exception &) {
         throw Unavailable();
     }
-    Json items = Json::Array();
+
+    auto resp = std::make_unique<proto::BranchQueryResponse>();
+    c.FillEnvelope(*resp);
     for (const qb::Match &m : page.matches) {
-        Json positions = Json::Array();
+        auto *item = resp->add_items();
+        *item->mutable_record() = MakeOutputRecord(m.record);
         for (const uint8_t p : m.matching_positions) {
-            positions.Push(std::to_string(p));
+            item->add_matching_positions(p);
         }
-        items.Push(Json::Object({{"record", Record(m.record)},
-                                 {"matching_positions", std::move(positions)}}));
     }
-    // Engine results have their own logical budget; the JSON budget is
-    // checked before the final authority fence.
-    Encode(items, ITEM_CAP);
-    Json next;
     if (page.continuation) {
         if (!page.continuation->last_key) {
             throw Unavailable();
@@ -1118,19 +1113,21 @@ Json Branches(std::string_view path, Params params, const Bytes &body,
         Bytes key(last.txid.hash.b.begin(), last.txid.hash.b.end());
         const Bytes idx = BigEndian(last.out_idx, 4);
         key.insert(key.end(), idx.begin(), idx.end());
-        next = Json(r.Continuation(c, key, sha256));
+        resp->set_next_cursor(r.Continuation(c, key, sha256));
     }
-    const bool exhausted = !page.continuation.has_value();
-    return Json::Object({{"items", std::move(items)},
-                         {"exhausted", exhausted},
-                         {"next_cursor", std::move(next)},
-                         {"posting_reads", std::to_string(page.posting_reads)},
-                         {"work", std::to_string(page.work)}});
+    resp->set_exhausted(!page.continuation.has_value());
+    resp->set_posting_reads(page.posting_reads);
+    resp->set_work(page.work);
+    // Check encoded response size against the response cap before the final
+    // authority fence.
+    EncodeMessage(*resp, format, RESPONSE_CAP);
+    return resp;
 }
 
-template <typename F>
-Json IndexPage(const Request &r, const Context &c, uint32_t count, F &&item,
-               const qb::Sha256Fn &sha256) {
+template <typename RespT, typename ItemT, typename F>
+std::unique_ptr<google::protobuf::Message>
+IndexPage(const Request &r, const Context &c, uint32_t count, F &&item,
+          const qb::Sha256Fn &sha256, WireFormat format) {
     uint32_t index = 0;
     if (const std::optional<uint32_t> last = r.Index()) {
         if (*last >= count) {
@@ -1141,10 +1138,10 @@ Json IndexPage(const Request &r, const Context &c, uint32_t count, F &&item,
         }
         index = *last + 1;
     }
-    Page page;
+    Page<ItemT> page;
     while (index < count && page.items.size() < r.page) {
         page.Read();
-        if (!page.Push(BigEndian(index, 4), item(index))) {
+        if (!page.Push(BigEndian(index, 4), item(index), format)) {
             break;
         }
         ++index;
@@ -1152,10 +1149,12 @@ Json IndexPage(const Request &r, const Context &c, uint32_t count, F &&item,
     if (index == count) {
         page.exhausted = true;
     }
-    return page.Finish(r, c, sha256);
+    return page.template Finish<RespT>(r, c, sha256);
 }
 
-Json Wire(const TxId &id, const Request &r, const ReadSnapshot &v) {
+std::unique_ptr<google::protobuf::Message>
+Wire(const TxId &id, const Request &r, const ReadSnapshot &v,
+     const Context &c) {
     const uint64_t offset = r.Integer("offset").value_or(0);
     const uint64_t length = r.Integer("length").value_or(32768);
     if (length == 0 || length > 32768) {
@@ -1204,39 +1203,45 @@ Json Wire(const TxId &id, const Request &r, const ReadSnapshot &v) {
                      chunk->begin() + from + n);
         pos += n;
     }
-    return Json::Object(
-        {{"txid", Hex(id.hash.b)},
-         {"txhash", Hex(t->location.txhash.hash.b)},
-         {"total_bytes", std::to_string(t->wire_size)},
-         {"offset", std::to_string(offset)},
-         {"bytes_hex", Hex(bytes)},
-         {"next_offset",
-          end < t->wire_size ? Json(std::to_string(end)) : Json()}});
+    auto resp = std::make_unique<proto::LotusTxWireResponse>();
+    c.FillEnvelope(*resp);
+    resp->set_txid(BytesStr(id.hash.b));
+    resp->set_txhash(BytesStr(t->location.txhash.hash.b));
+    resp->set_total_bytes(t->wire_size);
+    resp->set_offset(offset);
+    resp->set_wire_bytes(BytesStr(bytes));
+    if (end < t->wire_size) {
+        resp->set_next_offset(end);
+    }
+    return resp;
 }
 
-Json Dispatch(std::string_view path, Params params, const Bytes &body,
-              const ReadSnapshot &v, const Context &c,
-              AssetReadBudget &budget, const qb::Sha256Fn &sha256) {
+std::unique_ptr<google::protobuf::Message>
+Dispatch(std::string_view path, Params params, const HttpRequest &req,
+         const ReadSnapshot &v, const Context &c, AssetReadBudget &budget,
+         const qb::Sha256Fn &sha256, WireFormat format) {
     if (path.starts_with("/branches/")) {
-        return Branches(path, std::move(params), body, v, c, sha256);
+        return Branches(path, std::move(params), req, v, c, sha256, format);
     }
-    if (!body.empty()) {
+    if (!req.body.empty()) {
         throw Invalid();
     }
     const std::vector<std::string_view> p = Parts(path);
     std::vector<std::string_view> allowed;
-    if (Is(p, {"blocks"})) {
+    if (Is(p, {"explorer", "blocks"})) {
         allowed = {"before_height", "page_size"};
-    } else if (Is(p, {"blocks", "_", "transactions"}) ||
-               Is(p, {"transactions", "by-id", "_", "inputs"}) ||
-               Is(p, {"transactions", "by-id", "_", "outputs"}) ||
-               Is(p, {"assets"}) || Is(p, {"assets", "_", "events"})) {
+    } else if (Is(p, {"explorer", "blocks", "_", "transactions"}) ||
+               Is(p, {"explorer", "transactions", "by-id", "_", "inputs"}) ||
+               Is(p, {"explorer", "transactions", "by-id", "_", "outputs"}) ||
+               Is(p, {"explorer", "assets"}) ||
+               Is(p, {"explorer", "assets", "_", "events"})) {
         allowed = {"page_size"};
-    } else if (Is(p, {"transactions", "by-id", "_", "witnesses"})) {
+    } else if (Is(p,
+                  {"explorer", "transactions", "by-id", "_", "witnesses"})) {
         allowed = {"input_index", "page_size"};
-    } else if (Is(p, {"transactions", "by-id", "_", "wire"})) {
+    } else if (Is(p, {"explorer", "transactions", "by-id", "_", "wire"})) {
         allowed = {"offset", "length"};
-    } else if (Is(p, {"assets", "_", "outputs"})) {
+    } else if (Is(p, {"explorer", "assets", "_", "outputs"})) {
         allowed = {"view", "page_size"};
     }
     // Cursor is list-only. Snapshot tokens apply to every data route.
@@ -1244,11 +1249,23 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
         throw Invalid();
     }
     Request r(std::string(path), std::move(params), c, allowed, sha256);
-    if (Is(p, {"assets", "_", "outputs"})) {
+    if (Is(p, {"explorer", "assets", "_", "outputs"})) {
         r.params.emplace("view", "history");
     }
 
-    if (Is(p, {"blocks"})) {
+    if (Is(p, {"outputs", "_", "_"})) {
+        const OutPoint op{TxId{ParseHash(p[1])}, Ordinal(p[2])};
+        const std::optional<OutputRecord> rec =
+            Db([&] { return v.GetOutput(op); });
+        if (!rec) {
+            throw Missing();
+        }
+        auto resp = std::make_unique<proto::LotusOutputResponse>();
+        c.FillEnvelope(*resp);
+        *resp->mutable_output() = MakeOutputRecord(*rec);
+        return resp;
+    }
+    if (Is(p, {"explorer", "blocks"})) {
         const std::optional<uint64_t> before = r.Integer("before_height");
         if (r.last) {
             if (r.last->size() != 8) {
@@ -1272,7 +1289,7 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
         } else {
             height = c.anchor.height;
         }
-        Page page;
+        Page<proto::LotusBlockSummary> page;
         while (page.items.size() < r.page) {
             if (!height) {
                 page.exhausted = true;
@@ -1285,7 +1302,9 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
             if (!b) {
                 throw Unavailable();
             }
-            if (!page.Push(BigEndian(h, 8), BlockSummary(*b, c, false))) {
+            proto::LotusBlockSummary item;
+            FillBlockSummary(*b, c, &item);
+            if (!page.Push(BigEndian(h, 8), std::move(item), format)) {
                 break;
             }
             height = h > 0 ? std::optional<uint64_t>(h - 1) : std::nullopt;
@@ -1293,34 +1312,40 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
         if (!height) {
             page.exhausted = true;
         }
-        return page.Finish(r, c, sha256);
+        return page.Finish<proto::LotusBlocksResponse>(r, c, sha256);
     }
-    if (Is(p, {"blocks", "by-height", "_"})) {
-        const uint64_t height = Number(p[2]);
+    if (Is(p, {"explorer", "blocks", "by-height", "_"})) {
+        const uint64_t height = Number(p[3]);
         const std::optional<BlockMeta> b =
             Db([&] { return v.ExplorerBlockAtHeight(height); });
         if (!b) {
             throw Missing();
         }
-        return BlockSummary(*b, c, true);
+        auto resp = std::make_unique<proto::LotusBlockResponse>();
+        c.FillEnvelope(*resp);
+        FillBlockDetail(*b, c, resp->mutable_block());
+        return resp;
     }
-    if (Is(p, {"blocks", "_"})) {
-        const Hash32 id = ParseHash(p[1]);
+    if (Is(p, {"explorer", "blocks", "_"})) {
+        const Hash32 id = ParseHash(p[2]);
         const std::optional<BlockMeta> b =
             Db([&] { return v.ExplorerBlock(id); });
         if (!b) {
             throw Missing();
         }
-        return BlockSummary(*b, c, true);
+        auto resp = std::make_unique<proto::LotusBlockResponse>();
+        c.FillEnvelope(*resp);
+        FillBlockDetail(*b, c, resp->mutable_block());
+        return resp;
     }
-    if (Is(p, {"blocks", "_", "transactions"})) {
-        const Hash32 id = ParseHash(p[1]);
+    if (Is(p, {"explorer", "blocks", "_", "transactions"})) {
+        const Hash32 id = ParseHash(p[2]);
         const std::optional<BlockMeta> b =
             Db([&] { return v.ExplorerBlock(id); });
         if (!b) {
             throw Missing();
         }
-        return IndexPage(
+        return IndexPage<proto::LotusBlockTxsResponse, proto::LotusTxSummary>(
             r, c, b->tx_count,
             [&](uint32_t index) {
                 const auto ids =
@@ -1338,37 +1363,42 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                     t->location.tx_index != index) {
                     throw Unavailable();
                 }
-                return TxSummary(*t, c);
+                proto::LotusTxSummary item;
+                FillTxSummary(*t, c, &item);
+                return item;
             },
-            sha256);
+            sha256, format);
     }
-    if (Is(p, {"transactions", "by-id", "_"}) ||
-        Is(p, {"transactions", "by-hash", "_"})) {
-        const Hash32 h = ParseHash(p[2]);
+    if (Is(p, {"explorer", "transactions", "by-id", "_"}) ||
+        Is(p, {"explorer", "transactions", "by-hash", "_"})) {
+        const Hash32 h = ParseHash(p[3]);
         const std::optional<TxMeta> t = Db([&] {
-            return p[1] == "by-id" ? v.ExplorerTx(TxId{h})
+            return p[2] == "by-id" ? v.ExplorerTx(TxId{h})
                                    : v.ExplorerTxByHash(TxHash{h});
         });
         if (!t) {
             throw Missing();
         }
-        Json value = TxSummary(*t, c);
-        value.Extend(Json::Object(
-            {{"lock", std::to_string(t->lock)},
-             {"core_available", true},
-             {"witness_available", true},
-             {"wire_available", true},
-             {"finality", "unknown"},
-             {"accounting", Json::Object({{"availability", "unknown"}})}}));
-        return value;
+        auto resp = std::make_unique<proto::LotusTxResponse>();
+        c.FillEnvelope(*resp);
+        auto *tx = resp->mutable_tx();
+        FillTxSummary(*t, c, tx->mutable_summary());
+        tx->set_lock(t->lock);
+        tx->set_core_available(true);
+        tx->set_witness_available(true);
+        tx->set_wire_available(true);
+        tx->set_finality("unknown");
+        tx->set_accounting_availability("unknown");
+        return resp;
     }
-    if (Is(p, {"transactions", "by-id", "_", "inputs"})) {
-        const TxId id{ParseHash(p[2])};
+    if (Is(p, {"explorer", "transactions", "by-id", "_", "inputs"})) {
+        const TxId id{ParseHash(p[3])};
         const std::optional<TxMeta> t = Db([&] { return v.ExplorerTx(id); });
         if (!t) {
             throw Missing();
         }
-        return IndexPage(
+        return IndexPage<proto::LotusTxInputsResponse,
+                         proto::LotusTxInputRecord>(
             r, c, t->input_count,
             [&](uint32_t index) {
                 const std::optional<InputMeta> i =
@@ -1376,9 +1406,19 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                 if (!i) {
                     throw Unavailable();
                 }
-                std::string kind;
-                Json path_index;
-                Json resolved;
+                proto::LotusTxInputRecord pb;
+                pb.set_input_index(index);
+                pb.set_flags(i->flags);
+                pb.set_prev_txid(BytesStr(i->prev_txid));
+                pb.set_prev_index(i->prev_index);
+                pb.set_sequence(i->sequence);
+                pb.set_witness_count(i->witness_count);
+                auto *cb = pb.mutable_coinbase_data();
+                cb->set_present(i->has_coinbase_data);
+                if (i->has_coinbase_data) {
+                    FillWireRange(i->coinbase_data, cb->mutable_wire_ref());
+                }
+                auto *resolved = pb.mutable_resolved_coin();
                 switch (i->flags) {
                     case 1:
                     case 4: {
@@ -1386,57 +1426,43 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                             throw Unavailable();
                         }
                         const ResolvedCreation &coin = *i->resolved_creation;
-                        Json out = OutputFields(coin.output);
-                        out.Extend(Json::Object(
-                            {{"txid", Hex(coin.outpoint.txid.hash.b)},
-                             {"out_idx", std::to_string(coin.outpoint.out_idx)},
-                             {"creation", Location(coin.creation)}}));
-                        kind = i->flags == 4 ? "legacy_spend" : "spend";
-                        if (i->flags != 4)
-                            path_index = Json(std::to_string(i->path_index));
-                        resolved = Json::Object({{"availability", "complete"},
-                                                 {"output", std::move(out)}});
+                        pb.set_kind(i->flags == 4 ? "legacy_spend" : "spend");
+                        if (i->flags != 4) {
+                            pb.set_path_index(i->path_index);
+                        }
+                        resolved->set_availability("complete");
+                        auto *out = resolved->mutable_output();
+                        FillOutputFields(coin.output, out);
+                        out->set_txid(BytesStr(coin.outpoint.txid.hash.b));
+                        out->set_out_idx(coin.outpoint.out_idx);
+                        FillLocation(coin.creation, out->mutable_creation());
                         break;
                     }
                     case 2:
                     case 5:
-                        kind = i->flags == 5 ? "legacy_coinbase" : "coinbase";
-                        resolved =
-                            Json::Object({{"availability", "not_applicable"}});
+                        pb.set_kind(i->flags == 5 ? "legacy_coinbase"
+                                                  : "coinbase");
+                        resolved->set_availability("not_applicable");
                         break;
                     case 3:
-                        kind = "mint";
-                        resolved =
-                            Json::Object({{"availability", "not_applicable"}});
+                        pb.set_kind("mint");
+                        resolved->set_availability("not_applicable");
                         break;
                     default:
                         throw Unavailable();
                 }
-                return Json::Object(
-                    {{"input_index", std::to_string(index)},
-                     {"flags", std::to_string(i->flags)},
-                     {"kind", kind},
-                     {"prev_txid", Hex(i->prev_txid)},
-                     {"prev_index", std::to_string(i->prev_index)},
-                     {"sequence", std::to_string(i->sequence)},
-                     {"path_index", std::move(path_index)},
-                     {"witness_count", std::to_string(i->witness_count)},
-                     {"coinbase_data",
-                      Json::Object({{"present", i->has_coinbase_data},
-                                    {"wire_ref", i->has_coinbase_data
-                                                     ? ByteRef(i->coinbase_data)
-                                                     : Json()}})},
-                     {"resolved_coin", std::move(resolved)}});
+                return pb;
             },
-            sha256);
+            sha256, format);
     }
-    if (Is(p, {"transactions", "by-id", "_", "outputs"})) {
-        const TxId id{ParseHash(p[2])};
+    if (Is(p, {"explorer", "transactions", "by-id", "_", "outputs"})) {
+        const TxId id{ParseHash(p[3])};
         const std::optional<TxMeta> t = Db([&] { return v.ExplorerTx(id); });
         if (!t) {
             throw Missing();
         }
-        return IndexPage(
+        return IndexPage<proto::LotusTxOutputsResponse,
+                         proto::LotusOutputRecord>(
             r, c, t->output_count,
             [&](uint32_t index) {
                 const std::optional<OutputRecord> rec =
@@ -1444,12 +1470,12 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                 if (!rec) {
                     throw Unavailable();
                 }
-                return Record(*rec);
+                return MakeOutputRecord(*rec);
             },
-            sha256);
+            sha256, format);
     }
-    if (Is(p, {"transactions", "by-id", "_", "witnesses"})) {
-        const TxId id{ParseHash(p[2])};
+    if (Is(p, {"explorer", "transactions", "by-id", "_", "witnesses"})) {
+        const TxId id{ParseHash(p[3])};
         const std::optional<TxMeta> t = Db([&] { return v.ExplorerTx(id); });
         if (!t) {
             throw Missing();
@@ -1470,7 +1496,8 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
         if (!input) {
             throw Unavailable();
         }
-        return IndexPage(
+        return IndexPage<proto::LotusTxWitnessesResponse,
+                         proto::LotusWitnessRecord>(
             r, c, input->witness_count,
             [&](uint32_t w) {
                 const std::optional<WitnessFact> fact =
@@ -1478,36 +1505,24 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                 if (!fact) {
                     throw Unavailable();
                 }
-                return Json::Object(
-                    {{"witness_index", std::to_string(w)},
-                     {"script", ByteRef(fact->script)},
-                     {"siblings",
-                      Json::Object(
-                          {{"count", std::to_string(fact->siblings_count)},
-                           {"table_ref", ByteRef(fact->siblings_table)},
-                           {"inline", Json()}})},
-                     {"arguments",
-                      Json::Object(
-                          {{"count", std::to_string(fact->arguments_count)},
-                           {"table_ref", ByteRef(fact->arguments_table)},
-                           {"inline", Json()}})}});
+                proto::LotusWitnessRecord pb;
+                pb.set_witness_index(w);
+                FillWireRange(fact->script, pb.mutable_script());
+                auto *sib = pb.mutable_siblings();
+                sib->set_count(fact->siblings_count);
+                FillWireRange(fact->siblings_table, sib->mutable_table_ref());
+                auto *args = pb.mutable_arguments();
+                args->set_count(fact->arguments_count);
+                FillWireRange(fact->arguments_table, args->mutable_table_ref());
+                return pb;
             },
-            sha256);
+            sha256, format);
     }
-    if (Is(p, {"transactions", "by-id", "_", "wire"})) {
-        return Wire(TxId{ParseHash(p[2])}, r, v);
+    if (Is(p, {"explorer", "transactions", "by-id", "_", "wire"})) {
+        return Wire(TxId{ParseHash(p[3])}, r, v, c);
     }
-    if (Is(p, {"outputs", "_", "_"})) {
-        const OutPoint op{TxId{ParseHash(p[1])}, Ordinal(p[2])};
-        const std::optional<OutputRecord> rec =
-            Db([&] { return v.GetOutput(op); });
-        if (!rec) {
-            throw Missing();
-        }
-        return Record(*rec);
-    }
-    if (Is(p, {"assets"})) {
-        Page page;
+    if (Is(p, {"explorer", "assets"})) {
+        Page<proto::LotusAssetSummary> page;
         std::optional<Bytes> after = r.last;
         ValidateAssetKey(after, "eA", std::nullopt, 34);
         while (page.items.size() < r.page && budget.Remaining() >= 4) {
@@ -1521,28 +1536,32 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                 page.exhausted = true;
                 break;
             }
-            if (!page.Push(next->first, AssetSummaryJson(next->second))) {
+            if (!page.Push(next->first, MakeAssetSummary(next->second),
+                           format)) {
                 break;
             }
             after = next->first;
         }
-        return page.Finish(r, c, sha256);
+        return page.Finish<proto::LotusAssetsResponse>(r, c, sha256);
     }
-    if (Is(p, {"assets", "_"})) {
-        const Hash32 id = ParseHash(p[1]);
+    if (Is(p, {"explorer", "assets", "_"})) {
+        const Hash32 id = ParseHash(p[2]);
         const std::optional<AssetSummary> a =
             Db([&] { return v.AssetSummaryCounted(id, budget); });
         if (!a) {
             throw Missing();
         }
-        return AssetSummaryJson(*a);
+        auto resp = std::make_unique<proto::LotusAssetResponse>();
+        c.FillEnvelope(*resp);
+        *resp->mutable_asset() = MakeAssetSummary(*a);
+        return resp;
     }
-    if (Is(p, {"assets", "_", "events"})) {
-        const Hash32 id = ParseHash(p[1]);
+    if (Is(p, {"explorer", "assets", "_", "events"})) {
+        const Hash32 id = ParseHash(p[2]);
         if (!Db([&] { return v.AssetSummaryCounted(id, budget); })) {
             throw Missing();
         }
-        Page page;
+        Page<proto::LotusAssetEvent> page;
         std::optional<Bytes> after = r.last;
         ValidateAssetKey(after, "eE", id, 46);
         while (page.items.size() < r.page && budget.Remaining() >= 4) {
@@ -1556,15 +1575,15 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                 page.exhausted = true;
                 break;
             }
-            if (!page.Push(next->first, AssetEventJson(next->second))) {
+            if (!page.Push(next->first, MakeAssetEvent(next->second), format)) {
                 break;
             }
             after = next->first;
         }
-        return page.Finish(r, c, sha256);
+        return page.Finish<proto::LotusAssetEventsResponse>(r, c, sha256);
     }
-    if (Is(p, {"assets", "_", "outputs"})) {
-        const Hash32 id = ParseHash(p[1]);
+    if (Is(p, {"explorer", "assets", "_", "outputs"})) {
+        const Hash32 id = ParseHash(p[2]);
         if (!Db([&] { return v.AssetSummaryCounted(id, budget); })) {
             throw Missing();
         }
@@ -1575,7 +1594,7 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
         if (view != "history" && view != "unspent") {
             throw Invalid();
         }
-        Page page;
+        Page<proto::LotusOutputRecord> page;
         std::optional<Bytes> after = r.last;
         ValidateAssetKey(after, "eP", id, 50);
         while (page.items.size() < r.page && page.examined < 1024 &&
@@ -1593,8 +1612,6 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
             const Bytes key = next->first;
             const OutPoint op = next->second;
             page.Read();
-            // The counted helper charges the output and each canonical
-            // location join immediately before its storage read.
             const std::optional<OutputRecord> out =
                 Db([&] { return v.OutputCounted(op, budget); });
             if (!out) {
@@ -1612,28 +1629,28 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
                 after = key;
                 continue;
             }
-            if (!page.Push(key, Record(*out))) {
+            if (!page.Push(key, MakeOutputRecord(*out), format)) {
                 break;
             }
             after = key;
         }
-        return page.Finish(r, c, sha256);
+        return page.Finish<proto::LotusAssetOutputsResponse>(r, c, sha256);
     }
     throw Invalid();
 }
 
 HttpResponse StatusRoute(const V2HttpState &s,
                          const std::optional<AuthoritativeState> &stamp,
-                         SharedV2Db &db) {
+                         SharedV2Db &db, WireFormat format) {
     const Binding binding = db.db.GetBinding();
     std::optional<Anchor> indexed;
     try {
         indexed = db.db.Checkpoint();
     } catch (const std::exception &) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     if (Observe(s) != stamp) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     const std::optional<Anchor> authority =
         stamp ? stamp->anchor : std::nullopt;
@@ -1651,140 +1668,140 @@ HttpResponse StatusRoute(const V2HttpState &s,
     } else {
         reason = "ready";
     }
-    Json coverage;
+
+    proto::LotusStatusResponse resp;
+    resp.set_ready(ready);
+    resp.set_reason(std::string(reason));
     if (indexed) {
-        coverage = Json::Object(
-            {{"from_height", "0"},
-             {"through_height", std::to_string(indexed->height)},
-             {"complete", ready},
-             {"scope", "canonical_confirmed"}});
+        FillAnchor(*indexed, resp.mutable_indexed_anchor());
     }
-    const Json value = Json::Object(
-        {{"api_version", "1"},
-         {"ready", ready},
-         {"reason", reason},
-         {"indexed_anchor", indexed ? AnchorJson(*indexed) : Json()},
-         {"authoritative_anchor", authority ? AnchorJson(*authority) : Json()},
-         {"service_epoch", Hex(s.service_epoch)},
-         {"generation",
-          stamp ? Json(std::to_string(stamp->generation)) : Json()},
-         {"binding", Json::Object({{"chain_id", Hex(binding.chain_id)},
-                                   {"genesis", Hex(binding.genesis)},
-                                   {"profile_id", Hex(binding.profile)}})},
-         {"coverage", std::move(coverage)},
-         {"capabilities", Json::Object({{"blocks", true},
-                                        {"transactions", true},
-                                        {"transaction_wire", true},
-                                        {"outputs", true},
-                                        {"assets", true},
-                                        {"asset_events", true},
-                                        {"branches", true},
-                                        {"accepted_pool", false},
-                                        {"detached_history", false},
-                                        {"finality", false}})},
-         {"limits",
-          Json::Object({{"request_bytes", std::to_string(REQUEST_CAP)},
-                        {"response_bytes", std::to_string(JSON_CAP)},
-                        {"page_size", "100"},
-                        {"cursor_bytes", std::to_string(TOKEN_CAP)},
-                        {"wire_chunk_bytes", "32768"},
-                        {"examined_records", "1024"},
-                        {"key_reads", "4096"}})}});
-    HttpResponse result = Response(200, value);
+    if (authority) {
+        FillAnchor(*authority, resp.mutable_authoritative_anchor());
+    }
+    resp.set_service_epoch(BytesStr(s.service_epoch));
+    if (stamp) {
+        resp.set_generation(stamp->generation);
+    }
+    auto *b = resp.mutable_binding();
+    b->set_chain_id(BytesStr(binding.chain_id));
+    b->set_genesis(BytesStr(binding.genesis));
+    b->set_profile_id(BytesStr(binding.profile));
+    if (indexed) {
+        auto *cov = resp.mutable_coverage();
+        cov->set_from_height(0);
+        cov->set_through_height(indexed->height);
+        cov->set_complete(ready);
+        cov->set_scope("canonical_confirmed");
+    }
+    auto *caps = resp.mutable_capabilities();
+    caps->set_blocks(true);
+    caps->set_transactions(true);
+    caps->set_transaction_wire(true);
+    caps->set_outputs(true);
+    caps->set_assets(true);
+    caps->set_asset_events(true);
+    caps->set_branches(true);
+    caps->set_accepted_pool(false);
+    caps->set_detached_history(false);
+    caps->set_finality(false);
+    auto *lims = resp.mutable_limits();
+    lims->set_request_bytes(REQUEST_CAP);
+    lims->set_response_bytes(RESPONSE_CAP);
+    lims->set_page_size(100);
+    lims->set_cursor_bytes(TOKEN_CAP);
+    lims->set_wire_chunk_bytes(32768);
+    lims->set_examined_records(1024);
+    lims->set_key_reads(4096);
+
+    HttpResponse result = Response(200, resp, format);
     return Observe(s) == stamp ? std::move(result)
-                               : Failure(Unavailable(), nullptr);
+                               : Failure(Unavailable(), nullptr, format);
 }
 
 HttpResponse Handle(const std::optional<V2HttpState> &state,
                     const HttpRequest &req) {
+    const WireFormat format = NegotiateFormat(req);
     const std::string target = req.Target();
     if (target.size() > REQUEST_CAP) {
-        return Failure({413, "request_limit"}, nullptr);
+        return Failure({413, "request_limit"}, nullptr, format);
     }
     Params params;
     try {
         params = Query(req);
     } catch (const Error &e) {
-        return Failure(e, nullptr);
+        return Failure(e, nullptr, format);
     }
-    const std::string_view path =
-        std::string_view(req.path).starts_with(PREFIX)
-            ? std::string_view(req.path).substr(PREFIX.size())
-            : std::string_view();
+    const std::string_view path(req.path);
     if (path.find('%') != std::string_view::npos) {
-        return Failure(Invalid(), nullptr);
+        return Failure(Invalid(), nullptr, format);
     }
     if (req.body_too_large || req.body.size() > REQUEST_CAP ||
         target.size() + req.body.size() > REQUEST_CAP) {
-        return Failure({413, "request_limit"}, nullptr);
+        return Failure({413, "request_limit"}, nullptr, format);
     }
-    // The cursor digests need the host SHA-256, which only the service
-    // supplies (Rust links its own): without one nothing can be validated.
     static const qb::Sha256Fn kNoSha256 = [](ByteView, uint8_t out[32]) {
         std::fill_n(out, 32, uint8_t{0});
     };
     const qb::Sha256Fn &sha256 =
         state && state->sha256 ? state->sha256 : kNoSha256;
     try {
-        ValidateRequest(path, params, req.body, sha256);
+        ValidateRequest(path, params, req, sha256);
     } catch (const Error &e) {
-        return Failure(e, nullptr);
+        return Failure(e, nullptr, format);
     }
     if (!state) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     const V2HttpState &s = *state;
     const std::optional<AuthoritativeState> observed = Observe(s);
     std::unique_lock<std::mutex> lock(s.db->mutex, std::try_to_lock);
     if (!lock) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     if (path == "/status") {
         if (!params.empty() || !req.body.empty()) {
-            return Failure(Invalid(), nullptr);
+            return Failure(Invalid(), nullptr, format);
         }
-        return StatusRoute(s, observed, *s.db);
+        return StatusRoute(s, observed, *s.db, format);
     }
     const auto index_error = [&] {
         return s.index_error && s.index_error->load();
     };
     if (index_error() || !observed || !observed->anchor) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     AssetReadBudget budget(4096);
-    // Snapshot construction reads the checkpoint key. Reserve it before
-    // I/O; asset iteration and all secondary joins share the remaining
-    // budget.
     try {
         budget.Charge();
     } catch (const std::exception &) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     std::optional<ReadSnapshot> view;
     try {
         view.emplace(s.db->db.Snapshot());
     } catch (const std::exception &) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     const AuthoritativeState stamp = *observed;
     if (Observe(s) != stamp || stamp.anchor != view->anchor) {
-        return Failure(Unavailable(), nullptr);
+        return Failure(Unavailable(), nullptr, format);
     }
     const Context context{stamp, s.service_epoch, view->binding, view->anchor};
     HttpResponse result;
     try {
-        const Json value = context.Envelope(Dispatch(
-            path, std::move(params), req.body, *view, context, budget, sha256));
+        std::unique_ptr<google::protobuf::Message> msg =
+            Dispatch(path, std::move(params), req, *view, context, budget,
+                     sha256, format);
         // The capped encoder runs before the final stamp observation.
-        Encode(value, JSON_CAP);
-        result = Response(200, value);
+        EncodeMessage(*msg, format, RESPONSE_CAP);
+        result = Response(200, *msg, format);
     } catch (const Error &e) {
-        result = Failure(e, &context);
+        result = Failure(e, &context, format);
     }
     if (!index_error() && Observe(s) == stamp) {
         return result;
     }
-    return Failure(Unavailable(), nullptr);
+    return Failure(Unavailable(), nullptr, format);
 }
 
 } // namespace
@@ -1795,28 +1812,26 @@ void RegisterV2ExplorerRoutes(Router &router, V2HttpStateProvider provider) {
     };
     for (std::string_view path : {
              "/status",
-             "/blocks",
-             "/blocks/by-height/:height",
-             "/blocks/:block_id",
-             "/blocks/:block_id/transactions",
-             "/transactions/by-id/:txid",
-             "/transactions/by-hash/:txhash",
-             "/transactions/by-id/:txid/inputs",
-             "/transactions/by-id/:txid/outputs",
-             "/transactions/by-id/:txid/witnesses",
-             "/transactions/by-id/:txid/wire",
              "/outputs/:txid/:out_idx",
-             "/assets",
-             "/assets/:token_id",
-             "/assets/:token_id/events",
-             "/assets/:token_id/outputs",
+             "/explorer/blocks",
+             "/explorer/blocks/by-height/:height",
+             "/explorer/blocks/:block_id",
+             "/explorer/blocks/:block_id/transactions",
+             "/explorer/transactions/by-id/:txid",
+             "/explorer/transactions/by-hash/:txhash",
+             "/explorer/transactions/by-id/:txid/inputs",
+             "/explorer/transactions/by-id/:txid/outputs",
+             "/explorer/transactions/by-id/:txid/witnesses",
+             "/explorer/transactions/by-id/:txid/wire",
+             "/explorer/assets",
+             "/explorer/assets/:token_id",
+             "/explorer/assets/:token_id/events",
+             "/explorer/assets/:token_id/outputs",
          }) {
-        router.Get(std::string(PREFIX) + std::string(path), handler,
-                   Router::PathExtraction::Raw);
+        router.Get(path, handler, Router::PathExtraction::Raw);
     }
     for (std::string_view path : {"/branches/outputs", "/branches/utxos"}) {
-        router.Post(std::string(PREFIX) + std::string(path), handler,
-                    Router::PathExtraction::Raw);
+        router.Post(path, handler, Router::PathExtraction::Raw);
     }
 }
 
