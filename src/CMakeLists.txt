@@ -359,6 +359,9 @@ add_subdirectory(crypto)
 add_subdirectory(leveldb)
 add_subdirectory(lotus_v2)
 add_subdirectory(secp256k1)
+if(__IS_NATIVE_BUILD)
+	return()
+endif()
 add_subdirectory(univalue)
 
 # Find the git root, and returns the full path to the .git/logs/HEAD file if
