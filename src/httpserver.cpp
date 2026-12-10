@@ -107,7 +107,11 @@
 #include <thread>
 #include <unordered_map>
 
-#ifndef WIN32
+#ifdef WIN32
+#ifndef SHUT_RDWR
+#define SHUT_RDWR SD_BOTH
+#endif
+#else
 #include <sys/socket.h>
 #include <sys/stat.h>
 #endif
