@@ -1155,7 +1155,7 @@ static RPCHelpMan getblocktemplate() {
                                     "",
                                     {
                                         {RPCResult::Type::STR, "address",
-                                         "eCash address"},
+                                         "Lotus address"},
                                     }},
                                }},
                               {RPCResult::Type::STR_AMOUNT, "minimumvalue",
@@ -1505,34 +1505,21 @@ static RPCHelpMan getblocktemplate() {
                 CMutableTransaction coinbaseTx = node::CreateCoinbaseShell(
                     gbt_options.coinbase_version, tmpl.prev_block_hash,
                     int(tmpl.next_height));
-                coinbaseTx.vout.resize(1);
-                coinbaseTx.vout[0] = coinbase_output;
-                coinbaseTx.vout[0].nValue = coinbasevalue;
 
+                // The claim is split between the miner, the staking reward
+                // winner and the treasury, as in a block this node builds.
+                const node::CoinbasePayees payees = node::GetCoinbasePayees(
+                    node.avalanche.get(), consensusParams,
+                    tmpl.prev_block_hash);
+                const node::CoinbaseShares shares =
+                    node::SplitCoinbaseClaim(payees, coinbasevalue);
+                node::PayCoinbaseShares(coinbaseTx, coinbase_output, payees,
+                                        shares);
                 std::vector<CScript> stakingRewardsPayoutScripts;
-                const Amount stakingRewardsAmountVal =
-                    GetStakingRewardsAmount(coinbasevalue);
-                const int64_t stakingRewardsAmount =
-                    stakingRewardsAmountVal / SATOSHI;
-                if (node.avalanche &&
-                    gArgs.GetBoolArg("-avalanchestakingrewards",
-                                     consensusParams.enableStakingRewards)) {
-                    if (node.avalanche->getStakingRewardWinners(
-                            tmpl.prev_block_hash,
-                            stakingRewardsPayoutScripts) &&
-                        !stakingRewardsPayoutScripts.empty()) {
-                        coinbaseTx.vout[0].nValue -= stakingRewardsAmountVal;
-                        coinbaseTx.vout.emplace_back(
-                            stakingRewardsAmountVal,
-                            stakingRewardsPayoutScripts[0]);
-                    } else {
-                        stakingRewardsPayoutScripts.clear();
-                    }
+                if (shares.staking > Amount::zero()) {
+                    stakingRewardsPayoutScripts.push_back(*payees.staking);
                 }
-
-                node::SetCoinbaseOutputs(coinbaseTx,
-                                         std::vector<CTxOut>(coinbaseTx.vout));
-                node::PadCoinbaseToMinSize(coinbaseTx);
+                const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
                 const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
                 const CTransaction coinbaseConst(coinbaseTx);
 
@@ -1872,16 +1859,15 @@ static RPCHelpMan getblocktemplate() {
 
             // Compute the staking reward parameters
             std::vector<CScript> stakingRewardsPayoutScripts;
-            int64_t stakingRewardsAmount =
-                GetStakingRewardsAmount(coinbasevalue) / SATOSHI;
-            if (node.avalanche &&
-                IsStakingRewardsActivated(consensusParams, pindexPrev)) {
-                if (!node.avalanche->getStakingRewardWinners(
-                        pindexPrev->GetBlockHash(),
-                        stakingRewardsPayoutScripts)) {
-                    stakingRewardsPayoutScripts.clear();
-                }
+            const node::CoinbasePayees payees = node::GetCoinbasePayees(
+                node.avalanche.get(), consensusParams,
+                pindexPrev->GetBlockHash());
+            const node::CoinbaseShares shares =
+                node::SplitCoinbaseClaim(payees, coinbasevalue);
+            if (shares.staking > Amount::zero()) {
+                stakingRewardsPayoutScripts.push_back(*payees.staking);
             }
+            const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
 
             if (simplifyGbt) {
                 if (!stakingRewardsPayoutScripts.empty()) {
