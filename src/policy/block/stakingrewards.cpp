@@ -38,9 +38,10 @@ bool StakingRewardsPolicy::operator()(BlockPolicyValidationState &state) {
     }
 
     const Amount required = GetStakingRewardsAmount(m_blockReward);
-    if (required < int64_t(lotus::v2::NativeOutputMinimum(
-                       NodeV2MonetaryProfile())) *
-                       SATOSHI) {
+    if (required <
+        int64_t(V2DustLimitAfter(m_blockIndex.pprev->GetBlockHash(),
+                                 uint64_t(m_blockIndex.pprev->nHeight))) *
+            SATOSHI) {
         // No output can carry so little: the share stays with the miner.
         return true;
     }
