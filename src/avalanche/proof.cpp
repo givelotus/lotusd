@@ -249,7 +249,7 @@ bool Proof::verifyUtxos(const Amount &stakeUtxoDustThreshold,
     const int64_t activeHeight = chainman.ActiveHeight();
     const int64_t stakeUtxoMinConfirmations =
         gArgs.GetIntArg("-avaproofstakeutxoconfirmations",
-                        AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS);
+                        chainman.GetConsensus().avalancheStakeMaturity);
 
     for (const SignedStake &ss : stakes) {
         const Stake &s = ss.getStake();

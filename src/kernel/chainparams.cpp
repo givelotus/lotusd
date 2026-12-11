@@ -197,8 +197,13 @@ public:
         // quarter to the treasury.
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
+        // Staking must not need a fortune: 100,000 XPI a stake, held for
+        // a week of blocks. A quorum needs 62,500,000,000 XPI staked, about
+        // 5,040 blocks of issuance at launch, and 1% of the issued supply.
         consensus.avalancheStakeDust = 100'000 * COIN;
-        consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
+        consensus.avalancheStakeMaturity = 5040;
+        consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 10;
         SetDefaultFundPayee(consensus,
                             KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
@@ -307,8 +312,13 @@ public:
         // winner and a quarter to the treasury.
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
+        // Staking must not need a fortune: 100,000 XPI a stake, held for
+        // a week of blocks. A quorum needs 62,500,000,000 XPI staked, about
+        // 5,040 blocks of issuance at launch, and 1% of the issued supply.
         consensus.avalancheStakeDust = 100'000 * COIN;
-        consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
+        consensus.avalancheStakeMaturity = 5040;
+        consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 10;
         SetDefaultFundPayee(consensus,
                             KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
@@ -407,8 +417,12 @@ public:
         // one-output coinbases. Tests of the split turn both on.
         consensus.enableStakingRewards = false;
         consensus.enableTreasury = false;
-        consensus.avalancheStakeDust = 10'000 * COIN;
-        consensus.avalancheMinQuorumStake = 1'000'000 * COIN;
+        // Sized for the 5,000 XPI coinbase that halves every 150 blocks,
+        // so that a test can stake what it mines.
+        consensus.avalancheStakeDust = 100 * COIN;
+        consensus.avalancheStakeMaturity = 2016;
+        consensus.avalancheMinQuorumStake = 10'000 * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 1;
         SetDefaultFundPayee(
             consensus,
             KeyHashPayee(lotus::v2::NativeKeyHash(std::span<const uint8_t, 32>(

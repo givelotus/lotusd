@@ -2181,8 +2181,14 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumsupplypermille",
         strprintf("Minimum staked ratio in permille (1/1000ths) of circulating "
-                  "supply required for a usable quorum (default: %u)",
-                  AVALANCHE_DEFAULT_MIN_QUORUM_SUPPLY_PERMILLE),
+                  "supply required for a usable quorum (default: %u, "
+                  "testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus()
+                      .avalancheMinQuorumSupplyPermille,
+                  testnetChainParams->GetConsensus()
+                      .avalancheMinQuorumSupplyPermille,
+                  regtestChainParams->GetConsensus()
+                      .avalancheMinQuorumSupplyPermille),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::AVALANCHE);
     argsman.AddArg(
@@ -2230,8 +2236,11 @@ void SetupServerArgs(NodeContext &node) {
         strprintf(
             "Minimum number of confirmations before a stake utxo is mature"
             " enough to be included into a proof. Utxos in the mempool are not "
-            "accepted (i.e this value must be greater than 0) (default: %s)",
-            AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS),
+            "accepted (i.e this value must be greater than 0) (default: %s, "
+            "testnet: %s, regtest: %s)",
+            defaultChainParams->GetConsensus().avalancheStakeMaturity,
+            testnetChainParams->GetConsensus().avalancheStakeMaturity,
+            regtestChainParams->GetConsensus().avalancheStakeMaturity),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::HIDDEN);
     argsman.AddArg("-avaproofstakeutxodustthreshold",
@@ -2936,11 +2945,11 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     // Avalanche parameters
     const int64_t stakeUtxoMinConfirmations =
         args.GetIntArg("-avaproofstakeutxoconfirmations",
-                       AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS);
+                       chainparams.GetConsensus().avalancheStakeMaturity);
 
     if (!chainparams.IsTestChain() &&
         stakeUtxoMinConfirmations !=
-            AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS) {
+            chainparams.GetConsensus().avalancheStakeMaturity) {
         return InitError(_("Avalanche stake UTXO minimum confirmations can "
                            "only be set on test chains."));
     }

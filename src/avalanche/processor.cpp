@@ -400,7 +400,7 @@ Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
 
     int64_t minQuorumSupplyPermille = argsman.GetIntArg(
         "-avaminquorumsupplypermille",
-        AVALANCHE_DEFAULT_MIN_QUORUM_SUPPLY_PERMILLE);
+        network.avalancheMinQuorumSupplyPermille);
     if (minQuorumSupplyPermille < 0 || minQuorumSupplyPermille > 1000) {
         error = _(
             "The avalanche min quorum supply permille must be between 0 and 1000");
