@@ -68,7 +68,7 @@ CBlock MakeBlock(size_t bytes) {
 
 struct Fixture {
     CBlock block;
-    //! The block message payload and its 24-byte P2P header
+    //! The block message payload and its P2P header
     std::vector<uint8_t> payload, header, message;
 };
 
@@ -80,7 +80,7 @@ const Fixture &GetFixture(size_t bytes) {
         f->block = MakeBlock(bytes);
         VectorWriter{f->payload, 0, f->block};
         CMessageHeader hdr{CMessageHeader::MessageMagic{0xda, 0xb5, 0xbf, 0xfa},
-                           NetMsgType::BLOCK, uint32_t(f->payload.size())};
+                           NetMsgType::BLOCK, f->payload.size()};
         const uint256 hash{Hash(f->payload)};
         std::memcpy(hdr.pchChecksum, hash.begin(),
                     CMessageHeader::CHECKSUM_SIZE);
