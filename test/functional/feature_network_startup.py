@@ -41,10 +41,10 @@ class NetworkStartupTest(BitcoinTestFramework):
 
         self.log.info("Mainnet refuses to start")
         node.assert_start_raises_init_error(
-            ["-regtest=0", "-coinbaseversion=7"],
+            ["-regtest=0"],
             # One refusal names every launch constant that is still unset.
             "Error: Lotus mainnet has not launched, so this node does not "
-            "start on it. Not yet set: the genesis block's time and nonce.",
+            "start on it. Not yet set: the genesis block's nonce and id.",
             match=ErrorMatch.PARTIAL_REGEX,
         )
 
