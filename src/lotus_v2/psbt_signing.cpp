@@ -159,7 +159,7 @@ namespace {
             // placeholder signatures above have their final sizes, and the
             // static script charges do not depend on their bytes.
             __uint128_t indexed = 0;
-            if (!NativePsbtIndexedFee(projected, prepared.resolved, context,
+            if (!NativePsbtIndexedFee(projected, context,
                                       indexed, error))
                 return false;
             // The indexed fee already includes the token burn.
@@ -222,7 +222,6 @@ namespace {
 } // namespace
 
 bool NativePsbtIndexedFee(const Transaction &shaped,
-                          const ResolvedCoins &resolved,
                           const NativePsbtContext &context, __uint128_t &fee,
                           std::string &error) {
     if (!context.indexed_fee) {
@@ -235,14 +234,14 @@ bool NativePsbtIndexedFee(const Transaction &shaped,
     VmCostUnits invocation = 0;
     uint64_t linear = 0;
     try {
-        if (!TransactionStaticInvocationCost(
-                shaped, context.profile.transaction, resolved,
-                context.profile.vm, context.profile.vm_cost,
-                SCHEDULED_LEGACY_INPUT_CHARGE, invocation, error))
+        std::vector<uint8_t> wire;
+        if (!EncodeTransaction(shaped, context.profile.transaction, wire,
+                               error) ||
+            !TransactionStaticInvocationCost(
+                shaped, context.profile.transaction, context.profile.vm,
+                context.profile.vm_cost, invocation, error))
             return false;
-        linear = ScheduledTransactionLinearCost(
-            shaped, context.profile.transaction, resolved, invocation,
-            ApprovedCostSchedule);
+        linear = TransactionLinearCost(wire.size(), invocation);
     } catch (const std::invalid_argument &failure) {
         error = failure.what();
         return false;

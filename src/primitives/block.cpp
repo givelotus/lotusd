@@ -34,8 +34,7 @@
 #include <unordered_set>
 
 namespace {
-uint64_t LinearCostOrStandIn(const CTransaction &tx,
-                             const V2OutputFinder &find);
+uint64_t LinearCostOrStandIn(const CTransaction &tx);
 lotus::v2::MonetaryInteger EnvelopeCost(uint64_t count);
 // Startup-selected process domain, immutable while node worker threads run.
 lotus::v2::ChainId g_active_v2_chain_id{};
@@ -747,23 +746,9 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             }
         }
     }
-    // Prices each transaction against the coins it spends: one created
-    // earlier in this block (in any order, as above) or one in the parent's
-    // tree.
-    const V2OutputFinder find_spent =
-        [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        const auto created = block_created.find(op);
-        if (created != block_created.end()) {
-            return created->second.output;
-        }
-        if (auto found = lotus::v2::SmtFind(state.utxo_root, op)) {
-            return found->output;
-        }
-        return std::nullopt;
-    };
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
-        tx_linear_costs.push_back(LinearCostOrStandIn(tx, find_spent));
+        tx_linear_costs.push_back(LinearCostOrStandIn(tx));
         uint64_t resolved_in_value = 0;
         bool all_inputs_resolved = !tx.IsCoinBase();
         if (!tx.IsCoinBase()) {
@@ -921,11 +906,10 @@ void ExtractOverlayTxData(
     lotus::v2::Hash &tx_hash,
     uint64_t &linear_cost,
     std::vector<lotus::v2::Outpoint> &spent_outpoints,
-    std::vector<lotus::v2::Coin> &created_coins,
-    const V2OutputFinder &find_spent) {
+    std::vector<lotus::v2::Coin> &created_coins) {
     std::memcpy(tx_id.data(), tx.GetId().begin(), 32);
     std::memcpy(tx_hash.data(), tx.GetHash().begin(), 32);
-    linear_cost = LinearCostOrStandIn(tx, find_spent);
+    linear_cost = LinearCostOrStandIn(tx);
 
     spent_outpoints.clear();
     if (!tx.IsCoinBase()) {
@@ -1017,9 +1001,8 @@ uint64_t V2StandInLinearCost(const CTransaction &tx) {
 
 namespace {
 std::atomic<V2TransactionCostFn> g_v2_tx_cost_fn{nullptr};
-// Prices by transaction hash. The hash fixes the transaction, its witnesses
-// and, through its outpoints, every output it spends, so a price never
-// changes. Bounded: dropped whole when full, then refilled on demand.
+// Prices by transaction hash. The hash fixes the transaction and its
+// witnesses, which are all a price is read from, so a price never changes. Bounded: dropped whole when full, then refilled on demand.
 std::mutex g_v2_tx_cost_cache_mutex;
 std::map<uint256, uint64_t> g_v2_tx_cost_cache;
 constexpr size_t V2_TX_COST_CACHE_ENTRIES = size_t{1} << 19;
@@ -1029,9 +1012,7 @@ void SetV2TransactionCostFunction(V2TransactionCostFn fn) {
     g_v2_tx_cost_fn.store(fn);
 }
 
-std::optional<uint64_t>
-V2TransactionLinearCost(const CTransaction &tx,
-                        const lotus::v2::ResolvedCoins &spent) {
+std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
     if (!V2IssuanceGovernsCoinbase()) {
         return V2StandInLinearCost(tx);
     }
@@ -1048,7 +1029,7 @@ V2TransactionLinearCost(const CTransaction &tx,
         throw std::logic_error(
             "the launch cost schedule is not linked into this program");
     }
-    const std::optional<uint64_t> cost = fn(tx, spent);
+    const std::optional<uint64_t> cost = fn(tx);
     if (cost) {
         std::lock_guard<std::mutex> lock(g_v2_tx_cost_cache_mutex);
         if (g_v2_tx_cost_cache.size() >= V2_TX_COST_CACHE_ENTRIES) {
@@ -1059,37 +1040,16 @@ V2TransactionLinearCost(const CTransaction &tx,
     return cost;
 }
 
-lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
-                                               const V2OutputFinder &find) {
-    lotus::v2::ResolvedCoins spent(tx.vin.size());
-    if (tx.IsCoinBase()) {
-        return spent;
-    }
-    for (size_t i = 0; i < tx.vin.size(); ++i) {
-        const CTxIn &txin = tx.vin[i];
-        if (!txin.IsLegacy() && txin.nFlags != 1) {
-            continue;
-        }
-        lotus::v2::Outpoint op{};
-        std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
-        op.index = txin.prevout.GetN();
-        spent[i] = find(op);
-    }
-    return spent;
-}
-
 namespace {
 // A transaction's cost where the caller builds state from a block or a
-// template. One that cannot be priced is invalid and is rejected where the
-// block or the transaction is validated; the stand-in only keeps the
-// arithmetic here defined for it.
-uint64_t LinearCostOrStandIn(const CTransaction &tx,
-                             const V2OutputFinder &find) {
+// template. One with no price (it is outside the VM's width limits) is
+// invalid and is rejected where the block or the transaction is validated;
+// the stand-in only keeps the arithmetic here defined for it.
+uint64_t LinearCostOrStandIn(const CTransaction &tx) {
     if (!V2IssuanceGovernsCoinbase()) {
         return V2StandInLinearCost(tx);
     }
-    return V2TransactionLinearCost(tx, V2ResolveSpentOutputs(tx, find))
-        .value_or(V2StandInLinearCost(tx));
+    return V2TransactionLinearCost(tx).value_or(V2StandInLinearCost(tx));
 }
 // Header and framing cost of a block of `count` transactions: nothing on a
 // launch profile, the stand-in on the development profile.
@@ -1363,7 +1323,7 @@ uint256 ComputeV2StateRootFromOverlay(
     }
     const lotus::v2::Hash utxo_digest = SmtRoot(final_utxo_root);
 
-    const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx, {});
+    const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx);
     const uint64_t cb_eff_cost = lotus::v2::TransactionEffectiveCost(
         cb_linear_cost, lotus::v2::GetDefaultV2MonetaryProfile());
     const lotus::v2::MonetaryInteger envelope_cost =
@@ -1439,17 +1399,8 @@ bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
     uint64_t linear_cost = 0;
     std::vector<lotus::v2::Outpoint> spent;
     std::vector<lotus::v2::Coin> created;
-    // The coins this transaction spends are in the overlay it joins.
-    const V2OutputFinder find_spent =
-        [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        if (auto found = lotus::v2::SmtFind(overlay.GetUtxoRoot(), op)) {
-            return found->output;
-        }
-        return std::nullopt;
-    };
     ExtractOverlayTxData(*ptx, overlay.GetHeight(), overlay.GetParentMtp(),
-                         fee_sats, tx_id, tx_hash, linear_cost, spent, created,
-                         find_spent);
+                         fee_sats, tx_id, tx_hash, linear_cost, spent, created);
     return overlay.AddTransaction(tx_id, tx_hash, linear_cost, spent, created,
                                   fee_sats, sigchecks, ptx,
                                   OverlayPayloadBytes(ptx));
@@ -1478,44 +1429,6 @@ size_t AddTransactionsToOverlayBatch(
     const uint64_t nParentMtp = overlay.GetParentMtp();
     std::vector<lotus::v2::OverlayTxEntry> entries(txs.size());
 
-    // A transaction is priced against the coins it spends. Its price is
-    // normally remembered from when it was admitted; otherwise its coins are
-    // in the overlay or are outputs of another transaction of this batch.
-    // Both lookups only read, so the workers below share them.
-    std::unordered_map<lotus::v2::Outpoint, lotus::v2::Output,
-                       lotus::v2::OutpointHasher>
-        batch_created;
-    std::shared_ptr<const SmtNode> overlay_root;
-    if (V2IssuanceGovernsCoinbase()) {
-        overlay_root = overlay.GetUtxoRoot();
-        for (const auto &[ptx, fee_sats, sigchecks] : txs) {
-            if (!ptx || ptx->IsCoinBase()) {
-                continue;
-            }
-            lotus::v2::Hash id{};
-            std::memcpy(id.data(), ptx->GetId().begin(), 32);
-            for (size_t j = 0; j < ptx->vout.size(); ++j) {
-                if (ptx->vout[j].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                batch_created.emplace(
-                    lotus::v2::Outpoint{id, uint32_t(j)},
-                    ptx->vout[j].ToV2Output());
-            }
-        }
-    }
-    const V2OutputFinder find_spent =
-        [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        const auto created = batch_created.find(op);
-        if (created != batch_created.end()) {
-            return created->second;
-        }
-        if (auto found = lotus::v2::SmtFind(overlay_root, op)) {
-            return found->output;
-        }
-        return std::nullopt;
-    };
-
     auto extract_range = [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             const auto &[ptx, fee_sats, sigchecks] = txs[i];
@@ -1525,7 +1438,7 @@ size_t AddTransactionsToOverlayBatch(
             auto &e = entries[i];
             ExtractOverlayTxData(*ptx, nHeight, nParentMtp, fee_sats, e.tx_id, e.tx_hash,
                                  e.linear_cost, e.spent_outpoints,
-                                 e.created_coins, find_spent);
+                                 e.created_coins);
             e.fee_sats = fee_sats;
             e.sigchecks = sigchecks;
             e.tx_ref = ptx;
@@ -1652,39 +1565,9 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             NextHistoryFrontierFromParent(hashPrevBlock, nHeight, parent_frontier)
                 .value_or(lotus::v2::HeaderHistoryFrontier{});
     }
-    // Each transaction is priced against the coins it spends: outputs of
-    // another transaction of the template, or coins still in the tree when
-    // its turn comes (only its own inputs are erased after it is priced).
-    std::unordered_map<lotus::v2::Outpoint, lotus::v2::Output,
-                       lotus::v2::OutpointHasher>
-        template_created;
-    if (V2IssuanceGovernsCoinbase()) {
-        for (const auto &ptx : non_coinbase_txs) {
-            lotus::v2::Hash id{};
-            std::memcpy(id.data(), ptx->GetId().begin(), 32);
-            for (size_t j = 0; j < ptx->vout.size(); ++j) {
-                if (ptx->vout[j].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                template_created.emplace(lotus::v2::Outpoint{id, uint32_t(j)},
-                                         ptx->vout[j].ToV2Output());
-            }
-        }
-    }
-    const V2OutputFinder find_spent =
-        [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        const auto created = template_created.find(op);
-        if (created != template_created.end()) {
-            return created->second;
-        }
-        if (auto found = lotus::v2::SmtFind(base.utxo_root, op)) {
-            return found->output;
-        }
-        return std::nullopt;
-    };
     for (const auto &ptx : non_coinbase_txs) {
         const CTransaction &tx = *ptx;
-        const uint64_t linear_cost = LinearCostOrStandIn(tx, find_spent);
+        const uint64_t linear_cost = LinearCostOrStandIn(tx);
         base.sum_non_cb_effective_cost +=
             lotus::v2::TransactionEffectiveCost(linear_cost,
                                                 lotus::v2::GetDefaultV2MonetaryProfile());
@@ -1773,7 +1656,7 @@ uint256 ComputeV2StateRootFromTemplate(
             }
             utxo_root_hash = SmtRoot(utxo_root);
         }
-        const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx, {});
+        const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx);
         const lotus::v2::MonetaryInteger cb_effective_cost =
             lotus::v2::TransactionEffectiveCost(cb_linear_cost,
                                                 lotus::v2::GetDefaultV2MonetaryProfile());

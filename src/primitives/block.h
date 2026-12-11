@@ -378,41 +378,27 @@ V2BlockCost ComputeV2BlockCost(const CBlock &block,
 /**
  * L(tx), a transaction's linear cost.
  *
- * On a launch profile this is the approved cost schedule: 2 cost units per
- * wire byte, the hashes, storage reads and state keys the transaction causes,
- * and the static charge of every script it runs. It depends on the outputs
- * the transaction spends, so `spent` has one entry per input: the spent
- * output for a spend, nothing for a coinbase or mint input. Nothing is
- * returned for a transaction that cannot be priced (a spent output is
- * missing, or a script is malformed or over the per-invocation cap); such a
+ * On a launch profile it is 2 cost units for each byte the transaction
+ * travels in, plus the static charge of every script it reveals. Both are
+ * read from the transaction alone; the coins it spends play no part, so a
+ * transaction can be priced before any of them is looked up. Nothing is
+ * returned for a transaction outside the VM's width limits; such a
  * transaction is invalid.
  *
  * The development profile keeps its stand-in, the serialized size plus 64 per
- * input and output, and ignores `spent`.
+ * input and output.
  */
-std::optional<uint64_t>
-V2TransactionLinearCost(const CTransaction &tx,
-                        const lotus::v2::ResolvedCoins &spent);
+std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx);
 /** The development profile's stand-in for L(tx). */
 uint64_t V2StandInLinearCost(const CTransaction &tx);
 /**
- * The launch schedule's pricing function, which needs the script VM. The
- * validation code registers it at start-up; a program that never validates
- * does not link it. V2TransactionLinearCost remembers each price by the
- * transaction's hash, which fixes the transaction and every output it spends.
+ * The launch pricing function, which needs the script VM. The validation
+ * code registers it at start-up; a program that never validates does not
+ * link it. V2TransactionLinearCost remembers each price by the transaction's
+ * hash.
  */
-using V2TransactionCostFn = std::optional<uint64_t> (*)(
-    const CTransaction &, const lotus::v2::ResolvedCoins &);
+using V2TransactionCostFn = std::optional<uint64_t> (*)(const CTransaction &);
 void SetV2TransactionCostFunction(V2TransactionCostFn fn);
-/**
- * Looks up the output behind an outpoint, for callers that price transactions
- * against a UTXO tree.
- */
-using V2OutputFinder =
-    std::function<std::optional<lotus::v2::Output>(const lotus::v2::Outpoint &)>;
-/** The outputs `tx` spends, found with `find`, for V2TransactionLinearCost. */
-lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
-                                               const V2OutputFinder &find);
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
 /**

@@ -432,7 +432,7 @@ void SubsidyIndexRules() {
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
     Check(IndexedRelayFee(launch, 1'000'000, 8'000, 1) ==
                   8'000'000 + 2 * launch.dust_limit &&
-              IndexedRelayFee(launch, 1'537, 8'000, 0) == 12'296 &&
+              IndexedRelayFee(launch, 832, 8'000, 0) == 6'656 &&
               IndexedRelayFee(launch, 1, 1, 0) == 1 &&
               IndexedRelayFee(launch, 0, 8'000, 2) == 4 * launch.dust_limit,
           "relay fee");

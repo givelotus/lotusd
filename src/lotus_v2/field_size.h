@@ -22,11 +22,13 @@ inline size_t PathSerializedSize(const std::vector<uint8_t> &path) {
 // EncodeOutput's byte length. Fails closed on a field that will not encode.
 bool OutputSerializedSize(const Output &output, size_t &size, std::string &error);
 
-// Fills 0xdb (UTXOPATH), 0xdc (UTXOOUTPUT), 0xe6 (OUTPUTPATH) and 0xe7
-// (OUTPUTRECORD). One complete-record entry per input or output; a missing
-// coin is 0. Path vectors are indexed by slot and hold the widest authenticated
-// path at that slot. Empty path vectors mean no path exists. Caller hints are
-// not consulted.
+// Fills 0xe6 (OUTPUTPATH) and 0xe7 (OUTPUTRECORD) from the transaction's own
+// outputs: one complete-record entry per output, and path entries indexed by
+// slot holding the widest path at that slot. An empty path vector means no
+// path exists. The fields of a spent coin, 0xdb (UTXOPATH) and 0xdc
+// (UTXOOUTPUT), are never derived: a script is charged before the coin it
+// spends is looked up, so those two reads are bounded by the element limit.
+// Caller hints are not consulted.
 bool DeriveFieldSizes(const VmExecutionContext &context,
                       std::map<uint8_t, std::vector<size_t>> &field_sizes,
                       std::string &error);

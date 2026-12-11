@@ -199,25 +199,17 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
  *   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000)
  * with rate from GetV2IndexedFeeRate(tip) and C_tx the transaction's cost. It
  * is relay policy only: a block may hold a transaction that pays less.
- * spent_coins is the coin each input spends. nullopt on a profile with fixed
+ * The fee is read from the transaction alone, so it is known before any coin
+ * the transaction spends is looked up. nullopt on a profile with fixed
  * floors, where the relay fee rate alone applies. Throws std::runtime_error
  * when the transaction or the tip cannot be priced.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
                                         const CBlockIndex *tip);
-/**
- * The outputs `tx` spends, for V2TransactionLinearCost, from the coin spent
- * by each input (the order and length of tx.vin; entries of coinbase and mint
- * inputs are ignored).
- */
-lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins);
-
 class CBlockUndo;
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.

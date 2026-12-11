@@ -1126,11 +1126,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
     {
         LOCK(cs_main);
         const CTransaction draft = spend(coins[0], 1000 * SATOSHI);
-        const std::vector<Coin> spent{
-            chainman.ActiveChainstate().CoinsTip().AccessCoin(
-                draft.vin[0].prevout)};
-        required =
-            *Assert(V2IndexedRelayFee(draft, spent, chainman.ActiveTip()));
+        required = *Assert(V2IndexedRelayFee(draft, chainman.ActiveTip()));
         rate = Assert(GetV2IndexedFeeRate(chainman.ActiveTip()))->atoms_per_kcu;
     }
     const std::optional<cn::IndexedFeeRate> published =
@@ -1286,11 +1282,8 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     uint64_t linear;
     {
         LOCK(cs_main);
-        const std::vector<Coin> spent{
-            chainstate.CoinsTip().AccessCoin(draft->vin[0].prevout)};
-        required = *Assert(V2IndexedRelayFee(*draft, spent, tip));
-        linear = *Assert(
-            V2TransactionLinearCost(*draft, V2SpentOutputs(*draft, spent)));
+        required = *Assert(V2IndexedRelayFee(*draft, tip));
+        linear = *Assert(V2TransactionLinearCost(*draft));
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
     std::vector<std::pair<std::string, uint64_t>> fees;
