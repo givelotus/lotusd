@@ -709,7 +709,7 @@ BroadcastResult AbcHost::Broadcast(std::span<const uint8_t> raw,
         TransactionError error = node::BroadcastTransaction(
             m_node, tx_ref, err_str, max_fee_sats * Amount::satoshi(),
             /*relay=*/true, /*wait_callback=*/false,
-            /*rpc_fee_hysteresis=*/false, /*use_rpc_admission_queue=*/false,
+            /*use_rpc_admission_queue=*/false,
             DEFAULT_MAX_INDEXED_FEE_MULTIPLE);
         if (error != TransactionError::OK) {
             bilingual_str tx_error_msg = TransactionErrorString(error);
@@ -754,38 +754,15 @@ int64_t AbcHost::EstimateFeeRateSatsPerKb() const {
     if (!m_node.mempool) {
         return -1;
     }
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const lotus::v2::FeeRateInfo fee_info =
-        lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(now_ms);
-    const int64_t hysteresis_rate =
-        fee_info.rpc_admission_feerate_per_kcu >
-                fee_info.consensus_floor_per_kcu
-            ? static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.recommended_sdk_feerate_per_kcu, INT64_MAX))
-            : static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.rpc_admission_feerate_per_kcu, INT64_MAX));
-    const Amount fee_rate_sats_per_k =
-        m_node.mempool->estimateFee().GetFeePerK();
-    return std::max<int64_t>(fee_rate_sats_per_k / Amount::satoshi(),
-                             hysteresis_rate);
+    return m_node.mempool->estimateFee().GetFeePerK() / Amount::satoshi();
 }
 
 int64_t AbcHost::MinRelayFeeRateSatsPerKb() const {
     if (!m_node.mempool) {
         return -1;
     }
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const uint64_t rpc_rate_per_kcu =
-        lotus::v2::GetGlobalFeeHysteresisController().GetRpcAdmissionRatePerKCu(
-            now_ms);
-    const int64_t base_relay =
-        m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
-        Amount::satoshi();
-    return std::max<int64_t>(
-        base_relay,
-        static_cast<int64_t>(std::min<uint64_t>(rpc_rate_per_kcu, INT64_MAX)));
+    return m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
+           Amount::satoshi();
 }
 
 std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
