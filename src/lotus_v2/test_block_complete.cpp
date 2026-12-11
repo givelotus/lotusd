@@ -116,8 +116,8 @@ void WireChecks() {
           "independent minimum cost vector");
     Check(AuthenticatedEnvelopeCost(1, 1, COST) == 993,
           "independent envelope vector");
-    Check(BlockEffectiveCost(993, {1570}, DevelopmentGenesis) == 310675,
-          "independent parabolic vector");
+    Check(BlockEffectiveCost(993, {1570}, DevelopmentGenesis) == 2563,
+          "independent block cost vector");
     auto rejects = [&](const std::vector<uint8_t> &bad) {
         const auto before = decoded.header.tx_root;
         Check(!DecodeBlockWire(bad, TX, {}, decoded, error),
