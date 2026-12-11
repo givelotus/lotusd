@@ -269,22 +269,21 @@ namespace {
  * The largest block the index takes. The consensus block size limit moves
  * with the chain (BlockManager::NextBlockSizeLimit) and the node has
  * already applied it to every block it hands over, so the index does not
- * keep a limit of its own: this is the bound of its 32-bit sizes and
- * positions, the same for every node. A block of 4 GiB or more is valid
- * for the node and cannot be indexed until those fields are widened.
+ * keep a limit of its own: this is the bound of its 64-bit arithmetic,
+ * the same for every node and far above any block a machine can hold.
  */
-uint32_t V2MaxBlockBytes() {
-    return uint32_t(lotus_v2::Bounds::MAX_BLOCK_BYTES);
+uint64_t V2MaxBlockBytes() {
+    return lotus_v2::Bounds::MAX_BLOCK_BYTES;
 }
 
 /** bridge.rs v2_limits: index bounds follow the block-size limit. */
 ffi::ServiceLimits V2Limits() {
-    const uint32_t block_bytes = V2MaxBlockBytes();
+    const uint64_t block_bytes = V2MaxBlockBytes();
     const lotus_v2::Bounds bounds(block_bytes);
     return ffi::ServiceLimits{
         .block_bytes = block_bytes,
-        .transactions = uint32_t(bounds.Transactions()),
-        .changes = uint32_t(bounds.Changes()),
+        .transactions = bounds.Transactions(),
+        .changes = bounds.Changes(),
         .roots = 256,
         .clauses = lotus::v2::MAX_OUTPUT_BRANCHES,
         .page_size = 1000,
