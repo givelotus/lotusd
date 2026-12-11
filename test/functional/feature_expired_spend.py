@@ -177,11 +177,32 @@ class ExpiredSpendTest(BitcoinTestFramework):
             [spend_input(cb["txid"], 0), mint_input(token_id, MINT_SCRIPT)], outputs
         )
         fan_txid = n0.sendrawtransaction(fan, 0)
+        # The price of lifespan in the next block, fixed by the tip's state:
+        # blocks per atom of fee share, times 2^64. Both nodes derive the
+        # same number, and a restarted node derives it again.
+        rent = [n.getfeerateinfo() for n in self.nodes]
+        for key in ("rent_blocks_per_atom_q64", "rent_atoms_per_block",
+                    "rent_min_blocks", "rent_max_blocks", "rent_height"):
+            assert_equal(rent[0][key], rent[1][key])
+        assert_equal(rent[0]["rent_min_blocks"], MIN_LIFESPAN)
+        assert_equal(rent[0]["rent_height"], n0.getblockcount())
+        q = int(rent[0]["rent_blocks_per_atom_q64"])
+        # For now the rate is one block per atom on every network.
+        assert_equal(q, 1 << 64)
+        assert_equal(rent[0]["rent_atoms_per_block"], "1.000000000000")
+        self.restart_node(1)
+        self.connect_nodes(0, 1)
+        assert_equal(
+            n1.getfeerateinfo()["rent_blocks_per_atom_q64"],
+            rent[0]["rent_blocks_per_atom_q64"],
+        )
+        self.sync_mempools()
         self.mine()
         created = n0.getblockcount()
-        # A coin lives the minimum lifespan plus one block for each atom of
-        # its share of the fee, counted from the block that created it.
-        expiry = created + MIN_LIFESPAN + fee // len(outputs)
+        # A coin lives the minimum lifespan plus the blocks its share of the
+        # fee buys at that rate, rounded down, counted from the block that
+        # created it. The checks below hold only if this is exact.
+        expiry = created + MIN_LIFESPAN + ((fee // len(outputs)) * q >> 64)
         self.log.info(f"The coins expire at height {expiry}")
 
         self.log.info("Mine to two blocks short of the expiry height")
