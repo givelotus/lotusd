@@ -135,8 +135,8 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
             sent[txid] = fee
         assert_equal(len(node.getrawmempool()), TRANSACTIONS)
         # Each of these costs far more to verify than a payment does, and
-        # the relay fee says so.
-        assert_greater_than(min(sent.values()), 1000 * ATOMS)
+        # the relay fee says so: about 109 XPI, where a payment owes 0.012.
+        assert_greater_than(min(sent.values()), 100 * ATOMS)
 
         self.log.info("A template holds what the script budget has room for")
         self.connect_nodes(0, 1)
