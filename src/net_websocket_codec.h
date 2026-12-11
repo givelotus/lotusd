@@ -28,6 +28,19 @@
  * bit used is RSV2, for independent frames, part of the zstd modes (see
  * net_zstd_independent.h).
  */
+/**
+ * Empty a receive buffer. One that grew for a large message gives its memory
+ * back: a peer that sent one multi-gigabyte block must not hold that much
+ * for as long as it stays connected.
+ */
+inline void ClearReceiveBuffer(std::vector<uint8_t> &buffer) {
+    if (buffer.capacity() > 64 * 1024) {
+        std::vector<uint8_t>{}.swap(buffer);
+    } else {
+        buffer.clear();
+    }
+}
+
 class WebSocketCodec {
 public:
     enum class Role { CLIENT, SERVER };
@@ -40,7 +53,7 @@ public:
     //! time and saves next to nothing
     static constexpr size_t V2_COMPRESS_MIN = 64;
     //! P2P_V2: size of the length prefix of messages in the decoded stream
-    static constexpr size_t V2_LENGTH_SIZE = 4;
+    static constexpr size_t V2_LENGTH_SIZE = 8;
 
     /**
      * `budget` bounds what the peer may send; without one the peer is held
@@ -79,7 +92,7 @@ public:
     /**
      * Decode complete frames from `in`. P2P bytes are appended to `plain`,
      * frames to send back (pong, close reply) to `reply`. In P2P_V2 mode each
-     * message is appended as its 4-byte little-endian length and the message,
+     * message is appended as its 8-byte little-endian length and the message,
      * so the P2P layer sees its boundaries.
      */
     DecodeResult Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
