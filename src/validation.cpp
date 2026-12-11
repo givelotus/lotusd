@@ -5624,7 +5624,14 @@ bool ChainstateManager::IsInitialBlockDownload() const {
     if (chain.Tip()->nChainWork < MinimumChainWork()) {
         return true;
     }
-    if (chain.Tip()->Time() < Now<NodeSeconds>() - m_options.max_tip_age) {
+    // An old tip alone does not mean there is anything to download: a chain
+    // that stopped for a day must be able to start again. The node is still
+    // downloading only if it has nothing but the genesis block, or knows a
+    // header chain with more work than its tip.
+    if (chain.Tip()->Time() < Now<NodeSeconds>() - m_options.max_tip_age &&
+        (chain.Tip()->pprev == nullptr ||
+         (m_best_header != nullptr &&
+          m_best_header->nChainWork > chain.Tip()->nChainWork))) {
         return true;
     }
     LogInfoEvent(BCLog::ALL, "initial_download_finished",
