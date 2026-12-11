@@ -40,10 +40,11 @@ static bool TestPair(Amount dec, uint64_t enc) {
 BOOST_AUTO_TEST_CASE(compress_amounts) {
     BOOST_CHECK(TestPair(Amount::zero(), 0x0));
     BOOST_CHECK(TestPair(SATOSHI, 0x1));
-    BOOST_CHECK(TestPair(CENT, 0x7));
-    BOOST_CHECK(TestPair(COIN, 0x9));
-    BOOST_CHECK(TestPair(50 * COIN, 0x32));
-    BOOST_CHECK(TestPair(21000000 * COIN, 0x1406f40));
+    // 10^6, 10^8, 5 * 10^9 and 2.1 * 10^15 atoms.
+    BOOST_CHECK(TestPair(COIN, 0x7));
+    BOOST_CHECK(TestPair(100 * COIN, 0x9));
+    BOOST_CHECK(TestPair(5000 * COIN, 0x32));
+    BOOST_CHECK(TestPair(2'100'000'000 * COIN, 0x1406f40));
 
     // Amounts up to the 2^62 limit read back exactly. Above 10^18 the
     // amount is stored as itself with the top bit set.
