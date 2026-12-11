@@ -45,7 +45,8 @@ void DisconnectedBlockTransactions::importMempool(CTxMemPool &pool) {
         // save entry time, feeDelta, and height for use in
         // updateMempoolForReorg()
         txInfo.try_emplace(e->GetTx().GetId(), e->GetTime(),
-                           e->GetModifiedFee() - e->GetFee(), e->GetHeight());
+                           e->GetModifiedFee() - e->GetFee(), e->GetHeight(),
+                           e->IsUnbroadcast());
     }
     if (pool.m_opts.signals) {
         for (const CTxMemPoolEntryRef &e :
@@ -224,6 +225,10 @@ void DisconnectedBlockTransactions::updateMempoolForReorg(
                     pool.mapDeltas.erase(tx->GetId());
                 }
             } else {
+                if (ptxInfo && ptxInfo->unbroadcast) {
+                    // Still waiting for a first peer to fetch it.
+                    pool.AddUnbroadcastTx(tx->GetId());
+                }
                 LogDebug(BCLog::MEMPOOL,
                          "AcceptToMemoryPool: tx %s accepted after reorg\n",
                          tx->GetId().ToString());

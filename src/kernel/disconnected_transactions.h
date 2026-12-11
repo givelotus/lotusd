@@ -62,9 +62,12 @@ private:
         const std::chrono::seconds time;
         const Amount feeDelta;
         const unsigned height;
+        //! No peer had fetched it yet when the reorganisation began
+        const bool unbroadcast;
         TxInfo(const std::chrono::seconds &time_, Amount feeDelta_,
-               unsigned height_) noexcept
-            : time(time_), feeDelta(feeDelta_), height(height_) {}
+               unsigned height_, bool unbroadcast_) noexcept
+            : time(time_), feeDelta(feeDelta_), height(height_),
+              unbroadcast(unbroadcast_) {}
     };
 
     using TxInfoMap = std::unordered_map<TxId, TxInfo, SaltedTxIdHasher>;
