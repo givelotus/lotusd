@@ -224,7 +224,7 @@ MiningRpcOptions(const UniValue &coinbase_version,
         }
         options.coinbase_version = uint32_t(v);
     }
-    if (options.coinbase_version != 7 && !params.allowLegacyCoinbase) {
+    if (options.coinbase_version != 7 && !params.allowLegacyTransactions) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
                            strprintf("coinbase version %u is not allowed on "
                                      "this network",

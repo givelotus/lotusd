@@ -462,7 +462,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     // bootstrap payment plus the tail of the parent's state.
     const Amount blockSubsidy = GetBlockSubsidy(pindexPrev, consensusParams);
     if (!IsCoinbaseVersion(coinbase_version) ||
-        (coinbase_version != 7 && !consensusParams.allowLegacyCoinbase)) {
+        (coinbase_version != 7 && !consensusParams.allowLegacyTransactions)) {
         throw std::runtime_error(strprintf(
             "%s: coinbase version %u is not allowed on this network",
             __func__, coinbase_version));
