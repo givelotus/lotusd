@@ -27,8 +27,11 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
             "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
-            # Each node only connects to 50% of the avalanche peers
-            "-avaminquorumconnectedstakeratio=0.5",
+            # Each node only connects to half of the avalanche peers. The
+            # stakes are coinbases and the subsidy falls a little with every
+            # block, so the node whose peers staked the later coinbases is
+            # connected to slightly less than half of the stake.
+            "-avaminquorumconnectedstakeratio=0.49",
             # Preconsensus disabled
             "-avalanchepreconsensus=0",
         ],
@@ -38,7 +41,7 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
             "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
-            "-avaminquorumconnectedstakeratio=0.5",
+            "-avaminquorumconnectedstakeratio=0.49",
             # This is disabled by default on the test framework
             "-avalanchepreconsensusmining=1",
             # Disable staking reward preconsensus to speedup the test and
@@ -207,8 +210,15 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
         # Let randomly build transaction chains and finalize some txs
         for _ in range(NUM_CHAIN):
             chain_length = random.randint(1, MAX_CHAIN_LENGTH)
+            # Each chain starts from a confirmed coin. The wallet would
+            # otherwise spend its largest, and the subsidy falls from block
+            # to block, so that would be the last output of the chain before:
+            # the chains have to be independent to be finalized or not one
+            # by one.
             chain = wallet.send_self_transfer_chain(
-                from_node=node_preconsensus, chain_length=chain_length
+                from_node=node_preconsensus,
+                chain_length=chain_length,
+                utxo_to_spend=wallet.get_utxo(confirmed_only=True),
             )
             # This new local chain also needs a privacy relay clock window.
             now += 60

@@ -239,7 +239,7 @@ class Processor final : public NetEventsInterface {
      */
     uint64_t minQuorumScore;
     size_t minQuorumNodes{AVALANCHE_DEFAULT_MIN_QUORUM_NODES};
-    uint64_t minQuorumSupplyPermille{AVALANCHE_DEFAULT_MIN_QUORUM_SUPPLY_PERMILLE};
+    uint64_t minQuorumSupplyPermille;
     double minQuorumConnectedScoreRatio;
     mutable std::atomic<bool> quorumIsEstablished{false};
     std::atomic<bool> m_canShareLocalProof{false};
