@@ -162,10 +162,6 @@ static RPCHelpMan sendrawtransaction() {
             std::string err_string;
             AssertLockNotHeld(cs_main);
             NodeContext &node = EnsureAnyNodeContext(request.context);
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const auto &fee_ctrl =
-                lotus::v2::GetGlobalFeeHysteresisController();
             node::RpcAdmissionOutcome outcome;
             {
                 HTTPScopedWaitSuspension suspended;
@@ -180,27 +176,6 @@ static RPCHelpMan sendrawtransaction() {
             const TransactionError err = outcome.result;
             err_string = std::move(outcome.error);
             if (err != TransactionError::OK) {
-                if (err == TransactionError::MEMPOOL_REJECTED &&
-                    (err_string.find("min relay fee not met") !=
-                         std::string::npos ||
-                     err_string.find("mempool min fee not met") !=
-                         std::string::npos)) {
-                    const auto fee_info = fee_ctrl.GetFeeRateInfo(now_ms);
-                    const uint64_t tx_cu =
-                        static_cast<uint64_t>(std::max<int64_t>(0, virtual_size));
-                    const lotus::v2::FeeCheckResult fee_eval =
-                        fee_ctrl.EvaluateTransactionFee(
-                            lotus::v2::FeeTier::RpcAdmission, tx_cu, 0, now_ms);
-                    err_string += strprintf(
-                        " (required_fee_sats=%llu, required_rate_per_kcu=%llu, "
-                        "recommended_sdk_feerate_per_kcu=%llu)",
-                        static_cast<unsigned long long>(
-                            fee_eval.required_fee_sats),
-                        static_cast<unsigned long long>(
-                            fee_eval.required_rate_per_kcu),
-                        static_cast<unsigned long long>(
-                            fee_info.recommended_sdk_feerate_per_kcu));
-                }
                 throw JSONRPCTransactionError(err, err_string);
             }
 
@@ -371,7 +346,7 @@ static RPCHelpMan testmempoolaccept() {
                     chainman.ProcessTransaction(
                         txns[0], /* test_accept*/ true,
                         MempoolAdmissionLimits{
-                            Amount::zero(), false,
+                            Amount::zero(),
                             indexed_fee_cap ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
                                             : 0}));
             }();
@@ -415,7 +390,7 @@ static RPCHelpMan testmempoolaccept() {
                     // admission, by the same function.
                     if (!indexed_fee_cap &&
                         ExceedsMaxAdmissionFee(
-                            MempoolAdmissionLimits{max_raw_tx_fee, false, 0},
+                            MempoolAdmissionLimits{max_raw_tx_fee, 0},
                             fee, std::nullopt)) {
                         result_inner.pushKV("allowed", false);
                         result_inner.pushKV("reject-reason",
@@ -886,15 +861,9 @@ UniValue MempoolInfoToJSON(const CTxMemPool &pool) {
                 pow(2.0, (time - snap.last_rolling_fee_update) / halflife);
         }
     }
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const lotus::v2::FeeRateInfo fee_info =
-        lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(now_ms);
-    const CFeeRate hysteresis_admission_fee(Amount(
-        static_cast<int64_t>(fee_info.rpc_admission_feerate_per_kcu) * SATOSHI));
-    const CFeeRate decayed_min_fee = std::max(
-        {CFeeRate(int64_t(ceill(rolling_fee)) * SATOSHI), CFeeRate(snap.min_relay_fee_sats_per_k * SATOSHI),
-         hysteresis_admission_fee});
+    const CFeeRate decayed_min_fee =
+        std::max(CFeeRate(int64_t(ceill(rolling_fee)) * SATOSHI),
+                 CFeeRate(snap.min_relay_fee_sats_per_k * SATOSHI));
     UniValue ret(UniValue::VOBJ);
     ret.pushKV("loaded", snap.mempool_loaded);
     ret.pushKV("size", (int64_t)snap.mempool_size);
@@ -908,12 +877,6 @@ UniValue MempoolInfoToJSON(const CTxMemPool &pool) {
     ret.pushKV("maxmempool", snap.max_mempool);
     ret.pushKV("mempoolminfee", decayed_min_fee.GetFeePerK());
     ret.pushKV("minrelaytxfee", CFeeRate(snap.min_relay_fee_sats_per_k * SATOSHI).GetFeePerK());
-    ret.pushKV("rpc_admission_feerate_sats_per_kb",
-               fee_info.rpc_admission_feerate_per_kcu);
-    ret.pushKV("recommended_feerate_sats_per_kb",
-               fee_info.recommended_sdk_feerate_per_kcu);
-    ret.pushKV("p2p_relay_feerate_sats_per_kb",
-               fee_info.p2p_relay_feerate_per_kcu);
     ret.pushKV("unbroadcastcount", uint64_t{snap.unbroadcast_count});
     return ret;
 }
@@ -950,17 +913,9 @@ static RPCHelpMan getmempoolinfo() {
                 {RPCResult::Type::STR_AMOUNT, "mempoolminfee",
                  "Minimum fee rate in " + ticker +
                      "/kB for tx to be accepted. Is the maximum of "
-                     "minrelaytxfee, minimum mempool fee, and RPC admission "
-                     "fee hysteresis rate"},
+                     "minrelaytxfee and minimum mempool fee"},
                 {RPCResult::Type::STR_AMOUNT, "minrelaytxfee",
                  "Current minimum relay fee for transactions"},
-                {RPCResult::Type::NUM, "rpc_admission_feerate_sats_per_kb",
-                 "Tier 1 local RPC admission fee rate in satoshis per kB"},
-                {RPCResult::Type::NUM, "recommended_feerate_sats_per_kb",
-                 "Recommended wallet/SDK fee rate in satoshis per kB (+5% "
-                 "anti-bounce cushion)"},
-                {RPCResult::Type::NUM, "p2p_relay_feerate_sats_per_kb",
-                 "Tier 2 P2P relay hysteresis fee rate in satoshis per kB"},
                 {RPCResult::Type::NUM, "unbroadcastcount",
                  "Current number of transactions that haven't passed initial "
                  "broadcast yet"},
@@ -1572,16 +1527,6 @@ static RPCHelpMan testrawtxbatch() {
                            /*optional=*/true, "Rejection reason string"},
                           {RPCResult::Type::STR, "reject-details",
                            /*optional=*/true, "Rejection details string"},
-                          {RPCResult::Type::NUM, "required_cu",
-                           /*optional=*/true,
-                           "Required transaction compute units (CU)"},
-                          {RPCResult::Type::NUM, "required_fee_sats",
-                           /*optional=*/true,
-                           "Minimum required RPC admission fee in satoshis"},
-                          {RPCResult::Type::NUM, "recommended_sdk_fee_sats",
-                           /*optional=*/true,
-                           "Recommended SDK fee in satoshis (includes +5% "
-                           "anti-bounce cushion)"},
                       }},
                  }},
             },
@@ -1631,10 +1576,6 @@ static RPCHelpMan testrawtxbatch() {
                 package_result.m_state.GetResult() !=
                 PackageValidationResult::PCKG_POLICY;
             bool exit_early{false};
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const auto &fee_ctrl =
-                lotus::v2::GetGlobalFeeHysteresisController();
 
             for (size_t idx = 0; idx < txns.size(); ++idx) {
                 const auto &tx = txns[idx];
@@ -1648,30 +1589,8 @@ static RPCHelpMan testrawtxbatch() {
                     continue;
                 }
                 const auto &tx_result = it->second;
-                const uint64_t tx_cu = static_cast<uint64_t>(std::max<int64_t>(
-                    0, tx_result.m_vsize.has_value()
-                           ? tx_result.m_vsize.value()
-                           : GetVirtualTransactionSize(*tx)));
-                const uint64_t paid_fee_sats =
-                    tx_result.m_base_fees.has_value()
-                        ? static_cast<uint64_t>(std::max<int64_t>(
-                              0, tx_result.m_base_fees.value() / SATOSHI))
-                        : 0ULL;
-                const lotus::v2::FeeCheckResult fee_eval =
-                    fee_ctrl.EvaluateTransactionFee(
-                        lotus::v2::FeeTier::RpcAdmission, tx_cu, paid_fee_sats,
-                        now_ms);
-                result_inner.pushKV("required_cu", fee_eval.tx_cu);
-                result_inner.pushKV("required_fee_sats",
-                                    fee_eval.required_fee_sats);
-                result_inner.pushKV("recommended_sdk_fee_sats",
-                                    fee_eval.recommended_sdk_fee_sats);
-
                 if (tx_result.m_result_type ==
-                        MempoolAcceptResult::ResultType::VALID &&
-                    (fee_eval.accepted ||
-                     fee_ctrl.GetRpcAdmissionRatePerKCu(now_ms) <=
-                         fee_ctrl.GetConsensusFloorPerKCu())) {
+                    MempoolAcceptResult::ResultType::VALID) {
                     const Amount fee = tx_result.m_base_fees.value();
                     const int64_t virtual_size = tx_result.m_vsize.value();
                     result_inner.pushKV("allowed", true);
@@ -1693,22 +1612,6 @@ static RPCHelpMan testrawtxbatch() {
                     fees.pushKV("effective-includes",
                                 std::move(effective_includes_res));
                     result_inner.pushKV("fees", std::move(fees));
-                } else if (tx_result.m_result_type ==
-                               MempoolAcceptResult::ResultType::VALID &&
-                           !fee_eval.accepted) {
-                    all_allowed = false;
-                    result_inner.pushKV("allowed", false);
-                    result_inner.pushKV("reject-reason",
-                                        "rpc-fee-hysteresis-insufficient");
-                    result_inner.pushKV(
-                        "reject-details",
-                        strprintf("paid %llu sats < required %llu sats "
-                                  "(recommended SDK fee: %llu sats)",
-                                  static_cast<unsigned long long>(paid_fee_sats),
-                                  static_cast<unsigned long long>(
-                                      fee_eval.required_fee_sats),
-                                  static_cast<unsigned long long>(
-                                      fee_eval.recommended_sdk_fee_sats)));
                 } else {
                     all_allowed = false;
                     result_inner.pushKV("allowed", false);
@@ -1834,16 +1737,6 @@ static RPCHelpMan submitrawtxbatch() {
                            /*optional=*/true, "Rejection reason string"},
                           {RPCResult::Type::STR, "reject-details",
                            /*optional=*/true, "Rejection details string"},
-                          {RPCResult::Type::NUM, "required_cu",
-                           /*optional=*/true,
-                           "Required transaction compute units (CU)"},
-                          {RPCResult::Type::NUM, "required_fee_sats",
-                           /*optional=*/true,
-                           "Minimum required RPC admission fee in satoshis"},
-                          {RPCResult::Type::NUM, "recommended_sdk_fee_sats",
-                           /*optional=*/true,
-                           "Recommended SDK fee in satoshis (includes +5% "
-                           "anti-bounce cushion)"},
                       }},
                  }},
             },
@@ -1882,10 +1775,6 @@ static RPCHelpMan submitrawtxbatch() {
             UniValue results_arr(UniValue::VARR);
             bool all_allowed = false;
             std::string package_error_str;
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const auto &fee_ctrl =
-                lotus::v2::GetGlobalFeeHysteresisController();
 
             const PackageMempoolAcceptResult package_result = [&] {
                 LOCK2(::cs_main, mempool.cs);
@@ -1934,25 +1823,6 @@ static RPCHelpMan submitrawtxbatch() {
                     continue;
                 }
                 const auto &tx_result = it->second;
-                const uint64_t tx_cu = static_cast<uint64_t>(std::max<int64_t>(
-                    0, tx_result.m_vsize.has_value()
-                           ? tx_result.m_vsize.value()
-                           : GetVirtualTransactionSize(*tx)));
-                const uint64_t paid_fee_sats =
-                    tx_result.m_base_fees.has_value()
-                        ? static_cast<uint64_t>(std::max<int64_t>(
-                              0, tx_result.m_base_fees.value() / SATOSHI))
-                        : 0ULL;
-                const lotus::v2::FeeCheckResult fee_eval =
-                    fee_ctrl.EvaluateTransactionFee(
-                        lotus::v2::FeeTier::RpcAdmission, tx_cu, paid_fee_sats,
-                        now_ms);
-                result_inner.pushKV("required_cu", fee_eval.tx_cu);
-                result_inner.pushKV("required_fee_sats",
-                                    fee_eval.required_fee_sats);
-                result_inner.pushKV("recommended_sdk_fee_sats",
-                                    fee_eval.recommended_sdk_fee_sats);
-
                 if (tx_result.m_result_type ==
                     MempoolAcceptResult::ResultType::VALID) {
                     const Amount fee = tx_result.m_base_fees.value();
@@ -2023,39 +1893,21 @@ static RPCHelpMan submitrawtxbatch() {
 static RPCHelpMan getfeerateinfo() {
     return RPCHelpMan{
         "getfeerateinfo",
-        "Returns the active Lotus V2 three-tier fee hysteresis schedule "
-        "(consensus floor, P2P relay hysteresis rate, RPC admission rate, and "
-        "recommended SDK fee rate with anti-bounce cushion).\n",
+        "Returns the relay fee rate this node asks of every transaction, "
+        "however it is submitted, and the node's adaptive block size "
+        "state.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ,
             "",
             "",
             {
-                {RPCResult::Type::NUM, "consensus_floor_per_kcu",
-                 "Tier 3 consensus floor fee rate in satoshis per 1,000 CU"},
-                {RPCResult::Type::NUM, "p2p_relay_feerate_per_kcu",
-                 "Tier 2 P2P relay and orphan admission fee rate in satoshis "
-                 "per 1,000 CU"},
-                {RPCResult::Type::NUM, "rpc_admission_feerate_per_kcu",
-                 "Tier 1 local RPC admission fee rate in satoshis per 1,000 "
-                 "CU"},
-                {RPCResult::Type::NUM, "recommended_sdk_feerate_per_kcu",
-                 "Recommended wallet/SDK fee rate in satoshis per 1,000 CU "
-                 "(+5% anti-bounce cushion above Tier 1)"},
-                {RPCResult::Type::NUM, "marginal_burn_feerate_per_kcu",
-                 "Marginal P05 burn fee rate in satoshis per 1,000 CU"},
-                {RPCResult::Type::NUM, "hysteresis_window_ms",
-                 "Rolling P2P relay hysteresis window in milliseconds"},
-                {RPCResult::Type::NUM, "hysteresis_discount_permille",
-                 "Hysteresis discount below rolling minimum RPC rate in "
-                 "permille"},
                 {RPCResult::Type::BOOL, "adaptive_history_available",
                  "Whether complete ancestor block sizes are available for deterministic adaptive capacity"},
                 {RPCResult::Type::NUM, "ema_block_size_bytes",
                  "Exponential moving average of connected block size in bytes"},
                 {RPCResult::Type::NUM, "adaptive_target_block_size",
-                 "Target block size before fee pressure rises"},
+                 "Adaptive target block size in bytes"},
                 {RPCResult::Type::NUM, "adaptive_max_block_size",
                  "Adaptive maximum excessive block size in bytes"},
                 {RPCResult::Type::NUM, "adaptive_max_generated_block_size",
@@ -2084,19 +1936,6 @@ static RPCHelpMan getfeerateinfo() {
                 lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(
                     now_ms);
             UniValue ret(UniValue::VOBJ);
-            ret.pushKV("consensus_floor_per_kcu",
-                       info.consensus_floor_per_kcu);
-            ret.pushKV("p2p_relay_feerate_per_kcu",
-                       info.p2p_relay_feerate_per_kcu);
-            ret.pushKV("rpc_admission_feerate_per_kcu",
-                       info.rpc_admission_feerate_per_kcu);
-            ret.pushKV("recommended_sdk_feerate_per_kcu",
-                       info.recommended_sdk_feerate_per_kcu);
-            ret.pushKV("marginal_burn_feerate_per_kcu",
-                       info.marginal_burn_feerate_per_kcu);
-            ret.pushKV("hysteresis_window_ms", info.hysteresis_window_ms);
-            ret.pushKV("hysteresis_discount_permille",
-                       info.hysteresis_discount_permille);
             ret.pushKV("adaptive_history_available", info.adaptive_history_available);
             ret.pushKV("ema_block_size_bytes", info.ema_block_size_bytes);
             ret.pushKV("adaptive_target_block_size",
@@ -2105,7 +1944,7 @@ static RPCHelpMan getfeerateinfo() {
             ret.pushKV("adaptive_max_generated_block_size",
                        info.adaptive_max_generated_block_size);
             ret.pushKV("mempool_backlog_bytes", info.mempool_backlog_bytes);
-            // Reported beside the hysteresis schedule and not fed into it.
+            // The one fee rule: the rate every submission path is held to.
             const ChainstateManager &chainman =
                 EnsureAnyChainman(request.context);
             try {

@@ -374,7 +374,7 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
     // The wallet's fixed maximum cannot follow an indexed fee, so there the
     // cap is the same multiple of the required fee that broadcast applies.
     const std::optional<Amount> max_fee = MaxAdmissionFee(
-        MempoolAdmissionLimits{wallet.m_default_max_tx_fee, false,
+        MempoolAdmissionLimits{wallet.m_default_max_tx_fee,
                                DEFAULT_MAX_INDEXED_FEE_MULTIPLE},
         indexed_fee);
     if (max_fee && fee > static_cast<uint64_t>(*max_fee / SATOSHI)) {

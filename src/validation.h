@@ -430,7 +430,6 @@ inline constexpr uint32_t DEFAULT_MAX_INDEXED_FEE_MULTIPLE{100};
 struct MempoolAdmissionLimits {
     //! Largest fee accepted; zero for no limit.
     Amount max_fee{Amount::zero()};
-    bool rpc_fee_hysteresis{false};
     /**
      * Where the node requires an indexed fee of the transaction
      * (V2IndexedRelayFee), accept up to this multiple of it and ignore

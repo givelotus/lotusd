@@ -2632,28 +2632,6 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
         ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "max-fee-exceeded");
         return MempoolAcceptResult::Failure(ws.m_state);
     }
-    if (args.m_limits.rpc_fee_hysteresis) {
-        const auto now = TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-        const auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-        const uint64_t rate = controller.GetRpcAdmissionRatePerKCu(now);
-        const uint64_t required = lotus::v2::FeeHysteresisController::ComputeFeeForCu(ws.m_vsize, rate);
-        if (rate > controller.GetConsensusFloorPerKCu() &&
-            uint64_t(std::max<int64_t>(0, ws.m_base_fees / SATOSHI)) < required) {
-            // Only rejection diagnostics need the wider coherent policy view.
-            const auto info = controller.GetFeeRateInfo(now);
-            const uint64_t recommended = std::max(required,
-                lotus::v2::FeeHysteresisController::ComputeFeeForCu(
-                    ws.m_vsize, info.recommended_sdk_feerate_per_kcu));
-            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
-                "rpc-fee-hysteresis-insufficient",
-                strprintf("required_fee_sats=%u, required_rate_per_kcu=%u, "
-                          "recommended_sdk_feerate_per_kcu=%u, recommended_sdk_fee_sats=%u",
-                          required, rate, info.recommended_sdk_feerate_per_kcu,
-                          recommended));
-            return MempoolAcceptResult::Failure(ws.m_state);
-        }
-    }
-
     if (!ConsensusScriptChecks(args, ws)) {
         return MempoolAcceptResult::Failure(ws.m_state);
     }
@@ -3162,8 +3140,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
         }
 
         const MempoolAdmissionLimits fee_limits{
-            max_raw_tx_fee_rate.GetFee(ws.m_vsize), false,
-            max_indexed_fee_multiple};
+            max_raw_tx_fee_rate.GetFee(ws.m_vsize), max_indexed_fee_multiple};
         if (ExceedsMaxAdmissionFee(fee_limits, ws.m_base_fees,
                                    ws.m_indexed_fee)) {
             package_state.Invalid(PackageValidationResult::PCKG_TX,

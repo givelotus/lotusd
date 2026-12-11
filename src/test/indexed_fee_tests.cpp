@@ -7,7 +7,7 @@
 #include <chainparams.h>
 #include <config.h>
 #include <consensus/consensus.h>
-#include <lotus_v2/fee_hysteresis.h>
+#include <core_io.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <node/transaction.h>
 #include <rpc/request.h>
@@ -605,11 +605,66 @@ BOOST_AUTO_TEST_CASE(single_admission_enforces_the_exact_fee) {
     BOOST_CHECK(m_node.mempool->exists(Spend(coins[0], required)->GetId()));
 }
 
+// One fee rule: a transaction handed over by a peer and one submitted by RPC
+// get the same verdict at the required fee, one atom below and one above.
+BOOST_AUTO_TEST_CASE(peer_and_rpc_submission_get_the_same_verdict) {
+    const Amount required = Required(coins[0]);
+    GlobalConfig config;
+    const auto rpc = [&](const std::string &method, const CTransactionRef &tx) {
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = method;
+        request.params = UniValue(UniValue::VARR);
+        if (method == "testmempoolaccept") {
+            UniValue txs(UniValue::VARR);
+            txs.push_back(EncodeHexTx(*tx));
+            request.params.push_back(std::move(txs));
+        } else {
+            request.params.push_back(EncodeHexTx(*tx));
+        }
+        return tableRPC.execute(config, request);
+    };
+    size_t coin = 0;
+    for (const int64_t offset : {-1, 0, 1}) {
+        const Amount fee = required + offset * SATOSHI;
+        const bool expected = offset >= 0;
+        // As a peer's transaction arrives.
+        const CTransactionRef from_peer = Spend(coins[coin++], fee);
+        const MempoolAcceptResult peer = WITH_LOCK(
+            cs_main, return m_node.chainman->ProcessTransaction(from_peer));
+        BOOST_CHECK_EQUAL(peer.m_result_type ==
+                              MempoolAcceptResult::ResultType::VALID,
+                          expected);
+        // The same fee through testmempoolaccept and sendrawtransaction.
+        const CTransactionRef from_rpc = Spend(coins[coin++], fee);
+        const UniValue tested = rpc("testmempoolaccept", from_rpc);
+        BOOST_CHECK_EQUAL(tested[0].find_value("allowed").get_bool(), expected);
+        bool sent = true;
+        std::string why;
+        try {
+            rpc("sendrawtransaction", from_rpc);
+        } catch (const UniValue &error) {
+            sent = false;
+            why = error.find_value("message").get_str();
+        }
+        BOOST_CHECK_EQUAL(sent, expected);
+        BOOST_CHECK_EQUAL(m_node.mempool->exists(from_rpc->GetId()), expected);
+        BOOST_CHECK_EQUAL(m_node.mempool->exists(from_peer->GetId()), expected);
+        if (!expected) {
+            BOOST_CHECK_EQUAL(peer.m_state.ToString(),
+                              "indexed-fee-too-low, " + TooLow(required, fee));
+            BOOST_CHECK(why.find("indexed-fee-too-low") != std::string::npos);
+            BOOST_CHECK_EQUAL(tested[0].find_value("reject-reason").get_str(),
+                              "indexed-fee-too-low");
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(single_admission_caps_the_fee_at_a_multiple) {
     const Amount required = Required(coins[0]);
     // A fixed maximum far below the indexed fee, as the per-kB defaults are.
-    const MempoolAdmissionLimits absolute{SATOSHI, false, 0};
-    const MempoolAdmissionLimits multiple{SATOSHI, false,
+    const MempoolAdmissionLimits absolute{SATOSHI, 0};
+    const MempoolAdmissionLimits multiple{SATOSHI,
                                           DEFAULT_MAX_INDEXED_FEE_MULTIPLE};
     BOOST_CHECK_EQUAL(DEFAULT_MAX_INDEXED_FEE_MULTIPLE, 100U);
 
@@ -716,18 +771,18 @@ BOOST_AUTO_TEST_CASE(broadcast_default_cap_lets_the_indexed_fee_through) {
     BOOST_CHECK(::node::BroadcastTransaction(
                     m_node, Spend(coins[0], 100 * required + SATOSHI), error,
                     per_kb_default, /*relay=*/false, /*wait_callback=*/false,
-                    false, false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
+                    false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
                 ::node::TransactionError::MAX_FEE_EXCEEDED);
     BOOST_CHECK(::node::BroadcastTransaction(
                     m_node, Spend(coins[0], required), error, per_kb_default,
-                    /*relay=*/false, /*wait_callback=*/false, false, false,
+                    /*relay=*/false, /*wait_callback=*/false, false,
                     DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
                 ::node::TransactionError::OK);
     error.clear();
     BOOST_CHECK(::node::BroadcastTransaction(
                     m_node, Spend(coins[1], required - SATOSHI), error,
                     per_kb_default, /*relay=*/false, /*wait_callback=*/false,
-                    false, false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
+                    false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
                 ::node::TransactionError::MEMPOOL_REJECTED);
     BOOST_CHECK_EQUAL(error, "indexed-fee-too-low, " +
                                  TooLow(required, required - SATOSHI));
@@ -749,10 +804,14 @@ BOOST_AUTO_TEST_CASE(getfeerateinfo_reports_the_indexed_rate) {
         rate.atoms_per_kcu);
     BOOST_CHECK_EQUAL(before.find_value("indexed_feerate_height").getInt<int>(),
                       rate.height);
-    // The hysteresis schedule beside it is not fed from the index.
-    BOOST_CHECK_EQUAL(
-        before.find_value("consensus_floor_per_kcu").getInt<uint64_t>(),
-        lotus::v2::DEFAULT_CONSENSUS_FLOOR_PER_KCU);
+    // It is the only fee rate the node reports: the tiers are gone.
+    for (const char *gone :
+         {"consensus_floor_per_kcu", "p2p_relay_feerate_per_kcu",
+          "rpc_admission_feerate_per_kcu", "recommended_sdk_feerate_per_kcu",
+          "marginal_burn_feerate_per_kcu", "hysteresis_window_ms",
+          "hysteresis_discount_permille"}) {
+        BOOST_CHECK(before.find_value(gone).isNull());
+    }
     mineBlocks(1);
     const UniValue after = call();
     BOOST_CHECK_EQUAL(after.find_value("indexed_feerate_height").getInt<int>(),
@@ -760,13 +819,9 @@ BOOST_AUTO_TEST_CASE(getfeerateinfo_reports_the_indexed_rate) {
     BOOST_CHECK_EQUAL(
         after.find_value("indexed_feerate_per_kcu").getInt<uint64_t>(),
         Rate().atoms_per_kcu);
-    for (const char *key :
-         {"consensus_floor_per_kcu", "p2p_relay_feerate_per_kcu",
-          "rpc_admission_feerate_per_kcu", "recommended_sdk_feerate_per_kcu",
-          "adaptive_max_block_size"}) {
-        BOOST_CHECK_EQUAL(before.find_value(key).getInt<uint64_t>(),
-                          after.find_value(key).getInt<uint64_t>());
-    }
+    BOOST_CHECK_EQUAL(
+        before.find_value("adaptive_max_block_size").getInt<uint64_t>(),
+        after.find_value("adaptive_max_block_size").getInt<uint64_t>());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -789,5 +844,5 @@ BOOST_FIXTURE_TEST_CASE(fixed_floor_chain_reports_no_indexed_rate,
     const UniValue info = tableRPC.execute(config, request);
     BOOST_CHECK(info.find_value("indexed_feerate_per_kcu").isNull());
     BOOST_CHECK(info.find_value("indexed_feerate_height").isNull());
-    BOOST_CHECK(!info.find_value("consensus_floor_per_kcu").isNull());
+    BOOST_CHECK(!info.find_value("adaptive_max_block_size").isNull());
 }
