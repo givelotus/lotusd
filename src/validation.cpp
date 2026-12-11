@@ -7025,7 +7025,10 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     prev_id, uint64_t(pindex->nHeight),
                     uint64_t(pindex->pprev->GetMedianTimePast())) &&
                 (has_snap || pindex->nHeight <= 1) &&
-                spec.GetBaseUtxoRoot() == base_utxo &&
+                // The same tree, not the same object: a state read back
+                // from the store is another object for the same tree.
+                lotus::v2::SmtRoot(spec.GetBaseUtxoRoot()) ==
+                    lotus::v2::SmtRoot(base_utxo) &&
                 block.vtx.size() == spec.GetTxCount() + 1 &&
                 !block.hashMerkleRoot.IsNull() &&
                 block.hashMerkleRoot ==
@@ -7598,6 +7601,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                               error.what());
         }
     }
+    LogDebug(BCLog::BENCH, "    - State root from %s\n",
+             used_overlay_state_root ? "the mempool overlay"
+                                     : "the block's transactions");
     // A null root means this node does not have the state of the parent
     // block: it is older than the states the node keeps. That is a limit of
     // this node, not a fault of the block, and the node cannot extend a
