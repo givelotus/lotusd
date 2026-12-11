@@ -422,6 +422,13 @@ public:
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
+        if (opts.regtest_block_size_floor) {
+            consensus.blockSizeLimit.floor = *opts.regtest_block_size_floor;
+        }
+        if (opts.regtest_block_size_window) {
+            consensus.blockSizeLimit.window = *opts.regtest_block_size_window;
+        }
+
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
         if (opts.regtest_launch_issuance) {
             // Tests only: pay and charge by the launch rule set.
