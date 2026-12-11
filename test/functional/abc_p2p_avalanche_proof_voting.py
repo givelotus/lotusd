@@ -10,6 +10,7 @@ from test_framework.avatools import (
     can_find_inv_in_poll,
     create_coinbase_stakes,
     gen_proof,
+    generate_stake_blocks,
     get_ava_p2p_interface,
     get_proof_ids,
 )
@@ -147,9 +148,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.quorum = self.get_quorum(node)
 
         addrkey0 = node.get_deterministic_priv_key()
-        blockhash = self.generatetoaddress(
-            node, 9, addrkey0.address, sync_fun=self.no_op
-        )
+        blockhash = generate_stake_blocks(self, node, 9, sync_fun=self.no_op)
         self.conflicting_stakes = create_coinbase_stakes(
             node, blockhash[5:9], addrkey0.key
         )
@@ -364,9 +363,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
 
         # Generate coinbases to use for stakes
         stakes_key = node.get_deterministic_priv_key()
-        blocks = self.generatetoaddress(
-            node, 4, stakes_key.address, sync_fun=self.no_op
-        )
+        blocks = generate_stake_blocks(self, node, 4, sync_fun=self.no_op)
 
         # Get the ava key so we can verify signatures.
         ava_key = ECPubKey()
