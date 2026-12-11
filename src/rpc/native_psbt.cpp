@@ -351,24 +351,21 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
 
 bool ValidateNativePsbtNode(const JSONRPCRequest &request,
                             const Transaction &tx, std::string &error) {
+    // A finalized transaction is good if the mempool would take it, and
+    // that is asked of the mempool itself: a trial run of the acceptance
+    // every transaction goes through, so the two cannot disagree.
     auto &chainman = EnsureAnyChainman(request.context);
-    LOCK(cs_main);
-    const CTransaction native(CMutableTransaction::FromV2Transaction(tx));
-    TxValidationState state;
-    Amount fee;
-    auto &view = chainman.ActiveChainstate().CoinsTip();
-    int sigchecks = 0;
-    const PrecomputedTransactionData txdata(native);
-    if (!CheckRegularTransaction(native, state) ||
-        !Consensus::CheckTxInputs(native, state, view,
-                                  chainman.ActiveChain().Height() + 1, fee) ||
-        !CheckInputScripts(native, state, view, STANDARD_SCRIPT_VERIFY_FLAGS,
-                           false, false, txdata, chainman.m_validation_cache,
-                           sigchecks)) {
-        error = state.ToString();
-        return false;
+    const CTransactionRef native{
+        MakeTransactionRef(CMutableTransaction::FromV2Transaction(tx))};
+    const MempoolAcceptResult result{WITH_LOCK(
+        cs_main,
+        return chainman.ProcessTransaction(native, /*test_accept=*/true))};
+    if (result.m_result_type == MempoolAcceptResult::ResultType::VALID ||
+        result.m_state.GetRejectReason() == "txn-already-in-mempool") {
+        return true;
     }
-    return true;
+    error = result.m_state.ToString();
+    return false;
 }
 
 UniValue DecodeNativePsbtRPC(const JSONRPCRequest &request) {
