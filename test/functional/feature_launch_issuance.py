@@ -405,7 +405,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(fee, -(-cost * rate // 1000))
         # At launch the index is one, less the little the bootstrap has
         # decayed: about 8 atoms per cost unit, well above one atom per byte.
-        assert 7_990 <= rate <= 8_000
+        assert 14_780 <= rate <= 14_800
         assert fee > 2 * size
 
         def spend(paying):

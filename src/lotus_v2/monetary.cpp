@@ -233,7 +233,7 @@ uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
     Require(reference_subsidy != 0, "zero relay reference subsidy");
     const FeeIndex index = SubsidyIndex(profile, tip);
     ValidateIndex(index);
-    const Int scale = Int(2000) * std::max(tip.ema_block_cost, profile.ema_min);
+    const Int scale = Int(RELAY_RATE_SCALE) * std::max(tip.ema_block_cost, profile.ema_min);
     const Int numerator = scale * scale * index.subsidy * anchor;
     Range(numerator, U384, "index numerator width");
     const Int radicand = numerator / index.work / reference_subsidy;

@@ -163,7 +163,7 @@ BOOST_AUTO_TEST_CASE(relay_reference_subsidy_is_the_first_subsidy) {
 }
 
 // The calibration point of the rule: E = E_min, S = S_ref and W = A give
-// 8,000 atoms per 1,000 cost units, and the fee of a transaction is its
+// 14,800 atoms per 1,000 cost units, and the fee of a transaction is its
 // token burn plus its cost at that rate, rounded up once.
 BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const MonetaryProfile &launch =
@@ -173,36 +173,36 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const uint64_t reference =
         RelayReferenceSubsidyFor(MonetaryNetwork::Mainnet);
     // Mainnet block 1 is the calibration point: S = B_0 + T_g = S_ref at the
-    // anchor's work, so the index is 1 and the rate exactly 8,000.
+    // anchor's work, so the index is 1 and the rate exactly 14,800.
     const MonetaryState genesis =
         InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, genesis, anchor, reference),
-                      8000U);
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 8000, 0) == 6656);
+                      14800U);
+    // The standard payment: 832 cost units, 12,314 atoms.
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0) == 12314);
     // Four times the anchor, or a quarter of the reference, doubles the rate.
     BOOST_CHECK_EQUAL(
-        IndexedFeeRatePerKcu(launch, genesis, anchor * 4, reference), 16000U);
+        IndexedFeeRatePerKcu(launch, genesis, anchor * 4, reference), 29600U);
     BOOST_CHECK_EQUAL(
-        IndexedFeeRatePerKcu(launch, genesis, anchor, reference / 4), 16001U);
+        IndexedFeeRatePerKcu(launch, genesis, anchor, reference / 4), 29601U);
     // The profile's index tail is not the divisor: with it the rate would be
     // about 42 times higher.
     BOOST_CHECK_EQUAL(
         IndexedFeeRatePerKcu(launch, genesis, anchor, launch.index_tail),
-        336892U);
+        623249U);
     // E below E_min prices at E_min; E above it scales the rate.
     MonetaryState loaded = genesis;
     loaded.ema_block_cost = 2 * launch.ema_min;
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded, anchor, reference),
-                      16000U);
+                      29600U);
     loaded.ema_block_cost = 1;
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded, anchor, reference),
-                      8000U);
+                      14800U);
 
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 8000, 0) == 6656);
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 8000, 2) == 6656 + 4 * 546);
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 2) == 12314 + 4 * 546);
     BOOST_CHECK(IndexedRelayFee(launch, 1, 1, 0) == 1);
-    BOOST_CHECK(IndexedRelayFee(launch, 0, 8000, 0) == 0);
-    BOOST_CHECK(IndexedRelayFee(launch, 1001, 1415, 0) == 1417);
+    BOOST_CHECK(IndexedRelayFee(launch, 0, 14800, 0) == 0);
+    BOOST_CHECK(IndexedRelayFee(launch, 1001, 2617, 0) == 2620);
     BOOST_CHECK_THROW(IndexedRelayFee(launch, 1, 0, 0), std::invalid_argument);
     BOOST_CHECK_THROW(IndexedFeeRatePerKcu(launch, genesis, 0, reference),
                       std::invalid_argument);
@@ -487,8 +487,8 @@ BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
     }
     // Launch regtest is a launch network at its anchor: the index is 1 at
     // block 1 and falls slowly as the bootstrap decays.
-    BOOST_CHECK_GT(Rate().atoms_per_kcu, 7'990U);
-    BOOST_CHECK_LE(Rate().atoms_per_kcu, 8'000U);
+    BOOST_CHECK_GT(Rate().atoms_per_kcu, 14'780U);
+    BOOST_CHECK_LE(Rate().atoms_per_kcu, 14'800U);
     // No tip, no price: refused, not guessed.
     BOOST_CHECK_THROW(GetV2IndexedFeeRate(nullptr), std::runtime_error);
 }

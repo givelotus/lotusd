@@ -75,7 +75,7 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         rate = self.published_rate()
         self.log.info(f"Chronik publishes {rate} atoms per 1,000 cost units")
         # At launch the index is one, less the little the bootstrap has decayed.
-        assert 7_990 <= rate <= 8_000
+        assert 14_780 <= rate <= 14_800
 
         def spend(utxo, paying):
             # The wallet reads a fee of zero as "use the fee rate".

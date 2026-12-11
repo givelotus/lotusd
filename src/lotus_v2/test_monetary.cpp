@@ -409,7 +409,7 @@ void SubsidyIndexRules() {
     const FeeIndex first = SubsidyIndex(launch, genesis);
     Check(first.subsidy == 10'013'580'322'265ULL + launch.genesis_tail &&
           first.work == work, "launch index");
-    // The relay rate: one integer per tip, 8,000 atoms per 1,000 cost units
+    // The relay rate: one integer per tip, 14,800 atoms per 1,000 cost units
     // at E = E_min where the subsidy per unit of work is that of block 1,
     // scaling with the square root of that ratio.
     const uint64_t reference = RelayReferenceSubsidyFor(MonetaryNetwork::Mainnet);
@@ -419,9 +419,9 @@ void SubsidyIndexRules() {
           "the relay reference subsidy is what block 1 pays");
     Reject([] { RelayReferenceSubsidyFor(MonetaryNetwork::Development); },
            "the development network has no relay reference subsidy");
-    Check(IndexedFeeRatePerKcu(launch, genesis, work, reference) == 8'000 &&
-              IndexedFeeRatePerKcu(launch, genesis, 4 * work, reference) == 16'000 &&
-              IndexedFeeRatePerKcu(launch, genesis, work, launch.index_tail) == 336'892,
+    Check(IndexedFeeRatePerKcu(launch, genesis, work, reference) == 14'800 &&
+              IndexedFeeRatePerKcu(launch, genesis, 4 * work, reference) == 29'600 &&
+              IndexedFeeRatePerKcu(launch, genesis, work, launch.index_tail) == 623'249,
           "relay rate at block 1, square-root scaling, and the divisor");
     Reject([&] { IndexedFeeRatePerKcu(launch, genesis, 0, reference); },
            "zero relay index anchor");
@@ -430,11 +430,11 @@ void SubsidyIndexRules() {
     Reject([&] { IndexedFeeRatePerKcu(P, genesis, work, reference); },
            "unindexed profile has no relay rate");
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
-    Check(IndexedRelayFee(launch, 1'000'000, 8'000, 1) ==
-                  8'000'000 + 2 * launch.dust_limit &&
-              IndexedRelayFee(launch, 832, 8'000, 0) == 6'656 &&
+    Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1) ==
+                  14'800'000 + 2 * launch.dust_limit &&
+              IndexedRelayFee(launch, 832, 14'800, 0) == 12'314 &&
               IndexedRelayFee(launch, 1, 1, 0) == 1 &&
-              IndexedRelayFee(launch, 0, 8'000, 2) == 4 * launch.dust_limit,
+              IndexedRelayFee(launch, 0, 14'800, 2) == 4 * launch.dust_limit,
           "relay fee");
     Reject([&] { IndexedRelayFee(launch, 1, 0, 0); }, "the relay rate is at least 1");
     // A block on a launch profile owes no burn beyond half of its fees and

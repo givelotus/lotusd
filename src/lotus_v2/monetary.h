@@ -188,15 +188,24 @@ MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network);
 // profiles. Throws for the development network.
 uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network);
 
+// The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
+// S_linear = 32, S = S_ref, W = A) the rate is RELAY_RATE_SCALE * 4 atoms per
+// 1,000 cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
+// standard 287-byte payment of 832 cost units. Relay policy, not consensus.
+// It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
+// atoms to the XPI.
+inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
+static_assert(RELAY_RATE_SCALE == 3700);
+
 // Fee rate, in atoms per 1,000 cost units, for a transaction entering the
 // block built on `tip`:
-//   K    = 2000 * max(E, E_min)
+//   K    = RELAY_RATE_SCALE * max(E, E_min)
 //   N    = floor(floor(K^2 * S * A / W) / S_ref)
 //   rate = max(1, ceil(ceil_isqrt(N) / 2^S_linear))
 // E is tip.ema_block_cost; S and W are SubsidyIndex(profile, tip), the
 // subsidy of the next block and the tip's own work; A is `anchor` and S_ref
 // is `reference_subsidy`. At E = E_min, S = S_ref and W = A the rate is
-// 8,000. Throws std::invalid_argument for a profile without an index or a
+// 14,800. Throws std::invalid_argument for a profile without an index or a
 // state the profile does not derive.
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip,
                               const MonetaryInteger &anchor,

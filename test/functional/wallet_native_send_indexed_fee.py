@@ -48,7 +48,7 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
         rate = info["indexed_feerate_per_kcu"]
         assert_equal(info["indexed_feerate_height"], node.getblockcount())
         # At launch the index is one, less the little the bootstrap has decayed.
-        assert 7_990 <= rate <= 8_000
+        assert 14_780 <= rate <= 14_800
 
         def send(outputs, subtract=None):
             prepared = (
