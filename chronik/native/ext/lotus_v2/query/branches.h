@@ -66,7 +66,7 @@ private:
 /** Trusted per-request allocation and per-page read/result caps. */
 struct Limits {
     size_t roots = 256;
-    size_t clauses = 16;
+    size_t clauses = MAX_OUTPUT_BRANCHES;
     size_t page_size = 100;
     size_t posting_reads = 4096;
     size_t work = 8192;
