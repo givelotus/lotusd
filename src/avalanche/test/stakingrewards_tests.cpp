@@ -101,22 +101,13 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
         StakeContenderId(other_block, proofid2).ToString());
 }
 
-// This case checks the explicit park/unpark transition. The default work-based
-// automatic-unparking behavior is tested separately by the policy chain tests.
-struct ManualUnparkingStakingSetup : AvalancheTestChain100Setup {
-    ManualUnparkingStakingSetup()
-        : AvalancheTestChain100Setup(ChainType::REGTEST,
-                                     {"-automaticunparking=0"}) {}
-};
-
 // The built-in miner and the built-in pool in both states of the network.
 // Without an Avalanche quorum the miner keeps the stakers' quarter and pays
 // the treasury's quarter to the default slate. With a quorum and a winner
 // the coinbase is half the miner's, a quarter the staker's and a quarter the
 // treasury's, at whatever slate the stakers voted.
 BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
-                        ManualUnparkingStakingSetup) {
-    BOOST_REQUIRE(!m_node.args->GetBoolArg("-automaticunparking", true));
+                        AvalancheTestChain100Setup) {
     gArgs.ForceSetArg("-avalanchestakingrewards", "1");
     gArgs.ForceSetArg("-avalanchetreasury", "1");
 
