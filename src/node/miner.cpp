@@ -214,12 +214,14 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 if (const HeldEntry *held{mempool.FindHeld(PoolKey::Of(*tx))}) {
                     if (fitter.isBelowBlockMinFeeRate(CFeeRate(
                             held->fee, tx->GetTotalSize())) ||
-                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks) ||
+                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks,
+                                           BlockFitter::ScriptCost(*tx)) ||
                         !CheckTx(*tx)) {
                         usable = false;
                         break;
                     }
-                    fitter.addTx(tx->GetTotalSize(), held->sig_checks, held->fee);
+                    fitter.addTx(tx->GetTotalSize(), held->sig_checks,
+                                 BlockFitter::ScriptCost(*tx), held->fee);
                     selected.emplace_back(tx, held->fee, held->sig_checks);
                     members.insert(tx->GetId());
                     continue;
@@ -227,13 +229,14 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 if (it == mempool.mapTx.end() ||
                     (*it)->GetTx().GetHash() != tx->GetHash() ||
                     fitter.isBelowBlockMinFeeRate((*it)->GetModifiedFeeRate()) ||
-                    !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks()) ||
+                    !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks(),
+                                       BlockFitter::ScriptCost(*tx)) ||
                     !CheckTx(*tx)) {
                     usable = false;
                     break;
                 }
                 fitter.addTx(tx->GetTotalSize(), (*it)->GetSigChecks(),
-                             (*it)->GetFee());
+                             BlockFitter::ScriptCost(*tx), (*it)->GetFee());
                 selected.emplace_back(tx, (*it)->GetFee(), (*it)->GetSigChecks());
                 members.insert(tx->GetId());
             }
@@ -374,11 +377,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                     overlay_fitter.isBelowBlockMinFeeRate(
                         (*entry)->GetModifiedFeeRate()) ||
                     !overlay_fitter.testTxFits(tx->GetTotalSize(),
-                                              oentry.sigchecks) ||
+                                              oentry.sigchecks,
+                                              BlockFitter::ScriptCost(*tx)) ||
                     !CheckTx(*tx)) {
                     return false;
                 }
                 overlay_fitter.addTx(tx->GetTotalSize(), oentry.sigchecks,
+                                    BlockFitter::ScriptCost(*tx),
                                     oentry.fee_sats * SATOSHI);
             }
             selected_overlay.emplace(layer);
@@ -390,7 +395,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                 const Amount fee = oentry.fee_sats * SATOSHI;
                 pblocktemplate->entries.emplace_back(tx, fee,
                                                      oentry.sigchecks);
-                blockFitter.addTx(tx->GetTotalSize(), oentry.sigchecks, fee);
+                blockFitter.addTx(tx->GetTotalSize(), oentry.sigchecks,
+                                  BlockFitter::ScriptCost(*tx), fee);
             }
             return true;
         };
@@ -672,6 +678,7 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
                                          entry->GetSigChecks());
 
     blockFitter.addTx(entry->GetTxSize(), entry->GetSigChecks(),
+                      BlockFitter::ScriptCost(entry->GetTx()),
                       entry->GetFee());
 
     if (fPrintPriority) {
@@ -774,7 +781,8 @@ void BlockAssembler::addTxs(const CTxMemPool &mempool, bool avoid_policy_inputs)
 
         // Check whether the tx will exceed the block limits.
         if (!blockFitter.testTxFits(entry->GetTxSize(),
-                                    entry->GetSigChecks())) {
+                                    entry->GetSigChecks(),
+                                    BlockFitter::ScriptCost(entry->GetTx()))) {
             ++nConsecutiveFailed;
             if (nConsecutiveFailed > MAX_CONSECUTIVE_FAILURES &&
                 blockFitter.nBlockSize >

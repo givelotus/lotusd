@@ -4545,6 +4545,22 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     return V2IndexedFeeRate{rate, tip->nHeight};
 }
 
+bool V2BlockScriptCostWithinBudget(const CBlock &block,
+                                   uint64_t max_block_size) {
+    const uint64_t budget = GetMaxBlockScriptCost(max_block_size);
+    uint64_t total = 0;
+    for (const CTransactionRef &tx : block.vtx) {
+        // A transaction with no cost makes the block invalid where its
+        // issuance is checked; it adds nothing here.
+        const uint64_t cost = V2TransactionScriptCost(*tx).value_or(0);
+        if (cost > budget - total) {
+            return false;
+        }
+        total += cost;
+    }
+    return true;
+}
+
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const CBlockIndex *tip) {
     if (!lotus::v2::UsesSubsidyIndex(
@@ -6740,6 +6756,16 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     issuance_costs.reserve(block.vtx.size());
     for (const CTransactionRef &ptx : block.vtx) {
         issuance_costs.push_back(V2TransactionLinearCost(*ptx));
+    }
+    // Limit what the block's scripts are charged in total, a consensus rule.
+    // The charges are read from the transactions, so a block over the
+    // budget is rejected here, before a coin is read or a script runs.
+    if (!V2BlockScriptCostWithinBudget(block,
+                                       options.getExcessiveBlockSize())) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-script-cost",
+                             "the block's scripts cost more than a block may "
+                             "hold");
     }
     int nInputs = 0;
 

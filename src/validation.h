@@ -206,6 +206,15 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const CBlockIndex *tip);
+/**
+ * Consensus: whether the scripts of `block` are charged, in total, no more
+ * than GetMaxBlockScriptCost(max_block_size). The charges are read from the
+ * transactions alone (V2TransactionScriptCost), so this needs no coin and
+ * runs no script. Always true on the development profile, which has no such
+ * budget.
+ */
+bool V2BlockScriptCostWithinBudget(const CBlock &block,
+                                   uint64_t max_block_size);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,

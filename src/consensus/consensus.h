@@ -49,6 +49,40 @@ inline uint64_t GetMaxBlockSigChecksCount(uint64_t maxBlockSize) {
     return maxBlockSize / BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO;
 }
 
+/**
+ * Script cost a block may hold for each byte of the maximum block size.
+ *
+ * A transaction is charged 2 cost units per byte, so a block's scripts may
+ * be charged at most what a block of the maximum size is charged for its
+ * bytes. A signature check is charged 210 units and the signature-check
+ * budget is one per 141 bytes, 1.49 units per byte, so the densest honest
+ * block, one that spends a coin with every input and does nothing else,
+ * fits with a third to spare.
+ */
+static const uint64_t BLOCK_MAXBYTES_SCRIPT_COST_RATIO = 2;
+
+/**
+ * The most the scripts of one block may be charged in total, given the
+ * MAXIMUM block size. Like the signature-check budget it scales with the
+ * maximum block size and not with the block's own size. A script's charge is
+ * read from the transaction that reveals it, before anything runs, so a
+ * block over the budget is rejected without executing a script.
+ *
+ * At 32 MB this is 64,000,000 units. Scripts that are charged honestly run
+ * at between 12 and 264 ms per million units on one core, so the scripts of
+ * a block take at most about 17 seconds of one core, where without the
+ * budget a 32 MB block of small inputs each charged the per-script cap of
+ * 1,000,000 units (some 300,000 of them) took about an hour. At 100,000
+ * standard payments a second a two-minute block is 3.4 GB and its scripts
+ * cost 3.1 billion units (256 each) against a budget of 6.9 billion: the
+ * ratio of use to budget, 45%, is the same at every block size.
+ */
+inline uint64_t GetMaxBlockScriptCost(uint64_t maxBlockSize) {
+    return maxBlockSize > UINT64_MAX / BLOCK_MAXBYTES_SCRIPT_COST_RATIO
+               ? UINT64_MAX
+               : maxBlockSize * BLOCK_MAXBYTES_SCRIPT_COST_RATIO;
+}
+
 /** Lotus V2 (nVersion 7) transactions have at most 256 inputs and 256
  * outputs (lotus::v2::MAX_TX_INPUTS / MAX_TX_OUTPUTS). */
 static constexpr size_t MAX_V2_TX_INPUTS = 256;

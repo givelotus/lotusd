@@ -389,6 +389,13 @@ V2BlockCost ComputeV2BlockCost(const CBlock &block,
  * input and output.
  */
 std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx);
+/**
+ * The script term of L(tx): what the transaction is charged for the scripts
+ * it reveals, its cost less 2 per byte. A block's total is limited by
+ * GetMaxBlockScriptCost. Zero on the development profile, which has no such
+ * limit. Nothing is returned for a transaction that has no cost.
+ */
+std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx);
 /** The development profile's stand-in for L(tx). */
 uint64_t V2StandInLinearCost(const CTransaction &tx);
 /**

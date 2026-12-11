@@ -277,9 +277,10 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
         }
 
         if (auto removed_tx = finalizedTxs.remove(txid)) {
-            m_finalizedTxsFitter.removeTxUnchecked(removed_tx->GetTxSize(),
-                                                   removed_tx->GetSigChecks(),
-                                                   removed_tx->GetFee());
+            m_finalizedTxsFitter.removeTxUnchecked(
+                removed_tx->GetTxSize(), removed_tx->GetSigChecks(),
+                node::BlockFitter::ScriptCost(removed_tx->GetTx()),
+                removed_tx->GetFee());
         }
     }
 
@@ -447,8 +448,10 @@ void CTxMemPool::removeForFinalizedBlock(
         // We don't need to proceed to all the checks that happen during
         // finalization here so we only recompute the size and sigchecks.
         if (finalizedTxs.insert(entry)) {
-            m_finalizedTxsFitter.addTx(entry->GetTxSize(),
-                                       entry->GetSigChecks(), entry->GetFee());
+            m_finalizedTxsFitter.addTx(
+                entry->GetTxSize(), entry->GetSigChecks(),
+                node::BlockFitter::ScriptCost(entry->GetTx()),
+                entry->GetFee());
         }
     }
 
@@ -892,6 +895,7 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
     // them.
     uint64_t sumOfTxSize{0};
     uint64_t sumOfTxSigChecks{0};
+    uint64_t sumOfTxScriptCost{0};
     for (txiter ancestor_it : setAncestors) {
         const CTxMemPoolEntryRef &entry = *ancestor_it;
 
@@ -964,9 +968,15 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
 
         sumOfTxSize += entry->GetTxSize();
         sumOfTxSigChecks += entry->GetSigChecks();
+        const uint64_t cost = node::BlockFitter::ScriptCost(entry->GetTx());
+        sumOfTxScriptCost =
+            cost > std::numeric_limits<uint64_t>::max() - sumOfTxScriptCost
+                ? std::numeric_limits<uint64_t>::max()
+                : sumOfTxScriptCost + cost;
     }
 
-    if (!m_finalizedTxsFitter.testTxFits(sumOfTxSize, sumOfTxSigChecks)) {
+    if (!m_finalizedTxsFitter.testTxFits(sumOfTxSize, sumOfTxSigChecks,
+                                         sumOfTxScriptCost)) {
         LogEvent(
             BCLog::AVALANCHE, "avalanche_finalized_tx_delayed_block_fit",
             "Delay storing finalized tx {txid} as it won't fit in the next block")
@@ -980,9 +990,10 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
     // At this stage the set of ancestors is free of already finalized txs
     for (txiter ancestor_it : setAncestors) {
         if (finalizedTxs.insert(*ancestor_it)) {
-            m_finalizedTxsFitter.addTx((*ancestor_it)->GetTxSize(),
-                                       (*ancestor_it)->GetSigChecks(),
-                                       (*ancestor_it)->GetFee());
+            m_finalizedTxsFitter.addTx(
+                (*ancestor_it)->GetTxSize(), (*ancestor_it)->GetSigChecks(),
+                node::BlockFitter::ScriptCost((*ancestor_it)->GetTx()),
+                (*ancestor_it)->GetFee());
 
             finalizedTxIds.push_back((*ancestor_it)->GetTx().GetId());
 
@@ -1011,8 +1022,9 @@ bool CTxMemPool::isWorthPolling(const CTransactionRef &tx) const {
         // it's already full of finalized txs.
         return !m_finalizedTxsFitter.isBelowBlockMinFeeRate(
                    entry->GetModifiedFeeRate()) &&
-               m_finalizedTxsFitter.testTxFits(entry->GetTxSize(),
-                                               entry->GetSigChecks());
+               m_finalizedTxsFitter.testTxFits(
+                   entry->GetTxSize(), entry->GetSigChecks(),
+                   node::BlockFitter::ScriptCost(entry->GetTx()));
     }
 
     // Otherwise check if it's in the conflicting pool. If we reach this point

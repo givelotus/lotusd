@@ -713,6 +713,61 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         claim, expected, _ = self.check_block(widest.hash_hex)
         assert_equal(claim, expected)
 
+        self.log.info("A block's scripts may cost no more than the block budget")
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        # Two nested loops of 256 passes over a small body: a short script
+        # that is charged a large part of what one script may be charged.
+        count = bytes([16]) + (256).to_bytes(16, "little")
+        costly = count + b"\x69\x79" + count + b"\x69\x79" + b"\x4e\x79" + b"\x6a\x6a\x4e"
+
+        def costly_tx(first, inputs):
+            return native(
+                [
+                    v7_input(COutPoint(0xC0570000 + first + i, 0), costly)
+                    for i in range(inputs)
+                ],
+                [v2_op_true_txout(1000)],
+            )
+
+        size, linear = self.shape(costly_tx(0, 1))
+        charge = linear - 2 * size
+        assert 100_000 < charge <= 1_000_000, charge
+        # The budget is 2 cost units for each byte of the largest block the
+        # node accepts, 32 MB.
+        budget = 2 * 32_000_000
+
+        def costly_block(inputs):
+            txs, first = [], 0
+            while first < inputs:
+                txs.append(costly_tx(first, min(256, inputs - first)))
+                first += 256
+            assert_equal(
+                sum(self.shape(tx)[1] - 2 * self.shape(tx)[0] for tx in txs),
+                inputs * charge,
+            )
+            block = create_block(
+                tip, create_coinbase(height), tip_time + 1, height=height, txlist=txs
+            )
+            block.solve()
+            return block
+
+        most = budget // charge
+        # One script too many: refused for its cost, though none of the
+        # coins it names exists. Nothing was looked up and nothing ran.
+        assert_equal(
+            node.submitblock(costly_block(most + 1).serialize().hex()),
+            "bad-blk-script-cost",
+        )
+        # At the budget the block passes this rule and is refused for the
+        # next thing wrong with it, its missing coins.
+        assert_equal(
+            node.submitblock(costly_block(most).serialize().hex()),
+            "bad-txns-inputs-missingorspent",
+        )
+        assert_equal(node.getblockcount(), height - 1)
+
 
 def block_transactions(block_hex):
     block = CBlock()

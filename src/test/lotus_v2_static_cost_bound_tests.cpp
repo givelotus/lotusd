@@ -8,9 +8,11 @@
 // test generates scripts over every assigned opcode, runs each one inside a
 // transaction, and fails if the meter ever passes the charge.
 
+#include <consensus/consensus.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/transaction.h>
 #include <lotus_v2/vm.h>
+#include <node/blockfitter.h>
 
 #include <test/util/setup_common.h>
 
@@ -741,6 +743,36 @@ BOOST_AUTO_TEST_CASE(metered_work_never_exceeds_the_static_charge) {
     }
     BOOST_TEST_MESSAGE("opcodes in a script that ran to the end: "
                        << completed_with.size() << " of " << assigned.size());
+}
+
+// The budget for a block's scripts follows the maximum block size, as the
+// signature-check budget does, and the block assembler keeps within it.
+BOOST_AUTO_TEST_CASE(block_script_cost_budget) {
+    BOOST_CHECK_EQUAL(GetMaxBlockScriptCost(DEFAULT_MAX_BLOCK_SIZE),
+                      64'000'000U);
+    BOOST_CHECK_EQUAL(GetMaxBlockScriptCost(1'000'000), 2'000'000U);
+    BOOST_CHECK_EQUAL(GetMaxBlockScriptCost(UINT64_MAX), UINT64_MAX);
+    // A block of the maximum size holding nothing but signature checks at
+    // the most the signature-check budget allows is within it.
+    BOOST_CHECK_LT(GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE) * 210,
+                   GetMaxBlockScriptCost(DEFAULT_MAX_BLOCK_SIZE));
+
+    ::node::BlockFitter::Options options;
+    options.nExcessiveBlockSize = DEFAULT_MAX_BLOCK_SIZE;
+    options.nMaxGeneratedBlockSize = 2'000'000;
+    ::node::BlockFitter fitter(options);
+    const uint64_t budget = GetMaxBlockScriptCost(2'000'000);
+    BOOST_CHECK(fitter.testTxFits(100, 0, budget - 1));
+    BOOST_CHECK(!fitter.testTxFits(100, 0, budget));
+    fitter.addTx(100, 0, budget - 1000, Amount::zero());
+    BOOST_CHECK(fitter.testTxFits(100, 0, 999));
+    BOOST_CHECK(!fitter.testTxFits(100, 0, 1000));
+    BOOST_CHECK(!fitter.testTxFits(100, 0, UINT64_MAX));
+    fitter.removeTxUnchecked(100, 0, budget - 1000, Amount::zero());
+    BOOST_CHECK(fitter.testTxFits(100, 0, 1000));
+    fitter.addTx(100, 0, 5000, Amount::zero());
+    fitter.resetBlock();
+    BOOST_CHECK_EQUAL(fitter.nBlockScriptCost, 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
