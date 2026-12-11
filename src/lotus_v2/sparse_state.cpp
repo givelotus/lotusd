@@ -10,6 +10,20 @@
 
 namespace lotus::v2 {
 namespace {
+UtxoLifespanParams g_utxo_lifespan{MAIN_UTXO_LIFESPAN};
+} // namespace
+
+const UtxoLifespanParams &UtxoLifespan() noexcept { return g_utxo_lifespan; }
+
+void SetUtxoLifespan(const UtxoLifespanParams &params) {
+    if (params.min_blocks < 1 || params.max_blocks < params.min_blocks ||
+        params.rent_atoms_per_block < 1) {
+        throw std::invalid_argument("UTXO lifespan parameters out of range");
+    }
+    g_utxo_lifespan = params;
+}
+
+namespace {
 template <size_t N> void PutLE(std::array<uint8_t, N> &out, size_t at,
                               uint64_t value, unsigned width) {
     for (unsigned i = 0; i < width; ++i) out[at + i] = static_cast<uint8_t>(value >> (8 * i));
@@ -258,54 +272,6 @@ const Coin *UtxoSet::Find(const Outpoint &outpoint) const {
     return it == coins_.end() ? nullptr : &(*it);
 }
 
-std::vector<Coin> UtxoSet::CollectExpiredCoins(uint64_t block_height,
-                                               size_t max_sweeps) const {
-    if (max_sweeps == 0) return {};
-    struct Candidate {
-        uint64_t expiration_height;
-        Hash key;
-        Coin coin;
-    };
-    std::vector<Candidate> candidates;
-    for (const Coin &coin : coins_) {
-        if (IsUtxoExpired(coin, block_height)) {
-            candidates.push_back(
-                {ComputeUtxoExpirationHeight(coin), OutpointKey(coin.outpoint), coin});
-        }
-    }
-    std::sort(candidates.begin(), candidates.end(),
-              [](const Candidate &a, const Candidate &b) {
-                  if (a.expiration_height != b.expiration_height) {
-                      return a.expiration_height < b.expiration_height;
-                  }
-                  return a.key < b.key;
-              });
-    const size_t count = std::min(candidates.size(), max_sweeps);
-    std::vector<Coin> out;
-    out.reserve(count);
-    for (size_t i = 0; i < count; ++i) {
-        out.push_back(std::move(candidates[i].coin));
-    }
-    return out;
-}
-
-ExpirySweepResult UtxoSet::SweepExpired(uint64_t block_height,
-                                        uint64_t total_block_fees_atoms,
-                                        size_t max_sweeps) {
-    ExpirySweepResult res{};
-    res.swept_coins = CollectExpiredCoins(block_height, max_sweeps);
-    res.swept_count = res.swept_coins.size();
-    for (const Coin &coin : res.swept_coins) {
-        if (!coin.output.HasToken()) {
-            res.burned_value_atoms += coin.output.value;
-        }
-        Erase(coin.outpoint);
-    }
-    res.cleaning_crew_bounty_atoms =
-        ComputeCleaningCrewBounty(res.swept_count, total_block_fees_atoms);
-    return res;
-}
-
 Hash UtxoSet::Root() const { return RootOf(Entries(coins_), 0); }
 
 CoinProof UtxoSet::Prove(const Outpoint &query) const {
@@ -376,6 +342,8 @@ MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
         PutLE(b, 8, state.tail_subsidy, 8);
         std::copy(state.prev_work.begin(), state.prev_work.end(), b.begin() + 16);
         PutLE(b, 48, state.ema_block_cost, 8);
+        std::copy(state.chain_work.begin(), state.chain_work.end(),
+                  b.begin() + 56);
         out.size_ = FIXED_REFERENCE_MONETARY_BYTES;
         return out;
     }
@@ -386,6 +354,8 @@ MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
     std::copy(state.ref_work_acc.begin(), state.ref_work_acc.end(),
               b.begin() + 56);
     PutLE(b, 92, state.ema_block_cost, 8);
+    std::copy(state.chain_work.begin(), state.chain_work.end(),
+              b.begin() + 100);
     out.size_ = MOVING_REFERENCE_MONETARY_BYTES;
     return out;
 }
@@ -423,7 +393,8 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
             throw std::invalid_argument("zero reference work");
         }
     }
-    state.ema_block_cost = read_u64(core - 8);
+    state.ema_block_cost = read_u64(core - 40);
+    std::copy_n(wire.begin() + core - 32, 32, state.chain_work.begin());
     if (wire.size() == core + 32) {
         std::copy_n(wire.begin() + core, 32, state.history_root.begin());
     }
@@ -443,10 +414,24 @@ std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state) {
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state) {
     // 0x00 || ChainID || height:u64 || UtxoRoot || Bytes(MonetaryState),
-    // where the bytes are the committed form of the state: 132 bytes at
-    // every height for a moving-reference (tail formula version 2) state, so
-    // its preimage is 206 bytes.
-    const std::vector<uint8_t> committed = EncodeCommittedMonetaryState(state);
+    // where the bytes are the committed form of the state: the record and
+    // the header-history root, 164 bytes at every height above zero for a
+    // moving-reference (tail formula version 2) state, so its preimage is
+    // 238 bytes. The record ends with chain_work and the history root
+    // follows it, so the last 64 bytes hashed are chain_work || history_root.
+    //
+    // The genesis block's state root is part of each network's parameters
+    // and was fixed before the record carried chain_work: at height zero the
+    // record is hashed without that field. Its cumulative work is the
+    // genesis block's own work, which the parameters also fix.
+    std::vector<uint8_t> committed = EncodeCommittedMonetaryState(state);
+    if (height == 0) {
+        const size_t record = state.HasMovingReference()
+                                  ? MOVING_REFERENCE_MONETARY_BYTES
+                                  : FIXED_REFERENCE_MONETARY_BYTES;
+        committed.erase(committed.begin() + (record - 32),
+                        committed.begin() + record);
+    }
     std::array<uint8_t, 74 + MOVING_REFERENCE_MONETARY_BYTES + 32> input{};
     input[0] = 0;
     std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
@@ -457,6 +442,34 @@ Hash StateRoot(const ChainId &chain_id, uint64_t height,
     return TaggedHash(HashDomain::State,
                       std::span<const uint8_t>(input.data(),
                                                74 + committed.size()));
+}
+
+StateOpening MakeStateOpening(const Hash &utxo_root,
+                              const MonetaryState &state) {
+    return {utxo_root, EncodeMonetaryState(state)};
+}
+
+bool VerifyStateOpening(const ChainId &chain_id, uint64_t height,
+                        const Hash &state_root, const StateOpening &opening,
+                        const Hash &history_root, Hash &chain_work_out) {
+    if (height == 0) {
+        return false; // The genesis state root does not commit chain work.
+    }
+    MonetaryState state;
+    try {
+        std::vector<uint8_t> committed(opening.record.begin(),
+                                       opening.record.end());
+        committed.insert(committed.end(), history_root.begin(),
+                         history_root.end());
+        state = DecodeMonetaryState(committed);
+    } catch (const std::invalid_argument &) {
+        return false;
+    }
+    if (StateRoot(chain_id, height, opening.utxo_root, state) != state_root) {
+        return false;
+    }
+    chain_work_out = state.chain_work;
+    return true;
 }
 
 } // namespace lotus::v2

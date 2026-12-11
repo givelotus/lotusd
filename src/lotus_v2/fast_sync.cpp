@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 #include "fast_sync.h"
 #include "disk_block.h"
+#include "monetary.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1080,7 +1081,7 @@ bool PartitionBlockOutputsAndSpends(
     for (size_t tx_idx = 1; tx_idx < block.transactions.size(); ++tx_idx) {
         const Transaction &tx = block.transactions[tx_idx];
         for (const Input &input : tx.inputs) {
-            if (input.flags != 1) continue;
+            if (!input.SpendsCoin()) continue;
             const Outpoint op{input.prev_txid, input.prev_index};
             if (!seen_spends.insert(op).second) {
                 error = "duplicate input spend inside block";
@@ -1131,6 +1132,18 @@ bool PartitionBlockOutputsAndSpends(
 
     // Reconstruct the same authenticated lifetime metadata as forward
     // ordinary validation before comparing surviving canonical coin bytes.
+    // The rent rate of this block is fixed by its parent's monetary state,
+    // which the undo message carries and the caller checks against the
+    // parent header's state root.
+    RentRate rent{};
+    try {
+        rent = CoinRentRate(DecodeMonetaryState(
+            std::vector<uint8_t>(undo_msg.parent_monetary_state.begin(),
+                                 undo_msg.parent_monetary_state.end())));
+    } catch (const std::exception &failure) {
+        error = std::string("reverse peel rent rate: ") + failure.what();
+        return false;
+    }
     std::map<Outpoint, const Coin *, OutpointLess> prior_by_outpoint;
     for (const Coin &coin : prior_spent) {
         prior_by_outpoint.emplace(coin.outpoint, &coin);
@@ -1141,7 +1154,7 @@ bool PartitionBlockOutputsAndSpends(
         size_t spendable_outputs = 0;
         if (tx_idx != 0) {
             for (const Input &input : tx.inputs) {
-                if (input.flags != 1) continue;
+                if (!input.SpendsCoin()) continue;
                 const Outpoint op{input.prev_txid, input.prev_index};
                 const auto created = created_in_block.find(op);
                 const Coin &coin = created != created_in_block.end()
@@ -1158,16 +1171,16 @@ bool PartitionBlockOutputsAndSpends(
             return false;
         }
         const __uint128_t fee = tx_idx == 0 ? 0 : native_inputs - native_outputs;
-        const uint64_t fee_share = ComputeTxFeePerSpendableOutput(
+        const CoinTerms terms = ComputeCoinTerms(
+            block.header.height, tx_idx == 0,
             fee > UINT64_MAX ? UINT64_MAX : static_cast<uint64_t>(fee),
-            spendable_outputs);
+            spendable_outputs, rent);
         for (size_t j = 0; j < tx.outputs.size(); ++j) {
             if (tx.outputs[j].IsBurn()) continue;
             Coin &coin = created_in_block.at(
                 {block.transaction_identities[tx_idx].txid, uint32_t(j)}).second;
-            coin.fee_per_output = fee_share;
-            coin.expiration_height = ComputeUtxoExpirationHeight(
-                block.header.height, coin.coinbase, fee_share);
+            coin.fee_per_output = terms.fee_per_output;
+            coin.expiration_height = terms.expiration_height;
         }
     }
 
@@ -1210,13 +1223,8 @@ bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
         error = "blockundo prior_spent_coins exceeds limit";
         return false;
     }
-    if (msg.expired_swept_coins.size() > MAX_EXPIRY_SWEEPS_PER_BLOCK) {
-        error = "blockundo expired_swept_coins exceeds limit";
-        return false;
-    }
     std::vector<uint8_t> buf;
-    buf.reserve(32 + 56 + msg.prior_spent_coins.size() * 64 +
-                msg.expired_swept_coins.size() * 64);
+    buf.reserve(32 + 56 + msg.prior_spent_coins.size() * 64);
     buf.insert(buf.end(), msg.block_id.begin(), msg.block_id.end());
     buf.insert(buf.end(), msg.parent_monetary_state.begin(),
                msg.parent_monetary_state.end());
@@ -1229,19 +1237,6 @@ bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
         }
         WriteCompactSize(buf, encoded_coin.size());
         buf.insert(buf.end(), encoded_coin.begin(), encoded_coin.end());
-    }
-    if (!msg.expired_swept_coins.empty()) {
-        WriteCompactSize(buf, msg.expired_swept_coins.size());
-        for (const Coin &coin : msg.expired_swept_coins) {
-            std::vector<uint8_t> encoded_coin;
-            if (!EncodeCoin(coin, encoded_coin)) {
-                error = "blockundo failed to encode expired swept coin";
-                return false;
-            }
-            WriteCompactSize(buf, encoded_coin.size());
-            buf.insert(buf.end(), encoded_coin.begin(), encoded_coin.end());
-            WriteCompactSize(buf, coin.fee_per_output);
-        }
     }
     out = std::move(buf);
     error.clear();
@@ -1280,41 +1275,6 @@ bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
             return false;
         }
         offset += static_cast<size_t>(coin_len);
-    }
-    if (offset < bytes.size()) {
-        uint64_t exp_count = 0;
-        if (!ReadCompactSize(bytes, offset, MAX_EXPIRY_SWEEPS_PER_BLOCK,
-                             exp_count) ||
-            exp_count == 0) {
-            error = "trailing bytes in blockundo message";
-            return false;
-        }
-        parsed.expired_swept_coins.resize(static_cast<size_t>(exp_count));
-        for (size_t i = 0; i < parsed.expired_swept_coins.size(); ++i) {
-            uint64_t coin_len = 0;
-            if (!ReadCompactSize(bytes, offset, MAX_COIN_BYTES, coin_len) ||
-                bytes.size() - offset < coin_len) {
-                error = "truncated blockundo expired coin record";
-                return false;
-            }
-            if (!DecodeCanonicalCoinBytes(
-                    bytes.data() + offset, static_cast<size_t>(coin_len),
-                    parsed.expired_swept_coins[i], error)) {
-                return false;
-            }
-            offset += static_cast<size_t>(coin_len);
-            uint64_t fee_per_out = 0;
-            if (!ReadCompactSize(bytes, offset,
-                                 std::numeric_limits<uint64_t>::max(),
-                                 fee_per_out)) {
-                error = "truncated blockundo expired coin fee_per_output";
-                return false;
-            }
-            if (parsed.expired_swept_coins[i].fee_per_output != fee_per_out) {
-                error = "blockundo fee disagrees with committed coin";
-                return false;
-            }
-        }
     }
     if (offset != bytes.size()) {
         error = "trailing bytes in blockundo message";
@@ -1359,11 +1319,10 @@ bool BuildBlockUndoMessage(const std::vector<uint8_t> &block_wire,
     BlockUndoMessage msg;
     msg.block_id = block_id;
     msg.parent_monetary_state = EncodeMonetaryState(parent_monetary);
-    UtxoSet post_spends_utxo = pre_block_utxo;
     for (size_t tx_idx = 1; tx_idx < block.transactions.size(); ++tx_idx) {
         const Transaction &tx = block.transactions[tx_idx];
         for (const Input &input : tx.inputs) {
-            if (input.flags != 1) continue;
+            if (!input.SpendsCoin()) continue;
             const Outpoint op{input.prev_txid, input.prev_index};
             // Intra-block spends are omitted from prior_spent_coins (Hole 12).
             if (created_in_block.contains(op)) {
@@ -1375,12 +1334,8 @@ bool BuildBlockUndoMessage(const std::vector<uint8_t> &block_wire,
                 return false;
             }
             msg.prior_spent_coins.push_back(it->second);
-            post_spends_utxo.Erase(op);
         }
     }
-    msg.expired_swept_coins =
-        post_spends_utxo.CollectExpiredCoins(block.header.height);
-
     out = std::move(msg);
     error.clear();
     return true;
@@ -1469,20 +1424,8 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
             return false;
         }
     }
-    for (const Coin &exp_coin : undo_msg.expired_swept_coins) {
-        if (current_view.contains(exp_coin.outpoint)) {
-            error = "reverse peel expired swept coin already exists in state_at_h";
-            return false;
-        }
-        if (exp_coin.output.IsBurn() ||
-            !IsUtxoExpired(exp_coin, block.header.height)) {
-            error = "reverse peel expired swept coin is not expired at block height";
-            return false;
-        }
-    }
-
     // Peel Merklix state backwards from height h to h - 1:
-    // erase O_h^net and insert I_h^prior and expired_swept_coins.
+    // erase O_h^net and insert I_h^prior.
     UtxoSet peeled_state = state_at_h;
     for (const Coin &created : net_created) {
         peeled_state.Erase(created.outpoint);
@@ -1490,12 +1433,6 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
     for (const Coin &spent : prior_spent) {
         if (!peeled_state.Insert(spent)) {
             error = "reverse peel failed inserting I_h^prior into Merklix state";
-            return false;
-        }
-    }
-    for (const Coin &exp_coin : undo_msg.expired_swept_coins) {
-        if (!peeled_state.Insert(exp_coin)) {
-            error = "reverse peel failed inserting expired_swept_coins into Merklix state";
             return false;
         }
     }
@@ -1606,7 +1543,7 @@ bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
 
     if (!store.PeelBlockStateReverse(meta_h.tip, parent_meta, parent_header,
                                      net_created_outpoints, prior_spent,
-                                     disk_err, undo_msg.expired_swept_coins)) {
+                                     disk_err)) {
         error = disk_err.message;
         return false;
     }

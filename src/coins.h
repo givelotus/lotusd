@@ -71,11 +71,6 @@ public:
         nFeePerOutput = fee_per_output;
     }
 
-    uint64_t GetLifespanBlocks() const {
-        return lotus::v2::ComputeUtxoLifespanBlocks(IsCoinBase(),
-                                                    nFeePerOutput);
-    }
-
     uint64_t GetExpirationHeight() const {
         if (nExpirationHeight != 0) {
             return nExpirationHeight;
@@ -89,10 +84,6 @@ public:
     }
 
     bool IsExpired(uint64_t nSpendHeight) const {
-        if (nSpendHeight < lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS &&
-            nExpirationHeight == 0) {
-            return false;
-        }
         return nSpendHeight >= GetExpirationHeight();
     }
 
@@ -449,9 +440,6 @@ protected:
      * absent) when set: the chainstate's cache, with -metrics.
      */
     metrics::Counter *m_lookup_metric{nullptr};
-    /* Lower bound on the minimum expiration height of any unspent Coin in cacheCoins. */
-    mutable uint64_t m_min_expiration_height{
-        lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS};
 
     /**
      * Discard all modifications made to this cache without flushing to the
@@ -553,14 +541,6 @@ public:
                                uint64_t exp_height);
 
     /**
-     * Deterministically sweep up to max_sweeps expired coins at block height
-     * nHeight in canonical (expiration_height, OutpointKey) order.
-     */
-    std::vector<std::pair<COutPoint, Coin>> SweepExpiredCoins(
-        uint64_t nHeight,
-        size_t max_sweeps = lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
-
-    /**
      * Push the modifications applied to this cache to its base and wipe local
      * state. Failure to call this method or Sync() before destruction will
      * cause the changes to be forgotten.
@@ -653,8 +633,10 @@ private:
 //! queried to determine whether an addition is an overwrite.
 // TODO: pass in a boolean to limit these possible overwrites to known
 // (pre-BIP34) cases.
+//! The coins start with the terms of a transaction that paid no fee; the
+//! caller that knows the fee sets what it bought (UpdateCoinFeeLifespan).
 void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
-              bool check = false, uint64_t nTxFeeAtoms = 0);
+              bool check = false);
 
 //! Utility function to find any unspent output with a given txid.
 //! This function can be quite expensive because in the event of a transaction

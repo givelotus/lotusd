@@ -101,6 +101,20 @@ using node::BlockManager;
 using node::BlockMap;
 using node::SnapshotMetadata;
 
+namespace {
+/**
+ * The spent-coin record of a token mint input (flags 3). A mint input names
+ * a token, not a coin: it resolves nothing, and disconnect restores nothing
+ * for it. Every per-input vector (block undo, the spent coins script checks
+ * read) still holds one record per input, so a mint input gets this
+ * placeholder: an unspent, zero-value, empty-script coin, which the undo
+ * codec can write.
+ */
+Coin MintInputCoin() {
+    return Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+}
+} // namespace
+
 /**
  * Time window to wait between writing blocks/block index and chainstate to
  * disk.
@@ -479,7 +493,7 @@ lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
     }
     for (size_t i = 0; i < tx.vin.size() && i < spent_coins.size(); ++i) {
         const CTxIn &txin = tx.vin[i];
-        if ((txin.IsLegacy() || txin.nFlags == 1) &&
+        if ((txin.IsLegacy() || txin.nFlags == 1 || txin.IsExpiredSpend()) &&
             !spent_coins[i].IsSpent()) {
             spent[i] = spent_coins[i].GetTxOut().ToV2Output();
         }
@@ -1994,7 +2008,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         for (size_t i = 0; i < tx.vin.size(); ++i) {
             if (tx.vin[i].nFlags == 3) {
                 ws.m_resolved_inputs[i] =
-                    Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+                    MintInputCoin();
             } else {
                 ws.m_resolved_inputs[i] = m_view.AccessCoin(tx.vin[i].prevout);
             }
@@ -2097,7 +2111,7 @@ bool MemPoolAccept::PreChecksBatch(
         const CTxIn &txin = tx.vin[i];
         if (txin.nFlags == 3) {
             ws.m_resolved_inputs[i] =
-                Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+                MintInputCoin();
             continue;
         }
         bool resolved = false;
@@ -4555,6 +4569,17 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
             token_outputs, burn};
 }
 
+// The rent rate of the block at pindex: the one its parent's state fixes. The
+// genesis block has no parent and creates only coinbase coins, which pay no
+// rent.
+static lotus::v2::RentRate RentRateOfBlock(const CBlockIndex *pindex) {
+    if (pindex->pprev == nullptr) {
+        return lotus::v2::FlatRentRate(lotus::v2::UtxoLifespan());
+    }
+    return V2RentRateAfter(pindex->pprev->GetBlockHash(),
+                           uint64_t(pindex->pprev->nHeight));
+}
+
 /**
  * The relay fee rate of one block: what a transaction entering the block
  * built on it would be asked if that block alone decided. Derived once per
@@ -4723,8 +4748,7 @@ V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs,
-    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms) {
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs) {
     V2IssuanceResult result;
     if (!V2IssuanceGovernsCoinbase()) {
         return result;
@@ -4780,8 +4804,7 @@ V2IssuanceResult CheckV2BlockIssuance(
             lotus::v2::AdvanceMonetary(
                 profile, parent, V2WorkFromBits(block.nBits), transactions,
                 claimed, burned, cost.coinbase_bytes,
-                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block,
-                swept_count, swept_atoms);
+                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block);
         result.subsidy = int64_t(transition.subsidy) * SATOSHI;
     } catch (const std::invalid_argument &failure) {
         const std::string why = failure.what();
@@ -5137,8 +5160,7 @@ bool Chainstate::PeelFastSyncBlock(
     std::map<lotus::v2::Outpoint, const lotus::v2::Coin *, V2OutpointLess> prior_coins;
     for (const auto &coin : undo_msg.prior_spent_coins) prior_coins.emplace(coin.outpoint, &coin);
     for (const auto &transaction : block.vtx) {
-        uint64_t input_value = 0, output_value = 0;
-        size_t spendable_outputs = 0;
+        Amount input_value = Amount::zero();
         if (!transaction->IsCoinBase()) {
             for (const auto &input : transaction->vin) {
                 if (input.nFlags == 3) continue;
@@ -5150,26 +5172,24 @@ bool Chainstate::PeelFastSyncBlock(
                 const auto *coin = created != created_coins.end() ? &created->second :
                                    prior != prior_coins.end() ? prior->second : nullptr;
                 if (!coin) { err_out = "Missing input for peeled fee metadata"; return false; }
-                if (!coin->output.HasToken()) input_value += coin->output.value;
+                if (!coin->output.HasToken()) {
+                    input_value += int64_t(coin->output.value) * SATOSHI;
+                }
             }
         }
-        for (const auto &output : transaction->vout) {
-            if (output.scriptPubKey.IsUnspendable()) continue;
-            const auto native = output.ToV2Output();
-            if (!native.HasToken()) output_value += native.value;
-            if (!native.IsBurn()) ++spendable_outputs;
-        }
-        const auto fee_share = transaction->IsCoinBase() ? 0 :
-            lotus::v2::ComputeTxFeePerSpendableOutput(
-                input_value >= output_value ? input_value - output_value : 0, spendable_outputs);
+        const lotus::v2::CoinTerms terms = CoinTermsOf(
+            *transaction, height,
+            transaction->IsCoinBase()
+                ? Amount::zero()
+                : TransactionFee(*transaction, input_value),
+            lotus::v2::CoinRentRate(parent_mon_state));
         lotus::v2::Hash id{};
         std::copy_n(transaction->GetId().begin(), 32, id.begin());
         for (size_t index = 0; index < transaction->vout.size(); ++index) {
             const auto created = created_coins.find({id, uint32_t(index)});
             if (created == created_coins.end()) continue;
-            created->second.fee_per_output = fee_share;
-            created->second.expiration_height = lotus::v2::ComputeUtxoExpirationHeight(
-                height, created->second.coinbase, fee_share);
+            created->second.fee_per_output = terms.fee_per_output;
+            created->second.expiration_height = terms.expiration_height;
         }
     }
 
@@ -5207,17 +5227,6 @@ bool Chainstate::PeelFastSyncBlock(
         if (current_view.count(coin.outpoint) > 0 ||
             !parent_utxo.Insert(coin)) {
             err_out = "Failed to restore prior-block spent coin";
-            return false;
-        }
-    }
-    for (const auto &coin : undo_msg.expired_swept_coins) {
-        std::vector<uint8_t> encoded_coin;
-        if (current_view.count(coin.outpoint) > 0 ||
-            !lotus::v2::EncodeCoin(coin, encoded_coin) ||
-            coin.output.IsBurn() ||
-            !lotus::v2::IsUtxoExpired(coin, height) ||
-            !parent_utxo.Insert(coin)) {
-            err_out = "Failed to restore expired swept coin";
             return false;
         }
     }
@@ -5301,17 +5310,6 @@ bool Chainstate::PeelFastSyncBlock(
                 Coin(CTxOut::FromV2Output(sc.output),
                      static_cast<uint32_t>(sc.creation_height), sc.coinbase,
                      sc.fee_per_output, sc.expiration_height),
-                /*possible_overwrite=*/false);
-        }
-        for (const auto &ec : undo_msg.expired_swept_coins) {
-            const COutPoint outp(TxId(uint256(Span<const uint8_t>(
-                                     ec.outpoint.tx_id.data(), 32))),
-                                 ec.outpoint.index);
-            parent_view.AddCoin(
-                outp,
-                Coin(CTxOut::FromV2Output(ec.output),
-                     static_cast<uint32_t>(ec.creation_height), ec.coinbase,
-                     ec.fee_per_output, ec.expiration_height),
                 /*possible_overwrite=*/false);
         }
         try {
@@ -5399,28 +5397,11 @@ bool Chainstate::PeelFastSyncBlock(
             ++tx_undo_idx;
         }
 
-        auto swept_peeled = parent_view.SweepExpiredCoins(height);
-        blockundo.vexpired.reserve(swept_peeled.size());
-        const size_t swept_count = swept_peeled.size();
-        lotus::v2::MonetaryInteger swept_atoms = 0;
-        for (auto &[op, coin] : swept_peeled) {
-            if ((coin.GetTxOut().nFlags & 0x01) == 0) {
-                swept_atoms += coin.GetTxOut().nValue / SATOSHI;
-            }
-            blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
-        }
-        const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
-            swept_peeled.size(),
-            static_cast<uint64_t>(std::max<int64_t>(0, nFees / SATOSHI)));
-        const Amount cleaningBounty =
-            static_cast<int64_t>(bounty_atoms) * SATOSHI;
-
         const Amount blockReward =
-            nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
-            cleaningBounty;
+            nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
             block, pindex->pprev, &parent_mon_state, issuance_txs,
-            peeled_costs, swept_count, swept_atoms);
+            peeled_costs);
         if (issuance.local_fault || issuance.invalid) {
             err_out = "Issuance rules failed on peeled block: " +
                       issuance.debug;
@@ -5799,8 +5780,7 @@ void SpendCoins(CCoinsViewCache &view, const CTransaction &tx, CTxUndo &txundo,
     txundo.vprevout.reserve(tx.vin.size());
     for (const CTxIn &txin : tx.vin) {
         if (txin.nFlags == 3) {
-            txundo.vprevout.emplace_back(CTxOut(Amount::zero(), CScript()), 1,
-                                         false);
+            txundo.vprevout.push_back(MintInputCoin());
             continue;
         }
         txundo.vprevout.emplace_back();
@@ -5821,8 +5801,7 @@ GetSpentCoins(const CTransactionRef &ptx, const CCoinsViewCache &coins_view) {
     spent_coins.reserve(ptx->vin.size());
     for (const CTxIn &input : ptx->vin) {
         if (input.nFlags == 3) {
-            spent_coins.emplace_back(CTxOut(Amount::zero(), CScript()), 1,
-                                     false);
+            spent_coins.push_back(MintInputCoin());
             continue;
         }
         auto coin{coins_view.GetCoin(input.prevout)};
@@ -5953,6 +5932,11 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                          ptxTo->vin[nIn].prevout.GetTxId().ToString(),
                          ptxTo->vin[nIn].prevout.GetN());
     };
+    // An expired spend runs no script: that the coin's expiry height has
+    // passed is all that authorizes it, and CheckTxInputs has checked that.
+    if (ptxTo->vin[nIn].IsExpiredSpend()) {
+        return std::nullopt;
+    }
     if (ptxTo->vin[nIn].nFlags == 1 || ptxTo->vin[nIn].nFlags == 3) {
         if (ptxTo->vin[nIn].vWitnesses.empty()) {
             return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
@@ -6502,16 +6486,6 @@ DisconnectResult ApplyBlockUndo(CBlockUndo &&blockUndo, const CBlock &block,
         // At this point, all of txundo.vprevout should have been moved out.
     }
 
-    for (size_t i = 0; i < blockUndo.vexpired.size(); ++i) {
-        ExpiredCoinUndo &exp_undo = blockUndo.vexpired[i];
-        DisconnectResult res = UndoCoinSpend(
-            std::move(exp_undo.coin), view, exp_undo.outpoint);
-        if (res == DisconnectResult::FAILED) {
-            return DisconnectResult::FAILED;
-        }
-        fClean = fClean && res != DisconnectResult::UNCLEAN;
-    }
-
     // Second, revert created outputs.
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
@@ -6933,13 +6907,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             if (!enabled || committed) {
                 return;
             }
-            // 0. Restore any expired coins swept before failure.
-            for (const auto &exp : blockundo.vexpired) {
-                if (!exp.coin.IsSpent()) {
-                    view.AddCoin(exp.outpoint, Coin(exp.coin),
-                                 /*possible_overwrite=*/false);
-                }
-            }
             // 1. Restore all inputs spent so far. Copy coins (do not move) so
             // any shared blockundo handed to an async pipeline remains valid.
             for (size_t i = 0; i < spent_tx_count; ++i) {
@@ -6997,23 +6964,32 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                           added_tx_count,         added_partial_out_count,
                           spent_tx_count,         spent_partial_in_count};
 
+    // What a fee buys in this block: fixed by the parent's committed state.
+    lotus::v2::RentRate rent{};
+    try {
+        rent = RentRateOfBlock(pindex);
+    } catch (const std::runtime_error &failure) {
+        return state.Error(failure.what());
+    }
     // Add all outputs
     try {
         for (; added_tx_count < block.vtx.size(); ++added_tx_count) {
             const CTransaction &tx = *block.vtx[added_tx_count];
             const bool fCoinbase = tx.IsCoinBase();
             const TxId &txid = tx.GetId();
-            const uint64_t exp_height =
-                lotus::v2::ComputeUtxoExpirationHeight(
-                    static_cast<uint64_t>(std::max(0, pindex->nHeight)),
-                    fCoinbase, 0);
+            // The fee is known once the inputs are spent, below; a coin
+            // starts with the terms of a transaction that paid none.
+            const lotus::v2::CoinTerms unpaid = CoinTermsOf(
+                tx, static_cast<uint64_t>(std::max(0, pindex->nHeight)),
+                Amount::zero(), rent);
             added_partial_out_count = 0;
             for (; added_partial_out_count < tx.vout.size();
                  ++added_partial_out_count) {
                 view.AddCoin(
                     COutPoint(txid, added_partial_out_count),
                     Coin(tx.vout[added_partial_out_count], pindex->nHeight,
-                         fCoinbase, 0, exp_height),
+                         fCoinbase, unpaid.fee_per_output,
+                         unpaid.expiration_height),
                     fCoinbase);
             }
         }
@@ -7052,8 +7028,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     };
     std::vector<PendingBlockTxCheck> pending_script_txs;
     std::vector<int> prevalidated_overlay_sigchecks;
-    uint256 expectedStateRoot;
-    bool used_overlay_state_root = false;
+    // When the block is exactly the mempool's overlay, the node has already
+    // applied every one of its transactions, one at a time as each arrived,
+    // with the code that applies a block's. The block's state is then the
+    // overlay's with the coinbase added, and each transaction's sigcheck
+    // count is read from the overlay while the script cache still holds the
+    // transaction under this block's flags.
+    V2PreparedBlockState prepared_state;
     if (m_mempool && !block.vtx.empty() && pindex->pprev != nullptr) {
         TRY_LOCK(m_mempool->cs, lock_mempool);
         if (lock_mempool) {
@@ -7075,16 +7056,19 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 block.hashMerkleRoot ==
                     ComputeV2TxRootFromSubtreeA(*block.vtx[0],
                                                 spec.GetSubtreeARoot())) {
-                const BlockHash block_hash = pindex->GetBlockHash();
-                try {
-                    expectedStateRoot = ComputeV2StateRootFromOverlay(
-                        *block.vtx[0], spec, block.nBits, uint64_t(pindex->nHeight),
-                        uint64_t(pindex->pprev->GetMedianTimePast()), false,
-                        &block_hash, &block.hashStateRoot);
-                } catch (const V2StateCacheError &error) {
-                    return state.Error(error.what());
+                prepared_state = PrepareV2BlockState(
+                    V2TemplateBaseStateOfOverlay(spec), *block.vtx[0],
+                    block.nBits);
+                if (m_chainman.ShouldCheckBlockIndex()) {
+                    // Self-check, on where the block index check is: the
+                    // state kept as transactions arrived is the state
+                    // derived from the block.
+                    assert(prepared_state.StateRoot() ==
+                           ComputeV2BlockStateRoot(
+                               block, hashPrevBlock, uint64_t(pindex->nHeight),
+                               uint64_t(pindex->pprev->GetMedianTimePast()),
+                               false));
                 }
-                used_overlay_state_root = true;
 
                 if (!fJustCheck && fScriptChecks && block.vtx.size() > 1 &&
                     pindex->pprev->pprev != nullptr &&
@@ -7160,6 +7144,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         bool inputs_ok = true;
         for (size_t j = 0; j < tx.vin.size(); j++) {
             if (tx.vin[j].nFlags == 3) {
+                txundo.vprevout[j] = MintInputCoin();
                 prevheights[j] = 0;
                 continue;
             }
@@ -7197,26 +7182,15 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                                   tx.GetId().ToString());
                 break;
             }
-            if (!isCoinBase && txfee > Amount::zero()) {
-                size_t spendable_outputs = 0;
-                for (const auto &out : tx.vout) {
-                    if (!out.scriptPubKey.IsUnspendable() &&
-                        (out.nFlags & 0x02) == 0) {
-                        ++spendable_outputs;
-                    }
-                }
-                const uint64_t fee_per_output =
-                    lotus::v2::ComputeTxFeePerSpendableOutput(
-                        static_cast<uint64_t>(txfee / SATOSHI),
-                        spendable_outputs);
-                const uint64_t exp_height =
-                    lotus::v2::ComputeUtxoExpirationHeight(
-                        static_cast<uint64_t>(std::max(0, pindex->nHeight)),
-                        false, fee_per_output);
+            const lotus::v2::CoinTerms terms = CoinTermsOf(
+                tx, static_cast<uint64_t>(std::max(0, pindex->nHeight)),
+                txfee, rent);
+            if (terms.fee_per_output != 0) {
                 const TxId txid = tx.GetId();
                 for (size_t o = 0; o < tx.vout.size(); ++o) {
                     view.UpdateCoinFeeLifespan(COutPoint(txid, o),
-                                               fee_per_output, exp_height);
+                                               terms.fee_per_output,
+                                               terms.expiration_height);
                 }
             }
             if (!isCoinBase) {
@@ -7232,7 +7206,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         // the fees in a wide integer (CheckV2BlockIssuance). nFees is an
         // Amount, whose sums stay pinned at 2^63 - 1 atoms instead of
         // wrapping. It is compared only with amounts of at most MAX_MONEY
-        // (a coinbase's outputs, the cleaning bounty), so a pinned total
+        // (a coinbase's outputs), so a pinned total
         // decides every such comparison as the true total would.
 
         // Check that transaction is BIP68 final. BIP68 lock checks (as
@@ -7317,29 +7291,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                Ticks<MillisecondsDouble>(m_chainman.time_connect) /
                    m_chainman.num_blocks_total);
 
-    Amount cleaningBounty = Amount::zero();
-    size_t swept_count = 0;
-    lotus::v2::MonetaryInteger swept_atoms = 0;
-    if (state.IsValid()) {
-        auto swept = view.SweepExpiredCoins(
-            static_cast<uint64_t>(std::max(0, pindex->nHeight)));
-        blockundo.vexpired.reserve(swept.size());
-        swept_count = swept.size();
-        for (auto &[op, coin] : swept) {
-            if ((coin.GetTxOut().nFlags & 0x01) == 0) {
-                swept_atoms += coin.GetTxOut().nValue / SATOSHI;
-            }
-            blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
-        }
-        const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
-            swept.size(),
-            static_cast<uint64_t>(std::max<int64_t>(0, nFees / SATOSHI)));
-        cleaningBounty = static_cast<int64_t>(bounty_atoms) * SATOSHI;
-    }
-
     const Amount blockReward =
-        nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
-        cleaningBounty;
+        nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
     if (state.IsValid()) {
         // A profile that pays by the committed monetary state checks the
         // claim and the burn of half the fees against the parent state. It
@@ -7347,8 +7300,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         // the blocks above its pivot in full. The development profile keeps
         // the inherited limit.
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
-            block, pindex->pprev, nullptr, issuance_txs, issuance_costs,
-            swept_count, swept_atoms);
+            block, pindex->pprev, nullptr, issuance_txs, issuance_costs);
         if (issuance.local_fault) {
             return state.Error(issuance.debug);
         }
@@ -7631,15 +7583,19 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                Ticks<MillisecondsDouble>(m_chainman.time_verify) /
                    m_chainman.num_blocks_total);
 
-    if (!used_overlay_state_root) {
+    // The block's state is built once: here, unless the overlay had it. Its
+    // root is checked against the header and the same state is committed
+    // below.
+    if (!prepared_state) {
         try {
-            expectedStateRoot = ComputeV2BlockStateRoot(
+            prepared_state = PrepareV2BlockState(
                 block, hashPrevBlock, uint64_t(pindex->nHeight),
-                uint64_t(pindex->pprev->GetMedianTimePast()), false);
+                uint64_t(pindex->pprev->GetMedianTimePast()));
         } catch (const V2StateCacheError &error) {
             return state.Error(error.what());
         }
     }
+    const uint256 expectedStateRoot = prepared_state.StateRoot();
     // A null root means this node has lost its record of the parent's history
     // frontier. That's a local fault, so the block must not be marked invalid.
     if (expectedStateRoot.IsNull()) {
@@ -7661,27 +7617,21 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
 
     try {
-        if (used_overlay_state_root && m_mempool) {
-            LOCK(m_mempool->cs);
-            const auto &overlay =
-                m_mempool->GetMerklixOverlay().GetSpeculativeOverlay();
-            const auto hash = pindex->GetBlockHash();
-            const auto recorded = ComputeV2StateRootFromOverlay(
-                *block.vtx[0], overlay, block.nBits, uint64_t(pindex->nHeight),
-                uint64_t(pindex->pprev->GetMedianTimePast()), true, &hash,
-                &expectedStateRoot);
-            if (recorded != expectedStateRoot) {
-                return state.Error("V2 overlay changed before state publication");
-            }
-        } else {
-            RecordV2BlockState(
-                block, pindex->GetBlockHash(), hashPrevBlock,
-                uint64_t(pindex->nHeight),
-                uint64_t(pindex->pprev->GetMedianTimePast()),
-                !requireStateRoot);
-        }
+        prepared_state.Commit(pindex->GetBlockHash());
     } catch (const V2StateCacheError &error) {
         return state.Error(error.what());
+    }
+    if (m_chainman.ShouldCheckBlockIndex()) {
+        // Regtest self-check: the cumulative work the block's state commits
+        // is the chain work this block is selected by.
+        lotus::v2::MonetaryState committed;
+        assert(GetV2CommittedMonetaryState(pindex->GetBlockHash(),
+                                           uint64_t(pindex->nHeight),
+                                           committed));
+        assert(pindex->nHeight == 0 ||
+               std::equal(committed.chain_work.begin(),
+                          committed.chain_work.end(),
+                          ArithToUint256(pindex->nChainWork).begin()));
     }
 
     const auto append_begin = undo_mode.empty() ? SteadyClock::time_point{}
@@ -11652,7 +11602,15 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
             .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash());
         return false;
     }
-    std::vector<uint64_t> fee_shares(block.vtx.size(), 0);
+    lotus::v2::RentRate rent{};
+    try {
+        rent = RentRateOfBlock(pindex);
+    } catch (const std::runtime_error &failure) {
+        LogPrintf("ReplayBlock(): %s at height %d\n", failure.what(),
+                  pindex->nHeight);
+        return false;
+    }
+    std::vector<lotus::v2::CoinTerms> coin_terms(block.vtx.size());
     for (size_t i = 1; i < block.vtx.size(); ++i) {
         const CTransaction &tx = *block.vtx[i];
         const auto &spent = undo.vtxundo[i - 1].vprevout;
@@ -11668,14 +11626,8 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
                 .Field(BCLog::LogField::TxId, tx.GetId());
             return false;
         }
-        size_t spendable_outputs = 0;
-        for (const auto &out : tx.vout) {
-            if (!out.scriptPubKey.IsUnspendable() && (out.nFlags & 0x02) == 0) {
-                ++spendable_outputs;
-            }
-        }
-        fee_shares[i] = lotus::v2::ComputeTxFeePerSpendableOutput(
-            static_cast<uint64_t>(fee / SATOSHI), spendable_outputs);
+        coin_terms[i] = CoinTermsOf(
+            tx, static_cast<uint64_t>(pindex->nHeight), fee, rent);
     }
 
     for (size_t i = 0; i < block.vtx.size(); ++i) {
@@ -11683,13 +11635,12 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
         // Reapply full Coin metadata as well as output values. Both operations
         // are idempotent, regardless of which entries reached disk before crash.
         AddCoins(view, tx, pindex->nHeight, /*check=*/true);
-        if (fee_shares[i] != 0) {
-            const uint64_t expiration = lotus::v2::ComputeUtxoExpirationHeight(
-                static_cast<uint64_t>(pindex->nHeight), false, fee_shares[i]);
+        if (coin_terms[i].fee_per_output != 0) {
             const TxId txid = tx.GetId();
             for (size_t output = 0; output < tx.vout.size(); ++output) {
                 view.UpdateCoinFeeLifespan(COutPoint(txid, output),
-                                          fee_shares[i], expiration);
+                                           coin_terms[i].fee_per_output,
+                                           coin_terms[i].expiration_height);
             }
         }
     }
@@ -11704,12 +11655,6 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
             }
         }
     }
-    // Expiration removals belong to the same committed block transition, even
-    // when the block has no ordinary spends. Replaying them is idempotent too.
-    for (const auto &expired : undo.vexpired) {
-        view.SpendCoin(expired.outpoint);
-    }
-
     return true;
 }
 

@@ -49,6 +49,7 @@
 #include <validationinterface.h>
 #include <warnings.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -1013,9 +1014,6 @@ static RPCHelpMan gettxoutsetinfo() {
                    "Coinbase subsidy amount of this block"},
                   {RPCResult::Type::STR_AMOUNT, "new_outputs_ex_coinbase",
                    "Total amount of new outputs created by this block"},
-                  {RPCResult::Type::STR_AMOUNT, "cleaning_bounty",
-                   "Native daemon cleaning bounty, additional to subsidy and "
-                   "fees"},
                   {RPCResult::Type::STR_AMOUNT, "unspendable",
                    "Total amount of unspendable outputs created in this block"},
                   {RPCResult::Type::OBJ,
@@ -1030,8 +1028,6 @@ static RPCHelpMan gettxoutsetinfo() {
                        {RPCResult::Type::STR_AMOUNT, "scripts",
                         "Amounts sent to scripts that are unspendable (for "
                         "example OP_RETURN outputs)"},
-                       {RPCResult::Type::STR_AMOUNT, "expired",
-                        "Native existing outputs burned by the expiry sweep"},
                        {RPCResult::Type::STR_AMOUNT, "unclaimed_rewards",
                         "Fee rewards that miners did not claim in their "
                         "coinbase transaction"},
@@ -1170,9 +1166,6 @@ static RPCHelpMan gettxoutsetinfo() {
                         "new_outputs_ex_coinbase",
                         stats.total_new_outputs_ex_coinbase_amount -
                             prev_stats.total_new_outputs_ex_coinbase_amount);
-                    block_info.pushKV("cleaning_bounty",
-                                      stats.total_cleaning_bounty -
-                                          prev_stats.total_cleaning_bounty);
                     block_info.pushKV("unspendable",
                                       stats.total_unspendable_amount -
                                           prev_stats.total_unspendable_amount);
@@ -1188,9 +1181,6 @@ static RPCHelpMan gettxoutsetinfo() {
                     unspendables.pushKV(
                         "scripts", stats.total_unspendables_scripts -
                                        prev_stats.total_unspendables_scripts);
-                    unspendables.pushKV(
-                        "expired", stats.total_unspendables_expired -
-                                       prev_stats.total_unspendables_expired);
                     unspendables.pushKV(
                         "unclaimed_rewards",
                         stats.total_unspendables_unclaimed_rewards -
@@ -2330,6 +2320,7 @@ static RPCHelpMan getblockstats() {
             Amount total_out = Amount::zero();
             Amount totalfee = Amount::zero();
             int64_t inputs = 0;
+            int64_t spent_coins = 0;
             int64_t maxtxsize = 0;
             int64_t mintxsize = blockMaxSize;
             int64_t outputs = 0;
@@ -2357,6 +2348,10 @@ static RPCHelpMan getblockstats() {
 
                 // Don't count coinbase's fake input
                 inputs += tx->vin.size();
+                // Nor a token mint input, which spends no coin.
+                spent_coins += std::count_if(
+                    tx->vin.begin(), tx->vin.end(),
+                    [](const CTxIn &in) { return in.nFlags != 3; });
                 // Don't count coinbase reward
                 total_out += tx_total_out;
 
@@ -2374,8 +2369,14 @@ static RPCHelpMan getblockstats() {
                 if (loop_inputs) {
                     Amount tx_total_in = Amount::zero();
                     const auto &txundo = blockUndo.vtxundo.at(i - 1);
-                    for (const Coin &coin : txundo.vprevout) {
-                        const CTxOut &prevoutput = coin.GetTxOut();
+                    for (size_t j = 0; j < txundo.vprevout.size(); ++j) {
+                        // A token mint input spends no coin; its undo record
+                        // is a placeholder that leaves the UTXO set as is.
+                        if (tx->vin[j].nFlags == 3) {
+                            continue;
+                        }
+                        const CTxOut &prevoutput =
+                            txundo.vprevout[j].GetTxOut();
 
                         tx_total_in += prevoutput.nValue;
                         utxo_size_inc -=
@@ -2454,7 +2455,7 @@ static RPCHelpMan getblockstats() {
             ret_all.pushKV("total_size", total_size);
             ret_all.pushKV("totalfee", totalfee);
             ret_all.pushKV("txs", (int64_t)block.vtx.size());
-            ret_all.pushKV("utxo_increase", outputs - inputs);
+            ret_all.pushKV("utxo_increase", outputs - spent_coins);
             ret_all.pushKV("utxo_size_inc", utxo_size_inc);
 
             if (do_all) {

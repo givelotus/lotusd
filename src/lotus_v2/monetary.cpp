@@ -221,6 +221,19 @@ uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network) {
         .subsidy;
 }
 
+// STUB, TO BE REPLACED AT INTEGRATION. The rate is to come from the single
+// conversion built on the moving work reference in committed state
+// (ref_work_acc), which is being written on the transaction-cost branch.
+// Until that lands, every profile and every parent state give the flat rate
+// of the network's lifespan parameters: rent_atoms_per_block atoms per block.
+RentRate CoinRentRate(const MonetaryProfile &, const MonetaryState &) {
+    return FlatRentRate(UtxoLifespan());
+}
+
+RentRate CoinRentRate(const MonetaryState &parent) {
+    return CoinRentRate(MonetaryProfileFor(GetActiveMonetaryNetwork()), parent);
+}
+
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
                               const MonetaryState &tip,
                               const MonetaryInteger &anchor,
@@ -373,6 +386,7 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
     state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
     state.tail_subsidy = profile.genesis_tail;
     state.prev_work = profile.genesis_work;
+    state.chain_work = profile.genesis_work;
     state.ema_block_cost = ema_block_cost;
     if (profile.ref_shift != 0) {
         state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
@@ -510,7 +524,10 @@ MonetaryState StateStep(const MonetaryProfile &profile,
     // history_root stays zero: only the caller holds the block's history
     // frontier and must set it. Copying the parent's root would hide a
     // forgotten update.
-    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc};
+    const Int chain_work = WorkInteger(parent.chain_work) + work;
+    Range(chain_work, U256, "chain work width");
+    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc,
+            WorkBytes(chain_work)};
 }
 } // namespace
 
@@ -532,14 +549,13 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count) {
+    const MonetaryInteger &enforce_block_cost) {
     // A block that claims nothing passes every claim check, so its transition
     // carries the entitlement and the required underclaim of any coinbase of
     // this size. Work does not enter either.
     const MonetaryTransition t = AdvanceMonetary(
         profile, parent, 1, transactions, 0, 0, coinbase_bytes,
-        tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost,
-        expired_swept_count, 0);
+        tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost);
     return {t.subsidy, t.actual_underclaim, t.required_underclaim,
             t.actual_underclaim - t.required_underclaim};
 }
@@ -550,9 +566,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count,
-    const MonetaryInteger &expired_burned_atoms) {
+    const MonetaryInteger &enforce_block_cost) {
     ValidateProfile(profile);
     ValidateState(profile, parent);
     const bool indexed = UsesSubsidyIndex(profile);
@@ -561,9 +575,6 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Range(account_block_cost, U128, "account block cost width");
     Range(enforce_block_cost, U128, "enforce block cost width");
     Require(enforce_block_cost >= account_block_cost, "enforcement below accounting");
-    Require(expired_swept_count <= MAX_EXPIRY_SWEEPS_PER_BLOCK,
-            "expiry sweep count exceeds block cap");
-    Range(expired_burned_atoms, U128, "expired burned atoms width");
     Require(profile.ref_shift != 0 ||
             (parent.tail_subsidy >= profile.tail_min &&
              parent.tail_subsidy <= profile.tail_max), "parent tail bounds");
@@ -597,18 +608,13 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Int fee = Sum(fees, U128, "total fee width");
     Int token_burn = Sum(token_burns, U128, "total token burn width");
     Int remaining = fee - token_burn;
-    Int raw_burned_fees = remaining - remaining / 2;
-    const size_t capped_swept_count =
-        std::min<size_t>(expired_swept_count, MAX_EXPIRY_SWEEPS_PER_BLOCK);
-    Int uncapped_bounty =
-        Int(capped_swept_count) * CLEANING_CREW_BASE_REWARD_ATOMS;
-    Int half_fee = fee / 2;
-    Int cleaning_crew_bounty =
-        std::min({uncapped_bounty, half_fee, raw_burned_fees});
-    Int burned_fees = raw_burned_fees - cleaning_crew_bounty;
+    // Half of the fees left after the token burn is burned; the coinbase
+    // may claim the other half. Nothing else enters the claim: in
+    // particular it does not depend on which coins the block spends.
+    Int burned_fees = remaining - remaining / 2;
     const uint64_t bootstrap = BootstrapPayment(profile, parent.bootstrap_reserve);
     uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
-    Int entitlement = Int(subsidy) + remaining / 2 + cleaning_crew_bounty;
+    Int entitlement = Int(subsidy) + remaining / 2;
     Range(entitlement, U128, "coinbase entitlement width");
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
     uint64_t charged_bytes = AsU64(Int(coinbase_bytes) + overhead, "coinbase charge bytes");
@@ -634,10 +640,9 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         StateStep(profile, parent, work, account_block_cost);
     explicit_burns.insert(explicit_burns.begin(), coinbase_native_burn);
     Int explicit_burn = Sum(explicit_burns, U128, "total explicit burn width");
-    Int burned_total =
-        token_burn + burned_fees + explicit_burn + expired_burned_atoms;
+    Int burned_total = token_burn + burned_fees + explicit_burn;
     Int delta = Int(subsidy) - token_burn - burned_fees - underclaim -
-                explicit_burn - expired_burned_atoms;
+                explicit_burn;
     return {next_state,
             bootstrap,
             subsidy,
@@ -647,9 +652,6 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             required,
             underclaim,
             delta,
-            expired_swept_count,
-            expired_burned_atoms,
-            cleaning_crew_bounty,
             burned_total};
 }
 

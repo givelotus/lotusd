@@ -518,10 +518,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 layer.GetParentMtp() == parent_mtp;
             if (!header.hashStateRoot.IsNull() && anchored) {
                 const uint256 expected_state_root =
-                    ComputeV2StateRootFromOverlay(
-                        *coinbase_tx, layer, header.nBits,
-                        static_cast<uint64_t>(header.nHeight), parent_mtp,
-                        /*record=*/false);
+                    ComputeV2StateRootFromOverlay(*coinbase_tx, layer,
+                                                  header.nBits);
                 if (expected_state_root != header.hashStateRoot) {
                     return nullptr;
                 }
@@ -2561,19 +2559,6 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
-    // Expiry removals are not transaction inputs. Reuse the canonical sweep
-    // selector on the immutable parent snapshot after removing spent inputs.
-    // Only this local CoW root changes; the published parent remains intact.
-    bool found_parent = false;
-    auto post_spends = GetV2BlockUtxoRoot(parent_hash, &found_parent);
-    if (!found_parent && parent_height != 0) {
-        return;
-    }
-    for (const auto &coin : undo_msg.prior_spent_coins) {
-        lotus::v2::SmtErase(post_spends, coin.outpoint);
-    }
-    undo_msg.expired_swept_coins = lotus::v2::SmtCollectExpired(
-        post_spends, block.nHeight);
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
         return;

@@ -357,7 +357,7 @@ bool CCoinsViewDB::ScanCheckpoint(
 
     bool complete{false};
     handle.Use([&](const CDBWrapper &db) {
-        std::unique_ptr<CDBIterator> cursor{db.NewIterator(/*strict=*/true)};
+        std::unique_ptr<CDBIterator> cursor{db.NewIterator()};
         const auto seek_key = [&](uint8_t key) {
             cursor->Seek(key);
             if (!cursor->Valid()) {

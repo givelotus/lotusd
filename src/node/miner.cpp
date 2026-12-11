@@ -566,20 +566,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         // of them pays, so no selection of transactions, from an overlay or
         // from the mempool, can leave the template without a valid coinbase.
         // The block's cost is therefore not computed here.
-        //
-        // No cleaning bounty is claimed. Block validation counts the expired
-        // coins it removes in the coins cache of the block being connected,
-        // which is not the set this node could predict, and a claim above
-        // the count a validating node arrives at is an invalid block.
-        // Claiming none is valid whatever that count is.
         lotus::v2::MonetaryInteger max_claim = 0;
         try {
             max_claim = lotus::v2::CoinbaseAllowanceFor(
                             profile, parent_state, accounting,
                             GetSerializeSize(coinbaseTx),
                             /*tx_frame_prefix_bytes=*/0,
-                            /*enforce_block_cost=*/0,
-                            /*expired_swept_count=*/0)
+                            /*enforce_block_cost=*/0)
                             .max_claim;
         } catch (const std::invalid_argument &failure) {
             // Only a transaction that is itself invalid in a block (a fee
@@ -616,8 +609,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
     if (use_speculative_overlay && selected_overlay.has_value()) {
         pblock->hashStateRoot = ComputeV2StateRootFromOverlay(
-            *pblock->vtx[0], *selected_overlay, pblock->nBits, uint64_t(nHeight),
-            uint64_t(pindexPrev->GetMedianTimePast()), false);
+            *pblock->vtx[0], *selected_overlay, pblock->nBits);
     } else {
         pblock->hashStateRoot = ComputeV2BlockStateRoot(
             *pblock, pindexPrev->GetBlockHash(), uint64_t(nHeight),

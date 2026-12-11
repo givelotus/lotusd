@@ -237,20 +237,33 @@ struct Coin;
 struct SmtNode;
 struct MonetaryState;
 struct BlockUndoMessage;
-class UtxoOverlayArena;
 class MempoolOverlayLayer;
 class MerklixOverlayManager;
 } // namespace lotus::v2
 
+/**
+ * A block's state transition with every transaction but the coinbase applied:
+ * the first of the two steps that build a block's state (the second adds the
+ * coinbase). Block validation takes both steps at once; a miner keeps this
+ * one and takes the second for each coinbase it tries. Both run the same
+ * code, so a root built from a template is the root validation computes.
+ */
 struct V2TemplateBaseState {
+    //! The parent's UTXO tree with the non-coinbase transactions applied.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
-    // [Patch 035 optimization] Flat arena snapshot from MerklixOverlayManager
-    // avoids exporting O(U) shared_ptr<SmtNode> trees on every mempool update.
-    std::shared_ptr<const lotus::v2::UtxoOverlayArena> utxo_arena;
+    //! The parent's monetary state.
     lotus::v2::MonetaryState mon_state{};
+    //! The frontier the block commits; meaningless if the parent's is missing.
     lotus::v2::HeaderHistoryFrontier history_frontier{};
-    lotus::v2::MonetaryInteger sum_non_cb_effective_cost{0};
+    bool parent_history_frontier_missing{false};
+    //! Effective cost of the non-coinbase transactions, with no envelope.
+    lotus::v2::MonetaryInteger non_cb_cost{0};
     size_t non_cb_tx_count{0};
+    //! The parent's coins these transactions spend, and the coins they create
+    //! and leave unspent.
+    std::vector<lotus::v2::Outpoint> erased_outpoints;
+    std::vector<lotus::v2::Coin> inserted_coins;
+    BlockHash parent_hash{};
     uint64_t height{0};
     uint64_t parent_mtp{0};
 };
@@ -292,20 +305,6 @@ void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
                                         V2Supply circulating_supply);
 uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
                                     const lotus::v2::Hash &subtree_a_root);
-uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
-    const lotus::v2::MempoolOverlayLayer &overlay,
-    uint32_t nBits,
-    uint64_t nHeight,
-    uint64_t nParentMtp,
-    bool record = false,
-    const BlockHash *pBlockHash = nullptr);
-uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
-    const lotus::v2::MempoolOverlayLayer &overlay,
-    uint32_t nBits, uint64_t nHeight, uint64_t nParentMtp,
-    bool record, const BlockHash *pBlockHash,
-    const uint256 *declared_state_root);
 bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
                              const CTransactionRef &ptx,
                              int64_t fee_sats = 0,
@@ -340,6 +339,45 @@ uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
     uint32_t nBits);
+/**
+ * The same first step, read from the mempool's overlay, which has applied
+ * each of its transactions as it arrived. The overlay applies a transaction
+ * with the code BuildV2TemplateBaseState applies it with, so for the same
+ * transactions the two return the same state; the overlay has merely done
+ * the work already.
+ */
+V2TemplateBaseState
+V2TemplateBaseStateOfOverlay(const lotus::v2::MempoolOverlayLayer &overlay);
+uint256 ComputeV2StateRootFromOverlay(
+    const CTransaction &coinbase_tx,
+    const lotus::v2::MempoolOverlayLayer &overlay, uint32_t nBits);
+
+/**
+ * A block's state, built once: its root is checked against the header and,
+ * if the block is valid, the same state is committed. StateRoot() is null if
+ * the parent's header history is unavailable.
+ */
+class V2PreparedBlockState {
+public:
+    V2PreparedBlockState() = default;
+    V2PreparedBlockState(std::shared_ptr<void> state, const uint256 &root)
+        : m_state(std::move(state)), m_root(root) {}
+    explicit operator bool() const { return m_state != nullptr; }
+    const uint256 &StateRoot() const { return m_root; }
+    //! Publish the state as that of blockHash. Throws V2StateCacheError.
+    void Commit(const BlockHash &blockHash);
+
+private:
+    std::shared_ptr<void> m_state;
+    uint256 m_root;
+};
+V2PreparedBlockState PrepareV2BlockState(const CBlock &block,
+                                         const BlockHash &hashPrevBlock,
+                                         uint64_t nHeight,
+                                         uint64_t nParentMtp);
+V2PreparedBlockState PrepareV2BlockState(V2TemplateBaseState base,
+                                         const CTransaction &coinbase_tx,
+                                         uint32_t nBits);
 bool GetV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     uint64_t nHeight,
@@ -410,6 +448,24 @@ void SetV2TransactionCostFunction(V2TransactionCostFn fn);
  */
 using V2OutputFinder =
     std::function<std::optional<lotus::v2::Output>(const lotus::v2::Outpoint &)>;
+/**
+ * A transaction's fee (TransactionFee) from the coins `find_spent` resolves
+ * its inputs to. Zero for a coinbase, and for a transaction an input of which
+ * is not found or which spends less than it creates: such a transaction is
+ * invalid and is rejected where its inputs are checked.
+ */
+Amount V2TransactionFee(const CTransaction &tx,
+                        const V2OutputFinder &find_spent);
+/**
+ * The coins a transaction creates in a block at nHeight: one for each output
+ * that CreatesCoin, all with the terms its fee buys (CoinTermsOf). Every
+ * builder of the state tree takes its new coins from here.
+ */
+std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
+                                            uint64_t nHeight,
+                                            uint64_t nParentMtp,
+                                            const Amount fee,
+                                            const lotus::v2::RentRate &rent);
 /** The outputs `tx` spends, found with `find`, for V2TransactionLinearCost. */
 lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
                                                const V2OutputFinder &find);
@@ -426,6 +482,41 @@ bool V2IssuanceGovernsCoinbase();
  */
 bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
                                  lotus::v2::MonetaryState &monetary_out);
+/**
+ * The price of coin lifespan in the block built on the block with this hash
+ * at this height (lotus::v2::CoinRentRate of the monetary state that block
+ * committed). Throws std::runtime_error when this node does not hold that
+ * state.
+ */
+/**
+ * Everything needed to learn, from a later header alone, how much work a
+ * chain had accumulated at one of its blocks: that the block is an ancestor
+ * of the tip (an inclusion proof in the history root the tip's state root
+ * commits) and what the block's own state root commits.
+ */
+struct V2ChainWorkProof {
+    //! Opens the tip header's state root to its history root.
+    lotus::v2::StateOpening tip_opening;
+    lotus::v2::Hash tip_history_root{};
+    //! The block is the leaf at its height under that history root.
+    lotus::v2::HeaderInclusionProof inclusion;
+    //! The block's header, and the opening of its state root.
+    CBlockHeader header;
+    lotus::v2::StateOpening opening;
+    lotus::v2::Hash history_root{};
+};
+/**
+ * True when `proof` shows that the block it names is an ancestor of the
+ * block with header `tip`; sets the block's hash, height and the cumulative
+ * work of the chain through it. Uses only the tip header and the proof.
+ */
+bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
+                            const CBlockHeader &tip,
+                            const V2ChainWorkProof &proof, BlockHash &hash_out,
+                            uint64_t &height_out, uint256 &chain_work_out);
+
+lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
+                                    uint64_t nParentHeight);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>
