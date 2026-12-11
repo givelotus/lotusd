@@ -44,8 +44,14 @@ struct Input {
     Hash32 prev_txid{};
     uint32_t prev_index = 0;
     uint32_t sequence = 0;
-    uint8_t flags = 0;      // 1 spend, 2 coinbase, 3 mint
+    // 1 spend, 2 coinbase, 3 mint, 4 expired spend. An expired spend names a
+    // coin whose expiry height has passed; anyone may spend such a coin, so
+    // the input carries no path index and no witness and runs no script. In
+    // every other respect it is a spend: the coin's value enters the
+    // transaction and the coin leaves the UTXO set.
+    uint8_t flags = 0;
     uint8_t path_index = 0; // meaningful only for spend
+    bool SpendsCoin() const noexcept { return flags == 1 || flags == 4; }
     std::vector<BranchWitness> witnesses;
     bool has_coinbase_data = false;
     std::vector<uint8_t> coinbase_data;
