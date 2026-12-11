@@ -1339,8 +1339,7 @@ uint256 ComputeV2StateRootFromOverlay(
     const lotus::v2::Hash utxo_digest = SmtRoot(final_utxo_root);
 
     const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx);
-    const uint64_t cb_eff_cost = lotus::v2::TransactionEffectiveCost(
-        cb_linear_cost, lotus::v2::GetDefaultV2MonetaryProfile());
+    const uint64_t cb_eff_cost = cb_linear_cost;
     const lotus::v2::MonetaryInteger envelope_cost =
         EnvelopeCost(1 + overlay.GetTxCount());
     const lotus::v2::MonetaryInteger block_cost =
@@ -1583,9 +1582,7 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     for (const auto &ptx : non_coinbase_txs) {
         const CTransaction &tx = *ptx;
         const uint64_t linear_cost = LinearCostOrStandIn(tx);
-        base.sum_non_cb_effective_cost +=
-            lotus::v2::TransactionEffectiveCost(linear_cost,
-                                                lotus::v2::GetDefaultV2MonetaryProfile());
+        base.sum_non_cb_effective_cost += linear_cost;
         if (!tx.IsCoinBase()) {
             for (const auto &txin : tx.vin) {
                 if (txin.nFlags != 3) {
@@ -1672,9 +1669,7 @@ uint256 ComputeV2StateRootFromTemplate(
             utxo_root_hash = SmtRoot(utxo_root);
         }
         const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx);
-        const lotus::v2::MonetaryInteger cb_effective_cost =
-            lotus::v2::TransactionEffectiveCost(cb_linear_cost,
-                                                lotus::v2::GetDefaultV2MonetaryProfile());
+        const lotus::v2::MonetaryInteger cb_effective_cost = cb_linear_cost;
         const lotus::v2::MonetaryInteger envelope_cost =
             EnvelopeCost(1 + base_state.non_cb_tx_count);
         const lotus::v2::MonetaryInteger block_cost =

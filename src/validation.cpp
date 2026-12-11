@@ -4579,8 +4579,7 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
         lotus::v2::GetDefaultV2MonetaryProfile();
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
-            profile, lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            rate->atoms_per_kcu, token_outputs, coins_spent,
+            profile, linear_cost, rate->atoms_per_kcu, token_outputs, coins_spent,
             rate->dust_limit_atoms);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
