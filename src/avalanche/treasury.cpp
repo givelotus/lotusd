@@ -793,7 +793,8 @@ bool TreasuryPolicy::operator()(BlockPolicyValidationState &state) {
     }
 
     const Amount dustLimit =
-        int64_t(lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile())) *
+        int64_t(V2DustLimitAfter(m_blockIndex.pprev->GetBlockHash(),
+                                 uint64_t(m_blockIndex.pprev->nHeight))) *
         SATOSHI;
     const auto &coinbaseOutputs = m_block.vtx[0]->vout;
     const std::vector<CTxOut> expectedOutputs = avalanche::ScaleTreasuryOutputs(
