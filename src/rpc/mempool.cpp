@@ -1933,16 +1933,16 @@ static RPCHelpMan getfeerateinfo() {
                 {RPCResult::Type::NUM, "indexed_feerate_height",
                  /*optional=*/true,
                  "Height of the chain tip the indexed rate was computed on"},
-                {RPCResult::Type::STR, "rent_blocks_per_atom_q64",
+                {RPCResult::Type::STR, "rent_atoms_per_block_q32",
                  /*optional=*/true,
                  "Consensus price of coin lifespan in the next block: the "
-                 "blocks one atom of a coin's fee share adds to the minimum "
-                 "lifespan, times 2^64, as a decimal integer. A coin lives "
-                 "rent_min_blocks + floor(fee_per_output * this / 2^64) "
+                 "atoms one coin pays for each block beyond the minimum "
+                 "lifespan, times 2^32, as a decimal integer. A coin lives "
+                 "rent_min_blocks + floor(fee_per_output * 2^32 / this) "
                  "blocks, at most rent_max_blocks"},
                 {RPCResult::Type::STR, "rent_atoms_per_block",
                  /*optional=*/true,
-                 "The same rate as atoms per block per coin, a decimal "
+                 "The same rate in atoms per block per coin, a decimal "
                  "rounded down to 12 places, for display"},
                 {RPCResult::Type::NUM, "rent_min_blocks", /*optional=*/true,
                  "Lifespan of a coin whose transaction paid no fee"},
@@ -1993,11 +1993,10 @@ static RPCHelpMan getfeerateinfo() {
                     const lotus::v2::RentRate rent = V2RentRateAfter(
                         tip->GetBlockHash(), uint64_t(tip->nHeight));
                     using boost::multiprecision::cpp_int;
-                    const cpp_int q =
-                        (cpp_int(rent.whole) << 64) + rent.fraction;
-                    const cpp_int scaled =
-                        (cpp_int(1) << 64) * 1'000'000'000'000ULL / q;
-                    ret.pushKV("rent_blocks_per_atom_q64", q.str());
+                    const cpp_int q32{rent.per_block};
+                    const cpp_int scaled = q32 * 1'000'000'000'000ULL >>
+                                           lotus::v2::INDEXED_RENT_SHIFT;
+                    ret.pushKV("rent_atoms_per_block_q32", q32.str());
                     ret.pushKV("rent_atoms_per_block",
                                strprintf("%s.%012u",
                                          cpp_int(scaled / 1'000'000'000'000ULL)
