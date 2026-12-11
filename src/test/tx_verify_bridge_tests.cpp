@@ -226,20 +226,29 @@ BOOST_AUTO_TEST_CASE(only_regtest_accepts_legacy_versions) {
     }
 }
 
-// A spendable native output holds at least the dust limit. A burn output may
-// hold nothing and a token output is priced by the token burn, which is
-// twice the same constant.
+// A spendable native output holds at least the dust limit of its block. A
+// burn output may hold nothing and a token output is priced by the token
+// burn, which is twice the constant the dust limit starts from.
 BOOST_AUTO_TEST_CASE(native_output_minimum) {
     const lotus::v2::MonetaryProfile &launch =
         lotus::v2::MonetaryProfileFor(lotus::v2::MonetaryNetwork::Mainnet);
-    BOOST_CHECK_EQUAL(lotus::v2::NativeOutputMinimum(launch), 546U);
+    BOOST_CHECK_EQUAL(
+        lotus::v2::IndexedDustLimit(
+            launch, lotus::v2::InitialMonetaryStateFor(
+                        lotus::v2::MonetaryNetwork::Mainnet)),
+        546U);
     BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 1) == 1092);
     BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 3) == 3 * 1092);
 
-    const uint64_t minimum =
-        lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile());
+    // The limit of the block built on the tip, and a limit a different
+    // parent state would give: the check takes whatever its block's is.
+    const CBlockIndex *tip =
+        WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+    const uint64_t at_tip =
+        V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    BOOST_CHECK_EQUAL(at_tip, NodeV2MonetaryProfile().dust_limit);
+    for (const uint64_t minimum : {at_tip, uint64_t{2000}}) {
     BOOST_REQUIRE_GT(minimum, 1U);
-    const Consensus::Params &params = Params().GetConsensus();
     const auto reason = [&](uint8_t flags, uint64_t value) {
         lotus::v2::Transaction tx;
         lotus::v2::Input input;
@@ -267,10 +276,9 @@ BOOST_AUTO_TEST_CASE(native_output_minimum) {
         padding.paths = {{0}};
         tx.outputs = {output, padding, padding};
         TxValidationState state;
-        return ContextualCheckTransaction(
-                   params,
+        return CheckNativeOutputMinimum(
                    CTransaction(CMutableTransaction::FromV2Transaction(tx)),
-                   state, 200, 0)
+                   minimum, state)
                    ? std::string("valid")
                    : state.GetRejectReason();
     };
@@ -282,6 +290,7 @@ BOOST_AUTO_TEST_CASE(native_output_minimum) {
     BOOST_CHECK_EQUAL(reason(2, 0), "valid");
     // A token output holds a token amount, not native value.
     BOOST_CHECK_EQUAL(reason(1, 1), "valid");
+    }
 }
 
 BOOST_AUTO_TEST_CASE(legacy_coinbase_bip34_height) {
