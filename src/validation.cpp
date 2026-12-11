@@ -7546,6 +7546,18 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     } catch (const V2StateCacheError &error) {
         return state.Error(error.what());
     }
+    if (m_chainman.ShouldCheckBlockIndex()) {
+        // Regtest self-check: the cumulative work the block's state commits
+        // is the chain work this block is selected by.
+        lotus::v2::MonetaryState committed;
+        assert(GetV2CommittedMonetaryState(pindex->GetBlockHash(),
+                                           uint64_t(pindex->nHeight),
+                                           committed));
+        assert(pindex->nHeight == 0 ||
+               std::equal(committed.chain_work.begin(),
+                          committed.chain_work.end(),
+                          ArithToUint256(pindex->nChainWork).begin()));
+    }
 
     const auto append_begin = undo_mode.empty() ? SteadyClock::time_point{}
                                                : SteadyClock::now();

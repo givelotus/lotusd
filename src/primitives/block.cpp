@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chain.h>
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
 
@@ -595,20 +596,13 @@ lotus::v2::MonetaryState
 AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
                                uint32_t nBits,
                                const lotus::v2::MonetaryInteger &block_cost) {
-    lotus::v2::Hash pow_limit{};
-    pow_limit.fill(0xff);
-    lotus::v2::Hash target_hash{};
-    lotus::v2::MonetaryInteger work = 2;
-    if (lotus::v2::DecodeTarget(nBits, pow_limit, target_hash)) {
-        lotus::v2::MonetaryInteger target_int = 0;
-        for (size_t i = target_hash.size(); i > 0; --i) {
-            target_int <<= 8;
-            target_int += target_hash[i - 1];
-        }
-        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
-        if (work == 0) {
-            work = 1;
-        }
+    // The block's work, from the one function chain selection uses, so that
+    // the chain work the state commits is the chain work blocks are chosen
+    // by. A target no header may carry has no work; the monetary rules need
+    // some, and such a block is never connected.
+    lotus::v2::MonetaryInteger work("0x" + GetBlockProof(nBits).GetHex());
+    if (work == 0) {
+        work = 2;
     }
     return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
 }
@@ -619,7 +613,7 @@ bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
            a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
            a.ema_block_cost == b.ema_block_cost &&
            a.ref_work_acc == b.ref_work_acc &&
-           a.history_root == b.history_root;
+           a.history_root == b.history_root && a.chain_work == b.chain_work;
 }
 
 /**
@@ -1660,6 +1654,48 @@ void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
     g_latest_v2_circulating_supply = supply;
 }
 
+bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
+                            const CBlockHeader &tip,
+                            const V2ChainWorkProof &proof, BlockHash &hash_out,
+                            uint64_t &height_out, uint256 &chain_work_out) {
+    const auto root_of = [](const CBlockHeader &header) {
+        lotus::v2::Hash root{};
+        std::memcpy(root.data(), header.hashStateRoot.begin(), 32);
+        return root;
+    };
+    const uint64_t tip_height = uint64_t(tip.nHeight);
+    const uint64_t height = uint64_t(proof.header.nHeight);
+    lotus::v2::Hash unused{}, work{};
+    // The tip's state root commits its history root, which covers every
+    // ancestor: tip_height leaves, heights 0 to tip_height - 1.
+    if (tip.nHeight <= 0 || proof.header.nHeight <= 0 ||
+        height >= tip_height ||
+        !lotus::v2::VerifyStateOpening(chain_id, tip_height, root_of(tip),
+                                       proof.tip_opening,
+                                       proof.tip_history_root, unused)) {
+        return false;
+    }
+    const BlockHash hash = proof.header.GetHash();
+    lotus::v2::Hash leaf{};
+    std::memcpy(leaf.data(), hash.begin(), 32);
+    if (proof.inclusion.leaf_height != height ||
+        proof.inclusion.total_count != tip_height ||
+        proof.inclusion.block_hash != leaf ||
+        !lotus::v2::VerifyHeaderInclusionProof(chain_id, proof.inclusion,
+                                               proof.tip_history_root)) {
+        return false;
+    }
+    if (!lotus::v2::VerifyStateOpening(chain_id, height,
+                                       root_of(proof.header), proof.opening,
+                                       proof.history_root, work)) {
+        return false;
+    }
+    hash_out = hash;
+    height_out = height;
+    std::memcpy(chain_work_out.begin(), work.data(), 32);
+    return true;
+}
+
 lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
                                     uint64_t nParentHeight) {
     lotus::v2::MonetaryState parent{};
@@ -1761,28 +1797,14 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     if (tx_linear_costs.size() != block.vtx.size()) {
         throw std::invalid_argument("one linear cost per transaction");
     }
-    lotus::v2::Hash pow_limit{};
-    pow_limit.fill(0xff);
-    lotus::v2::Hash target_hash{};
-    lotus::v2::MonetaryInteger work = 2;
-    if (lotus::v2::DecodeTarget(block.nBits, pow_limit, target_hash)) {
-        lotus::v2::MonetaryInteger target_int = 0;
-        for (size_t i = target_hash.size(); i > 0; --i) {
-            target_int <<= 8;
-            target_int += target_hash[i - 1];
-        }
-        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
-        if (work == 0) {
-            work = 1;
-        }
-    }
     // A launch profile charges nothing for the header or block framing: the
     // block's cost is the sum of its transactions' costs. The development
     // profile keeps its stand-in envelope.
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
         EnvelopeCost(block.vtx.size()), tx_linear_costs,
         lotus::v2::GetDefaultV2MonetaryProfile());
-    return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
+    return AdvanceV2MonetaryStateForBlock(parent_mon_state, block.nBits,
+                                          block_cost);
 }
 
 std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,

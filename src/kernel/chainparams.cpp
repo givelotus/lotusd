@@ -511,21 +511,27 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xc7b79b6e39f939c622e8cdc27879ec79eac5c7035ce659c5c7cf69231690e774")},
+                 AssumeutxoHash{uint256S("0x7ba9cc40843bff9f0c1df528ea410d2018dcb5d3050c636fda65e6e5970753ed")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x0cd6d92233650ab4b14c2e07832037bd69156dc325e6b5fafd91d6e01d207e64")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
+                 BlockHash{uint256S("0x709cfd1e801bfb84ba63a3b4aa8ebfaa4a768bd7dc5613a84e064d769aff1d5f")},
+             // The last field is the chain work through the block: 111 blocks
+             // of work 2.
+             .native_monetary_state = lotus::v2::MonetaryState{
+                 0, 200, lotus::v2::Hash{2}, 436, {}, {}, lotus::v2::Hash{222}}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x57be901aa97b5d41d903747281afd1f299be"
-                                         "845c803cc13a06e5bb625398dc65")},
+                 AssumeutxoHash{uint256S("0xf89a4abfc64e81dd24e9348c3f75d03b6c54"
+                                         "e4400a8525976ec3b35d84eff191")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x18886aeef9f4af6e3df7b8f843547f16bfb6"
-                                    "b10c2873286ddd272ca4dc918788")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
+                 BlockHash{uint256S("0x5499b4a00480533db17e304d3e9f91136dcc"
+                                    "e9f56a37446f65a2d130fdaf76a2")},
+             // 300 blocks of work 2: 600 = 0x0258.
+             .native_monetary_state = lotus::v2::MonetaryState{
+                 0, 200, lotus::v2::Hash{2}, 583, {}, {},
+                 lotus::v2::Hash{0x58, 0x02}}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};
