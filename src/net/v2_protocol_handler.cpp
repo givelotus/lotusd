@@ -345,7 +345,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     // SubtreeA Merklix root is cached per immutable TemplateLayer so checking
     // subsequent sealed headers against all potential miniblock cuts is O(1)
     // per cut.
-    if (!header.hashPrevBlock.IsNull()) {
+    if (header.nHeight > 0 && !header.hashPrevBlock.IsNull()) {
         auto collect_layer_txs =
             [](const std::shared_ptr<const ::TemplateLayer> &tip_layer) {
                 std::vector<CTransactionRef> sorted;
@@ -455,7 +455,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     bool used_overlay_fastpath = false;
     {
         LOCK(m_mempool.cs);
-        if (!header.hashPrevBlock.IsNull() && m_mempool.size() > 0) {
+        if (header.nHeight > 0 && !header.hashPrevBlock.IsNull() &&
+            m_mempool.size() > 0) {
             m_mempool.SyncMerklixOverlayToTip(
                 header.hashPrevBlock, static_cast<uint64_t>(header.nHeight),
                 parent_mtp);
