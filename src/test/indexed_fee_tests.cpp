@@ -186,7 +186,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
         InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, genesis, anchor, reference),
                       8000U);
-    BOOST_CHECK(IndexedRelayFee(launch, 1537, 8000, 0) == 12296);
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 8000, 0) == 6656);
     // Four times the anchor, or a quarter of the reference, doubles the rate.
     BOOST_CHECK_EQUAL(
         IndexedFeeRatePerKcu(launch, genesis, anchor * 4, reference), 16000U);
@@ -206,8 +206,8 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded, anchor, reference),
                       8000U);
 
-    BOOST_CHECK(IndexedRelayFee(launch, 1537, 8000, 0) == 12296);
-    BOOST_CHECK(IndexedRelayFee(launch, 1537, 8000, 2) == 12296 + 4 * 546);
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 8000, 0) == 6656);
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 8000, 2) == 6656 + 4 * 546);
     BOOST_CHECK(IndexedRelayFee(launch, 1, 1, 0) == 1);
     BOOST_CHECK(IndexedRelayFee(launch, 0, 8000, 0) == 0);
     BOOST_CHECK(IndexedRelayFee(launch, 1001, 1415, 0) == 1417);
@@ -230,7 +230,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/3");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/4");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;
@@ -309,6 +309,27 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
             BOOST_CHECK(MonetaryInteger(rate) == Integer(row["rate_per_kcu"]));
             const uint64_t linear =
                 row["cost"]["linear_cost_cu"].getInt<uint64_t>();
+            // L(tx) is read from the transaction's bytes alone: 2 per byte
+            // plus the static charge of its scripts. The coins the vector
+            // lists are not consulted.
+            const std::vector<uint8_t> wire =
+                ParseHex(row["transaction_hex"].get_str());
+            Transaction tx;
+            std::string error;
+            BOOST_REQUIRE(DecodeTransaction(wire, DefaultTxProfile, tx, error));
+            VmCostUnits invocation = 0;
+            BOOST_REQUIRE(TransactionStaticInvocationCost(
+                tx, DefaultTxProfile, NodeV2VmProfile(),
+                ApprovedVmCostProfile(1000000), invocation, error));
+            uint64_t recorded_invocation = 0;
+            const UniValue &charges = row["cost"]["invocation_charges_cu"];
+            for (size_t k = 0; k < charges.size(); ++k) {
+                recorded_invocation += charges[k].getInt<uint64_t>();
+            }
+            BOOST_CHECK_EQUAL(uint64_t(invocation), recorded_invocation);
+            BOOST_CHECK_EQUAL(TransactionLinearCost(wire.size(), invocation),
+                              linear);
+            BOOST_CHECK_EQUAL(linear, 2 * wire.size() + recorded_invocation);
             const uint64_t cost = TransactionEffectiveCost(linear, profile);
             BOOST_CHECK_EQUAL(
                 cost, row["cost"]["transaction_cost_cu"].getInt<uint64_t>());
@@ -467,10 +488,7 @@ struct LaunchFeeSetup : public TestChain100Setup {
     Amount Required(const CTransactionRef &coin) {
         const CTransactionRef draft = Spend(coin, 1000 * SATOSHI);
         LOCK(cs_main);
-        const std::vector<::Coin> spent{
-            Active().CoinsTip().AccessCoin(draft->vin[0].prevout)};
-        return *Assert(
-            V2IndexedRelayFee(*draft, spent, Active().m_chain.Tip()));
+        return *Assert(V2IndexedRelayFee(*draft, Active().m_chain.Tip()));
     }
 
     MempoolAcceptResult Admit(const CTransactionRef &tx,
@@ -538,16 +556,16 @@ BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
 BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     const CTransactionRef draft = Spend(coins[0], 1000 * SATOSHI);
     LOCK(cs_main);
-    const std::vector<::Coin> spent{
-        Active().CoinsTip().AccessCoin(draft->vin[0].prevout)};
-    const std::optional<uint64_t> linear =
-        V2TransactionLinearCost(*draft, V2SpentOutputs(*draft, spent));
+    const std::optional<uint64_t> linear = V2TransactionLinearCost(*draft);
     BOOST_REQUIRE(linear);
+    // The whole cost: 2 per byte, and one signature check for the coin this
+    // transaction of the inherited format spends.
+    BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 210);
     const MonetaryProfile &profile = GetDefaultV2MonetaryProfile();
     const uint64_t cost = TransactionEffectiveCost(*linear, profile);
     const CBlockIndex *tip = Active().m_chain.Tip();
     const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
-    const Amount fee = *V2IndexedRelayFee(*draft, spent, tip);
+    const Amount fee = *V2IndexedRelayFee(*draft, tip);
     BOOST_CHECK_EQUAL(fee / SATOSHI, int64_t((cost * rate + 999) / 1000));
     BOOST_CHECK(V2IndexedRelayFee(*linear, 0, tip) == fee);
     // Each token output adds 2 * DUST_LIMIT.
@@ -750,7 +768,7 @@ BOOST_FIXTURE_TEST_CASE(fixed_floor_chain_reports_no_indexed_rate,
         LOCK(cs_main);
         const CBlockIndex *tip = m_node.chainman->ActiveChain().Tip();
         BOOST_CHECK(!GetV2IndexedFeeRate(tip));
-        BOOST_CHECK(!V2IndexedRelayFee(uint64_t{1537}, 0, tip));
+        BOOST_CHECK(!V2IndexedRelayFee(uint64_t{832}, 0, tip));
     }
     GlobalConfig config;
     JSONRPCRequest request;
