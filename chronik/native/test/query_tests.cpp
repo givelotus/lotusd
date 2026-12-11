@@ -1418,4 +1418,38 @@ BOOST_AUTO_TEST_CASE(route_table) {
              "404: Not found: /plugin/a/groups/x");
 }
 
+BOOST_AUTO_TEST_CASE(is_legacy_version_threshold) {
+    Env env("query-is-legacy-version");
+    const std::array<std::pair<int32_t, bool>, 5> cases{{
+        {1, true},
+        {2, true},
+        {6, true},
+        {7, false},
+        {8, false},
+    }};
+    uint8_t script_tag = 0x40;
+    for (const auto &[version, expect_legacy] : cases) {
+        Tx tx = env.fake.MakeSpend(
+            {{OutPoint{env.c->txid, 0}, Coin{env.c->outputs[0], -1, false}}},
+            {TxOutput{1000, th::P2pkh(script_tag)}});
+        tx.version = version;
+        tx.txid.b[0] = uint8_t(0x90 + version);
+        const TxRef ref = std::make_shared<const Tx>(tx);
+        env.ix->OnTxAddedToMempool(ref, env.c_time + version);
+
+        const auto tx_proto =
+            Decode<proto::Tx>(env.Get("/tx/" + Hex(ref->txid)));
+        BOOST_REQUIRE_EQUAL(tx_proto.outputs_size(), 1);
+        BOOST_CHECK_EQUAL(tx_proto.outputs(0).is_legacy(), expect_legacy);
+
+        const auto utxos = Decode<proto::ScriptUtxos>(
+            env.Get("/script/p2pkh/" + P2pkhHex(script_tag) + "/utxos"));
+        BOOST_REQUIRE_EQUAL(utxos.utxos_size(), 1);
+        BOOST_CHECK_EQUAL(utxos.utxos(0).is_legacy(), expect_legacy);
+
+        env.ix->OnTxRemovedFromMempool(ref->txid);
+        ++script_tag;
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
