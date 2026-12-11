@@ -198,11 +198,13 @@ ChainTestingSetup::ChainTestingSetup(
         .worker_threads_num = 2,
     };
     ApplyArgsManOptions(*m_node.args, chainman_opts);
-    const BlockManager::Options blockman_opts{
+    BlockManager::Options blockman_opts{
         .chainparams = chainman_opts.config.GetChainParams(),
         .blocks_dir = m_args.GetBlocksDirPath(),
         .notifications = chainman_opts.notifications,
     };
+    // Small block files, for tests of blocks larger than a file.
+    blockman_opts.fast_prune = m_node.args->GetBoolArg("-fastprune", false);
     m_node.chainman = std::make_unique<ChainstateManager>(
         m_node.kernel->interrupt, chainman_opts, blockman_opts);
     m_node.chainman->m_blockman.m_block_tree_db =

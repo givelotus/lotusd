@@ -23,6 +23,18 @@ class FeatureFastpruneTest(BitcoinTestFramework):
         )
         assert_equal(self.nodes[0].getblockcount(), 201)
 
+        self.log.info("a block larger than a block file is read back and reindexed")
+        node = self.nodes[0]
+        tip = node.getbestblockhash()
+        raw = node.getblock(tip, 0)
+        assert len(raw) // 2 > 0x10000
+        # A further block goes to another file and leaves that one complete.
+        self.generate(node, 1)
+        self.restart_node(0, extra_args=["-fastprune", "-reindex"])
+        self.wait_until(lambda: node.getblockcount() == 202)
+        assert_equal(node.getblockhash(201), tip)
+        assert_equal(node.getblock(tip, 0), raw)
+
 
 if __name__ == "__main__":
     FeatureFastpruneTest().main()

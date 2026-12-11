@@ -916,7 +916,7 @@ fs::path BlockManager::GetUndoPosFilename(const FlatFilePos &pos) const {
     return UndoFileSeq().FileName(pos);
 }
 
-FlatFilePos BlockManager::FindNextBlockPos(unsigned int nAddSize,
+FlatFilePos BlockManager::FindNextBlockPos(uint64_t nAddSize,
                                            unsigned int nHeight,
                                            uint64_t nTime) {
     LOCK(cs_LastBlockFile);
@@ -941,27 +941,18 @@ FlatFilePos BlockManager::FindNextBlockPos(unsigned int nAddSize,
     }
 
     bool finalize_undo = false;
-    unsigned int max_blockfile_size{MAX_BLOCKFILE_SIZE};
-    // Use smaller blockfiles in test-only -fastprune mode - but avoid
-    // the possibility of having a block not fit into the block file.
-    if (m_opts.fast_prune) {
-        max_blockfile_size = 0x10000; // 64kiB
-        if (nAddSize >= max_blockfile_size) {
-            // dynamically adjust the blockfile size to be larger than the
-            // added size
-            max_blockfile_size = nAddSize + 1;
-        }
-    }
-    // TODO: we will also need to dynamically adjust the blockfile size
-    //   or raise MAX_BLOCKFILE_SIZE when we reach block sizes larger than
-    //   128 MiB
-    // The block size limit's ceiling is what keeps a valid block from
-    // reaching this assertion; raise the two together.
-    static_assert(lotus::v2::BlockSizeLimitParams{}.ceiling +
-                          BLOCK_SERIALIZATION_HEADER_SIZE <
-                      MAX_BLOCKFILE_SIZE,
-                  "a block at the size limit's ceiling must fit a block file");
-    assert(nAddSize < max_blockfile_size);
+    // A file is left for the next one when the record would take it to its
+    // nominal size (smaller in the test-only -fastprune mode). A record that
+    // is itself that large fits no such file, so for it the size is raised
+    // to hold exactly that record: the loop below then stops only at a file
+    // with nothing in it, and the next record, finding this file past the
+    // nominal size, moves on. Such a block is therefore alone in its file,
+    // and so is its undo data, which goes to the rev file of the same
+    // number. Nothing else about the file or the record differs.
+    const uint64_t nominal_blockfile_size{
+        m_opts.fast_prune ? FAST_PRUNE_BLOCKFILE_SIZE : MAX_BLOCKFILE_SIZE};
+    const uint64_t max_blockfile_size{
+        std::max<uint64_t>(nominal_blockfile_size, nAddSize + 1)};
 
     while (m_blockfile_info[nFile].nSize + nAddSize >= max_blockfile_size) {
         // when the undo file is keeping up with the block file, we want to
@@ -1041,7 +1032,7 @@ void BlockManager::UpdateBlockInfo(const CBlock &block, unsigned int nHeight,
     }
 
     // Update the file information with the current block.
-    const unsigned int added_size = ::GetSerializeSize(block);
+    const uint64_t added_size = ::GetSerializeSize(block);
     const int nFile = pos.nFile;
     if (static_cast<int>(m_blockfile_info.size()) <= nFile) {
         m_blockfile_info.resize(nFile + 1);
@@ -1125,6 +1116,15 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
             undo_stream << blockundo;
         }
         const auto &payload = prepared ? prepared->payload : undo_stream;
+        // The record's length field is four bytes. Undo data is not bounded
+        // by the size of its block, so refuse what the field cannot hold
+        // rather than write a length that is wrong.
+        if (payload.size() > MAX_BLOCK_RECORD_PAYLOAD) {
+            LogErrorEvent(BCLog::ALL, "undo_record_too_large",
+                          "Undo data does not fit an undo record");
+            return FatalError(m_opts.notifications, state,
+                              "Failed to write undo data");
+        }
         const unsigned int blockundo_size{
             static_cast<unsigned int>(payload.size())};
         if (!FindUndoPos(state, block.nFile, pos,
@@ -1470,11 +1470,16 @@ bool BlockManager::ReadTxUndoFromDisk(CTxUndo &tx_undo,
 }
 
 FlatFilePos BlockManager::WriteBlock(const CBlock &block, int nHeight) {
-    const unsigned int block_size{
-        static_cast<unsigned int>(GetSerializeSize(block))};
+    const uint64_t serialized_size{GetSerializeSize(block)};
+    if (serialized_size > MAX_BLOCK_RECORD_PAYLOAD) {
+        LogErrorEvent(BCLog::ALL, "block_record_too_large",
+                      "Block does not fit a block record");
+        return FlatFilePos();
+    }
+    const unsigned int block_size{static_cast<unsigned int>(serialized_size)};
     FlatFilePos pos{
-        FindNextBlockPos(block_size + BLOCK_SERIALIZATION_HEADER_SIZE, nHeight,
-                         block.GetBlockTime())};
+        FindNextBlockPos(serialized_size + BLOCK_SERIALIZATION_HEADER_SIZE,
+                         nHeight, block.GetBlockTime())};
     if (pos.IsNull()) {
         LogErrorEvent(BCLog::ALL, "block_position_failed",
                       "FindNextBlockPos failed");

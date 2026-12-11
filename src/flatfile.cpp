@@ -8,6 +8,8 @@
 #include <tinyformat.h>
 #include <util/fs_helpers.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 
 FlatFileSeq::FlatFileSeq(fs::path dir, const char *prefix, size_t chunk_size)
@@ -72,7 +74,15 @@ size_t FlatFileSeq::Allocate(const FlatFilePos &pos, size_t add_size,
                 LogDebug(BCLog::VALIDATION,
                          "Pre-allocating up to position 0x%x in %s%05u.dat\n",
                          new_size, m_prefix, pos.nFile);
-                AllocateFileRange(file, pos.nPos, inc_size);
+                // AllocateFileRange takes a 32-bit length.
+                constexpr uint64_t STEP{uint64_t{1} << 30};
+                for (uint64_t done = 0; done < inc_size;) {
+                    const uint64_t step{
+                        std::min<uint64_t>(STEP, inc_size - done)};
+                    AllocateFileRange(file, pos.nPos + done,
+                                      static_cast<unsigned int>(step));
+                    done += step;
+                }
                 fclose(file);
                 return inc_size;
             }

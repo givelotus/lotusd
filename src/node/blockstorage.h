@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -64,8 +65,20 @@ std::optional<PreparedBlockUndo> PrepareBoundedBlockUndo(
 static constexpr unsigned int BLOCKFILE_CHUNK_SIZE = 0x1000000; // 16 MiB
 /** The pre-allocation chunk size for rev?????.dat files (since 0.8) */
 static const unsigned int UNDOFILE_CHUNK_SIZE = 0x100000; // 1 MiB
-/** The maximum size of a blk?????.dat file (since 0.8) */
+/**
+ * The size at which a blk?????.dat file is left for the next one. It is not
+ * a limit on a block: a block whose record is this large or larger is stored
+ * alone, in a file of its own that is as large as the record.
+ */
 static const unsigned int MAX_BLOCKFILE_SIZE = 0x8000000; // 128 MiB
+/** The same, for the small files of the test-only -fastprune mode. */
+static const unsigned int FAST_PRUNE_BLOCKFILE_SIZE = 0x10000; // 64 KiB
+/**
+ * The largest block a record can hold: its length is written in four bytes,
+ * after the four bytes of network magic.
+ */
+static constexpr uint64_t MAX_BLOCK_RECORD_PAYLOAD{
+    std::numeric_limits<uint32_t>::max()};
 
 /** Size of header written by WriteBlock before a serialized CBlock */
 static constexpr size_t BLOCK_SERIALIZATION_HEADER_SIZE{
@@ -164,7 +177,7 @@ private:
      * size of the serialized CBlock, but also the size of separator fields
      * (BLOCK_SERIALIZATION_HEADER_SIZE).
      */
-    [[nodiscard]] FlatFilePos FindNextBlockPos(unsigned int nAddSize,
+    [[nodiscard]] FlatFilePos FindNextBlockPos(uint64_t nAddSize,
                                                unsigned int nHeight,
                                                uint64_t nTime);
     [[nodiscard]] bool FlushChainstateBlockFile(int tip_height);

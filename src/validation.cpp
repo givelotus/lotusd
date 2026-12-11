@@ -11924,11 +11924,20 @@ void ChainstateManager::LoadExternalBlockFile(
                 return;
             }
 
-            blkdat.SetPos(nRewind);
-            // Start one byte further next time, in case of failure.
-            nRewind++;
             // Remove former limit.
             blkdat.SetLimit();
+            if (!blkdat.SetPos(nRewind) && blkdat.GetPos() < nRewind) {
+                // The resume point is past what has been read: a block
+                // larger than the buffer was left part-way. Read on to it,
+                // so its contents are not searched for a record.
+                try {
+                    blkdat.SkipTo(nRewind);
+                } catch (const std::exception &) {
+                    break;
+                }
+            }
+            // Start one byte further next time, in case of failure.
+            nRewind++;
             unsigned int nSize = 0;
             try {
                 // Locate a header.
@@ -11962,17 +11971,21 @@ void ChainstateManager::LoadExternalBlockFile(
                 CBlockHeader header;
                 blkdat >> header;
                 const BlockHash hash{header.GetHash()};
-                // Skip the rest of this block (this may read from disk
-                // into memory); position to the marker before the next block,
-                // but it's still possible to rewind to the start of the
-                // current block (without a disk read).
+                // Scanning resumes at the marker before the next block,
+                // whatever becomes of this one.
                 nRewind = nBlockPos + nSize;
-                blkdat.SkipTo(nRewind);
 
                 // needs to remain available after the cs_main lock is released
                 // to avoid duplicate reads from disk
                 std::shared_ptr<CBlock> pblock{};
 
+                // Decide what to do with the block while only its header has
+                // been read. The start of the block is then still in the
+                // buffer however large the block is, which it would not be
+                // after skipping to its end: the buffer holds a transaction
+                // or two, not a block.
+                bool out_of_order{false};
+                bool process{false};
                 {
                     LOCK(cs_main);
                     // detect out of order blocks, and store them for later
@@ -11989,35 +12002,52 @@ void ChainstateManager::LoadExternalBlockFile(
                             blocks_with_unknown_parent->emplace(
                                 header.hashPrevBlock, *dbp);
                         }
+                        out_of_order = true;
+                    } else {
+                        // process in case the block isn't known yet
+                        const CBlockIndex *pindex =
+                            m_blockman.LookupBlockIndex(hash);
+                        process = !pindex || !pindex->nStatus.hasData();
+                        if (!process &&
+                            hash != params.GetConsensus().hashGenesisBlock &&
+                            pindex->nHeight % 1000 == 0) {
+                            LogEvent(
+                                BCLog::REINDEX,
+                                "block_import_already_had_block",
+                                "Block Import: already had block {block_hash} at height {height}")
+                                .Field(BCLog::LogField::BlockHash, hash)
+                                .Field(BCLog::LogField::Height,
+                                       pindex->nHeight);
+                        }
+                    }
+                }
+
+                if (!process) {
+                    // Skip the rest of this block (this may read from disk
+                    // into memory).
+                    blkdat.SkipTo(nRewind);
+                    if (out_of_order) {
                         continue;
                     }
+                } else {
+                    // This block can be processed immediately; go back to
+                    // its start, read and deserialize it.
+                    if (!blkdat.SetPos(nBlockPos)) {
+                        throw std::ios_base::failure(
+                            "cannot return to the start of the block");
+                    }
+                    pblock = std::make_shared<CBlock>();
+                    blkdat >> *pblock;
+                    nRewind = blkdat.GetPos();
 
-                    // process in case the block isn't known yet
-                    const CBlockIndex *pindex =
-                        m_blockman.LookupBlockIndex(hash);
-                    if (!pindex || !pindex->nStatus.hasData()) {
-                        // This block can be processed immediately; rewind to
-                        // its start, read and deserialize it.
-                        blkdat.SetPos(nBlockPos);
-                        pblock = std::make_shared<CBlock>();
-                        blkdat >> *pblock;
-                        nRewind = blkdat.GetPos();
-
-                        BlockValidationState state;
-                        if (AcceptBlock(pblock, state, true, dbp, nullptr,
-                                        true)) {
-                            nLoaded++;
-                        }
-                        if (state.IsError()) {
-                            break;
-                        }
-                    } else if (hash != params.GetConsensus().hashGenesisBlock &&
-                               pindex->nHeight % 1000 == 0) {
-                        LogEvent(
-                            BCLog::REINDEX, "block_import_already_had_block",
-                            "Block Import: already had block {block_hash} at height {height}")
-                            .Field(BCLog::LogField::BlockHash, hash)
-                            .Field(BCLog::LogField::Height, pindex->nHeight);
+                    LOCK(cs_main);
+                    BlockValidationState state;
+                    if (AcceptBlock(pblock, state, true, dbp, nullptr,
+                                    true)) {
+                        nLoaded++;
+                    }
+                    if (state.IsError()) {
+                        break;
                     }
                 }
 

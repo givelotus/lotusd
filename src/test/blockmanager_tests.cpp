@@ -4,11 +4,15 @@
 
 #include <chainparams.h>
 #include <clientversion.h>
+#include <lotus_v2/fee_hysteresis.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
 #include <primitives/block.h>
+#include <script/script.h>
 #include <script/solver.h>
+#include <streams.h>
+#include <undo.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -307,6 +311,343 @@ BOOST_AUTO_TEST_CASE(blockmap_slab_pointer_stability) {
     }
     BOOST_CHECK_EQUAL(map.get_allocator().resource()->NumAllocatedChunks(),
                       chunks);
+}
+
+
+namespace {
+
+/** An unspendable script of exactly `size` bytes. */
+CScript PaddingScript(size_t size) {
+    std::vector<uint8_t> bytes(size, OP_NOP);
+    bytes[0] = OP_RETURN;
+    return CScript(bytes.begin(), bytes.end());
+}
+
+/**
+ * A block of at least `payload` bytes that only has to be stored: its
+ * transactions are padding and its header proves no work.
+ */
+CBlock PaddingBlock(size_t payload, uint32_t tag) {
+    CBlock block;
+    block.nHeaderVersion = tag;
+    while (payload > 0) {
+        const size_t part{std::min<size_t>(payload, 900'000)};
+        CMutableTransaction tx;
+        tx.vout.emplace_back(Amount::zero(), PaddingScript(part));
+        block.vtx.push_back(MakeTransactionRef(tx));
+        payload -= part;
+    }
+    return block;
+}
+
+std::vector<uint8_t> Serialized(const CBlock &block) {
+    DataStream stream{};
+    stream << block;
+    const auto bytes{MakeUCharSpan(stream)};
+    return {bytes.begin(), bytes.end()};
+}
+
+uint64_t RecordSize(const CBlock &block) {
+    return ::GetSerializeSize(block) + BLOCK_SERIALIZATION_HEADER_SIZE;
+}
+
+/**
+ * Store blocks around two whose records are as large as a block file or
+ * larger, then read them back and prune one. `nominal` is the size at which
+ * this block manager leaves a file and `chunk` is its preallocation step.
+ * Returns where the first large block was put.
+ */
+FlatFilePos StoreBlocksLargerThanAFile(BlockManager &blockman, uint64_t nominal,
+                                       uint64_t chunk) {
+    const uint64_t usage_before{blockman.CalculateCurrentUsage()};
+    const CBlock small_before{PaddingBlock(200, 1)};
+    // One whose record is exactly the nominal size, and one well past it.
+    const CBlock large{
+        PaddingBlock(nominal - BLOCK_SERIALIZATION_HEADER_SIZE - 140, 2)};
+    const CBlock larger{PaddingBlock(nominal + nominal / 100, 3)};
+    const CBlock small_after{PaddingBlock(200, 4)};
+    const CBlock small_last{PaddingBlock(200, 5)};
+    BOOST_REQUIRE_GE(RecordSize(large), nominal);
+    BOOST_REQUIRE_LT(RecordSize(large), nominal + 100'000);
+    BOOST_REQUIRE_GT(RecordSize(larger), nominal);
+
+    const FlatFilePos pos_before{blockman.WriteBlock(small_before, 1)};
+    const FlatFilePos pos_large{blockman.WriteBlock(large, 2)};
+    BOOST_REQUIRE(!pos_before.IsNull());
+    BOOST_REQUIRE(!pos_large.IsNull());
+
+    // The large block opens a file and is the only thing in it.
+    BOOST_CHECK_GT(pos_large.nFile, pos_before.nFile);
+    BOOST_CHECK_EQUAL(pos_large.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+    {
+        const CBlockFileInfo *info{blockman.GetBlockFileInfo(pos_large.nFile)};
+        BOOST_CHECK_EQUAL(info->nBlocks, 1U);
+        BOOST_CHECK_EQUAL(info->nSize, RecordSize(large));
+    }
+    // Space is set aside for the record and no more than a step beyond it.
+    const fs::path large_path{blockman.GetBlockPosFilename(pos_large)};
+    BOOST_CHECK_GE(fs::file_size(large_path), RecordSize(large));
+    BOOST_CHECK_LT(fs::file_size(large_path), RecordSize(large) + chunk);
+
+    // The next one, large as well, does not join it.
+    const FlatFilePos pos_larger{blockman.WriteBlock(larger, 3)};
+    BOOST_REQUIRE(!pos_larger.IsNull());
+    BOOST_CHECK_EQUAL(pos_larger.nFile, pos_large.nFile + 1);
+    BOOST_CHECK_EQUAL(pos_larger.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+    // A file that has been left is cut to what was written to it.
+    BOOST_CHECK_EQUAL(fs::file_size(large_path), RecordSize(large));
+
+    // Small blocks afterwards share a file again, and not with a large one.
+    const FlatFilePos pos_after{blockman.WriteBlock(small_after, 4)};
+    const FlatFilePos pos_last{blockman.WriteBlock(small_last, 5)};
+    BOOST_CHECK_EQUAL(pos_after.nFile, pos_larger.nFile + 1);
+    BOOST_CHECK_EQUAL(pos_after.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+    BOOST_CHECK_EQUAL(pos_last.nFile, pos_after.nFile);
+    BOOST_CHECK_EQUAL(pos_last.nPos,
+                      RecordSize(small_after) +
+                          BLOCK_SERIALIZATION_HEADER_SIZE);
+    BOOST_CHECK_EQUAL(
+        blockman.GetBlockFileInfo(pos_larger.nFile)->nBlocks, 1U);
+    BOOST_CHECK_EQUAL(blockman.GetBlockFileInfo(pos_larger.nFile)->nSize,
+                      RecordSize(larger));
+
+    // Disk use is the sum of the records.
+    const uint64_t all{RecordSize(small_before) + RecordSize(large) +
+                       RecordSize(larger) + RecordSize(small_after) +
+                       RecordSize(small_last)};
+    BOOST_CHECK_EQUAL(blockman.CalculateCurrentUsage(), usage_before + all);
+
+    // Every block reads back as it was written.
+    std::vector<uint8_t> raw;
+    for (const auto &[block, pos] :
+         {std::pair{&small_before, pos_before}, std::pair{&large, pos_large},
+          std::pair{&larger, pos_larger}, std::pair{&small_after, pos_after},
+          std::pair{&small_last, pos_last}}) {
+        BOOST_REQUIRE(blockman.ReadRawBlock(raw, pos));
+        BOOST_CHECK(raw == Serialized(*block));
+    }
+
+    // Pruning the first large block's file frees exactly its record and
+    // leaves the others readable.
+    {
+        LOCK(::cs_main);
+        blockman.PruneOneBlockFile(pos_large.nFile);
+    }
+    blockman.UnlinkPrunedFiles({pos_large.nFile});
+    BOOST_CHECK(!fs::exists(large_path));
+    BOOST_CHECK_EQUAL(blockman.CalculateCurrentUsage(),
+                      usage_before + all - RecordSize(large));
+    BOOST_CHECK(!blockman.ReadRawBlock(raw, pos_large));
+    BOOST_REQUIRE(blockman.ReadRawBlock(raw, pos_larger));
+    BOOST_CHECK(raw == Serialized(larger));
+    BOOST_REQUIRE(blockman.ReadRawBlock(raw, pos_last));
+    BOOST_CHECK(raw == Serialized(small_last));
+    return pos_larger;
+}
+
+/** A chain whose block files are the small ones of -fastprune, so that a
+ * block of a few megabytes is larger than a file. */
+struct FastPruneChainSetup : public TestChain100Setup {
+    FastPruneChainSetup()
+        : TestChain100Setup(ChainType::REGTEST, {"-fastprune"}) {}
+};
+
+} // namespace
+
+// The small files of -fastprune take the same path as a block larger than
+// an ordinary block file: one test in the file-selection code, with a
+// different nominal size.
+BOOST_AUTO_TEST_CASE(blockmanager_block_larger_than_a_file) {
+    KernelNotifications notifications{m_node.exit_status};
+    node::BlockManager::Options blockman_opts{
+        .chainparams = Params(),
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+    };
+    blockman_opts.fast_prune = true;
+    BlockManager blockman{m_node.kernel->interrupt, blockman_opts};
+    StoreBlocksLargerThanAFile(blockman, node::FAST_PRUNE_BLOCKFILE_SIZE,
+                               /*chunk=*/0x4000);
+}
+
+// The same with ordinary 128 MiB files and blocks of 128 and 129 MiB, and a
+// scan of the stored file as -reindex makes it. Slow and heavy on disk and
+// memory, so it runs only when named:
+//   test_bitcoin --run_test=blockmanager_tests/blockmanager_block_larger_than_128_mib
+BOOST_FIXTURE_TEST_CASE(blockmanager_block_larger_than_128_mib,
+                        TestChain100Setup,
+                        *boost::unit_test::label("extended") *
+                            boost::unit_test::disabled()) {
+    auto &controller{lotus::v2::GetGlobalFeeHysteresisController()};
+    // Reading refuses records larger than any block the chain has allowed.
+    controller.ObserveBlockSizeLimit(2 * uint64_t{MAX_BLOCKFILE_SIZE});
+    ChainstateManager &chainman{*Assert(m_node.chainman)};
+    BlockManager &blockman{chainman.m_blockman};
+    const FlatFilePos pos{StoreBlocksLargerThanAFile(
+        blockman, MAX_BLOCKFILE_SIZE, node::BLOCKFILE_CHUNK_SIZE)};
+
+    // The scan reads through a two-megabyte buffer. It finds the record
+    // where it is and reaches the end of the file. The block's parent is
+    // unknown, so the scan sets it aside by position.
+    AutoFile file{blockman.OpenBlockFile(FlatFilePos(pos.nFile, 0), true)};
+    BOOST_REQUIRE(!file.IsNull());
+    FlatFilePos scanned(pos.nFile, 0);
+    std::multimap<BlockHash, FlatFilePos> unknown_parent;
+    chainman.LoadExternalBlockFile(file, &scanned, &unknown_parent);
+    BOOST_REQUIRE_EQUAL(unknown_parent.size(), 1U);
+    BOOST_CHECK(unknown_parent.begin()->second == pos);
+    controller.Reset();
+}
+
+// A block larger than a block file, on the chain: stored alone with its undo
+// data, disconnected and connected again by a reorganisation, and found by
+// the scan that -reindex makes. The blocks are valid and near three
+// megabytes, more than the scan's buffer holds.
+BOOST_FIXTURE_TEST_CASE(blockmanager_chain_with_block_larger_than_a_file,
+                        FastPruneChainSetup) {
+    ChainstateManager &chainman{*Assert(m_node.chainman)};
+    Chainstate &chainstate{chainman.ActiveChainstate()};
+    BlockManager &blockman{chainman.m_blockman};
+    const CScript pay{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
+    const auto tip{[&] {
+        return WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
+    }};
+    // Three transactions of about 950,000 bytes each.
+    const auto large_txs{[&](size_t first_coinbase) {
+        std::vector<CMutableTransaction> txs;
+        for (size_t i = first_coinbase; i < first_coinbase + 3; ++i) {
+            txs.push_back(CreateValidMempoolTransaction(
+                m_coinbase_txns[i], 0, int(i) + 1, coinbaseKey,
+                PaddingScript(950'000),
+                m_coinbase_txns[i]->vout[0].nValue / 2, /*submit=*/false));
+        }
+        return txs;
+    }};
+
+    // Let the coinbases the large transactions spend mature.
+    mineBlocks(10);
+    const CBlockIndex *parent{tip()};
+    const CBlock large{CreateAndProcessBlock(large_txs(0), pay)};
+    BOOST_REQUIRE_GT(::GetSerializeSize(large), 2'800'000U);
+    CBlockIndex *large_index{WITH_LOCK(
+        chainman.GetMutex(),
+        return blockman.LookupBlockIndex(large.GetHash()))};
+    BOOST_REQUIRE(large_index);
+    BOOST_REQUIRE_EQUAL(tip(), large_index);
+
+    // Alone in its block file, and its undo data alone in the undo file.
+    FlatFilePos large_pos, large_undo_pos;
+    {
+        LOCK(chainman.GetMutex());
+        large_pos = large_index->GetBlockPos();
+        large_undo_pos = large_index->GetUndoPos();
+        BOOST_CHECK_GT(large_pos.nFile, parent->GetBlockPos().nFile);
+        const CBlockFileInfo *info{blockman.GetBlockFileInfo(large_pos.nFile)};
+        BOOST_CHECK_EQUAL(info->nBlocks, 1U);
+        BOOST_CHECK_EQUAL(info->nSize, RecordSize(large));
+        BOOST_CHECK_GT(info->nUndoSize, 0U);
+    }
+    BOOST_CHECK_EQUAL(large_pos.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+    BOOST_CHECK_EQUAL(large_undo_pos.nFile, large_pos.nFile);
+    BOOST_CHECK_EQUAL(large_undo_pos.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+
+    const CBlock after{CreateAndProcessBlock({}, pay)};
+    CBlockIndex *after_index{tip()};
+    BOOST_REQUIRE(after_index->GetBlockHash() == after.GetHash());
+    BOOST_CHECK_GT(
+        WITH_LOCK(chainman.GetMutex(), return after_index->GetBlockPos().nFile),
+        large_pos.nFile);
+
+    const auto check_reads{[&] {
+        CBlock read;
+        BOOST_REQUIRE(blockman.ReadBlock(read, *large_index));
+        BOOST_CHECK(Serialized(read) == Serialized(large));
+        CBlockUndo undo;
+        BOOST_REQUIRE(blockman.ReadBlockUndo(undo, *large_index));
+        BOOST_CHECK_EQUAL(undo.vtxundo.size(), 3U);
+    }};
+    check_reads();
+
+    // Reorganise away from the large block: it is disconnected with the undo
+    // data read from its own file.
+    {
+        BlockValidationState state;
+        BOOST_REQUIRE(chainstate.InvalidateBlock(state, large_index));
+    }
+    BOOST_REQUIRE_EQUAL(tip(), parent);
+    const CBlock other{CreateAndProcessBlock({}, pay)};
+    CreateAndProcessBlock({}, pay);
+    CreateAndProcessBlock({}, pay);
+    BOOST_REQUIRE_EQUAL(tip()->nHeight, parent->nHeight + 3);
+    BOOST_REQUIRE(tip()->GetAncestor(parent->nHeight + 1)->GetBlockHash() ==
+                  other.GetHash());
+
+    // And back onto it: it is read from its own file and connected again.
+    {
+        BlockValidationState state;
+        CBlockIndex *other_index{WITH_LOCK(
+            chainman.GetMutex(),
+            return blockman.LookupBlockIndex(other.GetHash()))};
+        BOOST_REQUIRE(chainstate.InvalidateBlock(state, other_index));
+        WITH_LOCK(chainman.GetMutex(),
+                  chainstate.ResetBlockFailureFlags(large_index));
+        BOOST_REQUIRE(chainstate.ActivateBestChain(state, nullptr));
+    }
+    BOOST_REQUIRE_EQUAL(tip(), after_index);
+    check_reads();
+
+    // A second such block reaches the node only as a record in a block
+    // file, as every block does under -reindex.
+    const CBlock scanned{CreateBlock(large_txs(3), pay, chainstate)};
+    BOOST_REQUIRE_GT(::GetSerializeSize(scanned), 2'800'000U);
+    const FlatFilePos scanned_pos{
+        blockman.WriteBlock(scanned, after_index->nHeight + 1)};
+    BOOST_REQUIRE(!scanned_pos.IsNull());
+    BOOST_CHECK_EQUAL(scanned_pos.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+    BOOST_REQUIRE(WITH_LOCK(chainman.GetMutex(),
+                            return blockman.LookupBlockIndex(
+                                       scanned.GetHash())) == nullptr);
+    {
+        AutoFile file{
+            blockman.OpenBlockFile(FlatFilePos(scanned_pos.nFile, 0), true)};
+        BOOST_REQUIRE(!file.IsNull());
+        FlatFilePos dbp(scanned_pos.nFile, 0);
+        std::multimap<BlockHash, FlatFilePos> unknown_parent;
+        chainman.LoadExternalBlockFile(file, &dbp, &unknown_parent);
+        BOOST_CHECK(unknown_parent.empty());
+    }
+    const CBlockIndex *scanned_index{WITH_LOCK(
+        chainman.GetMutex(),
+        return blockman.LookupBlockIndex(scanned.GetHash()))};
+    BOOST_REQUIRE(scanned_index);
+    {
+        LOCK(chainman.GetMutex());
+        BOOST_CHECK(scanned_index->nStatus.hasData());
+        BOOST_CHECK(scanned_index->GetBlockPos() == scanned_pos);
+    }
+    {
+        BlockValidationState state;
+        BOOST_REQUIRE(chainstate.ActivateBestChain(state, nullptr));
+    }
+    BOOST_CHECK_EQUAL(tip(), scanned_index);
+
+    // Pruning the first large block's file removes it and its undo data and
+    // nothing else.
+    {
+        LOCK(chainman.GetMutex());
+        blockman.PruneOneBlockFile(large_pos.nFile);
+    }
+    blockman.UnlinkPrunedFiles({large_pos.nFile});
+    BOOST_CHECK(!fs::exists(blockman.GetBlockPosFilename(large_pos)));
+    BOOST_CHECK(!fs::exists(blockman.GetUndoPosFilename(large_pos)));
+    {
+        LOCK(chainman.GetMutex());
+        BOOST_CHECK(!large_index->nStatus.hasData());
+        BOOST_CHECK(after_index->nStatus.hasData());
+    }
+    CBlock read;
+    BOOST_CHECK(blockman.ReadBlock(read, *after_index));
+    BOOST_CHECK(blockman.ReadBlock(read, *scanned_index));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
