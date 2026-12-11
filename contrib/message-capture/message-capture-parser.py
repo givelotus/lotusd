@@ -21,7 +21,7 @@ from test_framework.messages import ser_uint256
 from test_framework.p2p import MESSAGEMAP
 
 TIME_SIZE = 8
-LENGTH_SIZE = 4
+LENGTH_SIZE = 8
 MSGTYPE_SIZE = 12
 
 # The test framework classes stores hashes as large ints in many cases.
