@@ -17,7 +17,9 @@
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <span>
+#include <limits>
 #include <stdexcept>
+#include <streams.h>
 #include <uint256.h>
 #include <util/time.h>
 
