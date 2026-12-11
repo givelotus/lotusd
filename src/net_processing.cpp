@@ -11751,20 +11751,11 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         }
     }
 
-    if (!vShortTxBatch.empty()) {
-        for (size_t offset = 0; offset < vShortTxBatch.size();
-             offset += lotus::v2::net::ShortTxResponse::MAX_TXS) {
-            const size_t chunk_end = std::min(
-                offset + lotus::v2::net::ShortTxResponse::MAX_TXS,
-                vShortTxBatch.size());
-            lotus::v2::net::ShortTxResponse resp;
-            resp.scope =
-                static_cast<uint8_t>(lotus::v2::net::ReconScope::LIVE_MEMPOOL);
-            resp.context_id = uint256::ZERO;
-            resp.txs.assign(vShortTxBatch.begin() + offset,
-                            vShortTxBatch.begin() + chunk_end);
-            MakeAndPushMessage(*pto, NetMsgType::SHORTTX, resp);
-        }
+    for (const lotus::v2::net::ShortTxResponse &resp :
+         lotus::v2::net::SplitShortTxReply(
+             static_cast<uint8_t>(lotus::v2::net::ReconScope::LIVE_MEMPOOL),
+             uint256::ZERO, std::move(vShortTxBatch))) {
+        MakeAndPushMessage(*pto, NetMsgType::SHORTTX, resp);
     }
 
     if (!vInv.empty()) {
