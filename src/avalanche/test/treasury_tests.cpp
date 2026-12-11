@@ -114,6 +114,9 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_cache_operations, BasicTestingSetup) 
     BOOST_CHECK(cache.getWinner(prevHash1, winner) == false);
 }
 
+// The treasury policy asks a quarter of what the coinbase claims for the
+// slate in force: the voted one, or the network's default when there is no
+// voted winner.
 BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
                         AvalancheTestChain100Setup) {
     gArgs.ForceSetArg("-avalanchetreasury", "1");
@@ -124,26 +127,57 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
     CBlockIndex *chaintip =
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
 
-    const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
-    const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
-    BOOST_CHECK_EQUAL(treasuryReward, (25 * blockSubsidy) / 100);
+    const Amount claim = 50 * COIN;
+    const Amount treasuryReward = GetTreasuryRewardsAmount(claim);
+    BOOST_CHECK_EQUAL(treasuryReward, (25 * claim) / 100);
 
     const CScript minerScript = CScript() << OP_TRUE;
     const CScript treasuryScript = CScript() << OP_DUP << OP_HASH160
                                              << std::vector<uint8_t>(20, 0x55)
                                              << OP_EQUALVERIFY << OP_CHECKSIG;
-    const std::vector<CTxOut> expectedTreasuryOutputs{
-        CTxOut(treasuryReward, treasuryScript)};
+    BOOST_REQUIRE_EQUAL(consensusParams.defaultTreasuryOutputs.size(), 1U);
+    const CScript defaultScript =
+        consensusParams.defaultTreasuryOutputs[0].first;
+    BOOST_CHECK(defaultScript == consensusParams.defaultPoolFeeScript);
 
-    const TreasuryContenderId contenderId =
-        m_node.avalanche->addTreasuryContender(
-            chaintip->GetBlockHash(), expectedTreasuryOutputs, treasuryReward);
-    BOOST_CHECK(m_node.avalanche->acceptTreasuryContender(contenderId));
-    BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(contenderId),
-                      0);
+    const auto block_paying = [&](const CScript &treasury, Amount value) {
+        CBlock block;
+        CMutableTransaction cb;
+        cb.vin.resize(1);
+        cb.vout.emplace_back(claim - value, minerScript);
+        if (value > Amount::zero()) {
+            cb.vout.emplace_back(value, treasury);
+        }
+        block.vtx.push_back(MakeTransactionRef(cb));
+        return block;
+    };
+    const BlockHash dummyBlockHash(uint256S("01"));
+    CBlockIndex blockIdx;
+    blockIdx.phashBlock = &dummyBlockHash;
+    blockIdx.nHeight = chaintip->nHeight + 1;
+    blockIdx.pprev = chaintip;
+    const auto accepted = [&](const CBlock &block) {
+        BlockPolicyValidationState state;
+        TreasuryPolicy policy(*m_node.avalanche, consensusParams, blockIdx,
+                              block);
+        const bool ok = policy(state);
+        BOOST_CHECK(ok || state.GetRejectReason() == "bad-cb-treasury-reward");
+        return ok;
+    };
 
-    // Establish quorum so TreasuryPolicy and voting are active
+    // No quorum: the slate in force is the default.
+    BOOST_CHECK(!m_node.avalanche->isQuorumEstablished());
+    {
+        const std::vector<CTxOut> slate = GetTreasurySlate(
+            m_node.avalanche.get(), consensusParams, chaintip->GetBlockHash());
+        BOOST_REQUIRE_EQUAL(slate.size(), 1U);
+        BOOST_CHECK(slate[0].scriptPubKey == defaultScript);
+    }
+    BOOST_CHECK(accepted(block_paying(defaultScript, treasuryReward)));
+    BOOST_CHECK(!accepted(block_paying(defaultScript, Amount::zero())));
+    BOOST_CHECK(!accepted(block_paying(treasuryScript, treasuryReward)));
+
+    // A quorum and no vote: still the default.
     auto proof = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
     m_node.avalanche->withPeerManager([&](avalanche::PeerManager &pm) {
         BOOST_CHECK(pm.registerProof(proof));
@@ -153,121 +187,29 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         }
     });
     BOOST_CHECK(m_node.avalanche->isQuorumEstablished());
+    BOOST_CHECK(accepted(block_paying(defaultScript, treasuryReward)));
 
-    // Contender is already reconciled upon addTreasuryContender; finalize it
-    BOOST_CHECK(m_node.avalanche->isPolled(contenderId));
-    BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(contenderId));
+    // The stakers vote another slate: it replaces the default.
+    BOOST_CHECK(m_node.avalanche->setTreasuryRewardWinner(
+        chaintip->GetBlockHash(),
+        std::vector<CTxOut>{CTxOut(treasuryReward, treasuryScript)}));
+    BOOST_CHECK(accepted(block_paying(treasuryScript, treasuryReward)));
+    // More than the share is fine; less, nothing, or another payee is not.
+    BOOST_CHECK(accepted(block_paying(treasuryScript, treasuryReward + SATOSHI)));
+    BOOST_CHECK(!accepted(block_paying(treasuryScript, treasuryReward - SATOSHI)));
+    BOOST_CHECK(!accepted(block_paying(treasuryScript, Amount::zero())));
+    BOOST_CHECK(!accepted(block_paying(defaultScript, treasuryReward)));
 
-    const BlockHash dummyBlockHash(uint256S("01"));
-    CBlockIndex blockIdx;
-    blockIdx.phashBlock = &dummyBlockHash;
-    blockIdx.nHeight = chaintip->nHeight + 1;
-    blockIdx.pprev = chaintip;
-
-    // 1. Block missing treasury output is rejected by TreasuryPolicy
-    {
-        CBlock blockMissingTreasury;
-        CMutableTransaction cb;
-        cb.vin.resize(1);
-        cb.vout.emplace_back(blockSubsidy, minerScript);
-        blockMissingTreasury.vtx.push_back(MakeTransactionRef(cb));
-
-        BlockPolicyValidationState policyState;
-        TreasuryPolicy policy(*m_node.avalanche, consensusParams, policyState,
-                              &blockIdx, blockMissingTreasury, blockSubsidy);
-        BOOST_CHECK(!policy(policyState));
-        BOOST_CHECK(!policyState.IsValid());
-        BOOST_CHECK_EQUAL(policyState.GetRejectReason(),
-                          "bad-cb-treasury-reward");
-    }
-
-    // 2. Block with insufficient treasury output value is rejected
-    {
-        CBlock blockUnderpaidTreasury;
-        CMutableTransaction cb;
-        cb.vin.resize(1);
-        cb.vout.emplace_back(blockSubsidy - treasuryReward + SATOSHI,
-                             minerScript);
-        cb.vout.emplace_back(treasuryReward - SATOSHI, treasuryScript);
-        blockUnderpaidTreasury.vtx.push_back(MakeTransactionRef(cb));
-
-        BlockPolicyValidationState policyState;
-        TreasuryPolicy policy(*m_node.avalanche, consensusParams, policyState,
-                              &blockIdx, blockUnderpaidTreasury, blockSubsidy);
-        BOOST_CHECK(!policy(policyState));
-        BOOST_CHECK(!policyState.IsValid());
-    }
-
-    // 3. Block with valid 25% treasury output passes TreasuryPolicy
-    {
-        CBlock blockValidTreasury;
-        CMutableTransaction cb;
-        cb.vin.resize(1);
-        cb.vout.emplace_back(blockSubsidy - treasuryReward, minerScript);
-        cb.vout.emplace_back(treasuryReward, treasuryScript);
-        blockValidTreasury.vtx.push_back(MakeTransactionRef(cb));
-
-        BlockPolicyValidationState policyState;
-        TreasuryPolicy policy(*m_node.avalanche, consensusParams, policyState,
-                              &blockIdx, blockValidTreasury, blockSubsidy);
-        BOOST_CHECK(policy(policyState));
-        BOOST_CHECK(policyState.IsValid());
-
-        // Exercise null pprev and unfinalized prev block in TreasuryPolicy
-        CBlockIndex genesisIdx;
-        genesisIdx.phashBlock = &dummyBlockHash;
-        genesisIdx.nHeight = 0;
-        genesisIdx.pprev = nullptr;
-        BlockPolicyValidationState genState;
-        TreasuryPolicy genPolicy(*m_node.avalanche, consensusParams, genState,
-                                 &genesisIdx, blockValidTreasury, blockSubsidy);
-        BOOST_CHECK(genPolicy(genState));
-
-        const BlockHash unfinalizedHash(uint256S("02"));
-        CBlockIndex prevNoWinner;
-        prevNoWinner.phashBlock = &unfinalizedHash;
-        prevNoWinner.nHeight = chaintip->nHeight;
-        CBlockIndex childNoWinner;
-        childNoWinner.phashBlock = &dummyBlockHash;
-        childNoWinner.nHeight = chaintip->nHeight + 1;
-        childNoWinner.pprev = &prevNoWinner;
-        BlockPolicyValidationState nwState;
-        TreasuryPolicy nwPolicy(*m_node.avalanche, consensusParams, nwState,
-                                &childNoWinner, blockValidTreasury, blockSubsidy);
-        BOOST_CHECK(nwPolicy(nwState));
-
-        // Exercise used[i] skip on duplicate treasury script outputs and IsTreasuryActivated fallbacks
-        const std::vector<CTxOut> twoSameScriptOutputs{
-            CTxOut(SATOSHI, treasuryScript),
-            CTxOut(SATOSHI, treasuryScript)};
-        const TreasuryContenderId twoCid =
-            m_node.avalanche->addTreasuryContender(unfinalizedHash,
-                                                   twoSameScriptOutputs,
-                                                   2 * SATOSHI);
-        BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(twoCid));
-        CBlock blockTwoSmall;
-        CMutableTransaction cbTwo;
-        cbTwo.vin.resize(1);
-        cbTwo.vout.emplace_back(SATOSHI, treasuryScript);
-        cbTwo.vout.emplace_back(SATOSHI, treasuryScript);
-        blockTwoSmall.vtx.push_back(MakeTransactionRef(cbTwo));
-        BlockPolicyValidationState twoState;
-        TreasuryPolicy twoPolicy(*m_node.avalanche, consensusParams, twoState,
-                                 &childNoWinner, blockTwoSmall, blockSubsidy);
-        BOOST_CHECK(!twoPolicy(twoState));
-        BOOST_CHECK_EQUAL(twoState.GetRejectReason(), "bad-cb-treasury-reward");
-
-        BOOST_CHECK(!IsTreasuryActivated(consensusParams, nullptr));
-        gArgs.ClearForcedArg("-avalanchetreasury");
-        gArgs.ForceSetArg("-avalanchestakingrewards", "1");
-        BOOST_CHECK(IsTreasuryActivated(consensusParams, chaintip));
-        gArgs.ClearForcedArg("-avalanchestakingrewards");
-        BOOST_CHECK(IsTreasuryActivated(consensusParams, chaintip));
-    }
-
+    // One parameter turns the treasury on, and genesis has none.
+    BOOST_CHECK(!IsTreasuryActivated(consensusParams, nullptr));
+    BOOST_CHECK(IsTreasuryActivated(consensusParams, chaintip));
+    gArgs.ForceSetArg("-avalanchetreasury", "0");
+    BOOST_CHECK(!IsTreasuryActivated(consensusParams, chaintip));
+    BOOST_CHECK(accepted(block_paying(treasuryScript, Amount::zero())));
     gArgs.ClearForcedArg("-avalanchetreasury");
+    BOOST_CHECK_EQUAL(IsTreasuryActivated(consensusParams, chaintip),
+                      consensusParams.enableTreasury);
 }
-
 
 BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
                         BasicTestingSetup) {
@@ -631,7 +573,7 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
 // inherited height schedule. Without the parent's state there is no subsidy
 // to share, so no winner is made up.
 BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
-                        TestingSetup) {
+                        RegTestingSetup) {
     const lotus::v2::ScopedMonetaryNetwork launch(
         lotus::v2::MonetaryNetwork::RegtestLaunch);
     BOOST_REQUIRE(V2IssuanceGovernsCoinbase());
