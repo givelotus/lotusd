@@ -532,9 +532,12 @@ bool CBlockTreeDB::LoadBlockIndexGuts(
         }
 
         // Construct block index object
-        CBlockIndex *pindexNew =
-            insertBlockIndex(diskindex.ConstructBlockHash());
-        pindexNew->pprev = insertBlockIndex(diskindex.hashPrev);
+        const BlockHash block_hash = diskindex.ConstructBlockHash();
+        CBlockIndex *pindexNew = insertBlockIndex(block_hash);
+        pindexNew->hashPrevBlock = diskindex.hashPrev;
+        pindexNew->pprev = (block_hash == params.hashGenesisBlock)
+                               ? nullptr
+                               : insertBlockIndex(diskindex.hashPrev);
         pindexNew->nFile = diskindex.nFile;
         pindexNew->nDataPos = diskindex.nDataPos;
         pindexNew->nUndoPos = diskindex.nUndoPos;

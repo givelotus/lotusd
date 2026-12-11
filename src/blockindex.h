@@ -66,6 +66,9 @@ public:
     bool m_preconsensus_policy_parked GUARDED_BY(::cs_main){false};
 
     //! block header
+    //! Previous block hash (retained for genesis blocks whose hashPrevBlock is
+    //! non-null while pprev remains nullptr).
+    BlockHash hashPrevBlock{};
     uint32_t nBits{0};
     int64_t nTime{0};
     uint64_t nNonce{0};
@@ -90,9 +93,10 @@ public:
     explicit CBlockIndex() = default;
 
     explicit CBlockIndex(const CBlockHeader &block)
-        : nBits{block.nBits}, nTime{block.GetBlockTime()},
-          nNonce{block.nNonce}, nHeaderVersion{block.nHeaderVersion},
-          nSize{block.GetSize()}, nHeight{int32_t(block.nHeight)},
+        : hashPrevBlock{block.hashPrevBlock}, nBits{block.nBits},
+          nTime{block.GetBlockTime()}, nNonce{block.nNonce},
+          nHeaderVersion{block.nHeaderVersion}, nSize{block.GetSize()},
+          nHeight{int32_t(block.nHeight)},
           hashMerkleRoot{block.hashMerkleRoot},
           hashStateRoot{block.hashStateRoot}, nTimeReceived{0} {}
 
@@ -120,6 +124,8 @@ public:
         CBlockHeader block;
         if (pprev) {
             block.hashPrevBlock = pprev->GetBlockHash();
+        } else {
+            block.hashPrevBlock = hashPrevBlock;
         }
         block.nBits = nBits;
         block.SetBlockTime(nTime);

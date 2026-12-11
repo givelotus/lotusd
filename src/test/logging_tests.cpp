@@ -735,6 +735,9 @@ static std::vector<UniValue> ReadJsonLogLines() {
 }
 
 BOOST_FIXTURE_TEST_CASE(logging_json_format, LogSetup) {
+    // Records carry a mocktime field whenever the clock is mocked, so start
+    // on the wall clock whatever the fixture chose.
+    SetMockTime(0);
     LogInstance().m_log_format = BCLog::LogFormat::JSON;
     LogInstance().m_log_timestamps = true;
     LogInstance().EnableCategory(BCLog::NET);
