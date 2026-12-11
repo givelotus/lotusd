@@ -508,10 +508,9 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     header.SetBlockTime(tmpl_compact.find_value("curtime").getInt<uint64_t>());
     header.nBits = cached_tmpl->nBits;
     header.nHeight = cached_tmpl->next_height;
-    header.nSize =
-        ::GetSerializeSize(header) +
-        GetSizeOfCompactSize(1 + cached_tmpl->non_coinbase_txs.size()) +
-        ::GetSerializeSize(coinbaseTx) + cached_tmpl->non_cb_serialized_size;
+    header.nSize = ::GetSerializeSize(header) + BLOCK_TX_COUNT_SIZE +
+                   BlockFramedTxSize(::GetSerializeSize(coinbaseTx)) +
+                   cached_tmpl->non_cb_serialized_size;
     header.nNonce = 0;
 
     while (!CheckProofOfWork(header.GetHash(), header.nBits, consensusParams)) {
