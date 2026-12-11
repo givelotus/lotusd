@@ -222,11 +222,13 @@ void CCoinsViewCache::EmplaceCoinInternalDANGER(COutPoint &&outpoint,
 }
 
 void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
-              bool check_for_overwrite, const Amount fee) {
+              bool check_for_overwrite) {
     bool fCoinbase = tx.IsCoinBase();
     const TxId txid = tx.GetId();
     const lotus::v2::CoinTerms terms =
-        CoinTermsOf(tx, static_cast<uint64_t>(std::max(0, nHeight)), fee);
+        CoinTermsOf(tx, static_cast<uint64_t>(std::max(0, nHeight)),
+                    Amount::zero(),
+                    lotus::v2::FlatRentRate(lotus::v2::UtxoLifespan()));
     for (size_t i = 0; i < tx.vout.size(); ++i) {
         const COutPoint outpoint(txid, i);
         bool overwrite =
