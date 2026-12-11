@@ -253,6 +253,8 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     out.transactions.reserve(block.vtx.size());
     for (size_t n = 0; n < block.vtx.size(); ++n) {
         const CTransaction &ctx = *block.vtx[n];
+        const size_t tx_size = ::GetSerializeSize(ctx);
+        data_pos += GetSizeOfCompactSize(tx_size);
         out.transactions.push_back(ConvertV2NativeTx(
             ctx, height == 0 || n == 0, uint32_t(n), file_num, data_pos));
         data_pos += ::GetSerializeSize(ctx);

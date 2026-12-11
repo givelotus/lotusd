@@ -20,10 +20,17 @@ from test_framework.messages import (
     CTransaction,
     FromHex,
     ToHex,
+    ser_compact_size,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_greater_than_or_equal, uint256_hex
 from test_framework.wallet import MiniWallet
+
+
+def framed(sizes):
+    """Block bytes of transactions of these sizes, each after its length."""
+    return sum(len(ser_compact_size(n)) + n for n in sizes)
+
 
 QUORUM_NODE_COUNT = 16
 
@@ -223,7 +230,7 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], num_txs)
         assert_equal(node.getmempoolinfo()["bytes"], 13000)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs)
-        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 13000)
+        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000]))
 
         # Lets build a chain of 8 txs of size 200 each. Each individual tx would
         # fit the block, but the chain would not. Only 4 txs can make it into
@@ -234,7 +241,7 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], num_txs + 8)
         assert_equal(node.getmempoolinfo()["bytes"], 14600)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs)
-        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 13000)
+        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000]))
 
         # We can finalize the first 4 txs but not the last 4
         mempool = node.getrawmempool()
@@ -248,7 +255,9 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], num_txs + 8)
         assert_equal(node.getmempoolinfo()["bytes"], 14600)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs + 4)
-        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 13800)
+        assert_equal(
+            node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000] + 4 * [200])
+        )
 
         # Add another tx to the chain. This tx size is 100 bytes, so it gets
         # polled and will be dropped upon finalization because the chain
@@ -278,7 +287,9 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], num_txs + 9)
         assert_equal(node.getmempoolinfo()["bytes"], 14700)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs + 4)
-        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 13800)
+        assert_equal(
+            node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000] + 4 * [200])
+        )
 
         # Add a transaction that will not get polled because it doesn't fit
         big_tx = self.wallet.send_self_transfer(
@@ -289,7 +300,9 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], num_txs + 10)
         assert_equal(node.getmempoolinfo()["bytes"], 16700)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs + 4)
-        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 13800)
+        assert_equal(
+            node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000] + 4 * [200])
+        )
 
         # This tx will not be polled. We can check this by looking at the vote
         # status from the node
@@ -340,7 +353,9 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], 6)
         assert_equal(node.getmempoolinfo()["bytes"], 4 * 200 + 100 + 2000)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], 6)
-        assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 4 * 200 + 100 + 2000)
+        assert_equal(
+            node.getmempoolinfo()["finalized_txs_bytes"], framed(4 * [200] + [100, 2000])
+        )
 
     def test_blockmintxfee(self):
         self.log.info(
