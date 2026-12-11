@@ -424,7 +424,16 @@ class TestNode:
         if env is not None:
             subp_env.update(env)
 
-        p_args = [self.binary] + self.default_args + extra_args
+        default_args = self.default_args
+        if "-regtestlaunchissuance" in extra_args:
+            # Launch-rule nodes run with the transaction relay a default node
+            # has, pushed bodies included.
+            default_args = [
+                arg
+                for arg in default_args
+                if arg != "-testdisablehighbandwidthshorttx=1"
+            ]
+        p_args = [self.binary] + default_args + extra_args
         if self.emulator is not None:
             p_args = [self.emulator] + p_args
         self._start_time = time.time()
