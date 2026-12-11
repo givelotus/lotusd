@@ -271,17 +271,7 @@ struct CConnmanTest : public CConnman {
 };
 } // namespace
 
-class NetTestConfig : public DummyConfig {
-public:
-    bool SetMaxBlockSize(uint64_t maxBlockSize) override {
-        nMaxBlockSize = maxBlockSize;
-        return true;
-    }
-    uint64_t GetMaxBlockSize() const override { return nMaxBlockSize; }
-
-private:
-    uint64_t nMaxBlockSize;
-};
+class NetTestConfig : public DummyConfig {};
 
 // Use TestingSetup or a daughter class so that m_node.addrman is non-null
 BOOST_FIXTURE_TEST_SUITE(net_tests, RegTestingSetup)
@@ -418,28 +408,16 @@ BOOST_AUTO_TEST_CASE(cnode_simple_test) {
     BOOST_CHECK_EQUAL(pnode4->ConnectedThroughNetwork(), Network::NET_ONION);
 }
 
-BOOST_AUTO_TEST_CASE(test_getSubVersionEB) {
-    BOOST_CHECK_EQUAL(getSubVersionEB(13800000000), "13800.0");
-    BOOST_CHECK_EQUAL(getSubVersionEB(3800000000), "3800.0");
-    BOOST_CHECK_EQUAL(getSubVersionEB(14000000), "14.0");
-    BOOST_CHECK_EQUAL(getSubVersionEB(1540000), "1.5");
-    BOOST_CHECK_EQUAL(getSubVersionEB(1560000), "1.5");
-    BOOST_CHECK_EQUAL(getSubVersionEB(210000), "0.2");
-    BOOST_CHECK_EQUAL(getSubVersionEB(10000), "0.0");
-    BOOST_CHECK_EQUAL(getSubVersionEB(0), "0.0");
-}
-
 BOOST_AUTO_TEST_CASE(test_userAgent) {
     NetTestConfig config;
 
-    config.SetMaxBlockSize(8000000);
     const std::string uacomment = "A very nice comment";
     gArgs.ForceSetMultiArg("-uacomment", {uacomment});
 
     const std::string versionMessage =
         "/Lotus:" + ToString(CLIENT_VERSION_MAJOR) + "." +
         ToString(CLIENT_VERSION_MINOR) + "." +
-        ToString(CLIENT_VERSION_REVISION) + "(EB8.0; " + uacomment + ")/";
+        ToString(CLIENT_VERSION_REVISION) + "(" + uacomment + ")/";
 
     BOOST_CHECK_EQUAL(userAgent(config), versionMessage);
 }
