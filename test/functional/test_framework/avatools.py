@@ -6,6 +6,7 @@
 import random
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from .address import base58_to_byte
 from .authproxy import JSONRPCException
 from .key import ECKey, ECPubKey
 from .messages import (
@@ -21,12 +22,14 @@ from .messages import (
     AvalancheVote,
     AvalancheVoteError,
     CInv,
+    COutPoint,
     CTransaction,
+    CTxOut,
     FromHex,
     TCPAvalancheResponse,
-    ToHex,
     calculate_shortid,
     hash256,
+    lotus_v2_branch_leaf,
     msg_avahello,
     msg_avapoll,
     msg_avaproof,
@@ -40,12 +43,48 @@ if TYPE_CHECKING:
     from .test_framework import BitcoinTestFramework
 
 from .test_node import ADDRESS_ECREG_UNSPENDABLE, TestNode
-from .util import assert_equal, satoshi_round, uint256_hex, wait_until_helper_internal
+from .util import assert_equal, uint256_hex, wait_until_helper_internal
+from .v7tx import (
+    bip340_sign,
+    coin_of,
+    keyhash_program,
+    new_v7_tx,
+    regtest_native_address,
+    signing_message,
+    v2_op_true_txout,
+    v2_txout,
+    v7_input,
+)
 from .wallet_util import bytes_to_wif
 
 
 def avalanche_proof_from_hex(proof_hex: str) -> AvalancheProof:
     return FromHex(AvalancheProof(), proof_hex)
+
+
+def native_stake_address(priv_key: str) -> str:
+    """The regtest address of the only lock a stake signed by priv_key (WIF)
+    can name: the keyhash leaf of its x-only public key."""
+    payload, _ = base58_to_byte(priv_key)
+    key = ECKey()
+    key.set(payload[:32], True)
+    xonly = key.get_pubkey().get_bytes()[1:]
+    return regtest_native_address(lotus_v2_branch_leaf(keyhash_program(xonly)))
+
+
+def generate_stake_blocks(
+    test_framework: "BitcoinTestFramework", node: TestNode, count: int, **kwargs
+) -> List[str]:
+    """Mine count blocks whose version 7 coinbases pay the native stake address
+    of the node's deterministic key, so create_coinbase_stakes can stake them
+    with that key."""
+    return test_framework.generatetoaddress(
+        node,
+        count,
+        native_stake_address(node.get_deterministic_priv_key().key),
+        coinbase_version=7,
+        **kwargs,
+    )
 
 
 def create_coinbase_stakes(
@@ -98,64 +137,91 @@ def get_utxos_in_blocks(node: TestNode, blockhashes: List[str]) -> List[Dict]:
 def create_stakes(
     test_framework: "BitcoinTestFramework",
     node: TestNode,
-    blockhashes: List[str],
     count: int,
     sync_fun=None,
 ) -> List[Dict[str, Any]]:
     """
-    Create a list of stakes by splitting existing UTXOs from a specified list
-    of blocks into 10 new coins.
+    Create count stakes for the node's deterministic key by splitting mature
+    native coinbase coins into 10 coins each, locked to its native stake
+    address.
 
-    This function can generate more valid stakes than `get_coinbase_stakes`
-    does, because on the regtest chain halving happens every 150 blocks so
-    the coinbase amount is below the dust threshold after only 900 blocks.
+    This gives more stakes than create_coinbase_stakes can from the same
+    number of blocks.
 
     :param node: Test node used to generate blocks and send transactions
-    :param blockhashes: List of block hashes whose UTXOs will be split.
     :param count: Number of stakes to return.
     """
-    assert 10 * len(blockhashes) >= count
-    utxos = get_utxos_in_blocks(node, blockhashes)
+    from .blocktools import COINBASE_MATURITY
+    from .currency import RpcCurrency
+    from .wallet import NativeMiniWallet
 
-    addresses = [node.getnewaddress() for _ in range(10)]
-    private_keys = {addr: node.dumpprivkey(addr) for addr in addresses}
+    sync_fun = test_framework.no_op if sync_fun is None else sync_fun
+    priv_key = node.get_deterministic_priv_key().key
+    payload, _ = base58_to_byte(priv_key)
+    key = ECKey()
+    key.set(payload[:32], True)
+    program = keyhash_program(key.get_pubkey().get_bytes()[1:])
 
-    for u in utxos:
-        inputs = [{"txid": u["txid"], "vout": u["vout"]}]
-        outputs = {addr: satoshi_round(u["amount"] / 10) for addr in addresses}
-        raw_tx = node.createrawtransaction(inputs, outputs)
-        ctx = FromHex(CTransaction(), raw_tx)
-        ctx.vout[0].nValue -= node.calculate_fee(ctx)
-        signed_tx = node.signrawtransactionwithwallet(ToHex(ctx))["hex"]
-        node.sendrawtransaction(signed_tx)
+    wallet = NativeMiniWallet(node)
+    currency = RpcCurrency.from_node(node)
+    funding = (count + 9) // 10
+    wallet.generate(funding)
+    # Make the coinbases spendable.
+    test_framework.generate(node, COINBASE_MATURITY, sync_fun=sync_fun)
+    wallet.rescan_utxos()
+
+    splits = []
+    for _ in range(funding):
+        tx = wallet.create_self_transfer_multi(num_outputs=10, confirmed_only=True)[
+            "tx"
+        ]
+        tx.vout = [CTxOut(out.nValue, program) for out in tx.vout]
+        wallet.sign_tx(tx)
+        txid = wallet.sendrawtransaction(from_node=node, tx_hex=tx.serialize().hex())
+        splits.append((txid, tx))
 
     # confirm the transactions
-    new_blocks = []
-    while node.getmempoolinfo()["size"] > 0:
-        new_blocks += test_framework.generate(
-            node, 1, sync_fun=test_framework.no_op if sync_fun is None else sync_fun
-        )
-
-    utxos = get_utxos_in_blocks(node, new_blocks)
-    stakes = []
-    # cache block heights
     heights = {}
-    for utxo in utxos[:count]:
-        blockhash = node.gettransaction(utxo["txid"])["blockhash"]
-        if blockhash not in heights:
-            heights[blockhash] = node.getblock(blockhash, 1)["height"]
-        stakes.append(
-            {
-                "txid": utxo["txid"],
-                "vout": utxo["vout"],
-                "amount": utxo["amount"],
-                "iscoinbase": utxo["label"] == "coinbase",
-                "height": heights[blockhash],
-                "privatekey": private_keys[utxo["address"]],
-            }
-        )
+    while node.getmempoolinfo()["size"] > 0:
+        blockhash = test_framework.generate(node, 1, sync_fun=sync_fun)[0]
+        block = node.getblock(blockhash, 1)
+        heights.update({txid: block["height"] for txid in block["tx"]})
 
-    return stakes
+    stakes = []
+    for txid, tx in splits:
+        for n, out in enumerate(tx.vout):
+            stakes.append(
+                {
+                    "txid": txid,
+                    "vout": n,
+                    "amount": currency.from_atoms(out.nValue),
+                    "iscoinbase": False,
+                    "height": heights[txid],
+                    "privatekey": priv_key,
+                }
+            )
+
+    return stakes[:count]
+
+
+def spend_stake_tx(stake: Dict[str, Any], fee: int = 10_000) -> CTransaction:
+    """A version 7 transaction spending a stake's native keyhash coin, made
+    by native_stake_address or create_stakes, to the V2 OP_TRUE branch."""
+    payload, _ = base58_to_byte(stake["privatekey"])
+    secret = payload[:32]
+    key = ECKey()
+    key.set(secret, True)
+    xonly = key.get_pubkey().get_bytes()[1:]
+    program = keyhash_program(xonly)
+    value = int(stake["amount"])
+    tx = new_v7_tx()
+    prevout = COutPoint(int(stake["txid"], 16), stake["vout"])
+    tx.vin = [v7_input(prevout, program, [b"", xonly])]
+    tx.vout = [v2_op_true_txout(value - fee)]
+    coin = coin_of(v2_txout(value, lotus_v2_branch_leaf(program)))
+    digest = signing_message(tx, [coin], 0, 0)
+    tx.vin[0].vWitnesses = [(program, [], [bip340_sign(secret, digest), xonly])]
+    return tx
 
 
 def get_proof_ids(node):
@@ -447,7 +513,8 @@ def gen_proof(
     sync_fun=None,
     payoutAddress=ADDRESS_ECREG_UNSPENDABLE,
 ):
-    blockhashes = test_framework.generate(
+    blockhashes = generate_stake_blocks(
+        test_framework,
         node,
         coinbase_utxos,
         sync_fun=test_framework.no_op if sync_fun is None else sync_fun,
