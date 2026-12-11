@@ -44,7 +44,9 @@ OP_TRUE = b"\x4e"
 # The mint delta is pushed before the script runs: DROP it, then push 1.
 MINT_SCRIPT = b"\x79\x4e"
 MINT_AMOUNT = 1000
-COIN = 1_000_000
+# Large enough for a coin to pay two launch-rule fees and leave an output
+# above the dust limit.
+COIN = 2_000_000
 PAD = 10_000
 SMALL_FEE = 1_000
 # The regtest minimum lifespan, in blocks (REGTEST_UTXO_LIFESPAN).

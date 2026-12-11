@@ -259,7 +259,7 @@ struct V2IssuanceResult {
  * Issuance rules of a profile that pays by the committed monetary state:
  * every ordinary transaction pays at least its token-output burn, half of the
  * remaining fees burn, and the coinbase claims no more than the subsidy of
- * the parent state plus the unburned fees and the cleaning bounty. No rule
+ * the parent state plus the unburned half of the fees. No rule
  * here depends on what the block's transactions cost or on a fee rate: a
  * block may hold a transaction that pays nothing.
  *
