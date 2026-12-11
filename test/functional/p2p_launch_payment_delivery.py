@@ -9,7 +9,9 @@ default nodes on the launch rules, a wallet node and a miner:
 - the nodes hold competing blocks at one height: a payment submitted on the
   wallet node reaches the miner during the tie and the miner mines it;
 - the wallet node is one block ahead of the miner;
-- the wallet node is two blocks behind the miner.
+- the wallet node is two blocks behind the miner;
+- a payment accepted while the wallet node has no peers is announced as soon
+  as the miner connects, also after the wallet node restarted.
 """
 
 from decimal import Decimal
@@ -102,6 +104,25 @@ class LaunchPaymentDeliveryTest(BitcoinTestFramework):
         self.wait_for_payment(txid)
         sender.reconsiderblock(blocks[0])
         self.sync_blocks()
+        self.mine_payment(txid)
+
+        self.log.info("A payment accepted with no peers leaves on connection")
+        self.disconnect_nodes(0, 1)
+        txid = self.pay()
+        assert_equal(sender.getmempoolentry(txid)["unbroadcast"], True)
+        self.connect_nodes(0, 1)
+        self.wait_for_payment(txid)
+        self.wait_until(lambda: not sender.getmempoolentry(txid)["unbroadcast"])
+        self.mine_payment(txid)
+
+        self.log.info("And after a restart of the node that holds it")
+        self.disconnect_nodes(0, 1)
+        txid = self.pay()
+        self.restart_node(0)
+        self.wallet = sender.get_wallet_rpc(self.default_wallet_name)
+        assert_equal(sender.getmempoolentry(txid)["unbroadcast"], True)
+        self.connect_nodes(0, 1)
+        self.wait_for_payment(txid)
         self.mine_payment(txid)
 
 
