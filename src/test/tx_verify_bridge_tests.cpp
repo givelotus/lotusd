@@ -15,6 +15,9 @@
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/node_profile.h>
+#include <lotus_v2/transaction.h>
 #include <node/miner.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
@@ -221,6 +224,64 @@ BOOST_AUTO_TEST_CASE(only_regtest_accepts_legacy_versions) {
             }
         }
     }
+}
+
+// A spendable native output holds at least the dust limit. A burn output may
+// hold nothing and a token output is priced by the token burn, which is
+// twice the same constant.
+BOOST_AUTO_TEST_CASE(native_output_minimum) {
+    const lotus::v2::MonetaryProfile &launch =
+        lotus::v2::MonetaryProfileFor(lotus::v2::MonetaryNetwork::Mainnet);
+    BOOST_CHECK_EQUAL(lotus::v2::NativeOutputMinimum(launch), 546U);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 1) == 1092);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 3) == 3 * 1092);
+
+    const uint64_t minimum =
+        lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile());
+    BOOST_REQUIRE_GT(minimum, 1U);
+    const Consensus::Params &params = Params().GetConsensus();
+    const auto reason = [&](uint8_t flags, uint64_t value) {
+        lotus::v2::Transaction tx;
+        lotus::v2::Input input;
+        input.prev_txid.fill(0x11);
+        input.sequence = CTxIn::SEQUENCE_FINAL;
+        input.flags = 1;
+        input.witnesses.push_back({{0x51}, {}, {}});
+        tx.inputs.push_back(input);
+        lotus::v2::Output output;
+        output.flags = flags;
+        output.value = value;
+        output.branches.push_back(lotus::v2::Hash32{});
+        output.branches[0].fill(0x33);
+        if ((flags & 0x02) == 0) {
+            output.paths.push_back({0});
+        }
+        if ((flags & 0x01) != 0) {
+            output.token_id.fill(0x44);
+        }
+        // Padding outputs keep the transaction above the minimum size.
+        lotus::v2::Output padding = output;
+        padding.flags = 0;
+        padding.value = minimum;
+        padding.token_id = {};
+        padding.paths = {{0}};
+        tx.outputs = {output, padding, padding};
+        TxValidationState state;
+        return ContextualCheckTransaction(
+                   params,
+                   CTransaction(CMutableTransaction::FromV2Transaction(tx)),
+                   state, 200, 0)
+                   ? std::string("valid")
+                   : state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(reason(0, 0), "bad-txns-vout-dust");
+    BOOST_CHECK_EQUAL(reason(0, 1), "bad-txns-vout-dust");
+    BOOST_CHECK_EQUAL(reason(0, minimum - 1), "bad-txns-vout-dust");
+    BOOST_CHECK_EQUAL(reason(0, minimum), "valid");
+    // A burn output may hold nothing.
+    BOOST_CHECK_EQUAL(reason(2, 0), "valid");
+    // A token output holds a token amount, not native value.
+    BOOST_CHECK_EQUAL(reason(1, 1), "valid");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_coinbase_bip34_height) {
