@@ -36,8 +36,6 @@ private:
     Amount m_total_unspendables_bip30{Amount::zero()};
     Amount m_total_unspendables_scripts{Amount::zero()};
     Amount m_total_unspendables_unclaimed_rewards{Amount::zero()};
-    Amount m_total_unspendables_expired{Amount::zero()};
-    Amount m_total_cleaning_bounty{Amount::zero()};
 
     void StoreStats(const CBlockIndex *pindex);
 
