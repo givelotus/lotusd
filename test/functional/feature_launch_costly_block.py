@@ -15,12 +15,16 @@ had each paid the relay fee could together owe more than the coinbase could
 give, so no valid coinbase existed and every block template failed.
 
 This test fills the mempool with that set: 190 transactions of 16 inputs,
-each input running a script of two nested 256-round loops. It checks that
-- the node mines them all in one block;
+each input running a script of two nested 256-round loops. One block's
+scripts may be charged at most 2 cost units per byte of the largest block,
+64,000,000 at 32 MB, and four of these transactions come to that. It checks
+that
+- a block template holds the four that fit, never more;
 - getblocktemplate offers them to an external miner with the same claim;
-- the coinbase claims exactly the subsidy plus half of the fees paid;
-- a second node accepts the block;
-- mining continues afterwards.
+- each coinbase claims exactly the subsidy plus half of the fees paid in
+  its block;
+- a second node accepts every block;
+- the node mines all 190, four to a block, and mining continues afterwards.
 """
 
 import re
@@ -36,6 +40,8 @@ ATOMS = 10**6
 COIN_ATOMS = 6000 * ATOMS
 INPUTS = 16
 TRANSACTIONS = 190
+# How many of them one block's script budget has room for.
+PER_BLOCK = 4
 N256 = bytes.fromhex("00010000000000000000000000000000")
 # Two nested loops of 256 rounds.
 HEAVY = (
@@ -132,22 +138,33 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
         # the relay fee says so.
         assert_greater_than(min(sent.values()), 1000 * ATOMS)
 
-        self.log.info("A template holds them and its coinbase claims half the fees")
+        self.log.info("A template holds what the script budget has room for")
         self.connect_nodes(0, 1)
         self.sync_blocks()
         template = node.getblocktemplate()
-        assert_equal(len(template["transactions"]), TRANSACTIONS)
+        assert_equal(len(template["transactions"]), PER_BLOCK)
 
-        mined = self.mine(1)[0]
-        block = node.getblock(mined)
-        assert_equal(block["nTx"], TRANSACTIONS + 1)
-        assert_equal(sorted(block["tx"][1:]), sorted(sent))
+        self.log.info("Each block claims half the fees of the transactions in it")
+        left = dict(sent)
+        first = True
+        while left:
+            mined = self.mine(1)[0]
+            block = node.getblock(mined)
+            assert_equal(block["nTx"], min(PER_BLOCK, len(left)) + 1)
+            fees = sum(left.pop(txid) for txid in block["tx"][1:])
+            subsidy, claim = self.subsidy_and_claim(mined)
+            assert_equal(claim, subsidy + fees // 2)
+            if first:
+                # The template offered to an external miner named the same
+                # transactions and the same claim.
+                assert_equal(
+                    sorted(tx["txid"] for tx in template["transactions"]),
+                    sorted(block["tx"][1:]),
+                )
+                assert_equal(template["coinbasevalue"], claim)
+                first = False
+            assert_equal(other.getbestblockhash(), mined)
         assert_equal(node.getrawmempool(), [])
-        subsidy, claim = self.subsidy_and_claim(mined)
-        assert_equal(claim, subsidy + sum(sent.values()) // 2)
-        # The template offered to an external miner names the same claim.
-        assert_equal(template["coinbasevalue"], claim)
-        assert_equal(other.getbestblockhash(), mined)
 
         self.log.info("Mining continues")
         after = self.mine(2)[-1]
