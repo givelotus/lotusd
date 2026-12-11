@@ -2144,9 +2144,10 @@ void AuthenticatedFieldSizeHints() {
     std::string derive_error;
     CHECK(DeriveFieldSizes(ctx, derived, derive_error));
     CHECK(derived[0xe7] == std::vector<size_t>{output_bytes});
-    CHECK(derived[0xdc] == std::vector<size_t>{coin_bytes});
     CHECK(derived[0xe6] == std::vector<size_t>{2});
-    CHECK(derived[0xdb] == std::vector<size_t>{2});
+    // A spent coin's fields are never derived: a script is charged before
+    // its coin is looked up.
+    CHECK(!derived.count(0xdc) && !derived.count(0xdb));
     CHECK(output_bytes < PROFILE.max_element_bytes);
     CHECK(output_bytes < VM_HARD_ELEMENT_BYTES);
     const auto none = charge({});
@@ -2223,9 +2224,33 @@ void AuthenticatedFieldSizeHints() {
     VmExecutionContext mint_ctx{with_mint, tx_profile, chain, with_resolved,
                                 0,         0,          std::nullopt};
     CHECK(DeriveFieldSizes(mint_ctx, derived, derive_error));
-    CHECK(derived[0xdc].size() == 2);
-    CHECK(derived[0xdc][0] == coin_bytes);
-    CHECK(derived[0xdc][1] == 0);
+    CHECK(!derived.count(0xdc) && !derived.count(0xdb));
+    // UTXOOUTPUT and UTXOPATH are charged at the element limit with the coin
+    // in hand, exactly as without it, and a hint can still lower them.
+    {
+        auto &coin_read = tx.inputs[0].witnesses[0];
+        const auto saved = coin_read;
+        for (const char *script : {"00dc75", "0000db75"}) {
+            coin_read.script = Hex(script);
+            coin_read.arguments.clear();
+            resolved[0]->branches[0] = BranchLeaf(coin_read.script);
+            const auto with_coin = charge({});
+            const auto without =
+                EvaluateVmCharged(coin_read.script, {}, PROFILE,
+                                  IllustrativeCost());
+            CHECK(with_coin.charged && without.charged);
+            CHECK(with_coin.accounting_cost == without.accounting_cost);
+        }
+        coin_read.script = Hex("00dc75");
+        resolved[0]->branches[0] = BranchLeaf(coin_read.script);
+        std::vector<uint8_t> coin_encoded;
+        CHECK(EncodeOutput(*resolved[0], coin_encoded, error));
+        const auto hinted = charge({{0xdc, {coin_encoded.size()}}});
+        CHECK(hinted.charged &&
+              hinted.accounting_cost < charge({}).accounting_cost);
+        coin_read = saved;
+        resolved[0]->branches[0] = BranchLeaf(coin_read.script);
+    }
     // Context-free charging keeps the earlier explicit-hint behavior.
     auto schedule = IllustrativeCost();
     schedule.field_sizes = {{0xe7, {1}}};
