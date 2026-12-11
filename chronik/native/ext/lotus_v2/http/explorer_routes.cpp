@@ -1643,6 +1643,7 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
 
 HttpResponse StatusRoute(const V2HttpState &s,
                          const std::optional<AuthoritativeState> &stamp,
+                         const std::optional<RelayFeeRate> &fee_rate,
                          SharedV2Db &db, WireFormat format) {
     const Binding binding = db.db.GetBinding();
     std::optional<Anchor> indexed;
@@ -1714,6 +1715,12 @@ HttpResponse StatusRoute(const V2HttpState &s,
     lims->set_wire_chunk_bytes(32768);
     lims->set_examined_records(1024);
     lims->set_key_reads(4096);
+    // Absent when the node cannot price.
+    if (fee_rate) {
+        auto *rate = resp.mutable_fee_rate();
+        rate->set_atoms_per_kcu(fee_rate->atoms_per_kcu);
+        rate->set_height(fee_rate->height);
+    }
 
     HttpResponse result = Response(200, resp, format);
     return Observe(s) == stamp ? std::move(result)
@@ -1755,6 +1762,12 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
         return Failure(Unavailable(), nullptr, format);
     }
     const V2HttpState &s = *state;
+    // The node prices under its own lock, so ask before taking the
+    // database's.
+    std::optional<RelayFeeRate> fee_rate;
+    if (path == "/status" && s.fee_rate) {
+        fee_rate = s.fee_rate();
+    }
     const std::optional<AuthoritativeState> observed = Observe(s);
     std::unique_lock<std::mutex> lock(s.db->mutex, std::try_to_lock);
     if (!lock) {
@@ -1764,7 +1777,7 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
         if (!params.empty() || !req.body.empty()) {
             return Failure(Invalid(), nullptr, format);
         }
-        return StatusRoute(s, observed, *s.db, format);
+        return StatusRoute(s, observed, fee_rate, *s.db, format);
     }
     const auto index_error = [&] {
         return s.index_error && s.index_error->load();

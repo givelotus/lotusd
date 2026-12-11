@@ -91,8 +91,9 @@ HttpResponse JsonResponse(int status, std::string body, bool no_store) {
 
 } // namespace detail
 
-V2HttpState MakeV2HttpState(const V2Service &service,
-                            query_branches::Sha256Fn sha256) {
+V2HttpState MakeV2HttpState(
+    const V2Service &service, query_branches::Sha256Fn sha256,
+    std::function<std::optional<RelayFeeRate>()> fee_rate) {
     V2HttpState state;
     state.index_error = service.IndexError();
     state.service_epoch = service.ServiceEpoch();
@@ -100,6 +101,7 @@ V2HttpState MakeV2HttpState(const V2Service &service,
     std::shared_ptr<Authority> authority = service.GetAuthority();
     state.node_anchor = [authority] { return authority->Observe(); };
     state.sha256 = std::move(sha256);
+    state.fee_rate = std::move(fee_rate);
     return state;
 }
 

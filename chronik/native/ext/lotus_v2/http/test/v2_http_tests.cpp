@@ -161,6 +161,60 @@ BOOST_AUTO_TEST_CASE(actual_db_output_paging_spends_reorg_and_stale_cursor) {
              .ready());
 }
 
+// GET /status carries the node's relay fee rate in field 11, and leaves the
+// field out when the node cannot price.
+BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    // No source of a rate: absent.
+    {
+        const HttpResponse resp = Call(r, "GET", "/status");
+        BOOST_REQUIRE_EQUAL(resp.status, 200);
+        BOOST_CHECK(
+            !DecodeProto<proto::LotusStatusResponse>(resp).has_fee_rate());
+        const HttpResponse json =
+            Call(r, "GET", "/status", {}, {{"Accept", "application/json"}});
+        const std::string text(json.body.begin(), json.body.end());
+        BOOST_CHECK(text.find("fee_rate") == std::string::npos);
+    }
+    // A node that cannot price just now: absent.
+    f.state->fee_rate = []() -> std::optional<RelayFeeRate> {
+        return std::nullopt;
+    };
+    BOOST_CHECK(
+        !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+             .has_fee_rate());
+    // A rate: both fields, on the wire as field 11 and in Proto3 JSON.
+    f.state->fee_rate = []() -> std::optional<RelayFeeRate> {
+        return RelayFeeRate{7190, 115};
+    };
+    const HttpResponse resp = Call(r, "GET", "/status");
+    BOOST_REQUIRE_EQUAL(resp.status, 200);
+    const auto status = DecodeProto<proto::LotusStatusResponse>(resp);
+    BOOST_REQUIRE(status.has_fee_rate());
+    BOOST_CHECK_EQUAL(status.fee_rate().atoms_per_kcu(), 7190u);
+    BOOST_CHECK_EQUAL(status.fee_rate().height(), 115u);
+    BOOST_CHECK(status.ready());
+    BOOST_CHECK_EQUAL(
+        proto::LotusStatusResponse::descriptor()
+            ->FindFieldByName("fee_rate")
+            ->number(),
+        11);
+    BOOST_CHECK_EQUAL(proto::LotusFeeRate::descriptor()
+                          ->FindFieldByName("atoms_per_kcu")
+                          ->number(),
+                      1);
+    BOOST_CHECK_EQUAL(
+        proto::LotusFeeRate::descriptor()->FindFieldByName("height")->number(),
+        2);
+    const HttpResponse jresp =
+        Call(r, "GET", "/status", {}, {{"Accept", "application/json"}});
+    BOOST_REQUIRE_EQUAL(jresp.status, 200);
+    const JsonNode jv = Value(jresp);
+    BOOST_CHECK_EQUAL(Str(At(jv, "fee_rate", "atoms_per_kcu")), "7190");
+    BOOST_CHECK_EQUAL(Str(At(jv, "fee_rate", "height")), "115");
+}
+
 BOOST_AUTO_TEST_CASE(content_negotiation_protobuf_default_and_proto3_json) {
     Fixture f;
     const Router r = f.MakeRouter();
