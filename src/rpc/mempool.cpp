@@ -410,8 +410,13 @@ static RPCHelpMan testmempoolaccept() {
                     const int64_t virtual_size = tx_result.m_vsize.value();
                     const Amount max_raw_tx_fee =
                         max_raw_tx_fee_rate.GetFee(virtual_size);
-                    if (!indexed_fee_cap && max_raw_tx_fee != Amount::zero() &&
-                        fee > max_raw_tx_fee) {
+                    // A maximum the caller named, or the fixed default where
+                    // no fee is indexed; the indexed cap was applied inside
+                    // admission, by the same function.
+                    if (!indexed_fee_cap &&
+                        ExceedsMaxAdmissionFee(
+                            MempoolAdmissionLimits{max_raw_tx_fee, false, 0},
+                            fee, std::nullopt)) {
                         result_inner.pushKV("allowed", false);
                         result_inner.pushKV("reject-reason",
                                             "max-fee-exceeded");
