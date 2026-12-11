@@ -15,7 +15,7 @@ import http.client
 import time
 
 from test_framework.messages import MSG_BLOCK, CInv, msg_getdata, msg_ping
-from test_framework.p2p import P2PInterface
+from test_framework.p2p import MESSAGE_HEADER_SIZE, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, rpc_port
 from test_framework.wallet import MiniWallet
@@ -121,7 +121,7 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
                     break
         self.log.info("Every peer received the identical block")
         for raw in received:
-            assert_equal(raw[24:], raw_block)
+            assert_equal(raw[MESSAGE_HEADER_SIZE:], raw_block)
             assert_equal(raw, received[0])
         tcp.wait_until(lambda: blockhash in tcp.blocks)
         assert_equal(tcp.blocks[blockhash], raw_block.hex())
