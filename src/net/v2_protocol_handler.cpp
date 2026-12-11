@@ -1143,11 +1143,8 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         std::vector<CTransactionRef> resolved{
             m_relay_epochs->ResolveRelayShortIds(pfrom.GetId(), req.context_id,
                                                  req.short_ids)};
-        if (!resolved.empty()) {
-            ShortTxResponse resp;
-            resp.scope = req.scope;
-            resp.context_id = req.context_id;
-            resp.txs = std::move(resolved);
+        for (const ShortTxResponse &resp : SplitShortTxReply(
+                 req.scope, req.context_id, std::move(resolved))) {
             m_connman.PushMessage(&pfrom,
                                   NetMsg::Make(NetMsgType::SHORTTX, resp));
         }
@@ -1174,13 +1171,47 @@ void V2PeerProtocolHandler::HandleGetShortTx(
 
     std::vector<CTransactionRef> resolved = ResolveShortIds(
         scope, req.context_id, req.salt_k0, req.salt_k1, req.short_ids);
-    if (!resolved.empty()) {
-        ShortTxResponse resp;
-        resp.scope = req.scope;
-        resp.context_id = req.context_id;
-        resp.txs = std::move(resolved);
+    for (const ShortTxResponse &resp :
+         SplitShortTxReply(req.scope, req.context_id, std::move(resolved))) {
         m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::SHORTTX, resp));
     }
+}
+
+std::vector<ShortTxResponse> SplitShortTxReply(uint8_t scope,
+                                               const uint256 &context_id,
+                                               std::vector<CTransactionRef> txs) {
+    ShortTxResponse resp;
+    resp.scope = scope;
+    resp.context_id = context_id;
+    // An empty reply, with room for the widest transaction count.
+    const uint64_t fixed{::GetSerializeSize(resp) +
+                         GetSizeOfCompactSize(ShortTxResponse::MAX_TXS) - 1};
+    std::vector<ShortTxResponse> replies;
+    uint64_t size{fixed};
+    ShortTxResponse one;
+    const uint64_t empty{::GetSerializeSize(one)};
+    for (CTransactionRef &tx : txs) {
+        // The transaction's bytes as the reply encodes it.
+        one.txs.assign(1, tx);
+        const uint64_t bytes{::GetSerializeSize(one) - empty};
+        if (fixed + bytes > MAX_PROTOCOL_MESSAGE_LENGTH) {
+            continue;
+        }
+        if (resp.txs.size() == ShortTxResponse::MAX_TXS ||
+            size + bytes > MAX_PROTOCOL_MESSAGE_LENGTH) {
+            replies.push_back(std::move(resp));
+            resp = ShortTxResponse{};
+            resp.scope = scope;
+            resp.context_id = context_id;
+            size = fixed;
+        }
+        resp.txs.push_back(std::move(tx));
+        size += bytes;
+    }
+    if (!resp.txs.empty()) {
+        replies.push_back(std::move(resp));
+    }
+    return replies;
 }
 
 ShortTxResponse DecodeShortTxResponse(DataStream &stream) {
