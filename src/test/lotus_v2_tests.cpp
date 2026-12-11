@@ -2457,19 +2457,25 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
     BOOST_CHECK_EQUAL(lotus::v2::ComputeTxFeePerSpendableOutput(1000000ULL, 0),
                       0ULL);
 
-    // Zero fee gets the minimum (131,400 blocks here); each atom of fee share adds a block
-    BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(false, 0),
+    // Zero fee gets the minimum (131,400 blocks here); at the flat rate each
+    // atom of fee share adds a block
+    const auto lifespan_blocks = [](bool coinbase, uint64_t fee_per_output) {
+        return lotus::v2::ComputeUtxoLifespanBlocks(
+            kWorked, coinbase, fee_per_output,
+            lotus::v2::FlatRentRate(kWorked));
+    };
+    BOOST_CHECK_EQUAL(lifespan_blocks(false, 0),
                       131400ULL);
-    BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(false, 50000),
+    BOOST_CHECK_EQUAL(lifespan_blocks(false, 50000),
                       181400ULL);
     // Proportional fee extension: 131,400 + 1,000,000 = 1,131,400 blocks
-    BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(false, 1000000),
+    BOOST_CHECK_EQUAL(lifespan_blocks(false, 1000000),
                       1131400ULL);
     // Large fee clamps to 80 years (21,024,000 blocks)
-    BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(false, 50000000),
+    BOOST_CHECK_EQUAL(lifespan_blocks(false, 50000000),
                       21024000ULL);
     // Coinbase outputs always receive 80-year maximum lifespan
-    BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(true, 0),
+    BOOST_CHECK_EQUAL(lifespan_blocks(true, 0),
                       21024000ULL);
 
     BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoExpirationHeight(100, false, 0),
