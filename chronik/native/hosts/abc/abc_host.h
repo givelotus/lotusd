@@ -66,6 +66,7 @@ public:
     std::optional<FeeRateInfo> MempoolFeeRate(const TxId &) const override;
     int64_t EstimateFeeRateSatsPerKb() const override;
     int64_t MinRelayFeeRateSatsPerKb() const override;
+    std::optional<IndexedFeeRate> GetIndexedFeeRate() const override;
     std::optional<bool> IsFinalizedPreConsensus(const TxId &) const override;
     void SyncWithIndexer() const override;
 
