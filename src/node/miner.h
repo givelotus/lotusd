@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class CBlockIndex;
 class CChainParams;
@@ -78,6 +79,47 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script);
 
 /** Pad the coinbase input so that the transaction is MIN_TX_SIZE bytes. */
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase);
+
+/** Who a coinbase pays besides its miner. */
+struct CoinbasePayees {
+    //! The staking reward winner, named by its payout script. Without an
+    //! Avalanche quorum and a winner there is none and the miner keeps the
+    //! staker's share.
+    std::optional<CScript> staking;
+    //! The treasury slate (GetTreasurySlate): the one stakers voted, or the
+    //! network's default. Empty when the treasury is not activated.
+    std::vector<CTxOut> treasurySlate;
+};
+
+/** The payees of the block built on prev_block. */
+CoinbasePayees GetCoinbasePayees(const avalanche::Processor *avalanche,
+                                 const Consensus::Params &params,
+                                 const BlockHash &prev_block);
+
+/** What each party gets of a coinbase's claim. */
+struct CoinbaseShares {
+    Amount miner{Amount::zero()};
+    Amount staking{Amount::zero()};
+    std::vector<CTxOut> treasury;
+};
+
+/**
+ * How a coinbase claiming `claim` is split: a quarter to the staking reward
+ * winner, a quarter to the treasury slate and the rest to the miner. A share
+ * too small for an output to carry stays with the miner.
+ */
+CoinbaseShares SplitCoinbaseClaim(const CoinbasePayees &payees, Amount claim);
+
+/**
+ * Set the coinbase's outputs to pay `shares`: the miner through miner_payout
+ * first, then the staker, then the treasury. Each payee gets the output of
+ * the coinbase's own kind for its script. A version 7 miner's share that is
+ * below the dust limit is not claimed.
+ */
+void PayCoinbaseShares(CMutableTransaction &coinbase,
+                       const CTxOut &miner_payout,
+                       const CoinbasePayees &payees,
+                       const CoinbaseShares &shares);
 
 struct CBlockTemplateEntry {
     CTransactionRef tx;
