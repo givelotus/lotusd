@@ -50,6 +50,14 @@ class V2Service;
 
 namespace chronik::native::lotus_v2::http {
 
+/** Relay fee rate for a transaction entering the next block. */
+struct RelayFeeRate {
+    /** Atoms per 1,000 cost units. */
+    uint64_t atoms_per_kcu = 0;
+    /** Height of the tip the rate was computed on. */
+    uint64_t height = 0;
+};
+
 /** Confirmed-index HTTP state shared across requests. */
 struct V2HttpState {
     /** Operational transition failure; cleared only by successful indexing. */
@@ -62,11 +70,17 @@ struct V2HttpState {
     std::function<AuthoritativeState()> node_anchor;
     /** Host SHA-256 (branch filter and explorer cursor digests). */
     query_branches::Sha256Fn sha256;
+    /**
+     * The node's current relay fee rate, for GET /status; empty, or a nullopt
+     * answer, when the node cannot price. Called without the database lock.
+     */
+    std::function<std::optional<RelayFeeRate>()> fee_rate;
 };
 
 /** The state of an open service. */
-V2HttpState MakeV2HttpState(const V2Service &service,
-                            query_branches::Sha256Fn sha256);
+V2HttpState MakeV2HttpState(
+    const V2Service &service, query_branches::Sha256Fn sha256,
+    std::function<std::optional<RelayFeeRate>()> fee_rate = {});
 
 /**
  * Current state per request; nullopt while the service is closed, which
