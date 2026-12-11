@@ -7598,10 +7598,22 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                               error.what());
         }
     }
-    // A null root means this node has lost its record of the parent's history
-    // frontier. That's a local fault, so the block must not be marked invalid.
+    // A null root means this node does not have the state of the parent
+    // block: it is older than the states the node keeps. That is a limit of
+    // this node, not a fault of the block, and the node cannot extend a
+    // block whose state it does not have.
     if (expectedStateRoot.IsNull()) {
-        return state.Error("Parent header history frontier is unavailable");
+        return FatalError(
+            m_chainman.GetNotifications(), state,
+            strprintf("The UTXO tree state of block %s (height %d) is not "
+                      "stored, so block %s cannot be connected to it. The "
+                      "block chain is being reorganised deeper than the %d "
+                      "block states this node keeps. Restart the node: it "
+                      "then derives the missing states from the blocks on "
+                      "disk.",
+                      hashPrevBlock.ToString(), pindex->nHeight - 1,
+                      pindex->GetBlockHash().ToString(),
+                      BLOCK_STATE_RETENTION));
     }
     const bool requireStateRoot =
         !block.hashStateRoot.IsNull() ||
