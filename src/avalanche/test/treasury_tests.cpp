@@ -8,6 +8,7 @@
 #include <avalanche/peermanager.h>
 #include <avalanche/processor.h>
 #include <avalanche/test/util.h>
+#include <cashaddrenc.h>
 #include <chainparams.h>
 #include <common/args.h>
 #include <config.h>
@@ -477,11 +478,25 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
     }
 
     // 3. Overriding built-in default with -avalanchetreasuryaddress (single
-    // address and multi-output weighted split, both CashAddr and hex script).
+    // address and multi-output weighted split, both address and hex script).
     {
-        // Single CashAddr override (default weight 100)
+        // Only an address of this network names a payee: another chain's
+        // prefix is refused.
+        const CashAddrContent payee{SCRIPT_TYPE,
+                                    std::vector<uint8_t>(20, 0x5a)};
+        std::vector<std::pair<CScript, uint32_t>> foreign;
+        for (const char *prefix : {"ecash", "bitcoincash", "ectest"}) {
+            const std::string other = EncodeCashAddr(prefix, payee);
+            BOOST_CHECK(!ParseTreasuryAddressArgs({other}, foreign));
+            BOOST_CHECK(foreign.empty());
+            // Nor does the bare payload of such an address.
+            BOOST_CHECK(!ParseTreasuryAddressArgs(
+                {other.substr(other.find(':') + 1)}, foreign));
+        }
+
+        // Single address override (default weight 100)
         const std::string cashAddr1 =
-            "ecash:prfhcnyqnl5cgrnmlfmms675w93ld7mvvqd0y8lz07";
+            EncodeCashAddr(Params().CashAddrPrefix(), payee);
         gArgs.ForceSetArg("-avalanchetreasuryaddress", cashAddr1);
 
         const auto singleTemplate = GetDefaultTreasuryTemplate(consensusParams);
