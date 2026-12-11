@@ -2178,8 +2178,7 @@ bool MempoolOverlayLayer::AddTransaction(
         return false;
     }
 
-    const uint64_t eff_cost =
-        TransactionEffectiveCost(linear_cost, GetDefaultV2MonetaryProfile());
+    const uint64_t eff_cost = linear_cost;
 
     tx_tree_.Insert(tx_id, tx_hash, tx_ref, payload_bytes);
     sum_non_cb_effective_cost_ += eff_cost;
@@ -2244,8 +2243,7 @@ size_t MempoolOverlayLayer::AddTransactionBatch(
             tx_tree_.Insert(entry.tx_id, entry.tx_hash, entry.tx_ref,
                             entry.payload_bytes);
         }
-        entry.effective_cost =
-            TransactionEffectiveCost(entry.linear_cost, GetDefaultV2MonetaryProfile());
+        entry.effective_cost = entry.linear_cost;
         sum_non_cb_effective_cost_ += entry.effective_cost;
 
         for (const auto &op : entry.spent_outpoints) {
