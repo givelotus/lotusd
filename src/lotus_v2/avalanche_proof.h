@@ -13,8 +13,8 @@ namespace lotus::v2::ava {
 struct Profile {
     Hash chain_id{}, genesis_id{}, validation_digest{};
     Amount stake_dust{::avalanche::PROOF_DUST_THRESHOLD};
-    uint32_t stake_confirmations{AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS};
-    Amount min_quorum_stake{AVALANCHE_DEFAULT_MIN_QUORUM_STAKE};
+    uint32_t stake_confirmations{2016};
+    Amount min_quorum_stake{1'000'000 * COIN};
     double min_connected_ratio{AVALANCHE_DEFAULT_MIN_QUORUM_CONNECTED_STAKE_RATIO};
     uint32_t min_avaproofs_nodes{8};
     uint64_t conflicting_proof_cooldown_seconds{AVALANCHE_DEFAULT_CONFLICTING_PROOF_COOLDOWN};
