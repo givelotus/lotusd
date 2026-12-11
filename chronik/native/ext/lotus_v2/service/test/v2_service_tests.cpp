@@ -299,7 +299,7 @@ BOOST_AUTO_TEST_CASE(exact_transport_response_and_block_boundaries) {
     V2TempDir refused("service");
     BOOST_CHECK(Fails([&] { Open(refused, TestBinding(), true, over); }));
     over = caps;
-    over.changes = uint32_t(Bounds(caps.block_bytes).Changes() + 1);
+    over.changes = Bounds(caps.block_bytes).Changes() + 1;
     V2TempDir refused_changes("service");
     BOOST_CHECK(
         Fails([&] { Open(refused_changes, TestBinding(), true, over); }));
