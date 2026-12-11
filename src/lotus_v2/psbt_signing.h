@@ -52,7 +52,6 @@ bool NativePsbtIndexedFee(const Transaction &shaped,
                           std::string &error);
 // The same with context.indexed_fee_to_pay: what to fund `shaped` with.
 bool NativePsbtIndexedFeeToPay(const Transaction &shaped,
-                               const ResolvedCoins &resolved,
                                const NativePsbtContext &context,
                                __uint128_t &fee, std::string &error);
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
