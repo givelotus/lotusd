@@ -239,12 +239,11 @@ private:
     const uint8_t *m_val_ptr{nullptr};
     size_t m_val_len{0};
     bool m_valid{false};
-    const bool m_strict;
 
     void SeekBytes(Span<const uint8_t> key);
 
 public:
-    CDBIterator(const CDBWrapper &parent, bool strict);
+    explicit CDBIterator(const CDBWrapper &parent);
     ~CDBIterator();
 
     CDBIterator(const CDBIterator &) = delete;
@@ -427,9 +426,12 @@ public:
     // Get an estimate of database memory usage (in bytes).
     size_t DynamicMemoryUsage() const;
 
-    /** A strict iterator reports MDBX errors separately from natural EOF. */
-    CDBIterator *NewIterator(bool strict = false) const {
-        return new CDBIterator(*this, strict);
+    /**
+     * An iterator ends only at the natural end of the data: a read error
+     * throws dbwrapper_error and is never taken for the end.
+     */
+    CDBIterator *NewIterator() const {
+        return new CDBIterator(*this);
     }
 
     /**
