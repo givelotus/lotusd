@@ -2918,7 +2918,6 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
             return InitError(Untranslated(
                 "-coinbaseversion must be 1, 2 or 7."));
         }
-        if (v != 7 && !chainparams.GetConsensus().allowLegacyCoinbase) {
             return InitError(Untranslated(
                 "-coinbaseversion=1 and -coinbaseversion=2 are allowed only "
                 "on regtest."));
