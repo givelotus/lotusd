@@ -322,10 +322,11 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
         // applies, and fund one at the published rate, which admission
         // accepts for the blocks that follow (GetV2IndexedFeeRate).
         const auto price = [tip](auto fee_of) {
-            return [tip, fee_of](uint64_t linear_cost,
-                                 size_t token_outputs) -> __uint128_t {
+            return [tip, fee_of](uint64_t linear_cost, size_t token_outputs,
+                                 size_t coins_spent) -> __uint128_t {
                 try {
-                    const auto fee = fee_of(linear_cost, token_outputs, tip);
+                    const auto fee =
+                        fee_of(linear_cost, token_outputs, coins_spent, tip);
                     return fee ? __uint128_t(*fee / SATOSHI) : 0;
                 } catch (const std::runtime_error &) {
                     // Unpriceable: refuse rather than sign below the floor.
@@ -334,14 +335,16 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
             };
         };
         context.indexed_fee = price(
-            [](uint64_t linear_cost, size_t token_outputs,
+            [](uint64_t linear_cost, size_t token_outputs, size_t coins_spent,
                const CBlockIndex *at) {
-                return V2IndexedRelayFee(linear_cost, token_outputs, at);
+                return V2IndexedRelayFee(linear_cost, token_outputs,
+                                         coins_spent, at);
             });
         context.indexed_fee_to_pay = price(
-            [](uint64_t linear_cost, size_t token_outputs,
+            [](uint64_t linear_cost, size_t token_outputs, size_t coins_spent,
                const CBlockIndex *at) {
-                return V2IndexedFeeToPay(linear_cost, token_outputs, at);
+                return V2IndexedFeeToPay(linear_cost, token_outputs,
+                                         coins_spent, at);
             });
         try {
             if (!GetV2IndexedFeeRate(tip)) {

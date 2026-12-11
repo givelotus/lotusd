@@ -259,10 +259,19 @@ RentRate IndexedRentPerBlock(const MonetaryProfile &,
 RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
 // The fee a transaction of cost C_tx owes at that rate:
-//   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000).
+//   2 * DUST_LIMIT * token_outputs
+//     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
+// coins_spent is the number of inputs that spend a coin; a coinbase input and
+// a mint input spend none. Each coin spent takes dust_limit off what the
+// transaction owes for its cost, never below zero, so a transaction that
+// removes coins from the set pays less. dust_limit is IndexedDustLimit of
+// the state the rate was read from; this is the only place it enters the
+// fee. The token burn is a consensus rule on the profile's fixed DUST_LIMIT
+// and is not discounted.
 MonetaryInteger IndexedRelayFee(const MonetaryProfile &,
                                 uint64_t transaction_cost,
-                                uint64_t rate_per_kcu, uint64_t token_outputs);
+                                uint64_t rate_per_kcu, uint64_t token_outputs,
+                                uint64_t coins_spent, uint64_t dust_limit);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
