@@ -46,16 +46,19 @@ class CBrokenBlock(CBlock):
         self.hashMerkleRoot = self.calc_merkle_root()
 
     def serialize(self):
-        # The last transaction's length is written in nine bytes instead of
-        # its shortest form.
+        # The largest transaction's length is written in nine bytes instead
+        # of its shortest form.
         r = b""
         r += super(CBlock, self).serialize()
         r += len(self.vtx).to_bytes(4, "little")
-        for tx in self.vtx[:-1]:
-            raw = tx.serialize()
-            r += ser_compact_size(len(raw)) + raw
-        raw = self.vtx[-1].serialize()
-        r += (255).to_bytes(1, "little") + len(raw).to_bytes(8, "little") + raw
+        raws = [tx.serialize() for tx in self.vtx]
+        largest = max(range(len(raws)), key=lambda i: len(raws[i]))
+        for i, raw in enumerate(raws):
+            if i == largest:
+                r += (255).to_bytes(1, "little") + len(raw).to_bytes(8, "little")
+            else:
+                r += ser_compact_size(len(raw))
+            r += raw
         return r
 
     def normal_serialize(self):
