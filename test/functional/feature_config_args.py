@@ -83,8 +83,8 @@ class ConfArgsTest(BitcoinTestFramework):
             # it looks at any other option.
             expected_msg=(
                 "Error: Lotus mainnet has not launched, so this node does not"
-                " start on it. Not yet set: the genesis block's time and"
-                " nonce. Use -testnet for the"
+                " start on it. Not yet set: the genesis block's nonce and"
+                " id. Use -testnet for the"
                 " public test network or -regtest for local testing."
             ),
         )
