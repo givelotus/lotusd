@@ -117,6 +117,16 @@ message LotusStatusResponse {
     LotusLimits limits = 10;
     // Absent when the node cannot price.
     optional LotusFeeRate fee_rate = 11;
+    // 12 and 13 are left for the coin lifespan and the block size limit.
+    // The two consensus amounts that follow the same index as the fee rate,
+    // for the block built on the tip fee_rate.height names. Present when
+    // fee_rate is.
+    // Dust limit: the least a spendable native output of that block may
+    // hold, in atoms.
+    optional uint64 dust_limit_atoms = 14;
+    // Rent: atoms a coin pays for each block of lifespan beyond the
+    // minimum, times 2^32, as a decimal integer.
+    optional string rent_atoms_per_block_q32 = 15;
 }
 
 // Canonical transaction location in a confirmed block.

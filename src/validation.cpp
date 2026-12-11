@@ -4579,6 +4579,9 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     rates.height = tip->nHeight;
     rates.atoms_per_kcu = V2BlockIndexedFeeRate(*tip);
     rates.accepted_atoms_per_kcu = rates.atoms_per_kcu;
+    rates.dust_limit_atoms =
+        V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    rates.rent = V2RentRateAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
     const CBlockIndex *index = tip->pprev;
     for (int i = 1; i < V2_INDEXED_FEE_WINDOW && index != nullptr;
          ++i, index = index->pprev) {
