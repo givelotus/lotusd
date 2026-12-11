@@ -1155,6 +1155,8 @@ namespace {
         size_t steps = 0;
         VmCostUnits executed_cost = 0;
         bool tracking_step = false;
+        // The signature algorithm CHECKDATASIG ran with, which sets its price.
+        std::optional<Int> step_selector;
         std::vector<size_t> step_operands;
         std::vector<size_t> step_results;
 
@@ -1343,6 +1345,7 @@ namespace {
                 }
                 step_operands.clear();
                 step_results.clear();
+                step_selector.reset();
                 tracking_step = true;
                 if (op >= 1 && op <= 0x4c) {
                     Push(ins.data);
@@ -1877,6 +1880,7 @@ namespace {
                         const auto signature = Pop();
                         if (algorithm < 0 || algorithm > 3)
                             throw VmFailure("CHECKDATASIG algorithm");
+                        step_selector = algorithm;
                         if (message.size() != 32)
                             throw VmFailure("CHECKDATASIG message width");
                         if (simulation && simulation->AssumeSignatures() &&
@@ -2659,7 +2663,7 @@ namespace {
                 }
                 tracking_step = false;
                 Charge(OpCost(op, step_operands, step_results, cost_profile,
-                              false));
+                              false, step_selector));
             }
             return 0;
         }
@@ -2878,13 +2882,6 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
                     field_maxima_[op] = maximum;
                 }
             }
-            // INPUTWITNESSARG (df) can return any witness argument.
-            size_t max_argument = 0;
-            for (const Input &input : tx_.inputs)
-                for (const BranchWitness &witness : input.witnesses)
-                    for (const VmBytes &argument : witness.arguments)
-                        max_argument = std::max(max_argument, argument.size());
-            field_maxima_[0xdf] = max_argument;
         } catch (const VmFailure &failure) {
             error = failure.what();
             return failure.status == VmStatus::Unsupported
