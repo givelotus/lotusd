@@ -300,8 +300,7 @@ void SubmitRpcAdmission(const NodeContext &node, CTransactionRef tx,
     AssertLockNotHeld(cs_main);
     assert(node.chainman && node.mempool && node.peerman);
     const auto notification = std::make_shared<util::CompletionSignal>();
-    const MempoolAdmissionLimits limits{max_tx_fee, true,
-                                        max_indexed_fee_multiple};
+    const MempoolAdmissionLimits limits{max_tx_fee, max_indexed_fee_multiple};
     std::optional<PrecomputedAdmissionChecks> prepared;
     if (node.args && node.args->GetBoolArg("-parallelmempool", DEFAULT_PARALLEL_MEMPOOL)) {
         prepared = PrecomputeMempoolAdmission(
@@ -335,7 +334,7 @@ void SubmitRpcAdmission(const NodeContext &node, CTransactionRef tx,
 TransactionError
 BroadcastTransaction(const NodeContext &node, const CTransactionRef tx,
                      std::string &err_string, const Amount max_tx_fee,
-                     bool relay, bool wait_callback, bool rpc_fee_hysteresis,
+                     bool relay, bool wait_callback,
                      bool use_rpc_admission_queue,
                      uint32_t max_indexed_fee_multiple) {
     // BroadcastTransaction can be called by either sendrawtransaction RPC or
@@ -351,8 +350,7 @@ BroadcastTransaction(const NodeContext &node, const CTransactionRef tx,
     const auto promise =
         wait_callback ? std::make_shared<util::CompletionSignal>() : nullptr;
     TxId txid = tx->GetId();
-    const MempoolAdmissionLimits limits{max_tx_fee, rpc_fee_hysteresis,
-                                        max_indexed_fee_multiple};
+    const MempoolAdmissionLimits limits{max_tx_fee, max_indexed_fee_multiple};
     std::optional<PrecomputedAdmissionChecks> precomputed;
     if (wait_callback && node.args &&
         node.args->GetBoolArg("-parallelmempool", DEFAULT_PARALLEL_MEMPOOL)) {
