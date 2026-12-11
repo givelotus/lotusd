@@ -189,6 +189,8 @@ public:
         // quarter to the treasury.
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
+        consensus.avalancheStakeDust = 100'000 * COIN;
+        consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
         // UNSET: mainnet's fund address (SetDefaultFundPayee), the default
         // destination of the treasury and of the pool fee.
         m_unset_launch_constants.push_back(
@@ -300,6 +302,8 @@ public:
         // winner and a quarter to the treasury.
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
+        consensus.avalancheStakeDust = 100'000 * COIN;
+        consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
         SetDefaultFundPayee(consensus, KeyPayee(TESTNET_FUND_KEY));
 
         // The best chain should have at least this much work.
@@ -397,6 +401,8 @@ public:
         // one-output coinbases. Tests of the split turn both on.
         consensus.enableStakingRewards = false;
         consensus.enableTreasury = false;
+        consensus.avalancheStakeDust = 10'000 * COIN;
+        consensus.avalancheMinQuorumStake = 1'000'000 * COIN;
         SetDefaultFundPayee(consensus, KeyPayee(REGTEST_FUND_KEY));
 
         // The best chain should have at least this much work.

@@ -2168,8 +2168,14 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumstake",
         strprintf(
-            "Minimum amount of known stake for a usable quorum (default: %s)",
-            FormatMoney(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE)),
+            "Minimum amount of known stake for a usable quorum (default: %s, "
+            "testnet: %s, regtest: %s)",
+            FormatMoney(
+                defaultChainParams->GetConsensus().avalancheMinQuorumStake),
+            FormatMoney(
+                testnetChainParams->GetConsensus().avalancheMinQuorumStake),
+            FormatMoney(
+                regtestChainParams->GetConsensus().avalancheMinQuorumStake)),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avaminquorumconnectedstakeratio",
@@ -2253,8 +2259,14 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::HIDDEN);
     argsman.AddArg("-avaproofstakeutxodustthreshold",
                    strprintf("Minimum value each stake utxo must have to be "
-                             "considered valid (default: %s)",
-                             avalanche::PROOF_DUST_THRESHOLD),
+                             "considered valid (default: %s, testnet: %s, "
+                             "regtest: %s)",
+                             FormatMoney(defaultChainParams->GetConsensus()
+                                             .avalancheStakeDust),
+                             FormatMoney(testnetChainParams->GetConsensus()
+                                             .avalancheStakeDust),
+                             FormatMoney(regtestChainParams->GetConsensus()
+                                             .avalancheStakeDust)),
                    ArgsManager::ALLOW_ANY, OptionsCategory::HIDDEN);
     argsman.AddArg("-avamasterkey",
                    "Master key associated with the proof. If a proof is "
@@ -2972,7 +2984,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         }
 
         if (!chainparams.IsTestChain() &&
-            amount != avalanche::PROOF_DUST_THRESHOLD) {
+            amount != chainparams.GetConsensus().avalancheStakeDust) {
             return InitError(_("Avalanche stake UTXO dust threshold can "
                                "only be set on test chains."));
         }

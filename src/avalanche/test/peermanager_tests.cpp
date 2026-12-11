@@ -136,8 +136,6 @@ namespace {
                         const CKey &key,
                         const Amount amount = PROOF_DUST_THRESHOLD,
                         uint32_t height = 100, bool is_coinbase = false) {
-        CScript script = GetScriptForDestination(PKHash(key.GetPubKey()));
-
         LOCK(cs_main);
         CCoinsViewCache &coins = chainstate.CoinsTip();
         coins.AddCoin(outpoint,
@@ -476,7 +474,7 @@ BOOST_AUTO_TEST_CASE(remove_peer) {
                                DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
     }
 
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 40000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 4 * MIN_VALID_PROOF_SCORE);
     BOOST_CHECK_EQUAL(pm.getFragmentation(), 0);
 
     for (int i = 0; i < 100; i++) {
@@ -487,13 +485,13 @@ BOOST_AUTO_TEST_CASE(remove_peer) {
 
     // Remove one peer, it nevers show up now.
     BOOST_CHECK(pm.removePeer(peerids[2]));
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 40000);
-    BOOST_CHECK_EQUAL(pm.getFragmentation(), 10000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 4 * MIN_VALID_PROOF_SCORE);
+    BOOST_CHECK_EQUAL(pm.getFragmentation(), MIN_VALID_PROOF_SCORE);
 
     // Make sure we compact to never get NO_PEER.
-    BOOST_CHECK_EQUAL(pm.compact(), 10000);
+    BOOST_CHECK_EQUAL(pm.compact(), MIN_VALID_PROOF_SCORE);
     BOOST_CHECK(pm.verify());
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 30000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 3 * MIN_VALID_PROOF_SCORE);
     BOOST_CHECK_EQUAL(pm.getFragmentation(), 0);
 
     for (int i = 0; i < 100; i++) {
@@ -509,22 +507,22 @@ BOOST_AUTO_TEST_CASE(remove_peer) {
                                DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
     }
 
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 70000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 7 * MIN_VALID_PROOF_SCORE);
     BOOST_CHECK_EQUAL(pm.getFragmentation(), 0);
 
     BOOST_CHECK(pm.removePeer(peerids[0]));
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 70000);
-    BOOST_CHECK_EQUAL(pm.getFragmentation(), 10000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 7 * MIN_VALID_PROOF_SCORE);
+    BOOST_CHECK_EQUAL(pm.getFragmentation(), MIN_VALID_PROOF_SCORE);
 
     // Removing the last entry do not increase fragmentation.
     BOOST_CHECK(pm.removePeer(peerids[7]));
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 60000);
-    BOOST_CHECK_EQUAL(pm.getFragmentation(), 10000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 6 * MIN_VALID_PROOF_SCORE);
+    BOOST_CHECK_EQUAL(pm.getFragmentation(), MIN_VALID_PROOF_SCORE);
 
     // Make sure we compact to never get NO_PEER.
-    BOOST_CHECK_EQUAL(pm.compact(), 10000);
+    BOOST_CHECK_EQUAL(pm.compact(), MIN_VALID_PROOF_SCORE);
     BOOST_CHECK(pm.verify());
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 50000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 5 * MIN_VALID_PROOF_SCORE);
     BOOST_CHECK_EQUAL(pm.getFragmentation(), 0);
 
     for (int i = 0; i < 100; i++) {
@@ -559,14 +557,14 @@ BOOST_AUTO_TEST_CASE(compact_slots) {
         pm.removePeer(p);
     }
 
-    BOOST_CHECK_EQUAL(pm.getSlotCount(), 30000);
-    BOOST_CHECK_EQUAL(pm.getFragmentation(), 30000);
+    BOOST_CHECK_EQUAL(pm.getSlotCount(), 3 * MIN_VALID_PROOF_SCORE);
+    BOOST_CHECK_EQUAL(pm.getFragmentation(), 3 * MIN_VALID_PROOF_SCORE);
 
     for (int i = 0; i < 100; i++) {
         BOOST_CHECK_EQUAL(pm.selectPeer(), NO_PEER);
     }
 
-    BOOST_CHECK_EQUAL(pm.compact(), 30000);
+    BOOST_CHECK_EQUAL(pm.compact(), 3 * MIN_VALID_PROOF_SCORE);
     BOOST_CHECK(pm.verify());
     BOOST_CHECK_EQUAL(pm.getSlotCount(), 0);
     BOOST_CHECK_EQUAL(pm.getFragmentation(), 0);
