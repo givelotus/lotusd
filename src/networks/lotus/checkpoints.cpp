@@ -6,17 +6,13 @@
 #include <common/system.h>
 #include <util/chaintype.h>
 
-// The Lotus V2 networks have no history yet, so mainnet and testnet have no
-// checkpoints. Regtest checkpoints its genesis block.
+// The networks have no history yet, so none has a checkpoint. A genesis
+// block needs none: the chain parameters already fix it.
 static CCheckpointData mainNetCheckpointData = {.mapCheckpoints = {}};
 
 static CCheckpointData testNetCheckpointData = {.mapCheckpoints = {}};
 
-static CCheckpointData regTestCheckpointData = {
-    .mapCheckpoints = {
-        {0, *BlockHash::FromHex("5297d8c90656af6365bd4c2280f100b13b6fee2e9d9"
-                                "09cd29eb509fa3feb7605")},
-    }};
+static CCheckpointData regTestCheckpointData = {.mapCheckpoints = {}};
 
 const CCheckpointData &CheckpointData(const ChainType chain) {
     switch (chain) {
