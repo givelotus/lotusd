@@ -3610,7 +3610,7 @@ bool ExceedsAbsoluteMaxFeeHint(const MempoolAdmissionLimits &limits,
             lotus::v2::GetDefaultV2MonetaryProfile())) {
         return false;
     }
-    return limits.max_fee > Amount::zero() && fee > limits.max_fee;
+    return ExceedsMaxAdmissionFee(limits, fee, std::nullopt);
 }
 } // namespace
 uint64_t GetMempoolAdmissionAttempts() noexcept {
