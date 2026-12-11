@@ -927,6 +927,13 @@ public:
      * block history is incomplete (InitializeNode). */
     std::atomic<bool> m_node_network_withheld{false};
 
+    /** Transactions from peers refused since the last report, by reason
+     * (ProcessInvalidTx). */
+    static constexpr std::chrono::seconds REFUSED_TX_REPORT_INTERVAL{60};
+    std::map<std::string, uint64_t>
+        m_refused_tx_counts GUARDED_BY(g_msgproc_mutex);
+    SteadyClock::time_point m_refused_tx_reported GUARDED_BY(g_msgproc_mutex){};
+
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
         std::span<const CTransactionRef> txs,
@@ -5735,6 +5742,28 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
 
     LogDebug(BCLog::MEMPOOLREJ, "%s from peer=%d was not accepted: %s\n",
              txid.ToString(), nodeid, state.ToString());
+    // At the default log level too, a node that refuses what its peers send
+    // says so: a count per reason, at most once per interval. The first
+    // refusal after a quiet interval is reported at once. A transaction whose
+    // parent is missing is not refused: it waits as an orphan.
+    if (state.GetResult() != TxValidationResult::TX_MISSING_INPUTS) {
+        ++m_refused_tx_counts[state.GetRejectReason()];
+    }
+    if (const auto now{SteadyClock::now()};
+        !m_refused_tx_counts.empty() &&
+        now - m_refused_tx_reported >= REFUSED_TX_REPORT_INTERVAL) {
+        std::string reasons;
+        uint64_t total{0};
+        for (const auto &[reason, count] : m_refused_tx_counts) {
+            reasons += strprintf("%s%s=%u", reasons.empty() ? "" : ", ",
+                                 reason, count);
+            total += count;
+        }
+        LogInfo("Refused %u transactions from peers (last from peer=%d): %s\n",
+                total, nodeid, reasons);
+        m_refused_tx_counts.clear();
+        m_refused_tx_reported = now;
+    }
 
     if (m_avalanche &&
         m_avalanche->isPreconsensusActivated(m_chainman.ActiveTip()) &&
