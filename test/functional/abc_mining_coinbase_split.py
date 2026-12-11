@@ -41,8 +41,6 @@ class CoinbaseSplitTest(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             "-avalanchestakingrewards=1",
             "-avalanchetreasury=1",
-            # A parked block stays parked, so the test can see it.
-            "-automaticunparking=0",
         ],
     ] * 2
 

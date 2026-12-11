@@ -31,8 +31,7 @@ from test_framework.util import assert_equal
 class ChronikTxRemovalOrder(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
-    # Keep the disconnect/reinsert ordering observable until explicit unpark.
-    extra_args = [["-chronik", "-automaticunparking=0"]]
+    extra_args = [["-chronik"]]
     rpc_timeout = 240
 
     requires = {"chronik"}

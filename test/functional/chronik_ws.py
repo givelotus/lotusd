@@ -48,9 +48,6 @@ class ChronikWsTest(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             "-avalanchepreconsensus=1",
             "-chronik",
-            # Observe manual rejection/invalidation without work-based
-            # automatic retries reconnecting the parked block.
-            "-automaticunparking=0",
             # Disable staking preconsensus to avoid too many votes
             "-avalanchestakingpreconsensus=0",
             # Use a high thresold to avoid stalling transactions

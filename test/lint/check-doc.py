@@ -36,7 +36,6 @@ SET_FALSE_POSITIVE_UNKNOWNS = {
 SET_FALSE_POSITIVE_UNDOCUMENTED = {
     "-help",
     "-h",
-    "-automaticunparking",
     "-chronikallowpause",
     "-chronikcors",
     "-dbcrashratio",
