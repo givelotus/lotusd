@@ -20,7 +20,7 @@ from io import BytesIO
 from urllib.parse import urlparse
 
 from .messages import msg_sendaddrv2, msg_verack, msg_version, sha256
-from .p2p import MESSAGEMAP, NET_MAGIC_BYTES
+from .p2p import MESSAGE_HEADER_SIZE, MESSAGEMAP, NET_MAGIC_BYTES
 from .ws_transport import P2P_V2_PROTOCOL, WebSocketLayer, p2p_zstd_dict
 
 
@@ -216,7 +216,7 @@ class P2PWebSocketClient:
             self.magic
             + msgtype
             + b"\x00" * (12 - len(msgtype))
-            + struct.pack("<I", len(data))
+            + struct.pack("<Q", len(data))
             + sha256(sha256(data))[:4]
             + data
         )
@@ -253,12 +253,12 @@ class P2PWebSocketClient:
     def recv_raw_message(self):
         """Return a complete native message as the framework's header+body."""
         while True:
-            if len(self.recvbuf) >= 24:
+            if len(self.recvbuf) >= MESSAGE_HEADER_SIZE:
                 msgtype = self.recvbuf[4:16].rstrip(b"\x00")
-                length = struct.unpack("<I", self.recvbuf[16:20])[0]
-                if len(self.recvbuf) >= 24 + length:
-                    raw = self.recvbuf[: 24 + length]
-                    self.recvbuf = self.recvbuf[24 + length :]
+                length = struct.unpack("<Q", self.recvbuf[16:24])[0]
+                if len(self.recvbuf) >= MESSAGE_HEADER_SIZE + length:
+                    raw = self.recvbuf[: MESSAGE_HEADER_SIZE + length]
+                    self.recvbuf = self.recvbuf[MESSAGE_HEADER_SIZE + length :]
                     return msgtype, raw
             if self.layer.closed:
                 raise ConnectionError("WebSocket closed by the node")
@@ -271,9 +271,9 @@ class P2PWebSocketClient:
         msgtype, raw = self.recv_raw_message()
         cls = MESSAGEMAP.get(msgtype)
         if cls is None:
-            return msgtype, raw[24:]
+            return msgtype, raw[MESSAGE_HEADER_SIZE:]
         obj = cls()
-        obj.deserialize(BytesIO(raw[24:]))
+        obj.deserialize(BytesIO(raw[MESSAGE_HEADER_SIZE:]))
         return msgtype, obj
 
     def wait_for(self, msgtype):
