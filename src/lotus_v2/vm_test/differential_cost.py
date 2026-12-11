@@ -164,6 +164,20 @@ cases += [(script, args, 0, 0, False)
                          "4e69794e6d666a4e")
           for args in ((), (b"x" * 5,), (b"x" * 32, b"y" * 64))]
 
+# STATEVERIFY (ed) pops its root and pushes nothing; later bounds stay exact.
+_root = "20" + "5a" * 32
+cases += [(script, args, 0, 0, wide)
+          for script, args in (
+              ("ed", (b"r" * 32,)), ("ed", ()), ("ed4e", (b"r" * 31,)),
+              ("ed4e", (b"r" * 100,)), (_root + "ed4e", ()),
+              (_root + "ed4e4e9e03616263b87a88ba79794e", ()),
+              (_root + "ed7a7aa0a0b3", (b"x" * 16,)),
+              ("01aa020bbb4fc3ed4e", ()), ("4e61" + _root + "ed636064", ()),
+              ("0062" + _root + "ed644e", ()), ("4f6979" + _root + "ed6a4e", ()),
+              ("4f694f6979" + _root + "ed6a796a4e", ()),
+              ("4e6979" + _root + "ed4e4e6d6a4e", ()))
+          for wide in (False, True)]
+
 for index, (script_hex, args, inputs, outputs, wide) in enumerate(cases):
     vm = profile(wide)
     script = bytes.fromhex(script_hex)
