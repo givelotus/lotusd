@@ -1125,6 +1125,11 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
             *Assert(V2IndexedRelayFee(draft, spent, chainman.ActiveTip()));
         rate = Assert(GetV2IndexedFeeRate(chainman.ActiveTip()))->atoms_per_kcu;
     }
+    const std::optional<cn::IndexedFeeRate> published =
+        host.GetIndexedFeeRate();
+    BOOST_REQUIRE(published);
+    BOOST_CHECK_EQUAL(published->atoms_per_kcu, rate);
+
     {
         // One atom below the fee: refused, with what was required.
         const cn::BroadcastResult result =

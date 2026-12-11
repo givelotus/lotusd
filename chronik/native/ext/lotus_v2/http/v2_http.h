@@ -50,7 +50,24 @@ class V2Service;
 
 namespace chronik::native::lotus_v2::http {
 
+/** Relay fee rate for a transaction entering the next block. */
+struct RelayFeeRate {
+    /** Atoms per 1,000 cost units. */
+    uint64_t atoms_per_kcu = 0;
+    /** Height of the tip the rate was computed on. */
+    uint64_t height = 0;
+};
+
 /** Confirmed-index HTTP state shared across requests. */
+/** The consensus size limit of the block that follows the tip. */
+struct BlockSizeLimit {
+    uint64_t limit = 0;
+    uint64_t median = 0;
+    uint32_t window = 0;
+    /** Height of the tip the limit was computed on. */
+    uint64_t height = 0;
+};
+
 struct V2HttpState {
     /** Operational transition failure; cleared only by successful indexing. */
     std::shared_ptr<std::atomic<bool>> index_error;
@@ -62,11 +79,23 @@ struct V2HttpState {
     std::function<AuthoritativeState()> node_anchor;
     /** Host SHA-256 (branch filter and explorer cursor digests). */
     query_branches::Sha256Fn sha256;
+    /**
+     * The node's current relay fee rate, for GET /status; empty, or a nullopt
+     * answer, when the node cannot price. Called without the database lock.
+     */
+    std::function<std::optional<RelayFeeRate>()> fee_rate;
+    /**
+     * The size limit of the next block, for GET /status; empty, or a nullopt
+     * answer, when the node has none. Called without the database lock.
+     */
+    std::function<std::optional<BlockSizeLimit>()> block_size_limit;
 };
 
 /** The state of an open service. */
-V2HttpState MakeV2HttpState(const V2Service &service,
-                            query_branches::Sha256Fn sha256);
+V2HttpState MakeV2HttpState(
+    const V2Service &service, query_branches::Sha256Fn sha256,
+    std::function<std::optional<RelayFeeRate>()> fee_rate = {},
+    std::function<std::optional<BlockSizeLimit>()> block_size_limit = {});
 
 /**
  * Current state per request; nullopt while the service is closed, which
