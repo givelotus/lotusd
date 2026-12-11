@@ -553,7 +553,6 @@ void SetupServerArgs(NodeContext &node) {
         "-forcecompactdb",
         "-maxaddrtosend",
         "-parkdeepreorg",
-        "-automaticunparking",
         "-replayprotectionactivationtime",
         "-chronikallowpause",
         "-chronikcors",
@@ -2528,13 +2527,6 @@ void InitParameterInteraction(ArgsManager &args) {
             .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-whitelistrelay"))
             .Field(BCLog::LogField::ConfigEnabled, true);
         }
-    }
-
-    // If avalanche is set, soft set all the feature flags accordingly.
-    if (args.IsArgSet("-avalanche")) {
-        const bool fAvalanche =
-            args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED);
-        args.SoftSetBoolArg("-automaticunparking", !fAvalanche);
     }
 }
 
