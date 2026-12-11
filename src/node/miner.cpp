@@ -53,7 +53,8 @@ int64_t UpdateTime(CBlockHeader *pblock, const CChainParams &chainParams,
         pblock->SetBlockTime(nNewTime);
     }
 
-    // Updating time can change work required on testnet:
+    // Regtest lets a block that is late enough use the minimum difficulty,
+    // so there a new time can change the work required.
     if (chainParams.GetConsensus().fPowAllowMinDifficultyBlocks) {
         pblock->nBits = GetNextWorkRequired(pindexPrev, pblock, chainParams);
     }
