@@ -30,6 +30,8 @@ ATOMS = 10**6  # atoms per XPI
 # Cost of a payment from one keyhash coin to a recipient and change: 287 bytes
 # at 2 each and 256 for its script, 830, plus the quadratic term of 2.
 STANDARD_PAYMENT_COST = 832
+# Each coin a transaction spends takes this much off its fee.
+DUST_LIMIT = 546
 
 
 class ChronikIndexedFeeTest(BitcoinTestFramework):
@@ -105,9 +107,10 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         assert refusal.startswith(prefix), refusal
         fee = int(refusal[len(prefix) :].split()[0])
         assert_equal(refusal, f"{prefix}{fee} paid=1 rate={rate}")
-        # The fee is a whole cost at the published rate, rounded up once.
-        cost = fee * 1000 // rate
-        assert_equal(fee, -(-cost * rate // 1000))
+        # The fee is a whole cost at the published rate, rounded up once,
+        # less the dust limit for the one coin the transaction spends.
+        cost = (fee + DUST_LIMIT) * 1000 // rate
+        assert_equal(fee, -(-cost * rate // 1000) - DUST_LIMIT)
 
         self.log.info("One atom below the fee is refused; the fee is accepted")
         assert_equal(
@@ -152,7 +155,7 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         recipient = funder.getnewaddress("payment", "native")
         prepared = funder.walletcreatefundednativepsbt([{recipient: Decimal("3")}])
         # What a client computes from the published rate alone.
-        computed = -(-STANDARD_PAYMENT_COST * rate // 1000)
+        computed = -(-STANDARD_PAYMENT_COST * rate // 1000) - DUST_LIMIT
         assert_equal(int(prepared["fee"] * ATOMS), computed)
         signed = funder.walletprocesspsbt(prepared["psbt"], True, "DEFAULT")
         raw = node.finalizepsbt(signed["psbt"])["hex"]
