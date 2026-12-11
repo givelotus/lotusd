@@ -856,6 +856,23 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
 }
 } // namespace
 
+// Declared in chain.h. It is defined here because the state a block commits
+// needs it, and this file is part of the consensus library.
+arith_uint256 GetBlockProof(uint32_t nBits) {
+    arith_uint256 bnTarget;
+    bool fNegative;
+    bool fOverflow;
+    bnTarget.SetCompact(nBits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || bnTarget == 0) {
+        return 0;
+    }
+    // We need to compute 2**256 / (bnTarget+1), but we can't represent 2**256
+    // as it's too large for an arith_uint256. However, as 2**256 is at least as
+    // large as bnTarget+1, it is equal to ((2**256 - bnTarget - 1) /
+    // (bnTarget+1)) + 1, or ~bnTarget / (bnTarget+1) + 1.
+    return (~bnTarget / (bnTarget + 1)) + 1;
+}
+
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits) {
     lotus::v2::Hash pow_limit{};
     pow_limit.fill(0xff);
