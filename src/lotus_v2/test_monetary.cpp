@@ -101,10 +101,9 @@ void HandCalculated() {
     auto returned = Step(saturated.state);
     Check(returned.subsidy == 2001 && returned.state.tail_subsidy == 200,
           "lag and return from saturation");
-    Check(TransactionEffectiveCost(3, P) == 4 &&
-          TransactionEffectiveCost(4, P) == 6 &&
-          BlockEffectiveCost(5, {3, 4}, P) == 15 &&
-          RequiredBlockBurn(8, 4, P) == 6, "P05 parabolic algebra");
+    // A transaction's cost is its linear cost: no size surcharge.
+    Check(BlockEffectiveCost(5, {3, 4}, P) == 12 &&
+          RequiredBlockBurn(8, 4, P) == 6, "P05 cost algebra");
     auto base = Step(State(9, 200, 9, 8), {}, 0, 0, 8, 8);
     auto strict = Step(State(9, 200, 9, 8), {}, 0, 0, 8, 64);
     Check(base.state.ema_block_cost == 8 && strict.state.ema_block_cost == 8 &&
@@ -134,8 +133,6 @@ void HandCalculated() {
     Reject([&] { Step(State(0, 200, 1, std::numeric_limits<uint64_t>::max()),
                      {}, 0, 0, (Int(1) << 128) - 1, (Int(1) << 128) - 1); },
            "EMA overflow");
-    Reject([&] { TransactionEffectiveCost(std::numeric_limits<uint64_t>::max(), P); },
-           "transaction effective cost overflow");
     Reject([&] { BlockEffectiveCost((Int(1) << 128) - 1, {1}, P); },
            "block u128 sum overflow");
     auto two_max = Step(State(0, 66, 1, 0),
@@ -156,8 +153,7 @@ void HandCalculated() {
     wide_shift.tx_knee_shift = 10000;
     wide_shift.linear_shift = 10000;
     wide_shift.quad_shift = 10000;
-    Check(TransactionEffectiveCost(1, wide_shift) == 1,
-          "large profile shift");
+    Check(BlockEffectiveCost(0, {1}, wide_shift) == 1, "large profile shift");
     Check(Step(state).state.bootstrap_reserve == 7, "original profile intact");
 }
 void NativeTransactionAdapter() {

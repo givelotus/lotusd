@@ -273,7 +273,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const MonetaryState genesis =
         InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, genesis), 14800U);
-    // The standard payment: 832 cost units, 12,314 atoms.
+    // 832 cost units at 14,800 per 1,000 are 12,314 atoms.
     BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0, 0, 546) == 12314);
     // E below E_min prices at E_min; E above it scales the rate.
     MonetaryState loaded = genesis;
@@ -319,7 +319,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/5");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/6");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;
@@ -423,7 +423,8 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
             BOOST_CHECK_EQUAL(TransactionLinearCost(wire.size(), invocation),
                               linear);
             BOOST_CHECK_EQUAL(linear, 2 * wire.size() + recorded_invocation);
-            const uint64_t cost = TransactionEffectiveCost(linear, profile);
+            // A transaction's cost is L(tx) and nothing more.
+            const uint64_t cost = linear;
             BOOST_CHECK_EQUAL(
                 cost, row["cost"]["transaction_cost_cu"].getInt<uint64_t>());
             const uint64_t tokens = row["token_outputs"].getInt<uint64_t>();
@@ -706,8 +707,7 @@ BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     // The whole cost: 2 per byte, and one signature check for the coin this
     // transaction of the inherited format spends.
     BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 210);
-    const MonetaryProfile &profile = GetDefaultV2MonetaryProfile();
-    const uint64_t cost = TransactionEffectiveCost(*linear, profile);
+    const uint64_t cost = *linear;
     const CBlockIndex *tip = Active().m_chain.Tip();
     const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
     const Amount fee = *V2IndexedRelayFee(*draft, tip);
