@@ -37,7 +37,6 @@ PrepareBlock(const Config &config, const node::NodeContext &node,
 CTxIn generatetoaddress(const Config &config, const node::NodeContext &,
                         const std::string &address);
 
-void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev,
-                                 uint64_t nExcessiveBlockSize);
+void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev);
 
 #endif // BITCOIN_TEST_UTIL_MINING_H

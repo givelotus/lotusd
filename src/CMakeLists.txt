@@ -646,6 +646,7 @@ add_library(server
 	blockfileinfo.cpp
 	blockfilter.cpp
 	blockindex.cpp
+	lotus_v2/block_size_limit.cpp
 	chain.cpp
 	checkpoints.cpp
 	config.cpp
@@ -724,7 +725,6 @@ add_library(server
 	pow/pow.cpp
 	proxy_protocol.cpp
 	rest.cpp
-	rpc/abc.cpp
 	rpc/avalanche.cpp
 	rpc/blockchain.cpp
 	rpc/command.cpp
@@ -961,6 +961,7 @@ if(BUILD_CHAINSTATE)
 		arith_uint256.cpp
 		blockfileinfo.cpp
 		blockindex.cpp
+		lotus_v2/block_size_limit.cpp
 		common/args.cpp
 		common/bloom.cpp
 		common/configfile.cpp
