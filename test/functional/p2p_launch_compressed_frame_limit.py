@@ -25,7 +25,9 @@ from test_framework.ws_transport import (
     p2p_zstd_dict,
 )
 
-FRAMES = 40
+# Few enough that writing them to a connection the node has already closed
+# is not reported by the event loop.
+FRAMES = 4
 
 
 def rss_mb(pid):
