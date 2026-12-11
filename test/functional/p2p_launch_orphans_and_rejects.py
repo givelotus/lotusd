@@ -114,7 +114,10 @@ class LaunchOrphansAndRejectsTest(BitcoinTestFramework):
         utxo = wallet.get_utxo()
         cheap = self.build(utxo, 1)
         cheap_id = self.txid(cheap)
-        with node.assert_debug_log(["indexed-fee-too-low"]):
+        # The refusal is reported at the default log level, with its reason.
+        with node.assert_debug_log(
+            ["Refused 1 transactions from peers", "indexed-fee-too-low=1"]
+        ):
             peer.send_and_ping(RawTx(cheap.serialize()))
         assert_equal(self.validations(cheap_id), 1)
         other = node.add_p2p_connection(Peer())
