@@ -1921,7 +1921,8 @@ static RPCHelpMan getfeerateinfo() {
                  "highest rate of the last " +
                      ToString(V2_INDEXED_FEE_WINDOW) +
                      " blocks. A transaction of cost C_tx with n token "
-                     "outputs pays 1092 * n + ceil(C_tx * rate / 1000) atoms, "
+                     "outputs that spends m coins pays 1092 * n + max(0, "
+                     "ceil(C_tx * rate / 1000) - dust_limit * m) atoms, "
                      "and a fee computed this way is accepted for the next " +
                      ToString(V2_INDEXED_FEE_WINDOW - 1) +
                      " blocks. Omitted when the network has fixed fee floors "
@@ -1931,6 +1932,11 @@ static RPCHelpMan getfeerateinfo() {
                  "Lowest rate of the same blocks, which is what this node "
                  "asks of a transaction it admits or relays. For diagnosis; "
                  "pay indexed_feerate_per_kcu"},
+                {RPCResult::Type::NUM, "indexed_dust_limit_accepted",
+                 /*optional=*/true,
+                 "Highest dust limit of the same blocks, which is what this "
+                 "node takes off the fee it asks for each coin spent. For "
+                 "diagnosis; compute with dust_limit"},
                 {RPCResult::Type::NUM, "indexed_feerate_height",
                  /*optional=*/true,
                  "Height of the chain tip the indexed rate was computed on"},
@@ -1989,6 +1995,8 @@ static RPCHelpMan getfeerateinfo() {
                                indexed->atoms_per_kcu);
                     ret.pushKV("indexed_feerate_accepted_per_kcu",
                                indexed->accepted_atoms_per_kcu);
+                    ret.pushKV("indexed_dust_limit_accepted",
+                               indexed->accepted_dust_limit_atoms);
                     ret.pushKV("indexed_feerate_height", indexed->height);
                 }
             } catch (const std::runtime_error &) {
