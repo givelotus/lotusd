@@ -1049,6 +1049,7 @@ public:
 bool PartitionBlockOutputsAndSpends(
     const FramedBlock &block, uint64_t parent_mtp,
     const BlockUndoMessage &undo_msg,
+    const MonetaryProfile &monetary_profile,
     std::vector<Coin> &out_net_created,
     std::vector<Coin> &out_prior_spent,
     std::string &error) {
@@ -1137,7 +1138,7 @@ bool PartitionBlockOutputsAndSpends(
     // parent header's state root.
     RentRate rent{};
     try {
-        rent = IndexedRentPerBlock(DecodeMonetaryState(
+        rent = IndexedRentPerBlock(monetary_profile, DecodeMonetaryState(
             std::vector<uint8_t>(undo_msg.parent_monetary_state.begin(),
                                  undo_msg.parent_monetary_state.end())));
     } catch (const std::exception &failure) {
@@ -1395,7 +1396,7 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
     std::vector<Coin> net_created;
     std::vector<Coin> prior_spent;
     if (!PartitionBlockOutputsAndSpends(block, *parent_mtp, undo_msg,
-                                        net_created, prior_spent, error)) {
+                                        monetary_profile, net_created, prior_spent, error)) {
         return false;
     }
 
@@ -1514,7 +1515,7 @@ bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
     std::vector<Coin> net_created;
     std::vector<Coin> prior_spent;
     if (!PartitionBlockOutputsAndSpends(block, *parent_mtp, undo_msg,
-                                        net_created, prior_spent, error)) {
+                                        monetary_profile, net_created, prior_spent, error)) {
         return false;
     }
 
@@ -1609,7 +1610,7 @@ bool PeelDiskBlockWindowReverse(const std::vector<ReversePeelBlockStep> &steps,
         std::vector<Coin> net_created;
         std::vector<Coin> prior_spent;
         if (!PartitionBlockOutputsAndSpends(block, *parent_mtp, step.undo_msg,
-                                            net_created, prior_spent, error)) {
+                                            monetary_profile, net_created, prior_spent, error)) {
             return false;
         }
         if (!PeelBlockReverse(step.block_wire, step.undo_msg,
