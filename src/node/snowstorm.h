@@ -43,6 +43,18 @@ static constexpr int SNOWSTORM_MAX_CONNECTIONS{500};
 static constexpr int SNOWSTORM_OUTBOUND_TARGET{250};
 //! Inbound connections may exceed outbound ones by at most this many.
 static constexpr int SNOWSTORM_INBOUND_OVER_OUTBOUND{64};
+//! The full-relay outbound connections a Snowstorm node aims for: what is left
+//! of SNOWSTORM_OUTBOUND_TARGET after the Avalanche and block-relay-only
+//! ones, within the connection limit.
+constexpr int SnowstormOutboundFullRelay(int max_connections,
+                                         int avalanche_outbound,
+                                         int block_relay_only) {
+    const int wanted{SNOWSTORM_OUTBOUND_TARGET - avalanche_outbound -
+                     block_relay_only};
+    const int room{max_connections - avalanche_outbound};
+    const int target{wanted < room ? wanted : room};
+    return target > 0 ? target : 0;
+}
 //! Seconds in the mempool before an unfrozen body is relayed despite exclusive
 //! mode. An unmeasured placeholder, above most freeze times for a burst.
 static constexpr int64_t DEFAULT_SNOWSTORM_STALLED_RELAY_S{30};

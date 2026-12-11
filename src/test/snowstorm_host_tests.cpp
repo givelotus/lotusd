@@ -4,6 +4,8 @@
 
 #include <crypto/sha256.h>
 #include <lotus_v2/tx_merklix.h>
+#include <net.h>
+#include <node/snowstorm.h>
 #include <node/snowstorm_root.h>
 #include <net/snowstorm_net.h>
 #include <node/snowstorm_journal.h>
@@ -73,6 +75,30 @@ CTransactionRef SomeTx(FastRandomContext &rng) { return RandomTx(rng); }
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(snowstorm_host_tests, BasicTestingSetup)
+
+// A poll needs 37 outbound peers, so a Snowstorm node aims for far more than
+// the 16 full-relay connections of a node without it.
+BOOST_AUTO_TEST_CASE(outbound_target_fills_what_avalanche_leaves) {
+    using node::SnowstormOutboundFullRelay;
+    // The default node: 150 Avalanche, 2 block relay only, 98 full relay.
+    BOOST_CHECK_EQUAL(SnowstormOutboundFullRelay(
+                          node::SNOWSTORM_MAX_CONNECTIONS,
+                          DEFAULT_MAX_AVALANCHE_OUTBOUND_CONNECTIONS,
+                          MAX_BLOCK_RELAY_ONLY_CONNECTIONS),
+                      98);
+    BOOST_CHECK_GT(SnowstormOutboundFullRelay(
+                       node::SNOWSTORM_MAX_CONNECTIONS,
+                       DEFAULT_MAX_AVALANCHE_OUTBOUND_CONNECTIONS,
+                       MAX_BLOCK_RELAY_ONLY_CONNECTIONS),
+                   MAX_OUTBOUND_FULL_RELAY_CONNECTIONS);
+    // Without Avalanche the full-relay connections make up the difference.
+    BOOST_CHECK_EQUAL(SnowstormOutboundFullRelay(500, 0, 2), 248);
+    // A lower -maxconnections bounds it, down to nothing.
+    BOOST_CHECK_EQUAL(SnowstormOutboundFullRelay(200, 150, 2), 50);
+    BOOST_CHECK_EQUAL(SnowstormOutboundFullRelay(40, 0, 2), 40);
+    BOOST_CHECK_EQUAL(SnowstormOutboundFullRelay(150, 150, 2), 0);
+    BOOST_CHECK_EQUAL(SnowstormOutboundFullRelay(100, 150, 2), 0);
+}
 
 BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     FastRandomContext rng{/*fDeterministic=*/true};

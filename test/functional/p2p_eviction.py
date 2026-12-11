@@ -69,6 +69,10 @@ class P2PEvict(BitcoinTestFramework):
             "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-maxavalancheoutbound=16",
+            # A Snowstorm node aims for many more outbound connections and
+            # bounds inbound ones by them, which leaves no room for the 153
+            # inbound peers whose eviction this test is about.
+            "-snowstorm=0",
         ]
     ]
 
