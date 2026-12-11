@@ -1540,9 +1540,9 @@ static RPCHelpMan getblocktemplate() {
                     tmpl.v2_base_state, coinbaseConst, nBits);
 
                 const uint64_t blocksize =
-                    lotus::v2::HEADER_SIZE +
-                    GetSizeOfCompactSize(1 + tmpl.non_coinbase_txs.size()) +
-                    coinbaseSize + tmpl.non_cb_serialized_size;
+                    lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
+                    BlockFramedTxSize(coinbaseSize) +
+                    tmpl.non_cb_serialized_size;
                 CBlockHeader candidate_header;
                 candidate_header.hashPrevBlock = tmpl.prev_block_hash;
                 candidate_header.nBits = nBits;

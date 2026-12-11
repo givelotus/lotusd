@@ -258,8 +258,9 @@ Coin ConvertCoin(const ::Coin &coin) {
 }
 
 size_t GetFirstBlockTxOffset(const CBlock &block, size_t block_data_pos) {
+    // The u32 transaction count precedes the first transaction's frame.
     return block_data_pos + ::GetSerializeSize(CBlockHeader()) +
-           GetSizeOfCompactSize(block.vtx.size());
+           BLOCK_TX_COUNT_SIZE;
 }
 
 size_t GetFirstUndoOffset(const CBlock &block, size_t block_undo_pos) {
@@ -368,11 +369,14 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         BlockTx btx;
         btx.tx = std::make_shared<const Tx>(
             ConvertTx(!has_undo, tx, spent_coins));
+        const size_t tx_size = ::GetSerializeSize(tx);
+        // Each transaction's bytes follow its frame length.
+        data_pos += GetSizeOfCompactSize(tx_size);
         btx.data_pos = uint32_t(data_pos);
         btx.undo_pos = uint32_t(has_undo ? undo_pos : 0);
         out.txs.push_back(std::move(btx));
 
-        data_pos += ::GetSerializeSize(tx);
+        data_pos += tx_size;
         if (has_undo) {
             undo_pos += ::GetSerializeSize(block_undo.vtxundo[tx_idx - 1]);
         }

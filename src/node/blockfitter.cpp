@@ -9,6 +9,7 @@
 #include <consensus/consensus.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <policy/policy.h>
+#include <primitives/block.h>
 #include <util/moneystr.h>
 
 #include <algorithm>
@@ -83,7 +84,7 @@ void BlockFitter::resetBlock() {
 }
 
 void BlockFitter::addTx(size_t txSize, int64_t txSigChecks, Amount txFee) {
-    nBlockSize += txSize;
+    nBlockSize += BlockFramedTxSize(txSize);
     ++nBlockTx;
     nBlockSigChecks += txSigChecks;
     nFees += txFee;
@@ -91,14 +92,14 @@ void BlockFitter::addTx(size_t txSize, int64_t txSigChecks, Amount txFee) {
 
 void BlockFitter::removeTxUnchecked(size_t txSize, int64_t txSigChecks,
                                     Amount txFee) {
-    nBlockSize -= txSize;
+    nBlockSize -= BlockFramedTxSize(txSize);
     nBlockSigChecks -= txSigChecks;
     nFees -= txFee;
     --nBlockTx;
 }
 
 bool BlockFitter::testTxFits(uint64_t txSize, int64_t txSigChecks) const {
-    if (nBlockSize + txSize >= nMaxGeneratedBlockSize) {
+    if (nBlockSize + BlockFramedTxSize(txSize) >= nMaxGeneratedBlockSize) {
         return false;
     }
 

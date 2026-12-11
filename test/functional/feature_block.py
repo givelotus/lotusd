@@ -11,6 +11,7 @@ from data import invalid_txs
 from test_framework.blocktools import BlockTestMixin, create_coinbase
 from test_framework.cdefs import LEGACY_MAX_BLOCK_SIZE
 from test_framework.messages import (
+    ser_compact_size,
     COIN,
     CBlock,
     COutPoint,
@@ -45,11 +46,16 @@ class CBrokenBlock(CBlock):
         self.hashMerkleRoot = self.calc_merkle_root()
 
     def serialize(self):
+        # The last transaction's length is written in nine bytes instead of
+        # its shortest form.
         r = b""
         r += super(CBlock, self).serialize()
-        r += (255).to_bytes(1, "little") + len(self.vtx).to_bytes(8, "little")
-        for tx in self.vtx:
-            r += tx.serialize()
+        r += len(self.vtx).to_bytes(4, "little")
+        for tx in self.vtx[:-1]:
+            raw = tx.serialize()
+            r += ser_compact_size(len(raw)) + raw
+        raw = self.vtx[-1].serialize()
+        r += (255).to_bytes(1, "little") + len(raw).to_bytes(8, "little") + raw
         return r
 
     def normal_serialize(self):
@@ -334,7 +340,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         self.move_tip(15)
         b23 = self.next_block(23, spend=out[6])
         tx = CTransaction()
-        script_length = LEGACY_MAX_BLOCK_SIZE - len(b23.serialize()) - 69
+        script_length = LEGACY_MAX_BLOCK_SIZE - len(b23.serialize()) - 74
         script_output = CScript([b"\x00" * script_length])
         tx.vout.append(CTxOut(0, script_output))
         tx.vin.append(CTxIn(COutPoint(b23.vtx[1].txid_int, 0)))
@@ -778,8 +784,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
             [b63], success=False, reject_reason="bad-txns-nonfinal", reconnect=True
         )
 
-        #  This checks that a block with a bloated VARINT between the block_header and the array of tx such that
-        #  the block is > LEGACY_MAX_BLOCK_SIZE with the bloated varint, but <= LEGACY_MAX_BLOCK_SIZE without the bloated varint,
+        #  This checks that a block with a bloated transaction length (not written in its shortest form) such that
+        #  the block is > LEGACY_MAX_BLOCK_SIZE with the bloated length, but <= LEGACY_MAX_BLOCK_SIZE without it,
         #  does not cause a subsequent, identical block with canonical encoding to be rejected.  The test does not
         #  care whether the bloated block is accepted or rejected; it only cares that the second block is accepted.
         #
@@ -807,12 +813,13 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         tx = CTransaction()
 
         # use canonical serialization to calculate size
-        script_length = LEGACY_MAX_BLOCK_SIZE - len(b64a.normal_serialize()) - 69
+        script_length = LEGACY_MAX_BLOCK_SIZE - len(b64a.normal_serialize()) - 74
         script_output = CScript([b"\x00" * script_length])
         tx.vout.append(CTxOut(0, script_output))
         tx.vin.append(CTxIn(COutPoint(b64a.vtx[1].txid_int, 0)))
         b64a = self.update_block("64a", [tx])
-        assert_equal(len(b64a.serialize()), LEGACY_MAX_BLOCK_SIZE + 8)
+        # Nine length bytes where five are the shortest.
+        assert_equal(len(b64a.serialize()), LEGACY_MAX_BLOCK_SIZE + 4)
         self.send_blocks(
             [b64a], success=False, reject_reason="non-canonical ReadCompactSize()"
         )
@@ -1115,7 +1122,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         for i in range(89, LARGE_REORG_SIZE + 89):
             b = self.next_block(i, spend=spend)
             tx = CTransaction()
-            script_length = LEGACY_MAX_BLOCK_SIZE - len(b.serialize()) - 69
+            script_length = LEGACY_MAX_BLOCK_SIZE - len(b.serialize()) - 74
             script_output = CScript([b"\x00" * script_length])
             tx.vout.append(CTxOut(0, script_output))
             tx.vin.append(CTxIn(COutPoint(b.vtx[1].txid_int, 0)))

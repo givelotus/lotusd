@@ -626,13 +626,11 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     uint64_t non_cb_size = tmpl.non_cb_serialized_size;
     if (non_cb_size == 0 && !tmpl.non_coinbase_txs.empty()) {
         for (const auto &tx : tmpl.non_coinbase_txs) {
-            non_cb_size += ::GetSerializeSize(*tx);
+            non_cb_size += BlockFramedTxSize(::GetSerializeSize(*tx));
         }
     }
-    const uint64_t blocksize =
-        lotus::v2::HEADER_SIZE +
-        GetSizeOfCompactSize(1 + tmpl.non_coinbase_txs.size()) + coinbaseSize +
-        non_cb_size;
+    const uint64_t blocksize = lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
+                               BlockFramedTxSize(coinbaseSize) + non_cb_size;
 
     CBlockHeader candidate_header;
     candidate_header.hashPrevBlock = tmpl.prev_block_hash;

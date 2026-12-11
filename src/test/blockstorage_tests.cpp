@@ -91,9 +91,11 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
         CBlockIndex *pindex = active_tip->GetAncestor(height);
         CBlock block;
         BOOST_CHECK(chainman.m_blockman.ReadBlock(block, *pindex));
+        // The header, the u32 count and the coinbase's frame length.
         const uint32_t header_and_count =
             uint32_t(::GetSerializeSize(block.GetBlockHeader()) +
-                     GetSizeOfCompactSize(block.vtx.size()));
+                     BLOCK_TX_COUNT_SIZE +
+                     GetSizeOfCompactSize(::GetSerializeSize(*block.vtx[0])));
         CheckReadTx(
             chainman.m_blockman,
             WITH_LOCK(cs_main, return FlatFilePos(pindex->nFile,
@@ -140,24 +142,31 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
     BOOST_REQUIRE_EQUAL(ptest->GetBlockHash(), testBlock.GetHash());
 
+    // The header and the u32 count; each transaction then follows its
+    // frame length.
     const uint32_t header_and_count =
         uint32_t(::GetSerializeSize(testBlock.GetBlockHeader()) +
-                 GetSizeOfCompactSize(testBlock.vtx.size()));
+                 BLOCK_TX_COUNT_SIZE);
+    const uint32_t cb_size = ::GetSerializeSize(testBlock.vtx[0]);
     BOOST_CHECK_EQUAL(::GetSerializeSize(testBlock.GetBlockHeader()), 134U);
     BOOST_REQUIRE_EQUAL(testBlock.vtx.size(), 2U);
     // Check coinbase tx
     CheckReadTx(chainman.m_blockman,
                 WITH_LOCK(cs_main,
                           return FlatFilePos(ptest->nFile,
-                                             ptest->nDataPos + header_and_count)),
+                                             ptest->nDataPos + header_and_count +
+                                                 GetSizeOfCompactSize(cb_size))),
                 *testBlock.vtx[0]);
     // Check 2nd tx
     CheckReadTx(
         chainman.m_blockman,
         WITH_LOCK(cs_main,
-                  return FlatFilePos(ptest->nFile,
-                                     ptest->nDataPos + header_and_count +
-                                         ::GetSerializeSize(testBlock.vtx[0]))),
+                  return FlatFilePos(
+                      ptest->nFile,
+                      ptest->nDataPos + header_and_count +
+                          BlockFramedTxSize(cb_size) +
+                          GetSizeOfCompactSize(
+                              ::GetSerializeSize(testBlock.vtx[1])))),
         *testBlock.vtx[1]);
     // Check undo data of 2nd tx
     // + 1 = CompactSize

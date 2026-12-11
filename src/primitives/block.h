@@ -17,7 +17,9 @@
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <span>
+#include <limits>
 #include <stdexcept>
+#include <streams.h>
 #include <uint256.h>
 #include <util/time.h>
 
@@ -151,6 +153,20 @@ public:
     void SetSize(uint64_t size) { nSize = size; }
 };
 
+/**
+ * Decode one transaction that must fill frame exactly.
+ * Throws std::ios_base::failure otherwise.
+ */
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame);
+
+/** The bytes a framed transaction of tx_size bytes takes in a block. */
+inline uint64_t BlockFramedTxSize(uint64_t tx_size) {
+    return GetSizeOfCompactSize(tx_size) + tx_size;
+}
+
+/** The size of a block's u32 transaction count. */
+static constexpr uint64_t BLOCK_TX_COUNT_SIZE = 4;
+
 class CBlock : public CBlockHeader {
 public:
     // network and disk
@@ -169,8 +185,47 @@ public:
         *(static_cast<CBlockHeader *>(this)) = header;
     }
 
-    SERIALIZE_METHODS(CBlock, obj) {
-        READWRITE(AsBase<CBlockHeader>(obj), obj.vtx);
+    /**
+     * Lotus V2 block layout: Header || transaction_count:u32 ||
+     * Bytes(Tx)[transaction_count], where Bytes() is the transaction's
+     * shortest CompactSize byte length followed by its bytes. Each transaction
+     * must consume its frame exactly.
+     */
+    template <typename Stream> void Serialize(Stream &s) const {
+        s << AsBase<CBlockHeader>(*this);
+        if (vtx.size() > std::numeric_limits<uint32_t>::max()) {
+            throw std::ios_base::failure("block transaction count");
+        }
+        ser_writedata32(s, static_cast<uint32_t>(vtx.size()));
+        for (const auto &tx : vtx) {
+            WriteCompactSize(s, tx->GetTotalSize());
+            s << *tx;
+        }
+    }
+
+    template <typename Stream> void Unserialize(Stream &s) {
+        s >> AsBase<CBlockHeader>(*this);
+        const uint32_t count = ser_readdata32(s);
+        vtx.clear();
+        // Every frame takes at least one byte, so a count cannot reserve more
+        // than the stream could hold; cap the reservation regardless.
+        vtx.reserve(std::min<uint32_t>(count, 1 << 16));
+        std::vector<uint8_t> frame;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t len = ReadCompactSize(s);
+            if constexpr (ContiguousReadStream<Stream>) {
+                if (len > s.size()) {
+                    throw std::ios_base::failure("block transaction frame");
+                }
+                vtx.push_back(UnserializeFramedTransaction(
+                    {UCharCast(s.data()), size_t(len)}));
+                s.ignore(len);
+            } else {
+                frame.resize(len);
+                s.read(MakeWritableByteSpan(frame));
+                vtx.push_back(UnserializeFramedTransaction(frame));
+            }
+        }
     }
 
     void SetNull() {

@@ -39,7 +39,7 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
  * it fail until they are set.
  */
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 545871965;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 872125839;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
 /**
@@ -459,10 +459,10 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x30e0504e23455b7ba86b57ee54053f44b12fbb442a2145284f22921faebf7e2b")},
+                 AssumeutxoHash{uint256S("0x25c7acfa7ef742d70951632484d5673e04be44346df5708a027439d5efe19ef7")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x6656bcf67a45458259f4d63201697261439fe4edb3160f38e585631cd5a11a73")},
+                 BlockHash{uint256S("0x394ed9b85ea9bbf31dc06da882331496434cbb2b10c853d3c62ed8ccf4f3ecb6")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
