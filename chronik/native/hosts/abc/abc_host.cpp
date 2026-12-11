@@ -801,6 +801,42 @@ int64_t AbcHost::MinRelayFeeRateSatsPerKb() const {
         static_cast<int64_t>(std::min<uint64_t>(rpc_rate_per_kcu, INT64_MAX)));
 }
 
+std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
+    if (!m_node.chainman) {
+        return std::nullopt;
+    }
+    try {
+        LOCK(cs_main);
+        const std::optional<V2IndexedFeeRate> rate =
+            GetV2IndexedFeeRate(m_node.chainman->ActiveTip());
+        if (!rate) {
+            return std::nullopt;
+        }
+        return IndexedFeeRate{
+            rate->atoms_per_kcu, uint64_t(rate->height),
+            rate->floor_atoms_per_kcu, rate->dust_limit_atoms,
+            lotus::v2::MonetaryInteger(rate->rent.per_block).str()};
+    } catch (const std::runtime_error &) {
+        // The tip cannot be priced: report no rate.
+        return std::nullopt;
+    }
+}
+
+std::optional<NextBlockSizeLimit> AbcHost::GetNextBlockSizeLimit() const {
+    if (!m_node.chainman) {
+        return std::nullopt;
+    }
+    LOCK(cs_main);
+    const CBlockIndex *tip{m_node.chainman->ActiveTip()};
+    if (!tip) {
+        return std::nullopt;
+    }
+    const lotus::v2::BlockSizeLimitInfo info{
+        m_node.chainman->m_blockman.NextBlockSizeLimit(tip)};
+    return NextBlockSizeLimit{info.limit, info.median, info.window_blocks,
+                              uint64_t(tip->nHeight)};
+}
+
 std::optional<bool>
 AbcHost::IsFinalizedPreConsensus(const TxId &txid) const {
     if (!m_node.mempool) {
