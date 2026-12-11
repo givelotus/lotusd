@@ -445,8 +445,6 @@ protected:
      * absent) when set: the chainstate's cache, with -metrics.
      */
     metrics::Counter *m_lookup_metric{nullptr};
-    /* Lower bound on the minimum expiration height of any unspent Coin in cacheCoins. */
-    mutable uint64_t m_min_expiration_height{0};
 
     /**
      * Discard all modifications made to this cache without flushing to the
@@ -546,14 +544,6 @@ public:
     void UpdateCoinFeeLifespan(const COutPoint &outpoint,
                                uint64_t fee_per_output,
                                uint64_t exp_height);
-
-    /**
-     * Deterministically sweep up to max_sweeps expired coins at block height
-     * nHeight in canonical (expiration_height, OutpointKey) order.
-     */
-    std::vector<std::pair<COutPoint, Coin>> SweepExpiredCoins(
-        uint64_t nHeight,
-        size_t max_sweeps = lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
 
     /**
      * Push the modifications applied to this cache to its base and wipe local
