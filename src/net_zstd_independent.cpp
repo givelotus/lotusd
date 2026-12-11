@@ -148,8 +148,7 @@ void DecompressP2PIndependent(
             const size_t out_before{head.pos};
             remaining = Check(ZSTD_decompressStream(ctx.get(), &head, &input));
             if (remaining && head.pos < head.size &&
-                (input.pos == input.size ||
-                 (input.pos == in_before && head.pos == out_before))) {
+                input.pos == in_before && head.pos == out_before) {
                 throw std::runtime_error("incomplete independent frame");
             }
         }
@@ -172,8 +171,11 @@ void DecompressP2PIndependent(
             const size_t out_before{output.pos};
             remaining =
                 Check(ZSTD_decompressStream(ctx.get(), &output, &input));
+            // The decoder may hold input it has read but not yet written
+            // out, so only a call that moves nothing means the frame is cut
+            // short.
             if (remaining &&
-                (input.pos == input.size || output.pos == output.size ||
+                (output.pos == output.size ||
                  (input.pos == in_before && output.pos == out_before))) {
                 throw std::runtime_error("incomplete independent frame");
             }
