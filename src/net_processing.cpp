@@ -923,6 +923,10 @@ public:
         return m_txrelay_index.Find(context_id, short_id) ==
                txrelay::TxRelayIndex::Lookup::HAVE;
     }
+    /** NODE_NETWORK was taken out of the advertised services because the
+     * block history is incomplete (InitializeNode). */
+    std::atomic<bool> m_node_network_withheld{false};
+
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
         std::span<const CTransactionRef> txs,
@@ -2752,6 +2756,30 @@ void PeerManagerImpl::InitializeNode(const Config &config, CNode &node,
                                    std::forward_as_tuple(node.IsInboundConn()));
     }
     WITH_LOCK(m_tx_download_mutex, m_txdownloadman.CheckIsEmpty(nodeid));
+
+    // A node that joined from a coin set and has not yet worked back to the
+    // genesis block does not have the whole chain, so it must not tell peers
+    // it does: a new node would ask it for blocks it cannot send. It
+    // advertises NODE_NETWORK_LIMITED alone until its history is complete.
+    // Decided here, for each connection, from the chain state itself.
+    {
+        const bool partial_history{WITH_LOCK(
+            cs_main,
+            return m_chainman.ActiveChainstate().IsFastSyncActive())};
+        if (partial_history && (m_connman.GetLocalServices() & NODE_NETWORK)) {
+            m_connman.RemoveLocalServices(NODE_NETWORK);
+            m_node_network_withheld = true;
+            LogInfo("Not advertising NODE_NETWORK until block history "
+                    "reaches the genesis block\n");
+        } else if (!partial_history && m_node_network_withheld.exchange(false)) {
+            m_connman.AddLocalServices(NODE_NETWORK);
+            our_services = ServiceFlags(our_services | NODE_NETWORK);
+            LogInfo("Block history is complete: advertising NODE_NETWORK\n");
+        }
+        if (partial_history) {
+            our_services = ServiceFlags(our_services & ~NODE_NETWORK);
+        }
+    }
 
     if (NetPermissions::HasFlag(node.m_permission_flags,
                                 NetPermissionFlags::BloomFilter)) {
