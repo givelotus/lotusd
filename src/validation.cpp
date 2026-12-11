@@ -2793,6 +2793,18 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(
             return PackageMempoolAcceptResult(package_state,
                                               std::move(results));
         }
+        // The same fee cap a transaction submitted alone gets.
+        if (ExceedsMaxAdmissionFee(args.m_limits, ws.m_base_fees,
+                                   ws.m_indexed_fee)) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                  "transaction failed");
+            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                               "max-fee-exceeded");
+            results.emplace(ws.m_ptx->GetId(),
+                            MempoolAcceptResult::Failure(ws.m_state));
+            return PackageMempoolAcceptResult(package_state,
+                                              std::move(results));
+        }
         // Make the coins created by this transaction available for subsequent
         // transactions in the package to spend.
         m_viewmempool.PackageAddTransaction(ws.m_ptx);
@@ -3684,10 +3696,10 @@ MempoolAcceptResult ValidateOutsideMempool(Chainstate &active_chainstate,
     return result;
 }
 
-PackageMempoolAcceptResult ProcessNewPackage(Chainstate &active_chainstate,
-                                             CTxMemPool &pool,
-                                             const Package &package,
-                                             bool test_accept) {
+PackageMempoolAcceptResult
+ProcessNewPackage(Chainstate &active_chainstate, CTxMemPool &pool,
+                  const Package &package, bool test_accept,
+                  const MempoolAdmissionLimits &limits) {
     AssertLockHeld(cs_main);
     assert(!package.empty());
     assert(std::all_of(package.cbegin(), package.cend(),
@@ -3701,6 +3713,7 @@ PackageMempoolAcceptResult ProcessNewPackage(Chainstate &active_chainstate,
         if (test_accept) {
             auto args = MemPoolAccept::ATMPArgs::PackageTestAccept(
                 config, GetTime(), coins_to_uncache);
+            args.m_limits = limits;
             return MemPoolAccept(pool, active_chainstate)
                 .AcceptMultipleTransactions(package, args);
         } else {
