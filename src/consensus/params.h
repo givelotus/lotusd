@@ -7,6 +7,7 @@
 #define BITCOIN_CONSENSUS_PARAMS_H
 
 #include <lotus_v2/sparse_state.h>
+#include <consensus/amount.h>
 #include <primitives/blockhash.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -115,6 +116,13 @@ struct Params {
      * network sets it and the default treasury slate from one constant.
      */
     CScript defaultPoolFeeScript;
+
+    /**
+     * Avalanche policy, not consensus: the smallest stake a proof may hold
+     * and the total stake a usable quorum needs on this network.
+     */
+    Amount avalancheStakeDust;
+    Amount avalancheMinQuorumStake;
 
     /** Proof of work parameters */
     uint256 powLimit;
