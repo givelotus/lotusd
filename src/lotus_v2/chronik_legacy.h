@@ -19,7 +19,8 @@ struct ChronikLegacyFacts {
     std::vector<ChronikFullInput> inputs;
     std::vector<std::vector<uint8_t>> outputs;
 };
-inline ChronikLegacyFacts MakeChronikLegacyFacts(const CTransaction &tx) {
+inline ChronikLegacyFacts MakeChronikLegacyFacts(const CTransaction &tx,
+                                                 bool is_genesis_or_coinbase = false) {
     if (tx.nVersion != 1 && tx.nVersion != 2) {
         throw std::invalid_argument("not a legacy transaction");
     }
@@ -29,13 +30,14 @@ inline ChronikLegacyFacts MakeChronikLegacyFacts(const CTransaction &tx) {
     const auto raw = MakeUCharSpan(stream);
     facts.wire.assign(raw.begin(), raw.end());
     size_t pos = 4 + GetSizeOfCompactSize(tx.vin.size());
+    const bool no_prevout = tx.IsCoinBase() || is_genesis_or_coinbase;
     for (const auto &in : tx.vin) {
         ChronikFullInput fact;
         std::copy(in.prevout.GetTxId().begin(), in.prevout.GetTxId().end(),
                   fact.prev_txid.begin());
         fact.prev_index = in.prevout.GetN();
         fact.sequence = in.nSequence;
-        fact.flags = tx.IsCoinBase() ? 5 : 4;
+        fact.flags = no_prevout ? 5 : 4;
         if (tx.IsCoinBase() && !in.scriptSig.empty()) {
             fact.has_coinbase_data = true;
             fact.coinbase_data = {pos + 36 +
