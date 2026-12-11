@@ -1467,7 +1467,11 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     };
     std::vector<uint64_t> linear_costs;
     linear_costs.reserve(non_coinbase_txs.size());
-    const lotus::v2::RentRate rent = lotus::v2::IndexedRentPerBlock(base.mon_state);
+    // No rate is derived for a block with no transaction to price.
+    const lotus::v2::RentRate rent =
+        non_coinbase_txs.empty()
+            ? lotus::v2::RentRate{}
+            : lotus::v2::IndexedRentPerBlock(base.mon_state);
     for (const auto &ptx : non_coinbase_txs) {
         V2TransactionEffects effects =
             V2EffectsOf(*ptx, nHeight, nParentMtp, rent, find_spent);
@@ -1710,7 +1714,51 @@ lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
         throw std::runtime_error(
             "monetary state to price coin lifespan is unavailable");
     }
-    return lotus::v2::IndexedRentPerBlock(parent);
+    try {
+        return lotus::v2::IndexedRentPerBlock(parent);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
+}
+
+uint64_t V2DustLimitAfter(const BlockHash &parentHash,
+                          uint64_t nParentHeight) {
+    const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
+    if (!lotus::v2::UsesSubsidyIndex(profile)) {
+        return profile.dust_limit;
+    }
+    // Asked for every transaction that enters the mempool: remember the
+    // last few parents.
+    static std::mutex cache_mutex;
+    static std::map<BlockHash, uint64_t> cache;
+    static const lotus::v2::MonetaryProfile *cache_profile = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (cache_profile != &profile) {
+            cache.clear();
+            cache_profile = &profile;
+        }
+        if (const auto found = cache.find(parentHash); found != cache.end()) {
+            return found->second;
+        }
+    }
+    lotus::v2::MonetaryState parent{};
+    if (!GetV2CommittedMonetaryState(parentHash, nParentHeight, parent)) {
+        throw std::runtime_error(
+            "monetary state to derive the dust limit is unavailable");
+    }
+    uint64_t limit;
+    try {
+        limit = lotus::v2::IndexedDustLimit(profile, parent);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (cache.size() >= 64) {
+        cache.clear();
+    }
+    cache.emplace(parentHash, limit);
+    return limit;
 }
 
 bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
