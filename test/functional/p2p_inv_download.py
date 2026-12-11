@@ -58,7 +58,7 @@ class NetConstants:
     getdata_interval: int = GETDATA_TX_INTERVAL
     inbound_peer_delay: int = 2  # seconds
     overloaded_peer_delay: int = OVERLOADED_PEER_TX_DELAY
-    max_getdata_in_flight: int = 1000
+    max_getdata_in_flight: int = 100
     max_peer_announcements: int = 5000
     nonpref_peer_delay: int = NONPREF_PEER_TX_DELAY
 
@@ -191,11 +191,12 @@ class InventoryDownloadTest(BitcoinTestFramework):
 
         # node1 is an inbound peer for node0, so the tx relay is delayed by a
         # duration calculated using a poisson's law with a 5s average time.
-        # In order to make sure the inv is sent we move the time 2 minutes
-        # forward, which has the added side effect that the tx can be
-        # unconditionally requested.
+        # In order to make sure the announcement is sent we move the time 2
+        # minutes forward, which has the added side effect that the tx can be
+        # unconditionally requested. Nodes announce transactions to each
+        # other by short id.
         with self.nodes[1].assert_debug_log(
-            [f"got inv: tx {uint256_hex(txid)}  new peer=0"]
+            ["invshort from peer=0: 1 short ids"]
         ):
             self.nodes[0].sendrawtransaction(tx["hex"])
             self.nodes[0].setmocktime(int(time.time()) + UNCONDITIONAL_RELAY_DELAY)
@@ -220,10 +221,10 @@ class InventoryDownloadTest(BitcoinTestFramework):
 
     def test_in_flight_max(self, context):
         max_getdata_in_flight = context.constants.max_getdata_in_flight
-        max_inbound_delay = (
-            context.constants.inbound_peer_delay
-            + context.constants.overloaded_peer_delay
-        )
+        # The node waits 200 ms before asking an inbound peer and
+        # overloaded_peer_delay more when the peer is overloaded. Mock time
+        # moves in whole seconds, so the first second past that sum.
+        max_inbound_delay = context.constants.overloaded_peer_delay + 1
 
         self.log.info(
             f"Test that we don't load peers with more than {max_getdata_in_flight} "
