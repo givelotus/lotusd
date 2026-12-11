@@ -41,6 +41,8 @@ struct NodeContext;
 namespace lotus::v2::node {
 
 static constexpr bool DEFAULT_MINING_POOL_ENABLED = true;
+/** The pool's default fee, as -poolfeepercent takes it. */
+static constexpr const char *DEFAULT_POOL_FEE_PERCENT = "5";
 static constexpr size_t DEFAULT_POOL_PPLNS_WINDOW = 1000;
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
 static constexpr size_t POOL_JOB_RING_SIZE = 64;
@@ -195,14 +197,15 @@ private:
     std::condition_variable m_drained;
     size_t m_active_operations{0};
     bool m_stopping{false};
-    bool m_staking_rewards{false};
-    bool m_treasury_rewards{true};
     uint256 m_initial_share_target;
     bool m_configured{false};
     bool m_enabled{DEFAULT_MINING_POOL_ENABLED};
     uint16_t m_operator_fee_bps{0};
     std::string m_pool_address_arg;
     std::optional<CTxOut> m_fallback_payout;
+    //! Where the pool's fee is paid, and that destination's address.
+    std::optional<CTxOut> m_fee_payout;
+    std::string m_fee_address;
     std::string m_payout_error;
     size_t m_pplns_window_size{DEFAULT_POOL_PPLNS_WINDOW};
     int64_t m_target_spacing_sec{DEFAULT_POOL_TARGET_SPACING_SEC};
