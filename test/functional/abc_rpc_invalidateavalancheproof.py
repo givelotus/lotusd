@@ -32,7 +32,9 @@ class InvalidateAvalancheProofTest(BitcoinTestFramework):
             "-avalancheconflictingproofcooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
-            "-avaminquorumstake=25000",
+            # Each proof stakes one 2,500 XPI coinbase and scores 1, one point
+            # per whole 2,000 XPI: the ten quorum proofs make these 10 points.
+            "-avaminquorumstake=20000",
             "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
         ]

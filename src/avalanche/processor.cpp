@@ -249,7 +249,8 @@ Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
     CKey masterKey;
     CKey sessionKey;
 
-    Amount stakeUtxoDustThreshold = PROOF_DUST_THRESHOLD;
+    const Consensus::Params &network = chainman.GetConsensus();
+    Amount stakeUtxoDustThreshold = network.avalancheStakeDust;
     if (argsman.IsArgSet("-avaproofstakeutxodustthreshold") &&
         !ParseMoney(argsman.GetArg("-avaproofstakeutxodustthreshold", ""),
                     stakeUtxoDustThreshold)) {
@@ -348,7 +349,7 @@ Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
             "-avatimeout", AVALANCHE_DEFAULT_QUERY_TIMEOUT.count()));
 
     // Determine quorum parameters
-    Amount minQuorumStake = AVALANCHE_DEFAULT_MIN_QUORUM_STAKE;
+    Amount minQuorumStake = network.avalancheMinQuorumStake;
     if (argsman.IsArgSet("-avaminquorumstake") &&
         !ParseMoney(argsman.GetArg("-avaminquorumstake", ""), minQuorumStake)) {
         error = _("The avalanche min quorum stake amount is invalid.");
