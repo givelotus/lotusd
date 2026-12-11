@@ -10,6 +10,20 @@
 
 namespace lotus::v2 {
 namespace {
+UtxoLifespanParams g_utxo_lifespan{MAIN_UTXO_LIFESPAN};
+} // namespace
+
+const UtxoLifespanParams &UtxoLifespan() noexcept { return g_utxo_lifespan; }
+
+void SetUtxoLifespan(const UtxoLifespanParams &params) {
+    if (params.min_blocks < 1 || params.max_blocks < params.min_blocks ||
+        params.rent_atoms_per_block < 1) {
+        throw std::invalid_argument("UTXO lifespan parameters out of range");
+    }
+    g_utxo_lifespan = params;
+}
+
+namespace {
 template <size_t N> void PutLE(std::array<uint8_t, N> &out, size_t at,
                               uint64_t value, unsigned width) {
     for (unsigned i = 0; i < width; ++i) out[at + i] = static_cast<uint8_t>(value >> (8 * i));
