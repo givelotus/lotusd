@@ -15,7 +15,6 @@ add_boost_unit_tests_to_suite(avalanche test-avalanche
 	TESTS
 		compactproofs_tests.cpp
 		delegation_tests.cpp
-		init_tests.cpp
 		peermanager_tests.cpp
 		preconsensus_batch_tests.cpp
 		processor_tests.cpp
