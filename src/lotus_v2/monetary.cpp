@@ -194,23 +194,6 @@ FeeIndex SubsidyIndex(const MonetaryProfile &profile,
             WorkInteger(parent.prev_work)};
 }
 
-MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network) {
-    if (network == MonetaryNetwork::Development) {
-        throw std::invalid_argument("network has no relay index anchor");
-    }
-    if (network == MonetaryNetwork::Testnet) {
-        // Testnet's one difference, tied to its minimum-difficulty
-        // exception (GetNextWorkRequired): its blocks are mostly mined at
-        // the proof-of-work limit 0x1e7fffff, so its relay rate is measured
-        // against that target's work, not its genesis target's. Without the
-        // exception this case goes and testnet follows the rule below.
-        return Int(131'072);
-    }
-    // The work of the network's genesis target: the same anchor W_g the tail
-    // subsidy is measured against, so the two cannot disagree.
-    return WorkInteger(MonetaryProfileFor(network).genesis_work);
-}
-
 uint64_t IndexReferenceSubsidy(const MonetaryProfile &profile) {
     ValidateProfile(profile);
     Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
@@ -240,19 +223,6 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &profile,
                                          : Isqrt(radicand);
 }
 
-// STUB, TO BE REPLACED AT INTEGRATION. The rate is to come from the single
-// conversion built on the moving work reference in committed state
-// (ref_work_acc), which is being written on the transaction-cost branch.
-// Until that lands, every profile and every parent state give the flat rate
-// of the network's lifespan parameters: rent_atoms_per_block atoms per block.
-RentRate CoinRentRate(const MonetaryProfile &, const MonetaryState &) {
-    return FlatRentRate(UtxoLifespan());
-}
-
-RentRate CoinRentRate(const MonetaryState &parent) {
-    return CoinRentRate(MonetaryProfileFor(GetActiveMonetaryNetwork()), parent);
-}
-
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
                               const MonetaryState &tip) {
     ValidateProfile(profile);
@@ -267,24 +237,31 @@ uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
 
 uint64_t IndexedDustLimit(const MonetaryProfile &profile,
                           const MonetaryState &parent) {
+    if (!UsesSubsidyIndex(profile)) {
+        return profile.dust_limit;
+    }
     return std::max<uint64_t>(
         1, AsU64(IndexedAmount(profile, parent, profile.dust_limit,
                                IndexRounding::Up),
                  "indexed dust limit width"));
 }
 
-MonetaryInteger IndexedRentPerBlock(const MonetaryProfile &profile,
-                                    const MonetaryState &parent) {
-    return std::max<Int>(
-        1, IndexedAmount(profile, parent,
-                         Int(UtxoLifespan().rent_atoms_per_block) << INDEXED_RENT_SHIFT,
+RentRate IndexedRentPerBlock(const MonetaryProfile &profile,
+                             const MonetaryState &parent) {
+    const RentRate flat = FlatRentRate(UtxoLifespan());
+    if (!UsesSubsidyIndex(profile)) {
+        return flat;
+    }
+    const Int rent = std::max<Int>(
+        1, IndexedAmount(profile, parent, Int(flat.per_block),
                          IndexRounding::Up));
+    return {rent > U128 ? ~static_cast<unsigned __int128>(0)
+                        : rent.convert_to<unsigned __int128>()};
 }
 
-MonetaryInteger IndexedRentLifetime(const MonetaryInteger &atoms,
-                                    const MonetaryInteger &rent_per_block) {
-    Require(atoms >= 0 && rent_per_block > 0, "rent lifetime range");
-    return (atoms << INDEXED_RENT_SHIFT) / rent_per_block;
+RentRate IndexedRentPerBlock(const MonetaryState &parent) {
+    return IndexedRentPerBlock(MonetaryProfileFor(GetActiveMonetaryNetwork()),
+                               parent);
 }
 
 MonetaryInteger IndexedRelayFee(const MonetaryProfile &profile,
