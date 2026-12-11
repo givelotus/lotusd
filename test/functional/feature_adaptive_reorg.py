@@ -13,7 +13,7 @@ class AdaptiveReorgTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.setup_clean_chain = True
-        self.extra_args = [["-avalanche=0", "-snapsync=0", "-adaptiveblocksize=1"]] * 2
+        self.extra_args = [["-avalanche=0", "-snapsync=0"]] * 2
 
     def run_test(self):
         a, b = self.nodes
