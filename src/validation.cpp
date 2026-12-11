@@ -6795,6 +6795,29 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                              "the block's scripts cost more than a block may "
                              "hold");
     }
+    // Every spendable native output holds at least this block's dust limit,
+    // which the parent's committed state fixes.
+    if (pindex->pprev != nullptr) {
+        uint64_t dust_limit;
+        try {
+            dust_limit = V2DustLimitAfter(pindex->pprev->GetBlockHash(),
+                                          uint64_t(pindex->pprev->nHeight));
+        } catch (const V2StateCacheError &failure) {
+            return FatalError(m_chainman.GetNotifications(), state,
+                              failure.what());
+        } catch (const std::runtime_error &failure) {
+            return state.Error(failure.what());
+        }
+        for (const CTransactionRef &ptx : block.vtx) {
+            TxValidationState tx_state;
+            if (!CheckNativeOutputMinimum(*ptx, dust_limit, tx_state)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     tx_state.GetRejectReason(),
+                                     strprintf("transaction %s",
+                                               ptx->GetId().ToString()));
+            }
+        }
+    }
     int nInputs = 0;
 
     // Limit the total executed signature operations in the block, a consensus
