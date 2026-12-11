@@ -739,7 +739,7 @@ bool LoadInMemorySnapshot(const std::vector<uint8_t> &bytes,
         }
         offset += length;
     }
-    if (bytes.size() - offset != 56) {
+    if (bytes.size() - offset != FIXED_REFERENCE_MONETARY_BYTES) {
         error = "snapshot monetary frame";
         return false;
     }
