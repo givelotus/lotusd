@@ -13,6 +13,7 @@
 #include <consensus/params.h>
 #include <pow/aserti32d.h>
 #include <primitives/blockhash.h>
+#include <lotus_v2/asert_candidate.h>
 #include <lotus_v2/header.h>
 
 #include <cstring>
@@ -30,18 +31,32 @@ uint32_t GetNextWorkRequired(const CBlockIndex *pindexPrev,
         return pindexPrev->nBits;
     }
 
-    // ASERT requires an anchor block which has one parent.
-    // The Genesis block has no parent. Therefore, the block after Genesis
-    // will be our anchor block. We assign it minimum difficulty.
-    if (!pindexPrev->pprev) {
-        const uint32_t nProofOfWorkLimit =
-            UintToArith256(params.powLimit).GetCompact();
-        return nProofOfWorkLimit;
+    // The test network's one exception: a block more than two target
+    // spacings after its parent may be mined at the minimum difficulty.
+    // Mainnet has no exception.
+    if (params.fPowAllowMinDifficultyBlocks &&
+        pblock->GetBlockTime() >
+            pindexPrev->GetBlockTime() + 2 * params.nPowTargetSpacing) {
+        return UintToArith256(params.powLimit).GetCompact();
     }
 
-    // All blocks after genesis+1 adjust difficulty based on the genesis
-    // block timestamp as anchor.
-    return GetNextASERTWorkRequired(pindexPrev, pblock, params);
+    // Every block after genesis follows ASERT anchored on the genesis block:
+    // its target T0 and time t0, with
+    // drift = parent.time - t0 - spacing * parent.height.
+    // Block one is not special: on schedule it keeps T0.
+    const CBlockIndex *genesis = pindexPrev->GetAncestor(0);
+    assert(genesis != nullptr);
+    const lotus::v2::AsertInteger pow_limit{"0x" + params.powLimit.GetHex()};
+    const auto genesis_target =
+        lotus::v2::DecodeCompactTarget(genesis->nBits, pow_limit);
+    assert(genesis_target);
+    assert(genesis->GetBlockTime() >= 0 && pindexPrev->GetBlockTime() >= 0);
+    const auto required = lotus::v2::RequiredAsertCandidateBits(
+        params.nDAAHalfLife, params.nPowTargetSpacing, *genesis_target,
+        uint64_t(genesis->GetBlockTime()), pow_limit,
+        {uint64_t(pindexPrev->GetBlockTime()), uint64_t(pindexPrev->nHeight)});
+    assert(required);
+    return required->bits;
 }
 
 // Check that on difficulty adjustments, the new difficulty does not increase

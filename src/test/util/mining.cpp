@@ -68,6 +68,9 @@ PrepareBlock(const Config &config, const NodeContext &node,
     block->nHeaderVersion = 2;
     block->nHeight = uint64_t(pindexPrev->nHeight + 1);
     block->SetBlockTime(pindexPrev->GetMedianTimePast() + 1);
+    // Testnet's required target depends on the block's own time.
+    block->nBits =
+        GetNextWorkRequired(pindexPrev, block.get(), config.GetChainParams());
     block->hashMerkleRoot = BlockMerkleRoot(*block);
     block->hashStateRoot = ComputeV2BlockStateRoot(
         *block, block->hashPrevBlock, block->nHeight,

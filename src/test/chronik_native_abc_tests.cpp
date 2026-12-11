@@ -311,14 +311,16 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
     expectedGenesisTx.txid = ToHash(genesisBlock.vtx[0]->GetId());
     expectedGenesisTx.version = int32_t(genesisBlock.vtx[0]->nVersion);
     expectedGenesisTx.inputs = {{
-        .prev_out = {.txid = {}, .out_idx = 0xffff'ffff},
+        // The genesis coinbase names the zero parent at height 0.
+        .prev_out = {.txid = {}, .out_idx = genesisInput.prevout.GetN()},
         .script = ToBytes(genesisInputScript),
         .sequence = 0xffff'ffff,
         // Like the bridge: an empty (not absent) coin for coinbase inputs
         .coin = cn::Coin{},
     }};
     expectedGenesisTx.outputs = {{
-        .sats = 5000000000,
+        // It claims nothing.
+        .sats = genesisBlock.vtx[0]->vout[0].nValue / SATOSHI,
         .script = ToBytes(genesisBlock.vtx[0]->vout[0].scriptPubKey),
     }};
     expectedGenesisTx.locktime = 0;
