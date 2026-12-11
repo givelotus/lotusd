@@ -12,12 +12,9 @@ class ParkedChainTest(BitcoinTestFramework):
     extra_args = [
         [
             "-noparkdeepreorg",
-            "-noautomaticunparking",
             "-whitelist=noban@127.0.0.1",
         ],
-        [
-            "-automaticunparking=1",
-        ],
+        [],
     ]
 
     requires = {"wallet"}
