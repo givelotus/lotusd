@@ -220,7 +220,7 @@ namespace {
 namespace {
 bool PriceNativePsbt(
     const Transaction &shaped, const NativePsbtContext &context,
-    const std::function<__uint128_t(uint64_t, size_t)> &price,
+    const std::function<__uint128_t(uint64_t, size_t, size_t)> &price,
     __uint128_t &fee, std::string &error) {
     if (!price) {
         error = "native PSBT context has no indexed fee";
@@ -229,6 +229,10 @@ bool PriceNativePsbt(
     size_t token_outputs = 0;
     for (const auto &output : shaped.outputs)
         token_outputs += output.HasToken();
+    // Inputs that spend a coin: the owner's spend and the expired spend.
+    size_t coins_spent = 0;
+    for (const auto &input : shaped.inputs)
+        coins_spent += input.SpendsCoin();
     VmCostUnits invocation = 0;
     uint64_t linear = 0;
     try {
@@ -244,7 +248,7 @@ bool PriceNativePsbt(
         error = failure.what();
         return false;
     }
-    fee = price(linear, token_outputs);
+    fee = price(linear, token_outputs, coins_spent);
     return true;
 }
 } // namespace
