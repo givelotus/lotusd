@@ -9928,7 +9928,11 @@ bool Chainstate::UpdateFlagsForBlock(CBlockIndex *pindexBase,
             pindex->m_preconsensus_policy_parked = false;
         }
         m_blockman.m_dirty_blockindex.insert(pindex);
-        if (newStatus.isValid()) {
+        // Every block in m_failed_blocks is marked failed: AcceptBlockHeader
+        // relies on it. Asking isValid() here instead would keep a block
+        // whose mark was just cleared in the set whenever the node has only
+        // its header, which is never valid up to its transactions.
+        if (!newStatus.hasFailed()) {
             m_chainman.m_failed_blocks.erase(pindex);
         }
 
@@ -12326,6 +12330,11 @@ void ChainstateManager::CheckBlockIndex() {
     // The best header chain can differ from the active chain: E.g. its entries
     // may belong to blocks that are not yet validated.
     CChain best_hdr_chain;
+    // A block is in the failed set only while it is marked failed.
+    for (const CBlockIndex *failed : m_failed_blocks) {
+        assert(failed->nStatus.hasFailed());
+    }
+
     assert(m_best_header);
     best_hdr_chain.SetTip(*m_best_header);
 
