@@ -20,7 +20,8 @@ class Processor;
 }
 
 /**
- * Percentage of the block subsidy to be sent to staking rewards (25%).
+ * Percentage of a coinbase's claim (the sum of its outputs) that goes to the
+ * staking reward winner. A share below the dust limit stays with the miner.
  */
 static constexpr int STAKING_REWARD_RATIO = 25;
 
