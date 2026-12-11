@@ -878,14 +878,13 @@ void InputWitnessArg() {
     CHECK(fails(2, 0, 0) == "introspection index out of range");
     CHECK(run(0, 0, 0, Hex("c0ffef")).invocation.status ==
           VmStatus::Invalid); // the value really is compared
-    // The size pass bounds the result by the widest argument in the
-    // prepared transaction (16 bytes), not the element cap.
+    // The size pass bounds the result by the element cap however the
+    // script is run: a script has one charge, and it does not depend on
+    // the other arguments in the transaction.
     const auto loose = run(0, 0, 0, Hex("c0ffee"));
     const auto tight = run(0, 0, 0, Hex("c0ffee"), true);
     if (!loose.charged || !tight.charged ||
-        // Charged once as df's result and once as EQUALVERIFY's operand.
-        tight.accounting_cost + 2 * (PROFILE.max_element_bytes - 16) !=
-            loose.accounting_cost)
+        tight.accounting_cost != loose.accounting_cost)
         throw std::runtime_error(
             "INPUTWITNESSARG static bound " +
             std::to_string(uint64_t(tight.accounting_cost)) + " " +
