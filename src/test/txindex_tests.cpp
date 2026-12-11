@@ -114,8 +114,12 @@ BOOST_FIXTURE_TEST_CASE(logging_read_failures, TestChain100Setup) {
         db.Write(
             std::make_pair(uint8_t{'t'}, truncated_id),
             CDiskTxPos{FlatFilePos{valid_pos.nFile, 1024U * 1024U * 1024U}, 0});
+        // Block 1's coinbase follows the four-byte transaction count and its
+        // own CompactSize length.
+        const unsigned int coinbase_offset =
+            4 + GetSizeOfCompactSize(::GetSerializeSize(*m_coinbase_txns[0]));
         db.Write(std::make_pair(uint8_t{'t'}, mismatch_id),
-                 CDiskTxPos{valid_pos, GetSizeOfCompactSize(1)});
+                 CDiskTxPos{valid_pos, coinbase_offset});
     }
     TxIndex index(interfaces::MakeChain(m_node, Params()), 1 << 20);
     BOOST_REQUIRE(index.Init());
