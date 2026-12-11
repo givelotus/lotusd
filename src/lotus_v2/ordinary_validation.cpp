@@ -565,10 +565,10 @@ CandidateCheckResult CheckOrdinaryWithLookup(const Transaction &tx,
             staged.native_fee > Wide(UINT64_MAX)
                 ? UINT64_MAX
                 : static_cast<uint64_t>(staged.native_fee);
-        const uint64_t fee_per_output =
-            ComputeTxFeePerSpendableOutput(fee_u64, spendable_outputs);
-        const uint64_t exp_height = ComputeUtxoExpirationHeight(
-            profile.candidate_height, false, fee_per_output);
+        const CoinTerms terms = ComputeCoinTerms(
+            profile.candidate_height, false, fee_u64, spendable_outputs);
+        const uint64_t fee_per_output = terms.fee_per_output;
+        const uint64_t exp_height = terms.expiration_height;
 
         for (size_t j = 0; j < tx.outputs.size(); ++j) {
             if (tx.outputs[j].IsBurn()) continue;

@@ -1158,16 +1158,16 @@ bool PartitionBlockOutputsAndSpends(
             return false;
         }
         const __uint128_t fee = tx_idx == 0 ? 0 : native_inputs - native_outputs;
-        const uint64_t fee_share = ComputeTxFeePerSpendableOutput(
+        const CoinTerms terms = ComputeCoinTerms(
+            block.header.height, tx_idx == 0,
             fee > UINT64_MAX ? UINT64_MAX : static_cast<uint64_t>(fee),
             spendable_outputs);
         for (size_t j = 0; j < tx.outputs.size(); ++j) {
             if (tx.outputs[j].IsBurn()) continue;
             Coin &coin = created_in_block.at(
                 {block.transaction_identities[tx_idx].txid, uint32_t(j)}).second;
-            coin.fee_per_output = fee_share;
-            coin.expiration_height = ComputeUtxoExpirationHeight(
-                block.header.height, coin.coinbase, fee_share);
+            coin.fee_per_output = terms.fee_per_output;
+            coin.expiration_height = terms.expiration_height;
         }
     }
 

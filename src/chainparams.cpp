@@ -53,5 +53,6 @@ void SelectParams(const ChainType chain) {
     SelectBaseParams(chain);
     globalChainParams = CreateChainParams(gArgs, chain);
     SetActiveV2ChainId(globalChainParams->V2ChainId());
+    lotus::v2::SetUtxoLifespan(globalChainParams->GetConsensus().utxoLifespan);
     lotus::v2::SetActiveMonetaryNetwork(globalChainParams->GetMonetaryNetwork());
 }

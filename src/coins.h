@@ -89,10 +89,6 @@ public:
     }
 
     bool IsExpired(uint64_t nSpendHeight) const {
-        if (nSpendHeight < lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS &&
-            nExpirationHeight == 0) {
-            return false;
-        }
         return nSpendHeight >= GetExpirationHeight();
     }
 
@@ -450,8 +446,7 @@ protected:
      */
     metrics::Counter *m_lookup_metric{nullptr};
     /* Lower bound on the minimum expiration height of any unspent Coin in cacheCoins. */
-    mutable uint64_t m_min_expiration_height{
-        lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS};
+    mutable uint64_t m_min_expiration_height{0};
 
     /**
      * Discard all modifications made to this cache without flushing to the
@@ -654,7 +649,8 @@ private:
 // TODO: pass in a boolean to limit these possible overwrites to known
 // (pre-BIP34) cases.
 void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
-              bool check = false, uint64_t nTxFeeAtoms = 0);
+              bool check = false,
+              const Amount fee = Amount::zero());
 
 //! Utility function to find any unspent output with a given txid.
 //! This function can be quite expensive because in the event of a transaction

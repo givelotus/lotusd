@@ -424,6 +424,8 @@ public:
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.allowNullStateRoot = true;
+        // Short, so that tests mine past a coin's expiry.
+        consensus.utxoLifespan = lotus::v2::REGTEST_UTXO_LIFESPAN;
         consensus.allowLegacyCoinbase = true;
         consensus.fPowNoRetargeting = true;
 

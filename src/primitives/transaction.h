@@ -12,6 +12,7 @@
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/output.h>
+#include <lotus_v2/sparse_state.h>
 #include <lotus_v2/transaction.h>
 #include <primitives/txid.h>
 #include <script/script.h>
@@ -204,6 +205,15 @@ public:
      * encoding (V2ScriptPubKey), kept for display and indexing.
      */
     bool IsLegacy() const { return vBranches.empty(); }
+
+    /**
+     * Whether the output becomes a coin when its transaction confirms. A
+     * burn output (IS_BURN, or a legacy unspendable script) does not: its
+     * value is destroyed and nothing is stored for it.
+     */
+    bool CreatesCoin() const {
+        return !scriptPubKey.IsUnspendable() && (nFlags & 0x02) == 0;
+    }
 
     /**
      * The scriptPubKey a V2 output carries: its V2 wire encoding (0x6a
@@ -779,6 +789,9 @@ public:
     // Return sum of txouts.
     Amount GetValueOut() const;
 
+    /** The number of coins the transaction creates (CTxOut::CreatesCoin). */
+    size_t CoinOutputCount() const;
+
     /**
      * Get the total transaction size in bytes.
      * @return Total transaction size in bytes
@@ -1034,5 +1047,23 @@ TransactionWire ReadTransactionWire(Stream &s, std::vector<uint8_t> &buf,
         if (IsLongScript(out.scriptPubKey.size())) wire.long_script_bytes += out.scriptPubKey.size();
     return wire;
 }
+
+/**
+ * The fee of a transaction that is not a coinbase: the native value it spends
+ * (native_in, the sum of the values of its spent coins that carry no token)
+ * less the native value of all of its outputs. A burn output is an output:
+ * the value on it is destroyed and is not part of the fee, so it is neither
+ * shared with the coinbase nor counted toward the lifespan of the
+ * transaction's coins. This is the one definition of the fee; block
+ * validation, the mempool and the state tree all take it from here.
+ */
+Amount TransactionFee(const CTransaction &tx, const Amount native_in);
+
+/**
+ * The fee share and expiration height of every coin `tx` creates in a block
+ * at `height`, given its fee (TransactionFee; ignored for a coinbase).
+ */
+lotus::v2::CoinTerms CoinTermsOf(const CTransaction &tx, uint64_t height,
+                                 const Amount fee);
 
 #endif // BITCOIN_PRIMITIVES_TRANSACTION_H

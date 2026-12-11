@@ -847,6 +847,27 @@ Amount CTransaction::GetValueOut() const {
     return nValueOut;
 }
 
+size_t CTransaction::CoinOutputCount() const {
+    size_t count = 0;
+    for (const CTxOut &out : vout) {
+        count += out.CreatesCoin();
+    }
+    return count;
+}
+
+Amount TransactionFee(const CTransaction &tx, const Amount native_in) {
+    return native_in - tx.GetValueOut();
+}
+
+lotus::v2::CoinTerms CoinTermsOf(const CTransaction &tx, uint64_t height,
+                                 const Amount fee) {
+    const bool coinbase = tx.IsCoinBase();
+    const uint64_t fee_atoms =
+        (coinbase || fee <= Amount::zero()) ? 0 : uint64_t(fee / SATOSHI);
+    return lotus::v2::ComputeCoinTerms(height, coinbase, fee_atoms,
+                                       tx.CoinOutputCount());
+}
+
 std::string CTransaction::ToString() const {
     std::string str;
     str += strprintf("CTransaction(txid=%s, ver=%u, vin.size=%u, vout.size=%u, "

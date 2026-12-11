@@ -2419,9 +2419,38 @@ BOOST_FIXTURE_TEST_CASE(v2_native_v7_chained_schnorr_batch_and_block,
 
 BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
     // 1. Consensus constants & fee-backed lifespan math
-    BOOST_CHECK_EQUAL(lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS, 131400ULL);
-    BOOST_CHECK_EQUAL(lotus::v2::UTXO_MAX_LIFESPAN_BLOCKS, 21024000ULL);
-    BOOST_CHECK_EQUAL(lotus::v2::UTXO_RENT_ATOMS_PER_BLOCK, 1ULL);
+    // Each network compiles its own lifespan, and selecting a network
+    // installs it. Mainnet's minimum is one year of 120 s blocks; regtest's
+    // is short.
+    BOOST_CHECK(lotus::v2::UtxoLifespan() ==
+                Params().GetConsensus().utxoLifespan);
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::MAIN)
+                    ->GetConsensus()
+                    .utxoLifespan == lotus::v2::MAIN_UTXO_LIFESPAN);
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::TESTNET)
+                    ->GetConsensus()
+                    .utxoLifespan == lotus::v2::MAIN_UTXO_LIFESPAN);
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::REGTEST)
+                    ->GetConsensus()
+                    .utxoLifespan == lotus::v2::REGTEST_UTXO_LIFESPAN);
+    BOOST_CHECK_EQUAL(lotus::v2::REGTEST_UTXO_LIFESPAN.min_blocks, 1000ULL);
+    BOOST_CHECK_EQUAL(lotus::v2::MAIN_UTXO_LIFESPAN.min_blocks, 262980ULL);
+    BOOST_CHECK_EQUAL(lotus::v2::MAIN_UTXO_LIFESPAN.max_blocks, 21024000ULL);
+    BOOST_CHECK_EQUAL(lotus::v2::MAIN_UTXO_LIFESPAN.rent_atoms_per_block, 1ULL);
+    // The arithmetic below is worked with a minimum of 131,400 blocks.
+    static constexpr lotus::v2::UtxoLifespanParams kWorked{131400, 21024000, 1};
+    struct WorkedLifespan {
+        WorkedLifespan() { lotus::v2::SetUtxoLifespan(kWorked); }
+        ~WorkedLifespan() {
+            lotus::v2::SetUtxoLifespan(Params().GetConsensus().utxoLifespan);
+        }
+    } worked_lifespan;
+    BOOST_CHECK_THROW(lotus::v2::SetUtxoLifespan({0, 10, 1}),
+                      std::invalid_argument);
+    BOOST_CHECK_THROW(lotus::v2::SetUtxoLifespan({11, 10, 1}),
+                      std::invalid_argument);
+    BOOST_CHECK_THROW(lotus::v2::SetUtxoLifespan({1, 10, 0}),
+                      std::invalid_argument);
     BOOST_CHECK_EQUAL(lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK, 1024ULL);
     BOOST_CHECK_EQUAL(lotus::v2::CLEANING_CREW_BASE_REWARD_ATOMS, 2000ULL);
 
@@ -2430,7 +2459,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
     BOOST_CHECK_EQUAL(lotus::v2::ComputeTxFeePerSpendableOutput(1000000ULL, 0),
                       0ULL);
 
-    // Zero fee uses 6-month baseline (131,400 blocks); positive fee adds 1 block per atom
+    // Zero fee gets the minimum (131,400 blocks here); each atom of fee share adds a block
     BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(false, 0),
                       131400ULL);
     BOOST_CHECK_EQUAL(lotus::v2::ComputeUtxoLifespanBlocks(false, 50000),
@@ -2559,7 +2588,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         BOOST_REQUIRE_EQUAL(effects.created.size(), 1U);
         BOOST_CHECK_EQUAL(effects.created[0].fee_per_output, 1000ULL);
         BOOST_CHECK_EQUAL(effects.created[0].expiration_height,
-                          131409ULL + lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS + 1000ULL);
+                          131409ULL + kWorked.min_blocks + 1000ULL);
 
         // 3b. Spend min_coin at h = 131410 (h_exp) -> Rejected with bad-txns-input-expired
         ord_profile.candidate_height = 131410ULL;

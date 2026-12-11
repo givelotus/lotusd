@@ -258,7 +258,7 @@ bool FinishTxConservation(const CTransaction &tx,
     }
 
     // Tally transaction fees
-    const Amount txfee_aux = nValueIn - value_out;
+    const Amount txfee_aux = TransactionFee(tx, nValueIn);
     if (!MoneyRange(txfee_aux)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-fee-outofrange");
