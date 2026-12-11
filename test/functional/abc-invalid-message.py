@@ -20,7 +20,7 @@ def msg_bad_checksum(connection, original_message):
     i = 0
     i += len(connection.magic_bytes)
     i += 12
-    i += len(len(data).to_bytes(4, "little"))
+    i += len(len(data).to_bytes(8, "little"))
 
     # Make the checksum invalid
     message_data[i] = message_data[i] ^ 0xAA
