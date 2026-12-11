@@ -485,22 +485,6 @@ const lotus::v2::VmCostProfile &NodeV2VmCost() {
     return V2IssuanceGovernsCoinbase() ? launch : development;
 }
 
-lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins) {
-    lotus::v2::ResolvedCoins spent(tx.vin.size());
-    if (tx.IsCoinBase()) {
-        return spent;
-    }
-    for (size_t i = 0; i < tx.vin.size() && i < spent_coins.size(); ++i) {
-        const CTxIn &txin = tx.vin[i];
-        if ((txin.IsLegacy() || txin.nFlags == 1 || txin.IsExpiredSpend()) &&
-            !spent_coins[i].IsSpent()) {
-            spent[i] = spent_coins[i].GetTxOut().ToV2Output();
-        }
-    }
-    return spent;
-}
-
 namespace {
 // L(tx) on a launch profile (see V2TransactionLinearCost), from the
 // transaction alone. A transaction in the inherited serialization is priced
@@ -5147,7 +5131,7 @@ bool Chainstate::PeelFastSyncBlock(
             transaction->IsCoinBase()
                 ? Amount::zero()
                 : TransactionFee(*transaction, input_value),
-            lotus::v2::CoinRentRate(parent_mon_state));
+            lotus::v2::IndexedRentPerBlock(parent_mon_state));
         lotus::v2::Hash id{};
         std::copy_n(transaction->GetId().begin(), 32, id.begin());
         for (size_t index = 0; index < transaction->vout.size(); ++index) {

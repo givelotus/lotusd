@@ -27,9 +27,9 @@ struct OrdinaryCandidateProfile {
     uint64_t dust_limit;
     VmCostUnits max_total_invocation_cost;
     // What a fee buys the coins this candidate creates: the rent rate of the
-    // block it is a candidate for (CoinRentRate of that block's parent). One
+    // block it is a candidate for (IndexedRentPerBlock of that block's parent). One
     // block per atom unless the caller says otherwise.
-    RentRate rent{1, 0};
+    RentRate rent{static_cast<unsigned __int128>(1) << INDEXED_RENT_SHIFT};
 };
 
 struct OrdinaryCandidateEffects {
