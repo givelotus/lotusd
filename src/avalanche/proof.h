@@ -41,8 +41,8 @@ namespace avalanche {
  */
 static constexpr Amount PROOF_DUST_THRESHOLD = 10'000 * COIN;
 
-/** The stake amount worth one point of proof score: 2,000 XPI. */
-static constexpr Amount PROOF_SCORE_UNIT = 2000 * COIN;
+/** The stake amount worth one point of proof score: one XPI. */
+static constexpr Amount PROOF_SCORE_UNIT = COIN;
 
 class ProofValidationState;
 
@@ -116,7 +116,7 @@ class Proof {
     ProofId proofid;
     void computeProofId();
 
-    uint32_t score;
+    uint64_t score;
     void computeScore();
 
     IMPLEMENT_RCU_REFCOUNT(uint64_t);
@@ -162,7 +162,7 @@ public:
                         bilingual_str &errorOut);
     std::string ToHex() const;
 
-    static uint32_t amountToScore(Amount amount);
+    static uint64_t amountToScore(Amount amount);
 
     uint64_t getSequence() const { return sequence; }
     int64_t getExpirationTime() const { return expirationTime; }
@@ -176,7 +176,7 @@ public:
     StakeCommitment getStakeCommitment() const {
         return StakeCommitment(expirationTime, master);
     };
-    uint32_t getScore() const { return score; }
+    uint64_t getScore() const { return score; }
     Amount getStakedAmount() const;
 
     bool verify(const Amount &stakeUtxoDustThreshold,

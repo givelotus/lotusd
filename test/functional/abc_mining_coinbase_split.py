@@ -32,11 +32,6 @@ STAKER_SCRIPT = "76a914000000000000000000000000000000000000000088ac"
 
 class CoinbaseSplitTest(BitcoinTestFramework):
     num_nodes = 2
-    # A proof scores one point per whole 2,000 XPI staked and a proof scoring
-    # nothing is never polled. Regtest's coinbase halves every 150 blocks from
-    # 5,000 XPI, so the stakes are mined on a fresh chain, before it has
-    # halved below one point.
-    setup_clean_chain = True
     noban_tx_relay = True
     extra_args = [
         [
