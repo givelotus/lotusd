@@ -1137,7 +1137,7 @@ bool PartitionBlockOutputsAndSpends(
     // parent header's state root.
     RentRate rent{};
     try {
-        rent = CoinRentRate(DecodeMonetaryState(
+        rent = IndexedRentPerBlock(DecodeMonetaryState(
             std::vector<uint8_t>(undo_msg.parent_monetary_state.begin(),
                                  undo_msg.parent_monetary_state.end())));
     } catch (const std::exception &failure) {
