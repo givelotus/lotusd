@@ -82,10 +82,11 @@ class ConfArgsTest(BitcoinTestFramework):
             # Mainnet has not launched, so a node refuses to start on it before
             # it looks at any other option.
             expected_msg=(
-                "Error: Lotus mainnet has not launched. Its genesis block and"
-                " consensus parameters are not final, so this node does not"
-                " start on mainnet. Use -testnet for the public test network"
-                " or -regtest for local testing."
+                "Error: Lotus mainnet has not launched, so this node does not"
+                " start on it. Not yet set: the fund address (the default"
+                " destination of the treasury and of the mining pool fee);"
+                " the genesis block's time and nonce. Use -testnet for the"
+                " public test network or -regtest for local testing."
             ),
         )
 
