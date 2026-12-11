@@ -1402,21 +1402,21 @@ void V2PeerProtocolHandler::HandleShortTx(
                     ScopedShortId(scope, resp.context_id, it->second.salt_k0,
                                   it->second.salt_k1, tx->GetId());
                 // Receiving one requested body does not revoke opt-in for
-                // the other bodies in the same high-bandwidth response.
+                // the other bodies in the same pushed message.
                 if (it->second.requested_short_ids.erase(sid) > 0 ||
-                    high_bandwidth_opt_in) {
+                    relay_push) {
                     solicited_txs.push_back(tx);
                 }
             }
             if (it->second.requested_short_ids.empty()) {
                 m_pending_shorttx_requests.erase(it);
             }
-            if (solicited_txs.empty() && !high_bandwidth_opt_in) {
+            if (solicited_txs.empty() && !relay_push) {
                 ++m_stats.unsolicited_shorttx;
                 ++m_stats.unsolicited_shorttx_dropped;
                 return;
             }
-        } else if (high_bandwidth_opt_in) {
+        } else if (relay_push) {
             solicited_txs = resp.txs;
         } else {
             ++m_stats.unsolicited_shorttx;
@@ -1428,6 +1428,15 @@ void V2PeerProtocolHandler::HandleShortTx(
             solicited_txs = resp.txs;
         }
         ++m_stats.shorttx_received;
+    }
+
+    // Transactions for the live mempool, pushed or asked for, enter the way
+    // every other transaction from a peer does: the same refusal of peers
+    // that may not relay, the same reject memory, orphan handling and
+    // admission queue. Bodies nobody asked for are accepted only here.
+    if (scope == ReconScope::LIVE_MEMPOOL && resp.context_id.IsNull()) {
+        m_peerman.ProcessShortTxResponse(pfrom, solicited_txs);
+        return;
     }
 
     // Defect D2: Validate each transaction via ProcessRawTxBatch /
