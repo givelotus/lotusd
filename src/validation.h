@@ -178,15 +178,30 @@ Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
 lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
                                                    Amount txfee);
 
+/** Relay fee rate of a profile whose fees follow the subsidy index. */
+struct V2IndexedFeeRate {
+    //! Atoms per 1,000 cost units.
+    uint64_t atoms_per_kcu{0};
+    //! Height of the tip the rate was computed on.
+    int height{0};
+};
+/**
+ * Rate this node asks of a transaction entering the block built on `tip`
+ * (lotus::v2::IndexedFeeRatePerKcu with the network's relay index anchor and
+ * reference subsidy). It is derived once per tip and remembered. nullopt on
+ * a profile with fixed floors. Throws std::runtime_error when the node does
+ * not hold the monetary state of `tip` itself.
+ */
+std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
- * fees follow the subsidy index: the larger of the indexed byte fee and twice
- * the indexed price of the transaction's cost, plus its token-output burn
- * (P05 RecommendedFee). It is relay policy only: a block may hold a
- * transaction that pays less. spent_coins is the coin each input spends.
- * nullopt on a profile with fixed floors, where the relay fee rate alone
- * applies. Throws std::runtime_error when the node does not hold the states
- * that price it.
+ * fees follow the subsidy index:
+ *   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000)
+ * with rate from GetV2IndexedFeeRate(tip) and C_tx the transaction's cost. It
+ * is relay policy only: a block may hold a transaction that pays less.
+ * spent_coins is the coin each input spends. nullopt on a profile with fixed
+ * floors, where the relay fee rate alone applies. Throws std::runtime_error
+ * when the transaction or the tip cannot be priced.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const std::vector<Coin> &spent_coins,
@@ -194,7 +209,6 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        uint64_t wire_bytes,
                                         const CBlockIndex *tip);
 /**
  * The outputs `tx` spends, for V2TransactionLinearCost, from the coin spent
@@ -405,11 +419,38 @@ struct PackageMempoolAcceptResult {
         : m_tx_results{{txid, result}} {}
 };
 
+/**
+ * How many times the fee the node requires a broadcast or wallet path lets a
+ * transaction pay when its caller names no maximum.
+ */
+inline constexpr uint32_t DEFAULT_MAX_INDEXED_FEE_MULTIPLE{100};
+
 /** Optional caller fee limits, enforced before any mempool mutation in the same ATMP. */
 struct MempoolAdmissionLimits {
+    //! Largest fee accepted; zero for no limit.
     Amount max_fee{Amount::zero()};
     bool rpc_fee_hysteresis{false};
+    /**
+     * Where the node requires an indexed fee of the transaction
+     * (V2IndexedRelayFee), accept up to this multiple of it and ignore
+     * max_fee, which no fixed amount can set sensibly for a fee that follows
+     * the subsidy. Zero, and any profile with fixed floors, leaves max_fee
+     * alone in force.
+     */
+    uint32_t max_indexed_fee_multiple{0};
 };
+
+/**
+ * The largest fee `limits` lets a transaction pay, nullopt for no limit.
+ * indexed_fee is what V2IndexedRelayFee asks of the transaction. Every
+ * broadcast and wallet fee cap is this function.
+ */
+std::optional<Amount>
+MaxAdmissionFee(const MempoolAdmissionLimits &limits,
+                const std::optional<Amount> &indexed_fee);
+/** Whether `fee` is above MaxAdmissionFee. */
+bool ExceedsMaxAdmissionFee(const MempoolAdmissionLimits &limits, Amount fee,
+                            const std::optional<Amount> &indexed_fee);
 
 /** Diagnostic count of single-transaction admission attempts, including dry runs. */
 uint64_t GetMempoolAdmissionAttempts() noexcept;
@@ -577,7 +618,8 @@ ProcessRawTxBatch(
     Chainstate &active_chainstate, CTxMemPool &pool,
     const Package &txns, bool test_accept,
     const CFeeRate &max_raw_tx_fee_rate = CFeeRate(Amount::zero()),
-    const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr)
+    const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr,
+    uint32_t max_indexed_fee_multiple = 0)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 //! Reject reason when charge_scripts below refuses.
