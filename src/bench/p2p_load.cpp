@@ -60,7 +60,6 @@ int main(int argc, char **argv) {
         LogInstance().StartLogging();
         SelectParams(ChainType::REGTEST);
         GlobalConfig cfg;
-        cfg.SetMaxBlockSize(128000000);
         const auto url = ParseWebSocketURL(argv[1]);
         if (!url) throw std::runtime_error("invalid URL");
         const size_t count = std::stoul(argv[2]), threads = std::stoul(argv[3]);
