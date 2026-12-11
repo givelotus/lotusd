@@ -120,7 +120,7 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove) {
 }
 
 CTxMemPool::CTxMemPool(const Config &config, Options opts)
-    : m_finalizedTxsFitter(node::BlockFitter(config)),
+    : m_config(config), m_finalizedTxsFitter(node::BlockFitter(config)),
       m_orphanage(std::make_unique<TxOrphanage>()),
       m_conflicting(std::make_unique<TxConflicting>()),
       m_opts{std::move(opts)} {
@@ -442,7 +442,7 @@ void CTxMemPool::removeForFinalizedBlock(
     decltype(finalizedTxs) empty;
     std::swap(finalizedTxs, empty);
 
-    m_finalizedTxsFitter.resetBlock();
+    m_finalizedTxsFitter = node::BlockFitter(m_config);
     for (const auto &entry : finalizedTxsToKeep) {
         // We don't need to proceed to all the checks that happen during
         // finalization here so we only recompute the size and sigchecks.
@@ -679,7 +679,7 @@ void CTxMemPool::clear(bool include_finalized_txs) {
     if (include_finalized_txs) {
         RadixTree<CTxMemPoolEntry, MemPoolEntryRadixTreeAdapter> empty;
         std::swap(finalizedTxs, empty);
-        m_finalizedTxsFitter.resetBlock();
+        m_finalizedTxsFitter = node::BlockFitter(m_config);
     }
     node::PublishMempoolSnapshot(*this);
 }

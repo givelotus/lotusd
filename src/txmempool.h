@@ -285,6 +285,9 @@ private:
     //! sum of all mempool tx's sizes.
     uint64_t totalTxSize GUARDED_BY(cs);
     //! Check whether the finalized txs would fit a block
+    //! The fitter is rebuilt from this when it is emptied, so the room it
+    //! allows follows the block size limit.
+    const Config &m_config;
     node::BlockFitter m_finalizedTxsFitter GUARDED_BY(cs);
     //! sum of all mempool tx's fees (NOT modified fee)
     Amount m_total_fee GUARDED_BY(cs);

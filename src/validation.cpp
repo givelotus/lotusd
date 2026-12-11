@@ -5217,7 +5217,9 @@ bool Chainstate::PeelFastSyncBlock(
         const bool fEnforceSigCheck =
             (script_flags & SCRIPT_ENFORCE_SIGCHECKS) != 0;
         CheckInputsLimiter sigchecks_block_limiter(
-            GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE));
+            GetMaxBlockSigChecksCount(GetBlockSizeLimit(
+                BlockValidationOptions(m_chainman.GetConfig()),
+                consensusParams, parent_index)));
 
         CBlockUndo blockundo;
         if (!block.vtx.empty()) {

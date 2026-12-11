@@ -1771,10 +1771,13 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("mintime", tmpl.min_time);
                 result.pushKV("mutable", std::move(aMutable));
                 result.pushKV("noncerange", "00000000ffffffff");
+                // The limit for a block on the active tip, as published
+                // when the tip changed; this path holds no block index.
+                const uint64_t sizeLimit = config.GetMaxBlockSize();
                 const uint64_t sigCheckLimit =
-                    GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE);
+                    GetMaxBlockSigChecksCount(sizeLimit);
                 result.pushKV("sigchecklimit", sigCheckLimit);
-                result.pushKV("sizelimit", DEFAULT_MAX_BLOCK_SIZE);
+                result.pushKV("sizelimit", sizeLimit);
                 result.pushKV("curtime", curtime);
                 result.pushKV("bits", strprintf("%08x", nBits));
                 result.pushKV("height", int64_t(tmpl.next_height));
@@ -2052,10 +2055,10 @@ static RPCHelpMan getblocktemplate() {
                           int64_t(pindexPrev->GetMedianTimePast()) + 1);
             result.pushKV("mutable", std::move(aMutable));
             result.pushKV("noncerange", "00000000ffffffff");
-            const uint64_t sigCheckLimit =
-                GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE);
+            const uint64_t sizeLimit = GetBlockSizeLimit(config, pindexPrev);
+            const uint64_t sigCheckLimit = GetMaxBlockSigChecksCount(sizeLimit);
             result.pushKV("sigchecklimit", sigCheckLimit);
-            result.pushKV("sizelimit", DEFAULT_MAX_BLOCK_SIZE);
+            result.pushKV("sizelimit", sizeLimit);
             result.pushKV("curtime", pblock->GetBlockTime());
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
             result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
