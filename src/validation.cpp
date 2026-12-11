@@ -103,6 +103,20 @@ using node::BlockManager;
 using node::BlockMap;
 using node::SnapshotMetadata;
 
+namespace {
+/**
+ * The spent-coin record of a token mint input (flags 3). A mint input names
+ * a token, not a coin: it resolves nothing, and disconnect restores nothing
+ * for it. Every per-input vector (block undo, the spent coins script checks
+ * read) still holds one record per input, so a mint input gets this
+ * placeholder: an unspent, zero-value, empty-script coin, which the undo
+ * codec can write.
+ */
+Coin MintInputCoin() {
+    return Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+}
+} // namespace
+
 /**
  * Time window to wait between writing blocks/block index and chainstate to
  * disk.
@@ -1996,7 +2010,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         for (size_t i = 0; i < tx.vin.size(); ++i) {
             if (tx.vin[i].nFlags == 3) {
                 ws.m_resolved_inputs[i] =
-                    Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+                    MintInputCoin();
             } else {
                 ws.m_resolved_inputs[i] = m_view.AccessCoin(tx.vin[i].prevout);
             }
@@ -2099,7 +2113,7 @@ bool MemPoolAccept::PreChecksBatch(
         const CTxIn &txin = tx.vin[i];
         if (txin.nFlags == 3) {
             ws.m_resolved_inputs[i] =
-                Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+                MintInputCoin();
             continue;
         }
         bool resolved = false;
@@ -5724,8 +5738,7 @@ void SpendCoins(CCoinsViewCache &view, const CTransaction &tx, CTxUndo &txundo,
     txundo.vprevout.reserve(tx.vin.size());
     for (const CTxIn &txin : tx.vin) {
         if (txin.nFlags == 3) {
-            txundo.vprevout.emplace_back(CTxOut(Amount::zero(), CScript()), 1,
-                                         false);
+            txundo.vprevout.push_back(MintInputCoin());
             continue;
         }
         txundo.vprevout.emplace_back();
@@ -5746,8 +5759,7 @@ GetSpentCoins(const CTransactionRef &ptx, const CCoinsViewCache &coins_view) {
     spent_coins.reserve(ptx->vin.size());
     for (const CTxIn &input : ptx->vin) {
         if (input.nFlags == 3) {
-            spent_coins.emplace_back(CTxOut(Amount::zero(), CScript()), 1,
-                                     false);
+            spent_coins.push_back(MintInputCoin());
             continue;
         }
         auto coin{coins_view.GetCoin(input.prevout)};
@@ -7085,6 +7097,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         bool inputs_ok = true;
         for (size_t j = 0; j < tx.vin.size(); j++) {
             if (tx.vin[j].nFlags == 3) {
+                txundo.vprevout[j] = MintInputCoin();
                 prevheights[j] = 0;
                 continue;
             }
