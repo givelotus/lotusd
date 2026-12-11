@@ -15,6 +15,7 @@ from test_framework.avatools import (
     avalanche_proof_from_hex,
     create_coinbase_stakes,
     gen_proof,
+    generate_stake_blocks,
     get_ava_p2p_interface_no_handshake,
     get_proof_ids,
     wait_for_proof,
@@ -83,9 +84,7 @@ class AvalanchePeerDiscoveryTest(BitcoinTestFramework):
 
         # Create stakes by mining blocks
         addrkey0 = node.get_deterministic_priv_key()
-        blockhashes = self.generatetoaddress(
-            node, 4, addrkey0.address, sync_fun=self.no_op
-        )
+        blockhashes = generate_stake_blocks(self, node, 4, sync_fun=self.no_op)
         stakes = create_coinbase_stakes(node, [blockhashes[0]], addrkey0.key)
 
         proof_sequence = 11
