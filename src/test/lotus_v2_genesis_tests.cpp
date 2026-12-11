@@ -7,11 +7,16 @@
 #include <atomic>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <thread>
 #include <chainparams.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <lotus_v2/header.h>
 #include <lotus_v2/monetary.h>
+#include <lotus_v2/vendor/blake3/blake3.h>
+#include <util/strencodings.h>
+#include <util/string.h>
 #include <core_io.h>
 #include <key_io.h>
 #include <lotus_v2/address.h>
@@ -27,6 +32,10 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <cstdlib>
+#include <span>
+#include <string_view>
+#include <vector>
 #include <future>
 #include <stdexcept>
 
@@ -92,17 +101,19 @@ static bool GenesisHasProofOfWork(ChainType type) {
                             params->GenesisBlock().nBits, consensus);
 }
 
-// Mainnet's genesis has its final target and rules, but its time and nonce
-// are not set, so it has no proof of work yet, and it has no fund payee.
+// Mainnet's genesis has its final time, target and rules. Its nonce and id
+// are not set. The id will not have to meet the block's own target, so no
+// proof of work is asked of it here.
 BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
     CheckGenesisShape(ChainType::MAIN);
     const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
     BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1a280830U);
-    BOOST_CHECK(!GenesisHasProofOfWork(ChainType::MAIN));
     // Start-up refuses mainnet for the one constant still unset.
     BOOST_REQUIRE_EQUAL(params->UnsetLaunchConstants().size(), 1U);
     BOOST_CHECK_EQUAL(params->UnsetLaunchConstants()[0],
-                      "the genesis block's time and nonce");
+                      "the genesis block's nonce and id");
+    // 2026-12-21T20:50:00Z
+    BOOST_CHECK_EQUAL(params->GenesisBlock().GetBlockTime(), 1797886200);
 }
 
 // Mainnet and testnet pay the treasury share and the pool fee to the fund's
@@ -207,6 +218,128 @@ BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
                   << " genesis nonce = " << found.load() << ", block id "
                   << header.GetHash().ToString() << std::endl;
     }
+}
+
+// Not a test: what a grinder outside this program needs to search for
+// mainnet's genesis nonce, and the id a nonce gives. Run it by name,
+//   test_bitcoin --run_test=lotus_v2_genesis_tests/mainnet_genesis_work
+// and, for the ids of some nonces and the best of them,
+//   LOTUS_GENESIS_NONCE="<decimal> <decimal> ..." test_bitcoin --run_test=...
+// The best nonce is the one whose id is the lowest little-endian number (the
+// lowest number, not the lowest printed string); it and its id are then set
+// as MAINNET_GENESIS_NONCE and MAINNET_GENESIS_ID in kernel/chainparams.cpp.
+// Everything printed comes from the node's own header serializer and hashes.
+// The printed steps are also followed here with plain BLAKE3 and must give
+// the id the node computes, so an implementation that reproduces the test
+// vectors computes the node's ids.
+BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped(params->V2ChainId());
+
+    const auto tagged = [](std::string_view tag,
+                           std::span<const uint8_t> payload) {
+        blake3_hasher hasher;
+        blake3_hasher_init(&hasher);
+        blake3_hasher_update(&hasher, tag.data(), tag.size());
+        const uint8_t zero = 0;
+        blake3_hasher_update(&hasher, &zero, 1);
+        blake3_hasher_update(&hasher, payload.data(), payload.size());
+        lotus::v2::Hash out;
+        blake3_hasher_finalize(&hasher, out.data(), out.size());
+        return out;
+    };
+    struct Steps {
+        std::array<uint8_t, lotus::v2::HEADER_SIZE> wire;
+        lotus::v2::Hash body;
+        std::vector<uint8_t> work;
+        lotus::v2::Hash work_hash;
+        BlockHash id;
+    };
+    const auto steps = [&](uint64_t nonce) {
+        CBlockHeader genesis = params->GenesisBlock();
+        genesis.nNonce = nonce;
+        const lotus::v2::Header header = genesis.ToV2Header();
+        Steps out;
+        BOOST_REQUIRE(lotus::v2::SerializeHeader(header, out.wire));
+        out.body = lotus::v2::BodyHash(params->V2ChainId(), header);
+        // The work input is bits, time and nonce exactly as the header
+        // carries them, then the body hash.
+        out.work.assign(out.wire.begin() + 32, out.wire.begin() + 50);
+        out.work.insert(out.work.end(), out.body.begin(), out.body.end());
+        out.work_hash = tagged("Lotus/v2/header/work", out.work);
+        std::vector<uint8_t> id_input(out.wire.begin(), out.wire.begin() + 32);
+        id_input.insert(id_input.end(), out.work_hash.begin(),
+                        out.work_hash.end());
+        const lotus::v2::Hash id = tagged("Lotus/v2/blockid", id_input);
+        out.id = genesis.GetHash();
+        BOOST_REQUIRE(std::equal(id.begin(), id.end(), out.id.begin()));
+        return out;
+    };
+
+    // An id is a 256-bit little-endian number, its last byte the most
+    // significant, compared as MeetsTarget compares it with the target.
+    const auto better = [](const BlockHash &a, const BlockHash &b) {
+        for (int i = 31; i >= 0; --i) {
+            if (a.begin()[i] != b.begin()[i]) {
+                return a.begin()[i] < b.begin()[i];
+            }
+        }
+        return false;
+    };
+    if (const char *nonces = std::getenv("LOTUS_GENESIS_NONCE")) {
+        std::optional<std::pair<uint64_t, BlockHash>> best;
+        for (const std::string &word : util::SplitString(nonces, " ,")) {
+            if (word.empty()) {
+                continue;
+            }
+            const uint64_t n = std::stoull(word);
+            const BlockHash id = steps(n).id;
+            std::cout << "nonce " << n << " block id " << id.ToString()
+                      << std::endl;
+            if (!best || better(id, best->second)) {
+                best.emplace(n, id);
+            }
+        }
+        if (best) {
+            std::cout << "best: nonce " << best->first << " block id "
+                      << best->second.ToString() << std::endl;
+        }
+        return;
+    }
+
+    const Steps zero = steps(0);
+    std::cout
+        << "mainnet genesis header, 134 bytes, nonce 0:\n  "
+        << HexStr(zero.wire) << "\n"
+        << "  the nonce is bytes 42..49, 8 bytes, little-endian\n"
+        << "  (bytes 0..31 parent id, 32..35 bits, 36..41 time, 50..53 "
+           "version, 54..61 size,\n   62..69 height, 70..101 transaction "
+           "root, 102..133 state root)\n"
+        << "body hash, 32 bytes, the same for every nonce:\n  "
+        << HexStr(zero.body) << "\n"
+        << "work input, 50 bytes = header bytes 32..49 || body hash; the "
+           "nonce is its bytes 10..17\n"
+        << "work hash = BLAKE3(\"Lotus/v2/header/work\" || 0x00 || work "
+           "input), 32 bytes\n"
+        << "block id  = BLAKE3(\"Lotus/v2/blockid\" || 0x00 || header bytes "
+           "0..31 || work hash), 32 bytes\n"
+        << "The id is printed as its bytes in order, as the node's RPC "
+           "prints hashes. As a number\nit is little-endian: its last byte "
+           "is the most significant, so a good id ends in\nzeros. The best "
+           "id is the lowest number, not the lowest string; given several\n"
+           "nonces in LOTUS_GENESIS_NONCE, this test names the best.\n"
+        << "test vectors:\n";
+    for (const uint64_t nonce :
+         {uint64_t{0}, uint64_t{1}, uint64_t{0x0123456789abcdef},
+          std::numeric_limits<uint64_t>::max()}) {
+        const Steps v = steps(nonce);
+        std::cout << "  nonce " << nonce << "\n    header     "
+                  << HexStr(v.wire) << "\n    work input "
+                  << HexStr(v.work) << "\n    work hash  "
+                  << HexStr(v.work_hash) << "\n    block id   "
+                  << v.id.ToString() << "\n";
+    }
+    std::cout << std::flush;
 }
 
 // The genesis block survives the block index's disk round trip.
