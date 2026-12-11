@@ -5,7 +5,7 @@
 """Requested large blocks traverse WebSocket; unsolicited messages keep 2 MiB.
 
 Large-block transfer design 6.3 and 8: no message's bound follows a block size
-or -excessiveblocksize. A reply to a request may be large; anything else is
+or a node setting. A reply to a request may be large; anything else is
 bounded by MAX_PROTOCOL_MESSAGE_LENGTH.
 """
 
@@ -19,9 +19,11 @@ class WebSocketBlockLimitsTest(FullBlockTest):
     def set_test_params(self):
         super().set_test_params()
         self.num_nodes = 2
-        # The node accepting the 100 MB block keeps the default
-        # -excessiveblocksize: it is not a validity or transport rule.
-        self.extra_args = [[], ["-excessiveblocksize=2000000", "-blockmaxsize=2000000"]]
+        # Both nodes take the 100 MB block as valid (the floor of the block
+        # size limit is raised for the test). What a node builds itself
+        # (-blockmaxsize) is not a transport rule.
+        floor = f"-regtestblocksizefloor={self.excessive_block_size + 1}"
+        self.extra_args = [[floor], [floor, "-blockmaxsize=2000000"]]
 
     def setup_network(self):
         self.setup_nodes()
