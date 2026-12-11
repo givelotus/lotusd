@@ -87,10 +87,12 @@ BOOST_AUTO_TEST_CASE(blockfail) {
     // Oversize block.
     tx = CMutableTransaction(coinbaseTx);
     block.vtx[0] = MakeTransactionRef(tx);
+    // A block is the header, a four-byte transaction count, then each
+    // transaction after its CompactSize length.
     auto txSize = ::GetSerializeSize(tx);
     auto maxTxCount =
-        ((DEFAULT_MAX_BLOCK_SIZE - ::GetSerializeSize(CBlockHeader()) - 5) /
-         txSize);
+        ((DEFAULT_MAX_BLOCK_SIZE - ::GetSerializeSize(CBlockHeader()) - 4) /
+         (txSize + GetSizeOfCompactSize(txSize)));
 
     for (size_t i = 1; i < maxTxCount; i++) {
         tx.vin[0].prevout = InsecureRandOutPoint();
