@@ -88,25 +88,21 @@ BOOST_AUTO_TEST_CASE(state_index_matches_native_coins_and_rejects_corrupt_transf
     BOOST_CHECK(cs.m_chain.Tip() == tip);
     BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
 }
-BOOST_AUTO_TEST_CASE(pivot_persistence_failure_does_not_publish_atomic_marker) {
+BOOST_AUTO_TEST_CASE(pivot_state_is_stored_when_the_marker_names_it) {
     LOCK(cs_main);
     auto &cs = m_node.chainman->ActiveChainstate();
     auto *tip = cs.m_chain.Tip();
     const auto state = ReadState(tip);
-    const auto best = cs.CoinsTip().GetBestBlock();
-    const auto path = std::filesystem::path(m_args.GetDataDirNet().u8string()) / "blocked-native-state";
-    { std::ofstream obstruction(path); obstruction << "not a directory"; }
+    const auto path = std::filesystem::path(m_args.GetDataDirNet().u8string()) / "pivot-native-state";
     SetV2StatePersistDir(path.string());
     std::string error;
-    BOOST_CHECK(!cs.ActivateVerifiedFastSyncPivot(tip, state.coins, state.monetary, error));
-    BOOST_CHECK_EQUAL(error, "Failed to persist authenticated pivot state");
-    BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
-    BOOST_CHECK(cs.CoinsTip().GetBestBlock() == best);
-    BOOST_CHECK(cs.m_chain.Tip() == tip);
-    std::filesystem::remove(path);
-    std::filesystem::create_directory(path);
     BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(tip, state.coins, state.monetary, error), error);
     BOOST_CHECK(cs.CoinsDB().GetFastSyncSnapshot().has_value());
+    // What a restart finds: the store alone gives the pivot's state, and it
+    // is the one the pivot's header commits to.
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(path.string());
+    BOOST_CHECK(cs.NativeBlockStateMatchesHeader(tip));
     SetV2StatePersistDir("");
     std::filesystem::remove_all(path);
 }

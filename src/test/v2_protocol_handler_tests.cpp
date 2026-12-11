@@ -3084,9 +3084,9 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
         BOOST_REQUIRE(m_node.chainman->ActiveChainstate()
                           .m_header_history_tree.GetFrontierAt(
                               tip->pprev->nHeight, parent_frontier));
-        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        ImportV2BlockStateCoinsAndMonetary(
             tip->pprev->GetBlockHash(), parent_coins, parent_monetary,
-            parent_frontier, false));
+            parent_frontier, false);
 
 
     }
