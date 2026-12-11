@@ -337,9 +337,9 @@ static RPCHelpMan testmempoolaccept() {
                     ? DEFAULT_MAX_RAW_TX_FEE_RATE
                     : CFeeRate(AmountFromValue(request.params[1]));
 
-            // No maximum named on a network whose fee is indexed: a single
-            // transaction is capped inside admission at a multiple of the fee
-            // the node requires. A package is not capped there.
+            // No maximum named on a network whose fee is indexed: each
+            // transaction, alone or in a package, is capped inside admission
+            // at a multiple of the fee the node requires.
             const bool indexed_fee_cap =
                 request.params[1].isNull() &&
                 lotus::v2::UsesSubsidyIndex(
@@ -362,18 +362,17 @@ static RPCHelpMan testmempoolaccept() {
             Chainstate &chainstate = chainman.ActiveChainstate();
             const PackageMempoolAcceptResult package_result = [&] {
                 LOCK(::cs_main);
+                const MempoolAdmissionLimits limits{
+                    Amount::zero(), false,
+                    indexed_fee_cap ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE : 0};
                 if (txns.size() > 1) {
                     return ProcessNewPackage(chainstate, mempool, txns,
-                                             /* test_accept */ true);
+                                             /* test_accept */ true, limits);
                 }
                 return PackageMempoolAcceptResult(
                     txns[0]->GetId(),
-                    chainman.ProcessTransaction(
-                        txns[0], /* test_accept*/ true,
-                        MempoolAdmissionLimits{
-                            Amount::zero(), false,
-                            indexed_fee_cap ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
-                                            : 0}));
+                    chainman.ProcessTransaction(txns[0], /* test_accept*/ true,
+                                                limits));
             }();
 
             UniValue rpc_result(UniValue::VARR);
