@@ -23,14 +23,22 @@
 //    the node's ScriptCompression, which is what the bridge exposed.
 
 #include <hosts/abc/abc_host.h>
+#include <hosts/abc/abc_v2.h>
 
 #include <chronik/native/codec/script_compress.h>
 #include <chronik/native/host.h>
+#include <chronik/native/http.h>
+#include <chronik/native/proto.h>
 #include <chronik/native/tx/legacy_tx.h>
 #include <chronik/native/types.h>
 
 #include <chainparams.h>
 #include <clientversion.h>
+#include <config.h>
+#include <rpc/native_psbt.h>
+#include <rpc/request.h>
+#include <rpc/server.h>
+#include <univalue.h>
 #include <compressor.h>
 #include <consensus/validation.h>
 #include <crypto/sha256.h>
@@ -1173,6 +1181,266 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
         const cn::BroadcastResult result = host.Broadcast(Serialized(tx), 1);
         BOOST_CHECK_MESSAGE(result.ok, result.error);
     }
+}
+
+// Every place that prices a transaction, publishes the rate or caps a fee
+// answers from the same functions, so for one tip and one transaction they
+// cannot disagree: the rate the node computes, the one each interface
+// publishes and the one each refusal names; the fee each admission path and
+// the PSBT review require; and the largest fee each submitting path accepts.
+BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    Chainstate &chainstate = chainman.ActiveChainstate();
+    const AbcHost host = MakeHost(m_node);
+    GlobalConfig config;
+
+    CScript anyoneScript = CScript() << OP_1;
+    CScript anyoneP2sh = GetScriptForDestination(ScriptHash(anyoneScript));
+    const CTransactionRef coin =
+        CreateAndProcessBlock({}, anyoneP2sh, &chainstate).vtx[0];
+    mineBlocks(100);
+
+    const auto spend = [&](Amount fee) {
+        CMutableTransaction tx;
+        tx.vin = {CTxIn(coin->GetId(), 0)};
+        tx.vin[0].scriptSig =
+            CScript() << std::vector(anyoneScript.begin(), anyoneScript.end());
+        tx.vout = {
+            CTxOut(coin->vout[0].nValue - fee, anyoneP2sh),
+            CTxOut(Amount::zero(),
+                   CScript() << OP_RETURN << std::vector<uint8_t>(60)),
+        };
+        return MakeTransactionRef(tx);
+    };
+    const auto hex = [](const CTransactionRef &tx) {
+        return HexStr(Serialized(*tx));
+    };
+    // The number after `key` in a refusal.
+    const auto named = [](const std::string &text, const std::string &key) {
+        const size_t at = text.find(key);
+        BOOST_REQUIRE_MESSAGE(at != std::string::npos, text);
+        return uint64_t(std::stoull(text.substr(at + key.size())));
+    };
+    const auto rpc = [&](const std::string &method, UniValue params) {
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = method;
+        request.params = std::move(params);
+        return tableRPC.execute(config, request);
+    };
+    // The message of the error an RPC call fails with.
+    const auto rpc_error = [&](const std::string &method, UniValue params) {
+        try {
+            rpc(method, std::move(params));
+        } catch (const UniValue &error) {
+            return error.find_value("message").get_str();
+        }
+        return std::string("no error");
+    };
+    const auto params = [](std::initializer_list<UniValue> values) {
+        UniValue array(UniValue::VARR);
+        for (const UniValue &value : values) {
+            array.push_back(value);
+        }
+        return array;
+    };
+
+    // --- The rate: one number for this tip, wherever it is read.
+    const CBlockIndex *tip = WITH_LOCK(cs_main, return chainman.ActiveTip());
+    const uint64_t rate = WITH_LOCK(
+        cs_main, return Assert(GetV2IndexedFeeRate(tip))->atoms_per_kcu);
+    std::vector<std::pair<std::string, uint64_t>> rates;
+    const UniValue info = rpc("getfeerateinfo", UniValue(UniValue::VARR));
+    rates.emplace_back(
+        "getfeerateinfo",
+        info.find_value("indexed_feerate_per_kcu").getInt<uint64_t>());
+    BOOST_CHECK_EQUAL(info.find_value("indexed_feerate_height").getInt<int>(),
+                      tip->nHeight);
+    const std::optional<cn::IndexedFeeRate> hosted = host.GetIndexedFeeRate();
+    BOOST_REQUIRE(hosted);
+    rates.emplace_back("chronik host", hosted->atoms_per_kcu);
+    BOOST_CHECK_EQUAL(hosted->height, uint64_t(tip->nHeight));
+    {
+        cn::abc::AbcV2ServiceExtension ext(m_node, host);
+        cn::Router router;
+        ext.RegisterRoutes(router);
+        ext.Open(m_path_root / "indexes", /*wipe=*/false);
+        ext.Resync();
+        cn::HttpRequest request;
+        request.method = "GET";
+        request.path = "/status";
+        const cn::HttpResponse response = router.Handle(request);
+        BOOST_REQUIRE_EQUAL(response.status, 200);
+        cn::proto::LotusStatusResponse status;
+        BOOST_REQUIRE(status.ParseFromArray(response.body.data(),
+                                            int(response.body.size())));
+        BOOST_REQUIRE(status.has_fee_rate());
+        rates.emplace_back("chronik /status", status.fee_rate().atoms_per_kcu());
+        BOOST_CHECK_EQUAL(status.fee_rate().height(), uint64_t(tip->nHeight));
+        ext.Close();
+    }
+
+    // --- The required fee of one transaction, wherever it is asked.
+    const CTransactionRef draft = spend(SATOSHI);
+    Amount required;
+    uint64_t linear;
+    {
+        LOCK(cs_main);
+        const std::vector<Coin> spent{
+            chainstate.CoinsTip().AccessCoin(draft->vin[0].prevout)};
+        required = *Assert(V2IndexedRelayFee(*draft, spent, tip));
+        linear = *Assert(
+            V2TransactionLinearCost(*draft, V2SpentOutputs(*draft, spent)));
+    }
+    const uint64_t asked = uint64_t(required / SATOSHI);
+    std::vector<std::pair<std::string, uint64_t>> fees;
+    // What a wallet computes from the published rate and the cost.
+    const uint64_t cost = lotus::v2::TransactionEffectiveCost(
+        linear, lotus::v2::GetDefaultV2MonetaryProfile());
+    fees.emplace_back("cost at the published rate",
+                      (cost * hosted->atoms_per_kcu + 999) / 1000);
+    {
+        LOCK(cs_main);
+        fees.emplace_back(
+            "fee from the linear cost",
+            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, tip)) / SATOSHI));
+    }
+    // The PSBT review and the wallet's funding price through this callback.
+    {
+        JSONRPCRequest request;
+        request.context = &m_node;
+        const lotus::v2::NativePsbtContext context =
+            rpc::NativePsbtNodeContext(request);
+        BOOST_REQUIRE(context.indexed_fee);
+        fees.emplace_back("native PSBT context",
+                          uint64_t(context.indexed_fee(linear, 0)));
+    }
+    // Each admission path refuses one atom less, and says what it wanted.
+    const CTransactionRef cheap = spend(required - SATOSHI);
+    const auto refusal = [&](const std::string &who, const std::string &text) {
+        BOOST_CHECK_MESSAGE(text.find("indexed-fee-too-low") !=
+                                std::string::npos,
+                            who + ": " + text);
+        fees.emplace_back(who, named(text, "required="));
+        rates.emplace_back(who, named(text, "rate="));
+        BOOST_CHECK_EQUAL(named(text, "paid="), asked - 1);
+    };
+    refusal("single admission",
+            WITH_LOCK(cs_main, return AcceptToMemoryPool(chainstate, cheap,
+                                                         GetTime(), false,
+                                                         false, 0, {}))
+                .m_state.ToString());
+    refusal("batch admission",
+            WITH_LOCK(cs_main, return ProcessRawTxBatch(
+                                   chainstate, *m_node.mempool, {cheap}, false,
+                                   CFeeRate(Amount::zero())))
+                .m_tx_results.at(cheap->GetId())
+                .m_state.ToString());
+    refusal("staged admission",
+            Assert(AcceptToMemoryPoolStaged(chainman, {cheap},
+                                            StagedAdmissionOptions{})[0])
+                ->m_state.ToString());
+    {
+        std::string error;
+        BOOST_CHECK(node::BroadcastTransaction(
+                        m_node, cheap, error, Amount::zero(), false, false) ==
+                    node::TransactionError::MEMPOOL_REJECTED);
+        refusal("node broadcast", error);
+    }
+    refusal("chronik broadcast",
+            host.Broadcast(Serialized(*cheap), host.CalcMaxFee(1000)).error);
+    refusal("sendrawtransaction",
+            rpc_error("sendrawtransaction", params({hex(cheap)})));
+    refusal("testmempoolaccept",
+            rpc("testmempoolaccept",
+                params({params({hex(cheap)})}))[0]
+                .find_value("reject-details")
+                .get_str());
+
+    refusal("testrawtxbatch",
+            rpc("testrawtxbatch", params({params({hex(cheap)})})).write());
+
+    for (const auto &[who, value] : rates) {
+        BOOST_CHECK_MESSAGE(value == rate, who << " rate " << value
+                                               << ", node " << rate);
+    }
+    for (const auto &[who, value] : fees) {
+        BOOST_CHECK_MESSAGE(value == asked, who << " fee " << value
+                                                << ", node " << asked);
+    }
+    BOOST_CHECK_EQUAL(rates.size(), 11U);
+    BOOST_CHECK_EQUAL(fees.size(), 11U);
+
+    // --- The cap: 100 times that fee, wherever a fee is capped.
+    const MempoolAdmissionLimits capped{Amount::zero(), false,
+                                        DEFAULT_MAX_INDEXED_FEE_MULTIPLE};
+    const Amount most = 100 * required;
+    BOOST_CHECK(*MaxAdmissionFee(capped, required) == most);
+    const CTransactionRef dear = spend(most + SATOSHI);
+    const CTransactionRef limit = spend(most);
+    const CFeeRate any_rate{Amount::zero()};
+    // One atom above it: every capping path refuses.
+    BOOST_CHECK_EQUAL(
+        WITH_LOCK(cs_main, return AcceptToMemoryPool(chainstate, dear,
+                                                     GetTime(), false, true,
+                                                     0, capped))
+            .m_state.GetRejectReason(),
+        "max-fee-exceeded");
+    BOOST_CHECK_EQUAL(
+        WITH_LOCK(cs_main,
+                  return ProcessRawTxBatch(chainstate, *m_node.mempool, {dear},
+                                           true, any_rate, nullptr,
+                                           DEFAULT_MAX_INDEXED_FEE_MULTIPLE))
+            .m_state.GetRejectReason(),
+        "max-fee-exceeded");
+    {
+        std::string error;
+        BOOST_CHECK(node::BroadcastTransaction(
+                        m_node, dear, error, Amount::zero(), false, false,
+                        false, false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
+                    node::TransactionError::MAX_FEE_EXCEEDED);
+    }
+    BOOST_CHECK(!host.Broadcast(Serialized(*dear), host.CalcMaxFee(1000)).ok);
+    BOOST_CHECK(rpc_error("sendrawtransaction", params({hex(dear)}))
+                    .find("Fee exceeds maximum") != std::string::npos);
+    BOOST_CHECK_EQUAL(
+        rpc("testmempoolaccept", params({params({hex(dear)})}))[0]
+            .find_value("reject-reason")
+            .get_str(),
+        "max-fee-exceeded");
+    for (const char *method : {"testrawtxbatch", "submitrawtxbatch"}) {
+        const UniValue refused = rpc(method, params({params({hex(dear)})}));
+        BOOST_CHECK(!refused
+                         .find_value(method == std::string("testrawtxbatch")
+                                         ? "allowed"
+                                         : "accepted")
+                         .get_bool());
+        BOOST_CHECK_MESSAGE(refused.write().find("max-fee-exceeded") !=
+                                std::string::npos,
+                            refused.write());
+    }
+    // Exactly at it: every capping path accepts.
+    BOOST_CHECK(WITH_LOCK(cs_main,
+                          return AcceptToMemoryPool(chainstate, limit,
+                                                    GetTime(), false, true, 0,
+                                                    capped))
+                    .m_result_type == MempoolAcceptResult::ResultType::VALID);
+    BOOST_CHECK(
+        WITH_LOCK(cs_main,
+                  return ProcessRawTxBatch(chainstate, *m_node.mempool,
+                                           {limit}, true, any_rate, nullptr,
+                                           DEFAULT_MAX_INDEXED_FEE_MULTIPLE))
+            .m_state.IsValid());
+    BOOST_CHECK(rpc("testmempoolaccept", params({params({hex(limit)})}))[0]
+                    .find_value("allowed")
+                    .get_bool());
+    BOOST_CHECK(rpc("testrawtxbatch", params({params({hex(limit)})}))
+                    .find_value("allowed")
+                    .get_bool());
+    const cn::BroadcastResult sent =
+        host.Broadcast(Serialized(*limit), host.CalcMaxFee(1000));
+    BOOST_CHECK_MESSAGE(sent.ok, sent.error);
+    BOOST_CHECK(m_node.mempool->exists(limit->GetId()));
 }
 
 BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_tx, TestChain100Setup) {
