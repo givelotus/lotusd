@@ -140,10 +140,17 @@ public:
     /**
      * A legacy input (of a version 1 or 2 transaction) has only prevout,
      * scriptSig and nSequence. A V2 input (of a version 7 transaction) has
-     * nFlags 1 (spend), 2 (coinbase) or 3 (mint) and no scriptSig. The
-     * serializer refuses any other combination.
+     * nFlags 1 (spend), 2 (coinbase), 3 (mint) or 4 (expired spend) and no
+     * scriptSig. The serializer refuses any other combination.
      */
     bool IsLegacy() const { return nFlags == 0; }
+    /**
+     * An expired spend: the input of a version 7 transaction that spends a
+     * coin whose expiry height has passed. Anyone may make one, so it has no
+     * witness and no script runs for it. The coin's value enters the
+     * transaction as any spent coin's does.
+     */
+    bool IsExpiredSpend() const { return nFlags == 4; }
 
     friend bool operator==(const CTxIn &a, const CTxIn &b) {
         return a.prevout == b.prevout && a.scriptSig == b.scriptSig &&
@@ -345,6 +352,12 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                         }
                     }
                 }
+            } else if (in.flags == 4) {
+                has_spend = true;
+                if (in.sequence != UINT32_MAX) {
+                    throw std::ios_base::failure(
+                        "invalid V2 expired spend sequence");
+                }
             } else if (in.flags == 2) {
                 has_coinbase = true;
                 if (in.sequence != UINT32_MAX) {
@@ -543,6 +556,8 @@ inline void SerializeTransaction(const TxType &tx, Stream &s) {
                 if (txin.fHasCoinbaseData) {
                     s << txin.vCoinbaseData;
                 }
+            } else if (txin.nFlags == 4) {
+                // An expired spend is its outpoint, sequence and flags.
             } else {
                 const auto &w = txin.vWitnesses[0];
                 s << w.script;
@@ -1061,9 +1076,11 @@ Amount TransactionFee(const CTransaction &tx, const Amount native_in);
 
 /**
  * The fee share and expiration height of every coin `tx` creates in a block
- * at `height`, given its fee (TransactionFee; ignored for a coinbase).
+ * at `height`, given its fee (TransactionFee; ignored for a coinbase) and the
+ * rent rate of that block (V2RentRateAfter its parent).
  */
 lotus::v2::CoinTerms CoinTermsOf(const CTransaction &tx, uint64_t height,
-                                 const Amount fee);
+                                 const Amount fee,
+                                 const lotus::v2::RentRate &rent);
 
 #endif // BITCOIN_PRIMITIVES_TRANSACTION_H

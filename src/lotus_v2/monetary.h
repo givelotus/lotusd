@@ -61,9 +61,6 @@ struct MonetaryTransition {
     MonetaryInteger required_underclaim{};
     MonetaryInteger actual_underclaim{};
     MonetaryInteger spendable_supply_delta{}; // signed mathematical amount
-    size_t expired_swept_count{};
-    MonetaryInteger expired_burned_atoms{};
-    MonetaryInteger cleaning_crew_bounty{};
     MonetaryInteger burned_total{};
 };
 
@@ -200,6 +197,22 @@ MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network);
 // profiles. Throws for the development network.
 uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network);
 
+// Consensus. The price of coin lifespan in the block built on `parent`: the
+// number of blocks one atom of a coin's fee share adds to the network's
+// minimum lifespan, as a 64.64 fixed-point number (RentRate). A coin lives
+// min_blocks + floor(fee_per_output * rate) blocks, at most max_blocks
+// (ComputeCoinTerms), and its expiry is fixed when it is created. This is
+// the one call every builder of a coin record makes for the rate.
+//
+// STUB, TO BE REPLACED AT INTEGRATION: the rate is to follow the moving work
+// reference in committed state through the single conversion the fee rate
+// and the dust limit also use. For now it is the flat rate of the network's
+// lifespan parameters (1 atom per block) for every profile and state.
+RentRate CoinRentRate(const MonetaryProfile &profile,
+                      const MonetaryState &parent);
+// The same, for the active network's profile.
+RentRate CoinRentRate(const MonetaryState &parent);
+
 // Fee rate, in atoms per 1,000 cost units, for a transaction entering the
 // block built on `tip`:
 //   K    = 2000 * max(E, E_min)
@@ -257,9 +270,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0);
+    const MonetaryInteger &enforce_block_cost);
 
 // The state a block leaves for its child. It depends only on the parent state,
 // the block's work and its accounting cost, so a node can commit it before the
@@ -276,7 +287,7 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count = 0);
+    const MonetaryInteger &enforce_block_cost);
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const MonetaryInteger &work,
@@ -284,14 +295,11 @@ inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0) {
+    const MonetaryInteger &enforce_block_cost) {
     return AdvanceMonetary(profile, parent, work, transactions,
                            coinbase_native_outputs, coinbase_native_burn,
                            coinbase_bytes, tx_frame_prefix_bytes,
-                           account_block_cost, enforce_block_cost,
-                           expired_swept_count, expired_burned_atoms);
+                           account_block_cost, enforce_block_cost);
 }
 
 } // namespace lotus::v2
