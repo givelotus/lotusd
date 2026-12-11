@@ -175,7 +175,7 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
             token = std::move(result.value());
         }
         P utxo;
-        utxo.set_is_legacy(mempool_tx->tx->version != 7);
+        utxo.set_is_legacy(mempool_tx->tx->version < 7);
         SetCommon(utxo, mempool_outpoint, -1, false, output.sats, false, token);
         if constexpr (kOutput) {
             utxo.set_script(BytesStr(output.script));
