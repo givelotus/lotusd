@@ -25,6 +25,13 @@ struct FeeRateInfo {
     int64_t sats_per_kb{};
     uint32_t vsize{};
 };
+/** Relay fee rate for a transaction entering the next block. */
+struct IndexedFeeRate {
+    /** Atoms per 1,000 cost units. */
+    uint64_t atoms_per_kcu{};
+    /** Height of the tip the rate was computed on. */
+    uint64_t height{};
+};
 /** Spent coins NOT resolved */
 struct DecodedTx {
     bool ok{};
@@ -95,6 +102,14 @@ public:
     virtual std::optional<FeeRateInfo> MempoolFeeRate(const TxId &) const = 0;
     virtual int64_t EstimateFeeRateSatsPerKb() const = 0;
     virtual int64_t MinRelayFeeRateSatsPerKb() const = 0;
+    /**
+     * The rate the node's mempool asks: a transaction of cost C_tx with n
+     * token outputs owes 1092 * n + ceil(C_tx * rate / 1000) atoms. nullopt
+     * when the node has no such rate or cannot price.
+     */
+    virtual std::optional<IndexedFeeRate> GetIndexedFeeRate() const {
+        return std::nullopt;
+    }
     /** nullopt <=> capability absent (Core/BCHN); core reports false. */
     virtual std::optional<bool>
     IsFinalizedPreConsensus(const TxId &) const = 0;
