@@ -217,23 +217,12 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &,
                               const MonetaryState &parent,
                               const MonetaryInteger &amount, IndexRounding);
 
-// Consensus. The price of coin lifespan in the block built on `parent`: the
-// number of blocks one atom of a coin's fee share adds to the network's
-// minimum lifespan, as a 64.64 fixed-point number (RentRate). A coin lives
-// min_blocks + floor(fee_per_output * rate) blocks, at most max_blocks
-// (ComputeCoinTerms), and its expiry is fixed when it is created. This is
-// the one call every builder of a coin record makes for the rate.
-//
-// STUB, TO BE REPLACED AT INTEGRATION: the rate is to follow the moving work
-// reference in committed state through the single conversion the fee rate
-// and the dust limit also use. For now it is the flat rate of the network's
-// lifespan parameters (1 atom per block) for every profile and state.
-RentRate CoinRentRate(const MonetaryProfile &profile,
-                      const MonetaryState &parent);
-// The same, for the active network's profile.
-RentRate CoinRentRate(const MonetaryState &parent);
-
-// Relay fee rate scale, in atoms. The launch scale is 0.0037 XPI.
+// The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
+// S_linear = 32, factor 1) the rate is RELAY_RATE_SCALE * 4 atoms per 1,000
+// cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
+// standard 287-byte payment of 832 cost units. Relay policy, not consensus.
+// It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
+// atoms to the XPI.
 inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
 static_assert(RELAY_RATE_SCALE == 3700);
 
@@ -248,24 +237,27 @@ static_assert(RELAY_RATE_SCALE == 3700);
 // E is tip.ema_block_cost. At E = E_min and factor 1 the rate is 14,800.
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
 
-// The dust limit for outputs of the block built on `parent`, in atoms:
+// Consensus. The dust limit for outputs of the block built on `parent`, in
+// atoms: the least a spendable native output of that block may hold.
 //   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
-// Rounded up, never zero. 546 atoms at launch.
+// Rounded up, never zero. 546 atoms at launch. A profile without a subsidy
+// index has nothing to follow: its limit is profile.dust_limit.
 uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
 
-// Rent: what one output pays for each block of lifetime, for outputs created
-// in the block built on `parent`. In atoms times 2^INDEXED_RENT_SHIFT, so the
-// rate keeps 32 bits below one atom and does not round to zero as the index
-// falls:
-//   max(1, IndexedAmount(parent, UTXO_RENT_ATOMS_PER_BLOCK << 32, Up)).
-// Rounded up. 1 atom per block (2^32) at launch.
-inline constexpr uint32_t INDEXED_RENT_SHIFT = 32;
-MonetaryInteger IndexedRentPerBlock(const MonetaryProfile &,
-                                    const MonetaryState &parent);
-// Blocks of lifetime that `atoms` buy one output at that rent:
-//   floor(atoms * 2^INDEXED_RENT_SHIFT / rent_per_block), rounded down.
-MonetaryInteger IndexedRentLifetime(const MonetaryInteger &atoms,
-                                    const MonetaryInteger &rent_per_block);
+// Consensus. Rent: what one coin pays for each block of lifespan beyond the
+// network's minimum, for coins created in the block built on `parent`, as a
+// RentRate (atoms times 2^INDEXED_RENT_SHIFT):
+//   max(1, IndexedAmount(parent, rent_atoms_per_block << 32, Up)).
+// Rounded up. 1 atom per block (2^32) at launch; rent_atoms_per_block is
+// the network's lifespan parameter. A profile without a subsidy index pays
+// that flat rate. A coin lives min_blocks + IndexedRentLifetime(fee share,
+// rate) blocks, at most max_blocks (ComputeCoinTerms), and its expiry is
+// fixed when it is created. This is the one call every builder of a coin
+// record makes for the rate.
+RentRate IndexedRentPerBlock(const MonetaryProfile &,
+                             const MonetaryState &parent);
+// The same, for the active network's profile.
+RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
 // The fee a transaction of cost C_tx owes at that rate:
 //   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000).
