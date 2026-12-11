@@ -882,7 +882,7 @@ public:
     /** Implement TxRelayEpochProvider (for the Merklix handler) */
     std::optional<std::pair<uint64_t, uint64_t>>
     RelayEpochKey(const uint256 &context_id) const override {
-        const auto key{m_txrelay_index.FindEpoch(context_id)};
+        const auto key{FindKnownRelayEpoch(context_id)};
         if (!key) {
             return std::nullopt;
         }
@@ -893,7 +893,7 @@ public:
         return bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     }
     std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const override;
     void AddRelayShortIdAnnouncements(
         const CNode &node, const uint256 &epoch_id,
@@ -1613,6 +1613,35 @@ private:
 
     /** Short ids of the mempool's transactions, per epoch (chain tip) */
     txrelay::TxRelayIndex m_txrelay_index;
+
+    /**
+     * Epochs peers announced under that this node does not index: the tip of
+     * a peer that is a block ahead, behind, or on a competing block. Only the
+     * key is kept, which is all that requesting an announced transaction
+     * needs; the peer resolves the short ids against its own index.
+     */
+    static constexpr size_t MAX_PEER_RELAY_EPOCHS{4};
+    mutable Mutex m_peer_relay_epochs_mutex;
+    std::deque<txrelay::EpochKey>
+        m_peer_relay_epochs GUARDED_BY(m_peer_relay_epochs_mutex);
+    /**
+     * The relay epoch named epoch_id: one this node indexes, or one a peer
+     * announced under. An epoch is the hash of a block, so any block this
+     * node has a header for names one.
+     */
+    std::optional<txrelay::EpochKey> FindRelayEpoch(const uint256 &epoch_id);
+    /** FindRelayEpoch without learning a new one */
+    std::optional<txrelay::EpochKey>
+    FindKnownRelayEpoch(const uint256 &epoch_id) const;
+    /** Every epoch a short id request may be registered under */
+    template <typename Fn>
+    void ForEachRelayEpoch(Fn &&fn) const NO_THREAD_SAFETY_ANALYSIS {
+        m_txrelay_index.ForEachEpoch(fn);
+        LOCK(m_peer_relay_epochs_mutex);
+        for (const txrelay::EpochKey &epoch : m_peer_relay_epochs) {
+            fn(epoch);
+        }
+    }
     std::atomic<uint64_t> m_relay_peers_ready{0};
     void MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
@@ -3993,6 +4022,43 @@ void PeerManagerImpl::UpdateRelayEpochTo(const BlockHash &tip, int height) {
     });
 }
 
+std::optional<txrelay::EpochKey>
+PeerManagerImpl::FindKnownRelayEpoch(const uint256 &epoch_id) const {
+    if (const auto indexed{m_txrelay_index.FindEpoch(epoch_id)}) {
+        return indexed;
+    }
+    LOCK(m_peer_relay_epochs_mutex);
+    for (const txrelay::EpochKey &epoch : m_peer_relay_epochs) {
+        if (epoch.epoch_id == epoch_id) {
+            return epoch;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<txrelay::EpochKey>
+PeerManagerImpl::FindRelayEpoch(const uint256 &epoch_id) {
+    if (const auto known{FindKnownRelayEpoch(epoch_id)}) {
+        return known;
+    }
+    const CBlockIndex *index{WITH_LOCK(
+        ::cs_main,
+        return m_chainman.m_blockman.LookupBlockIndex(BlockHash{epoch_id}))};
+    if (!index) {
+        return std::nullopt;
+    }
+    const txrelay::EpochKey epoch{txrelay::MakeEpochKey(
+        index->GetBlockHash(), uint64_t(index->nHeight))};
+    LogDebug(BCLog::NET, "relay epoch %s (height %d) learned from a peer\n",
+             epoch_id.ToString(), index->nHeight);
+    LOCK(m_peer_relay_epochs_mutex);
+    m_peer_relay_epochs.push_back(epoch);
+    if (m_peer_relay_epochs.size() > MAX_PEER_RELAY_EPOCHS) {
+        m_peer_relay_epochs.pop_front();
+    }
+    return epoch;
+}
+
 uint64_t PeerManagerImpl::ShortIdFor(const Peer &peer, const TxId &txid,
                                      const txrelay::EpochKey &epoch) const {
     // NOTE: Announcement short ids use the per-epoch key shared with set
@@ -4010,7 +4076,8 @@ uint64_t PeerManagerImpl::ShortIdFor(const Peer &peer, const TxId &txid,
 }
 
 std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
-    const uint256 &context_id, const std::vector<uint64_t> &short_ids) const {
+    NodeId peer_id, const uint256 &context_id,
+    const std::vector<uint64_t> &short_ids) const {
     std::vector<TxId> txids;
     txids.reserve(short_ids.size());
     for (const uint64_t short_id : short_ids) {
@@ -4036,6 +4103,15 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
             m_mempool.RemoveUnbroadcastTx(tx->GetId());
         }
     }
+    // The peer is sent these bodies: now it knows them.
+    if (const PeerRef peer{GetPeerRef(peer_id)}) {
+        if (auto *tx_relay{peer->GetTxRelay()}) {
+            LOCK(tx_relay->m_tx_inventory_mutex);
+            for (const auto &tx : txs) {
+                tx_relay->m_tx_inventory_known_filter.insert(tx->GetId());
+            }
+        }
+    }
     return txs;
 }
 
@@ -4043,7 +4119,7 @@ std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
     NodeId peer_id, const uint256 &epoch_id,
     std::span<const CTransactionRef> txs, bool allow_unsolicited) {
     AssertLockHeld(g_msgproc_mutex);
-    const auto epoch{m_txrelay_index.FindEpoch(epoch_id)};
+    const auto epoch{FindKnownRelayEpoch(epoch_id)};
     std::vector<CTransactionRef> selected;
     if (!epoch ||
         txs.size() > lotus::v2::net::ShortTxResponse::MAX_TXS) {
@@ -4150,8 +4226,8 @@ void PeerManagerImpl::ForgetShortIdRequests(const TxId &txid) {
     if (m_shortid_request.Size() == 0) {
         return;
     }
-    m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
-                                     EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
+    ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
+                          EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
         m_shortid_request.ForgetInvId(txrelay::ShortIdRequestKey(
             epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
     });
@@ -5719,8 +5795,8 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // copy may never get a verdict, or may fail where another would not.
     {
         LOCK(m_shortid_request_mutex);
-        m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
-                                         EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
+        ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
+                              EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
             m_shortid_request.ReceivedResponse(
                 pfrom.GetId(), txrelay::ShortIdRequestKey(
                     epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
@@ -7350,12 +7426,16 @@ void PeerManagerImpl::ProcessMessage(
         if (!m_txrelay_index.FindEpoch(epoch_id)) {
             // Perhaps the peer is on a tip we have but not yet re-keyed for.
             UpdateRelayEpoch();
-            if (!m_txrelay_index.FindEpoch(epoch_id)) {
-                LogDebug(BCLog::NET,
-                         "invshort for unknown epoch %s from peer=%d\n",
-                         epoch_id.ToString(), pfrom.GetId());
-                return;
-            }
+        }
+        // The peer may be on another tip than ours: a block ahead, behind,
+        // or on a competing block. Its announcements are requested all the
+        // same, under its epoch. Only a block this node has no header for
+        // names no epoch; the peer announces again what nobody fetched.
+        if (!FindRelayEpoch(epoch_id)) {
+            LogDebug(BCLog::NET,
+                     "invshort for unknown epoch %s from peer=%d\n",
+                     epoch_id.ToString(), pfrom.GetId());
+            return;
         }
         const auto current_time{GetTime<std::chrono::microseconds>()};
         std::vector<TxId> have;
@@ -11583,14 +11663,20 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         tx_relay->m_recently_announced_invs.insert(txid);
                         vRelayTxs.emplace_back(txid, std::move(txinfo.tx));
                         ++nRelayedTransactions;
-                        tx_relay->m_tx_inventory_known_filter.insert(txid);
                         tx_relay->m_avalanche_stalled_txids.erase(txid);
                     }
                 }
 
+                // The peer knows a transaction once it has the body or its
+                // id. A short id tells it neither: a peer on another tip may
+                // be unable to read it, so that peer is marked when it asks
+                // for the body (ResolveRelayShortIds), and until then a
+                // rebroadcast announces the transaction to it again.
                 if (high_bandwidth_peer && vRelayTxs.size() >= 16) {
                     vShortTxBatch.reserve(vRelayTxs.size());
                     for (auto &entry : vRelayTxs) {
+                        tx_relay->m_tx_inventory_known_filter.insert(
+                            entry.first);
                         vShortTxBatch.push_back(std::move(entry.second));
                     }
                 } else if (const auto epoch{m_txrelay_index.Current()};
@@ -11619,6 +11705,8 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     }
                 } else {
                     for (const auto &entry : vRelayTxs) {
+                        tx_relay->m_tx_inventory_known_filter.insert(
+                            entry.first);
                         addInvAndMaybeFlush(MSG_TX, entry.first);
                     }
                     if (auto *m{node::GetNodeMetrics()}) {
@@ -11887,7 +11975,9 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         MakeAndPushMessage(*pto, NetMsgType::GETDATA, vGetData);
     }
 
-    const auto epochs{m_txrelay_index.Epochs()};
+    std::vector<txrelay::EpochKey> epochs;
+    ForEachRelayEpoch(
+        [&](const txrelay::EpochKey &epoch) { epochs.push_back(epoch); });
     std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
     {
         LOCK(m_shortid_request_mutex);
