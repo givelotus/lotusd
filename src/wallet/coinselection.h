@@ -10,7 +10,7 @@
 #include <random.h>
 
 //! target minimum change amount
-static constexpr Amount MIN_CHANGE{COIN / 100};
+static constexpr Amount MIN_CHANGE{COIN}; // 1 XPI
 //! final minimum change amount after paying for fees
 static const Amount MIN_FINAL_CHANGE = MIN_CHANGE / 2;
 
