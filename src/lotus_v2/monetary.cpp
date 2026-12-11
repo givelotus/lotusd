@@ -545,6 +545,13 @@ MonetaryState NextMonetaryState(const MonetaryProfile &profile,
     return StateStep(profile, parent, work, account_block_cost);
 }
 
+MonetaryInteger CoinbaseEntitlement(uint64_t subsidy,
+                                    const MonetaryInteger &fees,
+                                    const MonetaryInteger &token_burn) {
+    Require(fees >= token_burn, "ordinary fee floor");
+    return Int(subsidy) + (fees - token_burn) / 2;
+}
+
 CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
@@ -614,7 +621,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Int burned_fees = remaining - remaining / 2;
     const uint64_t bootstrap = BootstrapPayment(profile, parent.bootstrap_reserve);
     uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
-    Int entitlement = Int(subsidy) + remaining / 2;
+    Int entitlement = CoinbaseEntitlement(subsidy, fee, token_burn);
     Range(entitlement, U128, "coinbase entitlement width");
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
     uint64_t charged_bytes = AsU64(Int(coinbase_bytes) + overhead, "coinbase charge bytes");

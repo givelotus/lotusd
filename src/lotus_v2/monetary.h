@@ -67,7 +67,7 @@ struct MonetaryTransition {
 // What a coinbase of a given size may pay in a block.
 struct CoinbaseAllowance {
     uint64_t subsidy{};                    // S = B + T
-    MonetaryInteger entitlement{};         // S + floor(G / 2) + bounty
+    MonetaryInteger entitlement{};         // S + floor(G / 2)
     MonetaryInteger required_underclaim{}; // 0; development: max(K, R - BurnedFees)
     MonetaryInteger max_claim{};           // entitlement - required_underclaim
 };
@@ -279,6 +279,15 @@ MonetaryState NextMonetaryState(const MonetaryProfile &profile,
                                 const MonetaryState &parent,
                                 const MonetaryInteger &work,
                                 const MonetaryInteger &account_block_cost);
+// What a block's coinbase is entitled to: the subsidy plus the half of the
+// fees that does not burn, the fees counted after each transaction's token
+// burn is taken out of them. Nothing else enters it. This is the one
+// definition: the block rule (AdvanceMonetary), a template's claim and the
+// coinbase split all start from it. Throws when the fees are below the token
+// burn, which no valid block's are.
+MonetaryInteger CoinbaseEntitlement(uint64_t subsidy,
+                                    const MonetaryInteger &fees,
+                                    const MonetaryInteger &token_burn);
 // The most a coinbase of coinbase_bytes may pay over these transactions.
 // Throws as AdvanceMonetary does. On the development profile that includes a
 // required burn above the entitlement; on a launch profile nothing is
