@@ -107,7 +107,7 @@ BOOST_AUTO_TEST_CASE(testnet_genesis) {
     CheckGenesisShape(ChainType::TESTNET);
     BOOST_CHECK(GenesisHasProofOfWork(ChainType::TESTNET));
     const auto params = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
-    BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1d00ffffU);
+    BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1d050000U);
     BOOST_CHECK(!params->GetConsensus().allowLegacyTransactions);
     BOOST_CHECK(params->UnsetLaunchConstants().empty());
     BOOST_CHECK(!params->GetConsensus().defaultPoolFeeScript.empty());
@@ -125,7 +125,7 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
 // Run it by name after a change to anything a genesis block commits to,
 //   test_bitcoin --run_test=lotus_v2_genesis_tests/find_genesis_nonces
 // and set the constants it prints in kernel/chainparams.cpp. Testnet's
-// target takes about four billion hashes.
+// target takes about half a billion hashes.
 BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
     for (const ChainType type : {ChainType::REGTEST, ChainType::TESTNET}) {
         const auto params = CreateChainParams(ArgsManager{}, type);

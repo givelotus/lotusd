@@ -274,7 +274,7 @@ void MovingReference() {
           MonetaryRecordBytes(launch) == 100, "accepted mainnet constants");
     const MonetaryProfile &testnet = MonetaryProfileFor(MonetaryNetwork::Testnet);
     Check(testnet.ref_shift == 19 && testnet.genesis_tail == tail &&
-          IntOf(testnet.genesis_work) == Int("4295032833"),
+          IntOf(testnet.genesis_work) == Int("858993459"),
           "testnet uses the accepted constants at its own genesis work");
     Check(TailFormulaVersion(MonetaryProfileFor(MonetaryNetwork::Development)) == 1,
           "development profile keeps formula version 1");
@@ -399,7 +399,7 @@ void SubsidyIndexRules() {
     Check(UsesSubsidyIndex(launch) && launch.index_tail == anchor &&
           !UsesSubsidyIndex(P), "only the launch profiles index fees");
     Check(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) == work &&
-              RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 131'072 &&
+              RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 858'993'459 &&
               RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch) == 2,
           "relay index anchors");
     Reject([] { RelayIndexAnchorFor(MonetaryNetwork::Development); },

@@ -161,9 +161,10 @@ constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
 // Mainnet: the genesis target 0x1a280830.
 constexpr MonetaryProfile kMainnetMonetaryProfile =
     LaunchMonetaryProfile(1'800'000'641'450'944ULL);
-// Testnet: the same rules at its own genesis target, 0x1d00ffff.
+// Testnet: the same rules at its own genesis target, 0x1d050000,
+// which three processor cores meet about every two minutes.
 constexpr MonetaryProfile kTestnetMonetaryProfile =
-    LaunchMonetaryProfile(4'295'032'833ULL);
+    LaunchMonetaryProfile(858'993'459ULL);
 
 // Tests only: the same rules at regtest's genesis target, 0x207fffff.
 constexpr MonetaryProfile kRegtestLaunchMonetaryProfile =
@@ -197,14 +198,6 @@ FeeIndex SubsidyIndex(const MonetaryProfile &profile,
 MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network) {
     if (network == MonetaryNetwork::Development) {
         throw std::invalid_argument("network has no relay index anchor");
-    }
-    if (network == MonetaryNetwork::Testnet) {
-        // Testnet's one difference, tied to its minimum-difficulty
-        // exception (GetNextWorkRequired): its blocks are mostly mined at
-        // the proof-of-work limit 0x1e7fffff, so its relay rate is measured
-        // against that target's work, not its genesis target's. Without the
-        // exception this case goes and testnet follows the rule below.
-        return Int(131'072);
     }
     // The work of the network's genesis target: the same anchor W_g the tail
     // subsidy is measured against, so the two cannot disagree.

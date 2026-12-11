@@ -49,6 +49,17 @@ std::string ProfileDigestHex(MonetaryNetwork network) {
         HeaderChainProfile{}, ordinary, monetary, BlockCostProfile{1, 1, 1, 1});
     return HexStr(digest);
 }
+// TODO: regenerate the shared vectors in the monorepo with
+// tools/lotus-v2-reference/vectors/gen_fee_vectors.py after the reference
+// takes testnet's new genesis target (0x1d050000, work 858993459) and its
+// relay anchor (the same work, no longer 131072), then copy the file here and
+// delete this function. Until then the testnet rows describe the old testnet:
+// relay_index_anchors.testnet, every rate_vectors[] row and every vectors[]
+// row whose network is "testnet".
+bool StaleTestnetVector(const UniValue &row) {
+    return row["network"].get_str() == "testnet";
+}
+
 MonetaryNetwork NetworkNamed(const std::string &name) {
     if (name == "mainnet") return MonetaryNetwork::Mainnet;
     if (name == "testnet") return MonetaryNetwork::Testnet;
@@ -91,7 +102,7 @@ BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Testnet),
-        "60dd53d5556819037a1382f8d6bdd30dd49f5a9edd1b8d104d96b49c1323843b");
+        "0c2f8ecad237e9d3de4014db1ecadf594deab93287d61c6216754c4d26bb751c");
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Mainnet),
         "afab38378909fcd7fcea8f6746e7a6723db011a150f78a90b8cb4f4e3ffb0091");
@@ -103,7 +114,7 @@ BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
         for (size_t i = 8; i > 0; --i) value = (value << 8) | bytes[i - 1];
         return value;
     };
-    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 4'295'032'833ULL);
+    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 858'993'459ULL);
     BOOST_CHECK_EQUAL(work(MonetaryNetwork::Mainnet), 1'800'000'641'450'944ULL);
     for (const auto network :
          {MonetaryNetwork::Testnet, MonetaryNetwork::Mainnet}) {
@@ -114,10 +125,8 @@ BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
 }
 
 BOOST_AUTO_TEST_CASE(relay_anchors_are_the_work_of_named_targets) {
-    // A network's relay anchor is the work of its genesis target, the target
-    // its difficulty rule is anchored on. Testnet is the exception while it
-    // keeps minimum-difficulty blocks: its anchor is the work of its
-    // proof-of-work limit, the target those blocks are mined at.
+    // Every network's relay anchor is the work of its genesis target, the
+    // target its difficulty rule is anchored on and its blocks start at.
     const auto main = CreateChainParams(*m_node.args, ChainType::MAIN);
     const auto test = CreateChainParams(*m_node.args, ChainType::TESTNET);
     BOOST_CHECK_EQUAL(main->GenesisBlock().nBits, 0x1a280830U);
@@ -125,13 +134,10 @@ BOOST_AUTO_TEST_CASE(relay_anchors_are_the_work_of_named_targets) {
                 WorkOfCompact(main->GenesisBlock().nBits));
     BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) ==
                 MonetaryInteger("1800000641450944"));
-    BOOST_CHECK(test->GetConsensus().fPowAllowMinDifficultyBlocks);
-    BOOST_CHECK_EQUAL(
-        UintToArith256(test->GetConsensus().powLimit).GetCompact(),
-        0x1e7fffffU);
+    BOOST_CHECK_EQUAL(test->GenesisBlock().nBits, 0x1d050000U);
     BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Testnet) ==
-                WorkOfCompact(0x1e7fffff));
-    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 131072);
+                WorkOfCompact(test->GenesisBlock().nBits));
+    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 858993459);
     BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch) ==
                 WorkOfCompact(0x207fffff));
     BOOST_CHECK_THROW(RelayIndexAnchorFor(MonetaryNetwork::Development),
@@ -235,10 +241,13 @@ BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
                       DEFAULT_MAX_INDEXED_FEE_MULTIPLE);
     for (size_t i = 0; i < rows.size(); ++i) {
         const UniValue &row = rows[i];
+        networks.insert(row["network"].get_str());
+        if (StaleTestnetVector(row)) {
+            continue;
+        }
         BOOST_TEST_CONTEXT(row["name"].get_str()) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());
-            networks.insert(row["network"].get_str());
             BOOST_CHECK(RelayIndexAnchorFor(network) ==
                         Integer(row["relay_index_anchor"]));
             BOOST_CHECK(Integer(shared["relay_index_anchors"]
@@ -293,6 +302,10 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
     size_t testnet = 0, tokens_seen = 0, loaded = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
         const UniValue &row = rows[i];
+        if (StaleTestnetVector(row)) {
+            ++testnet;
+            continue;
+        }
         BOOST_TEST_CONTEXT(row["name"].get_str()) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());

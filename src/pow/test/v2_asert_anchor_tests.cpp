@@ -125,44 +125,32 @@ BOOST_AUTO_TEST_CASE(v2_asert_drift_from_the_genesis_anchor) {
         BOOST_CHECK_EQUAL(c.Required(300'000, t0, t0 + 1), 0x01010000U);
     }
     {
-        // Testnet: the same rule from its own genesis target, 0x1d00ffff.
+        // Testnet: the same rule from its own genesis target, 0x1d050000.
         Chain c{ChainType::TESTNET, 3000};
-        BOOST_REQUIRE_EQUAL(c.params->GenesisBlock().nBits, 0x1d00ffffU);
+        BOOST_REQUIRE_EQUAL(c.params->GenesisBlock().nBits, 0x1d050000U);
         const int64_t t0{c.T0Time()};
         BOOST_CHECK_EQUAL(
             c.Required(10, t0 + 10 * TAU + HALF_LIFE, t0 + 10 * TAU + HALF_LIFE),
-            0x1d01fffeU);
+            0x1d0a0000U);
         BOOST_CHECK_EQUAL(
             c.Required(2000, t0 + 2000 * TAU - HALF_LIFE,
                        t0 + 2000 * TAU - HALF_LIFE + 1),
-            0x1c7fff80U);
+            0x1d028000U);
     }
 }
 
-// Mainnet has no exception to the rule: a block mined long after its parent
-// gets the ASERT target like any other. Testnet keeps one: such a block may
-// be mined at the minimum difficulty.
-BOOST_AUTO_TEST_CASE(v2_only_testnet_has_a_minimum_difficulty_exception) {
-    {
-        Chain c{ChainType::MAIN, 10};
+// The rule has no exception on mainnet or testnet: a block mined long after
+// its parent gets the ASERT target like any other.
+BOOST_AUTO_TEST_CASE(v2_no_minimum_difficulty_exception) {
+    for (const ChainType type : {ChainType::MAIN, ChainType::TESTNET}) {
+        Chain c{type, 10};
+        const uint32_t genesis_bits{c.params->GenesisBlock().nBits};
         const int64_t t0{c.T0Time()};
         BOOST_CHECK(!c.params->GetConsensus().fPowAllowMinDifficultyBlocks);
         BOOST_CHECK(!c.params->GetConsensus().fPowNoRetargeting);
-        BOOST_CHECK_EQUAL(c.Required(0, t0, t0 + 3600), 0x1a280830U);
+        BOOST_CHECK_EQUAL(c.Required(0, t0, t0 + 3600), genesis_bits);
         BOOST_CHECK_EQUAL(c.Required(5, t0 + 5 * TAU, t0 + 5 * TAU + 3 * TAU),
-                          0x1a280830U);
-    }
-    {
-        Chain c{ChainType::TESTNET, 10};
-        const int64_t t0{c.T0Time()};
-        const uint32_t limit_bits{
-            UintToArith256(c.params->GetConsensus().powLimit).GetCompact()};
-        BOOST_CHECK(c.params->GetConsensus().fPowAllowMinDifficultyBlocks);
-        BOOST_CHECK_EQUAL(c.Required(5, t0 + 5 * TAU, t0 + 5 * TAU + 2 * TAU),
-                          0x1d00ffffU);
-        BOOST_CHECK_EQUAL(
-            c.Required(5, t0 + 5 * TAU, t0 + 5 * TAU + 2 * TAU + 1),
-            limit_bits);
+                          genesis_bits);
     }
 }
 

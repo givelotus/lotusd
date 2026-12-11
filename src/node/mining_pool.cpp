@@ -495,12 +495,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
     const int64_t curtime =
         std::max<int64_t>(tmpl.min_time, adjustedTime);
-    uint32_t nBits = tmpl.nBits;
-    if (!consensusParams.fPowNoRetargeting &&
-        consensusParams.fPowAllowMinDifficultyBlocks && snap->height >= 1 &&
-        curtime > snap->time + 2 * consensusParams.nPowTargetSpacing) {
-        nBits = UintToArith256(consensusParams.powLimit).GetCompact();
-    }
+    const uint32_t nBits = tmpl.nBits;
 
     std::lock_guard<std::mutex> lock(m_mutex);
     const CTxOut fallback = GetFallbackPayoutLocked();
