@@ -16,9 +16,8 @@
 using namespace std::string_view_literals;
 
 // RPCs retain atom precision; a wallet's two-decimal display is a separate UI
-// choice. Do not change COIN or any serialized/consensus amount to denominate
-// XPI.
-static constexpr Currency XPI{1000000 * SATOSHI, SATOSHI, 6, "XPI"sv};
+// choice.
+static constexpr Currency XPI{COIN, SATOSHI, 6, "XPI"sv};
 
 // The denomination of the eCash tests this code base inherits. It is only a
 // way to state the same atoms in RPC requests and results, selected by -ecash

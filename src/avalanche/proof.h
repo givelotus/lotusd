@@ -35,7 +35,10 @@ static constexpr int AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS = 2016;
 namespace avalanche {
 
 /** Minimum amount per utxo */
-static constexpr Amount PROOF_DUST_THRESHOLD = 100 * COIN;
+static constexpr Amount PROOF_DUST_THRESHOLD = 10'000 * COIN; // 10,000 XPI
+
+/** The stake amount worth one point of proof score: 1 XPI. */
+static constexpr Amount PROOF_SCORE_UNIT = COIN;
 
 class ProofValidationState;
 

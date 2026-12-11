@@ -7,6 +7,7 @@
 #ifndef BITCOIN_CONSENSUS_AMOUNT_H
 #define BITCOIN_CONSENSUS_AMOUNT_H
 
+#include <lotus_v2/unit.h>
 #include <serialize.h>
 #include <util/overflow.h>
 
@@ -179,7 +180,8 @@ public:
 };
 
 static constexpr Amount SATOSHI = Amount::satoshi();
-static constexpr Amount COIN = 100000000 * SATOSHI;
+// One XPI, in atoms: the unit defined in lotus_v2/unit.h.
+static constexpr Amount COIN = int64_t(lotus::v2::ATOMS_PER_XPI) * SATOSHI;
 
 struct Currency {
     Amount baseunit;
@@ -199,14 +201,8 @@ struct Currency {
 };
 
 /**
- * No amount larger than this (in satoshi) is valid.
- *
- * Note that this constant is *not* the total money supply, which in eCash
- * currently happens to be less than 21,000,000 COIN for various reasons,
- * but rather a sanity check. As this sanity check is used by consensus-critical
- * validation code, the exact value of the MAX_MONEY constant is consensus
- * critical; in unusual circumstances like a(nother) overflow bug that allowed
- * for the creation of coins out of thin air modification could lead to a fork.
+ * No amount larger than this (in atoms) is valid. The exact value is
+ * consensus critical.
  */
 // Lotus: 2^62 atoms, about 4.61 trillion XPI, a limit on each single amount
 // (an output, a fee, a stake). It is not a supply cap: the bootstrap reserve

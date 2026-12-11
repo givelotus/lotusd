@@ -933,11 +933,15 @@ BOOST_AUTO_TEST_CASE(amount_to_score) {
     BOOST_CHECK_EQUAL(Proof::amountToScore(-SATOSHI), 0);
     BOOST_CHECK_EQUAL(Proof::amountToScore(PROOF_DUST_THRESHOLD),
                       MIN_VALID_PROOF_SCORE);
-    // One point per hundredth of a COIN, saturating at the score's 32 bits.
-    BOOST_CHECK_EQUAL(Proof::amountToScore(1000 * COIN), 100000);
-    BOOST_CHECK_EQUAL(Proof::amountToScore(42949672 * COIN + 95 * (COIN / 100)),
+    // One point per PROOF_SCORE_UNIT, saturating at the score's 32 bits.
+    BOOST_CHECK_EQUAL(Proof::amountToScore(1000 * PROOF_SCORE_UNIT), 1000);
+    BOOST_CHECK_EQUAL(Proof::amountToScore(1000 * PROOF_SCORE_UNIT - SATOSHI),
+                      999);
+    BOOST_CHECK_EQUAL(Proof::amountToScore(int64_t{4294967295} *
+                                           PROOF_SCORE_UNIT),
                       std::numeric_limits<uint32_t>::max());
-    BOOST_CHECK_EQUAL(Proof::amountToScore(42949672 * COIN + 94 * (COIN / 100)),
+    BOOST_CHECK_EQUAL(Proof::amountToScore(int64_t{4294967294} *
+                                           PROOF_SCORE_UNIT),
                       std::numeric_limits<uint32_t>::max() - 1);
     BOOST_CHECK_EQUAL(Proof::amountToScore(MAX_MONEY),
                       std::numeric_limits<uint32_t>::max());
