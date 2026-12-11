@@ -364,6 +364,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     LOCK(::cs_main);
     CBlockIndex *pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
+    blockFitter.setBlockSizeLimit(
+        m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit);
     nHeight = pindexPrev->nHeight + 1;
 
     const Consensus::Params &consensusParams = chainParams.GetConsensus();
@@ -624,16 +626,11 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblocktemplate->entries[0].sigChecks = 0;
 
     BlockValidationState state;
-    const uint64_t validity_max_block_size =
-        use_speculative_overlay
-            ? std::max<uint64_t>(blockFitter.getMaxGeneratedBlockSize(),
-                                 nSerializeSize)
-            : blockFitter.getMaxGeneratedBlockSize();
     if (test_block_validity &&
         !TestBlockValidity(
             state, chainParams, m_chainstate, *pblock, pindexPrev,
             GetAdjustedTime,
-            BlockValidationOptions(validity_max_block_size)
+            BlockValidationOptions()
                 .withCheckPoW(false)
                 .withCheckMerkleRoot(false))) {
         if (m_used_policy_overlay) {
