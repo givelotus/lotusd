@@ -453,13 +453,21 @@ void SubsidyIndexRules() {
     Reject([&] { IndexedFeeRatePerKcu(P, genesis); },
            "unindexed profile has no relay rate");
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
-    Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1) ==
+    Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1, 0, 546) ==
                   14'800'000 + 2 * launch.dust_limit &&
-              IndexedRelayFee(launch, 832, 14'800, 0) == 12'314 &&
-              IndexedRelayFee(launch, 1, 1, 0) == 1 &&
-              IndexedRelayFee(launch, 0, 14'800, 2) == 4 * launch.dust_limit,
+              IndexedRelayFee(launch, 832, 14'800, 0, 0, 546) == 12'314 &&
+              IndexedRelayFee(launch, 1, 1, 0, 0, 546) == 1 &&
+              IndexedRelayFee(launch, 0, 14'800, 2, 0, 546) == 4 * launch.dust_limit,
           "relay fee");
-    Reject([&] { IndexedRelayFee(launch, 1, 0, 0); }, "the relay rate is at least 1");
+    // Each coin spent takes the dust limit off the cost part, never below
+    // zero and never off the token burn.
+    Check(IndexedRelayFee(launch, 832, 14'800, 0, 1, 546) == 12'314 - 546 &&
+              IndexedRelayFee(launch, 832, 14'800, 0, 22, 546) == 12'314 - 22 * 546 &&
+              IndexedRelayFee(launch, 832, 14'800, 0, 23, 546) == 0 &&
+              IndexedRelayFee(launch, 832, 14'800, 2, 23, 546) == 4 * launch.dust_limit &&
+              IndexedRelayFee(launch, 1, 1, 0, 1, 546) == 0,
+          "relay fee discount for coins spent");
+    Reject([&] { IndexedRelayFee(launch, 1, 0, 0, 0, 546); }, "the relay rate is at least 1");
     // A block on a launch profile owes no burn beyond half of its fees and
     // its transactions owe no byte fee, whatever the block costs.
     const auto block1 =
@@ -501,13 +509,14 @@ void FeeVectors() {
             if (op == "quote") {
                 // The relay fee of one transaction: its rate and what it owes.
                 const auto profile = Indexed(std::cin);
-                std::string tip; uint64_t cost; unsigned tokens;
-                std::cin >> tip >> cost >> tokens;
+                std::string tip; uint64_t cost; unsigned tokens, coins;
+                std::cin >> tip >> cost >> tokens >> coins;
                 const MonetaryState state = DecodeMonetaryState(Unhex(tip));
                 const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
+                const uint64_t dust = IndexedDustLimit(profile, state);
                 std::cout << rate << ' '
-                          << IndexedRelayFee(profile, cost, rate, tokens) << ' '
-                          << IndexedDustLimit(profile, state) << ' '
+                          << IndexedRelayFee(profile, cost, rate, tokens, coins, dust) << ' '
+                          << dust << ' '
                           << Int(IndexedRentPerBlock(profile, state).per_block) << '\n';
             } else if (op == "block") {
                 const auto profile = Indexed(std::cin);
