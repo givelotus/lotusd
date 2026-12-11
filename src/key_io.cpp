@@ -198,6 +198,30 @@ NativeDestination NativeKeyHashDestination(const CPubKey &pubkey) {
     return dest;
 }
 
+CScript NativePayeeScript(const CTxDestination &dest) {
+    const auto *native = std::get_if<NativeDestination>(&dest);
+    if (native == nullptr || native->type != 1) {
+        return CScript();
+    }
+    lotus::v2::Hash32 key_hash;
+    std::copy(native->payload.begin(), native->payload.end(),
+              key_hash.begin());
+    const std::vector<uint8_t> program = lotus::v2::KeyHashProgram(key_hash);
+    return CScript(program.begin(), program.end());
+}
+
+std::optional<NativeDestination> NativePayeeDestination(const CScript &script) {
+    const auto key_hash = lotus::v2::KeyHashOfProgram(
+        std::span<const uint8_t>(script.data(), script.size()));
+    if (!key_hash) {
+        return std::nullopt;
+    }
+    NativeDestination dest;
+    dest.type = 1;
+    std::copy(key_hash->begin(), key_hash->end(), dest.payload.begin());
+    return dest;
+}
+
 std::string EncodeDestination(const CTxDestination &dest,
                               const Config &config) {
     const CChainParams &params = config.GetChainParams();
