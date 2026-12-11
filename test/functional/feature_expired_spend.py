@@ -196,7 +196,6 @@ class ExpiredSpendTest(BitcoinTestFramework):
             n1.getfeerateinfo()["rent_blocks_per_atom_q64"],
             rent[0]["rent_blocks_per_atom_q64"],
         )
-        self.sync_mempools()
         self.mine()
         created = n0.getblockcount()
         # A coin lives the minimum lifespan plus the blocks its share of the
