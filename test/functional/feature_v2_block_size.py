@@ -2,11 +2,12 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Lotus V2 block validity has no node-local block size limit.
+"""Blocks larger than 32 MB are stored, read back and taken over RPC.
 
-Block size is priced by the transaction cost and the fee-burn floor (C25,
-P04, P05), so a block larger than the inherited 32 MB default, and larger
-than any `-excessiveblocksize` setting, is valid.
+The block size limit decides what is valid (feature_block_size_limit.py).
+This test raises its floor so that 33 MB blocks are valid, and checks what
+has nothing to do with validity: the block files hold such a block and
+-reindex reads it back, and submitblock carries it.
 """
 
 from decimal import Decimal
@@ -20,8 +21,8 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
-# The inherited default, and the old block-message headroom above it.
-OLD_DEFAULT_LIMIT = 32_000_000 + 256 * 1024
+# More than the default floor of the block size limit.
+LARGE = 32_000_000 + 256 * 1024
 
 
 def padded_tx(wallet, outputs, fee=Decimal("2")):
@@ -36,7 +37,9 @@ class V2BlockSizeTest(BitcoinTestFramework):
         self.num_nodes = 1
         self.setup_clean_chain = True
         self.rpc_timeout = 600
-        self.extra_args = [["-avalanche=0", "-snapsync=0"]]
+        self.extra_args = [
+            ["-avalanche=0", "-snapsync=0", "-regtestblocksizefloor=64000000"]
+        ]
 
     def mine(self, node, txs):
         tip = node.getbestblockhash()
@@ -49,31 +52,21 @@ class V2BlockSizeTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         wallet = MiniWallet(node)
-        self.generate(wallet, 150)
+        self.generate(wallet, 180)
 
-        self.log.info("A V2 block above the old 32 MB default is valid")
+        self.log.info("A block of more than 32 MB is accepted")
         block = self.mine(node, [padded_tx(wallet, 90) for _ in range(37)])
         size = len(block.serialize())
-        assert size > OLD_DEFAULT_LIMIT, size
+        assert size > LARGE, size
         assert_equal(node.submitblock(ToHex(block)), None)
         assert_equal(node.getbestblockhash(), block.hash_hex)
         assert_equal(node.getblock(block.hash_hex)["size"], size)
         large_hash, large_size = block.hash_hex, size
 
-        self.log.info("-excessiveblocksize does not make a V2 block invalid")
-        self.restart_node(0, extra_args=self.extra_args[0] + ["-excessiveblocksize=2000000", "-blockmaxsize=2000000"])
-        wallet.rescan_utxos()
-        block = self.mine(node, [padded_tx(wallet, 90) for _ in range(3)])
-        assert len(block.serialize()) > 2_000_000
-        assert_equal(node.submitblock(ToHex(block)), None)
-        assert_equal(node.getbestblockhash(), block.hash_hex)
-
-        self.log.info("submitblock takes a block above every size setting")
-        # The HTTP body limit followed -excessiveblocksize (32 MiB plus twice
-        # the setting): this block's hex was refused with 413.
+        self.log.info("submitblock takes a request body above 32 MiB")
         block = self.mine(node, [padded_tx(wallet, 90) for _ in range(37)])
         hex_block = ToHex(block)
-        assert len(hex_block) > 0x02000000 + 2 * 2_000_000
+        assert len(hex_block) > 0x02000000
         assert_equal(node.submitblock(hex_block), None)
         assert_equal(node.getbestblockhash(), block.hash_hex)
 

@@ -126,7 +126,7 @@ class Node:
             "-listen=1",
             "-maxconnections=32",
             "-maxavalancheoutbound=0",
-            "-excessiveblocksize=40000000",
+            "-regtestblocksizefloor=40000000",
             "-debug=avalanche",
             "-debug=net",
             "-logtimemicros=1",

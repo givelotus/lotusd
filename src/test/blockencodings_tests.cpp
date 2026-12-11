@@ -774,15 +774,13 @@ BOOST_AUTO_TEST_CASE(SealedHeaderRoundTripTest) {
 }
 
 // The number of transactions a compact block may announce follows from its
-// header's committed size, as in CheckBlock, never from -excessiveblocksize
-// (constants audit X1). A node configured for 2 MB blocks still takes a
-// compact block of more than 2,000,000 / MIN_TRANSACTION_SIZE transactions.
+// header's committed size, as in CheckBlock, and from nothing the node is
+// configured with.
 BOOST_AUTO_TEST_CASE(compact_block_count_ignores_the_node_block_size) {
     CTxMemPool &pool = *Assert(m_node.mempool);
     auto rand_ctx(FastRandomContext(uint256{43}));
     CBlock block(BuildBlockTestCase(rand_ctx));
     GlobalConfig config;
-    BOOST_REQUIRE(config.SetMaxBlockSize(2'000'000));
     const size_t count{2'000'000 / MIN_TRANSACTION_SIZE + 1};
 
     TestHeaderAndShortIDs shortIDs(block, rand_ctx);

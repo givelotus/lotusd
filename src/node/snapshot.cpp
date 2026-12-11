@@ -113,6 +113,7 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->difficulty = prev->difficulty;
     next->time = prev->time;
     next->mediantime = prev->mediantime;
+    next->next_block_size_limit = prev->next_block_size_limit;
     next->verification_progress = prev->verification_progress;
     next->initial_block_download = prev->initial_block_download;
     next->chainwork = prev->chainwork;
@@ -464,6 +465,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         });
     }
     BlockFitter blockFitter(GetConfig());
+    blockFitter.setBlockSizeLimit(snap.next_block_size_limit.limit);
+    tmpl.block_size_limit = snap.next_block_size_limit.limit;
     tmpl.max_generated_block_size = blockFitter.getMaxGeneratedBlockSize();
 
     if (!id_idx.empty()) {
@@ -873,6 +876,7 @@ void InitLazyMiningTemplateStub(ChainAndMempoolSnapshot &snap,
     tmpl.nBits = snap.next_nBits;
     tmpl.parent_mtp = snap.mediantime;
     tmpl.min_time = snap.mediantime + 1;
+    tmpl.block_size_limit = snap.next_block_size_limit.limit;
     tmpl.total_fees = Amount::zero();
     tmpl.block_reward = snap.next_subsidy;
     tmpl.non_cb_serialized_size = 0;
@@ -1138,6 +1142,7 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->difficulty = ComputeDifficultyFromBits(tip->nBits);
     next->time = tip->GetBlockTime();
     next->mediantime = tip->GetMedianTimePast();
+    next->next_block_size_limit = chainman.m_blockman.NextBlockSizeLimit(tip);
     next->verification_progress =
         GuessVerificationProgress(chainparams.TxData(), tip);
     next->initial_block_download = chainman.IsInitialBlockDownload();

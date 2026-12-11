@@ -4,37 +4,8 @@
 
 #include <config.h>
 
-#include <common/args.h>
-#include <consensus/consensus.h> // DEFAULT_MAX_BLOCK_SIZE
-#include <lotus_v2/fee_hysteresis.h>
 
-#include <algorithm>
-
-GlobalConfig::GlobalConfig()
-    : useCashAddr(false), nMaxBlockSize(DEFAULT_MAX_BLOCK_SIZE) {}
-
-bool GlobalConfig::SetMaxBlockSize(uint64_t maxBlockSize) {
-    // Do not allow maxBlockSize to be set below historic 1MB limit
-    // It cannot be equal either because of the "must be big" UAHF rule.
-    if (maxBlockSize <= LEGACY_MAX_BLOCK_SIZE) {
-        return false;
-    }
-
-    nMaxBlockSize = maxBlockSize;
-    return true;
-}
-
-uint64_t GlobalConfig::GetMaxBlockSize() const {
-    if (nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
-        !gArgs.IsArgSet("-excessiveblocksize") &&
-        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        return std::max(
-            nMaxBlockSize,
-            lotus::v2::GetGlobalFeeHysteresisController()
-                .GetAdaptiveMaxBlockSize());
-    }
-    return nMaxBlockSize;
-}
+GlobalConfig::GlobalConfig() : useCashAddr(false) {}
 
 void GlobalConfig::SetChainParams(const CChainParams chainParamsIn) {
     chainParams.emplace(chainParamsIn);

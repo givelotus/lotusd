@@ -266,15 +266,15 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
 namespace {
 
 /**
- * The consensus block-size limit (chronik.cpp get_v2_max_block_bytes): the
- * configured limit, at least the adaptive ceiling, within 32 bits.
+ * The largest block the index takes. The consensus block size limit moves
+ * with the chain (BlockManager::NextBlockSizeLimit) and the node has
+ * already applied it to every block it hands over, so the index does not
+ * keep a limit of its own: this is the bound of its 32-bit sizes and
+ * positions, the same for every node. A block of 4 GiB or more is valid
+ * for the node and cannot be indexed until those fields are widened.
  */
 uint32_t V2MaxBlockBytes() {
-    const uint64_t limit =
-        std::max(GetConfig().GetMaxBlockSize(),
-                 lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    return uint32_t(
-        std::min<uint64_t>(limit, std::numeric_limits<uint32_t>::max()));
+    return uint32_t(lotus_v2::Bounds::MAX_BLOCK_BYTES);
 }
 
 /** bridge.rs v2_limits: index bounds follow the block-size limit. */
