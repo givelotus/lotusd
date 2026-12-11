@@ -4612,22 +4612,6 @@ bool V2BlockScriptCostWithinBudget(const CBlock &block,
     return true;
 }
 
-bool V2BlockScriptCostWithinBudget(const CBlock &block,
-                                   uint64_t max_block_size) {
-    const uint64_t budget = GetMaxBlockScriptCost(max_block_size);
-    uint64_t total = 0;
-    for (const CTransactionRef &tx : block.vtx) {
-        // A transaction with no cost makes the block invalid where its
-        // issuance is checked; it adds nothing here.
-        const uint64_t cost = V2TransactionScriptCost(*tx).value_or(0);
-        if (cost > budget - total) {
-            return false;
-        }
-        total += cost;
-    }
-    return true;
-}
-
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const CBlockIndex *tip) {
     if (!lotus::v2::UsesSubsidyIndex(

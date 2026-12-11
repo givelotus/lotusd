@@ -259,12 +259,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
     def relay_rate(self, height):
         """The model's relay fee rate, in atoms per 1,000 cost units, for a
         transaction meant for block `height`."""
-        return self.m.indexed_fee_rate(
-            self.profile,
-            self.states[height - 1],
-            self.m.RELAY_INDEX_ANCHOR["regtest-launch"],
-            self.m.RELAY_REFERENCE_SUBSIDY,
-        )
+        return self.m.indexed_fee_rate(self.profile, self.states[height - 1])
 
     def relay_fee(self, height, linear_cost, token_outputs=0):
         """Relay fee of a transaction meant for block `height`: policy, not a
