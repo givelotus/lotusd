@@ -416,19 +416,6 @@ CDBWrapper::CDBWrapper(const DBParams &params)
                 dbwrapper_private::HandleError(MDBX_ENOFILE,
                                                "missing mdbx.dat");
             }
-            if (had_mdbx) {
-                std::ifstream mdbx_check(m_active_path / "mdbx.dat",
-                                         std::ios::binary);
-                char buf[200]{};
-                if (mdbx_check.read(buf, sizeof(buf))) {
-                    for (size_t i = 150; i < 178; ++i) {
-                        if (buf[i] != 0) {
-                            dbwrapper_private::HandleError(
-                                MDBX_CORRUPTED, "corrupted mdbx.dat");
-                        }
-                    }
-                }
-            }
         }
         LogInfoEvent(BCLog::ALL, "database_open_started",
                      "Opening libmdbx in {path}")
