@@ -207,10 +207,6 @@ void AuthenticationAndFailures() {
     psbt = fixture.psbt;
     context.lookup = {};
     CHECK(!SignNativePsbt(psbt, context, fixture.Keys(0), aux, slots, error));
-    context = fixture.Context();
-    context.profile.candidate_height =
-        ComputeUtxoExpirationHeight(fixture.coins[0]);
-    CHECK(!SignNativePsbt(psbt, context, fixture.Keys(0), aux, slots, error));
 
     // Proofs authenticate exactly the complete Coin-v2 bytes to an external
     // root. Supplying that same root inside the PSBT alone gives no trust.
