@@ -246,16 +246,18 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
         file_num = uint32_t(bindex.nFile);
         block_data_pos = bindex.nDataPos;
     }
-    // Same offsets as the core Chronik index: the header and the
-    // transaction count precede the first transaction.
+    // Same offsets as the core Chronik index: the header and the u32
+    // transaction count precede the first transaction's frame.
     uint64_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
-                        GetSizeOfCompactSize(block.vtx.size());
+                        BLOCK_TX_COUNT_SIZE;
     out.transactions.reserve(block.vtx.size());
     for (size_t n = 0; n < block.vtx.size(); ++n) {
         const CTransaction &ctx = *block.vtx[n];
+        const size_t tx_size = ::GetSerializeSize(ctx);
+        data_pos += GetSizeOfCompactSize(tx_size);
         out.transactions.push_back(ConvertV2NativeTx(
             ctx, height == 0 || n == 0, uint32_t(n), file_num, data_pos));
-        data_pos += ::GetSerializeSize(ctx);
+        data_pos += tx_size;
     }
     return out;
 }

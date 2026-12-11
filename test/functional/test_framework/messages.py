@@ -1327,13 +1327,25 @@ class CBlock(CBlockHeader):
         super().__init__(header)
         self.vtx: List[CTransaction] = []
 
+    # A block is Header || transaction_count:u32 || Bytes(Tx)[transaction_count],
+    # where Bytes() is the shortest CompactSize byte length and the bytes.
     def deserialize(self, f):
         super().deserialize(f)
-        self.vtx = deser_vector(f, CTransaction)
+        count = int.from_bytes(f.read(4), "little")
+        self.vtx = []
+        for _ in range(count):
+            frame = f.read(deser_compact_size(f))
+            tx = CTransaction()
+            tx.deserialize(BytesIO(frame))
+            self.vtx.append(tx)
         self._auto_size = self.nSize
 
     def serialize(self) -> bytes:
-        return super().serialize() + ser_vector(self.vtx)
+        r = super().serialize() + len(self.vtx).to_bytes(4, "little")
+        for tx in self.vtx:
+            raw = tx.serialize()
+            r += ser_compact_size(len(raw)) + raw
+        return r
 
     def update_size(self):
         self.nSize = len(self.serialize())

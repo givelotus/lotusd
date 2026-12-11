@@ -17,7 +17,9 @@
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <span>
+#include <limits>
 #include <stdexcept>
+#include <streams.h>
 #include <uint256.h>
 #include <util/time.h>
 
@@ -161,36 +163,64 @@ public:
 static constexpr uint64_t MAX_BLOCK_TRANSACTIONS{33'554'432};
 
 /**
- * A block's transactions on the wire and on disk: their count as a
- * CompactSize, at most MAX_BLOCK_TRANSACTIONS, then each transaction.
+ * Decode one transaction that must fill frame exactly.
+ * Throws std::ios_base::failure otherwise.
+ */
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame);
+
+/** The bytes a framed transaction of tx_size bytes takes in a block. */
+inline uint64_t BlockFramedTxSize(uint64_t tx_size) {
+    return GetSizeOfCompactSize(tx_size) + tx_size;
+}
+
+/** The size of a block's u32 transaction count. */
+static constexpr uint64_t BLOCK_TX_COUNT_SIZE = 4;
+
+/**
+ * A block's transactions on the wire and on disk: their count as a u32, at
+ * most MAX_BLOCK_TRANSACTIONS, then each transaction as its shortest
+ * CompactSize byte length followed by its bytes. Each transaction must fill
+ * its frame exactly. This is the one writer and the one reader.
  */
 struct BlockTransactionsFormatter {
     template <typename Stream>
     void Ser(Stream &s, const std::vector<CTransactionRef> &vtx) {
-        WriteCompactSize(s, vtx.size());
+        if (vtx.size() > MAX_BLOCK_TRANSACTIONS) {
+            throw std::ios_base::failure(
+                "block has more than MAX_BLOCK_TRANSACTIONS transactions");
+        }
+        ser_writedata32(s, static_cast<uint32_t>(vtx.size()));
         for (const CTransactionRef &tx : vtx) {
-            s << tx;
+            WriteCompactSize(s, tx->GetTotalSize());
+            s << *tx;
         }
     }
 
     template <typename Stream>
     void Unser(Stream &s, std::vector<CTransactionRef> &vtx) {
         vtx.clear();
-        const uint64_t count{ReadCompactSize(s, /*range_check=*/false)};
+        const uint32_t count{ser_readdata32(s)};
         if (count > MAX_BLOCK_TRANSACTIONS) {
             throw std::ios_base::failure(
                 "block has more than MAX_BLOCK_TRANSACTIONS transactions");
         }
-        // Grow in steps: a count the stream does not back cannot reserve
-        // memory for all of it.
-        size_t allocated{0};
-        while (allocated < count) {
-            allocated = size_t(std::min<uint64_t>(
-                count,
-                allocated + MAX_VECTOR_ALLOCATE / sizeof(CTransactionRef)));
-            vtx.reserve(allocated);
-            while (vtx.size() < allocated) {
-                s >> vtx.emplace_back();
+        // Every frame takes at least one byte, but a count the stream does
+        // not back must not reserve memory for all of it.
+        vtx.reserve(std::min<uint32_t>(count, 1 << 16));
+        std::vector<uint8_t> frame;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t len = ReadCompactSize(s);
+            if constexpr (ContiguousReadStream<Stream>) {
+                if (len > s.size()) {
+                    throw std::ios_base::failure("block transaction frame");
+                }
+                vtx.push_back(UnserializeFramedTransaction(
+                    {UCharCast(s.data()), size_t(len)}));
+                s.ignore(len);
+            } else {
+                frame.resize(len);
+                s.read(MakeWritableByteSpan(frame));
+                vtx.push_back(UnserializeFramedTransaction(frame));
             }
         }
     }
