@@ -1105,7 +1105,9 @@ class P2PTxInvStore(P2PInterface):
         """
         # Wait until invs have been received (and getdatas sent) for each txid.
         self.wait_until(
-            lambda: set(self.tx_invs_received.keys()) == {int(tx, 16) for tx in txns},
+            # A node also announces what it had not yet broadcast when this
+            # peer connected, so other transactions may be among them.
+            lambda: set(self.tx_invs_received.keys()) >= {int(tx, 16) for tx in txns},
             timeout=timeout,
         )
         # Flush messages and wait for the getdatas to be processed
