@@ -789,7 +789,9 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         // claim the subsidy plus the other half and no more. No cleaning
         // bounty is claimed (see BlockAssembler::CreateNewBlock).
         const uint64_t burn_per_token_output =
-            2 * lotus::v2::GetDefaultV2MonetaryProfile().dust_limit;
+            lotus::v2::TokenOutputBurn(
+                lotus::v2::GetDefaultV2MonetaryProfile(), 1)
+                .convert_to<uint64_t>();
         Amount token_burn = Amount::zero();
         for (const CTransactionRef &tx : tmpl.non_coinbase_txs) {
             for (const CTxOut &out : tx->vout) {

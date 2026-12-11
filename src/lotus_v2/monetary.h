@@ -121,6 +121,18 @@ MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 // RegtestLaunch is the launch rule set at regtest's trivial genesis target. It
 // exists so tests can mine a chain that pays and charges as the launch
 // networks do; no public network uses it.
+// The dust limit (profile.dust_limit) is the one constant behind two rules.
+// C14c: a spendable native output holds at least NativeOutputMinimum.
+// C14a: a transaction burns TokenOutputBurn for the token outputs it creates,
+// twice that minimum for each.
+inline uint64_t NativeOutputMinimum(const MonetaryProfile &profile) {
+    return profile.dust_limit;
+}
+inline MonetaryInteger TokenOutputBurn(const MonetaryProfile &profile,
+                                       const MonetaryInteger &token_outputs) {
+    return MonetaryInteger(2) * NativeOutputMinimum(profile) * token_outputs;
+}
+
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
