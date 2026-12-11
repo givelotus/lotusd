@@ -1697,7 +1697,7 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, !cs_avalancheFinalizedBlockIndex);
     CBlockIndex *
     FindMostWorkChain(std::vector<const CBlockIndex *> &blocksToReconcile,
-                      bool fAutoUnpark)
+                      const avalanche::Processor *avalanche)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, !cs_avalancheFinalizedBlockIndex);
 
     bool RollforwardBlock(const CBlockIndex *pindex, CCoinsViewCache &inputs)
