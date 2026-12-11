@@ -26,6 +26,11 @@ struct NativePsbtContext {
     // token-output burn.
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs)>
         indexed_fee;
+    // The fee a wallet pays for such a transaction: the same price at the
+    // rate the node publishes, which is at least the rate it asks. Set
+    // whenever indexed_fee is.
+    std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs)>
+        indexed_fee_to_pay;
 };
 
 struct NativePsbtReview {
@@ -47,6 +52,11 @@ bool NativePsbtIndexedFee(const Transaction &shaped,
                           const ResolvedCoins &resolved,
                           const NativePsbtContext &context, __uint128_t &fee,
                           std::string &error);
+// The same with context.indexed_fee_to_pay: what to fund `shaped` with.
+bool NativePsbtIndexedFeeToPay(const Transaction &shaped,
+                               const ResolvedCoins &resolved,
+                               const NativePsbtContext &context,
+                               __uint128_t &fee, std::string &error);
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                       std::string &error);
 bool ReviewNativePsbt(const NativePsbt &psbt, const NativePsbtContext &context,
