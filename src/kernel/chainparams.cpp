@@ -39,7 +39,7 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
  * it fail until they are set.
  */
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 545871965;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 872125839;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
 /**
