@@ -26,7 +26,6 @@
 #include <core_io.h>
 #include <key_io.h>
 #include <lotus_v2/commitment.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/snapshot.h>
 #include <net.h>
 #include <node/context.h>
@@ -2405,17 +2404,17 @@ static RPCHelpMan estimatesmartfee() {
     return RPCHelpMan{
         "estimatesmartfee",
         "Estimates the approximate fee per kilobyte needed for a transaction "
-        "to be admitted and mined, incorporating live mempool congestion, "
-        "adaptive block size targets, and three-tier fee hysteresis.\n",
+        "to be admitted by this node's mempool. On a network whose relay "
+        "fee follows the subsidy index the fee a transaction owes is set "
+        "by its cost, not its size: see getfeerateinfo.\n",
         {
             {"conf_target", RPCArg::Type::NUM, RPCArg::Default{1},
              "Confirmation target in blocks (1 - 1008)"},
             {"estimate_mode", RPCArg::Type::STR,
              RPCArg::Default{"CONSERVATIVE"},
              "The fee estimate mode.\n"
-             "                   Whether to return the exact RPC admission "
-             "floor (\"ECONOMICAL\") or include the +5% SDK anti-bounce "
-             "cushion (\"CONSERVATIVE\" / \"UNSET\")."},
+             "                   Accepted for compatibility; every mode "
+             "returns the same estimate."},
         },
         RPCResult{
             RPCResult::Type::OBJ,
@@ -2426,13 +2425,6 @@ static RPCHelpMan estimatesmartfee() {
                  "estimate fee rate in " + Currency::getTicker() + "/kB"},
                 {RPCResult::Type::NUM, "feerate_sats_per_kb",
                  "estimate fee rate in satoshis per kB"},
-                {RPCResult::Type::NUM, "rpc_admission_feerate_per_kcu",
-                 "Tier 1 local RPC admission fee rate in satoshis per 1,000 CU"},
-                {RPCResult::Type::NUM, "recommended_sdk_feerate_per_kcu",
-                 "Recommended wallet/SDK fee rate in satoshis per 1,000 CU "
-                 "(+5% anti-bounce cushion)"},
-                {RPCResult::Type::NUM, "p2p_relay_feerate_per_kcu",
-                 "Tier 2 P2P relay hysteresis fee rate in satoshis per 1,000 CU"},
                 {RPCResult::Type::NUM, "blocks",
                  "block number where estimate was found"},
             }},
@@ -2451,14 +2443,10 @@ static RPCHelpMan estimatesmartfee() {
                 }
             }
 
-            bool economical = false;
             if (!request.params[1].isNull()) {
                 const std::string mode = ToUpper(request.params[1].get_str());
-                if (mode == "ECONOMICAL") {
-                    economical = true;
-                } else if (mode == "CONSERVATIVE" || mode == "UNSET") {
-                    economical = false;
-                } else {
+                if (mode != "ECONOMICAL" && mode != "CONSERVATIVE" &&
+                    mode != "UNSET") {
                     throw JSONRPCError(
                         RPC_INVALID_PARAMETER,
                         "Invalid estimate_mode parameter, must be one of: "
@@ -2467,31 +2455,13 @@ static RPCHelpMan estimatesmartfee() {
             }
 
             const CTxMemPool &mempool = EnsureAnyMemPool(request.context);
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const lotus::v2::FeeRateInfo info =
-                lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(
-                    now_ms);
-
-            const uint64_t target_hysteresis_sats_per_kb =
-                economical ? info.rpc_admission_feerate_per_kcu
-                           : info.recommended_sdk_feerate_per_kcu;
-            const CFeeRate hysteresis_feerate(Amount(
-                static_cast<int64_t>(target_hysteresis_sats_per_kb) * SATOSHI));
-            const CFeeRate final_feerate =
-                std::max(mempool.estimateFee(), hysteresis_feerate);
+            const CFeeRate final_feerate = mempool.estimateFee();
             const uint64_t feerate_sats_per_kb = static_cast<uint64_t>(
                 std::max<int64_t>(0, final_feerate.GetFeePerK() / SATOSHI));
 
             UniValue ret(UniValue::VOBJ);
             ret.pushKV("feerate", final_feerate.GetFeePerK());
             ret.pushKV("feerate_sats_per_kb", feerate_sats_per_kb);
-            ret.pushKV("rpc_admission_feerate_per_kcu",
-                       info.rpc_admission_feerate_per_kcu);
-            ret.pushKV("recommended_sdk_feerate_per_kcu",
-                       info.recommended_sdk_feerate_per_kcu);
-            ret.pushKV("p2p_relay_feerate_per_kcu",
-                       info.p2p_relay_feerate_per_kcu);
             ret.pushKV("blocks", conf_target);
             return ret;
         },
