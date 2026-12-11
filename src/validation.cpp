@@ -8575,7 +8575,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
  * invalid (it's however far from certain to be valid).
  */
 CBlockIndex *Chainstate::FindMostWorkChain(
-    std::vector<const CBlockIndex *> &blocksToReconcile, bool fAutoUnpark) {
+    std::vector<const CBlockIndex *> &blocksToReconcile) {
     AssertLockHeld(::cs_main);
     do {
         CBlockIndex *pindexNew = nullptr;
@@ -8614,12 +8614,12 @@ CBlockIndex *Chainstate::FindMostWorkChain(
 
         const CBlockIndex *pindexFork = m_chain.FindFork(pindexNew);
 
-        // A finalized-batch mismatch is a temporary work penalty, even when
-        // general automatic unparking is off (the Avalanche default). It only
-        // applies when every park on the candidate's path is such a park, so
-        // Avalanche rejections and other parks stay parked as upstream.
+        // A finalized-batch mismatch is a temporary work penalty: such a park
+        // is retried by work even when the parked block builds on the active
+        // tip. It only applies when every park on the candidate's path is such
+        // a park.
         bool fBatchRetryOnly = false;
-        if (!fAutoUnpark) {
+        {
             bool sawBatchPark = false;
             bool sawOtherPark = false;
             for (const CBlockIndex *p = pindexNew; p && p != pindexFork;
@@ -8646,10 +8646,22 @@ CBlockIndex *Chainstate::FindMostWorkChain(
             // If this is a parked chain, but it has enough PoW, clear the park
             // state.
             bool fParkedChain = pindexTest->nStatus.isOnParkedChain();
-            if ((fAutoUnpark || fBatchRetryOnly) && fParkedChain &&
+            //
+            // This is the one rule for releasing a park by work, and it does
+            // not depend on Avalanche being enabled or on a quorum existing:
+            // whoever parked the chain, enough work on it brings it back. Two
+            // things are outside it. A chain that leaves out an Avalanche
+            // finalized block is never released by work. And the rule compares
+            // the parked chain with the active blocks it would replace, so a
+            // parked chain that builds on the active tip, which would replace
+            // nothing, stays parked until a vote or the operator releases it,
+            // or until the active chain moves on and it becomes a competing
+            // chain.
+            const CBlockIndex *pindexTip = m_chain.Tip();
+            const bool fCompetesWithTip =
+                !pindexTip || !pindexFork || pindexFork != pindexTip;
+            if ((fCompetesWithTip || fBatchRetryOnly) && fParkedChain &&
                 !conflictsFinalizedAncestry) {
-                const CBlockIndex *pindexTip = m_chain.Tip();
-
                 // During initialization, pindexTip and/or pindexFork may be
                 // null. In this case, we just ignore the fact that the chain is
                 // parked.
@@ -9416,9 +9428,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
                 // issues, low disk space, etc).
 
                 if (pindexMostWork == nullptr) {
-                    pindexMostWork = FindMostWorkChain(
-                        blocksToReconcile,
-                        m_chainman.m_options.automatic_unparking);
+                    pindexMostWork = FindMostWorkChain(blocksToReconcile);
                 }
 
                 // Whether we have anything to do at all.
@@ -9928,7 +9938,11 @@ bool Chainstate::UpdateFlagsForBlock(CBlockIndex *pindexBase,
             pindex->m_preconsensus_policy_parked = false;
         }
         m_blockman.m_dirty_blockindex.insert(pindex);
-        if (newStatus.isValid()) {
+        // Every block in m_failed_blocks is marked failed: AcceptBlockHeader
+        // relies on it. Asking isValid() here instead would keep a block
+        // whose mark was just cleared in the set whenever the node has only
+        // its header, which is never valid up to its transactions.
+        if (!newStatus.hasFailed()) {
             m_chainman.m_failed_blocks.erase(pindex);
         }
 
@@ -10935,7 +10949,8 @@ void ChainstateManager::ReportHeadersPresync(const arith_uint256 &work,
 bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
                                     BlockValidationState &state,
                                     bool fRequested, const FlatFilePos *dbp,
-                                    bool *fNewBlock, bool min_pow_checked) {
+                                    bool *fNewBlock, bool min_pow_checked,
+                                    const avalanche::Processor *avalanche) {
     AssertLockHeld(cs_main);
 
     const CBlock &block = *pblock;
@@ -11049,11 +11064,13 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
 
     // If connecting the new block would require rewinding more than one block
     // from the active chain (i.e., a "deep reorg"), then mark the new block as
-    // parked. If it has enough work then it will be automatically unparked
-    // later, during FindMostWorkChain. We mark the block as parked at the very
-    // last minute so we can make sure everything is ready to be reorged if
-    // needed.
-    if (m_options.park_deep_reorg) {
+    // parked, which asks the Avalanche quorum to vote on it. This is the one
+    // place that decides it: with no quorum nobody can vote the block back,
+    // so it is not parked and the node follows the most-work valid chain. We
+    // mark the block as parked at the very last minute so we can make sure
+    // everything is ready to be reorged if needed.
+    if (m_options.park_deep_reorg && avalanche &&
+        std::as_const(*avalanche).isQuorumEstablished()) {
         // Blocks that are below the snapshot height can't cause reorgs, as the
         // active tip is at least thousands of blocks higher. Don't park them,
         // they will most likely connect on the tip of the background chain.
@@ -11157,7 +11174,7 @@ bool ChainstateManager::ProcessNewBlock(
         if (ret) {
             // Store to disk
             ret = AcceptBlock(block, state, force_processing, nullptr,
-                              new_block, min_pow_checked);
+                              new_block, min_pow_checked, avalanche);
         }
 
         if (!ret) {
@@ -12323,6 +12340,11 @@ void ChainstateManager::CheckBlockIndex() {
     // The best header chain can differ from the active chain: E.g. its entries
     // may belong to blocks that are not yet validated.
     CChain best_hdr_chain;
+    // A block is in the failed set only while it is marked failed.
+    for (const CBlockIndex *failed : m_failed_blocks) {
+        assert(failed->nStatus.hasFailed());
+    }
+
     assert(m_best_header);
     best_hdr_chain.SetTip(*m_best_header);
 

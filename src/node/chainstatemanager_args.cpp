@@ -5,7 +5,6 @@
 #include <node/chainstatemanager_args.h>
 
 #include <arith_uint256.h>
-#include <avalanche/avalanche.h>
 #include <common/args.h>
 #include <common/system.h>
 #include <logging.h>
@@ -124,13 +123,6 @@ ApplyArgsManOptions(const ArgsManager &args, ChainstateManager::Options &opts) {
     if (auto value{args.GetBoolArg("-parkdeepreorg")}) {
         opts.park_deep_reorg = *value;
     }
-
-    // Avalanche-parked chains stay parked unless the operator asks for
-    // unparking. Finalized-batch mismatches are retried by work regardless;
-    // see Chainstate::FindMostWorkChain.
-    opts.automatic_unparking = args.GetBoolArg(
-        "-automaticunparking",
-        !args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED));
 
     opts.replay_protection_activation_time =
         gArgs.GetIntArg("-replayprotectionactivationtime");
