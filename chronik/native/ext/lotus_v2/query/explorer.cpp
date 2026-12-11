@@ -228,7 +228,7 @@ std::optional<Page<InputMeta>> InputsPage(const ExplorerSource &source,
             ValidateInputMeta(input, tx->wire_size);
             size_t bytes = 256;
             if (const auto &coin = input.resolved_creation) {
-                bytes += 812 + 128;
+                bytes += MAX_OUTPUT_BYTES + 128;
                 for (const auto &path : coin->output.paths) {
                     bytes += path.size();
                 }
