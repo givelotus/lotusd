@@ -1919,12 +1919,16 @@ static RPCHelpMan getfeerateinfo() {
                  "Relay fee rate, in atoms per 1,000 cost units, for a "
                  "transaction entering the next block, on a network whose "
                  "relay fee follows the subsidy index. A transaction of cost "
-                 "C_tx with n token outputs owes 1092 * n + "
-                 "ceil(C_tx * rate / 1000) atoms. Omitted when the network "
+                 "C_tx with n token outputs that spends m coins owes "
+                 "1092 * n + max(0, ceil(C_tx * rate / 1000) - "
+                 "indexed_dust_limit * m) atoms. Omitted when the network "
                  "has fixed fee floors or the node cannot price"},
                 {RPCResult::Type::NUM, "indexed_feerate_height",
                  /*optional=*/true,
                  "Height of the chain tip the indexed rate was computed on"},
+                {RPCResult::Type::NUM, "indexed_dust_limit",
+                 /*optional=*/true,
+                 "Dust limit at that tip, in atoms"},
             }},
         RPCExamples{HelpExampleCli("getfeerateinfo", "") +
                     HelpExampleRpc("getfeerateinfo", "")},
@@ -1955,6 +1959,8 @@ static RPCHelpMan getfeerateinfo() {
                     ret.pushKV("indexed_feerate_per_kcu",
                                indexed->atoms_per_kcu);
                     ret.pushKV("indexed_feerate_height", indexed->height);
+                    ret.pushKV("indexed_dust_limit",
+                               indexed->dust_limit_atoms);
                 }
             } catch (const std::runtime_error &) {
                 // The tip cannot be priced: publish no rate.

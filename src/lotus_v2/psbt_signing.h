@@ -20,11 +20,12 @@ struct NativePsbtContext {
     std::optional<Hash> trusted_utxo_root;
     bool allow_partial_modes = false;
     // On a chain whose relay fee follows the subsidy index: the fee the node
-    // asks of a signed transaction of this linear cost, L(tx), and this
-    // many token outputs. All ones when it cannot
-    // be priced. Empty keeps the fixed floors of one atom per byte and the
-    // token-output burn.
-    std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs)>
+    // asks of a signed transaction of this linear cost, L(tx), this many
+    // token outputs and this many inputs that spend a coin. All ones when it
+    // cannot be priced. Empty keeps the fixed floors of one atom per byte
+    // and the token-output burn.
+    std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
+                              size_t coins_spent)>
         indexed_fee;
 };
 

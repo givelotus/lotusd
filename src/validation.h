@@ -184,6 +184,9 @@ struct V2IndexedFeeRate {
     uint64_t atoms_per_kcu{0};
     //! Height of the tip the rate was computed on.
     int height{0};
+    //! Dust limit at that tip (lotus::v2::IndexedDustLimit), in atoms: what
+    //! each coin a transaction spends takes off its fee.
+    uint64_t dust_limit_atoms{0};
 };
 /**
  * Rate this node asks of a transaction entering the block built on `tip`
@@ -196,9 +199,13 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
  * fees follow the subsidy index:
- *   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000)
- * with rate from GetV2IndexedFeeRate(tip) and C_tx the transaction's cost. It
- * is relay policy only: a block may hold a transaction that pays less.
+ *   2 * DUST_LIMIT * token_outputs
+ *     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent)
+ * with rate and dust_limit from GetV2IndexedFeeRate(tip), C_tx the
+ * transaction's cost and coins_spent the number of its inputs that spend a
+ * coin (see
+ * lotus::v2::IndexedRelayFee). It is relay policy only: a block may hold a
+ * transaction that pays less.
  * The fee is read from the transaction alone, so it is known before any coin
  * the transaction spends is looked up. nullopt on a profile with fixed
  * floors, where the relay fee rate alone applies. Throws std::runtime_error
@@ -218,6 +225,7 @@ bool V2BlockScriptCostWithinBudget(const CBlock &block,
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
+                                        size_t coins_spent,
                                         const CBlockIndex *tip);
 class CBlockUndo;
 struct V2IssuanceResult {

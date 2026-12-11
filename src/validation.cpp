@@ -4493,6 +4493,7 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
         lotus::v2::MonetaryNetwork network;
         BlockHash tip;
         uint64_t atoms_per_kcu;
+        uint64_t dust_limit_atoms;
     };
     static Mutex cache_mutex;
     static std::optional<Cached> cache GUARDED_BY(cache_mutex);
@@ -4502,22 +4503,24 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     {
         LOCK(cache_mutex);
         if (cache && cache->network == network && cache->tip == hash) {
-            return V2IndexedFeeRate{cache->atoms_per_kcu, tip->nHeight};
+            return V2IndexedFeeRate{cache->atoms_per_kcu, tip->nHeight,
+                                    cache->dust_limit_atoms};
         }
     }
     lotus::v2::MonetaryState state;
     if (!GetV2CommittedMonetaryState(hash, uint64_t(tip->nHeight), state)) {
         throw std::runtime_error("monetary state to price fees is unavailable");
     }
-    uint64_t rate;
+    uint64_t rate, dust;
     try {
         rate = lotus::v2::IndexedFeeRatePerKcu(profile, state);
+        dust = lotus::v2::IndexedDustLimit(profile, state);
     } catch (const std::invalid_argument &failure) {
         throw std::runtime_error(failure.what());
     }
     LOCK(cache_mutex);
-    cache = Cached{network, hash, rate};
-    return V2IndexedFeeRate{rate, tip->nHeight};
+    cache = Cached{network, hash, rate, dust};
+    return V2IndexedFeeRate{rate, tip->nHeight, dust};
 }
 
 bool V2BlockScriptCostWithinBudget(const CBlock &block,
@@ -4546,15 +4549,27 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     for (const CTxOut &out : tx.vout) {
         token_outputs += (out.nFlags & 0x01) != 0;
     }
+    // Inputs that spend a coin: every input of a transaction in the
+    // inherited format but a coinbase's, and the spend inputs of a version 7
+    // transaction (a coinbase input and a mint input spend none).
+    size_t coins_spent = 0;
+    if (tx.nVersion != 7) {
+        coins_spent = tx.IsCoinBase() ? 0 : tx.vin.size();
+    } else {
+        for (const CTxIn &in : tx.vin) {
+            coins_spent += in.nFlags == 1;
+        }
+    }
     const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
-    return V2IndexedRelayFee(*linear, token_outputs, tip);
+    return V2IndexedRelayFee(*linear, token_outputs, coins_spent, tip);
 }
 
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
+                                        size_t coins_spent,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
@@ -4565,7 +4580,8 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
             profile, lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            rate->atoms_per_kcu, token_outputs);
+            rate->atoms_per_kcu, token_outputs, coins_spent,
+            rate->dust_limit_atoms);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }

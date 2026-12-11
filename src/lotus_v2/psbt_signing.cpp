@@ -231,6 +231,9 @@ bool NativePsbtIndexedFee(const Transaction &shaped,
     size_t token_outputs = 0;
     for (const auto &output : shaped.outputs)
         token_outputs += output.HasToken();
+    size_t coins_spent = 0;
+    for (const auto &input : shaped.inputs)
+        coins_spent += input.flags == 1;
     VmCostUnits invocation = 0;
     uint64_t linear = 0;
     try {
@@ -246,7 +249,7 @@ bool NativePsbtIndexedFee(const Transaction &shaped,
         error = failure.what();
         return false;
     }
-    fee = context.indexed_fee(linear, token_outputs);
+    fee = context.indexed_fee(linear, token_outputs, coins_spent);
     return true;
 }
 
