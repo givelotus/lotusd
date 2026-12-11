@@ -97,13 +97,18 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
             ["-coinbaseversion=3"], "Error: -coinbaseversion must be 1, 2 or 7."
         )
 
-        self.log.info("A legacy coinbase is refused off regtest")
-        node.assert_start_raises_init_error(
-            ["-regtest=0", "-testnet", "-acceptnonstdtxn=0", "-coinbaseversion=2"],
-            "Error: -coinbaseversion=1 and -coinbaseversion=2 are allowed only "
-            "on regtest.",
-            match=ErrorMatch.PARTIAL_REGEX,
-        )
+        self.log.info("The setting is refused off regtest")
+        for version in (2, 7):
+            node.assert_start_raises_init_error(
+                [
+                    "-regtest=0",
+                    "-testnet",
+                    "-acceptnonstdtxn=0",
+                    f"-coinbaseversion={version}",
+                ],
+                "Error: -coinbaseversion applies to regtest only.",
+                match=ErrorMatch.PARTIAL_REGEX,
+            )
 
 
 if __name__ == "__main__":
