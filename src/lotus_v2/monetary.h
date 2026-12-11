@@ -16,6 +16,8 @@ using MonetaryInteger = boost::multiprecision::cpp_int;
 
 struct MonetaryProfile {
     uint32_t boot_shift;
+    // Unused: once the shift of a surcharge on large transactions, which no
+    // longer exists. Kept because the profile digest still encodes it.
     uint32_t tx_knee_shift;
     uint32_t ema_shift;
     uint64_t ema_min;
@@ -218,8 +220,8 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &,
 
 // The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
 // S_linear = 32, factor 1) the rate is RELAY_RATE_SCALE * 4 atoms per 1,000
-// cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
-// standard 287-byte payment of 832 cost units. Relay policy, not consensus.
+// cost units: 14,800, which asks 12,284 atoms (about 0.0123 XPI) of the
+// standard 287-byte payment of 830 cost units. Relay policy, not consensus.
 // It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
 // atoms to the XPI.
 inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
@@ -279,8 +281,9 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value);
 
-uint64_t TransactionEffectiveCost(uint64_t linear_cost,
-                                  const MonetaryProfile &profile);
+// A block's cost: the envelope cost plus the cost L(tx) of each transaction.
+// A transaction's cost is L(tx) and nothing more: there is no surcharge that
+// grows with its size.
 MonetaryInteger BlockEffectiveCost(
     const MonetaryInteger &envelope_cost,
     const std::vector<uint64_t> &transaction_linear_costs,
