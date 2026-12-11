@@ -8,4 +8,13 @@
 // Read the same monetary parameters used by native block validation/building.
 const lotus::v2::MonetaryProfile &NodeV2MonetaryProfile();
 
+struct BlockHash;
+// Consensus. The dust limit of the block built on the named parent, in
+// atoms: the least a spendable native output of that block may hold, and the
+// least share a coinbase output carries. It is
+// lotus::v2::IndexedDustLimit of the node's profile and the state the parent
+// committed, so every use of the dust limit for one block reads one number.
+// Throws std::runtime_error when the node does not hold the parent's state.
+uint64_t V2DustLimitAfter(const BlockHash &parentHash, uint64_t nParentHeight);
+
 #endif

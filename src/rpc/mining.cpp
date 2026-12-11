@@ -1515,7 +1515,7 @@ static RPCHelpMan getblocktemplate() {
                 // winner and the treasury, as in a block this node builds.
                 const node::CoinbasePayees payees = node::GetCoinbasePayees(
                     node.avalanche.get(), consensusParams,
-                    tmpl.prev_block_hash);
+                    tmpl.prev_block_hash, int(tmpl.next_height) - 1);
                 const node::CoinbaseShares shares =
                     node::SplitCoinbaseClaim(payees, coinbasevalue);
                 node::PayCoinbaseShares(coinbaseTx, coinbase_output, payees,
@@ -1879,7 +1879,7 @@ static RPCHelpMan getblocktemplate() {
             std::vector<CScript> stakingRewardsPayoutScripts;
             const node::CoinbasePayees payees = node::GetCoinbasePayees(
                 node.avalanche.get(), consensusParams,
-                pindexPrev->GetBlockHash());
+                pindexPrev->GetBlockHash(), pindexPrev->nHeight);
             const node::CoinbaseShares shares =
                 node::SplitCoinbaseClaim(payees, coinbasevalue);
             if (shares.staking > Amount::zero()) {
