@@ -2694,12 +2694,15 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                               section.m_file, section.m_line, section.m_name);
     }
 
-    if (chainparams.GetChainType() == ChainType::MAIN) {
-        return InitError(Untranslated(
-            "Lotus mainnet has not launched. Its genesis block and fund "
-            "address are not set, so this node does not start on "
-            "mainnet. Use -testnet for the public test network or -regtest "
-            "for local testing."));
+    // The one launch refusal: a network that still lacks a launch constant
+    // does not start, and says everything it lacks at once.
+    if (const auto &unset = chainparams.UnsetLaunchConstants();
+        !unset.empty()) {
+        return InitError(Untranslated(strprintf(
+            "Lotus %snet has not launched, so this node does not start on "
+            "it. Not yet set: %s. Use -testnet for the public test network "
+            "or -regtest for local testing.",
+            chainparams.GetChainTypeString(), Join(unset, "; "))));
     }
     if (args.GetBoolArg("-regtestlaunchissuance", false) &&
         chainparams.GetChainType() != ChainType::REGTEST) {
