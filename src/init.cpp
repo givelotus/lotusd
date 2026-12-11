@@ -1393,7 +1393,10 @@ void SetupServerArgs(NodeContext &node) {
         "-maxconnections=<n>",
         strprintf("Maintain at most <n> connections to peers. The effective "
                   "limit depends on system limitations and might be lower than "
-                  "the specified value (default: %u)",
+                  "the specified value (default: %d with Snowstorm, of which "
+                  "%d are outbound; %u without)",
+                  node::SNOWSTORM_MAX_CONNECTIONS,
+                  node::SNOWSTORM_OUTBOUND_TARGET,
                   DEFAULT_MAX_PEER_CONNECTIONS),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-maxreceivebuffer=<n>",
@@ -2805,8 +2808,15 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
 
     // Make sure enough file descriptors are available
     int nBind = std::max(nUserBind, size_t(1));
-    nUserMaxConnections =
-        args.GetIntArg("-maxconnections", DEFAULT_MAX_PEER_CONNECTIONS);
+    // Snowstorm is on by default, and a Snowstorm node has its own default
+    // limit. An explicit -maxconnections wins.
+    const bool snowstorm_limits{
+        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        node::SnowstormCompiled()};
+    nUserMaxConnections = args.GetIntArg(
+        "-maxconnections",
+        snowstorm_limits ? node::SNOWSTORM_MAX_CONNECTIONS
+                         : int(DEFAULT_MAX_PEER_CONNECTIONS));
     nMaxConnections = std::max(nUserMaxConnections, 0);
 
     // -maxavalancheoutbound takes precedence over -maxconnections
@@ -4017,10 +4027,33 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     connOptions.m_max_outbound_full_relay = std::min(
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
+    if (node.snowstorm) {
+        // Each poll samples 37 outbound peers, and Snowstorm is off below 37,
+        // so outbound peers are what it needs. Inbound ones are bounded by them.
+        connOptions.m_max_outbound_full_relay =
+            node::SnowstormOutboundFullRelay(
+                connOptions.nMaxConnections,
+                connOptions.m_max_avalanche_outbound,
+                MAX_BLOCK_RELAY_ONLY_CONNECTIONS);
+        connOptions.m_inbound_over_outbound =
+            node::SNOWSTORM_INBOUND_OVER_OUTBOUND;
+    }
     connOptions.m_max_outbound_block_relay = std::min(
         MAX_BLOCK_RELAY_ONLY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound -
             connOptions.m_max_outbound_full_relay);
+    if (node.snowstorm) {
+        LogInfo("Snowstorm: aiming for %d outbound connections (%d full "
+                "relay, %d block relay only, %d Avalanche); inbound "
+                "connections may exceed outbound ones by %d\n",
+                connOptions.m_max_outbound_full_relay +
+                    connOptions.m_max_outbound_block_relay +
+                    connOptions.m_max_avalanche_outbound,
+                connOptions.m_max_outbound_full_relay,
+                connOptions.m_max_outbound_block_relay,
+                connOptions.m_max_avalanche_outbound,
+                connOptions.m_inbound_over_outbound);
+    }
     connOptions.nMaxAddnode = MAX_ADDNODE_CONNECTIONS;
     connOptions.nMaxFeeler = MAX_FEELER_CONNECTIONS;
     connOptions.uiInterface = &uiInterface;
