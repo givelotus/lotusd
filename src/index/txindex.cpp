@@ -61,13 +61,16 @@ bool TxIndex::WriteBlock(const CBlock &block, const CBlockIndex *pindex) {
         return true;
     }
 
+    // Each transaction follows the u32 count and its own frame length.
     CDiskTxPos pos(WITH_LOCK(::cs_main, return pindex->GetBlockPos()),
-                   GetSizeOfCompactSize(block.vtx.size()));
+                   BLOCK_TX_COUNT_SIZE);
     std::vector<std::pair<TxId, CDiskTxPos>> vPos;
     vPos.reserve(block.vtx.size());
     for (const auto &tx : block.vtx) {
+        const uint64_t tx_size = ::GetSerializeSize(*tx);
+        pos.nTxOffset += GetSizeOfCompactSize(tx_size);
         vPos.emplace_back(tx->GetId(), pos);
-        pos.nTxOffset += ::GetSerializeSize(*tx);
+        pos.nTxOffset += tx_size;
     }
     m_db->WriteTxs(vPos);
     return true;
