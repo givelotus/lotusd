@@ -148,14 +148,19 @@ public:
     const std::string &CashAddrPrefix() const { return cashaddrPrefix; }
     const std::vector<SeedSpec6> &FixedSeeds() const { return vFixedSeeds; }
     const CCheckpointData &Checkpoints() const { return checkpointData; }
+    /**
+     * The launch constants this network still lacks, each named in plain
+     * words. A node does not start on a network that lacks any.
+     */
+    const std::vector<std::string> &UnsetLaunchConstants() const {
+        return m_unset_launch_constants;
+    }
     //! Lotus V2 chain id committed by block ids, state roots and PoW.
     const lotus::v2::ChainId &V2ChainId() const { return m_v2_chain_id; }
     /** Issuance rules of this chain: the monetary profile and genesis record. */
     lotus::v2::MonetaryNetwork GetMonetaryNetwork() const {
         return m_monetary_network;
     }
-    //! Whether this network's genesis block is a pre-launch placeholder.
-    bool IsPlaceholderGenesis() const { return m_is_placeholder_genesis; }
 
     std::optional<AssumeutxoData> AssumeutxoForHeight(int height) const {
         return FindFirst(m_assumeutxo_data,
@@ -208,7 +213,7 @@ protected:
     lotus::v2::ChainId m_v2_chain_id{};
     lotus::v2::MonetaryNetwork m_monetary_network{
         lotus::v2::MonetaryNetwork::Development};
-    bool m_is_placeholder_genesis{false};
+    std::vector<std::string> m_unset_launch_constants;
     std::vector<AssumeutxoData> m_assumeutxo_data;
     ChainTxData chainTxData;
 

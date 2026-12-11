@@ -156,6 +156,8 @@ constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
     return profile;
 }
 
+// Each network's W_g is the work of its genesis target. The chain parameters
+// refuse to build a network whose genesis nBits has any other work.
 // Mainnet: the genesis target 0x1a280830.
 constexpr MonetaryProfile kMainnetMonetaryProfile =
     LaunchMonetaryProfile(1'800'000'641'450'944ULL);
@@ -193,21 +195,20 @@ FeeIndex SubsidyIndex(const MonetaryProfile &profile,
 }
 
 MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network) {
-    switch (network) {
-        case MonetaryNetwork::Mainnet:
-            // Per-block work of the mainnet genesis target 0x1a280830.
-            return Int(1'800'000'641'450'944ULL);
-        case MonetaryNetwork::Testnet:
-            // Per-block work of the testnet proof-of-work limit 0x1e7fffff,
-            // the target its blocks are mined at.
-            return Int(131'072);
-        case MonetaryNetwork::RegtestLaunch:
-            // Per-block work of the regtest target 0x207fffff.
-            return Int(2);
-        case MonetaryNetwork::Development:
-            break;
+    if (network == MonetaryNetwork::Development) {
+        throw std::invalid_argument("network has no relay index anchor");
     }
-    throw std::invalid_argument("network has no relay index anchor");
+    if (network == MonetaryNetwork::Testnet) {
+        // Testnet's one difference, tied to its minimum-difficulty
+        // exception (GetNextWorkRequired): its blocks are mostly mined at
+        // the proof-of-work limit 0x1e7fffff, so its relay rate is measured
+        // against that target's work, not its genesis target's. Without the
+        // exception this case goes and testnet follows the rule below.
+        return Int(131'072);
+    }
+    // The work of the network's genesis target: the same anchor W_g the tail
+    // subsidy is measured against, so the two cannot disagree.
+    return WorkInteger(MonetaryProfileFor(network).genesis_work);
 }
 
 uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network) {
