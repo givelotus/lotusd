@@ -391,6 +391,8 @@ public:
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.allowNullStateRoot = true;
+        // Short, so that tests mine past a coin's expiry.
+        consensus.utxoLifespan = lotus::v2::REGTEST_UTXO_LIFESPAN;
         consensus.allowLegacyTransactions = true;
         consensus.fPowNoRetargeting = true;
 
@@ -463,20 +465,23 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x30e0504e23455b7ba86b57ee54053f44b12fbb442a2145284f22921faebf7e2b")},
+                 AssumeutxoHash{uint256S("0xc21d69bd8324879dc91cc13372fd028b52e1d84cb5b0b27f214a542141752d24")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x6656bcf67a45458259f4d63201697261439fe4edb3160f38e585631cd5a11a73")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
+                 BlockHash{uint256S("0x7afff9a9cad67aeb3e7d30c637fb6f86d201b78263b7e46c5d327f41a2c11875")},
+             // The last field is the chain work through the block: 111 blocks
+             // of work 2.
+             .native_monetary_state = lotus::v2::MonetaryState{
+                 0, 200, lotus::v2::Hash{2}, 436, {}, {}, lotus::v2::Hash{222}}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xf89a4abfc64e81dd24e9348c3f75d03b6c54"
-                                         "e4400a8525976ec3b35d84eff191")},
+                 AssumeutxoHash{uint256S("0x12db8fb7eb8c4128143fdd209b681b9401f6"
+                                         "13120c50729aa37c8376beef50fc")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x5499b4a00480533db17e304d3e9f91136dcc"
-                                    "e9f56a37446f65a2d130fdaf76a2")},
+                 BlockHash{uint256S("0x3d9f359affc37e740eb3fde9d29d2384c710"
+                                    "97d73df09960919a7bd18d1ac527")},
              // 300 blocks of work 2: 600 = 0x0258.
              .native_monetary_state = lotus::v2::MonetaryState{
                  0, 200, lotus::v2::Hash{2}, 583, {}, {},
