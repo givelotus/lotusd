@@ -55,14 +55,8 @@ static bool OutputFeeShare(const CTransaction &tx, const CTxUndo *undo,
             .Field(BCLog::LogField::TxId, tx.GetId());
         return false;
     }
-    size_t spendable_outputs = 0;
-    for (const auto &out : tx.vout) {
-        if (!out.scriptPubKey.IsUnspendable() && (out.nFlags & 0x02) == 0) {
-            ++spendable_outputs;
-        }
-    }
-    fee_share = lotus::v2::ComputeTxFeePerSpendableOutput(
-        static_cast<uint64_t>(fee / SATOSHI), spendable_outputs);
+    fee_share = CoinTermsOf(tx, uint64_t(std::max(0, height)), fee)
+                    .fee_per_output;
     return true;
 }
 
