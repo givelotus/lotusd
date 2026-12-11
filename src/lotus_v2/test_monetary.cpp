@@ -237,14 +237,17 @@ void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
     }
     Check(value == 0, "test integer width");
 }
+// The 132-byte record: the chain's cumulative work is its last field.
 std::vector<uint8_t> MovingWire(const Int &reserve, const Int &tail,
-                                const Int &work, const Int &acc, const Int &ema) {
+                                const Int &work, const Int &acc, const Int &ema,
+                                const Int &chain_work = 0) {
     std::vector<uint8_t> wire;
     PutInt(wire, reserve, 16);
     PutInt(wire, tail, 8);
     PutInt(wire, work, 32);
     PutInt(wire, acc, 36);
     PutInt(wire, ema, 8);
+    PutInt(wire, chain_work, 32);
     return wire;
 }
 Int IntOf(std::span<const uint8_t> bytes) {
@@ -288,15 +291,16 @@ void MovingReference() {
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const Int reserve = Int("42000000000000000000");
     const auto wire = EncodeMonetaryState(genesis);
-    Check(wire.size() == 100 &&
+    // The genesis state's chain work is the genesis block's own work.
+    Check(wire.size() == 132 &&
           std::vector<uint8_t>(wire.begin(), wire.end()) ==
-              MovingWire(reserve, tail, work, work << 19, Int(1) << 34),
-          "100-byte genesis record");
+              MovingWire(reserve, tail, work, work << 19, Int(1) << 34, work),
+          "132-byte genesis record");
     Check(DecodeMonetaryState({wire.begin(), wire.end()}) == genesis,
-          "100-byte record round trip");
+          "132-byte record round trip");
     Check(StateTail(launch, genesis) == tail, "T_0 is the base tail");
     Check(EncodeMonetaryState(InitialMonetaryStateFor(MonetaryNetwork::Development))
-              .size() == 56, "development record stays 56 bytes");
+              .size() == 88, "development record is 88 bytes");
     // Steady work pays the base tail at any level.
     for (const Int mult : {Int(1), Int(1000), Int(1000000000)}) {
         Check(MovingTail(launch, work * mult, (work * mult) << 19) == tail,
@@ -336,9 +340,9 @@ void MovingReference() {
           "cached tail matches the carried reference");
     // Layout and formula must agree.
     Reject([&] { StateTail(launch, State(9, 200, 9, 4)); },
-           "56-byte record under a moving-reference profile");
+           "88-byte record under a moving-reference profile");
     Reject([&] { StateTail(P, genesis); },
-           "100-byte record under the fixed-reference profile");
+           "132-byte record under the fixed-reference profile");
     Reject([&] { AbsoluteTail(launch, 9); }, "fixed formula under version 2");
     Reject([&] { MovingTail(P, 9, 9); }, "moving formula under version 1");
     auto tampered = genesis; tampered.tail_subsidy += 1;
@@ -356,39 +360,39 @@ void MovingReference() {
     // C16a: the largest subsidy must fit the per-amount limit.
     Reject([&] { GenesisMonetaryState(launch, Int(1) << 100, 1); },
            "first bootstrap payment above the per-amount limit");
-    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(100)); },
-           "zero work in a 100-byte record");
+    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(132)); },
+           "zero work in a 132-byte record");
     auto zero_acc = MovingWire(1, 1, 1, 0, 1);
     Reject([&] { DecodeMonetaryState(zero_acc); }, "zero reference work");
     auto with_history = MovingWire(1, 2, 3, 4, 5);
-    with_history.resize(132, 7);
+    with_history.resize(164, 7);
     const auto decoded = DecodeMonetaryState(with_history);
     Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
           decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
-          "132-byte record with history root");
+          "164-byte record with history root");
     // The committed form is what the state root hashes: a moving-reference
-    // state is 132 bytes whether or not its history root is zero, and the
+    // state is 164 bytes whether or not its history root is zero, and the
     // decoder inverts it.
     Check(EncodeCommittedMonetaryState(decoded) == with_history,
           "committed form round trip");
     const auto no_history = DecodeMonetaryState(MovingWire(1, 2, 3, 4, 5));
     const auto committed_zero = EncodeCommittedMonetaryState(no_history);
-    Check(committed_zero.size() == 132 &&
-              std::vector<uint8_t>(committed_zero.begin() + 100,
+    Check(committed_zero.size() == 164 &&
+              std::vector<uint8_t>(committed_zero.begin() + 132,
                                    committed_zero.end()) ==
                   std::vector<uint8_t>(32, 0) &&
               DecodeMonetaryState(committed_zero) == no_history,
           "committed form with a zero history root");
     MonetaryState fixed = State(9, 200, 9, 4);
-    Check(EncodeCommittedMonetaryState(fixed).size() == 56,
+    Check(EncodeCommittedMonetaryState(fixed).size() == 88,
           "fixed-reference committed form without a history root");
     fixed.history_root.fill(3);
-    Check(EncodeCommittedMonetaryState(fixed).size() == 88 &&
+    Check(EncodeCommittedMonetaryState(fixed).size() == 120 &&
               DecodeMonetaryState(EncodeCommittedMonetaryState(fixed)) == fixed,
           "fixed-reference committed form with a history root");
     MonetaryState too_wide = State(9, 200, 9, 4);
     too_wide.bootstrap_reserve = MonetaryReserve(1) << 64;
-    Reject([&] { EncodeMonetaryState(too_wide); }, "56-byte reserve width");
+    Reject([&] { EncodeMonetaryState(too_wide); }, "88-byte reserve width");
 }
 std::vector<uint8_t> Unhex(const std::string &text) {
     std::vector<uint8_t> out;
