@@ -6,12 +6,13 @@
 The relay fee rate of a block follows that block's work, so it can move by a
 unit at any tip. A node publishes the highest rate of its last 10 tips and
 accepts the lowest. On the regtest launch rules the rate of a block steps
-from 8000 to 7999 at a fixed height H; moving the tip back below H is a rate
-rise at a new tip. Three default nodes:
+down by one at fixed heights; H is the first such height after block 1210,
+and moving the tip back below H is a rate rise at a new tip. Three default
+nodes:
 
 - a pending wallet payment made at tip H stays in every mempool when the tip
-  moves back to H - 1, where every block asks 8000, and is still there after
-  a restart reloads the mempool;
+  moves back to H - 1, where every block asks the higher rate, and is still
+  there after a restart reloads the mempool;
 - the same payment, once confirmed, returns to every mempool when its block
   and block H are disconnected;
 - a payment made below the step stays when the tip moves up across it;
@@ -81,20 +82,23 @@ class LaunchFeeRateWindowTest(BitcoinTestFramework):
         op_true = MiniWalletV7(node)
         self.generate(op_true, 110)
         self.generatetoaddress(node, 1100, address)
-        assert_equal(self.rates(node), (8000, 8000))
-        while self.rates(node)[1] == 8000:
+        # The last ten blocks ask one rate; the next step is one unit down.
+        high = self.rates(node)[0]
+        low = high - 1
+        assert_equal(self.rates(node), (high, high))
+        while self.rates(node)[1] == high:
             self.generatetoaddress(node, 1, address)
         step = node.getblockcount()
         step_hash = node.getbestblockhash()
-        self.log.info(f"Block {step} asks 7999; the blocks before it ask 8000")
-        assert_equal(self.rates(node), (8000, 7999))
-        assert_equal(self.rates(far), (8000, 7999))
+        self.log.info(f"Block {step} asks {low}; the blocks before it ask {high}")
+        assert_equal(self.rates(node), (high, low))
+        assert_equal(self.rates(far), (high, low))
 
         self.log.info("A pending payment survives the tip moving below the step")
         txid = self.pay()
         self.sync_mempools()
         self.on_all("invalidateblock", step_hash)
-        assert_equal(self.rates(node), (8000, 8000))
+        assert_equal(self.rates(node), (high, high))
         self.assert_in_all_mempools(txid)
 
         self.log.info("And a restart that reloads the mempool")
@@ -125,7 +129,7 @@ class LaunchFeeRateWindowTest(BitcoinTestFramework):
         assert_equal(node.getrawmempool(), [])
 
         self.log.info("The accepted rate is the lowest of the window")
-        assert_equal(self.rates(node), (8000, 7999))
+        assert_equal(self.rates(node), (high, low))
         utxo = op_true.get_utxo()
 
         def build(fee):
@@ -139,7 +143,7 @@ class LaunchFeeRateWindowTest(BitcoinTestFramework):
         refused = node.testmempoolaccept([build(1)], 0)[0]
         details = refused.get("reject-details", refused["reject-reason"])
         required = int(re.search(r"required=(\d+)", details).group(1))
-        assert_equal(int(re.search(r"rate=(\d+)", details).group(1)), 7999)
+        assert_equal(int(re.search(r"rate=(\d+)", details).group(1)), low)
         assert_equal(node.testmempoolaccept([build(required - 1)], 0)[0]["allowed"], False)
         exact = node.sendrawtransaction(build(required), 0)
         self.sync_mempools()
@@ -147,11 +151,11 @@ class LaunchFeeRateWindowTest(BitcoinTestFramework):
 
         self.log.info("The published rate follows once the window is past the step")
         self.generatetoaddress(node, step + WINDOW - 2 - node.getblockcount(), address)
-        assert_equal(self.rates(node), (8000, 7999))
+        assert_equal(self.rates(node), (high, low))
         self.generatetoaddress(node, 1, address)
         assert_equal(node.getblockcount(), step + WINDOW - 1)
-        assert_equal(self.rates(node), (7999, 7999))
-        assert_equal(self.rates(far), (7999, 7999))
+        assert_equal(self.rates(node), (low, low))
+        assert_equal(self.rates(far), (low, low))
 
         self.log.info("The fee cap is the same for one transaction and for several")
         costly = []
