@@ -78,7 +78,7 @@ void FixedVectors() {
     invalid[0] = 4;
     Reject(invalid);
     invalid = native;
-    invalid[9] = 17;
+    invalid[9] = 5;
     Reject(invalid);
     invalid = native;
     invalid[9] = 0;
@@ -113,36 +113,34 @@ void FixedVectors() {
     invalid[42] = 2;
     Reject(invalid); // too many paths for bytes
 
-    // Maximum 844-byte output (token + state root): 16 branches; 15 unique 15-index subsets plus
-    // the full 16-index path produce 16 lexicographically ordered paths.
+    // Maximum 227-byte output (token + state root): 4 branches; 1 full 4-index
+    // path, 4 unique 3-index subsets, and 1 2-index subset produce 6
+    // lexicographically ordered paths (5 + 16 + 3 = 24 path bytes).
     Output largest;
     largest.flags = 1;
     largest.value = UINT64_MAX;
     largest.token_id[0] = 1;
-    for (uint8_t i = 0; i < 16; ++i) {
+    for (uint8_t i = 0; i < 4; ++i) {
         Hash32 b{};
         b[0] = i;
         largest.branches.push_back(b);
     }
-    for (uint8_t missing = 0; missing < 15; ++missing) {
-        std::vector<uint8_t> path;
-        for (uint8_t i = 0; i < 16; ++i)
-            if (i != missing) path.push_back(i);
-        largest.paths.push_back(std::move(path));
-    }
-    std::vector<uint8_t> full;
-    for (uint8_t i = 0; i < 16; ++i)
-        full.push_back(i);
-    largest.paths.push_back(std::move(full));
-    std::sort(largest.paths.begin(), largest.paths.end());
+    largest.paths = {
+        {0, 1},
+        {0, 1, 2},
+        {0, 1, 2, 3},
+        {0, 1, 3},
+        {0, 2, 3},
+        {1, 2, 3},
+    };
     std::vector<uint8_t> encoded;
     std::string error;
     CHECK(EncodeOutput(largest, encoded, error));
-    CHECK(encoded.size() == 812); // largest stateless output
+    CHECK(encoded.size() == 195); // largest stateless output
     largest.flags = 5;
     largest.state_root[31] = 9;
     CHECK(EncodeOutput(largest, encoded, error));
-    CHECK(encoded.size() == MAX_OUTPUT_BYTES && MAX_OUTPUT_BYTES == 844);
+    CHECK(encoded.size() == MAX_OUTPUT_BYTES && MAX_OUTPUT_BYTES == 227);
     Accept(encoded);
     auto over = encoded;
     over.push_back(0);
@@ -152,8 +150,15 @@ void FixedVectors() {
     std::swap(largest.paths[0], largest.paths[1]);
     largest.paths[0][1] = largest.paths[0][0];
     CHECK(!EncodeOutput(largest, encoded, error));
-    largest.paths[0][1] = 2;
-    largest.paths.push_back({0});
+    largest.paths[0][1] = 1;
+    // 7 paths exceeds MAX_OUTPUT_PATHS (6).
+    largest.paths.push_back({2, 3});
+    CHECK(!EncodeOutput(largest, encoded, error));
+    largest.paths.pop_back();
+    // 5 branches exceeds MAX_OUTPUT_BRANCHES (4).
+    Hash32 fifth{};
+    fifth[0] = 4;
+    largest.branches.push_back(fifth);
     CHECK(!EncodeOutput(largest, encoded, error));
 }
 
