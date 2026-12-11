@@ -2289,6 +2289,20 @@ BOOST_FIXTURE_TEST_CASE(v2_native_v7_chained_schnorr_batch_and_block,
 
 BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
     // 1. Consensus constants & fee-backed lifespan math
+    // Each network compiles its own lifespan, and selecting a network
+    // installs it. Mainnet's minimum is one year of 120 s blocks; regtest's
+    // is short.
+    BOOST_CHECK(lotus::v2::UtxoLifespan() ==
+                Params().GetConsensus().utxoLifespan);
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::MAIN)
+                    ->GetConsensus()
+                    .utxoLifespan == lotus::v2::MAIN_UTXO_LIFESPAN);
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::TESTNET)
+                    ->GetConsensus()
+                    .utxoLifespan == lotus::v2::MAIN_UTXO_LIFESPAN);
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::REGTEST)
+                    ->GetConsensus()
+                    .utxoLifespan == lotus::v2::REGTEST_UTXO_LIFESPAN);
     BOOST_CHECK_EQUAL(lotus::v2::REGTEST_UTXO_LIFESPAN.min_blocks, 1000ULL);
     BOOST_CHECK_EQUAL(lotus::v2::MAIN_UTXO_LIFESPAN.min_blocks, 262980ULL);
     BOOST_CHECK_EQUAL(lotus::v2::MAIN_UTXO_LIFESPAN.max_blocks, 21024000ULL);
@@ -2296,10 +2310,9 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
     // The arithmetic below is worked with a minimum of 131,400 blocks.
     static constexpr lotus::v2::UtxoLifespanParams kWorked{131400, 21024000, 1};
     struct WorkedLifespan {
-        const lotus::v2::UtxoLifespanParams previous{lotus::v2::UtxoLifespan()};
         WorkedLifespan() { lotus::v2::SetUtxoLifespan(kWorked); }
         ~WorkedLifespan() {
-            lotus::v2::SetUtxoLifespan(previous);
+            lotus::v2::SetUtxoLifespan(Params().GetConsensus().utxoLifespan);
         }
     } worked_lifespan;
     BOOST_CHECK_THROW(lotus::v2::SetUtxoLifespan({0, 10, 1}),
