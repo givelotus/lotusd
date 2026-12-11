@@ -107,6 +107,15 @@ struct RejectedTxTodo {
  * This class is not thread-safe. Access must be synchronized using an
  * external mutex.
  */
+/**
+ * What a refused transaction is remembered by. A native (version 7) id does
+ * not commit to the witness arguments, so anyone can make a bad copy of a
+ * good transaction: its refusal is remembered by the hash of the whole
+ * transaction, which names that copy only. Any other transaction's id covers
+ * all of it.
+ */
+uint256 TxRejectKey(const CTransaction &tx);
+
 class TxDownloadManager {
     const std::unique_ptr<TxDownloadManagerImpl> m_impl;
 
