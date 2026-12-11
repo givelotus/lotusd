@@ -516,9 +516,8 @@ BOOST_AUTO_TEST_CASE(template_overlay_and_block_paths_agree_on_the_root) {
     std::copy_n(parent.begin(), 32, parent_id.begin());
     lotus::v2::MempoolOverlayLayer overlay(parent_id, root, monetary, height,
                                            parent_mtp);
-    BOOST_CHECK_EQUAL(ComputeV2StateRootFromOverlay(*block.vtx[0], overlay,
-                                                    block.nBits, height,
-                                                    parent_mtp),
+    BOOST_CHECK_EQUAL(ComputeV2StateRootFromOverlay(
+        *block.vtx[0], overlay, block.nBits),
                       declared);
 
     // A template whose frontier doesn't cover exactly its height's ancestors
