@@ -251,7 +251,8 @@ public:
         base58Prefixes[SECRET_KEY] = std::vector<uint8_t>(1, 128);
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x88, 0xB2, 0x1E};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x88, 0xAD, 0xE4};
-        cashaddrPrefix = opts.ecash ? "ecash" : "bitcoincash";
+        // Legacy addresses do not exist on this network; nothing prints this.
+        cashaddrPrefix = "lotus";
 
         vFixedSeeds.clear();
 
@@ -350,7 +351,8 @@ public:
         base58Prefixes[SECRET_KEY] = std::vector<uint8_t>(1, 239);
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x35, 0x87, 0xCF};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x35, 0x83, 0x94};
-        cashaddrPrefix = opts.ecash ? "ectest" : "bchtest";
+        // Legacy addresses do not exist on this network; nothing prints this.
+        cashaddrPrefix = "lotustest";
 
 
         fDefaultConsistencyChecks = false;
