@@ -2584,4 +2584,53 @@ BOOST_AUTO_TEST_CASE(sock_send_blocked_by_transport) {
     close(sv[1]);
 }
 
+// With a margin set, inbound connections may exceed outbound ones by at most
+// that many: more are refused, and while there are more after outbound peers
+// leave, inbound ones are evicted by the ordinary rules.
+BOOST_AUTO_TEST_CASE(inbound_is_bounded_by_outbound_plus_a_margin) {
+    const Config &config{m_node.chainman->GetConfig()};
+    ConnmanTestMsg connman{config, 0x1337, 0x1337, *m_node.addrman};
+    CConnman::Options options;
+    options.nMaxConnections = 500;
+    options.m_max_outbound_full_relay = 248;
+    options.m_max_outbound_block_relay = 2;
+    options.m_inbound_over_outbound = 64;
+    connman.Init(options);
+
+    constexpr int OUTBOUND{3};
+    std::vector<CNode *> outbound;
+    for (int i{0}; i < OUTBOUND; ++i) {
+        outbound.push_back(new CNode{/*id=*/1000 + i, /*sock=*/nullptr,
+                                     CAddress{}, /*nKeyedNetGroupIn=*/0,
+                                     /*nLocalHostNonceIn=*/0,
+                                     /*nLocalExtraEntropyIn=*/0, CAddress{},
+                                     /*addrNameIn=*/"",
+                                     ConnectionType::OUTBOUND_FULL_RELAY,
+                                     /*inbound_onion=*/false});
+        connman.AddTestNode(*outbound.back());
+    }
+    const auto accept{[&](int i) {
+        CAddress addr{CService{CNetAddr{in_addr{htonl(0x0b000000 + uint32_t(i) * 0x10000)}},
+                               uint16_t(20000 + i)},
+                      NODE_NONE};
+        connman.AcceptForTest(std::make_unique<StaticContentsSock>(""), addr);
+    }};
+    for (int i{0}; i < 100; ++i) accept(i);
+    BOOST_CHECK_EQUAL(connman.CountLiveForTest(/*inbound=*/true), OUTBOUND + 64);
+    // At the margin, nothing is evicted.
+    connman.EvictInboundOverOutboundForTest();
+    BOOST_CHECK_EQUAL(connman.CountLiveForTest(/*inbound=*/true), OUTBOUND + 64);
+
+    // Two outbound peers go: two inbound ones follow, one per pass.
+    outbound[0]->fDisconnect = true;
+    outbound[1]->fDisconnect = true;
+    for (int pass{0}; pass < 10; ++pass) connman.EvictInboundOverOutboundForTest();
+    BOOST_CHECK_EQUAL(connman.CountLiveForTest(/*inbound=*/true), 1 + 64);
+    // And a new inbound connection is refused.
+    accept(200);
+    BOOST_CHECK_EQUAL(connman.CountLiveForTest(/*inbound=*/true), 1 + 64);
+
+    connman.ClearTestNodes();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -1037,6 +1037,10 @@ public:
         int m_max_avalanche_outbound = 0;
         int nMaxAddnode = 0;
         int nMaxFeeler = 0;
+        //! When not negative, inbound connections may exceed outbound ones by
+        //! at most this many: more are refused, and an inbound peer is evicted
+        //! while there are. Off by default.
+        int m_inbound_over_outbound = -1;
         CClientUIInterface *uiInterface = nullptr;
         std::vector<NetEventsInterface *> m_msgproc;
         BanMan *m_banman = nullptr;
@@ -1086,6 +1090,7 @@ public:
         m_use_addrman_outgoing = connOptions.m_use_addrman_outgoing;
         nMaxAddnode = connOptions.nMaxAddnode;
         nMaxFeeler = connOptions.nMaxFeeler;
+        m_inbound_over_outbound = connOptions.m_inbound_over_outbound;
         {
             // Lock cs_main to prevent a potential race with the peer validation
             // logic thread.
@@ -1392,6 +1397,11 @@ private:
         std::shared_ptr<QuicTransportInfo> quic_info = nullptr);
 
     void DisconnectNodes();
+    /**
+     * Evicts one inbound peer by the ordinary eviction rules while inbound
+     * connections exceed outbound ones by more than m_inbound_over_outbound.
+     */
+    void EvictInboundOverOutbound();
     void NotifyNumConnectionsChanged();
     /** Return true if the peer is inactive and should be disconnected. */
     bool InactivityCheck(const CNode &node, NodeClock::time_point now) const;
@@ -1622,6 +1632,8 @@ private:
 
     int nMaxAddnode;
     int nMaxFeeler;
+    //! See Options::m_inbound_over_outbound
+    std::atomic<int> m_inbound_over_outbound{-1};
     int m_max_outbound;
     bool m_use_addrman_outgoing;
     CClientUIInterface *m_client_interface;
