@@ -28,6 +28,7 @@ from test_framework.messages import (
     FromHex,
     msg_inv,
     msg_tx,
+    ser_compact_size,
 )
 from test_framework.p2p import P2PDataStore, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
@@ -216,7 +217,9 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
 
         assert_equal(len(node.getrawmempool()), 1)
         assert mempool_tx["txid"] in node.getrawmempool()
-        mempool_tx_size = node.getmempoolinfo()["bytes"]
+        # Finalized bytes count the transaction as a block does: after its length.
+        mempool_tx_bytes = node.getmempoolinfo()["bytes"]
+        mempool_tx_size = len(ser_compact_size(mempool_tx_bytes)) + mempool_tx_bytes
         mempool_tx_sigchecks = node.getblocktemplate()["transactions"][0]["sigchecks"]
         assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 0)
         assert_equal(node.getmempoolinfo()["finalized_txs_sigchecks"], 0)
