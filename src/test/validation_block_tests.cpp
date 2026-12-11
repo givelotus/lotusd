@@ -280,7 +280,7 @@ BOOST_AUTO_TEST_CASE(processnewblock_signals_ordering) {
         std::copy_n(block->hashPrevBlock.begin(), 32, parent_id.begin());
         lotus::v2::MempoolOverlayLayer overlay(parent_id, root, monetary, height, parent_mtp);
         const auto fast = ComputeV2StateRootFromOverlay(
-            *block->vtx[0], overlay, block->nBits, height, parent_mtp);
+        *block->vtx[0], overlay, block->nBits);
         BOOST_REQUIRE_MESSAGE(
             full == block->hashStateRoot && fast == full,
             "block=" << block->GetHash().GetHex() << " height=" << height
