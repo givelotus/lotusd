@@ -1076,9 +1076,11 @@ Amount TransactionFee(const CTransaction &tx, const Amount native_in);
 
 /**
  * The fee share and expiration height of every coin `tx` creates in a block
- * at `height`, given its fee (TransactionFee; ignored for a coinbase).
+ * at `height`, given its fee (TransactionFee; ignored for a coinbase) and the
+ * rent rate of that block (V2RentRateAfter its parent).
  */
 lotus::v2::CoinTerms CoinTermsOf(const CTransaction &tx, uint64_t height,
-                                 const Amount fee);
+                                 const Amount fee,
+                                 const lotus::v2::RentRate &rent);
 
 #endif // BITCOIN_PRIMITIVES_TRANSACTION_H
