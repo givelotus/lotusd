@@ -27,7 +27,8 @@ std::string QueryError::DebugString(Kind kind, std::string_view source) {
 }
 
 BranchFilter BranchFilter::Canonicalize(const Limits &limits) const {
-    if (positions.size() > limits.clauses || positions.size() > 16) {
+    if (positions.size() > limits.clauses ||
+        positions.size() > MAX_OUTPUT_BRANCHES) {
         throw QueryError(QueryError::Kind::InvalidFilter);
     }
     size_t count = any_branch.size();
@@ -37,9 +38,10 @@ BranchFilter BranchFilter::Canonicalize(const Limits &limits) const {
     if (count == 0 || count > limits.roots) {
         throw QueryError(QueryError::Kind::InvalidFilter);
     }
-    bool seen[16] = {};
+    bool seen[MAX_OUTPUT_BRANCHES] = {};
     for (const PositionClause &c : positions) {
-        if (c.position >= 16 || c.roots.empty() || seen[c.position]) {
+        if (c.position >= MAX_OUTPUT_BRANCHES || c.roots.empty() ||
+            seen[c.position]) {
             throw QueryError(QueryError::Kind::InvalidFilter);
         }
         seen[c.position] = true;
