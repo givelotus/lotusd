@@ -172,14 +172,15 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
     RequiredFee required{
         std::max<uint64_t>(wire.size(), minimum / SATOSHI), std::nullopt};
     if (context.indexed_fee) {
-        // Price by cost at the node's current rate, as mempool admission
-        // does. The byte-based minimum above still applies.
+        // Price by cost at the rate the node publishes, which mempool
+        // admission accepts. The byte-based minimum above still applies.
         ResolvedCoins resolved;
         for (const auto &coin : selected) {
             resolved.push_back(coin.coin.output);
         }
         __uint128_t indexed = 0;
-        if (!NativePsbtIndexedFee(tx, resolved, context, indexed, error)) {
+        if (!NativePsbtIndexedFeeToPay(tx, resolved, context, indexed,
+                                       error)) {
             throw JSONRPCError(RPC_WALLET_ERROR, error);
         }
         if (indexed > static_cast<uint64_t>(MAX_MONEY / SATOSHI)) {
