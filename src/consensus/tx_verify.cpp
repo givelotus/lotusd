@@ -71,21 +71,6 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
                              "bad-txns-undersize");
     }
 
-    // A spendable native output holds at least the dust limit (C14c). A burn
-    // output, whose value is destroyed, may hold less, and a token output
-    // pays the token burn instead. Legacy outputs keep their own rules.
-    if (tx.nVersion == 7) {
-        const uint64_t minimum =
-            lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile());
-        for (const CTxOut &out : tx.vout) {
-            if ((out.nFlags & 0x03) == 0 &&
-                uint64_t(out.nValue / SATOSHI) < minimum) {
-                return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                     "bad-txns-vout-dust");
-            }
-        }
-    }
-
     // A transaction is version 7. Regtest also accepts the inherited
     // versions 1 and 2 (allowLegacyTransactions).
     if (tx.nVersion != 7 &&
@@ -98,10 +83,42 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
     return true;
 }
 
+bool CheckNativeOutputMinimum(const CTransaction &tx, uint64_t dust_limit,
+                              TxValidationState &state) {
+    if (tx.nVersion != 7) {
+        return true;
+    }
+    for (const CTxOut &out : tx.vout) {
+        if ((out.nFlags & 0x03) == 0 &&
+            uint64_t(out.nValue / SATOSHI) < dust_limit) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-vout-dust");
+        }
+    }
+    return true;
+}
+
 bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state) {
     AssertLockHeld(cs_main);
+
+    // The next block's dust limit comes from the tip's committed state. A
+    // network without an index has one limit whatever the tip.
+    const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
+    uint64_t dust_limit = profile.dust_limit;
+    try {
+        if (lotus::v2::UsesSubsidyIndex(profile)) {
+            dust_limit = V2DustLimitAfter(active_chain_tip.GetBlockHash(),
+                                          uint64_t(active_chain_tip.nHeight));
+        }
+    } catch (const std::runtime_error &failure) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "dust-limit-unavailable", failure.what());
+    }
+    if (!CheckNativeOutputMinimum(tx, dust_limit, state)) {
+        return false;
+    }
 
     // ContextualCheckTransactionForCurrentBlock() uses
     // active_chain_tip.Height()+1 to evaluate nLockTime because when

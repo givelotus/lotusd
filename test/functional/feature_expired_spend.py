@@ -200,16 +200,43 @@ class ExpiredSpendTest(BitcoinTestFramework):
         self.restart_node(1)
         self.connect_nodes(0, 1)
         assert_equal(
-            n1.getfeerateinfo()["rent_blocks_per_atom_q64"],
-            rent[0]["rent_blocks_per_atom_q64"],
+            n1.getfeerateinfo()["rent_atoms_per_block_q32"],
+            rent[0]["rent_atoms_per_block_q32"],
         )
         self.mine()
         created = n0.getblockcount()
         # A coin lives the minimum lifespan plus the blocks its share of the
         # fee buys at that rate, rounded down, counted from the block that
         # created it. The checks below hold only if this is exact.
-        expiry = created + MIN_LIFESPAN + ((fee // len(outputs)) * q >> 64)
+        expiry = created + MIN_LIFESPAN + ((fee // len(outputs)) << 32) // q
         self.log.info(f"The coins expire at height {expiry}")
+
+        self.log.info("An output below the next block's dust limit is refused")
+        # The limit is fixed by the tip's state, as the rent rate is, and a
+        # block is held to it as the mempool is.
+        dust = n0.getfeerateinfo()["dust_limit"]
+        assert_equal(n1.getfeerateinfo()["dust_limit"], dust)
+        # 546 atoms at a launch network's first block, following the index
+        # from there; the development rules have a small fixed limit.
+        assert 1 < dust <= 546
+        spend_fee = fee // 4 if self.options.launch else SMALL_FEE
+        for low in (0, dust - 1):
+            self.refused_everywhere(
+                v7(
+                    [spend_input(fan_txid, 9)],
+                    [
+                        output(low, owner_root),
+                        output(COIN - spend_fee - low, owner_root),
+                    ],
+                ),
+                "bad-txns-vout-dust",
+            )
+        at_limit = v7(
+            [spend_input(fan_txid, 9)],
+            [output(dust, owner_root), output(COIN - spend_fee - dust, owner_root)],
+        )
+        accepted = n0.testmempoolaccept([at_limit], 0)[0]
+        assert accepted["allowed"], accepted
 
         self.log.info("Mine to two blocks short of the expiry height")
         while n0.getblockcount() < expiry - 2:

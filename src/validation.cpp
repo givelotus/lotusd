@@ -47,6 +47,7 @@
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <lotus_v2/node_profile.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
@@ -4578,6 +4579,9 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     rates.height = tip->nHeight;
     rates.atoms_per_kcu = V2BlockIndexedFeeRate(*tip);
     rates.accepted_atoms_per_kcu = rates.atoms_per_kcu;
+    rates.dust_limit_atoms =
+        V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    rates.rent = V2RentRateAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
     const CBlockIndex *index = tip->pprev;
     for (int i = 1; i < V2_INDEXED_FEE_WINDOW && index != nullptr;
          ++i, index = index->pprev) {
@@ -6790,6 +6794,26 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "
                              "hold");
+    }
+    // Every spendable native output holds at least this block's dust limit,
+    // which the parent's committed state fixes.
+    if (pindex->pprev != nullptr) {
+        uint64_t dust_limit;
+        try {
+            dust_limit = V2DustLimitAfter(pindex->pprev->GetBlockHash(),
+                                          uint64_t(pindex->pprev->nHeight));
+        } catch (const std::runtime_error &failure) {
+            return state.Error(failure.what());
+        }
+        for (const CTransactionRef &ptx : block.vtx) {
+            TxValidationState tx_state;
+            if (!CheckNativeOutputMinimum(*ptx, dust_limit, tx_state)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     tx_state.GetRejectReason(),
+                                     strprintf("transaction %s",
+                                               ptx->GetId().ToString()));
+            }
+        }
     }
     int nInputs = 0;
 

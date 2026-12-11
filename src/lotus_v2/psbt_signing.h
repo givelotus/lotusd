@@ -31,6 +31,10 @@ struct NativePsbtContext {
     // whenever indexed_fee is.
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs)>
         indexed_fee_to_pay;
+    // The least a spendable native output may hold in the next block: the
+    // chain's dust limit there. A wallet creates no smaller output or
+    // change. profile.dust_limit is the fixed constant of the token burn.
+    uint64_t native_output_minimum{0};
 };
 
 struct NativePsbtReview {
