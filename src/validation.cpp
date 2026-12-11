@@ -13474,6 +13474,8 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         ImportV2BlockStateCoinsAndMonetary(base_blockhash, native_coins,
                                            anchor_monetary, base_frontier,
                                            true);
+        // The snapshot's coins database already names this block.
+        SyncBlockStatesToDisk();
     } catch (const V2StateCacheError &failure) {
         GetNotifications().fatalError(failure.what());
         return false;
