@@ -23,12 +23,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <exception>
 #include <filesystem>
 #include <fstream>
-#include <chrono>
 #include <map>
+#include <mutex>
 #include <random>
 #include <set>
+#include <string>
 #include <thread>
 
 using namespace chronik::native;
@@ -367,27 +370,52 @@ BOOST_AUTO_TEST_CASE(snapshot_isolation_concurrent_writer) {
             // A snapshot taken now never sees later commits.
             auto snapshot = store->BeginRead();
             std::atomic<bool> stop{false};
+            std::mutex err_mu;
+            std::string first_error;
+            auto record_error = [&](const std::string &msg) {
+                std::lock_guard<std::mutex> lock(err_mu);
+                if (first_error.empty()) {
+                    first_error = msg;
+                }
+                stop = true;
+            };
             std::thread writer([&] {
-                for (uint64_t i = 1; i <= 300; ++i) {
-                    auto txn = store->BeginWrite();
-                    txn->Put(t, S("counter"), AsView(ToBe<uint64_t>(i)));
-                    txn->Put(t, S("mirror"), AsView(ToBe<uint64_t>(i)));
-                    txn->Commit();
+                try {
+                    for (uint64_t i = 1; i <= 300 && !stop; ++i) {
+                        auto txn = store->BeginWrite();
+                        txn->Put(t, S("counter"), AsView(ToBe<uint64_t>(i)));
+                        txn->Put(t, S("mirror"), AsView(ToBe<uint64_t>(i)));
+                        txn->Commit();
+                    }
+                } catch (const std::exception &e) {
+                    record_error(std::string("writer: ") + e.what());
+                } catch (...) {
+                    record_error("writer: unknown exception");
                 }
                 stop = true;
             });
             std::atomic<int> inconsistent{0};
             std::vector<std::thread> readers;
             for (int r = 0; r < 4; ++r) {
-                readers.emplace_back([&] {
-                    while (!stop) {
-                        auto txn = store->BeginRead();
-                        const uint64_t a = FromBe<uint64_t>(*txn->Get(t, S("counter")));
-                        std::this_thread::yield();
-                        const uint64_t b = FromBe<uint64_t>(*txn->Get(t, S("mirror")));
-                        if (a != b) {
-                            inconsistent++;
+                readers.emplace_back([&, r] {
+                    try {
+                        while (!stop) {
+                            auto txn = store->BeginRead();
+                            const uint64_t a =
+                                FromBe<uint64_t>(*txn->Get(t, S("counter")));
+                            std::this_thread::yield();
+                            const uint64_t b =
+                                FromBe<uint64_t>(*txn->Get(t, S("mirror")));
+                            if (a != b) {
+                                inconsistent++;
+                            }
                         }
+                    } catch (const std::exception &e) {
+                        record_error("reader " + std::to_string(r) + ": " +
+                                     e.what());
+                    } catch (...) {
+                        record_error("reader " + std::to_string(r) +
+                                     ": unknown exception");
                     }
                 });
             }
@@ -395,6 +423,7 @@ BOOST_AUTO_TEST_CASE(snapshot_isolation_concurrent_writer) {
             for (auto &th : readers) {
                 th.join();
             }
+            BOOST_REQUIRE_MESSAGE(first_error.empty(), first_error);
             BOOST_CHECK_EQUAL(inconsistent.load(), 0);
             BOOST_CHECK_EQUAL(FromBe<uint64_t>(*snapshot->Get(t, S("counter"))), 0u);
             snapshot.reset();
