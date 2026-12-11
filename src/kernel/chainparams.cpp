@@ -34,7 +34,8 @@ static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
                                  uint64_t nTime, uint64_t nNonce,
                                  uint32_t nBits, uint32_t nVersion,
                                  const Amount genesisReward,
-                                 std::vector<CTransactionRef> extraTxs = {}) {
+                                 std::vector<CTransactionRef> extraTxs = {},
+                                 const BlockHash &hashPrevBlock = BlockHash()) {
     // A V2 coinbase. Its coinbase data is the classic genesis scriptSig and
     // its output is the V0-leaf V2 output over the classic genesis script.
     CMutableTransaction txNew;
@@ -56,7 +57,7 @@ static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
     for (auto &tx : extraTxs) {
         genesis.vtx.push_back(std::move(tx));
     }
-    genesis.hashPrevBlock.SetNull();
+    genesis.hashPrevBlock = hashPrevBlock;
     genesis.hashMerkleRoot = BlockMerkleRoot(genesis);
     genesis.hashStateRoot =
         ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
@@ -98,13 +99,13 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
  *   is symbolic only.
  */
 static constexpr bool V2_GENESIS_IS_PLACEHOLDER = true;
-static constexpr uint64_t MAINNET_GENESIS_NONCE = 3632882251;
+static constexpr uint64_t MAINNET_GENESIS_NONCE = 15163857125;
 static constexpr uint64_t TESTNET_GENESIS_NONCE = 14285648120;
 
-static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
-                                        const char *v1GenesisHash,
-                                        uint64_t nTime, uint64_t nNonce,
-                                        uint32_t nBits) {
+static CBlock CreateLotusV2GenesisBlock(
+    const char *pszTimestamp, const char *v1GenesisHash, uint64_t nTime,
+    uint64_t nNonce, uint32_t nBits,
+    const BlockHash &hashPrevBlock = BlockHash()) {
     const CScript satoshiGenesisScript =
         CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
                               "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
@@ -134,7 +135,7 @@ static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
     return CreateGenesisBlock(
         coinbaseScriptSig, satoshiGenesisScript, nTime, nNonce, nBits,
         lotus::v2::kHeaderVersion, 50 * COIN,
-        {MakeTransactionRef(std::move(returnToSender))});
+        {MakeTransactionRef(std::move(returnToSender))}, hashPrevBlock);
 }
 
 namespace {
@@ -251,19 +252,23 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            // 2026-10-19T00:00:00Z
+            // Winter Solstice 2026-12-21T20:50:00Z, anchored to Bitcoin's
+            // genesis block hash.
+            const BlockHash bitcoinGenesis = *BlockHash::FromHex(
+                "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce2"
+                "6f");
             genesis = CreateLotusV2GenesisBlock(
-                "19/Oct/2026 Chancellor on brink of second Lotus",
+                "In the beginning was the Logos",
                 "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470",
-                1792368000, MAINNET_GENESIS_NONCE, 0x1d00ffff);
+                1797886200, MAINNET_GENESIS_NONCE, 0x1d00ffff, bitcoinGenesis);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("0000000091d0fc17a746411d514ee9b1feb6285ec5b6cf1c47e6349b"
-                        "cd2b8886"));
+               uint256S("000000006e8b97b8b5ce4df0fbe510bea1244d090b1841d608a94a"
+                        "947f49074b"));
         assert(genesis.hashMerkleRoot ==
-               uint256S("0bc8e349384b1f9d8ae011f36f4918e506b399660006c67948323c"
-                        "4d87a7095f"));
+               uint256S("30ec829e1a40114f77a2d55b34aa35b02e2c3cb2be4ea1e2b877b1"
+                        "09041b7211"));
         m_is_placeholder_genesis = V2_GENESIS_IS_PLACEHOLDER;
 
         // Lotus V2 has no DNS seeders yet. The inherited eCash seeders and
