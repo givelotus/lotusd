@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <list>
 #include <map>
@@ -70,6 +71,17 @@ std::vector<uint8_t> CompressP2PIndependent(Span<const uint8_t> header,
  */
 void DecompressP2PIndependent(Span<const uint8_t> frame,
                               std::vector<uint8_t> &out, size_t maximum);
+/**
+ * The same, with the limit decided from the content itself: `maximum_for` is
+ * given the first decoded bytes (up to P2P_INDEPENDENT_PREFIX of them) and
+ * returns the most the whole content may be. No more than those bytes are
+ * decoded or allocated before the declared content size is checked against
+ * the answer.
+ */
+static constexpr size_t P2P_INDEPENDENT_PREFIX{32};
+void DecompressP2PIndependent(
+    Span<const uint8_t> frame, std::vector<uint8_t> &out,
+    const std::function<uint64_t(Span<const uint8_t>)> &maximum_for);
 
 /**
  * Shared LRU cache of independent frames of block messages, bounded by the
