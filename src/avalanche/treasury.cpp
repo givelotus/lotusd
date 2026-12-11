@@ -8,7 +8,6 @@
 
 #include <avalanche/processor.h>
 #include <blockindex.h>
-#include <cashaddrenc.h>
 #include <chainparams.h>
 #include <common/args.h>
 #include <consensus/params.h>
@@ -33,66 +32,6 @@
 namespace avalanche {
 
 namespace {
-
-CTxDestination TryDecodeAnyDestination(const std::string &addrStr) {
-    // 1. Try active chainparams first
-    CTxDestination dest = DecodeDestination(addrStr, Params());
-    if (IsValidDestination(dest)) {
-        return dest;
-    }
-
-    // 2. If addrStr has an explicit prefix:payload, try CashAddr decoding with
-    // that prefix directly (supports lotus:, ecash:, bitcoincash:, bchreg:, etc.)
-    const size_t colonPos = addrStr.find(':');
-    if (colonPos != std::string::npos && colonPos > 0) {
-        const std::string prefix = ToLower(addrStr.substr(0, colonPos));
-        const CashAddrContent content = DecodeCashAddrContent(addrStr, prefix);
-        dest = DecodeCashAddrDestination(content);
-        if (IsValidDestination(dest)) {
-            return dest;
-        }
-    } else {
-        // Prefixless CashAddr: try common prefixes
-        for (const char *prefix : {"lotus", "ecash", "bitcoincash", "bchreg",
-                                   "ecregtest", "bchtest", "ectest"}) {
-            const CashAddrContent content =
-                DecodeCashAddrContent(addrStr, prefix);
-            dest = DecodeCashAddrDestination(content);
-            if (IsValidDestination(dest)) {
-                return dest;
-            }
-        }
-    }
-
-    // 3. Try Mainnet / Testnet / Regtest chainparams (both ecash and bitcoincash)
-    for (const ChainType ct :
-         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
-        for (const bool ecashOpt : {false, true}) {
-            CChainParams::ChainOptions opts{};
-            opts.ecash = ecashOpt;
-            std::unique_ptr<const CChainParams> cp;
-            switch (ct) {
-                case ChainType::MAIN:
-                    cp = CChainParams::Main(opts);
-                    break;
-                case ChainType::TESTNET:
-                    cp = CChainParams::TestNet(opts);
-                    break;
-                case ChainType::REGTEST:
-                    cp = CChainParams::RegTest(opts);
-                    break;
-            }
-            if (cp) {
-                dest = DecodeDestination(addrStr, *cp);
-                if (IsValidDestination(dest)) {
-                    return dest;
-                }
-            }
-        }
-    }
-
-    return CNoDestination{};
-}
 
 bool IsDefaultTreasuryExplicitlyDisabled() {
     if (gArgs.IsArgSet("-avalanchedefaulttreasury") &&
@@ -289,7 +228,7 @@ bool ParseTreasuryAddressEntry(const std::string &entry, CScript &scriptOut,
         scriptOut = native;
         return true;
     }
-    const CTxDestination dest = TryDecodeAnyDestination(targetStr);
+    const CTxDestination dest = DecodeDestination(targetStr, Params());
     if (IsValidDestination(dest)) {
         if (std::holds_alternative<NativeDestination>(dest) ||
             !Params().GetConsensus().allowLegacyTransactions) {
