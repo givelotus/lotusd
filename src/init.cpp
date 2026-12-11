@@ -1752,9 +1752,9 @@ void SetupServerArgs(NodeContext &node) {
 
     argsman.AddArg(
         "-coinbaseversion=<n>",
-        strprintf("Version of the coinbase transactions this node builds: 7 "
-                  "(V2 coinbase), or 1 or 2 (legacy coinbase, allowed only "
-                  "on regtest) (default: %u)",
+        strprintf("Regtest only: version of the coinbase transactions this "
+                  "node builds, 7, or 1 or 2 for a legacy coinbase "
+                  "(default: %u)",
                   node::DEFAULT_COINBASE_VERSION),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::BLOCK_CREATION);
@@ -2913,16 +2913,16 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     if (args.IsArgSet("-coinbaseversion")) {
+        // Only regtest has more than one legal coinbase version.
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(
+                Untranslated("-coinbaseversion applies to regtest only."));
+        }
         const int64_t v = args.GetIntArg("-coinbaseversion",
                                          node::DEFAULT_COINBASE_VERSION);
         if (v < 0 || v > 7 || !node::IsCoinbaseVersion(uint32_t(v))) {
             return InitError(Untranslated(
                 "-coinbaseversion must be 1, 2 or 7."));
-        }
-        if (v != 7 && !chainparams.GetConsensus().allowLegacyTransactions) {
-            return InitError(Untranslated(
-                "-coinbaseversion=1 and -coinbaseversion=2 are allowed only "
-                "on regtest."));
         }
     }
 
