@@ -6,6 +6,8 @@ Tests for Bitcoin ABC mining RPCs
 """
 
 from test_framework.address import SCRIPT_UNSPENDABLE_HEX
+from test_framework.avatools import get_ava_p2p_interface
+from test_framework.blocktools import regtest_subsidy
 from test_framework.cdefs import (
     BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO,
     DEFAULT_MAX_BLOCK_SIZE,
@@ -70,6 +72,11 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         node = self.nodes[0]
         node.add_p2p_connection(P2PInterface())
 
+        # Without a quorum the miner keeps the stakers' share.
+        node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
+        assert "stakingrewards" not in node.getblocktemplate()["coinbasetxn"]
+        build_quorum(node)
+
         # Force a staking reward winner so we have an block template output
         node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
 
@@ -85,6 +92,7 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         )
 
         node.add_p2p_connection(P2PInterface())
+        build_quorum(node)
 
         node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
 
