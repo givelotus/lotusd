@@ -174,13 +174,8 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
     if (context.indexed_fee) {
         // Price by cost at the rate the node publishes, which mempool
         // admission accepts. The byte-based minimum above still applies.
-        ResolvedCoins resolved;
-        for (const auto &coin : selected) {
-            resolved.push_back(coin.coin.output);
-        }
         __uint128_t indexed = 0;
-        if (!NativePsbtIndexedFeeToPay(tx, resolved, context, indexed,
-                                       error)) {
+        if (!NativePsbtIndexedFeeToPay(tx, context, indexed, error)) {
             throw JSONRPCError(RPC_WALLET_ERROR, error);
         }
         if (indexed > static_cast<uint64_t>(MAX_MONEY / SATOSHI)) {
@@ -379,7 +374,7 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
     // The wallet's fixed maximum cannot follow an indexed fee, so there the
     // cap is the same multiple of the required fee that broadcast applies.
     const std::optional<Amount> max_fee = MaxAdmissionFee(
-        MempoolAdmissionLimits{wallet.m_default_max_tx_fee, false,
+        MempoolAdmissionLimits{wallet.m_default_max_tx_fee,
                                DEFAULT_MAX_INDEXED_FEE_MULTIPLE},
         indexed_fee);
     if (max_fee && fee > static_cast<uint64_t>(*max_fee / SATOSHI)) {

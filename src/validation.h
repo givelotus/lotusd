@@ -200,8 +200,8 @@ struct V2IndexedFeeRate {
 };
 /**
  * The relay fee rates at `tip`, each block's rate being
- * lotus::v2::IndexedFeeRatePerKcu with the network's relay index anchor and
- * reference subsidy. This is the one place that selects a rate: the node
+ * lotus::v2::IndexedFeeRatePerKcu of the state that block committed. This is
+ * the one place that selects a rate: the node
  * publishes the highest of the window and admits, relays, reloads and takes
  * back after a reorganisation at the lowest, so a fee computed from a
  * published rate is accepted for the next V2_INDEXED_FEE_WINDOW - 1 blocks.
@@ -215,15 +215,23 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
  * fees follow the subsidy index:
  *   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000)
  * with rate the accepted rate of GetV2IndexedFeeRate(tip) and C_tx the
- * transaction's cost. It is relay policy only: a block may hold a
- * transaction that pays less. spent_coins is the coin each input spends.
- * nullopt on a profile with fixed floors, where the relay fee rate alone
- * applies. Throws std::runtime_error when the transaction or the tip cannot
- * be priced.
+ * transaction's cost. It is relay policy only: a block may hold a transaction that pays less.
+ * The fee is read from the transaction alone, so it is known before any coin
+ * the transaction spends is looked up. nullopt on a profile with fixed
+ * floors, where the relay fee rate alone applies. Throws std::runtime_error
+ * when the transaction or the tip cannot be priced.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip);
+/**
+ * Consensus: whether the scripts of `block` are charged, in total, no more
+ * than GetMaxBlockScriptCost(max_block_size). The charges are read from the
+ * transactions alone (V2TransactionScriptCost), so this needs no coin and
+ * runs no script. Always true on the development profile, which has no such
+ * budget.
+ */
+bool V2BlockScriptCostWithinBudget(const CBlock &block,
+                                   uint64_t max_block_size);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
@@ -235,14 +243,6 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
 std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
                                         const CBlockIndex *tip);
-/**
- * The outputs `tx` spends, for V2TransactionLinearCost, from the coin spent
- * by each input (the order and length of tx.vin; entries of coinbase and mint
- * inputs are ignored).
- */
-lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins);
-
 class CBlockUndo;
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.
@@ -453,7 +453,6 @@ inline constexpr uint32_t DEFAULT_MAX_INDEXED_FEE_MULTIPLE{100};
 struct MempoolAdmissionLimits {
     //! Largest fee accepted; zero for no limit.
     Amount max_fee{Amount::zero()};
-    bool rpc_fee_hysteresis{false};
     /**
      * Where the node requires an indexed fee of the transaction
      * (V2IndexedRelayFee), accept up to this multiple of it and ignore

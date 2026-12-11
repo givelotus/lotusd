@@ -1,17 +1,13 @@
 // Copyright (c) 2026 The Lotus developers
-// Prints L(tx) under the approved P05 schedule for check_reference.py.
+// Prints L(tx) of the launch networks for check_reference.py.
 //
-// One row per line on standard input:
-//   TX_HEX N COIN_1 ... COIN_N
-// where COIN_i is the coin output spent by input i in hex (EncodeCoinOutput),
-// or "-" for an input that spends nothing. Each row prints
+// One transaction in hex per line on standard input. Each line prints
 //   INVOCATION_COST LINEAR_COST
 // or ERR.
 #include "../block_cost.h"
 #include "../vm.h"
 
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -33,33 +29,17 @@ int main() {
     std::string line;
     while (std::getline(std::cin, line)) {
         try {
-            std::istringstream in(line);
-            std::string tx_hex;
-            size_t count;
-            if (!(in >> tx_hex >> count)) throw std::invalid_argument("row");
+            const std::vector<uint8_t> wire = Unhex(line);
             Transaction tx;
             std::string error;
-            if (!DecodeTransaction(Unhex(tx_hex), DefaultTxProfile, tx, error))
+            if (!DecodeTransaction(wire, DefaultTxProfile, tx, error))
                 throw std::invalid_argument(error);
-            ResolvedCoins resolved(count);
-            for (size_t i = 0; i < count; ++i) {
-                std::string coin;
-                if (!(in >> coin)) throw std::invalid_argument("row");
-                if (coin == "-") continue;
-                Output output;
-                if (!DecodeCoinOutput(Unhex(coin), output, error))
-                    throw std::invalid_argument(error);
-                resolved[i] = std::move(output);
-            }
             VmCostUnits invocation = 0;
-            if (!TransactionStaticInvocationCost(
-                    tx, DefaultTxProfile, resolved, vm, cost,
-                    SCHEDULED_LEGACY_INPUT_CHARGE, invocation, error))
+            if (!TransactionStaticInvocationCost(tx, DefaultTxProfile, vm,
+                                                 cost, invocation, error))
                 throw std::invalid_argument(error);
             std::cout << uint64_t(invocation) << ' '
-                      << ScheduledTransactionLinearCost(
-                             tx, DefaultTxProfile, resolved, invocation,
-                             ApprovedCostSchedule)
+                      << TransactionLinearCost(wire.size(), invocation)
                       << '\n';
         } catch (const std::exception &) {
             std::cout << "ERR\n";
