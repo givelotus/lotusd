@@ -136,8 +136,9 @@ void ValidateInputMeta(const InputMeta &input, uint64_t wire_size) {
                 !input.has_coinbase_data &&
                 (input.flags == 4
                      ? (input.path_index == 0 && input.witness_count == 0)
-                     : (input.path_index < 16 && input.witness_count >= 1 &&
-                        input.witness_count <= 16 &&
+                     : (input.path_index < MAX_OUTPUT_PATHS &&
+                        input.witness_count >= 1 &&
+                        input.witness_count <= MAX_OUTPUT_BRANCHES &&
                         (input.sequence == UINT32_MAX ||
                          (input.sequence & ~uint32_t(0x40ffff)) == 0))) &&
                 coin && coin->outpoint.txid.hash.b == input.prev_txid &&
