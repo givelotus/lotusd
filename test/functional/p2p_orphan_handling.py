@@ -583,6 +583,33 @@ class OrphanHandlingTest(BitcoinTestFramework):
         assert parent_peekaboo["txid"] in final_mempool
         assert orphan_txid in final_mempool
 
+    @cleanup
+    def test_orphan_parent_confirmed(self):
+        node = self.nodes[0]
+        peer = node.add_p2p_connection(PeerTxRelayer())
+
+        parent = self.wallet.create_self_transfer(fee_rate=0)
+        child = self.wallet.create_self_transfer(utxo_to_spend=parent["new_utxo"])
+
+        self.log.info(
+            "Test orphan reconsideration when its missing parent is confirmed"
+        )
+        self.relay_transaction(peer, child["tx"])
+        assert child["txid"] not in node.getrawmempool()
+
+        # Withhold the requested parent so it can only become available through the block.
+        node.bumpmocktime(TXREQUEST_TIME_SKIP)
+        peer.wait_for_parent_requests([parent["tx"].txid_int])
+        assert_equal(node.getrawmempool(), [])
+
+        self.generateblock(
+            node,
+            output=self.wallet.get_descriptor(),
+            transactions=[parent["hex"]],
+        )
+        peer.sync_with_ping()
+        self.wait_until(lambda: child["txid"] in node.getrawmempool())
+
     def run_test(self):
         self.nodes[0].setmocktime(int(time.time()))
         self.wallet_p2pk = MiniWallet(self.nodes[0], mode=MiniWalletMode.RAW_P2PK)
@@ -597,6 +624,7 @@ class OrphanHandlingTest(BitcoinTestFramework):
         self.test_orphan_handling_prefer_outbound()
         self.test_announcers_before_and_after()
         self.test_parents_change()
+        self.test_orphan_parent_confirmed()
 
 
 if __name__ == "__main__":
