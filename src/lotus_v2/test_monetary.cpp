@@ -62,8 +62,13 @@ void HandCalculated() {
           "tail low rounding");
     Check(Step(state, {}, 0, 0, 4, 4, 18).state.tail_subsidy == 282,
           "tail isqrt rounding");
-    Check(Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
+    // The largest work a block can have fits the cumulative work only on a
+    // chain with none before it.
+    auto workless = state;
+    workless.chain_work = Hash{};
+    Check(Step(workless, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
               .state.tail_subsidy == 2000, "tail maximum clamp");
+
     Check(AbsoluteTail(P, 10) == 210 && AbsoluteTail(P, 9) == 200,
           "absolute rounding returns to anchor");
     auto upper = P; upper.tail_max = 300;
@@ -90,7 +95,9 @@ void HandCalculated() {
     Reject([&] { Step(State(9, 199, 9, 4)); }, "tampered cached tail");
     Reject([&] { InitializeMonetaryGenesis(P, State(9, 201, 9, 4), 0); },
            "initial anchor mismatch");
-    auto saturated = Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
+    auto saturated = Step(workless, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
+    Reject([&] { Step(saturated.state); }, "cumulative work past 2^256 - 1");
+    saturated.state.chain_work = Hash{};
     auto returned = Step(saturated.state);
     Check(returned.subsidy == 2001 && returned.state.tail_subsidy == 200,
           "lag and return from saturation");
@@ -271,7 +278,7 @@ void MovingReference() {
           launch.genesis_tail == tail && launch.index_tail == 7'000'000'000ULL &&
           IntOf(launch.genesis_work) == work && launch.tail_min == 0 &&
           launch.tail_max == 0 && TailFormulaVersion(launch) == 2 &&
-          MonetaryRecordBytes(launch) == 100, "accepted mainnet constants");
+          MonetaryRecordBytes(launch) == 132, "accepted mainnet constants");
     const MonetaryProfile &testnet = MonetaryProfileFor(MonetaryNetwork::Testnet);
     Check(testnet.ref_shift == 19 && testnet.genesis_tail == tail &&
           IntOf(testnet.genesis_work) == Int("4295032833"),
