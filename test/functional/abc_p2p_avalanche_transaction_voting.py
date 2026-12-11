@@ -57,6 +57,8 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avastalevotethreshold=256",
+            # Off by default
+            "-avalanchepreconsensus=1",
         ]
     ]
 
