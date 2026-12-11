@@ -120,9 +120,6 @@ bool Quorum::Established(const ChainSnapshot &snapshot) {
     if(impl_->established) return true;
     if(snapshot.initial_download || impl_->inventories<impl_->profile.min_avaproofs_nodes) return false;
     impl_->active.forEachProof([&](const auto &proof) { total+=proof->getScore(); if(connected_ids.contains(proof->getId())) connected+=proof->getScore(); });
-    // ABC public totals are uint32; fail closed instead of overflowing an
-    // aggregate whose semantic score cannot be represented at the pin.
-    if(total>std::numeric_limits<uint32_t>::max()) return false;
     if(total<::avalanche::Proof::amountToScore(impl_->profile.min_quorum_stake)) return false;
     if(connected<uint64_t(std::round(double(total)*impl_->profile.min_connected_ratio))) return false;
     impl_->established=true; return true;
