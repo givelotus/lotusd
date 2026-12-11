@@ -487,11 +487,18 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         WITH_LOCK(::cs_main, return tip.nDataPos);
     const uint32_t expectedUndoPos =
         WITH_LOCK(::cs_main, return tip.nUndoPos);
-    const uint32_t tx0DataPos = expectedDataPos + HeaderSize() + 1;
-    const uint32_t tx1DataPos =
-        uint32_t(tx0DataPos + ::GetSerializeSize(*testBlock.vtx[0]));
-    const uint32_t tx2DataPos =
-        uint32_t(tx1DataPos + ::GetSerializeSize(*testBlock.vtx[1]));
+    // Header, four-byte transaction count, then each transaction after its
+    // CompactSize frame length.
+    const auto framed = [&](size_t i) {
+        const size_t size = ::GetSerializeSize(*testBlock.vtx[i]);
+        return GetSizeOfCompactSize(size);
+    };
+    const uint32_t tx0DataPos =
+        uint32_t(expectedDataPos + HeaderSize() + 4 + framed(0));
+    const uint32_t tx1DataPos = uint32_t(
+        tx0DataPos + ::GetSerializeSize(*testBlock.vtx[0]) + framed(1));
+    const uint32_t tx2DataPos = uint32_t(
+        tx1DataPos + ::GetSerializeSize(*testBlock.vtx[1]) + framed(2));
     const uint32_t tx1UndoPos = expectedUndoPos + 1;
     const uint32_t tx2UndoPos =
         uint32_t(tx1UndoPos + ::GetSerializeSize(testBlockUndo->vtxundo[0]));
