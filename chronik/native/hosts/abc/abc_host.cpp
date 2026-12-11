@@ -7,6 +7,8 @@
 
 #include <hosts/abc/abc_host.h>
 
+#include <limits>
+
 #include <chronik/native/tx/legacy_tx.h>
 #include <ext/lotus_v2/types.h>
 
@@ -77,7 +79,7 @@ private:
  */
 template <typename T>
 bool ReadCached(hosts::FlatFileReadCache &cache, hosts::FlatFileKind kind,
-                uint32_t file_num, uint32_t pos, T &obj) {
+                uint32_t file_num, uint64_t pos, T &obj) {
     std::shared_ptr<const hosts::CachedFlatFile> file =
         cache.Acquire(kind, file_num);
     if (!file) {
@@ -257,17 +259,28 @@ Coin ConvertCoin(const ::Coin &coin) {
     };
 }
 
-size_t GetFirstBlockTxOffset(const CBlock &block, size_t block_data_pos) {
-    return block_data_pos + ::GetSerializeSize(CBlockHeader()) +
-           GetSizeOfCompactSize(block.vtx.size());
-}
-
-size_t GetFirstUndoOffset(const CBlock &block, size_t block_undo_pos) {
+uint64_t GetFirstUndoOffset(const CBlock &block, uint64_t block_undo_pos) {
     // -1 because coinbase txs don't have undo data.
     return block_undo_pos + GetSizeOfCompactSize(block.vtx.size() - 1);
 }
 
 } // namespace
+
+uint64_t FirstBlockTxOffset(const CBlock &block, uint64_t block_data_pos) {
+    return block_data_pos + ::GetSerializeSize(CBlockHeader()) +
+           GetSizeOfCompactSize(block.vtx.size());
+}
+
+FlatFilePos NodeFilePos(uint32_t file_num, uint64_t pos) {
+    // The node addresses its flat files with 32-bit positions. Refuse a
+    // position it cannot express instead of reading from a truncated one.
+    if (pos > std::numeric_limits<uint32_t>::max() ||
+        file_num > uint32_t(std::numeric_limits<int>::max())) {
+        throw std::runtime_error(
+            "Position is beyond what the node's block files can address");
+    }
+    return FlatFilePos(int(file_num), uint32_t(pos));
+}
 
 Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
              const std::vector<::Coin> &spent_coins) {
@@ -345,8 +358,8 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
     out.info.timestamp = block.GetBlockTime();
     out.info.size = ::GetSerializeSize(block);
 
-    size_t data_pos = GetFirstBlockTxOffset(block, out.info.data_pos);
-    size_t undo_pos = 0;
+    uint64_t data_pos = FirstBlockTxOffset(block, out.info.data_pos);
+    uint64_t undo_pos = 0;
     // Set undo offset; for the genesis block leave it at 0
     if (bindex.nHeight > 0) {
         undo_pos = GetFirstUndoOffset(block, out.info.undo_pos);
@@ -368,8 +381,8 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         BlockTx btx;
         btx.tx = std::make_shared<const Tx>(
             ConvertTx(!has_undo, tx, spent_coins));
-        btx.data_pos = uint32_t(data_pos);
-        btx.undo_pos = uint32_t(has_undo ? undo_pos : 0);
+        btx.data_pos = data_pos;
+        btx.undo_pos = has_undo ? undo_pos : 0;
         out.txs.push_back(std::move(btx));
 
         data_pos += ::GetSerializeSize(tx);
@@ -540,34 +553,34 @@ Block AbcHost::LoadBlock(const BlockInfo &info) const {
     return ConvertBlock(block, *undo, *pindex);
 }
 
-Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
-                   uint32_t undo_pos) const {
+Tx AbcHost::LoadTx(uint32_t file_num, uint64_t data_pos,
+                   uint64_t undo_pos) const {
     CMutableTransaction tx;
     CTxUndo txundo{};
     const bool is_coinbase = undo_pos == 0;
     if (!ReadCached(*m_file_cache, hosts::FlatFileKind::BLOCK, file_num,
                     data_pos, tx) &&
         !m_node.chainman->m_blockman.ReadTxFromDisk(
-            tx, FlatFilePos(file_num, data_pos))) {
+            tx, NodeFilePos(file_num, data_pos))) {
         throw std::runtime_error("Reading tx data from disk failed");
     }
     if (!is_coinbase) {
         if (!ReadCached(*m_file_cache, hosts::FlatFileKind::UNDO, file_num,
                         undo_pos, txundo) &&
             !m_node.chainman->m_blockman.ReadTxUndoFromDisk(
-                txundo, FlatFilePos(file_num, undo_pos))) {
+                txundo, NodeFilePos(file_num, undo_pos))) {
             throw std::runtime_error("Reading tx undo data from disk failed");
         }
     }
     return ConvertTx(is_coinbase, CTransaction(std::move(tx)), txundo.vprevout);
 }
 
-Bytes AbcHost::LoadRawTx(uint32_t file_num, uint32_t data_pos) const {
+Bytes AbcHost::LoadRawTx(uint32_t file_num, uint64_t data_pos) const {
     CMutableTransaction tx;
     if (!ReadCached(*m_file_cache, hosts::FlatFileKind::BLOCK, file_num,
                     data_pos, tx) &&
         !m_node.chainman->m_blockman.ReadTxFromDisk(
-            tx, FlatFilePos(file_num, data_pos))) {
+            tx, NodeFilePos(file_num, data_pos))) {
         throw std::runtime_error("Reading tx data from disk failed");
     }
     DataStream raw_tx{};

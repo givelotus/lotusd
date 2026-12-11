@@ -47,6 +47,44 @@ BOOST_AUTO_TEST_CASE(legacy_kind_preserves_coinbase_and_undo_positions) {
     }
 }
 
+// A block, or its undo data, can be larger than 4 GiB, so a transaction's
+// position in either file does not fit in 32 bits.
+BOOST_AUTO_TEST_CASE(positions_above_32_bits_round_trip) {
+    const uint64_t big = (uint64_t{1} << 32) + 5;
+    for (const uint64_t data_pos : {big, uint64_t{1} << 40, UINT64_MAX}) {
+        for (const uint64_t undo_pos : {uint64_t{0}, big + 1, UINT64_MAX}) {
+            SerTx ser;
+            ser.txid.fill(7);
+            ser.data_pos = data_pos;
+            ser.undo_pos = undo_pos;
+            const SerTx back = DeserializeSerTx(SerializeSerTx(ser));
+            BOOST_CHECK_EQUAL(back.data_pos, data_pos);
+            BOOST_CHECK_EQUAL(back.undo_pos, undo_pos);
+            const TxEntry entry = FromSerTx(back);
+            BOOST_CHECK_EQUAL(entry.data_pos, data_pos);
+            BOOST_CHECK_EQUAL(entry.undo_pos, undo_pos);
+            BOOST_CHECK_EQUAL(entry.is_coinbase, undo_pos == 0);
+        }
+    }
+    // Through the database.
+    TestDb db("wide-txs");
+    const TxWriter writer(*db);
+    TxsMemData mem;
+    const TxEntry entry{TxIdNum(1), big, big + 9, 0, false, false};
+    auto txn = db->BeginWrite();
+    writer.Insert(*txn, BlockTxs{{entry}, 0}, mem);
+    txn->Commit();
+    auto read = db->BeginRead();
+    const auto found = TxReader(*db, *read).TxByTxNum(0);
+    BOOST_REQUIRE(found);
+    BOOST_CHECK(found->entry == entry);
+    // A small position is stored in as few bytes as before.
+    SerTx small;
+    small.data_pos = 100;
+    small.undo_pos = 0;
+    BOOST_CHECK_EQUAL(SerializeSerTx(small).size(), 32u + 1 + 1 + 1 + 1);
+}
+
 BOOST_AUTO_TEST_CASE(test_insert_txs) {
     TestDb db("txs");
     const TxWriter tx_writer(*db);

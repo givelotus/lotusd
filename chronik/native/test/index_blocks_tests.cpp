@@ -39,8 +39,9 @@ BOOST_AUTO_TEST_CASE(test_blocks) {
     }
     const DbBlock block0{HashOf(44), HashOf(0), 0, 0x1c100000,
                          1600000000, 6,         100};
+    // Its position is above 2^32: a block file position is 64-bit.
     const DbBlock block1{HashOf(22), HashOf(44), 1, 0x1c100001,
-                         1600000001, 7,          200};
+                         1600000001, 7, (uint64_t{1} << 32) + 200};
     {
         auto txn = db->BeginWrite();
         writer.Insert(*txn, block0);

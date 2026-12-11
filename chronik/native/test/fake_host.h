@@ -339,15 +339,15 @@ public:
         }
         return it->second;
     }
-    Tx LoadTx(uint32_t file_num, uint32_t data_pos,
-              uint32_t /*undo_pos*/) const override {
+    Tx LoadTx(uint32_t file_num, uint64_t data_pos,
+              uint64_t /*undo_pos*/) const override {
         auto it = m_txs.find({file_num, data_pos});
         if (it == m_txs.end()) {
             throw ChronikError("Tx not found in FakeHost");
         }
         return it->second;
     }
-    Bytes LoadRawTx(uint32_t, uint32_t) const override {
+    Bytes LoadRawTx(uint32_t, uint64_t) const override {
         throw ChronikError("LoadRawTx not supported by FakeHost");
     }
     DecodedTx DecodeRawTx(std::span<const uint8_t>) const override {
@@ -400,7 +400,7 @@ private:
     HostCapabilities m_caps;
     std::vector<BlockHash> m_active;
     std::unordered_map<BlockHash, Block, Hash32Hasher> m_blocks;
-    std::map<std::pair<uint32_t, uint32_t>, Tx> m_txs;
+    std::map<std::pair<uint32_t, uint64_t>, Tx> m_txs;
     uint64_t m_counter = 1;
     uint32_t m_next_pos = 1;
     mutable std::atomic<int64_t> m_shutdown_after{-1};

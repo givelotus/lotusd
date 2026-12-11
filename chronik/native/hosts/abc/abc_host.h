@@ -17,6 +17,7 @@ class CBlockIndex;
 class CBlockUndo;
 class CTransaction;
 class Coin;
+struct FlatFilePos;
 namespace node {
 struct NodeContext;
 } // namespace node
@@ -53,9 +54,9 @@ public:
                                          int32_t end) const override;
 
     Block LoadBlock(const BlockInfo &) const override;
-    Tx LoadTx(uint32_t file_num, uint32_t data_pos,
-              uint32_t undo_pos) const override;
-    Bytes LoadRawTx(uint32_t file_num, uint32_t data_pos) const override;
+    Tx LoadTx(uint32_t file_num, uint64_t data_pos,
+              uint64_t undo_pos) const override;
+    Bytes LoadRawTx(uint32_t file_num, uint64_t data_pos) const override;
 
     DecodedTx DecodeRawTx(std::span<const uint8_t> raw) const override;
     SpentCoinLookup LookupSpentCoins(Tx &tx) const override;
@@ -98,6 +99,21 @@ private:
     std::unique_ptr<hosts::FlatFileReadCache> m_file_cache;
     uint64_t m_unlink_callback;
 };
+
+/**
+ * Where a block's first transaction begins in its block file, given where the
+ * block begins: after the header and the transaction count. Every stored
+ * transaction position (data_pos) is this plus the sizes of the transactions
+ * before it, so it is the position the node reads a single transaction from.
+ * This is the only definition; the Lotus index uses it too.
+ */
+uint64_t FirstBlockTxOffset(const CBlock &block, uint64_t block_data_pos);
+
+/**
+ * A position in one of the node's flat files. Throws when the position is
+ * beyond what the node can address, instead of truncating it.
+ */
+FlatFilePos NodeFilePos(uint32_t file_num, uint64_t pos);
 
 } // namespace chronik::native::abc
 

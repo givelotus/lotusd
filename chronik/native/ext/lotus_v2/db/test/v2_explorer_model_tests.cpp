@@ -39,7 +39,7 @@ CommittedBlock Fixture() {
                    {},
                    ExplorerTxFacts{Bytes(WIRE_CHUNK_BYTES + 3, 42), UINT64_MAX,
                                    {input}},
-                   TxPos{3, 128}};
+                   TxPos{3, (uint64_t{1} << 32) + 128}};
     return CommittedBlock{anchor, parent, {tx}, header};
 }
 
@@ -65,7 +65,8 @@ BOOST_AUTO_TEST_CASE(complete_native_facts_and_chunk_entries_roundtrip) {
     };
     const TxMeta tx_meta = DecodeRecord<TxMeta>(find(TxKey(id)));
     BOOST_CHECK_EQUAL(tx_meta.file_num, 3u);
-    BOOST_CHECK_EQUAL(tx_meta.data_pos, 128u);
+    // Above 2^32: a block file position is 64-bit.
+    BOOST_CHECK_EQUAL(tx_meta.data_pos, (uint64_t{1} << 32) + 128);
     BOOST_CHECK_EQUAL(tx_meta.wire_size, facts.wire.size());
     BOOST_CHECK_EQUAL(tx_meta.wire_checksum, chronik::native::SeaHash(facts.wire));
     BOOST_CHECK(std::none_of(
