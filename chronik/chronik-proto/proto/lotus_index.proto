@@ -93,6 +93,14 @@ message LotusLimits {
     uint64 key_reads = 7;
 }
 
+// Relay fee rate for a transaction entering the next block.
+message LotusFeeRate {
+    // Atoms per 1,000 cost units.
+    uint64 atoms_per_kcu = 1;
+    // Height of the tip the rate was computed on.
+    uint64 height = 2;
+}
+
 // Response for GET /status.
 message LotusStatusResponse {
     bool ready = 1;
@@ -107,6 +115,8 @@ message LotusStatusResponse {
     LotusCoverage coverage = 8;
     LotusCapabilities capabilities = 9;
     LotusLimits limits = 10;
+    // Absent when the node cannot price.
+    optional LotusFeeRate fee_rate = 11;
 }
 
 // Canonical transaction location in a confirmed block.
