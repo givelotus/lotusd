@@ -101,12 +101,11 @@ void Proof::computeScore() {
 }
 
 uint32_t Proof::amountToScore(Amount amount) {
-    amount = MoneyClamp(amount);
-    // One score point per PROOF_SCORE_UNIT. Divide first so the largest
-    // amount cannot overflow, and saturate at the score's width.
-    const int64_t score = amount / PROOF_SCORE_UNIT;
-    return uint32_t(
-        std::min<int64_t>(score, std::numeric_limits<uint32_t>::max()));
+    // One score point per PROOF_SCORE_UNIT. Dividing without multiplying
+    // first cannot overflow, and the largest amount's score fits in 32 bits.
+    static_assert(MAX_MONEY / PROOF_SCORE_UNIT <=
+                  std::numeric_limits<uint32_t>::max());
+    return MoneyClamp(amount) / PROOF_SCORE_UNIT;
 }
 
 Amount Proof::getStakedAmount() const {
