@@ -258,15 +258,16 @@ def args(p):
     return (p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, p.fee_index_tail)
 
 
-def quote_line(p, tip, cost, tokens):
+def quote_line(p, tip, cost, tokens, coins):
     """The relay fee of one transaction: the rate at `tip` and the fee owed,
     then the dust limit and the rent per block read from the same state."""
     def run():
         rate = indexed_fee_rate(p, tip)
-        return (f"{rate} {relay_fee(p, cost, rate, tokens)} "
-                f"{indexed_dust_limit(p, tip)} {indexed_rent_per_block(p, tip)}")
+        dust = indexed_dust_limit(p, tip)
+        return (f"{rate} {relay_fee(p, cost, rate, tokens, coins, dust)} "
+                f"{dust} {indexed_rent_per_block(p, tip)}")
     want = attempt(run)
-    add(("quote", *args(p), node_parent_record(tip), cost, tokens), want)
+    add(("quote", *args(p), node_parent_record(tip), cost, tokens, coins), want)
     return want
 
 
@@ -302,7 +303,8 @@ for vector in shared["vectors"]:
     assert cu_state.ema_block_cost == ema, vector["name"]
     # Relay policy: the committed vector, the reference function and the node agree.
     profile = PROFILES[vector["network"]]
-    quoted = quote_line(profile, cu_state, cost["transaction_cost_cu"], vector["token_outputs"])
+    quoted = quote_line(profile, cu_state, cost["transaction_cost_cu"], vector["token_outputs"],
+                        vector["coins_spent"])
     assert quoted.split()[:2] == [vector["rate_per_kcu"], vector["relay_fee_atoms"]], vector["name"]
     assert quoted.split()[2:] == [inputs["dust_limit_atoms"], inputs["rent_per_block_q32"]], vector["name"]
     if profile != VP:  # the block rows below are on the mainnet constants
@@ -401,7 +403,7 @@ for _ in range(1500):
     # A relay quote on each state.
     for tip in (parent, other):
         quote_line(p, tip, rng.randrange(0, 1 << rng.choice((12, 18, 30, 36, 64))),
-                   rng.randrange(0, 4))
+                   rng.randrange(0, 4), rng.randrange(0, 1 << rng.choice((0, 1, 3, 8, 16))))
 
 result = subprocess.run([sys.argv[1], "--fee-vectors"], input="\n".join(rows) + "\n",
                         text=True, capture_output=True, check=True)
