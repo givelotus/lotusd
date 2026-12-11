@@ -129,6 +129,10 @@ void TxDownloadManagerImpl::BlockDisconnected() {
     RecentConfirmedTransactionsFilter().reset();
 }
 
+uint256 TxRejectKey(const CTransaction &tx) {
+    return tx.nVersion == 7 ? uint256{tx.GetHash()} : uint256{tx.GetId()};
+}
+
 bool TxDownloadManagerImpl::AlreadyHaveTx(const TxId &txid,
                                           bool include_reconsiderable) {
     if (m_opts.m_mempool.HasOrphans() &&
@@ -535,9 +539,14 @@ RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(
                 package_to_validate = Find1P1CPackage(ptx, nodeid);
             }
         } else {
-            RecentRejectsFilter().insert(txid);
+            RecentRejectsFilter().insert(TxRejectKey(tx));
         }
-        m_txrequest.ForgetInvId(txid);
+        // The id of a native transaction does not commit to its witness
+        // arguments, so this copy may be the only bad one: other peers'
+        // announcements of the id stay, and their copies are fetched.
+        if (tx.nVersion != 7) {
+            m_txrequest.ForgetInvId(txid);
+        }
     }
 
     // If the tx failed in ProcessOrphanTx, it should be removed from the
@@ -570,7 +579,8 @@ TxDownloadManagerImpl::ReceivedTx(NodeId nodeid, const CTransactionRef &ptx) {
     m_txrequest.ReceivedResponse(nodeid, txid);
 
     // First check if we should drop this tx.
-    if (AlreadyHaveTx(txid, /*include_reconsiderable=*/false)) {
+    if (AlreadyHaveTx(txid, /*include_reconsiderable=*/false) ||
+        RecentRejectsFilter().contains(TxRejectKey(*ptx))) {
         // If a tx is detected by m_recent_rejects it is ignored. Because we
         // haven't submitted the tx to our mempool, we won't have computed a
         // DoS score for it or determined exactly why we consider it invalid.
