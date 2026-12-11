@@ -100,11 +100,9 @@ void Proof::computeScore() {
     score = amountToScore(getStakedAmount());
 }
 
-uint32_t Proof::amountToScore(Amount amount) {
-    // One score point per PROOF_SCORE_UNIT. Dividing without multiplying
-    // first cannot overflow, and the largest amount's score fits in 32 bits.
-    static_assert(MAX_MONEY / PROOF_SCORE_UNIT <=
-                  std::numeric_limits<uint32_t>::max());
+uint64_t Proof::amountToScore(Amount amount) {
+    // One score point per whole XPI. A sum of scores is at most the issued
+    // supply in XPI, which 64 bits hold with room to spare.
     return MoneyClamp(amount) / PROOF_SCORE_UNIT;
 }
 
