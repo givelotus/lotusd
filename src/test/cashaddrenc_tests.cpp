@@ -278,26 +278,26 @@ BOOST_AUTO_TEST_CASE(test_encode_address) {
          213, 62, 197, 251, 195, 180, 45, 248, 237, 16}};
 
     std::vector<std::string> pubkey = {
-        "ecash:qpm2qsznhks23z7629mms6s4cwef74vcwva87rkuu2",
-        "ecash:qr95sy3j9xwd2ap32xkykttr4cvcu7as4ykdcjcn6n",
-        "ecash:qqq3728yw0y47sqn6l2na30mcw6zm78dzq653y7pv5"};
+        "lotus:qpm2qsznhks23z7629mms6s4cwef74vcwv0czvc87r",
+        "lotus:qr95sy3j9xwd2ap32xkykttr4cvcu7as4yyjyakgc6",
+        "lotus:qqq3728yw0y47sqn6l2na30mcw6zm78dzqgtdts6wa"};
     std::vector<std::string> script = {
-        "ecash:ppm2qsznhks23z7629mms6s4cwef74vcwv2zrv3l8h",
-        "ecash:pr95sy3j9xwd2ap32xkykttr4cvcu7as4ypg9alspw",
-        "ecash:pqq3728yw0y47sqn6l2na30mcw6zm78dzqd3vtezhf"};
+        "lotus:ppm2qsznhks23z7629mms6s4cwef74vcwvcalrly97",
+        "lotus:pr95sy3j9xwd2ap32xkykttr4cvcu7as4ynhej3tr8",
+        "lotus:pqq3728yw0y47sqn6l2na30mcw6zm78dzqlwsyhe4q"};
 
     for (size_t i = 0; i < hash.size(); ++i) {
         const CTxDestination dstKey = PKHash(uint160(hash[i]));
         BOOST_CHECK_EQUAL(pubkey[i], EncodeCashAddr(dstKey, *params));
 
         CashAddrContent keyContent{PUBKEY_TYPE, hash[i]};
-        BOOST_CHECK_EQUAL(pubkey[i], EncodeCashAddr("ecash", keyContent));
+        BOOST_CHECK_EQUAL(pubkey[i], EncodeCashAddr("lotus", keyContent));
 
         const CTxDestination dstScript = ScriptHash(uint160(hash[i]));
         BOOST_CHECK_EQUAL(script[i], EncodeCashAddr(dstScript, *params));
 
         CashAddrContent scriptContent{SCRIPT_TYPE, hash[i]};
-        BOOST_CHECK_EQUAL(script[i], EncodeCashAddr("ecash", scriptContent));
+        BOOST_CHECK_EQUAL(script[i], EncodeCashAddr("lotus", scriptContent));
     }
 }
 
