@@ -75,7 +75,9 @@ BOOST_AUTO_TEST_CASE(burned_value_is_not_fee_anywhere) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
     const uint64_t height = uint64_t(parent->nHeight) + 1;
     const lotus::v2::CoinTerms terms =
-        CoinTermsOf(tx, height, fee_atoms * SATOSHI);
+        CoinTermsOf(tx, height, fee_atoms * SATOSHI,
+                    V2RentRateAfter(parent->GetBlockHash(),
+                                    uint64_t(parent->nHeight)));
     BOOST_CHECK_EQUAL(terms.fee_per_output, uint64_t(fee_atoms / 2));
     BOOST_CHECK_EQUAL(terms.expiration_height,
                       height + lotus::v2::UtxoLifespan().min_blocks +
