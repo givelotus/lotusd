@@ -38,7 +38,6 @@ namespace {
             return Fail(error,
                         "native PSBT ChainID differs from trusted chain");
         }
-        if (!ValidateOrdinaryProfile(context.profile, error)) return false;
         prepared.coins.reserve(prepared.data.inputs.size());
         for (const auto &input : prepared.data.inputs) {
             if (!input.coin)
@@ -91,9 +90,6 @@ namespace {
                 prepared.tx.inputs[i].witnesses[w].arguments = args->second;
             }
         }
-        if (!CheckOrdinaryLocks(prepared.tx, prepared.coins, context.profile,
-                                error))
-            return false;
         if (!PrepareSigningContext(prepared.tx, context.profile.transaction,
                                    context.chain_id, prepared.resolved,
                                    prepared.signing, error))
@@ -396,13 +392,9 @@ bool FinalizeNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
             }
         }
     }
-    DevelopmentUtxoView view;
-    for (const auto &coin : prepared.coins)
-        view.emplace(coin.outpoint, coin);
-    OrdinaryCandidateEffects effects;
-    if (!CheckOrdinaryCandidate(final_tx, context.profile, context.chain_id,
-                                view, effects, error))
-        return false;
+    // Whether the transaction is valid to spend its coins now is not decided
+    // here: the caller asks the node's mempool acceptance (the RPCs do, with
+    // ValidateNativePsbtNode), which is the one place those rules live.
     IdentityDigests original, final_ids;
     if (!ComputeIdentities(prepared.data.tx_template,
                            context.profile.transaction, context.chain_id,
