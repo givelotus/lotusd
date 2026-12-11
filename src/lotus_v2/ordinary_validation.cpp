@@ -569,7 +569,8 @@ CandidateCheckResult CheckOrdinaryWithLookup(const Transaction &tx,
                 ? UINT64_MAX
                 : static_cast<uint64_t>(staged.native_fee);
         const CoinTerms terms = ComputeCoinTerms(
-            profile.candidate_height, false, fee_u64, spendable_outputs);
+            profile.candidate_height, false, fee_u64, spendable_outputs,
+            profile.rent);
         const uint64_t fee_per_output = terms.fee_per_output;
         const uint64_t exp_height = terms.expiration_height;
 
