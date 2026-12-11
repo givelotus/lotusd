@@ -28,8 +28,8 @@ from test_framework.wallet import MiniWallet
 
 ATOMS = 10**6  # atoms per XPI
 # Cost of a payment from one keyhash coin to a recipient and change: 287 bytes
-# at 2 each and 256 for its script, 830, plus the quadratic term of 2.
-STANDARD_PAYMENT_COST = 832
+# at 2 each and 256 for its script.
+STANDARD_PAYMENT_COST = 830
 # Each coin a transaction spends takes this much off its fee.
 DUST_LIMIT = 546
 
