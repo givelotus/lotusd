@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Lotus developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""A node killed at any moment resumes with the UTXO tree of its chain.
+
+One node is killed with SIGKILL again and again while a peer that is never
+killed keeps mining blocks that spend and create coins:
+
+- while blocks stream in from the peer;
+- right after it connected a block;
+- during a flush of the chain state, and right after one (the chain is longer
+  than the number of block states the store retains, so every flush also
+  drops old states);
+- inside the write of the coins database (-dbcrashratio);
+- while it starts, while it derives a removed store again from its blocks,
+  and while it reindexes.
+
+After every kill the node is started with its ordinary arguments. It has to
+come up, follow the peer to the same best block, state root and coin set, mine
+a block the peer accepts and accept one the peer mines. A node that came up
+with a tree other than its chain's would fail the last two: its block would
+carry a state root the peer rejects.
+
+The test also reports how each start found the tree: read from the store, or
+derived again from blocks.
+"""
+
+import os
+import random
+import re
+import shutil
+import threading
+import time
+
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import assert_equal
+from test_framework.wallet import MiniWallet
+
+LOADED = re.compile(r"UTXO tree store: state of tip \w+ \(height (\d+)\) loaded")
+REBUILDING = re.compile(
+    r"UTXO tree store: no state for tip \w+ \(height (\d+)\); rebuilding (\d+) block states"
+)
+REBUILT = re.compile(r"UTXO tree store: rebuilt (\d+) block states")
+TIP = re.compile(r"UpdateTip: new best=\w+ height=(\d+)")
+DROPPED = re.compile(r"UTXO tree store: dropped (\d+) block states")
+
+# More blocks than the store retains states for.
+CHAIN_LENGTH = 2100
+
+
+class UtxoTreeCrashTest(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 2
+        self.setup_clean_chain = True
+        self.extra_args = [["-avalanche=0", "-snapsync=0"]] * 2
+        self.rpc_timeout = 120
+
+    def store_dir(self):
+        return os.path.join(self.victim.datadir, self.chain, "utxo_tree")
+
+    def mine(self, blocks, transactions=4):
+        """The peer mines blocks that spend and create coins."""
+        for _ in range(blocks):
+            for i in range(transactions):
+                if i % 2:
+                    self.wallet.send_self_transfer_multi(
+                        from_node=self.peer, num_outputs=3
+                    )
+                else:
+                    self.wallet.send_self_transfer(from_node=self.peer)
+            block_hash = self.generate(self.peer, 1, sync_fun=self.no_op)[0]
+            assert_equal(self.peer.getblock(block_hash)["nTx"], transactions + 1)
+
+    def kill(self):
+        self.victim.kill_process()
+        self.kills += 1
+        self.log_offset = os.path.getsize(self.victim.debug_log_path)
+        # How far the node had come, from what it last logged.
+        with open(self.victim.debug_log_path, "rb") as log:
+            log.seek(max(0, self.log_offset - (1 << 20)))
+            tips = TIP.findall(log.read().decode("utf-8", errors="replace"))
+        self.height_at_kill = int(tips[-1]) if tips else None
+
+    def recover(self, where):
+        """Start the killed node as usual and hold it to the peer's chain."""
+        self.start_node(0)
+        with open(self.victim.debug_log_path, encoding="utf-8") as log:
+            log.seek(self.log_offset)
+            started = log.read()
+        resumed_at = self.victim.getblockcount()
+        if rebuilding := REBUILDING.search(started):
+            assert REBUILT.search(started), "a rebuild that did not finish"
+            path = "rebuilt"
+            self.rebuilt_states.append(int(rebuilding.group(2)))
+        elif LOADED.search(started):
+            path = "loaded"
+        else:
+            # A node that resumes a reindex has no chain yet to load a tree
+            # for; it builds chain and tree from its blocks.
+            assert where == "reindex", "no word of the store at start"
+            path = "reindexed"
+        self.paths[where][path] = self.paths[where].get(path, 0) + 1
+        self.log.info(
+            f"  kill {self.kills} ({where}): last logged tip {self.height_at_kill}, "
+            f"resumed at height {resumed_at}, tree {path}"
+        )
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        self.check_agreement()
+
+    def check_agreement(self):
+        best = self.peer.getbestblockhash()
+        assert_equal(self.victim.getbestblockhash(), best)
+        assert_equal(
+            self.victim.getblockheader(best)["stateroot"],
+            self.peer.getblockheader(best)["stateroot"],
+        )
+        ours = self.victim.gettxoutsetinfo()
+        theirs = self.peer.gettxoutsetinfo()
+        for field in ("height", "bestblock", "txouts", "hash_serialized"):
+            assert_equal(ours[field], theirs[field])
+        # Each mines on the tree it has; the other checks the state root.
+        self.generate(self.victim, 1)
+        self.mine(1)
+        self.sync_blocks()
+        assert_equal(self.victim.getbestblockhash(), self.peer.getbestblockhash())
+
+    def run_test(self):
+        self.victim, self.peer = self.nodes
+        self.wallet = MiniWallet(self.peer)
+        self.kills = 0
+        self.paths = {}
+        self.rebuilt_states = []
+        rng = random.Random(2016)
+
+        self.generate(self.wallet, 200)
+        self.mine(10)
+        while self.peer.getblockcount() < CHAIN_LENGTH:
+            self.generate(self.peer, 100, sync_fun=self.no_op)
+        self.sync_blocks(timeout=300)
+        self.victim.gettxoutsetinfo()
+
+        def dropped_old_states():
+            with open(self.victim.debug_log_path, encoding="utf-8") as log:
+                return DROPPED.search(log.read()) is not None
+
+        self.wait_until(dropped_old_states, timeout=30)
+
+        self.log.info("Killed while blocks stream in from the peer")
+        self.paths["block stream"] = {}
+        for _ in range(10):
+            self.disconnect_nodes(0, 1)
+            self.mine(12)
+            self.connect_nodes(0, 1)
+            time.sleep(rng.uniform(0, 0.25))
+            self.kill()
+            self.recover("block stream")
+
+        self.log.info("Killed right after connecting a block")
+        self.paths["after block"] = {}
+        for _ in range(6):
+            self.mine(1)
+            tip = self.peer.getbestblockhash()
+            self.wait_until(lambda: self.victim.getbestblockhash() == tip)
+            self.kill()
+            self.recover("after block")
+
+        self.log.info("Killed during a flush, which also drops old states")
+        self.paths["during flush"] = {}
+        for _ in range(10):
+            self.mine(3)
+            self.sync_blocks()
+
+            def flush():
+                try:
+                    self.victim.gettxoutsetinfo()
+                except Exception:
+                    # The node died under the call, as intended.
+                    pass
+
+            flusher = threading.Thread(target=flush)
+            flusher.start()
+            time.sleep(rng.uniform(0, 0.03))
+            self.kill()
+            flusher.join()
+            self.recover("during flush")
+
+        self.log.info("Killed right after a flush")
+        self.paths["after flush"] = {}
+        for _ in range(4):
+            self.mine(2)
+            self.sync_blocks()
+            self.victim.gettxoutsetinfo()
+            self.kill()
+            self.recover("after flush")
+
+        self.log.info("Dies inside the write of the coins database")
+        self.paths["coins write"] = {}
+        crash_args = self.extra_args[0] + ["-dbcrashratio=2", "-dbbatchsize=1"]
+        died_in_write = 0
+        for _ in range(8):
+            self.stop_node(0)
+            self.mine(3)
+            self.log_offset = os.path.getsize(self.victim.debug_log_path)
+            try:
+                self.start_node(0, extra_args=crash_args)
+                self.connect_nodes(0, 1)
+                self.sync_blocks()
+                self.victim.gettxoutsetinfo()
+                # The flush survived; the one at shutdown may not.
+                self.stop_node(0)
+            except Exception:
+                self.wait_for_node_exit(0, timeout=30)
+            with open(self.victim.debug_log_path, encoding="utf-8") as log:
+                log.seek(self.log_offset)
+                died_in_write += "Simulating a crash" in log.read()
+            self.log_offset = os.path.getsize(self.victim.debug_log_path)
+            self.height_at_kill = self.peer.getblockcount()
+            self.kills += 1
+            self.recover("coins write")
+        self.log.info(f"  {died_in_write} of 8 runs died inside the coins write")
+        assert died_in_write > 0
+
+        self.log.info("Killed while starting")
+        self.paths["start"] = {}
+        for _ in range(5):
+            self.mine(2)
+            self.sync_blocks()
+            self.kill()
+            self.victim.start()
+            time.sleep(rng.uniform(0.05, 1.5))
+            self.kill()
+            self.recover("start")
+
+        self.log.info("Killed while deriving a removed store from its blocks")
+        self.paths["rebuild"] = {}
+        for _ in range(5):
+            self.stop_node(0)
+            shutil.rmtree(self.store_dir())
+            self.log_offset = os.path.getsize(self.victim.debug_log_path)
+            self.victim.start()
+
+            def rebuilding():
+                with open(self.victim.debug_log_path, encoding="utf-8") as log:
+                    log.seek(self.log_offset)
+                    return REBUILDING.search(log.read()) is not None
+
+            self.wait_until(rebuilding, timeout=60)
+            time.sleep(rng.uniform(0, 0.4))
+            self.kill()
+            self.recover("rebuild")
+        assert self.paths["rebuild"].get("rebuilt", 0) > 0
+
+        self.log.info("Killed around a flush that drops hundreds of old states")
+        self.paths["dropping states"] = {}
+        dropped_before_kill = 0
+        for delay in (0, 0.001, 0.002, 0.004, 0.008, 0.016):
+            # A store derived again holds the state of every block.
+            self.stop_node(0)
+            shutil.rmtree(self.store_dir())
+            self.start_node(0)
+            started_at = os.path.getsize(self.victim.debug_log_path)
+
+            def flush():
+                try:
+                    self.victim.gettxoutsetinfo()
+                except Exception:
+                    pass
+
+            flusher = threading.Thread(target=flush)
+            flusher.start()
+            time.sleep(delay)
+            self.kill()
+            flusher.join()
+            with open(self.victim.debug_log_path, encoding="utf-8") as log:
+                log.seek(started_at)
+                dropped_before_kill += DROPPED.search(log.read()) is not None
+            self.recover("dropping states")
+        self.log.info(
+            f"  {dropped_before_kill} of 6 kills came after the states were dropped"
+        )
+
+        self.log.info("Killed while reindexing")
+        self.paths["reindex"] = {}
+        for delay in (0.3, 0.8, 1.5):
+            self.stop_node(0)
+            self.victim.start(extra_args=self.extra_args[0] + ["-reindex"])
+            time.sleep(delay)
+            self.kill()
+            # The node remembers that it was reindexing and carries on.
+            self.recover("reindex")
+        assert self.paths["reindex"].get("reindexed", 0) > 0
+
+        self.log.info(f"{self.kills} kills, every one recovered. How the tree was found:")
+        for where, paths in self.paths.items():
+            self.log.info(f"  {where}: {paths}")
+        self.log.info(f"  block states rebuilt per rebuild: {self.rebuilt_states}")
+        assert self.kills >= 30
+
+
+if __name__ == "__main__":
+    UtxoTreeCrashTest().main()
