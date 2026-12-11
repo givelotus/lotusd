@@ -232,23 +232,11 @@ void CCoinsViewCache::EmplaceCoinInternalDANGER(COutPoint &&outpoint,
 }
 
 void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
-              bool check_for_overwrite, uint64_t nTxFeeAtoms) {
+              bool check_for_overwrite, const Amount fee) {
     bool fCoinbase = tx.IsCoinBase();
     const TxId txid = tx.GetId();
-    size_t spendable_outputs = 0;
-    if (!fCoinbase) {
-        for (const auto &out : tx.vout) {
-            if (!out.scriptPubKey.IsUnspendable() && (out.nFlags & 0x02) == 0) {
-                ++spendable_outputs;
-            }
-        }
-    }
-    const uint64_t fee_per_output =
-        fCoinbase ? 0
-                  : lotus::v2::ComputeTxFeePerSpendableOutput(
-                        nTxFeeAtoms, spendable_outputs);
-    const uint64_t exp_height = lotus::v2::ComputeUtxoExpirationHeight(
-        static_cast<uint64_t>(std::max(0, nHeight)), fCoinbase, fee_per_output);
+    const lotus::v2::CoinTerms terms =
+        CoinTermsOf(tx, static_cast<uint64_t>(std::max(0, nHeight)), fee);
     for (size_t i = 0; i < tx.vout.size(); ++i) {
         const COutPoint outpoint(txid, i);
         bool overwrite =
@@ -258,7 +246,8 @@ void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
         // duplicate coinbase transactions.
         cache.AddCoin(
             outpoint,
-            Coin(tx.vout[i], nHeight, fCoinbase, fee_per_output, exp_height),
+            Coin(tx.vout[i], nHeight, fCoinbase, terms.fee_per_output,
+                 terms.expiration_height),
             overwrite);
     }
 }
@@ -488,7 +477,7 @@ void CCoinsViewCache::Flush(bool reallocate_cache) {
         ReallocateCache();
     }
     cachedCoinsUsage = 0;
-    m_min_expiration_height = lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS;
+    m_min_expiration_height = 0;
 }
 
 void CCoinsViewCache::Sync() {
@@ -506,7 +495,7 @@ void CCoinsViewCache::Reset() noexcept {
     cacheCoins.clear();
     cachedCoinsUsage = 0;
     m_dirty_count = 0;
-    m_min_expiration_height = lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS;
+    m_min_expiration_height = 0;
     SetBestBlock(BlockHash{uint256::ZERO});
 }
 

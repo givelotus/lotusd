@@ -1336,7 +1336,7 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
     const uint256 ov_merkle =
         ComputeV2TxRootFromSubtreeA(*block.vtx[0], spec.GetSubtreeARoot());
     const uint256 ov_state = ComputeV2StateRootFromOverlay(
-        *block.vtx[0], spec, block.nBits, nextHeight, nextMtp, false);
+        *block.vtx[0], spec, block.nBits);
     const auto t_ov1 = SteadyClock::now();
     const double overlay_roots_ms = Ticks<MillisecondsDouble>(t_ov1 - t_ov0);
 

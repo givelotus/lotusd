@@ -49,6 +49,7 @@
 #include <validationinterface.h>
 #include <warnings.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -2330,6 +2331,7 @@ static RPCHelpMan getblockstats() {
             Amount total_out = Amount::zero();
             Amount totalfee = Amount::zero();
             int64_t inputs = 0;
+            int64_t spent_coins = 0;
             int64_t maxtxsize = 0;
             int64_t mintxsize = blockMaxSize;
             int64_t outputs = 0;
@@ -2357,6 +2359,10 @@ static RPCHelpMan getblockstats() {
 
                 // Don't count coinbase's fake input
                 inputs += tx->vin.size();
+                // Nor a token mint input, which spends no coin.
+                spent_coins += std::count_if(
+                    tx->vin.begin(), tx->vin.end(),
+                    [](const CTxIn &in) { return in.nFlags != 3; });
                 // Don't count coinbase reward
                 total_out += tx_total_out;
 
@@ -2374,8 +2380,14 @@ static RPCHelpMan getblockstats() {
                 if (loop_inputs) {
                     Amount tx_total_in = Amount::zero();
                     const auto &txundo = blockUndo.vtxundo.at(i - 1);
-                    for (const Coin &coin : txundo.vprevout) {
-                        const CTxOut &prevoutput = coin.GetTxOut();
+                    for (size_t j = 0; j < txundo.vprevout.size(); ++j) {
+                        // A token mint input spends no coin; its undo record
+                        // is a placeholder that leaves the UTXO set as is.
+                        if (tx->vin[j].nFlags == 3) {
+                            continue;
+                        }
+                        const CTxOut &prevoutput =
+                            txundo.vprevout[j].GetTxOut();
 
                         tx_total_in += prevoutput.nValue;
                         utxo_size_inc -=
@@ -2454,7 +2466,7 @@ static RPCHelpMan getblockstats() {
             ret_all.pushKV("total_size", total_size);
             ret_all.pushKV("totalfee", totalfee);
             ret_all.pushKV("txs", (int64_t)block.vtx.size());
-            ret_all.pushKV("utxo_increase", outputs - inputs);
+            ret_all.pushKV("utxo_increase", outputs - spent_coins);
             ret_all.pushKV("utxo_size_inc", utxo_size_inc);
 
             if (do_all) {
