@@ -37,7 +37,7 @@ namespace node {
 static const bool DEFAULT_PRINTPRIORITY = false;
 /**
  * Default version of the coinbase transactions this node builds. 1 and 2 are
- * legacy coinbases, valid only where Consensus::Params::allowLegacyCoinbase
+ * legacy coinbases, valid only where Consensus::Params::allowLegacyTransactions
  * (regtest); -coinbaseversion selects one there.
  */
 static constexpr uint32_t DEFAULT_COINBASE_VERSION = 7;
