@@ -459,28 +459,6 @@ ZipSmtFromDepth4(unsigned depth, unsigned prefix,
     return branch;
 }
 
-struct ExpiredLeafCandidate {
-    uint64_t expiration_height;
-    Hash key;
-    Coin coin;
-};
-
-void CollectExpiredSmtAt(const std::shared_ptr<const SmtNode> &node,
-                         uint64_t block_height,
-                         std::vector<ExpiredLeafCandidate> &out) {
-    if (!node || node->min_expiration_height > block_height) {
-        return;
-    }
-    if (node->IsLeaf()) {
-        if (node->coin && IsUtxoExpired(*node->coin, block_height)) {
-            out.push_back({ComputeUtxoExpirationHeight(*node->coin), node->key,
-                           *node->coin});
-        }
-        return;
-    }
-    CollectExpiredSmtAt(node->child[0], block_height, out);
-    CollectExpiredSmtAt(node->child[1], block_height, out);
-}
 
 } // namespace
 
@@ -622,48 +600,6 @@ std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
 
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root) {
     return root ? root->digest : EmptyUtxoRoot();
-}
-
-std::vector<Coin> SmtCollectExpired(
-    const std::shared_ptr<const SmtNode> &root, uint64_t block_height,
-    size_t max_sweeps) {
-    if (!root || max_sweeps == 0 ||
-        root->min_expiration_height > block_height) {
-        return {};
-    }
-    std::vector<ExpiredLeafCandidate> candidates;
-    CollectExpiredSmtAt(root, block_height, candidates);
-    std::sort(candidates.begin(), candidates.end(),
-              [](const ExpiredLeafCandidate &a, const ExpiredLeafCandidate &b) {
-                  if (a.expiration_height != b.expiration_height) {
-                      return a.expiration_height < b.expiration_height;
-                  }
-                  return a.key < b.key;
-              });
-    const size_t count = std::min(candidates.size(), max_sweeps);
-    std::vector<Coin> out;
-    out.reserve(count);
-    for (size_t i = 0; i < count; ++i) {
-        out.push_back(std::move(candidates[i].coin));
-    }
-    return out;
-}
-
-ExpirySweepResult SmtSweepExpired(
-    std::shared_ptr<const SmtNode> &root, uint64_t block_height,
-    uint64_t total_block_fees_atoms, size_t max_sweeps) {
-    ExpirySweepResult res{};
-    res.swept_coins = SmtCollectExpired(root, block_height, max_sweeps);
-    res.swept_count = res.swept_coins.size();
-    for (const Coin &coin : res.swept_coins) {
-        if (!coin.output.HasToken()) {
-            res.burned_value_atoms += coin.output.value;
-        }
-        SmtErase(root, coin.outpoint);
-    }
-    res.cleaning_crew_bounty_atoms =
-        ComputeCleaningCrewBounty(res.swept_count, total_block_fees_atoms);
-    return res;
 }
 
 Hash EmptyTxRoot() {
