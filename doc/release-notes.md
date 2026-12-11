@@ -96,3 +96,29 @@ Lotus V2:
   `-DENABLE_DBUS_NOTIFICATIONS`) and its depends packages. Passing one of
   these options now only produces CMake's unused-variable warning. Use
   `lotus-cli` or the RPC interface to operate the wallet.
+- The block size limit is a consensus rule computed from the chain. A block
+  may declare at most 4 times the median size of the previous 5,040 blocks
+  on its own chain, and never less than 32,000,000 bytes. The median is the
+  lower of the two middle sizes. The median is always over 5,040 values:
+  on a chain younger than 5,040 blocks each missing block counts as size 0,
+  so the limit cannot rise before height 2,521. A header that declares
+  more is refused before the block is fetched, with reject reason
+  `bad-blk-size` and a log line that gives the declared size and the limit.
+  The signature-check limit of a block is one check per 141 bytes of the
+  same limit.
+- `-excessiveblocksize` and `-adaptiveblocksize` are removed and make the
+  node fail at startup: the limit is not a node setting. `-blockmaxsize`
+  remains, as the largest block this node builds; without it the node builds
+  up to the limit. The `getexcessiveblock` RPC is removed, and the user agent
+  no longer carries an `EB` comment.
+- `getblockchaininfo` and `getmininginfo` report `block_size_limit` (the
+  largest size the next block may declare), `block_size_median` and
+  `block_size_window`. `getblocktemplate` reports the same limit as
+  `sizelimit`, and `sigchecklimit` follows from it. Chronik's `/status`
+  reports it as `block_size_limit` (`limit`, `median`, `window`, `height`).
+  Two metrics follow the tip: `block_size_limit_bytes` and
+  `block_size_median_bytes`.
+- A block holds at most 33,554,432 transactions (`MAX_BLOCK_TRANSACTIONS`).
+- Regtest only: `-regtestblocksizefloor` and `-regtestblocksizewindow` set
+  the floor and the window of the block size rule for tests. Every node of a
+  test network needs the same values.
