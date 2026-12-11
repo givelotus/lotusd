@@ -127,8 +127,8 @@ ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
     std::vector<lotus::v2::ChronikFullInput> fact_inputs;
     std::vector<std::vector<uint8_t>> output_wires;
     uint64_t lock = ctx.nLockTime;
-    if (ctx.nVersion != 7) {
-        auto facts = lotus::v2::MakeChronikLegacyFacts(ctx);
+    if (ctx.nVersion < 7) {
+        auto facts = lotus::v2::MakeChronikLegacyFacts(ctx, coinbase);
         fact_wire = std::move(facts.wire);
         fact_inputs = std::move(facts.inputs);
         output_wires = std::move(facts.outputs);
@@ -255,7 +255,8 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     for (size_t n = 0; n < block.vtx.size(); ++n) {
         const CTransaction &ctx = *block.vtx[n];
         out.transactions.push_back(ConvertV2NativeTx(
-            ctx, n == 0, uint32_t(n), file_num, uint32_t(data_pos)));
+            ctx, height == 0 || n == 0, uint32_t(n), file_num,
+            uint32_t(data_pos)));
         data_pos += ::GetSerializeSize(ctx);
     }
     return out;
