@@ -353,6 +353,24 @@ BOOST_AUTO_TEST_CASE(resync_forked) {
     BOOST_CHECK(dump == env.FreshDump());
 }
 
+BOOST_AUTO_TEST_CASE(resync_missing_indexed_tip_above_matching_node_tip) {
+    Env env("indexer-missing-ahead", 3);
+    env.OpenSynced()->Close();
+
+    th::FakeHost after_crash;
+    after_crash.Extend(env.host.ActiveBlock(0));
+    after_crash.Extend(env.host.ActiveBlock(1));
+    auto ix = Indexer::Open(after_crash, env.Params());
+    const BlockHash indexed_tip = env.host.ActiveBlock(2).info.hash;
+    BOOST_CHECK_EXCEPTION(
+        ix->Resync(), indexer_errors::MissingAheadBlock,
+        [&](const indexer_errors::MissingAheadBlock &e) {
+            return e.block_hash == indexed_tip;
+        });
+    BOOST_REQUIRE(Tip(*ix));
+    BOOST_CHECK(Tip(*ix)->hash == indexed_tip);
+}
+
 BOOST_AUTO_TEST_CASE(resync_unknown_indexer_tip) {
     Env env("indexer-unknown");
     std::mt19937_64 rng(5);
@@ -364,9 +382,13 @@ BOOST_AUTO_TEST_CASE(resync_unknown_indexer_tip) {
     other.Extend(other.MakeBlock(-1, {}));
     other.Extend(other.MakeBlock(0, {}));
     auto ix = Indexer::Open(other, env.Params());
-    BOOST_CHECK_EQUAL(nt::ErrorMsg([&] { ix->Resync(); }),
-                      indexer_errors::CannotRewindChronik(
-                          env.host.ActiveBlock(2).info.hash));
+    BOOST_CHECK_EXCEPTION(ix->Resync(), ChronikError,
+                          [&](const ChronikError &error) {
+        return dynamic_cast<const indexer_errors::MissingAheadBlock *>(&error) ==
+                   nullptr &&
+               error.what() == indexer_errors::CannotRewindChronik(
+                                   env.host.ActiveBlock(2).info.hash);
+    });
 }
 
 BOOST_AUTO_TEST_CASE(resync_shutdown_while_adding) {

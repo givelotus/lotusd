@@ -193,10 +193,20 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_lifecycle, TestChain100Setup) {
     ext.Resync();
     BOOST_CHECK(ext.Service()->Checkpoint() == AnchorOf(tip101));
 
-    // An unreadable env is replaced by a fresh one.
+    // A data file cut short is refused and left as it is. It is not taken
+    // for a new index and written over.
     ext.Close();
     std::filesystem::resize_file(v2_dir / "mdbx.dat", 16);
-    ext.Open(indexes, /*wipe=*/false);
+    BOOST_CHECK_EXCEPTION(
+        ext.Open(indexes, /*wipe=*/false), cn::ChronikError,
+        [](const cn::ChronikError &e) {
+            return std::string(e.what()).find("Truncated MDBX data file") !=
+                   std::string::npos;
+        });
+    BOOST_CHECK(!ext.Service());
+    BOOST_CHECK_EQUAL(std::filesystem::file_size(v2_dir / "mdbx.dat"), 16);
+    // The operator's wipe replaces it.
+    ext.Open(indexes, /*wipe=*/true);
     BOOST_CHECK(!ext.Service()->Checkpoint());
     ext.Close();
 }
