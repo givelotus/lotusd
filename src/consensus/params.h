@@ -72,11 +72,12 @@ struct Params {
      */
     bool allowNullStateRoot{false};
     /**
-     * Accept a legacy coinbase (version 1 or 2, BIP34 height in scriptSig)
-     * after genesis. Regtest only: the inherited test suite mines and spends
-     * legacy coinbases. Elsewhere every coinbase after genesis is version 7.
+     * Accept transactions of the inherited versions 1 and 2, coinbases
+     * included, after genesis. Regtest only: the inherited test suite mines
+     * and spends legacy coins. Elsewhere every transaction is version 7, so
+     * no legacy coin can exist.
      */
-    bool allowLegacyCoinbase{false};
+    bool allowLegacyTransactions{false};
     bool fPowNoRetargeting;
     int64_t nDAAHalfLife;
     int64_t nPowTargetSpacing;

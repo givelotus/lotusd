@@ -10545,7 +10545,7 @@ static bool ContextualCheckBlock(const CBlock &block,
                                      "bad-cb-height", cb_err);
             }
         } else if ((coinbase.nVersion == 1 || coinbase.nVersion == 2) &&
-                   params.allowLegacyCoinbase) {
+                   params.allowLegacyTransactions) {
             CScript expect = CScript() << nHeight;
             if (coinbase.vin[0].scriptSig.size() < expect.size() ||
                 !std::equal(expect.begin(), expect.end(),

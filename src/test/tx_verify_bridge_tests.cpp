@@ -8,6 +8,7 @@
 
 #include <chainparams.h>
 #include <coins.h>
+#include <common/args.h>
 #include <config.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
@@ -20,6 +21,7 @@
 #include <addresstype.h>
 #include <script/solver.h>
 #include <timedata.h>
+#include <util/chaintype.h>
 #include <validation.h>
 
 #include <test/util/mining.h>
@@ -195,6 +197,32 @@ BOOST_AUTO_TEST_CASE(legacy_tx_has_the_v2_caps) {
 }
 
 // A9: a legacy coinbase starts its scriptSig with the BIP34 height.
+// Only version 7 is a transaction on mainnet and testnet. Regtest also takes
+// the inherited versions 1 and 2, for the inherited tests.
+BOOST_AUTO_TEST_CASE(only_regtest_accepts_legacy_versions) {
+    const CMutableTransaction legacy =
+        LegacySpend(COutPoint(m_coinbase_txns[0]->GetId(), 0), COIN);
+    for (const ChainType type :
+         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
+        const auto params = CreateChainParams(ArgsManager{}, type);
+        const bool legacy_allowed = type == ChainType::REGTEST;
+        BOOST_CHECK_EQUAL(params->GetConsensus().allowLegacyTransactions,
+                          legacy_allowed);
+        for (const int32_t version : {1, 2}) {
+            CMutableTransaction mtx = legacy;
+            mtx.nVersion = version;
+            TxValidationState state;
+            BOOST_CHECK_EQUAL(
+                ContextualCheckTransaction(params->GetConsensus(),
+                                           CTransaction(mtx), state, 200, 0),
+                legacy_allowed);
+            if (!legacy_allowed) {
+                BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-version");
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(legacy_coinbase_bip34_height) {
     CBlock block =
         CreateBlock({}, kOpTrue, m_node.chainman->ActiveChainstate());
