@@ -18,7 +18,12 @@
 
 #include <boost/test/unit_test.hpp>
 
-BOOST_AUTO_TEST_SUITE(blockfilter_tests)
+// The fixture blocks' hashes, which key their filters, are regtest's.
+struct BlockFilterTestingSetup : public BasicTestingSetup {
+    BlockFilterTestingSetup() : BasicTestingSetup(ChainType::REGTEST) {}
+};
+
+BOOST_FIXTURE_TEST_SUITE(blockfilter_tests, BlockFilterTestingSetup)
 
 BOOST_AUTO_TEST_CASE(gcsfilter_test) {
     GCSFilter::ElementSet included_elements, excluded_elements;
