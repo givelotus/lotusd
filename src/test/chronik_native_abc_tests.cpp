@@ -380,6 +380,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                                               &chainman.ActiveChainstate());
     mineBlocks(100);
 
+    // The coinbase's value, in atoms.
     const int64_t coins_sats = coinsBlock.vtx[0]->vout[0].nValue / SATOSHI;
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx1;
