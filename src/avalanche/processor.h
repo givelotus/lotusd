@@ -237,9 +237,9 @@ class Processor final : public NetEventsInterface {
     /**
      * Quorum management.
      */
-    uint32_t minQuorumScore;
+    uint64_t minQuorumScore;
     size_t minQuorumNodes{AVALANCHE_DEFAULT_MIN_QUORUM_NODES};
-    uint64_t minQuorumSupplyPermille{AVALANCHE_DEFAULT_MIN_QUORUM_SUPPLY_PERMILLE};
+    uint64_t minQuorumSupplyPermille;
     double minQuorumConnectedScoreRatio;
     mutable std::atomic<bool> quorumIsEstablished{false};
     std::atomic<bool> m_canShareLocalProof{false};
@@ -388,7 +388,7 @@ private:
     Processor(Config avaconfig, interfaces::Chain &chain, CConnman *connmanIn,
               ChainstateManager &chainman, CTxMemPool *mempoolIn,
               CScheduler &scheduler, std::unique_ptr<PeerData> peerDataIn,
-              CKey sessionKeyIn, uint32_t minQuorumTotalScoreIn,
+              CKey sessionKeyIn, uint64_t minQuorumTotalScoreIn,
               double minQuorumConnectedScoreRatioIn,
               int64_t minAvaproofsNodeCountIn, size_t minQuorumNodesIn,
               uint64_t minQuorumSupplyPermilleIn, uint32_t staleVoteThresholdIn,
@@ -491,8 +491,8 @@ public:
     bool isQuorumLatched() const;
     struct QuorumFigures {
         size_t nodeCount;
-        uint32_t totalScore;
-        uint32_t connectedScore;
+        uint64_t totalScore;
+        uint64_t connectedScore;
     };
     /** Quorum figures, read without a lock (for metrics) */
     QuorumFigures getQuorumFigures() const;
