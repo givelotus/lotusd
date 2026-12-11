@@ -188,7 +188,7 @@ UniValue blockToJSON(BlockManager &blockman, const CBlock &block,
                      TxVerbosity verbosity) {
     UniValue result = blockheaderToJSON(tip, blockindex);
 
-    result.pushKV("size", (int)::GetSerializeSize(block));
+    result.pushKV("size", uint64_t{::GetSerializeSize(block)});
     UniValue txs(UniValue::VARR);
     switch (verbosity) {
         case TxVerbosity::SHOW_TXID:
@@ -1450,6 +1450,18 @@ RPCHelpMan getblockchaininfo() {
                  "The block time expressed in " + UNIX_EPOCH_TIME},
                 {RPCResult::Type::NUM_TIME, "mediantime",
                  "The median block time expressed in " + UNIX_EPOCH_TIME},
+                {RPCResult::Type::NUM, "block_size_limit",
+                 "The largest size, in bytes, the next block may declare. "
+                 "Every node enforces it: it is 4 times block_size_median, "
+                 "and never below 32000000"},
+                {RPCResult::Type::NUM, "block_size_median",
+                 "The median, in bytes, of the 5040 sizes the limit is "
+                 "computed from: those of the last 5040 blocks, with 0 for "
+                 "each one a chain younger than 5040 blocks lacks (the "
+                 "lower of the two middle sizes)"},
+                {RPCResult::Type::NUM, "block_size_window",
+                 "How many of those 5040 sizes are sizes of blocks: 5040, "
+                 "or the chain's length while it is shorter"},
                 {RPCResult::Type::NUM, "verificationprogress",
                  "estimate of verification progress [0..1]"},
                 {RPCResult::Type::BOOL, "initialblockdownload",
@@ -1509,6 +1521,10 @@ RPCHelpMan getblockchaininfo() {
             obj.pushKV("difficulty", snap.difficulty);
             obj.pushKV("time", snap.time);
             obj.pushKV("mediantime", snap.mediantime);
+            obj.pushKV("block_size_limit", snap.next_block_size_limit.limit);
+            obj.pushKV("block_size_median", snap.next_block_size_limit.median);
+            obj.pushKV("block_size_window",
+                       snap.next_block_size_limit.window_blocks);
             obj.pushKV("verificationprogress", snap.verification_progress);
             obj.pushKV("initialblockdownload", snap.initial_block_download);
             obj.pushKV("chainwork", snap.chainwork.GetHex());
@@ -2322,7 +2338,8 @@ static RPCHelpMan getblockstats() {
                 SetHasKeys(stats, "total_size", "avgtxsize", "mintxsize",
                            "maxtxsize");
 
-            const int64_t blockMaxSize = config.GetMaxBlockSize();
+            // Larger than any transaction: no minimum seen yet.
+            const int64_t blockMaxSize = std::numeric_limits<int64_t>::max();
             Amount maxfee = Amount::zero();
             Amount maxfeerate = Amount::zero();
             Amount minfee = MAX_MONEY;

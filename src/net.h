@@ -2100,7 +2100,6 @@ private:
     friend struct ConnmanTestMsg;
 };
 
-std::string getSubVersionEB(uint64_t MaxBlockSize);
 std::string userAgent(const Config &config);
 
 /** Dump binary message to file, with timestamp */

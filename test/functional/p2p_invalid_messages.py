@@ -328,7 +328,7 @@ class InvalidMessagesTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
-            + [f"-excessiveblocksize={block_size}", f"-blockmaxsize={block_size}"],
+            + [f"-regtestblocksizefloor={block_size}", f"-blockmaxsize={block_size}"],
         )
 
         self.test_not_oversized_msg(msg_type, MAX_PROTOCOL_MESSAGE_LENGTH - 1)
@@ -390,7 +390,7 @@ class InvalidMessagesTest(BitcoinTestFramework):
 
         # The block size settings don't move the bound.
         size = 4 * DEFAULT_MAX_BLOCK_SIZE
-        self.restart_node(0, extra_args=self.extra_args[0] + [f"-excessiveblocksize={size}"])
+        self.restart_node(0, extra_args=self.extra_args[0] + [f"-regtestblocksizefloor={size}"])
         test_oversized_block_msg(MAX_PROTOCOL_MESSAGE_LENGTH + 1)
         self.test_not_oversized_msg(b"block", MAX_PROTOCOL_MESSAGE_LENGTH)
         self.restart_node(0, extra_args=self.extra_args[0])

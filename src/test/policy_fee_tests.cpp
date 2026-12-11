@@ -728,42 +728,4 @@ BOOST_AUTO_TEST_CASE(adaptive_ancestry_size_survives_pruned_index_roundtrip) {
     BOOST_CHECK_THROW(future >> legacy_loaded, std::ios_base::failure);
 }
 
-BOOST_AUTO_TEST_CASE(adaptive_policy_native_capacity_hook) {
-    GlobalConfig config;
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    controller.Reset(0);
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-    controller.RecordConnectedBlock(64'000'000, 1000);
-    BOOST_CHECK_GT(controller.GetAdaptiveMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-    // This is a V2-only consensus/config hook. The shared eCash owner tests
-    // the opposite invariant: local adaptive policy never expands ABC validity.
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), controller.GetAdaptiveMaxBlockSize());
-    controller.Reset(0);
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-}
-
-BOOST_AUTO_TEST_CASE(native_validity_ignores_the_node_block_bound) {
-    GlobalConfig config;
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    controller.Reset(0);
-    // G capacity follows connected block history, not a synthetic backlog.
-    controller.RecordConnectedBlock(64'000'000, 1000);
-    BOOST_CHECK_GT(controller.GetAdaptiveMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), controller.GetAdaptiveMaxBlockSize());
-    // Lotus V2 has no block size limit (constants audit X1): neither the
-    // adaptive size nor an explicit node bound makes a header claiming a
-    // larger block invalid. This block has no transactions, so it fails, but
-    // not on its size.
-    CBlock block;
-    block.nHeaderVersion = lotus::v2::kHeaderVersion;
-    block.nBits = 0x207fffff;
-    block.nSize = DEFAULT_MAX_BLOCK_SIZE + 1;
-    BlockValidationState state;
-    const BlockValidationOptions options(DEFAULT_MAX_BLOCK_SIZE, false, false);
-    BOOST_CHECK(!CheckBlock(block, state, config.GetChainParams().GetConsensus(), options));
-    BOOST_CHECK_NE(state.GetRejectReason(), "bad-blk-size");
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-cb-missing");
-    controller.Reset(0);
-}
-
 BOOST_AUTO_TEST_SUITE_END()

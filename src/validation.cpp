@@ -131,9 +131,13 @@ GlobalMutex g_best_block_mutex;
 std::condition_variable g_best_block_cv;
 const CBlockIndex *g_best_block;
 
-BlockValidationOptions::BlockValidationOptions(const Config &config)
-    : excessiveBlockSize(config.GetMaxBlockSize()), checkPoW(true),
-      checkMerkleRoot(true) {}
+/** The signature checks a block may do under a block size limit, as the
+ * limiter counts them. */
+static int64_t MaxBlockSigChecks(uint64_t block_size_limit) {
+    return int64_t(std::min<uint64_t>(
+        GetMaxBlockSigChecksCount(block_size_limit),
+        uint64_t(std::numeric_limits<int64_t>::max())));
+}
 
 const CBlockIndex *
 Chainstate::FindForkInGlobalIndex(const CBlockLocator &locator) const {
@@ -5264,9 +5268,9 @@ bool Chainstate::PeelFastSyncBlock(
             GetNextBlockScriptFlags(parent_index, m_chainman);
         const bool fEnforceSigCheck =
             (script_flags & SCRIPT_ENFORCE_SIGCHECKS) != 0;
-        // No block-level signature-check limit in V2, as in ConnectBlock.
-        CheckInputsLimiter sigchecks_block_limiter(
-            std::numeric_limits<int64_t>::max());
+        // The same budget as ConnectBlock.
+        CheckInputsLimiter sigchecks_block_limiter(MaxBlockSigChecks(
+            m_blockman.NextBlockSizeLimit(parent_index).limit));
 
         CBlockUndo blockundo;
         if (!block.vtx.empty()) {
@@ -6804,12 +6808,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     int nInputs = 0;
 
-    // Lotus V2 has no block-level signature-check limit. The inherited one was
-    // derived from the node's -excessiveblocksize setting, so it was
-    // node-local; signature checks are priced by the transaction cost and the
-    // fee-burn floor instead (P05). The per-transaction limit still applies.
-    CheckInputsLimiter nSigChecksBlockLimiter(
-        std::numeric_limits<int64_t>::max());
+    // A block may do one signature check for every 141 bytes of the block
+    // size limit that applies to it, whatever its own size. The limit comes
+    // from the block's own earlier blocks, so every node computes the same
+    // budget. The per-block script budget hangs here too: it is 2 cost
+    // units for each byte of this same limit.
+    CheckInputsLimiter nSigChecksBlockLimiter(MaxBlockSigChecks(
+        m_blockman.NextBlockSizeLimit(pindex->pprev).limit));
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
     nSigChecksTxLimiters.resize(block.vtx.size() - 1);
@@ -8004,6 +8009,8 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
     // New best block
     if (m_mempool) {
         m_mempool->AddTransactionsUpdated(1);
+        m_mempool->SetBlockSizeLimit(
+            m_blockman.NextBlockSizeLimit(pindexNew).limit);
     }
 
     {
@@ -8011,7 +8018,10 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
         g_best_block = pindexNew;
         g_best_block_cv.notify_all();
     }
-    node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime());
+    const lotus::v2::BlockSizeLimitInfo next_size_limit{
+        m_blockman.NextBlockSizeLimit(pindexNew)};
+    node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime(),
+                        next_size_limit.limit, next_size_limit.median);
 
     node::PublishChainTipSnapshot(m_chainman, m_mempool);
     GetRPCBlockChangeWaiter().NotifyAll();
@@ -10133,9 +10143,9 @@ static bool CheckBlockHeader(const CBlockHeader &block,
                              "bad-blk-version", "block version must be 2");
     }
 
-    // Lotus V2 has no block size limit (C25, P04): the transaction cost and
-    // the fee-burn floor price size. A node-local size setting must never make
-    // a block invalid, since nodes with different settings would split.
+    // The size the header declares is checked against the block size limit
+    // in ContextualCheckBlockHeader: the limit depends on the earlier blocks
+    // of the header's own chain.
 
     return true;
 }
@@ -10450,6 +10460,27 @@ static bool ContextualCheckBlockHeader(
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE,
                              "time-too-new",
                              "block timestamp too far in the future");
+    }
+
+    // The block size rule. The header declares the block's size and
+    // CheckBlock requires the block to have exactly that size, so a block
+    // over the limit is refused here, before any of it is fetched.
+    const lotus::v2::BlockSizeLimitInfo size_limit{
+        blockman.NextBlockSizeLimit(pindexPrev)};
+    if (block.GetSize() > size_limit.limit) {
+        const Consensus::BlockSizeLimitParams &rule{
+            params.GetConsensus().blockSizeLimit};
+        LogPrintf("Refused header %s at height %d: it declares a block of %u "
+                  "bytes and the block size limit at that height is %u bytes "
+                  "(the larger of %u and %u times the median, %u bytes, of "
+                  "the previous %u blocks)\n",
+                  block.GetHash().ToString(), nHeight, block.GetSize(),
+                  size_limit.limit, rule.floor, rule.multiplier,
+                  size_limit.median, size_limit.window_blocks);
+        return state.Invalid(
+            BlockValidationResult::BLOCK_INVALID_HEADER, "bad-blk-size",
+            strprintf("declared size %u is over the block size limit %u",
+                      block.GetSize(), size_limit.limit));
     }
 
     return true;

@@ -7,7 +7,8 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/consensus.h>
-#include <lotus_v2/fee_hysteresis.h>
+#include <chainparams.h>
+#include <consensus/params.h>
 #include <policy/policy.h>
 #include <util/moneystr.h>
 
@@ -16,17 +17,25 @@
 namespace node {
 
 BlockFitter::Options::Options()
-    : nExcessiveBlockSize(DEFAULT_MAX_BLOCK_SIZE),
-      nMaxGeneratedBlockSize(DEFAULT_MAX_GENERATED_BLOCK_SIZE),
+    : nBlockSizeLimit(Consensus::BlockSizeLimitParams{}.floor),
       blockMinFeeRate(DEFAULT_BLOCK_MIN_TX_FEE_PER_KB) {}
 
-BlockFitter::BlockFitter(const Options &options) {
+BlockFitter::BlockFitter(const Options &options)
+    : m_configured_max_generated_block_size{options.nMaxGeneratedBlockSize} {
     blockMinFeeRate = options.blockMinFeeRate;
-    // Limit size to between COINBASE_RESERVED_SIZE and
-    // options.nExcessiveBlockSize - COINBASE_RESERVED_SIZE for sanity:
+    setBlockSizeLimit(options.nBlockSizeLimit);
+    resetBlock();
+}
+
+void BlockFitter::setBlockSizeLimit(uint64_t block_size_limit) {
+    // Between COINBASE_RESERVED_SIZE and the limit less
+    // COINBASE_RESERVED_SIZE, for sanity.
+    const uint64_t most{
+        std::max(block_size_limit, 2 * COINBASE_RESERVED_SIZE) -
+        COINBASE_RESERVED_SIZE};
     nMaxGeneratedBlockSize =
-        std::clamp(options.nMaxGeneratedBlockSize, COINBASE_RESERVED_SIZE,
-                   options.nExcessiveBlockSize - COINBASE_RESERVED_SIZE);
+        std::clamp(m_configured_max_generated_block_size.value_or(most),
+                   COINBASE_RESERVED_SIZE, most);
     // Calculate the max consensus sigchecks for this block.
     // Allow the full amount of signature check operations in lieu of a separate
     // config option. (We are mining relayed transactions with validity cached
@@ -34,26 +43,16 @@ BlockFitter::BlockFitter(const Options &options) {
     // how many sigchecks it contains.)
     nMaxGeneratedBlockSigChecks =
         GetMaxBlockSigChecksCount(nMaxGeneratedBlockSize);
-
-    resetBlock();
 }
 
 void ApplyArgsManOptions(const ArgsManager &args, const Config &config,
                          BlockFitter::Options &options) {
-    // Block resource limits
-    // If -blockmaxsize is not given, limit to adaptive max generated block size
-    // If only one is given, only restrict the specified resource.
-    // If both are given, restrict both.
-    options.nExcessiveBlockSize = config.GetMaxBlockSize();
-
-    if (gArgs.IsArgSet("-blockmaxsize")) {
-        options.nMaxGeneratedBlockSize =
-            gArgs.GetIntArg("-blockmaxsize", DEFAULT_MAX_GENERATED_BLOCK_SIZE);
-    } else if (gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        options.nMaxGeneratedBlockSize = std::max(
-            DEFAULT_MAX_GENERATED_BLOCK_SIZE,
-            lotus::v2::GetGlobalFeeHysteresisController()
-                .GetAdaptiveMaxGeneratedBlockSize());
+    // A block is built up to the block size limit unless -blockmaxsize
+    // asks for less.
+    options.nBlockSizeLimit =
+        config.GetChainParams().GetConsensus().blockSizeLimit.floor;
+    if (const auto max_size{args.GetIntArg("-blockmaxsize")}) {
+        options.nMaxGeneratedBlockSize = uint64_t(std::max<int64_t>(*max_size, 0));
     }
 
     Amount n = Amount::zero();

@@ -20,6 +20,7 @@
 #include <kernel/blockmanager_opts.h>
 #include <kernel/chain.h>
 #include <kernel/cs_main.h>
+#include <lotus_v2/block_size_limit.h>
 #include <protocol.h>
 #include <support/allocators/chunked_slab.h>
 #include <streams.h>
@@ -271,6 +272,9 @@ private:
 
     const kernel::BlockManagerOpts m_opts;
 
+    //! Reads m_block_index entries, which live as long as this object.
+    mutable lotus::v2::BlockSizeLimitCache m_block_size_limit;
+
     mutable Mutex m_unlink_callbacks_mutex;
     std::map<uint64_t, std::function<void(const std::set<int> &)>>
         m_unlink_callbacks GUARDED_BY(m_unlink_callbacks_mutex);
@@ -302,6 +306,7 @@ public:
 
     explicit BlockManager(const util::SignalInterrupt &interrupt, Options opts)
         : m_prune_mode{opts.prune_target > 0}, m_opts{std::move(opts)},
+          m_block_size_limit{m_opts.chainparams.GetConsensus().blockSizeLimit},
           m_interrupt{interrupt} {};
     ~BlockManager();
 
@@ -317,6 +322,19 @@ public:
     std::atomic_bool m_blockfiles_indexed{true};
 
     BlockMap m_block_index GUARDED_BY(cs_main);
+
+    /**
+     * The block size rule: the largest size the block that follows
+     * pindexPrev may declare, with the median and window it comes from.
+     * Every user of a block size limit asks here: the header check, the
+     * signature-check budget, the block template, the RPCs, metrics and
+     * Chronik. pindexPrev is the block's own parent, whatever the active
+     * tip is; nullptr asks for the genesis block.
+     */
+    lotus::v2::BlockSizeLimitInfo
+    NextBlockSizeLimit(const CBlockIndex *pindexPrev) const {
+        return m_block_size_limit.Next(pindexPrev);
+    }
 
     struct PruneHeightCache {
         BlockHash tip;

@@ -74,6 +74,10 @@ class BlockNotFoundTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
+        # The headers here declare sizes around 4 GiB. The block size limit
+        # of a real chain reaches that only after weeks of large blocks, so
+        # the test chain starts with a floor above it.
+        self.extra_args = [["-regtestblocksizefloor=8589934592"]]
 
     def make_block(self, prev_hash, height, block_time, size=None, txlist=None):
         block = create_block(

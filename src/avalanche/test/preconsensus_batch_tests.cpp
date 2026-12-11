@@ -254,7 +254,7 @@ BOOST_FIXTURE_TEST_CASE(work_unparking_preserves_finalized_ancestry,
     for (int i = 0; i < 3; ++i) {
         CBlock block = CreateBlock({}, CScript() << OP_TRUE, chainstate);
         block.hashPrevBlock = parent->GetBlockHash();
-        createCoinbaseAndMerkleRoot(&block, parent, config.GetMaxBlockSize());
+        createCoinbaseAndMerkleRoot(&block, parent);
         block.nNonce = 0;
         while (!CheckProofOfWork(block.GetHash(), block.nBits,
                                 config.GetChainParams().GetConsensus())) ++block.nNonce;
@@ -354,7 +354,7 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
         BOOST_REQUIRE(otherIndex);
         CBlock descendant = f.CreateBlock({}, CScript() << OP_TRUE, chainstate);
         descendant.hashPrevBlock = other.GetHash();
-        createCoinbaseAndMerkleRoot(&descendant, otherIndex, config.GetMaxBlockSize());
+        createCoinbaseAndMerkleRoot(&descendant, otherIndex);
         descendant.nNonce = 0;
         while (!CheckProofOfWork(descendant.GetHash(), descendant.nBits,
                                 config.GetChainParams().GetConsensus())) ++descendant.nNonce;
@@ -823,7 +823,7 @@ BOOST_FIXTURE_TEST_CASE(
         BOOST_REQUIRE(parkedIndex);
         CBlock child = CreateBlock({}, CScript() << OP_TRUE, active_chainstate);
         child.hashPrevBlock = block.GetHash();
-        createCoinbaseAndMerkleRoot(&child, parkedIndex, config.GetMaxBlockSize());
+        createCoinbaseAndMerkleRoot(&child, parkedIndex);
         child.nNonce = 0;
         while (!CheckProofOfWork(child.GetHash(), child.nBits,
                                 config.GetChainParams().GetConsensus())) ++child.nNonce;
