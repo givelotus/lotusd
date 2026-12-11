@@ -646,6 +646,16 @@ public:
         return totalTxSize;
     }
 
+    /**
+     * The block size limit of the next block (the block size rule): the
+     * finalized transactions are kept to what one such block can hold.
+     * Validation sets it when the tip changes.
+     */
+    void SetBlockSizeLimit(uint64_t block_size_limit) {
+        LOCK(cs);
+        m_finalizedTxsFitter.setBlockSizeLimit(block_size_limit);
+    }
+
     uint64_t GetFinalizedTxCount() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
         AssertLockHeld(cs);
         return m_finalizedTxsFitter.nBlockTx;
