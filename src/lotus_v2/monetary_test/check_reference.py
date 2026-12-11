@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
 from lotus_v2_reference.block import empty_utxo_root, state_root  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
     FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, moving_tail, next_reference,
-    indexed_fee_rate, relay_fee, subsidy_index)
+    indexed_dust_limit, indexed_fee_rate, indexed_rent_per_block, relay_fee, subsidy_index)
 
 U256 = (1 << 256) - 1
 XPI = 10**6
@@ -198,7 +198,7 @@ print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} ac
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
-assert shared["schema"] == "lotus/fee-vectors/3", shared["schema"]
+assert shared["schema"] == "lotus/fee-vectors/5", shared["schema"]
 vp = shared["profile"]
 VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=vp["tx_knee_shift"], ema_shift=vp["ema_shift"],
              ema_min=int(vp["ema_min"]), linear_shift=vp["linear_shift"], quad_shift=vp["quad_shift"],
@@ -217,13 +217,15 @@ def args(p):
     return (p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, p.fee_index_tail)
 
 
-def quote_line(p, tip, anchor, reference, cost, tokens):
-    """The relay fee of one transaction: the rate at `tip` and the fee owed."""
+def quote_line(p, tip, cost, tokens):
+    """The relay fee of one transaction: the rate at `tip` and the fee owed,
+    then the dust limit and the rent per block read from the same state."""
     def run():
-        rate = indexed_fee_rate(p, tip, anchor, reference)
-        return f"{rate} {relay_fee(p, cost, rate, tokens)}"
+        rate = indexed_fee_rate(p, tip)
+        return (f"{rate} {relay_fee(p, cost, rate, tokens)} "
+                f"{indexed_dust_limit(p, tip)} {indexed_rent_per_block(p, tip)}")
     want = attempt(run)
-    add(("quote", *args(p), tip.to_bytes().hex(), anchor, reference, cost, tokens), want)
+    add(("quote", *args(p), tip.to_bytes().hex(), cost, tokens), want)
     return want
 
 
@@ -258,10 +260,9 @@ for vector in shared["vectors"]:
     assert cu_state.ema_block_cost == ema, vector["name"]
     # Relay policy: the committed vector, the reference function and the node agree.
     profile = PROFILES[vector["network"]]
-    quoted = quote_line(profile, cu_state, int(inputs["relay_index_anchor"]),
-                        int(inputs["relay_reference_subsidy"]),
-                        cost["transaction_cost_cu"], vector["token_outputs"])
-    assert quoted == f'{vector["rate_per_kcu"]} {vector["relay_fee_atoms"]}', vector["name"]
+    quoted = quote_line(profile, cu_state, cost["transaction_cost_cu"], vector["token_outputs"])
+    assert quoted.split()[:2] == [vector["rate_per_kcu"], vector["relay_fee_atoms"]], vector["name"]
+    assert quoted.split()[2:] == [inputs["dust_limit_atoms"], inputs["rent_per_block_q32"]], vector["name"]
     if profile != VP:  # the block rows below are on the mainnet constants
         continue
     # Consensus: the block holding the transaction alone. Its coinbase claims
@@ -355,11 +356,10 @@ for _ in range(1500):
     block_line(p, parent, rng.randrange(1, 1 << rng.choice((8, 51, 128))), enforce, account,
                payout, rng.randrange(0, 2) * rng.randrange(0, payout + 1),
                rng.randrange(60, 400), rng.randrange(1, 12), txs)
-    # A relay quote on each state, at an anchor of any width.
+    # A relay quote on each state.
     for tip in (parent, other):
-        quote_line(p, tip, rng.randrange(0, 1 << rng.choice((1, 17, 51, 100, 128, 130))),
-                   rng.randrange(0, 1 << rng.choice((1, 33, 44, 64))),
-                   rng.randrange(0, 1 << rng.choice((12, 18, 30, 36, 64))), rng.randrange(0, 4))
+        quote_line(p, tip, rng.randrange(0, 1 << rng.choice((12, 18, 30, 36, 64))),
+                   rng.randrange(0, 4))
 
 result = subprocess.run([sys.argv[1], "--fee-vectors"], input="\n".join(rows) + "\n",
                         text=True, capture_output=True, check=True)
