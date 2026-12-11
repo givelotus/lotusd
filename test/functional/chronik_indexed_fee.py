@@ -27,8 +27,9 @@ from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
 ATOMS = 10**6  # atoms per XPI
-# Cost of a payment from one keyhash coin to a recipient and change.
-STANDARD_PAYMENT_COST = 1537
+# Cost of a payment from one keyhash coin to a recipient and change: 287 bytes
+# at 2 each and 256 for its script, 830, plus the quadratic term of 2.
+STANDARD_PAYMENT_COST = 832
 
 
 class ChronikIndexedFeeTest(BitcoinTestFramework):
@@ -74,7 +75,7 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         rate = self.published_rate()
         self.log.info(f"Chronik publishes {rate} atoms per 1,000 cost units")
         # At launch the index is one, less the little the bootstrap has decayed.
-        assert 7_990 <= rate <= 8_000
+        assert 14_780 <= rate <= 14_800
 
         def spend(utxo, paying):
             # The wallet reads a fee of zero as "use the fee rate".
