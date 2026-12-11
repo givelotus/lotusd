@@ -9,9 +9,11 @@
 #include <consensus/consensus.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <policy/policy.h>
+#include <primitives/block.h>
 #include <util/moneystr.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace node {
 
@@ -34,6 +36,9 @@ BlockFitter::BlockFitter(const Options &options) {
     // how many sigchecks it contains.)
     nMaxGeneratedBlockSigChecks =
         GetMaxBlockSigChecksCount(nMaxGeneratedBlockSize);
+    // The script cost budget follows the same size.
+    nMaxGeneratedBlockScriptCost =
+        GetMaxBlockScriptCost(nMaxGeneratedBlockSize);
 
     resetBlock();
 }
@@ -76,33 +81,49 @@ void BlockFitter::resetBlock() {
     // Reserve space for coinbase tx.
     nBlockSize = COINBASE_RESERVED_SIZE;
     nBlockSigChecks = COINBASE_RESERVED_SIGCHECKS;
+    // A coinbase reveals no script.
+    nBlockScriptCost = 0;
 
     // These counters do not include coinbase tx.
     nBlockTx = 0;
     nFees = Amount::zero();
 }
 
-void BlockFitter::addTx(size_t txSize, int64_t txSigChecks, Amount txFee) {
+uint64_t BlockFitter::ScriptCost(const CTransaction &tx) {
+    return V2TransactionScriptCost(tx).value_or(
+        std::numeric_limits<uint64_t>::max());
+}
+
+void BlockFitter::addTx(size_t txSize, int64_t txSigChecks,
+                        uint64_t txScriptCost, Amount txFee) {
     nBlockSize += txSize;
     ++nBlockTx;
     nBlockSigChecks += txSigChecks;
+    nBlockScriptCost += txScriptCost;
     nFees += txFee;
 }
 
 void BlockFitter::removeTxUnchecked(size_t txSize, int64_t txSigChecks,
-                                    Amount txFee) {
+                                    uint64_t txScriptCost, Amount txFee) {
     nBlockSize -= txSize;
     nBlockSigChecks -= txSigChecks;
+    nBlockScriptCost -= txScriptCost;
     nFees -= txFee;
     --nBlockTx;
 }
 
-bool BlockFitter::testTxFits(uint64_t txSize, int64_t txSigChecks) const {
+bool BlockFitter::testTxFits(uint64_t txSize, int64_t txSigChecks,
+                             uint64_t txScriptCost) const {
     if (nBlockSize + txSize >= nMaxGeneratedBlockSize) {
         return false;
     }
 
     if (nBlockSigChecks + txSigChecks >= nMaxGeneratedBlockSigChecks) {
+        return false;
+    }
+
+    if (nBlockScriptCost >= nMaxGeneratedBlockScriptCost ||
+        txScriptCost >= nMaxGeneratedBlockScriptCost - nBlockScriptCost) {
         return false;
     }
 
