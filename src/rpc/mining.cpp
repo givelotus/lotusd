@@ -970,6 +970,19 @@ static std::optional<uint32_t> ComputeNextRTTWorkRequiredFromSnapshot(
     return nextTarget.GetCompact();
 }
 
+// The treasury outputs a coinbase claiming the whole block value owes, in
+// coinbase order: the script each pays and the least it may pay.
+static UniValue TreasuryRewardsToUniv(const std::vector<CTxOut> &treasury) {
+    UniValue rewards(UniValue::VARR);
+    for (const CTxOut &out : treasury) {
+        UniValue reward(UniValue::VOBJ);
+        reward.pushKV("script", HexStr(out.scriptPubKey));
+        reward.pushKV("amount", int64_t(out.nValue / SATOSHI));
+        rewards.push_back(std::move(reward));
+    }
+    return rewards;
+}
+
 static RPCHelpMan getblocktemplate() {
     return RPCHelpMan{
         "getblocktemplate",
@@ -1227,6 +1240,27 @@ static RPCHelpMan getblocktemplate() {
                          {RPCResult::Type::STR_AMOUNT, "amount",
                           "The minimum value the staking reward output must "
                           "pay in satoshis"},
+                     }},
+                    {RPCResult::Type::ARR,
+                     "treasuryrewards",
+                     "the treasury outputs the coinbase must hold when it "
+                     "claims coinbasevalue, in coinbase order; empty when "
+                     "the block owes the treasury nothing. With the staking "
+                     "reward output these are all the outputs a miner adds "
+                     "to its own to build the coinbase. A version 7 "
+                     "coinbase pays a script through a native output whose "
+                     "single branch is the leaf of that script",
+                     {
+                         {RPCResult::Type::OBJ,
+                          "",
+                          "",
+                          {
+                              {RPCResult::Type::STR_HEX, "script",
+                               "The script the output pays, in hex"},
+                              {RPCResult::Type::NUM, "amount",
+                               "The minimum value the output must pay, in "
+                               "satoshis"},
+                          }},
                      }},
                 }},
         },
@@ -1674,6 +1708,8 @@ static RPCHelpMan getblocktemplate() {
                 }
                 result.pushKV("coinbaseaux", std::move(aux));
                 result.pushKV("coinbasetxn", std::move(coinbasetxn));
+                result.pushKV("treasuryrewards",
+                              TreasuryRewardsToUniv(shares.treasury));
                 result.pushKV("coinbasevalue",
                               int64_t(coinbasevalue / SATOSHI));
                 result.pushKV("longpollid",
@@ -1925,6 +1961,8 @@ static RPCHelpMan getblocktemplate() {
             }
             result.pushKV("coinbaseaux", std::move(aux));
             result.pushKV("coinbasetxn", std::move(coinbasetxn));
+            result.pushKV("treasuryrewards",
+                          TreasuryRewardsToUniv(shares.treasury));
             result.pushKV("coinbasevalue", int64_t(coinbasevalue / SATOSHI));
             result.pushKV("longpollid",
                           active_chain.Tip()->GetBlockHash().GetHex() +
