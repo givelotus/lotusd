@@ -44,9 +44,7 @@ static void RunCheckOnBlock(const GlobalConfig &config, const CBlock &block,
 BOOST_AUTO_TEST_CASE(blockfail) {
     SelectParams(ChainType::MAIN);
 
-    // Set max blocksize to default in case other tests left it dirty
     GlobalConfig config;
-    config.SetMaxBlockSize(DEFAULT_MAX_BLOCK_SIZE);
 
     CBlock block;
     block.nHeaderVersion = 2;
