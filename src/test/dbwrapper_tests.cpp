@@ -18,10 +18,10 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <thread>
 
 #include <memory>
 #include <optional>
-#include <thread>
 
 struct CDBWrapperTestAccess {
     static MDBX_env *Env(CDBWrapper &db) { return db.m_env; }
