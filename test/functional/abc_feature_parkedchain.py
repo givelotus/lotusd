@@ -146,19 +146,8 @@ class ParkedChainTest(BitcoinTestFramework):
         self.wait_until(lambda: parking_node.getbestblockhash() == good_tip)
         assert_equal(node.getbestblockhash(), parking_node.getbestblockhash())
 
-        # Wait for node 1 to park the chain.
-        def wait_for_parked_block(block):
-            def check_block():
-                for tip in parking_node.getchaintips():
-                    if tip["hash"] == block:
-                        assert tip["status"] != "active"
-                        return tip["status"] == "parked"
-                return False
-
-            self.wait_until(check_block)
-
-        def check_reorg_protection(depth, extra_blocks):
-            self.log.info(f"Test deep reorg parking, {depth} block deep")
+        def check_no_reorg_protection(depth):
+            self.log.info(f"Test a {depth} block deep reorg without a quorum")
 
             # Invalidate the tip on node 0, so it doesn't follow node 1.
             node.invalidateblock(node.getbestblockhash())
@@ -169,79 +158,26 @@ class ParkedChainTest(BitcoinTestFramework):
                 address=parking_node.getnewaddress(label="coinbase"),
                 sync_fun=self.no_op,
             )
+            # A deep reorg is parked only to ask an Avalanche quorum to vote
+            # on it. This node has none, so nothing can vote the block back:
+            # it is not parked, and the node follows the other chain as soon
+            # as that has more work, which is one block past a tie (generate
+            # waits for chain sync).
             self.generatetoaddress(
                 node,
                 nblocks=depth,
                 address=node.getnewaddress(label="coinbase"),
                 sync_fun=self.no_op,
             )
-            # extra block should now find themselves parked
-            for _ in range(extra_blocks):
-                self.generate(node, 1, sync_fun=self.no_op)
-                wait_for_parked_block(node.getbestblockhash())
-
-            # If we mine one more block, the node reorgs (generate also waits
-            # for chain sync).
             self.generate(node, 1)
+            for tip in parking_node.getchaintips():
+                assert tip["status"] != "parked", tip
 
-        check_reorg_protection(1, 0)
-        check_reorg_protection(2, 0)
-        check_reorg_protection(3, 1)
-        check_reorg_protection(4, 4)
-        check_reorg_protection(5, 5)
-        check_reorg_protection(6, 6)
-        check_reorg_protection(100, 100)
-
-        # try deep reorg with a log check.
-        with parking_node.assert_debug_log(["Park block"]):
-            check_reorg_protection(3, 1)
-
-        self.log.info(
-            "Accepting many blocks at once (possibly out of order) should not park if"
-            " there is no reorg."
-        )
-        # rewind one block to make a reorg that is shallow.
-        node.invalidateblock(parking_node.getbestblockhash())
-        # generate a ton of blocks at once.
-        try:
-            with parking_node.assert_debug_log(["Park block"]):
-                # Also waits for chain sync
-                self.generatetoaddress(
-                    node, nblocks=20, address=node.getnewaddress(label="coinbase")
-                )
-        except AssertionError as exc:
-            # good, we want an absence of "Park block" messages
-            assert "does not partially match the above log" in exc.args[0]
-        else:
-            raise AssertionError("Parked block when there was no deep reorg")
-
-        self.log.info("Test that unparking works when -parkdeepreorg=0")
-        # Set up parking node height = fork + 4, node height = fork + 5
-        node.invalidateblock(node.getbestblockhash())
-        self.generate(parking_node, 3, sync_fun=self.no_op)
-        self.generatetoaddress(
-            node,
-            nblocks=5,
-            address=node.getnewaddress(label="coinbase"),
-            sync_fun=self.no_op,
-        )
-        wait_for_parked_block(node.getbestblockhash())
-        # Restart the parking node without parkdeepreorg.
-        self.restart_node(1, self.extra_args[1] + ["-parkdeepreorg=0"])
-        parking_node = self.nodes[1]
-        self.connect_nodes(node.index, parking_node.index)
-        # The other chain should still be marked 'parked'.
-        wait_for_parked_block(node.getbestblockhash())
-        # Three more blocks is not enough to unpark. Even though its PoW is
-        # larger, we are still following the delayed-unparking rules.
-        self.generate(node, 3, sync_fun=self.no_op)
-        wait_for_parked_block(node.getbestblockhash())
-        # Final block pushes over the edge, and should unpark (generate also
-        # waits for chain sync).
-        self.generate(node, 1)
-
-        # Do not append tests after this point without restarting node again.
-        # Parking node is no longer parking.
+        with parking_node.assert_debug_log(
+            ["UpdateTip: new best="], unexpected_msgs=["Park block"]
+        ):
+            for depth in (1, 2, 3, 4, 5, 6, 100):
+                check_no_reorg_protection(depth)
 
 
 if __name__ == "__main__":
