@@ -70,8 +70,14 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
                              "bad-txns-undersize");
     }
 
-    // Restrict version to 1, 2, and V2 (7)
-    if (tx.nVersion != 1 && tx.nVersion != 2 && tx.nVersion != 7) {
+    // A transaction is version 7. Regtest also accepts the inherited
+    // versions 1 and 2 (allowLegacyTransactions).
+    // INHERITED-FORMAT-ONLY: the consensus version rule admits versions 1 and
+    // 2 where allowLegacyTransactions is set. The rule becomes "version 7"
+    // with no exception.
+    if (tx.nVersion != 7 &&
+        !(params.allowLegacyTransactions &&
+          (tx.nVersion == 1 || tx.nVersion == 2))) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-version");
     }
