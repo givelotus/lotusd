@@ -7,12 +7,12 @@ Test proof inventory relaying
 
 import time
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.avatools import (
     AvaP2PInterface,
     avalanche_proof_from_hex,
     gen_proof,
     get_proof_ids,
+    spend_stake_tx,
     wait_for_proof,
 )
 from test_framework.blocktools import COINBASE_MATURITY
@@ -367,22 +367,16 @@ class ProofInventoryTest(BitcoinTestFramework):
 
         # Mature the utxo then spend it
         self.generate(node, COINBASE_MATURITY, sync_fun=self.no_op)
-        utxo = proof.stakes[0].stake.utxo
-        raw_tx = node.createrawtransaction(
-            inputs=[
-                {
-                    # coinbase
-                    "txid": uint256_hex(utxo.txid),
-                    "vout": utxo.n,
-                }
-            ],
-            outputs={ADDRESS_ECREG_UNSPENDABLE: 25_000_000 - 250.00},
+        stake = proof.stakes[0].stake
+        spend = spend_stake_tx(
+            {
+                "txid": uint256_hex(stake.utxo.txid),
+                "vout": stake.utxo.n,
+                "amount": stake.amount,
+                "privatekey": node.get_deterministic_priv_key().key,
+            }
         )
-        signed_tx = node.signrawtransactionwithkey(
-            hexstring=raw_tx,
-            privkeys=[node.get_deterministic_priv_key().key],
-        )
-        node.sendrawtransaction(signed_tx["hex"])
+        node.sendrawtransaction(spend.serialize().hex())
 
         # Mine the tx in a block
         self.generate(node, 1, sync_fun=self.no_op)
