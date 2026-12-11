@@ -4301,6 +4301,15 @@ void PeerManagerImpl::DrainRelayQueue() {
     if (batch.empty()) {
         return;
     }
+    // A transaction queued more than once in a tick (relayed, and offered
+    // again to a peer that just connected) is relayed once.
+    {
+        std::unordered_set<TxId, SaltedTxIdHasher> seen;
+        seen.reserve(batch.size());
+        std::erase_if(batch, [&](const RelayQueueEntry &entry) {
+            return !seen.insert(entry.txid).second;
+        });
+    }
     if (m_opts.txrelay_shortids && !m_txrelay_index.Current()) {
         UpdateRelayEpoch();
     }
