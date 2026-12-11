@@ -34,11 +34,15 @@ static constexpr int AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS = 2016;
 
 namespace avalanche {
 
-/** Minimum amount per utxo */
-static constexpr Amount PROOF_DUST_THRESHOLD = 10'000 * COIN; // 10,000 XPI
+/**
+ * Minimum amount per stake utxo on regtest: 10,000 XPI. Avalanche policy, not
+ * consensus. Each network sets its own
+ * (Consensus::Params::avalancheStakeDust).
+ */
+static constexpr Amount PROOF_DUST_THRESHOLD = 10'000 * COIN;
 
-/** The stake amount worth one point of proof score: 1 XPI. */
-static constexpr Amount PROOF_SCORE_UNIT = COIN;
+/** The stake amount worth one point of proof score: 2,000 XPI. */
+static constexpr Amount PROOF_SCORE_UNIT = 2000 * COIN;
 
 class ProofValidationState;
 
