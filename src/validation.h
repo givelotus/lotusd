@@ -178,36 +178,61 @@ Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
 lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
                                                    Amount txfee);
 
-/** Relay fee rate of a profile whose fees follow the subsidy index. */
+/**
+ * How many tips the relay fee rate is taken over. The rate of one block
+ * follows that block's work, so it can move by a unit at any tip. 10 blocks
+ * (20 minutes at the target spacing) covers the reorganisations seen in
+ * ordinary running and the time between building and sending a payment,
+ * while the rate moves by well under one percent across it.
+ */
+static constexpr int V2_INDEXED_FEE_WINDOW{10};
+
+/** Relay fee rates of a profile whose fees follow the subsidy index. */
 struct V2IndexedFeeRate {
-    //! Atoms per 1,000 cost units.
+    //! Atoms per 1,000 cost units that wallets are told to pay: the highest
+    //! rate of the last V2_INDEXED_FEE_WINDOW blocks ending at the tip.
     uint64_t atoms_per_kcu{0};
-    //! Height of the tip the rate was computed on.
+    //! Height of the tip the rates were computed on.
     int height{0};
+    //! Atoms per 1,000 cost units this node accepts: the lowest rate of the
+    //! same blocks.
+    uint64_t accepted_atoms_per_kcu{0};
 };
 /**
- * Rate this node asks of a transaction entering the block built on `tip`
- * (lotus::v2::IndexedFeeRatePerKcu with the network's relay index anchor and
- * reference subsidy). It is derived once per tip and remembered. nullopt on
- * a profile with fixed floors. Throws std::runtime_error when the node does
- * not hold the monetary state of `tip` itself.
+ * The relay fee rates at `tip`, each block's rate being
+ * lotus::v2::IndexedFeeRatePerKcu with the network's relay index anchor and
+ * reference subsidy. This is the one place that selects a rate: the node
+ * publishes the highest of the window and admits, relays, reloads and takes
+ * back after a reorganisation at the lowest, so a fee computed from a
+ * published rate is accepted for the next V2_INDEXED_FEE_WINDOW - 1 blocks.
+ * nullopt on a profile with fixed floors. Throws std::runtime_error when the
+ * node does not hold the monetary state of `tip` itself; older blocks whose
+ * state it does not hold are left out of the window.
  */
 std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
  * fees follow the subsidy index:
  *   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000)
- * with rate from GetV2IndexedFeeRate(tip) and C_tx the transaction's cost. It
- * is relay policy only: a block may hold a transaction that pays less.
- * spent_coins is the coin each input spends. nullopt on a profile with fixed
- * floors, where the relay fee rate alone applies. Throws std::runtime_error
- * when the transaction or the tip cannot be priced.
+ * with rate the accepted rate of GetV2IndexedFeeRate(tip) and C_tx the
+ * transaction's cost. It is relay policy only: a block may hold a
+ * transaction that pays less. spent_coins is the coin each input spends.
+ * nullopt on a profile with fixed floors, where the relay fee rate alone
+ * applies. Throws std::runtime_error when the transaction or the tip cannot
+ * be priced.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
+                                        size_t token_outputs,
+                                        const CBlockIndex *tip);
+/**
+ * Fee a wallet pays for a transaction of this cost: the same formula at the
+ * published rate of GetV2IndexedFeeRate(tip).
+ */
+std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
                                         const CBlockIndex *tip);
 /**
