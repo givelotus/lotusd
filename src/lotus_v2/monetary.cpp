@@ -469,7 +469,7 @@ MonetaryOrdinaryTx AccountValidatedOrdinary(
     Range(fee, U128, "native fee width");
     Int native_inputs = fee + total_outputs;
     Range(native_inputs, U128, "native input sum width");
-    Int token_burn = Int(2) * profile.dust_limit * tokens;
+    Int token_burn = TokenOutputBurn(profile, tokens);
     Range(token_burn, U128, "token burn width");
     Require(Int(effects.token_output_burn_floor) == token_burn,
             "ordinary token floor mismatch");
@@ -581,7 +581,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Require(tx.explicit_native_burn <= tx.native_outputs,
                 "ordinary explicit burn exceeds outputs");
         Int tx_fee = tx.native_inputs - tx.native_outputs;
-        Int token_burn = Int(2) * profile.dust_limit * tx.token_outputs;
+        Int token_burn = TokenOutputBurn(profile, tx.token_outputs);
         Range(token_burn, U128, "token burn width");
         // On an indexed profile a transaction in a block owes only its
         // token burn: the byte fee is what a node asks before it relays.
