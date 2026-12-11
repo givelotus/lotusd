@@ -156,7 +156,7 @@ Processor::Processor(Config avaconfigIn, interfaces::Chain &chain,
                      CConnman *connmanIn, ChainstateManager &chainmanIn,
                      CTxMemPool *mempoolIn, CScheduler &scheduler,
                      std::unique_ptr<PeerData> peerDataIn, CKey sessionKeyIn,
-                     uint32_t minQuorumTotalScoreIn,
+                     uint64_t minQuorumTotalScoreIn,
                      double minQuorumConnectedScoreRatioIn,
                      int64_t minAvaproofsNodeCountIn, size_t minQuorumNodesIn,
                      uint64_t minQuorumSupplyPermilleIn,
@@ -1037,8 +1037,8 @@ bool Processor::isQuorumEstablished() const NO_THREAD_SAFETY_ANALYSIS {
 
     // Read all peer metrics from the same published generation. Separate
     // independent atomic reads could mix pre- and post-update quorum state.
-    const uint32_t totalPeersScore = quorum.totalScore;
-    uint32_t connectedPeersScore = quorum.connectedScore;
+    const uint64_t totalPeersScore = quorum.totalScore;
+    uint64_t connectedPeersScore = quorum.connectedScore;
     if (localProof && quorum.localProofHasNoNode) {
         connectedPeersScore += localProof->getScore();
     }
@@ -1049,7 +1049,7 @@ bool Processor::isQuorumEstablished() const NO_THREAD_SAFETY_ANALYSIS {
     }
 
     // Ensure we have connected score for enough of the overall score
-    uint32_t minConnectedScore =
+    uint64_t minConnectedScore =
         std::round(double(totalPeersScore) * minQuorumConnectedScoreRatio);
     if (connectedPeersScore < minConnectedScore) {
         return false;
@@ -1057,12 +1057,12 @@ bool Processor::isQuorumEstablished() const NO_THREAD_SAFETY_ANALYSIS {
 
     if (minQuorumSupplyPermille > 0) {
         const BlockHash tipHash = WITH_LOCK(cs_activeTipHash, return m_activeTipHash);
-        // Both products are taken in 128 bits: the supply can pass 2^64
-        // atoms, and either side times a thousand would overflow 64 bits
-        // long before that.
+        // The supply is the issued supply the tip's state commits to, and
+        // the stake is the score, which counts whole XPI. Both products are
+        // taken in 128 bits: the supply can pass 2^64 atoms.
         const V2Supply supply = GetV2BlockCirculatingSupply(tipHash);
         const V2Supply staked =
-            uint64_t(std::max<int64_t>(0, quorum.totalStakedSatoshis));
+            V2Supply(totalPeersScore) * uint64_t(PROOF_SCORE_UNIT / SATOSHI);
         if (supply > 0 &&
             staked * 1000 < supply * V2Supply(minQuorumSupplyPermille)) {
             return false;
