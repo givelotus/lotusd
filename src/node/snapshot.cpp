@@ -807,12 +807,9 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
     if (tmpl.non_coinbase_txs.empty() &&
         (tmpl.has_tip_utxo_snapshot || tmpl.next_height <= 1)) {
         tmpl.subtree_a_root = lotus::v2::EmptyTxRoot();
-        tmpl.v2_base_state = V2TemplateBaseState{};
-        tmpl.v2_base_state.utxo_root = tmpl.tip_utxo_root;
-        tmpl.v2_base_state.mon_state = tmpl.tip_mon_state;
-        tmpl.v2_base_state.history_frontier = GetV2NextBlockHistoryFrontier(
-                tmpl.prev_block_hash, uint64_t(tmpl.next_height))
-                .value_or(lotus::v2::HeaderHistoryFrontier{});
+        tmpl.v2_base_state = BuildV2TemplateBaseState(
+            {}, tmpl.prev_block_hash, uint64_t(tmpl.next_height),
+            uint64_t(tmpl.parent_mtp));
         tmpl.v2_base_state.height = uint64_t(tmpl.next_height);
         tmpl.v2_base_state.parent_mtp = uint64_t(tmpl.parent_mtp);
         tmpl.roots_ready = true;
@@ -959,93 +956,30 @@ void MiningTemplateSnapshot::EnsureRoots() const {
     if (roots_ready) {
         return;
     }
-    if (non_coinbase_txs.empty()) {
-        subtree_a_root = lotus::v2::EmptyTxRoot();
-        if (has_tip_utxo_snapshot || next_height <= 1) {
-            v2_base_state = V2TemplateBaseState{};
-            v2_base_state.utxo_root = tip_utxo_root;
-            v2_base_state.mon_state = tip_mon_state;
-            v2_base_state.history_frontier = GetV2NextBlockHistoryFrontier(
-                prev_block_hash, uint64_t(next_height))
-                .value_or(lotus::v2::HeaderHistoryFrontier{});
-            v2_base_state.height = uint64_t(next_height);
-            v2_base_state.parent_mtp = uint64_t(parent_mtp);
-        } else {
-            v2_base_state = BuildV2TemplateBaseState(
-                non_coinbase_txs, prev_block_hash, uint64_t(next_height),
-                uint64_t(parent_mtp));
-        }
-        roots_ready = true;
-        return;
-    }
-
-    if (has_tip_utxo_snapshot &&
-        (tip_utxo_root != nullptr || next_height <= 1)) {
-        if (mempool_ptr != nullptr) {
-            TRY_LOCK(mempool_ptr->cs, lock_mp);
-            if (lock_mp && mempool_ptr->GetTransactionsUpdated() == transactions_updated &&
-                mempool_ptr->size() == non_coinbase_txs.size()) {
-                mempool_ptr->SyncMerklixOverlayToTip(
-                    prev_block_hash, uint64_t(next_height),
-                    uint64_t(parent_mtp));
-                const auto &overlay =
-                    mempool_ptr->GetMerklixOverlay().GetSpeculativeOverlay();
-                if (overlay.GetTxCount() == non_coinbase_txs.size()) {
-                    subtree_a_root = overlay.GetSubtreeARoot();
-                    (void)overlay.GetUtxoRootDigest();
-                    v2_base_state = V2TemplateBaseState{};
-                    v2_base_state.utxo_arena =
-                        std::make_shared<const lotus::v2::UtxoOverlayArena>(
-                            overlay.GetUtxoArena());
-                    v2_base_state.mon_state = overlay.GetBaseMonetaryState();
-                    v2_base_state.history_frontier =
-                        GetV2NextBlockHistoryFrontier(
-                prev_block_hash, uint64_t(next_height))
-                .value_or(lotus::v2::HeaderHistoryFrontier{});
-                    v2_base_state.non_cb_tx_count = overlay.GetTxCount();
-                    v2_base_state.sum_non_cb_effective_cost =
-                        overlay.GetSumNonCbEffectiveCost();
-                    v2_base_state.height = uint64_t(next_height);
-                    v2_base_state.parent_mtp = uint64_t(parent_mtp);
-                    roots_ready = true;
-                    return;
-                }
+    // When the template is the whole mempool, the overlay has already
+    // applied these transactions; its state is the one building from the
+    // transactions gives, without the work.
+    if (mempool_ptr != nullptr && !non_coinbase_txs.empty()) {
+        TRY_LOCK(mempool_ptr->cs, lock_mp);
+        if (lock_mp &&
+            mempool_ptr->GetTransactionsUpdated() == transactions_updated &&
+            mempool_ptr->size() == non_coinbase_txs.size()) {
+            mempool_ptr->SyncMerklixOverlayToTip(prev_block_hash,
+                                                 uint64_t(next_height),
+                                                 uint64_t(parent_mtp));
+            const auto &overlay =
+                mempool_ptr->GetMerklixOverlay().GetSpeculativeOverlay();
+            if (overlay.GetTxCount() == non_coinbase_txs.size()) {
+                subtree_a_root = overlay.GetSubtreeARoot();
+                v2_base_state = V2TemplateBaseStateOfOverlay(overlay);
+                roots_ready = true;
+                return;
             }
         }
-        lotus::v2::Hash parent_id{};
-        std::memcpy(parent_id.data(), prev_block_hash.begin(), 32);
-        lotus::v2::MempoolOverlayLayer overlay(
-            parent_id, tip_utxo_root, tip_mon_state, uint64_t(next_height),
-            uint64_t(parent_mtp));
-        std::vector<std::tuple<CTransactionRef, int64_t, int64_t>> batch;
-        batch.reserve(non_coinbase_txs.size());
-        for (size_t i = 0; i < non_coinbase_txs.size(); ++i) {
-            const int64_t fee_sats =
-                i < tx_fees.size() ? tx_fees[i] / SATOSHI : 0;
-            const int64_t sigchecks =
-                i < tx_sigchecks.size() ? tx_sigchecks[i] : 0;
-            batch.emplace_back(non_coinbase_txs[i], fee_sats, sigchecks);
-        }
-        AddTransactionsToOverlayBatch(overlay, batch);
-        subtree_a_root = overlay.GetSubtreeARoot();
-        (void)overlay.GetUtxoRootDigest();
-        v2_base_state = V2TemplateBaseState{};
-        v2_base_state.utxo_arena =
-            std::make_shared<const lotus::v2::UtxoOverlayArena>(
-                overlay.GetUtxoArena());
-        v2_base_state.mon_state = overlay.GetBaseMonetaryState();
-        v2_base_state.history_frontier = GetV2NextBlockHistoryFrontier(
-                prev_block_hash, uint64_t(next_height))
-                .value_or(lotus::v2::HeaderHistoryFrontier{});
-        v2_base_state.non_cb_tx_count = overlay.GetTxCount();
-        v2_base_state.sum_non_cb_effective_cost =
-            overlay.GetSumNonCbEffectiveCost();
-        v2_base_state.height = uint64_t(next_height);
-        v2_base_state.parent_mtp = uint64_t(parent_mtp);
-        roots_ready = true;
-        return;
     }
-
+    v2_base_state = BuildV2TemplateBaseState(
+        non_coinbase_txs, prev_block_hash, uint64_t(next_height),
+        uint64_t(parent_mtp));
     std::vector<lotus::v2::TxIdentityPair> id_pairs;
     id_pairs.reserve(non_coinbase_txs.size());
     for (const auto &ptx : non_coinbase_txs) {
@@ -1055,9 +989,6 @@ void MiningTemplateSnapshot::EnsureRoots() const {
         id_pairs.push_back(pair);
     }
     subtree_a_root = lotus::v2::TransactionSubtreeARoot(id_pairs);
-    v2_base_state = BuildV2TemplateBaseState(
-        non_coinbase_txs, prev_block_hash, uint64_t(next_height),
-        uint64_t(parent_mtp));
     roots_ready = true;
 }
 

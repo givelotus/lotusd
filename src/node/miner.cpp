@@ -610,8 +610,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
     if (use_speculative_overlay && selected_overlay.has_value()) {
         pblock->hashStateRoot = ComputeV2StateRootFromOverlay(
-            *pblock->vtx[0], *selected_overlay, pblock->nBits, uint64_t(nHeight),
-            uint64_t(pindexPrev->GetMedianTimePast()), false);
+            *pblock->vtx[0], *selected_overlay, pblock->nBits);
     } else {
         pblock->hashStateRoot = ComputeV2BlockStateRoot(
             *pblock, pindexPrev->GetBlockHash(), uint64_t(nHeight),

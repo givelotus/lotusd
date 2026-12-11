@@ -476,10 +476,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 layer.GetParentMtp() == parent_mtp;
             if (!header.hashStateRoot.IsNull() && anchored) {
                 const uint256 expected_state_root =
-                    ComputeV2StateRootFromOverlay(
-                        *coinbase_tx, layer, header.nBits,
-                        static_cast<uint64_t>(header.nHeight), parent_mtp,
-                        /*record=*/false);
+                    ComputeV2StateRootFromOverlay(*coinbase_tx, layer,
+                                                  header.nBits);
                 if (expected_state_root != header.hashStateRoot) {
                     return nullptr;
                 }
