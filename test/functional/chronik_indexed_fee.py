@@ -62,7 +62,20 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         info = node.getfeerateinfo()
         assert_equal(int(fee_rate["atoms_per_kcu"]), info["indexed_feerate_per_kcu"])
         assert_equal(int(fee_rate["height"]), info["indexed_feerate_height"])
+        # The floor rate of the same tip: with the dust limit below, all a
+        # wallet needs to compute the fee of a transaction that removes coins.
+        assert_equal(
+            int(fee_rate["floor_atoms_per_kcu"]), info["floor_feerate_per_kcu"]
+        )
         assert_equal(int(fee_rate["height"]), node.getblockcount())
+        # The dust limit and the rent rate are published beside the rate and
+        # read from the same tip.
+        status = self.status()
+        assert_equal(int(status["dust_limit_atoms"]), info["dust_limit"])
+        assert_equal(
+            status["rent_atoms_per_block_q32"], info["rent_atoms_per_block_q32"]
+        )
+        assert_equal(info["rent_height"], info["indexed_feerate_height"])
         return int(fee_rate["atoms_per_kcu"])
 
     def run_test(self):
