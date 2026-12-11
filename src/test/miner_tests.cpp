@@ -954,14 +954,25 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
     CheckBlockMaxSize(config, mempool, active_chainstate,
                       DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE - 1000);
 
-    // If the parameter is not specified, we use
-    // DEFAULT_MAX_GENERATED_BLOCK_SIZE
+    // If the parameter is not specified, blocks are generated up to the
+    // largest valid size, less the room kept for the coinbase.
     {
         gArgs.ClearForcedArg("-blockmaxsize");
+        BOOST_CHECK(config.UsesChainBlockSizeLimit());
+        BlockAssembler ba{config, m_node.chainman->ActiveChainstate(),
+                          m_node.mempool.get()};
+        BOOST_CHECK_EQUAL(ba.GetMaxGeneratedBlockSize(),
+                          config.GetMaxBlockSize() - 1000);
+    }
+    // With a fixed limit in place of the consensus rule the default is
+    // DEFAULT_MAX_GENERATED_BLOCK_SIZE.
+    {
+        gArgs.ForceSetArg("-adaptiveblocksize", "0");
         BlockAssembler ba{config, m_node.chainman->ActiveChainstate(),
                           m_node.mempool.get()};
         BOOST_CHECK_EQUAL(ba.GetMaxGeneratedBlockSize(),
                           DEFAULT_MAX_GENERATED_BLOCK_SIZE);
+        gArgs.ClearForcedArg("-adaptiveblocksize");
     }
 }
 

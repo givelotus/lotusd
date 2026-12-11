@@ -3822,7 +3822,10 @@ bool InitHTTPServer(Config &config, bool serve_rpc) {
     g_config = &config;
     g_server_timeout = std::chrono::seconds{std::max<int64_t>(
         gArgs.GetIntArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT), 1)};
-    g_max_body_size = MIN_SUPPORTED_BODY_SIZE + 2 * config.GetMaxBlockSize();
+    // Room for a block in hex. The limit moves with the chain after this is
+    // set, so allow for the largest it can become.
+    g_max_body_size =
+        MIN_SUPPORTED_BODY_SIZE + 2 * GetBlockSizeUpperBound(config);
     g_reject_requests = false;
 
     if (!g_io) {

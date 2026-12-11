@@ -135,7 +135,37 @@ const CBlockIndex *g_best_block;
 
 BlockValidationOptions::BlockValidationOptions(const Config &config)
     : excessiveBlockSize(config.GetMaxBlockSize()), checkPoW(true),
-      checkMerkleRoot(true) {}
+      checkMerkleRoot(true),
+      chainBlockSizeLimit(config.UsesChainBlockSizeLimit()) {}
+
+uint64_t GetBlockSizeLimit(const BlockValidationOptions &options,
+                           const Consensus::Params &params,
+                           const CBlockIndex *pindexPrev) {
+    return options.usesChainBlockSizeLimit()
+               ? lotus::v2::GetNextBlockSizeLimit(pindexPrev,
+                                                  params.blockSizeLimit)
+               : options.getExcessiveBlockSize();
+}
+
+uint64_t GetBlockSizeLimit(const Config &config,
+                           const CBlockIndex *pindexPrev) {
+    return GetBlockSizeLimit(BlockValidationOptions(config),
+                             config.GetChainParams().GetConsensus(),
+                             pindexPrev);
+}
+
+/**
+ * The bound for a check made before the block's parent is known. The rule's
+ * limit cannot be evaluated there, so this is the value it can never exceed
+ * (as GetBlockSizeUpperBound gives for the node's configuration); the limit
+ * itself is enforced in ContextualCheckBlockHeader.
+ */
+static uint64_t ContextFreeBlockSizeBound(const BlockValidationOptions &options,
+                                          const Consensus::Params &params) {
+    return options.usesChainBlockSizeLimit()
+               ? params.blockSizeLimit.ceiling
+               : options.getExcessiveBlockSize();
+}
 
 const CBlockIndex *
 Chainstate::FindForkInGlobalIndex(const CBlockLocator &locator) const {
@@ -6730,8 +6760,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // inputs) is per-input atomic and validation in each thread stops very
     // quickly after the limit is exceeded, so an adversary cannot cause us to
     // exceed the limit by much at all.
-    const int64_t max_block_sigchecks =
-        GetMaxBlockSigChecksCount(options.getExcessiveBlockSize());
+    const int64_t max_block_sigchecks = GetMaxBlockSigChecksCount(
+        GetBlockSizeLimit(options, consensusParams, pindex->pprev));
     CheckInputsLimiter nSigChecksBlockLimiter(max_block_sigchecks);
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
@@ -7888,11 +7918,14 @@ static void UpdateTipLog(const CCoinsViewCache &coins_tip,
                               : BCLog::LogStatic("background"));
 }
 
-static void SyncAdaptiveCapacityTip(const CBlockIndex *tip)
+static void SyncAdaptiveCapacityTip(const CBlockIndex *tip,
+                                    const Consensus::Params &consensus)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
     auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
     const bool available = controller.HasCompleteAdaptiveHistory();
-    controller.SyncActiveTip(tip, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
+    controller.SyncActiveTip(
+        tip, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()),
+        consensus.blockSizeLimit);
     if (available && !controller.HasCompleteAdaptiveHistory()) {
         LogWarningEvent(
             BCLog::ALL, "validation_adaptive_capacity_history_unavailable",
@@ -7921,7 +7954,7 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
     }
 
     if (sync_fee_hysteresis) {
-        SyncAdaptiveCapacityTip(pindexNew);
+        SyncAdaptiveCapacityTip(pindexNew, params.GetConsensus());
     }
 
     // New best block
@@ -10052,10 +10085,12 @@ static bool CheckBlockHeader(const CBlockHeader &block,
     }
 
     // Check if claimed size is excessive
-    if (block.GetSize() > validationOptions.getExcessiveBlockSize()) {
+    const uint64_t max_size =
+        ContextFreeBlockSizeBound(validationOptions, params);
+    if (block.GetSize() > max_size) {
         LogPrintf(
             "ERROR: block has excessive size %u, which is above the limit %u\n",
-            block.GetSize(), validationOptions.getExcessiveBlockSize());
+            block.GetSize(), max_size);
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-size",
                              "block header has excessive claimed size");
@@ -10149,13 +10184,8 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
     }
 
     // Size limits.
-    auto nMaxBlockSize = validationOptions.getExcessiveBlockSize();
-    if (!block.IsNull() && nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
-        !gArgs.IsArgSet("-excessiveblocksize") &&
-        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        nMaxBlockSize = std::max(
-            nMaxBlockSize, lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    }
+    const auto nMaxBlockSize =
+        ContextFreeBlockSizeBound(validationOptions, params);
 
     // Bail early if there is no way this block is of reasonable size.
     if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > nMaxBlockSize) {
@@ -10375,6 +10405,19 @@ static bool ContextualCheckBlockHeader(
         return state.Invalid(
             BlockValidationResult::BLOCK_INVALID_HEADER, "bad-blk-height",
             "block height is not one higher than previous block");
+    }
+
+    // The declared size may not exceed the limit its ancestors set.
+    const uint64_t max_size = GetBlockSizeLimit(
+        BlockValidationOptions(chainman.GetConfig()), params.GetConsensus(),
+        pindexPrev);
+    if (block.GetSize() > max_size) {
+        LogPrintf("ERROR: block at height %d declares size %u, above the "
+                  "limit %u\n",
+                  nHeight, block.GetSize(), max_size);
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
+                             "bad-blk-size",
+                             "block header has excessive claimed size");
     }
 
     // Check timestamp
@@ -11186,7 +11229,7 @@ bool Chainstate::LoadChainTip() {
 
     tip = m_chain.Tip();
     if (this == &m_chainman.ActiveChainstate()) {
-        SyncAdaptiveCapacityTip(tip);
+        SyncAdaptiveCapacityTip(tip, m_chainman.GetConsensus());
     }
     LogInfoEvent(
         BCLog::ALL, "chainstate_best_chain_loaded",

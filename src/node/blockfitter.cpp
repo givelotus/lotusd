@@ -7,7 +7,6 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/consensus.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <policy/policy.h>
 #include <util/moneystr.h>
 
@@ -41,19 +40,19 @@ BlockFitter::BlockFitter(const Options &options) {
 void ApplyArgsManOptions(const ArgsManager &args, const Config &config,
                          BlockFitter::Options &options) {
     // Block resource limits
-    // If -blockmaxsize is not given, limit to adaptive max generated block size
-    // If only one is given, only restrict the specified resource.
-    // If both are given, restrict both.
+    // nExcessiveBlockSize is the validity limit for the next block and is
+    // not this node's to choose. nMaxGeneratedBlockSize is the miner's own
+    // preference below it: -blockmaxsize if given, and otherwise the limit
+    // itself, less the room the constructor keeps for the coinbase. There is
+    // no fixed default below the limit, which would keep blocks under the
+    // sizes that make the limit grow.
     options.nExcessiveBlockSize = config.GetMaxBlockSize();
 
     if (gArgs.IsArgSet("-blockmaxsize")) {
         options.nMaxGeneratedBlockSize =
             gArgs.GetIntArg("-blockmaxsize", DEFAULT_MAX_GENERATED_BLOCK_SIZE);
-    } else if (gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        options.nMaxGeneratedBlockSize = std::max(
-            DEFAULT_MAX_GENERATED_BLOCK_SIZE,
-            lotus::v2::GetGlobalFeeHysteresisController()
-                .GetAdaptiveMaxGeneratedBlockSize());
+    } else if (config.UsesChainBlockSizeLimit()) {
+        options.nMaxGeneratedBlockSize = options.nExcessiveBlockSize;
     }
 
     Amount n = Amount::zero();

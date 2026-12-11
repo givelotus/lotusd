@@ -209,7 +209,7 @@ work, under this naming scheme; they are not listed here.
 | `fullnode_snapshot_sync_blocks_peeled` | gauge | | 1 | Blocks peeled back from the pivot. |
 | `fullnode_snapshot_sync_peers` | gauge | `status` (`active`, `banned`) | 2 | Fast sync swarm peers. |
 | `fullnode_block_template_build_seconds` | histogram | `stage` (`select`, `validity`, `total`) | 3 | Time to build a block template (CreateNewBlock). |
-| `fullnode_adaptive_block_size_bytes` | gauge | `limit` (`max`, `target`, `max_generated`, `ema`) | 4 | Adaptive block capacity: the consensus limit it allows, its target, the mining limit with `-adaptiveblocksize`, and the moving average of block sizes. |
+| `fullnode_adaptive_block_size_bytes` | gauge | `limit` (`max`, `target`, `max_generated`, `ema`) | 4 | Adaptive block capacity: the consensus limit it allows, its target, the default size of generated blocks, and the moving average of block sizes. |
 | `fullnode_adaptive_block_size_history_complete` | gauge | | 1 | 1 once the adaptive capacity has a complete history. |
 
 ### Chronik

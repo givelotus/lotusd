@@ -12,6 +12,7 @@
 #include <crypto/sha256.h>
 #include <crypto/siphash.h>
 #include <logging.h>
+#include <lotus_v2/fee_hysteresis.h>
 #include <random.h>
 #include <streams.h>
 #include <txmempool.h>
@@ -62,7 +63,7 @@ ReadStatus PartiallyDownloadedBlock::InitData(
         return READ_STATUS_INVALID;
     }
     if (cmpctblock.shorttxids.size() + cmpctblock.prefilledtxn.size() >
-        config->GetMaxBlockSize() / MIN_TRANSACTION_SIZE) {
+        lotus::v2::GetBlockPayloadLimit(*config) / MIN_TRANSACTION_SIZE) {
         return READ_STATUS_INVALID;
     }
 

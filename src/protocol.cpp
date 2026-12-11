@@ -182,10 +182,13 @@ bool CMessageHeader::IsMessageTypeValid() const {
 }
 
 uint64_t lotus::v2::GetBlockPayloadLimit(const Config &config) {
-    uint64_t capacity = config.GetMaxBlockSize();
-    if (!gArgs.IsArgSet("-excessiveblocksize") && gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        capacity = std::max(capacity, GetGlobalFeeHysteresisController().GetAdaptiveMaxBlockSize());
-    }
+    // A block arrives or is read before its place in the chain is known, so
+    // the bound is the largest limit of any block in the index, which is
+    // never below the active tip's.
+    const uint64_t capacity =
+        config.UsesChainBlockSizeLimit()
+            ? GetGlobalFeeHysteresisController().GetLargestBlockSizeLimit()
+            : config.GetMaxBlockSize();
     constexpr uint64_t margin = 256 * 1024;
     return capacity > std::numeric_limits<uint64_t>::max() - margin
                ? std::numeric_limits<uint64_t>::max() : capacity + margin;

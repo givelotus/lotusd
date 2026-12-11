@@ -9,6 +9,7 @@
 #include <blockstatus.h>
 #include <flatfile.h>
 #include <kernel/cs_main.h>
+#include <lotus_v2/block_size_limit.h>
 #include <primitives/block.h>
 #include <sync.h>
 #include <uint256.h>
@@ -89,6 +90,11 @@ public:
 
     //! (memory only) Maximum nTime in the chain up to and including this block.
     int64_t nTimeMax{0};
+
+    //! (memory only) The block size rule's state after this block, whose
+    //! limit is the maximum size of a block built on it. Written only by
+    //! lotus::v2::CacheNextBlockSizeLimit; a zero limit means not yet stored.
+    lotus::v2::BlockSizeLimitState m_block_size_limit{};
 
     explicit CBlockIndex() = default;
 

@@ -24,16 +24,28 @@ bool GlobalConfig::SetMaxBlockSize(uint64_t maxBlockSize) {
     return true;
 }
 
+bool GlobalConfig::UsesChainBlockSizeLimit() const {
+    // Any bound the operator chose replaces the rule: -excessiveblocksize,
+    // -adaptiveblocksize=0, or a SetMaxBlockSize() call with another value.
+    return nMaxBlockSize == DEFAULT_MAX_BLOCK_SIZE &&
+           !gArgs.IsArgSet("-excessiveblocksize") &&
+           gArgs.GetBoolArg("-adaptiveblocksize", true);
+}
+
 uint64_t GlobalConfig::GetMaxBlockSize() const {
-    if (nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
-        !gArgs.IsArgSet("-excessiveblocksize") &&
-        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        return std::max(
-            nMaxBlockSize,
-            lotus::v2::GetGlobalFeeHysteresisController()
-                .GetAdaptiveMaxBlockSize());
+    if (UsesChainBlockSizeLimit()) {
+        // What GetNextBlockSizeLimit returned for the active tip, published
+        // when the tip changed. Not recomputed here.
+        return lotus::v2::GetGlobalFeeHysteresisController()
+            .GetAdaptiveMaxBlockSize();
     }
     return nMaxBlockSize;
+}
+
+uint64_t GetBlockSizeUpperBound(const Config &config) {
+    return config.UsesChainBlockSizeLimit()
+               ? config.GetChainParams().GetConsensus().blockSizeLimit.ceiling
+               : config.GetMaxBlockSize();
 }
 
 void GlobalConfig::SetChainParams(const CChainParams chainParamsIn) {

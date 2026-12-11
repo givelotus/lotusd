@@ -136,15 +136,17 @@ private:
     uint64_t excessiveBlockSize;
     bool checkPoW : 1;
     bool checkMerkleRoot : 1;
+    bool chainBlockSizeLimit : 1;
 
 public:
     // Do full validation by default
     explicit BlockValidationOptions(const Config &config);
+    /** A fixed size bound, as a test or an operator setting gives. */
     explicit BlockValidationOptions(uint64_t _excessiveBlockSize,
                                     bool _checkPow = true,
                                     bool _checkMerkleRoot = true)
         : excessiveBlockSize(_excessiveBlockSize), checkPoW(_checkPow),
-          checkMerkleRoot(_checkMerkleRoot) {}
+          checkMerkleRoot(_checkMerkleRoot), chainBlockSizeLimit(false) {}
 
     BlockValidationOptions withCheckPoW(bool _checkPoW = true) const {
         BlockValidationOptions ret = *this;
@@ -161,8 +163,23 @@ public:
 
     bool shouldValidatePoW() const { return checkPoW; }
     bool shouldValidateMerkleRoot() const { return checkMerkleRoot; }
+    /** The fixed bound. Meaningful only without usesChainBlockSizeLimit(). */
     uint64_t getExcessiveBlockSize() const { return excessiveBlockSize; }
+    /** Whether the bound is the consensus rule's function of the block's
+     * ancestors, in which case only GetBlockSizeLimit() can give it. */
+    bool usesChainBlockSizeLimit() const { return chainBlockSizeLimit; }
 };
+
+/**
+ * The maximum size of a block whose parent is pindexPrev (nullptr for
+ * genesis). Every check and every reported value of the limit comes from
+ * here: lotus::v2::GetNextBlockSizeLimit with the chain's parameters, or the
+ * fixed bound when the options carry one.
+ */
+uint64_t GetBlockSizeLimit(const BlockValidationOptions &options,
+                           const Consensus::Params &params,
+                           const CBlockIndex *pindexPrev);
+uint64_t GetBlockSizeLimit(const Config &config, const CBlockIndex *pindexPrev);
 
 Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
 /**

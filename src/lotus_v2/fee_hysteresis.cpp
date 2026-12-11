@@ -44,24 +44,15 @@ FeeHysteresisController::FeeHysteresisController(FeeHysteresisConfig config)
     if (config_.min_adaptive_target_bytes == 0) {
         config_.min_adaptive_target_bytes = DEFAULT_MIN_ADAPTIVE_TARGET_BYTES;
     }
-    if (config_.min_adaptive_max_block_bytes <
-        config_.min_adaptive_target_bytes) {
-        config_.min_adaptive_max_block_bytes =
-            std::max<uint64_t>(DEFAULT_MIN_ADAPTIVE_MAX_BLOCK_BYTES,
-                               config_.min_adaptive_target_bytes * 2);
-    }
-    if (config_.max_adaptive_block_bytes <
-        config_.min_adaptive_max_block_bytes) {
-        config_.max_adaptive_block_bytes = config_.min_adaptive_max_block_bytes;
-    }
-    if (config_.adaptive_headroom_multiplier == 0) {
-        config_.adaptive_headroom_multiplier =
-            DEFAULT_ADAPTIVE_HEADROOM_MULTIPLIER;
+    if (config_.max_adaptive_block_bytes < config_.min_adaptive_target_bytes) {
+        config_.max_adaptive_block_bytes = config_.min_adaptive_target_bytes;
     }
     if (config_.adaptive_ema_shift > 16) {
         config_.adaptive_ema_shift = 16;
     }
     ema_block_size_bytes_ = config_.min_adaptive_target_bytes;
+    next_block_size_limit_ =
+        GetNextBlockSizeLimit(nullptr, BlockSizeLimitParams{});
     published_rpc_rate_.store(current_rpc_rate_per_kcu_,
                               std::memory_order_relaxed);
     samples_.push_back(RateSample{0, current_rpc_rate_per_kcu_});
@@ -79,37 +70,10 @@ uint64_t FeeHysteresisController::ComputeAdaptiveTargetLocked() const noexcept {
 
 uint64_t FeeHysteresisController::ComputeAdaptiveMaxGeneratedBlockSizeLocked()
     const noexcept {
-    const uint64_t target = ComputeAdaptiveTargetLocked();
-    const uint64_t demand_headroom =
-        mempool_backlog_bytes_ > 0
-            ? ClampU128ToU64(UInt128(mempool_backlog_bytes_) + 1'000'000)
-            : 0ULL;
-    const uint64_t ema_expanded =
-        ema_block_size_bytes_ > config_.min_adaptive_target_bytes
-            ? ClampU128ToU64(UInt128(target) * 2)
-            : target;
-    const uint64_t desired = std::max(ema_expanded, demand_headroom);
-    const uint64_t upper =
-        config_.max_adaptive_block_bytes > 1000
-            ? config_.max_adaptive_block_bytes - 1000
-            : config_.max_adaptive_block_bytes;
-    return std::clamp(desired, config_.min_adaptive_target_bytes, upper);
-}
-
-uint64_t
-FeeHysteresisController::ComputeAdaptiveMaxBlockSizeLocked() const noexcept {
-    const uint64_t target = ComputeAdaptiveTargetLocked();
-    const uint64_t ema_headroom =
-        ema_block_size_bytes_ > config_.min_adaptive_target_bytes
-            ? ClampU128ToU64(UInt128(target) *
-                             UInt128(config_.adaptive_headroom_multiplier))
-            : config_.min_adaptive_max_block_bytes;
-    // Capacity is a function of active-chain history, never local mempool
-    // contents.
-    const uint64_t desired =
-        std::max(config_.min_adaptive_max_block_bytes, ema_headroom);
-    return std::clamp(desired, config_.min_adaptive_max_block_bytes,
-                      config_.max_adaptive_block_bytes);
+    // By default a miner plans blocks as large as the next block may be. A
+    // smaller default would keep blocks under the sizes that make the limit
+    // grow however much was waiting to be mined.
+    return next_block_size_limit_;
 }
 
 bool FeeHysteresisController::HasCompleteAdaptiveHistory() const noexcept {
@@ -129,7 +93,22 @@ uint64_t FeeHysteresisController::GetAdaptiveTargetBlockSize() const noexcept {
 
 uint64_t FeeHysteresisController::GetAdaptiveMaxBlockSize() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    return ComputeAdaptiveMaxBlockSizeLocked();
+    return next_block_size_limit_;
+}
+
+void FeeHysteresisController::ObserveBlockSizeLimit(uint64_t limit) noexcept {
+    uint64_t seen =
+        largest_observed_block_size_limit_.load(std::memory_order_relaxed);
+    while (seen < limit &&
+           !largest_observed_block_size_limit_.compare_exchange_weak(
+               seen, limit, std::memory_order_relaxed)) {
+    }
+}
+
+uint64_t FeeHysteresisController::GetLargestBlockSizeLimit() const noexcept {
+    return std::max(
+        GetAdaptiveMaxBlockSize(),
+        largest_observed_block_size_limit_.load(std::memory_order_relaxed));
 }
 
 uint64_t
@@ -232,7 +211,7 @@ FeeRateInfo FeeHysteresisController::ComputeFeeRateInfo(int64_t now_ms) const {
         .hysteresis_discount_permille = config_.hysteresis_discount_permille,
         .ema_block_size_bytes = ema_block_size_bytes_,
         .adaptive_target_block_size = ComputeAdaptiveTargetLocked(),
-        .adaptive_max_block_size = ComputeAdaptiveMaxBlockSizeLocked(),
+        .adaptive_max_block_size = next_block_size_limit_,
         .adaptive_max_generated_block_size =
             ComputeAdaptiveMaxGeneratedBlockSizeLocked(),
         .mempool_backlog_bytes = mempool_backlog_bytes_,
@@ -315,7 +294,8 @@ uint64_t FeeHysteresisController::RecordConnectedBlock(
             mempool_backlog_bytes_ = 0;
         }
         target_after = ComputeAdaptiveTargetLocked();
-        adaptive_max = ComputeAdaptiveMaxBlockSizeLocked();
+        // The limit follows the chain, not this sample: SyncActiveTip sets it.
+        adaptive_max = next_block_size_limit_;
         active_utilization =
             std::max(last_block_size_bytes_, mempool_backlog_bytes_);
     }
@@ -345,12 +325,14 @@ void FeeHysteresisController::AdvanceEmaLocked(uint64_t block_size_bytes) {
         config_.max_adaptive_block_bytes);
 }
 
-void FeeHysteresisController::SyncActiveTip(const CBlockIndex *tip,
-                                            int64_t now_ms) {
+void FeeHysteresisController::SyncActiveTip(
+    const CBlockIndex *tip, int64_t now_ms,
+    const BlockSizeLimitParams &limit_params) {
     if (!tip) return;
     uint64_t target, utilization;
     std::lock_guard<std::mutex> lock(mutex_);
     {
+        next_block_size_limit_ = GetNextBlockSizeLimit(tip, limit_params);
         if (active_tip_hash_ == tip->GetBlockHash()) return;
         const bool extends =
             tip->pprev && active_tip_hash_ == tip->pprev->GetBlockHash();
@@ -434,6 +416,9 @@ void FeeHysteresisController::Reset(int64_t now_ms) {
     ema_block_size_bytes_ = config_.min_adaptive_target_bytes;
     last_block_size_bytes_ = 0;
     mempool_backlog_bytes_ = 0;
+    next_block_size_limit_ =
+        GetNextBlockSizeLimit(nullptr, BlockSizeLimitParams{});
+    largest_observed_block_size_limit_.store(0, std::memory_order_relaxed);
     samples_.push_back(RateSample{now_ms, current_rpc_rate_per_kcu_});
 }
 

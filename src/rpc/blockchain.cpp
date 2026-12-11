@@ -2322,7 +2322,9 @@ static RPCHelpMan getblockstats() {
                 SetHasKeys(stats, "total_size", "avgtxsize", "mintxsize",
                            "maxtxsize");
 
-            const int64_t blockMaxSize = config.GetMaxBlockSize();
+            // Larger than any transaction in this block can be.
+            const int64_t blockMaxSize =
+                GetBlockSizeLimit(config, pindex.pprev);
             Amount maxfee = Amount::zero();
             Amount maxfeerate = Amount::zero();
             Amount minfee = MAX_MONEY;

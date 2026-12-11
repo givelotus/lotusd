@@ -31,6 +31,7 @@ endfunction()
 gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
 	data/blockfilters.json
+	data/block_size_limit.json
 	data/key_io_valid.json
 	data/key_io_invalid.json
 	data/lotus_v2_address.json
@@ -300,6 +301,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		schnorr_batch_api_tests.cpp
 		utxo_fast_filter_tests.cpp
 		fee_hysteresis_tests.cpp
+		block_size_limit_tests.cpp
 		sigencoding_tests.cpp
 		sighash_tests.cpp
 		sighashtype_tests.cpp

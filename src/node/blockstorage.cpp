@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/blockstorage.h>
+#include <lotus_v2/block_size_limit.h>
 #include <lotus_v2/fee_hysteresis.h>
 
 #include <avalanche/processor.h>
@@ -174,6 +175,9 @@ CBlockIndex *BlockManager::AddToBlockIndex(const CBlockHeader &block,
     pindexNew->nChainWork =
         (pindexNew->pprev ? pindexNew->pprev->nChainWork : 0) +
         GetBlockProof(*pindexNew);
+    lotus::v2::GetGlobalFeeHysteresisController().ObserveBlockSizeLimit(
+        lotus::v2::CacheNextBlockSizeLimit(
+            *pindexNew, GetConsensus().blockSizeLimit));
     pindexNew->RaiseValidity(BlockValidity::TREE);
     if (best_header == nullptr ||
         best_header->nChainWork < pindexNew->nChainWork) {
@@ -406,6 +410,9 @@ bool BlockManager::LoadBlockIndex(
         pindex->nTimeMax =
             (pindex->pprev ? std::max(pindex->pprev->nTimeMax, pindex->nTime)
                            : pindex->nTime);
+        lotus::v2::GetGlobalFeeHysteresisController().ObserveBlockSizeLimit(
+            lotus::v2::CacheNextBlockSizeLimit(
+                *pindex, GetConsensus().blockSizeLimit));
 
         // We can link the chain of blocks for which we've received
         // transactions at some point, or blocks that are assumed-valid on the
@@ -948,6 +955,12 @@ FlatFilePos BlockManager::FindNextBlockPos(unsigned int nAddSize,
     // TODO: we will also need to dynamically adjust the blockfile size
     //   or raise MAX_BLOCKFILE_SIZE when we reach block sizes larger than
     //   128 MiB
+    // The block size limit's ceiling is what keeps a valid block from
+    // reaching this assertion; raise the two together.
+    static_assert(lotus::v2::BlockSizeLimitParams{}.ceiling +
+                          BLOCK_SERIALIZATION_HEADER_SIZE <
+                      MAX_BLOCKFILE_SIZE,
+                  "a block at the size limit's ceiling must fit a block file");
     assert(nAddSize < max_blockfile_size);
 
     while (m_blockfile_info[nFile].nSize + nAddSize >= max_blockfile_size) {

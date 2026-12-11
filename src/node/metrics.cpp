@@ -909,7 +909,7 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
       adaptive_block_size{Add<Gauge>(
           registry, MetricName("adaptive_block_size_bytes"),
           "Adaptive block capacity: max (the consensus limit it allows), "
-          "target, max_generated (the mining limit with -adaptiveblocksize), "
+          "target, max_generated (the default size of generated blocks), "
           "ema (moving average of block sizes).",
           std::vector<LabelDim>{{"limit", L::AdaptiveLimits()}})},
       adaptive_block_size_history_complete{Add<Gauge>(

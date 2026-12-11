@@ -703,8 +703,11 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-adaptiveblocksize",
-        "Scale max generated and excessive block size elastically with "
-        "EMA block size and mempool backlog up to 1 GB (default: 1)",
+        "Take the maximum block size from the consensus rule, which derives "
+        "it from the sizes of earlier blocks, and generate blocks up to it "
+        "unless -blockmaxsize is given. With 0 the maximum is fixed at "
+        "-excessiveblocksize, which leaves consensus once the rule's limit "
+        "moves (default: 1)",
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-snapsync",
@@ -1674,8 +1677,11 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::NODE_RELAY);
     argsman.AddArg("-excessiveblocksize=<n>",
-                   strprintf("Do not accept blocks larger than this limit, in "
-                             "bytes (default: %d)",
+                   strprintf("Replace the consensus rule for the maximum "
+                             "block size with this fixed limit, in bytes. "
+                             "For tests: a node started with it disagrees "
+                             "with the network about which blocks are valid "
+                             "(default: unset; %d with -adaptiveblocksize=0)",
                              DEFAULT_MAX_BLOCK_SIZE),
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::NODE_RELAY);
@@ -1738,7 +1744,10 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
 
     argsman.AddArg("-blockmaxsize=<n>",
-                   strprintf("Set maximum block size in bytes (default: %d)",
+                   strprintf("Set the maximum size of generated blocks in "
+                             "bytes (default: the largest valid block; %d "
+                             "when -excessiveblocksize or "
+                             "-adaptiveblocksize=0 fixes the limit)",
                              DEFAULT_MAX_GENERATED_BLOCK_SIZE),
                    ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
@@ -2874,7 +2883,16 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     if (nProposedMaxGeneratedBlockSize <= 0) {
         return InitError(_("Max generated block size must be greater than 0"));
     }
-    if (uint64_t(nProposedMaxGeneratedBlockSize) > config.GetMaxBlockSize()) {
+    // Under the consensus rule the limit moves with the chain, and the block
+    // assembler never plans past it; refuse only what could never be valid.
+    const auto &limit_params =
+        config.GetChainParams().GetConsensus().blockSizeLimit;
+    if (!limit_params.IsValid()) {
+        return InitError(Untranslated(
+            "The chain's block size limit parameters are inconsistent"));
+    }
+    if (uint64_t(nProposedMaxGeneratedBlockSize) >
+        GetBlockSizeUpperBound(config)) {
         return InitError(_("Max generated block size (blockmaxsize) cannot "
                            "exceed the excessive block size "
                            "(excessiveblocksize)"));

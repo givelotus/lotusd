@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <lotus_v2/block_size_limit.h>
 #include <primitives/blockhash.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -64,6 +65,9 @@ struct Params {
      * weights (basis points or arbitrary positive weights).
      */
     std::vector<std::pair<CScript, uint32_t>> defaultTreasuryOutputs;
+
+    /** The rule that sets the maximum block size from the chain's history. */
+    lotus::v2::BlockSizeLimitParams blockSizeLimit{};
 
     /** Proof of work parameters */
     uint256 powLimit;
