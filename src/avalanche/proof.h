@@ -26,18 +26,11 @@ struct bilingual_str;
  */
 static constexpr int AVALANCHE_MAX_PROOF_STAKES = 1000;
 
-/**
- * Minimum number of confirmations before a stake utxo is mature enough to be
- * included into a proof.
- */
-static constexpr int AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS = 2016;
-
 namespace avalanche {
 
 /**
- * Minimum amount per stake utxo on regtest: 10,000 XPI. Avalanche policy, not
- * consensus. Each network sets its own
- * (Consensus::Params::avalancheStakeDust).
+ * A stake amount for tests: 10,000 XPI. The smallest stake a node accepts is
+ * its network's (Consensus::Params::avalancheStakeDust).
  */
 static constexpr Amount PROOF_DUST_THRESHOLD = 10'000 * COIN;
 
