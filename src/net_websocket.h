@@ -23,7 +23,7 @@
 /**
  * P2P over WebSocket (/p2p/ws).
  *
- * The unchanged 24-byte-header P2P wire format is carried in binary WebSocket
+ * The 28-byte-header P2P wire format is carried in binary WebSocket
  * messages. CConnman sees an ordinary stream socket: one end of a local
  * socketpair whose other end is pumped to/from the WebSocket by the HTTP
  * server's I/O threads. This header has no Boost/OpenSSL/zstd dependency so
@@ -76,7 +76,7 @@ std::string P2PWebSocketCompressionName(P2PWebSocketCompression c);
 
 /**
  * Largest plain P2P message a transport frames, envelope included: what the
- * u32 message length allows. Bounds what this node sends. What a peer may
+ * 64-bit message length allows. Bounds what this node sends. What a peer may
  * send is its own P2PReceiveBudget.
  */
 uint64_t GetP2PMessageFramingLimit();

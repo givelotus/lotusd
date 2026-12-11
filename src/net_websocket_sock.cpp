@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 #ifndef MSG_NOSIGNAL
@@ -118,7 +119,7 @@ bool WebSocketSock::CoalescedReadyLocked() const {
     // P2P_V2: only whole messages can be sent.
     constexpr size_t PREFIX{WebSocketCodec::V2_LENGTH_SIZE};
     return m_coalesce.size() >= PREFIX &&
-           m_coalesce.size() - PREFIX >= ReadLE32(m_coalesce.data());
+           m_coalesce.size() - PREFIX >= ReadLE64(m_coalesce.data());
 }
 
 void WebSocketSock::EncodeCoalescedLocked() const {
@@ -140,7 +141,7 @@ void WebSocketSock::EncodeCoalescedLocked() const {
     constexpr size_t PREFIX{WebSocketCodec::V2_LENGTH_SIZE};
     size_t pos{0};
     while (m_coalesce.size() - pos >= PREFIX) {
-        const uint32_t len{ReadLE32(m_coalesce.data() + pos)};
+        const uint64_t len{ReadLE64(m_coalesce.data() + pos)};
         if (m_coalesce.size() - pos - PREFIX < len) {
             break;
         }
@@ -186,7 +187,7 @@ void WebSocketSock::QueueLocked(Span<const uint8_t> bytes) const {
             }
             m_out_header_have = 0;
             const bool split{std::exchange(m_out_header_split, false)};
-            m_out_body_left = ReadLE32(m_out_header.data() +
+            m_out_body_left = ReadLE64(m_out_header.data() +
                                        CMessageHeader::MESSAGE_SIZE_OFFSET);
             const uint64_t total{HEADER + m_out_body_left};
             const size_t threshold{g_p2p_compress_once_threshold.load()};
@@ -325,16 +326,19 @@ ssize_t WebSocketSock::Send(const void *data, size_t len, int flags) const {
 }
 
 bool WebSocketSock::FillLocked() const {
-    // Read what the OS socket (or TLS layer) has, then decode.
+    // Read what the OS socket (or TLS layer) has, then decode. Decode()
+    // may leave complete frames behind; while a message's worth of wire
+    // bytes waits, read no more.
     uint8_t buf[64 * 1024];
     m_read_waits_send = false;
-    while (!m_eof) {
+    const uint64_t limit{m_codec.MaxWireMessageSize()};
+    // Room for a frame header past the largest message, unless unbounded
+    const uint64_t wire_limit{
+        limit > std::numeric_limits<uint64_t>::max() - 16 ? limit : limit + 16};
+    while (!m_eof && m_rx_wire.size() <= wire_limit) {
         const ssize_t n{m_layer->Read(m_socket, buf, sizeof(buf))};
         if (n > 0) {
             m_rx_wire.insert(m_rx_wire.end(), buf, buf + n);
-            if (m_rx_wire.size() > m_codec.MaxWireMessageSize() + 16) {
-                break; // Decode before reading more.
-            }
             continue;
         }
         if (n == 0) {
@@ -353,6 +357,9 @@ bool WebSocketSock::FillLocked() const {
     const size_t plain_before{m_rx_plain.size()};
     const auto result{m_codec.Decode(m_rx_wire, m_rx_plain, reply)};
     m_rx_wire.erase(m_rx_wire.begin(), m_rx_wire.begin() + result.consumed);
+    if (m_rx_wire.empty()) {
+        ClearReceiveBuffer(m_rx_wire);
+    }
     AddCounters(*m_info, 0, m_rx_plain.size() - plain_before, 0,
                 m_codec.WireBytesRecv() - m_wire_recv_reported);
     m_wire_recv_reported = m_codec.WireBytesRecv();
@@ -384,7 +391,7 @@ bool WebSocketSock::FillLocked() const {
 ssize_t WebSocketSock::Recv(void *buf, size_t len, int flags) const {
     LOCK(m_mutex);
     if (m_rx_offset == m_rx_plain.size()) {
-        m_rx_plain.clear();
+        ClearReceiveBuffer(m_rx_plain);
         m_rx_offset = 0;
         if (!m_failed && !FillLocked()) {
             UpdateFlagsLocked();
