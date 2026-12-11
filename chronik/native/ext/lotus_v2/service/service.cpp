@@ -92,7 +92,8 @@ V2Service::Open(const std::string &path, const ffi::Binding &binding,
     if (limits.transactions == 0 ||
         limits.transactions > bounds->Transactions() || limits.changes == 0 ||
         limits.changes > bounds->Changes() || limits.roots == 0 ||
-        limits.roots > 256 || limits.clauses == 0 || limits.clauses > 16 ||
+        limits.roots > 256 || limits.clauses == 0 ||
+        limits.clauses > MAX_OUTPUT_BRANCHES ||
         limits.page_size == 0 || limits.page_size > 1000 ||
         limits.posting_reads == 0 || limits.posting_reads > 65536 ||
         limits.work == 0 || limits.work > 131072 ||

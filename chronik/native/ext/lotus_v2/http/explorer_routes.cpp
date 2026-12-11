@@ -853,14 +853,15 @@ void ValidateRequest(std::string_view path, const Params &params,
         if (parts[1] == "utxos" && r.include_burn()) {
             throw Invalid();
         }
-        if (RootCount(r) > 256 || r.positions_size() > 16) {
+        if (RootCount(r) > 256 ||
+            static_cast<size_t>(r.positions_size()) > MAX_OUTPUT_BRANCHES) {
             throw Limits();
         }
         for (const std::string &root : r.any_branch()) {
             ParseHashBytes(root);
         }
         for (const auto &p : r.positions()) {
-            if (p.position() >= 16) {
+            if (p.position() >= MAX_OUTPUT_BRANCHES) {
                 throw Limits();
             }
             for (const std::string &root : p.roots()) {
@@ -1027,7 +1028,8 @@ Branches(std::string_view path, Params params, const HttpRequest &req,
     if (!history && pb_req.include_burn()) {
         throw Invalid();
     }
-    if (pb_req.positions_size() > 16 || RootCount(pb_req) > 256) {
+    if (static_cast<size_t>(pb_req.positions_size()) > MAX_OUTPUT_BRANCHES ||
+        RootCount(pb_req) > 256) {
         throw Limits();
     }
     qb::BranchFilter filter;
@@ -1036,7 +1038,7 @@ Branches(std::string_view path, Params params, const HttpRequest &req,
     }
     for (const auto &p : pb_req.positions()) {
         qb::PositionClause clause;
-        if (p.position() >= 16) {
+        if (p.position() >= MAX_OUTPUT_BRANCHES) {
             throw Limits();
         }
         clause.position = uint8_t(p.position());

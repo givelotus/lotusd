@@ -10,6 +10,7 @@
 #include <hosts/abc/abc_v2.h>
 
 #include <chronik/native/http.h>
+#include <chronik/native/proto.h>
 #include <chronik/native/types.h>
 #include <ext/lotus_v2/service/service.h>
 

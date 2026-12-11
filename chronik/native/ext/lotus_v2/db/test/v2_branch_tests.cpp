@@ -311,16 +311,16 @@ BOOST_AUTO_TEST_CASE(early_capacity_and_corrupt_storage_fail_closed) {
     const Anchor genesis = *db.Checkpoint();
     Output wide = TestOutput(5, false);
     wide.branches.clear();
-    for (uint8_t i = 0; i < 16; ++i) {
+    for (uint8_t i = 0; i < MAX_OUTPUT_BRANCHES; ++i) {
         wide.branches.push_back(Fill(i));
     }
     wide.paths = {{0}};
-    // 2000 sixteen-branch outputs need more than a 32 KB block.
+    // 8000 four-branch outputs exceed the staging capacity of a 32 KB block.
     V2TempDir small_dir("v2-capacity-small");
     V2Db small(small_dir.path, TestBinding(), Bounds(32'768));
     small.InitializeGenesis(FixtureGenesis({}));
     const CommittedBlock oversized =
-        TestBlock(genesis, 10, 20, std::vector<Output>(2000, wide), {});
+        TestBlock(genesis, 10, 20, std::vector<Output>(8000, wide), {});
     BOOST_CHECK(
         ThrowsInvalid([&] { small.Connect(oversized); }, "staging capacity"));
     BOOST_CHECK(small.Checkpoint() == genesis);
@@ -358,14 +358,14 @@ BOOST_AUTO_TEST_CASE(complete_token_policy_and_sixteen_positions) {
     policy.value = UINT64_MAX;
     policy.token_id = Fill(77);
     std::vector<uint8_t> path;
-    for (uint8_t i = 0; i < 16; ++i) {
+    for (uint8_t i = 0; i < MAX_OUTPUT_BRANCHES; ++i) {
         policy.branches.push_back(Fill(i));
         path.push_back(i);
     }
     policy.paths = {path};
     const CommittedBlock first = TestBlock(genesis, 10, 20, {policy}, {});
     db.Connect(first);
-    for (uint8_t position = 0; position < 16; ++position) {
+    for (uint8_t position = 0; position < MAX_OUTPUT_BRANCHES; ++position) {
         BOOST_CHECK(db.Snapshot().NextPosting(Fill(position), position,
                                               std::nullopt) == Op(20, 0));
     }

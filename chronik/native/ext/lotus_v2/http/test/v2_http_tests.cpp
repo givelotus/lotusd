@@ -224,7 +224,7 @@ BOOST_AUTO_TEST_CASE(rejects_malformed_unknown_and_caps_before_queries) {
     for (const std::string s :
          {"{", "{\"unknown\":1}", "{\"any_branch\":[\"!!!\"]}",
           "{\"page_size\":101}",
-          "{\"positions\":[{\"position\":16,\"roots\":[]}]}",
+          "{\"positions\":[{\"position\":4,\"roots\":[]}]}",
           "{\"cursor\":\"00\"}"}) {
         const HttpResponse resp = Branches(r, s, true, json_hdrs);
         BOOST_CHECK_MESSAGE(resp.status == 400, s);

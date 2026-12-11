@@ -286,7 +286,7 @@ ffi::ServiceLimits V2Limits() {
         .transactions = uint32_t(bounds.Transactions()),
         .changes = uint32_t(bounds.Changes()),
         .roots = 256,
-        .clauses = 16,
+        .clauses = lotus::v2::MAX_OUTPUT_BRANCHES,
         .page_size = 1000,
         .posting_reads = 65536,
         .work = 131072,
