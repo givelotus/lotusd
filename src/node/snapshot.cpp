@@ -786,8 +786,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
     if (V2IssuanceGovernsCoinbase()) {
         // On the launch issuance rules half of the fees burn, after each
         // transaction's token burn is taken out of them: the coinbase may
-        // claim the subsidy plus the other half and no more. No cleaning
-        // bounty is claimed (see BlockAssembler::CreateNewBlock).
+        // claim the subsidy plus the other half and no more, as the block
+        // rule defines it (lotus::v2::CoinbaseEntitlement).
         const uint64_t burn_per_token_output =
             lotus::v2::TokenOutputBurn(
                 lotus::v2::GetDefaultV2MonetaryProfile(), 1)
@@ -803,7 +803,13 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         const Amount shared = tmpl.total_fees > token_burn
                                   ? tmpl.total_fees - token_burn
                                   : Amount::zero();
-        tmpl.block_reward = snap.next_subsidy + (shared / SATOSHI / 2) * SATOSHI;
+        tmpl.block_reward =
+            lotus::v2::CoinbaseEntitlement(
+                uint64_t(snap.next_subsidy / SATOSHI),
+                tmpl.total_fees / SATOSHI,
+                (tmpl.total_fees - shared) / SATOSHI)
+                .convert_to<int64_t>() *
+            SATOSHI;
     }
 
     if (tmpl.non_coinbase_txs.empty() &&
