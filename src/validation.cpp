@@ -8575,7 +8575,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
  * invalid (it's however far from certain to be valid).
  */
 CBlockIndex *Chainstate::FindMostWorkChain(
-    std::vector<const CBlockIndex *> &blocksToReconcile, bool fAutoUnpark) {
+    std::vector<const CBlockIndex *> &blocksToReconcile) {
     AssertLockHeld(::cs_main);
     do {
         CBlockIndex *pindexNew = nullptr;
@@ -8614,12 +8614,12 @@ CBlockIndex *Chainstate::FindMostWorkChain(
 
         const CBlockIndex *pindexFork = m_chain.FindFork(pindexNew);
 
-        // A finalized-batch mismatch is a temporary work penalty, even when
-        // general automatic unparking is off (the Avalanche default). It only
-        // applies when every park on the candidate's path is such a park, so
-        // Avalanche rejections and other parks stay parked as upstream.
+        // A finalized-batch mismatch is a temporary work penalty: such a park
+        // is retried by work even when the parked block builds on the active
+        // tip. It only applies when every park on the candidate's path is such
+        // a park.
         bool fBatchRetryOnly = false;
-        if (!fAutoUnpark) {
+        {
             bool sawBatchPark = false;
             bool sawOtherPark = false;
             for (const CBlockIndex *p = pindexNew; p && p != pindexFork;
@@ -8646,10 +8646,22 @@ CBlockIndex *Chainstate::FindMostWorkChain(
             // If this is a parked chain, but it has enough PoW, clear the park
             // state.
             bool fParkedChain = pindexTest->nStatus.isOnParkedChain();
-            if ((fAutoUnpark || fBatchRetryOnly) && fParkedChain &&
+            //
+            // This is the one rule for releasing a park by work, and it does
+            // not depend on Avalanche being enabled or on a quorum existing:
+            // whoever parked the chain, enough work on it brings it back. Two
+            // things are outside it. A chain that leaves out an Avalanche
+            // finalized block is never released by work. And the rule compares
+            // the parked chain with the active blocks it would replace, so a
+            // parked chain that builds on the active tip, which would replace
+            // nothing, stays parked until a vote or the operator releases it,
+            // or until the active chain moves on and it becomes a competing
+            // chain.
+            const CBlockIndex *pindexTip = m_chain.Tip();
+            const bool fCompetesWithTip =
+                !pindexTip || !pindexFork || pindexFork != pindexTip;
+            if ((fCompetesWithTip || fBatchRetryOnly) && fParkedChain &&
                 !conflictsFinalizedAncestry) {
-                const CBlockIndex *pindexTip = m_chain.Tip();
-
                 // During initialization, pindexTip and/or pindexFork may be
                 // null. In this case, we just ignore the fact that the chain is
                 // parked.
@@ -9416,9 +9428,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
                 // issues, low disk space, etc).
 
                 if (pindexMostWork == nullptr) {
-                    pindexMostWork = FindMostWorkChain(
-                        blocksToReconcile,
-                        m_chainman.m_options.automatic_unparking);
+                    pindexMostWork = FindMostWorkChain(blocksToReconcile);
                 }
 
                 // Whether we have anything to do at all.
