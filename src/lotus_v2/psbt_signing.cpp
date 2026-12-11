@@ -221,11 +221,13 @@ namespace {
     }
 } // namespace
 
-bool NativePsbtIndexedFee(const Transaction &shaped,
-                          const ResolvedCoins &resolved,
-                          const NativePsbtContext &context, __uint128_t &fee,
-                          std::string &error) {
-    if (!context.indexed_fee) {
+namespace {
+bool PriceNativePsbt(
+    const Transaction &shaped, const ResolvedCoins &resolved,
+    const NativePsbtContext &context,
+    const std::function<__uint128_t(uint64_t, size_t)> &price,
+    __uint128_t &fee, std::string &error) {
+    if (!price) {
         error = "native PSBT context has no indexed fee";
         return false;
     }
@@ -247,8 +249,25 @@ bool NativePsbtIndexedFee(const Transaction &shaped,
         error = failure.what();
         return false;
     }
-    fee = context.indexed_fee(linear, token_outputs);
+    fee = price(linear, token_outputs);
     return true;
+}
+} // namespace
+
+bool NativePsbtIndexedFee(const Transaction &shaped,
+                          const ResolvedCoins &resolved,
+                          const NativePsbtContext &context, __uint128_t &fee,
+                          std::string &error) {
+    return PriceNativePsbt(shaped, resolved, context, context.indexed_fee, fee,
+                           error);
+}
+
+bool NativePsbtIndexedFeeToPay(const Transaction &shaped,
+                               const ResolvedCoins &resolved,
+                               const NativePsbtContext &context,
+                               __uint128_t &fee, std::string &error) {
+    return PriceNativePsbt(shaped, resolved, context,
+                           context.indexed_fee_to_pay, fee, error);
 }
 
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
