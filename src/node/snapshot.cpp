@@ -759,7 +759,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     prev->mining_template.tx_hex.size();
             size_t prev_idx = 0;
             for (auto &item : selected) {
-                tmpl.non_cb_serialized_size += item.tx->GetTotalSize();
+                tmpl.non_cb_serialized_size +=
+                    BlockFramedTxSize(item.tx->GetTotalSize());
                 if (can_reuse_prev_hex) {
                     const auto &prev_txs =
                         prev->mining_template.non_coinbase_txs;
