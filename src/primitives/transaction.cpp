@@ -262,9 +262,16 @@ void CheckV7TransactionFields(const CMutableTransaction &tx) {
             "version 7 transaction whose nLockTime is not its V2 lock");
     }
     for (const CTxIn &in : tx.vin) {
-        if (in.nFlags < 1 || in.nFlags > 3 || !in.scriptSig.empty()) {
+        if (in.nFlags < 1 || in.nFlags > 4 || !in.scriptSig.empty()) {
             throw std::ios_base::failure(
                 "version 7 transaction with a legacy input");
+        }
+        if (in.nFlags == 4 &&
+            (!in.vWitnesses.empty() || in.nPathIndex != 0 ||
+             in.fHasCoinbaseData || !in.vCoinbaseData.empty() ||
+             in.nSequence != CTxIn::SEQUENCE_FINAL)) {
+            throw std::ios_base::failure(
+                "version 7 expired spend with an authorization");
         }
         if (in.nFlags == 3 && in.vWitnesses.size() != 1) {
             throw std::ios_base::failure(

@@ -47,27 +47,14 @@ public:
     }
 };
 
-/** Undo entry for a C17a expired Coin swept at block height */
-struct ExpiredCoinUndo {
-    COutPoint outpoint;
-    Coin coin;
-
-    SERIALIZE_METHODS(ExpiredCoinUndo, obj) {
-        READWRITE(obj.outpoint);
-        READWRITE(Using<TxInUndoFormatter>(obj.coin));
-    }
-};
-
 /** Undo information for a CBlock */
 class CBlockUndo {
 public:
     // For all but the coinbase
     std::vector<CTxUndo> vtxundo;
-    // C17a deterministically swept expired UTXOs
-    std::vector<ExpiredCoinUndo> vexpired;
 
     SERIALIZE_METHODS(CBlockUndo, obj) {
-        READWRITE(obj.vtxundo, obj.vexpired);
+        READWRITE(obj.vtxundo);
     }
 };
 

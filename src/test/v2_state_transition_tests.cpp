@@ -86,7 +86,15 @@ Generated RandomTx(std::mt19937_64 &rng, std::vector<Spendable> &pool,
     const size_t inputs = 1 + rng() % 3;
     for (size_t i = 0; i < inputs && !pool.empty(); ++i) {
         const size_t pick = rng() % pool.size();
-        mtx.vin.push_back(Spend(pool[pick].outpoint));
+        CTxIn in = Spend(pool[pick].outpoint);
+        if (rng() % 4 == 0) {
+            // An expired spend: the same coin spent, with no witness. Whether
+            // the coin has expired is a validity rule, not part of the state
+            // the transaction leaves behind.
+            in.nFlags = 4;
+            in.vWitnesses.clear();
+        }
+        mtx.vin.push_back(std::move(in));
         in_atoms += pool[pick].atoms;
         pool[pick] = pool.back();
         pool.pop_back();
