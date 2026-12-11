@@ -940,7 +940,7 @@ lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
     }
     for (size_t i = 0; i < tx.vin.size(); ++i) {
         const CTxIn &txin = tx.vin[i];
-        if (!txin.IsLegacy() && txin.nFlags != 1) {
+        if (!txin.IsLegacy() && txin.nFlags != 1 && !txin.IsExpiredSpend()) {
             continue;
         }
         lotus::v2::Outpoint op{};
@@ -1532,17 +1532,6 @@ V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
             state.inserted_coins.push_back(std::move(coin));
         }
         coinbase_cost.push_back(LinearCostOrStandIn(*coinbase_tx, {}));
-    }
-
-    // C17a deterministic block-level expiry sweep (capped at MAX_EXPIRY_SWEEPS_PER_BLOCK).
-    if (state.utxo_root &&
-        state.utxo_root->min_expiration_height <= base.height) {
-        const auto expired_coins =
-            lotus::v2::SmtCollectExpired(state.utxo_root, base.height);
-        for (const auto &exp_coin : expired_coins) {
-            SmtErase(state.utxo_root, exp_coin.outpoint);
-            state.erased_outpoints.push_back(exp_coin.outpoint);
-        }
     }
 
     // A launch profile charges nothing for the header or block framing: the
