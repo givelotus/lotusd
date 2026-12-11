@@ -311,6 +311,12 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
             return CoinReadResult::Found;
         },
         SmtRoot(root), false, {}};
+    try {
+        context.native_output_minimum = V2DustLimitAfter(
+            tip->GetBlockHash(), uint64_t(tip->nHeight));
+    } catch (const std::runtime_error &failure) {
+        throw JSONRPCError(RPC_MISC_ERROR, failure.what());
+    }
     if (V2IssuanceGovernsCoinbase()) {
         // Check a signed transaction against the floor mempool admission
         // applies, and fund one at the published rate, which admission
