@@ -37,7 +37,6 @@ class BIP68Test(BitcoinTestFramework):
         ],
         [
             "-acceptnonstdtxn=0",
-            "-automaticunparking=1",
         ],
     ]
 
