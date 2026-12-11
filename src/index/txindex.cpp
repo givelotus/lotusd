@@ -10,6 +10,7 @@
 #include <index/disktxpos.h>
 #include <logging.h>
 #include <node/blockstorage.h>
+#include <util/fs_helpers.h>
 #include <validation.h>
 
 constexpr uint8_t DB_TXINDEX{'t'};
@@ -93,7 +94,9 @@ bool TxIndex::FindTx(const TxId &txid, BlockHash &block_hash,
     CBlockHeader header;
     try {
         file >> header;
-        if (fseek(file.Get(), postx.nTxOffset, SEEK_CUR)) {
+        // A 64-bit seek: in a block of 2 GiB or more the offset does not fit
+        // the long that fseek takes on every platform.
+        if (FileSeek64(file.Get(), int64_t(postx.nTxOffset), SEEK_CUR)) {
             LogErrorEvent(BCLog::ALL,
                           "transaction_index_block_file_seek_failed",
                           "{source_function}: fseek(...) failed")
