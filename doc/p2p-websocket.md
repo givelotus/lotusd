@@ -151,7 +151,7 @@ Lotus `p2p-v2` uses the immutable raw-content `P2P_ZSTD_DICT_V2` from
 `src/net_zstd_dict_v2_data.h`. Its version is 2; all native encoders and
 decoders must use those exact bytes. It was trained on captured native V7
 transaction witnesses, 134-byte headers, blocks, compact blocks and address
-traffic, without legacy 24-byte envelopes. The generic eCash dictionary V1
+traffic, without legacy 28-byte envelopes. The generic eCash dictionary V1
 is retained byte-for-byte in `src/net_zstd_dict_data.h`.
 
 This is a pre-launch protocol update, not runtime dictionary negotiation.
@@ -256,7 +256,7 @@ payload is `[format byte = 1][dictionary version, LE32 = 1][one zstd
 frame]`. Dictionary version 1 is the `p2p-zstd-v1` dictionary
 (`P2P_ZSTD_DICT_V1`), also on `p2p-zstd` connections. The zstd frame
 records its content size and is compressed with that dictionary and no
-other history. It decompresses to whole P2P messages (24-byte header
+other history. It decompresses to whole P2P messages (28-byte header
 included), which continue the connection's P2P byte stream at that point.
 Independent frames neither use nor change either direction's zstd stream:
 the next stream message continues from the previous one.
@@ -284,7 +284,7 @@ compresses them better and nothing is shared between peers. Encoded blocks
 are kept in an LRU cache shared by all peers, bounded by the allocated
 bytes of the frames (`-p2pcompressoncecache`, MiB, default 128) and by 64
 blocks. Its key includes the block hash, a full double-SHA256 digest of the
-payload, the exact 24-byte P2P header and the dictionary version. The
+payload, the exact 28-byte P2P header and the dictionary version. The
 short P2P checksum alone is insufficient to identify supplied payloads. Peers asking for a
 block while it is being compressed wait for that compression rather than
 repeating it.
