@@ -1913,7 +1913,9 @@ std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,
 std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root,
                                       const COutPoint &outpoint,
                                       uint32_t *height_out,
-                                      bool *coinbase_out) {
+                                      bool *coinbase_out,
+                                      uint64_t *fee_per_output_out,
+                                      uint64_t *expiration_height_out) {
     if (!root) {
         return std::nullopt;
     }
@@ -1935,6 +1937,13 @@ std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root
     }
     if (coinbase_out) {
         *coinbase_out = node->coin->coinbase;
+    }
+    if (fee_per_output_out) {
+        *fee_per_output_out = node->coin->fee_per_output;
+    }
+    if (expiration_height_out) {
+        *expiration_height_out =
+            lotus::v2::ComputeUtxoExpirationHeight(*node->coin);
     }
     return CTxOut::FromV2Output(node->coin->output);
 }
