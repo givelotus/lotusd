@@ -791,7 +791,8 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
         }
         return IndexedFeeRate{
             rate->atoms_per_kcu, uint64_t(rate->height),
-            0, 0, {}};
+            0, rate->dust_limit_atoms,
+            lotus::v2::MonetaryInteger(rate->rent.per_block).str()};
     } catch (const std::runtime_error &) {
         // The tip cannot be priced: report no rate.
         return std::nullopt;
