@@ -33,11 +33,11 @@ static constexpr size_t AVALANCHE_DEFAULT_PEER_REPLACEMENT_COOLDOWN =
 static constexpr size_t AVALANCHE_DEFAULT_COOLDOWN = 100;
 
 /**
- * Default minimum cumulative stake of all known peers that constitutes a usable
- * quorum.
+ * Minimum cumulative stake of all known peers that constitutes a usable
+ * quorum on regtest: 1,000,000 XPI. Each network sets its own
+ * (Consensus::Params::avalancheMinQuorumStake).
  */
-static constexpr Amount AVALANCHE_DEFAULT_MIN_QUORUM_STAKE =
-    int64_t(1'000'000'000'000) * SATOSHI; // 10B XEC
+static constexpr Amount AVALANCHE_DEFAULT_MIN_QUORUM_STAKE = 1'000'000 * COIN;
 
 /**
  * Default minimum percentage of stake-weighted peers we must have a node for to
