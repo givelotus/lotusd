@@ -1980,8 +1980,7 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds /*time_received*/) {
-
+    std::chrono::microseconds /*time_received*/) try {
     if (!IsServeUtxoShardsEnabled()) {
         vRecv.ignore(vRecv.size());
         return;
@@ -2044,6 +2043,10 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         lotus::v2::EncodeUtxoRootsMessage(roots_msg);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
+} catch (const V2StateCacheError &failure) {
+    // This node could not read the state it was asked for. The request
+    // goes unanswered; the peer did nothing wrong.
+    LogError("%s: %s\n", __func__, failure.what());
 }
 
 void V2PeerProtocolHandler::HandleUtxoRoots(
@@ -2151,8 +2154,8 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
 }
 
 void V2PeerProtocolHandler::HandleGetUtxoShard(
-    CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
-
+    CNode &pfrom, DataStream &vRecv,
+    std::chrono::microseconds time_received) try {
     if (!IsServeUtxoShardsEnabled()) {
         vRecv.ignore(vRecv.size());
         return;
@@ -2219,6 +2222,10 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     }
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
+} catch (const V2StateCacheError &failure) {
+    // This node could not read the state it was asked for. The request
+    // goes unanswered; the peer did nothing wrong.
+    LogError("%s: %s\n", __func__, failure.what());
 }
 
 void V2PeerProtocolHandler::HandleUtxoShard(
@@ -2347,8 +2354,7 @@ void V2PeerProtocolHandler::HandleUtxoShard(
 
 void V2PeerProtocolHandler::HandleGetBlockUndo(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds /*time_received*/) {
-
+    std::chrono::microseconds /*time_received*/) try {
     if (!IsServeUtxoShardsEnabled()) {
         vRecv.ignore(vRecv.size());
         return;
@@ -2477,6 +2483,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     }
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
+} catch (const V2StateCacheError &failure) {
+    // This node could not read the state it was asked for. The request
+    // goes unanswered; the peer did nothing wrong.
+    LogError("%s: %s\n", __func__, failure.what());
 }
 
 void V2PeerProtocolHandler::HandleBlockUndo(

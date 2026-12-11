@@ -8087,8 +8087,9 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
  * disconnectpool (note that the caller is responsible for mempool consistency
  * in any case).
  */
-bool Chainstate::DisconnectTip(BlockValidationState &state,
-                               DisconnectedBlockTransactions *disconnectpool) {
+bool Chainstate::DisconnectTip(
+    BlockValidationState &state,
+    DisconnectedBlockTransactions *disconnectpool) try {
     AssertLockHeld(cs_main);
     if (m_mempool) {
         AssertLockHeld(m_mempool->cs);
@@ -8189,6 +8190,10 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
         m_chainman.m_options.signals->BlockDisconnected(pblock, pindexDelete);
     }
     return true;
+} catch (const V2StateCacheError &failure) {
+    // Whatever read or wrote a block state on the way: this node's storage
+    // failed, and that is never a property of the block.
+    return FatalError(m_chainman.GetNotifications(), state, failure.what());
 }
 
 /**
@@ -8201,7 +8206,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                             const std::shared_ptr<const CBlock> &pblock,
                             DisconnectedBlockTransactions &disconnectpool,
                             const avalanche::Processor *const avalanche,
-                            const ChainstateRole chainstate_role) {
+                            const ChainstateRole chainstate_role) try {
     AssertLockHeld(cs_main);
     if (m_mempool) {
         AssertLockHeld(m_mempool->cs);
@@ -8515,6 +8520,8 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                                                      pthisBlock, pindexNew);
     }
     return true;
+} catch (const V2StateCacheError &failure) {
+    return FatalError(m_chainman.GetNotifications(), state, failure.what());
 }
 
 /**
