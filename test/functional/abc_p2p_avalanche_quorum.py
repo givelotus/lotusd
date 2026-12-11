@@ -34,7 +34,10 @@ class AvalancheQuorumTest(BitcoinTestFramework):
                 "-avaproofstakeutxoconfirmations=1",
                 "-avacooldown=0",
                 "-avatimeout=0",
-                "-avaminquorumstake=15000",
+                # Quorum counts score, one point per whole 2,000 XPI staked. A
+                # proof of one 5,000 XPI coinbase scores 2: three proofs make
+                # the 6 points of 12,000 XPI, two do not.
+                "-avaminquorumstake=12000",
                 "-avaminquorumconnectedstakeratio=0.8",
                 "-minimumchainwork=0",
                 "-persistavapeers=0",
