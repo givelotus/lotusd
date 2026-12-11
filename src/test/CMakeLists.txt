@@ -31,6 +31,7 @@ endfunction()
 gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
 	data/blockfilters.json
+	data/fee_vectors.json
 	data/key_io_valid.json
 	data/key_io_invalid.json
 	data/lotus_v2_address.json
@@ -228,6 +229,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		hasher_tests.cpp
 		headers_sync_chainwork_tests.cpp
 		httpserver_tests.cpp
+		indexed_fee_tests.cpp
 		interfaces_tests.cpp
 		inv_tests.cpp
 		key_io_tests.cpp
