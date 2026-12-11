@@ -231,7 +231,7 @@ Bytes V2StateRoot(ByteView script) {
 
 /** Fill the V2 state roots of a transaction's own outputs. */
 void FillV2StateRoots(Tx &tx) {
-    if (tx.version != 7) return;
+    if (tx.version < 7) return;
     if constexpr (kV2Outputs<CTxOut>) {
         for (TxOutput &output : tx.outputs) {
             output.state_root = V2StateRoot(output.script);
