@@ -18,6 +18,7 @@
 #include <protocol.h>
 #include <rpc/request.h>
 #include <rpc/server.h>
+#include <serialize.h>
 #include <util/fs.h>
 #include <validation.h>
 
@@ -33,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -321,6 +323,11 @@ BOOST_AUTO_TEST_CASE(default_parameters) {
     BOOST_CHECK_EQUAL(p.slow_rate, 379'140U);
     BOOST_CHECK_EQUAL(p.decay_rate, 94'785U);
     BOOST_CHECK_EQUAL(p.floor, 32'000'000U);
+    // The most transactions a block can be read with, at the least size of
+    // a transaction.
+    BOOST_CHECK_EQUAL(p.ceiling, 3'355'443'200U);
+    BOOST_CHECK_EQUAL(p.ceiling, MAX_SIZE * MIN_TX_SIZE);
+    BOOST_CHECK_EQUAL(p.ceiling, BlockSizeLimitParams::MAX_CEILING);
     BOOST_CHECK_EQUAL(p.activation_height, 0U);
     // The counts are one more than three quarters and one more than half.
     BOOST_CHECK_EQUAL(p.fast_count, p.window * 3 / 4 + 1);
@@ -559,14 +566,16 @@ BOOST_AUTO_TEST_CASE(growth_is_bounded_per_quarter) {
 
 BOOST_AUTO_TEST_CASE(growth_stops_at_the_ceiling) {
     const BlockSizeLimitParams p;
-    const std::vector<uint64_t> sizes(160'000, U64_MAX);
+    const std::vector<uint64_t> sizes(460'000, U64_MAX);
     const std::vector<uint64_t> limits = ComputeBlockSizeLimits(sizes, p);
     BOOST_CHECK_EQUAL(limits.back(), p.ceiling);
     for (const uint64_t limit : limits) {
         BOOST_REQUIRE_LE(limit, p.ceiling);
     }
-    // From the floor that takes more than 140,000 full blocks, 97 days.
-    BOOST_CHECK_LT(limits[140'000], p.ceiling);
+    // From the floor that takes 448,073 full blocks: 311 days at a block a
+    // minute.
+    const auto reached{std::find(limits.begin(), limits.end(), p.ceiling)};
+    BOOST_CHECK_EQUAL(reached - limits.begin(), 448'073);
     // A limit one step short of the ceiling lands on it, not past it.
     const BlockSizeLimitState near{p.ceiling - 1, p.window, p.window, p.window};
     BOOST_CHECK_EQUAL(AdvanceBlockSizeLimit(near, U64_MAX, nullptr, p).limit,
@@ -847,6 +856,63 @@ BOOST_AUTO_TEST_CASE(every_consumer_gives_the_same_limit) {
         CMessageHeader fits(config.GetChainParams().NetMagic(),
                             NetMsgType::BLOCK, limit + 256 * 1024);
         BOOST_CHECK(!fits.IsOversized(config));
+    }
+    controller.Reset(0);
+}
+
+/**
+ * The limit a block is validated against is set by the block's ancestors and
+ * not by where the node's chain happens to be. Header acceptance, block
+ * connection and the fast-sync connection all call GetBlockSizeLimit with
+ * the block's parent; this asks it about each parent under every active tip,
+ * including tips on another branch and tips behind and ahead of the parent.
+ */
+BOOST_AUTO_TEST_CASE(limit_for_a_block_ignores_the_active_tip) {
+    const Config &config = GetConfig();
+    const Consensus::Params &consensus = config.GetChainParams().GetConsensus();
+    const BlockSizeLimitParams &p = consensus.blockSizeLimit;
+    BOOST_REQUIRE(config.UsesChainBlockSizeLimit());
+    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
+
+    IndexChain chain;
+    CBlockIndex *before = chain.Extend(
+        nullptr, std::vector<uint64_t>(p.slow_count - 1, p.floor), &p);
+    CBlockIndex *first_moved =
+        chain.Extend(before, std::vector<uint64_t>(1, p.floor), &p);
+    CBlockIndex *risen = chain.Extend(
+        first_moved, std::vector<uint64_t>(p.window - 5040, p.floor), &p);
+    CBlockIndex *fallen =
+        chain.Extend(risen, std::vector<uint64_t>(20'000, 0), &p);
+    CBlockIndex *branch =
+        chain.Extend(before, std::vector<uint64_t>(6'000, 0), &p);
+    const std::vector<const CBlockIndex *> blocks{
+        nullptr, before, first_moved, risen, fallen, branch};
+
+    // The answers differ between parents, so a tip-relative answer would
+    // show.
+    std::map<const CBlockIndex *, uint64_t> expected;
+    std::set<uint64_t> distinct;
+    for (const CBlockIndex *parent : blocks) {
+        expected[parent] = parent
+                               ? ComputeBlockSizeLimits(SizesTo(parent), p)
+                                     .back()
+                               : p.floor;
+        distinct.insert(expected[parent]);
+    }
+    BOOST_CHECK_GE(distinct.size(), 3U);
+
+    int64_t now = 1;
+    for (const CBlockIndex *active_tip : blocks) {
+        if (active_tip) {
+            controller.SyncActiveTip(active_tip, now++, p);
+        }
+        for (const CBlockIndex *parent : blocks) {
+            BOOST_CHECK_EQUAL(GetBlockSizeLimit(config, parent),
+                              expected[parent]);
+            BOOST_CHECK_EQUAL(GetBlockSizeLimit(BlockValidationOptions(config),
+                                                consensus, parent),
+                              expected[parent]);
+        }
     }
     controller.Reset(0);
 }

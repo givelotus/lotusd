@@ -154,6 +154,14 @@ uint64_t GetBlockSizeLimit(const Config &config,
                              pindexPrev);
 }
 
+// The bound that sets the largest block size limit: a block's transaction
+// count must be readable (at most MAX_SIZE), and a transaction is at least
+// MIN_TX_SIZE bytes, so a block this size or smaller always is.
+static_assert(lotus::v2::BlockSizeLimitParams::MAX_CEILING ==
+                  MAX_SIZE * MIN_TX_SIZE,
+              "the block size limit's ceiling is the largest block whose "
+              "transaction count can always be deserialized");
+
 /**
  * The bound for a check made before the block's parent is known. The rule's
  * limit cannot be evaluated there, so this is the value it can never exceed

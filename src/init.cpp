@@ -2887,7 +2887,8 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     // assembler never plans past it; refuse only what could never be valid.
     const auto &limit_params =
         config.GetChainParams().GetConsensus().blockSizeLimit;
-    if (!limit_params.IsValid()) {
+    if (!limit_params.IsValid() ||
+        limit_params.ceiling > lotus::v2::BlockSizeLimitParams::MAX_CEILING) {
         return InitError(Untranslated(
             "The chain's block size limit parameters are inconsistent"));
     }

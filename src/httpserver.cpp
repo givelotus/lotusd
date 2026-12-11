@@ -30,6 +30,7 @@
 #include <netbase.h>
 #include <node/metrics.h>
 #include <node/ui_interface.h>
+#include <lotus_v2/fee_hysteresis.h>
 #include <protocol.h>
 #include <proxy_protocol.h>
 #include <random.h>
@@ -381,8 +382,15 @@ static constexpr std::chrono::hours TLS_RENEWAL_CHECK_INTERVAL{1};
 static tls::SslPtr NewServerSsl();
 //! The configuration handlers are invoked with
 static Config *g_config{nullptr};
-//! Maximum accepted request body size
-static uint64_t g_max_body_size{MIN_SUPPORTED_BODY_SIZE};
+/**
+ * Maximum accepted request body size: room for a block in hex, for the
+ * largest block this node may currently be given. It follows the block size
+ * limit, so it is asked for each time and not kept.
+ */
+static uint64_t MaxBodySize() {
+    return MIN_SUPPORTED_BODY_SIZE +
+           (g_config ? 2 * lotus::v2::GetBlockPayloadLimit(*g_config) : 0);
+}
 //! Idle/read/write timeout
 static std::chrono::seconds g_server_timeout{DEFAULT_HTTP_SERVER_TIMEOUT};
 //! How long a TLS connection may take to accept our close_notify
@@ -748,7 +756,7 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn) {
     impl->is_tls = conn.is_tls;
     impl->tcp_peer_trusted = conn.tcp_peer_trusted;
     impl->client_cert_fingerprint_hex = conn.client_cert_fingerprint_hex;
-    impl->max_body_size = g_max_body_size;
+    impl->max_body_size = MaxBodySize();
     impl->send_reply_fn = [slot, executor](BeastResponse &&res) {
         asio::post(executor, [slot, res = std::move(res)]() mutable {
             slot->response = std::move(res);
@@ -1852,7 +1860,7 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
     while (true) {
         http::request_parser<http::string_body> parser;
         parser.header_limit(MAX_HEADERS_SIZE);
-        parser.body_limit(g_max_body_size);
+        parser.body_limit(MaxBodySize());
 
         idle->Touch();
         auto [hdr_ec, hdr_n] = co_await http::async_read_header(
@@ -2558,7 +2566,7 @@ private:
 
     static http2::Limits SessionLimits() {
         http2::Limits limits{g_http2_limits};
-        limits.max_body_size = g_max_body_size;
+        limits.max_body_size = MaxBodySize();
         // WebSockets over HTTP/2 (RFC 8441): /p2p/ws and /chronik/ws
         limits.enable_connect_protocol = true;
         return limits;
@@ -3822,10 +3830,6 @@ bool InitHTTPServer(Config &config, bool serve_rpc) {
     g_config = &config;
     g_server_timeout = std::chrono::seconds{std::max<int64_t>(
         gArgs.GetIntArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT), 1)};
-    // Room for a block in hex. The limit moves with the chain after this is
-    // set, so allow for the largest it can become.
-    g_max_body_size =
-        MIN_SUPPORTED_BODY_SIZE + 2 * GetBlockSizeUpperBound(config);
     g_reject_requests = false;
 
     if (!g_io) {

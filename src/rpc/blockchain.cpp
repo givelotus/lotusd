@@ -188,7 +188,7 @@ UniValue blockToJSON(BlockManager &blockman, const CBlock &block,
                      TxVerbosity verbosity) {
     UniValue result = blockheaderToJSON(tip, blockindex);
 
-    result.pushKV("size", (int)::GetSerializeSize(block));
+    result.pushKV("size", uint64_t{::GetSerializeSize(block)});
     UniValue txs(UniValue::VARR);
     switch (verbosity) {
         case TxVerbosity::SHOW_TXID:

@@ -1469,6 +1469,11 @@ bool BlockManager::ReadTxUndoFromDisk(CTxUndo &tx_undo,
     return true;
 }
 
+// No valid block is larger than a record can hold.
+static_assert(lotus::v2::BlockSizeLimitParams::MAX_CEILING <=
+                  MAX_BLOCK_RECORD_PAYLOAD,
+              "a block at the size limit's ceiling must fit a disk record");
+
 FlatFilePos BlockManager::WriteBlock(const CBlock &block, int nHeight) {
     const uint64_t serialized_size{GetSerializeSize(block)};
     if (serialized_size > MAX_BLOCK_RECORD_PAYLOAD) {

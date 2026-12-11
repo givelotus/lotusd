@@ -75,14 +75,27 @@ struct BlockSizeLimitParams {
     /** Initial value and lower bound, in bytes. */
     uint64_t floor{32'000'000};
     /**
-     * Upper bound, in bytes. Not a policy choice: it is the largest block
-     * this node can store. Block files hold at most 128 MiB including an
-     * 8-byte record prefix, and writing a larger block aborts. The next
-     * bounds above that are the 32-bit length of a stored block record and
-     * of a peer-to-peer message (4,294,967,295 bytes less framing); the
-     * header's size field itself is 64 bits wide.
+     * The largest ceiling this software supports, in bytes. Not a policy
+     * choice: it is the lowest of the limits built into how a block is
+     * encoded, sent and stored.
+     *
+     * The one that binds is the transaction count. A block's transactions
+     * are a vector whose length may not exceed MAX_SIZE (33,554,432) when
+     * read back, and a transaction is at least MIN_TX_SIZE (100) bytes, so
+     * a block of at most 33,554,432 * 100 bytes can always be read. A
+     * larger one could hold more transactions than any node could decode.
+     *
+     * Above that come the 32-bit lengths: of a peer-to-peer message
+     * (4,294,967,295 less the 24-byte envelope and the 262,144 bytes allowed
+     * around a block) and of a block record on disk (4,294,967,295). The
+     * header's own size field is 64 bits wide. Each is tied to this value
+     * by a static_assert where the bound lives. The size of a block file is
+     * not among them: a block larger than a file is stored in a file of its
+     * own.
      */
-    uint64_t ceiling{134'217'719};
+    static constexpr uint64_t MAX_CEILING{3'355'443'200};
+    /** Upper bound on the limit, in bytes; at most MAX_CEILING. */
+    uint64_t ceiling{MAX_CEILING};
     /** Height of the first block under the rule. Blocks below it have the
      * floor as their limit and count in no tally. */
     uint32_t activation_height{0};

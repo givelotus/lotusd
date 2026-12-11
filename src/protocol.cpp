@@ -190,6 +190,12 @@ uint64_t lotus::v2::GetBlockPayloadLimit(const Config &config) {
             ? GetGlobalFeeHysteresisController().GetLargestBlockSizeLimit()
             : config.GetMaxBlockSize();
     constexpr uint64_t margin = 256 * 1024;
+    // A message length is 32 bits on every transport, and the WebSocket
+    // transport counts the 24-byte envelope within it.
+    static_assert(BlockSizeLimitParams::MAX_CEILING + margin <=
+                      std::numeric_limits<uint32_t>::max() -
+                          CMessageHeader::HEADER_SIZE,
+                  "a block at the size limit's ceiling must fit a message");
     return capacity > std::numeric_limits<uint64_t>::max() - margin
                ? std::numeric_limits<uint64_t>::max() : capacity + margin;
 }
