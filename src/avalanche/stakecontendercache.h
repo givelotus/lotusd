@@ -43,13 +43,13 @@ struct StakeContenderCacheEntry {
     // Cache payout script and proof score because the peer manager does not
     // track past-valid proofs.
     CScript payoutScriptPubkey;
-    uint32_t score;
+    uint64_t score;
 
     StakeContenderCacheEntry(const BlockHash &_prevblockhash, int _blockheight,
                              int64_t _prevblocktime, const ProofId &_proofid,
                              uint8_t _status,
                              const CScript &_payoutScriptPubkey,
-                             uint32_t _score)
+                             uint64_t _score)
         : prevblockhash(_prevblockhash), blockheight(_blockheight),
           prevblocktime(_prevblocktime), proofid(_proofid), status(_status),
           payoutScriptPubkey(_payoutScriptPubkey), score(_score) {}
