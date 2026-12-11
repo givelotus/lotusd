@@ -1156,10 +1156,12 @@ std::string ValidateWithCoinbaseVersion(node::NodeContext &node,
 BOOST_FIXTURE_TEST_CASE(legacy_coinbase_rejected_off_regtest,
                         TestNetMinerSetup) {
     BOOST_CHECK_EQUAL(ValidateWithCoinbaseVersion(m_node, 7), "valid");
+    // A legacy coinbase is a legacy transaction, and no transaction but a
+    // version 7 one is valid here.
     BOOST_CHECK_EQUAL(ValidateWithCoinbaseVersion(m_node, 2),
-                      "bad-cb-version");
+                      "bad-txns-version");
     BOOST_CHECK_EQUAL(ValidateWithCoinbaseVersion(m_node, 1),
-                      "bad-cb-version");
+                      "bad-txns-version");
     node::BlockAssembler::Options options;
     options.coinbase_version = 2;
     BOOST_CHECK_THROW(PrepareBlock(GetConfig(), m_node, CScript() << OP_TRUE,
