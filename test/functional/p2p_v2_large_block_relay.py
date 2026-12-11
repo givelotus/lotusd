@@ -67,7 +67,7 @@ class V2LargeBlockRelayTest(BitcoinTestFramework):
         self.assert_no_penalties()
 
     def run_test(self):
-        a, b, c = self.nodes
+        a = self.nodes[0]
         wallet = MiniWallet(a)
         self.generate(wallet, 150)
 
