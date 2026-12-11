@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
-// P04 ASERT candidate. Not frozen mainnet consensus and not called from lotusd.
+// ASERT difficulty (P04). GetNextWorkRequired uses it for every block after
+// genesis on every retargeting network.
 #ifndef LOTUS_V2_ASERT_CANDIDATE_H
 #define LOTUS_V2_ASERT_CANDIDATE_H
 
