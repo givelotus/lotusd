@@ -51,7 +51,8 @@ class FullBlockTest(BitcoinTestFramework):
     blocks = {}
     excessive_block_size = 100 * ONE_MEGABYTE
     noban_tx_relay = True
-    extra_args = [[f"-excessiveblocksize={excessive_block_size}"]]
+    # The floor of the block size limit, so that blocks 17 and 18 are valid.
+    extra_args = [[f"-regtestblocksizefloor={excessive_block_size + 1}"]]
     supports_cli = False
     # The default timeout is not enough when submitting large blocks with
     # TSAN enabled
@@ -205,12 +206,11 @@ class FullBlockTest(BitcoinTestFramework):
             block(n, spend=out[i], block_size=n * ONE_MEGABYTE)
             peer.send_blocks_and_test([self.tip], node)
 
-        # A block of -excessiveblocksize bytes
+        # A block of 100 MB
         block(17, spend=out[16], block_size=self.excessive_block_size)
         peer.send_blocks_and_test([self.tip], node)
 
-        # Lotus V2 has no block size limit, and -excessiveblocksize is not a
-        # validity rule: a block one byte larger is valid.
+        # A block of exactly the block size limit is valid.
         block(18, spend=out[17], block_size=self.excessive_block_size + 1)
         peer.send_blocks_and_test([self.tip], node, timeout=360)
 
