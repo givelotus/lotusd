@@ -328,6 +328,73 @@ BOOST_AUTO_TEST_CASE(
     BOOST_CHECK(row["fields_truncated"].isNull());
 }
 
+// A transaction's outputs are judged against the dust limit of the block
+// that includes it. When the next block's limit rises, the pool drops every
+// transaction with a native output below it, with its descendants, and keeps
+// the rest; a limit that falls or stays removes nothing.
+BOOST_AUTO_TEST_CASE(a_rising_dust_limit_removes_what_no_block_can_hold) {
+    TestMemPoolEntryHelper entry;
+    const auto tx7 = [](const COutPoint &prev, Amount value) {
+        lotus::v2::Transaction tx;
+        lotus::v2::Input input;
+        std::copy_n(prev.GetTxId().begin(), 32, input.prev_txid.begin());
+        input.prev_index = prev.GetN();
+        input.sequence = CTxIn::SEQUENCE_FINAL;
+        input.flags = 1;
+        input.witnesses.push_back({{0x51}, {}, {}});
+        tx.inputs.push_back(input);
+        lotus::v2::Output output;
+        output.value = uint64_t(value / SATOSHI);
+        output.branches.push_back(lotus::v2::Hash32{});
+        output.branches[0].fill(0x33);
+        output.paths.push_back({0});
+        tx.outputs = {output};
+        return CMutableTransaction::FromV2Transaction(tx);
+    };
+    // low holds 600 atoms and has a child holding plenty; high stands alone.
+    const CMutableTransaction low = tx7(COutPoint(TxId(uint256S("11")), 0),
+                                        600 * SATOSHI);
+    const CMutableTransaction child =
+        tx7(COutPoint(low.GetId(), 0), 5000 * SATOSHI);
+    const CMutableTransaction high = tx7(COutPoint(TxId(uint256S("22")), 0),
+                                         5000 * SATOSHI);
+    // The same amounts in the inherited format are not judged by this rule.
+    CMutableTransaction legacy;
+    legacy.vin.resize(1);
+    legacy.vin[0].prevout = COutPoint(TxId(uint256S("33")), 0);
+    legacy.vout.resize(1);
+    legacy.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+    legacy.vout[0].nValue = 600 * SATOSHI;
+
+    CTxMemPool &pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    pool.RemoveBelowDustLimit(546);
+    for (const CMutableTransaction &tx : {low, child, high, legacy}) {
+        pool.addUnchecked(entry.FromTx(tx));
+    }
+    BOOST_CHECK_EQUAL(pool.size(), 4U);
+    // The limit moves below and up to what the outputs hold.
+    for (const uint64_t limit : {546U, 300U, 600U}) {
+        pool.RemoveBelowDustLimit(limit);
+        BOOST_CHECK_EQUAL(pool.size(), 4U);
+    }
+    pool.RemoveBelowDustLimit(601);
+    BOOST_CHECK_EQUAL(pool.size(), 2U);
+    BOOST_CHECK(!pool.exists(low.GetId()));
+    BOOST_CHECK(!pool.exists(child.GetId()));
+    BOOST_CHECK(pool.exists(high.GetId()));
+    BOOST_CHECK(pool.exists(legacy.GetId()));
+    // A transaction admitted while the limit was lower is caught when the
+    // limit comes back up.
+    pool.RemoveBelowDustLimit(546);
+    pool.addUnchecked(entry.FromTx(low));
+    pool.RemoveBelowDustLimit(600);
+    BOOST_CHECK(pool.exists(low.GetId()));
+    pool.RemoveBelowDustLimit(601);
+    BOOST_CHECK(!pool.exists(low.GetId()));
+    BOOST_CHECK_EQUAL(pool.size(), 2U);
+}
+
 BOOST_AUTO_TEST_CASE(MempoolRemoveTest) {
     // Test CTxMemPool::remove functionality
 
