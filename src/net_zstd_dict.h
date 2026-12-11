@@ -12,6 +12,7 @@
 #include <zstd.h>
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -79,7 +80,18 @@ inline const ZSTD_DDict *GetP2PZstdDDict(uint32_t version = P2P_ZSTD_DICT_VERSIO
  * This is a limit calculation only; it does not allocate its returned size.
  */
 inline uint64_t P2PZstdMaxWireSize(uint64_t plain_limit) {
-    return ZSTD_compressBound(static_cast<size_t>(plain_limit)) + uint64_t{32};
+    constexpr uint64_t max{std::numeric_limits<uint64_t>::max()};
+    // ZSTD_compressBound is an error code for a size zstd cannot take in
+    // one call, and plain_limit may be the largest 64-bit value (a message
+    // length is 64-bit): such a limit bounds nothing.
+    if (plain_limit > std::numeric_limits<size_t>::max()) {
+        return max;
+    }
+    const size_t bound{ZSTD_compressBound(size_t(plain_limit))};
+    if (ZSTD_isError(bound) || bound == 0 || bound > max - 32) {
+        return max;
+    }
+    return uint64_t{bound} + 32;
 }
 
 class P2PZstdSession {
