@@ -96,3 +96,12 @@ Lotus V2:
   `-DENABLE_DBUS_NOTIFICATIONS`) and its depends packages. Passing one of
   these options now only produces CMake's unused-variable warning. Use
   `lotus-cli` or the RPC interface to operate the wallet.
+- `gettxout`, `scantxoutset` and `listunspent` report `expiryheight` for a
+  confirmed coin: the height from which the coin is no longer protected by its
+  script. It is read from the node's record of the coin.
+- Chronik reports the same height as `expiry_height` wherever it returns an
+  unspent confirmed coin (`/script/:type/:payload/utxos`, `/branches/utxos`,
+  `/branches/outputs`, `/outputs/:txid/:index` and the explorer output lists),
+  and `GET /status` publishes `coin_lifespan`: the tip height, the target block
+  interval and the lifespan rule (minimum and maximum blocks, atoms of fee
+  share per extra block).

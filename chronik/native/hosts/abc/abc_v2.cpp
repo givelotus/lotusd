@@ -527,14 +527,42 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                 [this](ByteView data, uint8_t out[32]) {
                     m_host.Sha256(data, out);
                 },
-                [this]() -> std::optional<lotus_v2::http::RelayFeeRate> {
-                    const std::optional<IndexedFeeRate> rate =
-                        m_host.GetIndexedFeeRate();
-                    if (!rate) {
-                        return std::nullopt;
-                    }
-                    return lotus_v2::http::RelayFeeRate{rate->atoms_per_kcu,
-                                                        rate->height};
+                lotus_v2::http::NodeSources{
+                    .fee_rate =
+                        [this]()
+                            -> std::optional<lotus_v2::http::RelayFeeRate> {
+                        const std::optional<IndexedFeeRate> rate =
+                            m_host.GetIndexedFeeRate();
+                        if (!rate) {
+                            return std::nullopt;
+                        }
+                        return lotus_v2::http::RelayFeeRate{
+                            rate->atoms_per_kcu, rate->height};
+                    },
+                    .coin_lifespan =
+                        [this]()
+                            -> std::optional<lotus_v2::http::CoinLifespan> {
+                        const std::optional<CoinLifespan> life =
+                            m_host.GetCoinLifespan();
+                        if (!life) {
+                            return std::nullopt;
+                        }
+                        return lotus_v2::http::CoinLifespan{
+                            life->height, life->target_block_interval_seconds,
+                            life->min_blocks, life->max_blocks,
+                            life->rent_atoms_per_block};
+                    },
+                    .coin_expiry_heights =
+                        [this](const std::vector<lotus_v2::OutPoint> &ops) {
+                            std::vector<OutPoint> outpoints;
+                            outpoints.reserve(ops.size());
+                            for (const lotus_v2::OutPoint &op : ops) {
+                                outpoints.push_back(
+                                    OutPoint{Hash32{op.txid.hash.b},
+                                             op.out_idx});
+                            }
+                            return m_host.CoinExpiryHeights(outpoints);
+                        },
                 });
         });
 }

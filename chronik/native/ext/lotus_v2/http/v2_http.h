@@ -58,6 +58,39 @@ struct RelayFeeRate {
     uint64_t height = 0;
 };
 
+/** The node's coin lifespan rule, with what turns a height into a time. */
+struct CoinLifespan {
+    /** Height of the node's tip. */
+    uint64_t height = 0;
+    /** Seconds the network aims to leave between blocks. */
+    uint32_t target_block_interval_seconds = 0;
+    uint64_t min_blocks = 0;
+    uint64_t max_blocks = 0;
+    uint64_t rent_atoms_per_block = 0;
+};
+
+/**
+ * What the node tells Chronik beyond the index. Every member may be empty;
+ * all are called without the database lock, because the node answers under
+ * its own.
+ */
+struct NodeSources {
+    /**
+     * The node's current relay fee rate, for GET /status; a nullopt answer
+     * when the node cannot price.
+     */
+    std::function<std::optional<RelayFeeRate>()> fee_rate;
+    /** The node's coin lifespan rule, for GET /status. */
+    std::function<std::optional<CoinLifespan>()> coin_lifespan;
+    /**
+     * For each outpoint, in order, the expiry height in the node's record of
+     * the coin; nullopt where the node holds no such unspent coin.
+     */
+    std::function<std::vector<std::optional<uint64_t>>(
+        const std::vector<OutPoint> &)>
+        coin_expiry_heights;
+};
+
 /** Confirmed-index HTTP state shared across requests. */
 struct V2HttpState {
     /** Operational transition failure; cleared only by successful indexing. */
@@ -70,17 +103,14 @@ struct V2HttpState {
     std::function<AuthoritativeState()> node_anchor;
     /** Host SHA-256 (branch filter and explorer cursor digests). */
     query_branches::Sha256Fn sha256;
-    /**
-     * The node's current relay fee rate, for GET /status; empty, or a nullopt
-     * answer, when the node cannot price. Called without the database lock.
-     */
-    std::function<std::optional<RelayFeeRate>()> fee_rate;
+    /** What the node answers beyond the index. */
+    NodeSources node;
 };
 
 /** The state of an open service. */
 V2HttpState MakeV2HttpState(
     const V2Service &service, query_branches::Sha256Fn sha256,
-    std::function<std::optional<RelayFeeRate>()> fee_rate = {});
+    NodeSources node = {});
 
 /**
  * Current state per request; nullopt while the service is closed, which
