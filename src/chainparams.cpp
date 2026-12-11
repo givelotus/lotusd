@@ -30,6 +30,12 @@ void ReadChainArgs(const ArgsManager &args,
     options.fastprune = args.GetBoolArg("-fastprune", false);
     options.regtest_launch_issuance =
         args.GetBoolArg("-regtestlaunchissuance", false);
+    if (const auto floor{args.GetIntArg("-regtestblocksizefloor")}) {
+        options.regtest_block_size_floor = uint64_t(*floor);
+    }
+    if (const auto window{args.GetIntArg("-regtestblocksizewindow")}) {
+        options.regtest_block_size_window = uint32_t(*window);
+    }
 }
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager &args,
