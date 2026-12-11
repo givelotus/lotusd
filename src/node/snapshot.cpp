@@ -496,10 +496,13 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     const MempoolEntrySnapshot &e = **it;
                     const uint64_t tx_size = e.tx_size;
                     const int64_t tx_sigchecks = e.sigchecks;
+                    const uint64_t tx_script_cost =
+                        BlockFitter::ScriptCost(*e.tx);
                     const Amount fee = e.fee;
                     if (blockFitter.isBelowBlockMinFeeRate(
                             e.modified_feerate) ||
-                        !blockFitter.testTxFits(tx_size, tx_sigchecks)) {
+                        !blockFitter.testTxFits(tx_size, tx_sigchecks,
+                                                tx_script_cost)) {
                         all_delta_eligible = false;
                         break;
                     }
@@ -510,7 +513,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                         all_delta_eligible = false;
                         break;
                     }
-                    blockFitter.addTx(tx_size, tx_sigchecks, fee);
+                    blockFitter.addTx(tx_size, tx_sigchecks, tx_script_cost,
+                                      fee);
                     delta_selected.push_back(
                         {e.tx, fee, tx_sigchecks});
                 }
@@ -606,10 +610,13 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                 for (const auto &entry : id_idx) {
                     const uint64_t tx_size = entry->tx_size;
                     const int64_t tx_sigchecks = entry->sigchecks;
+                    const uint64_t tx_script_cost =
+                        BlockFitter::ScriptCost(*entry->tx);
                     const Amount fee = entry->fee;
                     if (blockFitter.isBelowBlockMinFeeRate(
                             entry->modified_feerate) ||
-                        !blockFitter.testTxFits(tx_size, tx_sigchecks)) {
+                        !blockFitter.testTxFits(tx_size, tx_sigchecks,
+                                                tx_script_cost)) {
                         all_eligible = false;
                         break;
                     }
@@ -620,7 +627,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                         all_eligible = false;
                         break;
                     }
-                    blockFitter.addTx(tx_size, tx_sigchecks, fee);
+                    blockFitter.addTx(tx_size, tx_sigchecks, tx_script_cost,
+                                      fee);
                     tmpl.total_fees += fee;
                     tmpl.total_sigchecks += tx_sigchecks;
                     selected.push_back(
@@ -693,7 +701,10 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     }
                     const uint64_t tx_size = entry->tx_size;
                     const int64_t tx_sigchecks = entry->sigchecks;
-                    if (!blockFitter.testTxFits(tx_size, tx_sigchecks)) {
+                    const uint64_t tx_script_cost =
+                        BlockFitter::ScriptCost(*entry->tx);
+                    if (!blockFitter.testTxFits(tx_size, tx_sigchecks,
+                                                tx_script_cost)) {
                         continue;
                     }
                     TxValidationState tx_state;
@@ -703,7 +714,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                                                     tmpl.parent_mtp)) {
                         continue;
                     }
-                    blockFitter.addTx(tx_size, tx_sigchecks, entry->fee);
+                    blockFitter.addTx(tx_size, tx_sigchecks, tx_script_cost,
+                                      entry->fee);
                     tmpl.total_fees += entry->fee;
                     tmpl.total_sigchecks += tx_sigchecks;
                     selected.push_back(
