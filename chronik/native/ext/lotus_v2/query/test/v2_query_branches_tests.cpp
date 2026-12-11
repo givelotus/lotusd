@@ -139,7 +139,7 @@ BOOST_AUTO_TEST_CASE(bounds_canonical_digest_and_stale_cursor) {
                 canonical.Digest(QueryKind::Utxos(), limits, kSha256));
     for (const BranchFilter &bad : std::vector<BranchFilter>{
              {{}, {}},
-             {{}, {{16, {Root(0)}}}},
+             {{}, {{4, {Root(0)}}}},
              {{}, {{0, {}}}},
              {{}, {{0, {Root(0)}}, {0, {Root(0)}}}}}) {
         BOOST_CHECK(ThrowsKind([&] { bad.Canonicalize(limits); },
@@ -172,7 +172,7 @@ BOOST_AUTO_TEST_CASE(byte_continuation_and_all_positions) {
     record.output.branches.clear();
     std::vector<uint8_t> path;
     BranchFilter all;
-    for (uint8_t i = 0; i < 16; ++i) {
+    for (uint8_t i = 0; i < 4; ++i) {
         record.output.branches.push_back(Root(i));
         path.push_back(i);
         all.positions.push_back(PositionClause{i, {Root(i)}});
@@ -224,7 +224,7 @@ BOOST_AUTO_TEST_CASE(spent_token_history_and_missing_positions) {
     BOOST_CHECK(std::none_of(
         u.matches.begin(), u.matches.end(),
         [&](const Match &m) { return m.record.outpoint == key; }));
-    const BranchFilter missing{{Root(1)}, {{15, {Root(9)}}}};
+    const BranchFilter missing{{Root(1)}, {{3, {Root(9)}}}};
     BOOST_CHECK(Run(s, missing, QueryKind::History(true), Limits{},
                     std::nullopt)
                     .matches.empty());

@@ -21,7 +21,7 @@ using chronik::native::lotus_v2::test::V2TempDir;
 namespace {
 
 f::ServiceLimits Limits() {
-    return f::ServiceLimits{32'000'000, 4096, 65536, 256, 16,
+    return f::ServiceLimits{32'000'000, 4096, 65536, 256, MAX_OUTPUT_BRANCHES,
                             1,          4096, 8192,  4096};
 }
 
@@ -247,7 +247,7 @@ BOOST_AUTO_TEST_CASE(input_and_response_caps_preserve_checkpoint) {
     BOOST_CHECK(Fails([&] { service->ConnectBlock(malformed); }));
     BOOST_CHECK(service->GetStatus(Tip(2, 0)).ready);
     f::BranchRequest invalid = Request(true);
-    invalid.positions = {f::Position{16, {f::Root{Fill32(9)}}}};
+    invalid.positions = {f::Position{4, {f::Root{Fill32(9)}}}};
     BOOST_CHECK(Fails([&] { service->QueryBranches(invalid); }));
     f::BranchRequest many = Request(true);
     many.any_branch = std::vector<f::Root>(257, f::Root{Fill32(9)});

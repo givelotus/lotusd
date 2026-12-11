@@ -28,7 +28,7 @@ pub struct OutPoint {
     pub out_idx: u32,
 }
 
-/// Native public output fields. Branch positions are vector indices (0..16),
+/// Native public output fields. Branch positions are vector indices (0..3),
 /// not hidden leaf positions. Root matches establish neither ownership nor
 /// spendability; burns also carry public roots.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -53,11 +53,12 @@ pub struct Output {
 }
 
 /// Hard native framing bound, independent of stricter deployment profiles.
-pub const MAX_OUTPUT_BYTES: usize = 844;
+pub const MAX_OUTPUT_BYTES: usize = 227;
 /// Legacy state coin framing permits the consensus legacy script bound.
 pub const MAX_COIN_OUTPUT_BYTES: usize = 10020;
 /// Maximum branches and paths in the native output grammar.
-pub const MAX_OUTPUT_BRANCHES: usize = 16;
+pub const MAX_OUTPUT_BRANCHES: usize = 4;
+pub const MAX_OUTPUT_PATHS: usize = 6;
 
 /// A stable native output framing/structural error category.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -121,7 +122,7 @@ impl Output {
         } else if self.token_id != Hash32::default() {
             return fail("native token field");
         }
-        if self.branches.is_empty() || self.branches.len() > 16 {
+        if self.branches.is_empty() || self.branches.len() > MAX_OUTPUT_BRANCHES {
             return fail("branch count");
         }
         for (i, root) in self.branches.iter().enumerate() {
@@ -133,7 +134,7 @@ impl Output {
             if !self.paths.is_empty() {
                 return fail("burn paths");
             }
-        } else if self.paths.is_empty() || self.paths.len() > 16 {
+        } else if self.paths.is_empty() || self.paths.len() > MAX_OUTPUT_PATHS {
             return fail("path count");
         }
         for (p, path) in self.paths.iter().enumerate() {
@@ -255,7 +256,7 @@ impl Output {
         } else {
             Hash32::default()
         };
-        let n = r.count(16, "branch count")?;
+        let n = r.count(MAX_OUTPUT_BRANCHES, "branch count")?;
         if n > r.0.len() / 32 {
             return Err(OutputError("truncated branches"));
         }
@@ -263,19 +264,19 @@ impl Output {
         for _ in 0..n {
             branches.push(r.hash("truncated branches")?);
         }
-        let n = r.count(16, "path count")?;
+        let n = r.count(MAX_OUTPUT_PATHS, "path count")?;
         if n > r.0.len() {
             return Err(OutputError("truncated paths"));
         }
         let mut paths = Vec::with_capacity(n);
         for _ in 0..n {
-            let length = r.count(16, "path length")?;
+            let length = r.count(MAX_OUTPUT_BRANCHES, "path length")?;
             if length > r.0.len() {
                 return Err(OutputError("truncated path"));
             }
             let mut path = Vec::with_capacity(length);
             for _ in 0..length {
-                path.push(r.count(15, "path index")? as u8);
+                path.push(r.count(MAX_OUTPUT_BRANCHES - 1, "path index")? as u8);
             }
             paths.push(path);
         }
@@ -482,24 +483,31 @@ mod tests {
             flags: 1,
             value: u64::MAX,
             token_id: Hash32([1; 32]),
-            branches: (0..16).map(|i| Hash32([i; 32])).collect(),
-            paths: (0..16).map(|i| vec![i]).collect(),
+            branches: (0..4).map(|i| Hash32([i; 32])).collect(),
+            paths: vec![
+                vec![0, 1],
+                vec![0, 1, 2],
+                vec![0, 1, 2, 3],
+                vec![0, 1, 3],
+                vec![0, 2, 3],
+                vec![1, 2, 3],
+            ],
             ..Output::default()
         };
         assert_eq!(Output::decode(&output.encode().unwrap()).unwrap(), output);
-        output.paths = vec![(0..16).collect()];
+        output.paths = vec![(0..4).collect()];
         assert!(output.encode().is_ok());
         output.paths = vec![vec![1, 0]];
         assert_eq!(output.validate(), Err(OutputError("path index")));
         output.paths = vec![vec![1], vec![0]];
         assert_eq!(output.validate(), Err(OutputError("path order")));
-        output.paths = vec![vec![16]];
+        output.paths = vec![vec![4]];
         assert_eq!(output.validate(), Err(OutputError("path index")));
         output.paths = vec![vec![0]];
         output.branches[1] = output.branches[0];
         assert_eq!(output.validate(), Err(OutputError("duplicate branch")));
         assert_eq!(
-            Output::decode(&vec![0; 845]),
+            Output::decode(&vec![0; MAX_OUTPUT_BYTES + 1]),
             Err(OutputError("output bytes"))
         );
     }

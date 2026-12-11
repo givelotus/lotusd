@@ -126,13 +126,28 @@ BOOST_AUTO_TEST_CASE(structural_bounds_and_order) {
     output.flags = 1;
     output.value = UINT64_MAX;
     output.token_id = Fill(1);
-    for (uint8_t i = 0; i < 16; ++i) {
+    for (uint8_t i = 0; i < 4; ++i) {
         output.branches.push_back(Fill(i));
-        output.paths.push_back({i});
     }
+    output.paths = {
+        {0, 1},
+        {0, 1, 2},
+        {0, 1, 2, 3},
+        {0, 1, 3},
+        {0, 2, 3},
+        {1, 2, 3},
+    };
     BOOST_CHECK(Output::Decode(*output.Encode()) == output);
+    // 7 paths rejected.
+    output.paths.push_back({2, 3});
+    BOOST_CHECK(ValidateError(output) == "path count");
+    output.paths.pop_back();
+    // 5 branches rejected.
+    output.branches.push_back(Fill(4));
+    BOOST_CHECK(ValidateError(output) == "branch count");
+    output.branches.pop_back();
     std::vector<uint8_t> all;
-    for (uint8_t i = 0; i < 16; ++i) {
+    for (uint8_t i = 0; i < 4; ++i) {
         all.push_back(i);
     }
     output.paths = {all};
@@ -141,12 +156,12 @@ BOOST_AUTO_TEST_CASE(structural_bounds_and_order) {
     BOOST_CHECK(ValidateError(output) == "path index");
     output.paths = {{1}, {0}};
     BOOST_CHECK(ValidateError(output) == "path order");
-    output.paths = {{16}};
+    output.paths = {{4}};
     BOOST_CHECK(ValidateError(output) == "path index");
     output.paths = {{0}};
     output.branches[1] = output.branches[0];
     BOOST_CHECK(ValidateError(output) == "duplicate branch");
-    BOOST_CHECK(DecodeError(Bytes(845, 0)) == "output bytes");
+    BOOST_CHECK(DecodeError(Bytes(MAX_OUTPUT_BYTES + 1, 0)) == "output bytes");
 }
 
 BOOST_AUTO_TEST_CASE(validation_rejects_non_native_models) {

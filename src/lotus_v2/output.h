@@ -15,10 +15,10 @@ using Hash32 = std::array<uint8_t, 32>;
 
 // P01 hard bounds. Any stricter deployment profile must be checked by its
 // caller.
-constexpr size_t MAX_OUTPUT_BRANCHES = 16;
-constexpr size_t MAX_OUTPUT_PATHS = 16;
-// 812 bytes for the largest stateless output plus a 32-byte state root.
-constexpr size_t MAX_OUTPUT_BYTES = 844;
+constexpr size_t MAX_OUTPUT_BRANCHES = 4;
+constexpr size_t MAX_OUTPUT_PATHS = 6;
+// 195 bytes for the largest stateless output plus a 32-byte state root.
+constexpr size_t MAX_OUTPUT_BYTES = 227;
 
 constexpr uint8_t OUTPUT_FLAG_HAS_TOKEN = 0x01;
 constexpr uint8_t OUTPUT_FLAG_IS_BURN = 0x02;

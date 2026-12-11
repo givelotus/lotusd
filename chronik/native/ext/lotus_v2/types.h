@@ -47,10 +47,11 @@ struct OutPoint {
 };
 
 /** Hard native framing bound, independent of stricter deployment profiles. */
-inline constexpr size_t MAX_OUTPUT_BYTES = 844;
+inline constexpr size_t MAX_OUTPUT_BYTES = 227;
 inline constexpr size_t MAX_COIN_OUTPUT_BYTES = 10020;
 /** Maximum branches and paths in the native output grammar. */
-inline constexpr size_t MAX_OUTPUT_BRANCHES = 16;
+inline constexpr size_t MAX_OUTPUT_BRANCHES = 4;
+inline constexpr size_t MAX_OUTPUT_PATHS = 6;
 
 /** A stable native output framing/structural error category (OutputError). */
 struct OutputError {
@@ -61,7 +62,7 @@ struct OutputError {
 };
 
 /**
- * Native public output fields. Branch positions are vector indices (0..16),
+ * Native public output fields. Branch positions are vector indices (0..3),
  * not hidden leaf positions. Root matches establish neither ownership nor
  * spendability; burns also carry public roots.
  */
