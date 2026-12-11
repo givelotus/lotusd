@@ -69,11 +69,11 @@ namespace {
             return false;
         }
         for (size_t i = 0; i < tx.inputs.size(); ++i) {
-            if (tx.inputs[i].flags != 1 && tx.inputs[i].flags != 3) {
+            if (!tx.inputs[i].SpendsCoin() && tx.inputs[i].flags != 3) {
                 error = "unsupported input kind for signing";
                 return false;
             }
-            if (tx.inputs[i].flags == 1 &&
+            if (tx.inputs[i].SpendsCoin() &&
                 (!resolved[i] || resolved[i]->IsBurn())) {
                 error = "spend resolved coin";
                 return false;
@@ -434,6 +434,15 @@ SigningPreparationStatus PrepareSigningContextChecked(
                                                leaf.begin(), leaf.end());
                     invocations.push_back(std::move(invocation));
                 }
+            } else if (input.flags == 4) {
+                // An expired spend runs no script, so it has no invocation.
+                // Its coin is committed like any other spent coin, and its
+                // kind is part of the input's core, so a signature over
+                // this transaction fixes which inputs are expired spends.
+                coin_wire.clear();
+                if (!CoinBytes(*resolved[i], coin_wire, error))
+                    return SigningPreparationStatus::OperationalError;
+                coin_leaves.push_back(CoinEntryLeaf(coin_wire));
             } else if (input.flags == 3) {
                 coin_leaves.push_back(CoinEntryLeaf({}));
                 const BranchWitness &witness = input.witnesses[0];
