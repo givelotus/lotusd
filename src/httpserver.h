@@ -184,11 +184,9 @@ std::optional<std::string> HTTPAuthorize(const std::string &authorization);
 /**
  * The largest request body accepted from a request with (authorized) or
  * without valid RPC credentials: MIN_SUPPORTED_BODY_SIZE (32 MiB) without,
- * and with them room for the hex of the largest block a peer can send,
- * which the u32 P2P message length bounds (MAX_SOLICITED_PAYLOAD_LENGTH), so
- * submitblock takes any block the network can carry. No block size setting
- * moves it. Either way the body is reserved as it arrives, not by its
- * declared length.
+ * and no limit with them, so submitblock takes the hex of any block (a
+ * block's size has no ceiling). No block size setting moves it. Either way
+ * the body is reserved as it arrives, not by its declared length.
  */
 uint64_t HTTPBodyLimit(bool authorized);
 
