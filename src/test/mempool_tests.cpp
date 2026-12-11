@@ -901,7 +901,9 @@ BOOST_AUTO_TEST_CASE(CompareTxMemPoolEntryByModifiedFeeRateTest) {
     checkOrdering(entryB, entryA);
 }
 
-BOOST_AUTO_TEST_CASE(remove_for_finalized_block) {
+// On regtest: the transactions are legacy ones, which no other network
+// accepts.
+BOOST_FIXTURE_TEST_CASE(remove_for_finalized_block, RegTestingSetup) {
     CTxMemPool &pool = *Assert(m_node.mempool);
     ChainstateManager &chainman = *Assert(m_node.chainman);
     const Consensus::Params &params = chainman.GetConsensus();
@@ -992,7 +994,8 @@ BOOST_AUTO_TEST_CASE(remove_for_finalized_block) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(setAvalancheFinalized_ContextualCheckTransactionFailures) {
+// On regtest: the transactions are legacy ones.
+BOOST_FIXTURE_TEST_CASE(setAvalancheFinalized_ContextualCheckTransactionFailures, RegTestingSetup) {
     CTxMemPool &mempool = *Assert(m_node.mempool);
     const Consensus::Params &params = Assert(m_node.chainman)->GetConsensus();
     TestMemPoolEntryHelper entry;
@@ -1100,7 +1103,8 @@ BOOST_AUTO_TEST_CASE(setAvalancheFinalized_ContextualCheckTransactionFailures) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(setAvalancheFinalized_chained_txs) {
+// On regtest: the transactions are legacy ones.
+BOOST_FIXTURE_TEST_CASE(setAvalancheFinalized_chained_txs, RegTestingSetup) {
     CTxMemPool &pool = *Assert(m_node.mempool);
     ChainstateManager &chainman = *Assert(m_node.chainman);
     const Consensus::Params &params = chainman.GetConsensus();
