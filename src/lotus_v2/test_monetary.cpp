@@ -398,36 +398,45 @@ void SubsidyIndexRules() {
     const uint64_t anchor = 7'000ULL * ATOMS_PER_XPI;
     Check(UsesSubsidyIndex(launch) && launch.index_tail == anchor &&
           !UsesSubsidyIndex(P), "only the launch profiles index fees");
-    // I = 1: 7,000 XPI of subsidy at W_g. Everything indexed is then unscaled.
-    const FeeIndex one{anchor, work};
-    Check(IndexedByteFee(287, one, launch) == 287 &&
-          IndexedLinear(12345, one, launch) == 12345, "I = 1 is the identity");
-    // I = 4 doubles; I = 1/4 halves, the byte fee rounding up.
-    Check(IndexedByteFee(287, {4 * anchor, work}, launch) == 574 &&
-          IndexedLinear(12345, {4 * anchor, work}, launch) == 24690 &&
-          IndexedByteFee(287, {anchor, 4 * work}, launch) == 144 &&
-          IndexedLinear(12345, {anchor, 4 * work}, launch) == 6172,
-          "square-root scaling and rounding direction");
+    Check(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) == work &&
+              RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 131'072 &&
+              RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch) == 2,
+          "relay index anchors");
+    Reject([] { RelayIndexAnchorFor(MonetaryNetwork::Development); },
+           "the development network has no relay index anchor");
     // Block 1: S = B_0 + T_g at W_g, I about 1,773 and sqrt(I) about 42.1.
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const FeeIndex first = SubsidyIndex(launch, genesis);
     Check(first.subsidy == 10'013'580'322'265ULL + launch.genesis_tail &&
-          first.work == work && IndexedByteFee(1000, first, launch) == 42112,
-          "launch index");
-    Check(FeeIndexAncestorHeight(1, 100) == 0 && FeeIndexAncestorHeight(101, 100) == 0 &&
-          FeeIndexAncestorHeight(102, 100) == 1 && FeeIndexAncestorHeight(5, 0) == 4,
-          "byte-fee index lag");
-    Reject([] { FeeIndexAncestorHeight(0, 100); }, "genesis has no fee index");
-    Reject([&] { IndexedByteFee(1, {1, 0}, launch); }, "zero index work");
-    Reject([&] { IndexedByteFee(1, one, P); }, "unindexed profile has no index");
-    // The relay fee: twice the indexed price of the cost, or the byte fee.
-    const FeeQuote quote =
-        RecommendedFee(launch, 1'000'000, launch.ema_min, one, one, 250, 1);
-    Check(quote.x_up == 4'000'000 && quote.linear == 4'000'000 &&
-              quote.cu_share == 8'000'000 && quote.byte_fee == 250 &&
-              quote.token_burn == 2 * launch.dust_limit &&
-              quote.fee == 8'000'000 + 2 * launch.dust_limit,
-          "relay fee at I = 1");
+          first.work == work, "launch index");
+    // The relay rate: one integer per tip, 8,000 atoms per 1,000 cost units
+    // at E = E_min where the subsidy per unit of work is that of block 1,
+    // scaling with the square root of that ratio.
+    const uint64_t reference = RelayReferenceSubsidyFor(MonetaryNetwork::Mainnet);
+    Check(reference == first.subsidy &&
+              RelayReferenceSubsidyFor(MonetaryNetwork::Testnet) == reference &&
+              RelayReferenceSubsidyFor(MonetaryNetwork::RegtestLaunch) == reference,
+          "the relay reference subsidy is what block 1 pays");
+    Reject([] { RelayReferenceSubsidyFor(MonetaryNetwork::Development); },
+           "the development network has no relay reference subsidy");
+    Check(IndexedFeeRatePerKcu(launch, genesis, work, reference) == 8'000 &&
+              IndexedFeeRatePerKcu(launch, genesis, 4 * work, reference) == 16'000 &&
+              IndexedFeeRatePerKcu(launch, genesis, work, launch.index_tail) == 336'892,
+          "relay rate at block 1, square-root scaling, and the divisor");
+    Reject([&] { IndexedFeeRatePerKcu(launch, genesis, 0, reference); },
+           "zero relay index anchor");
+    Reject([&] { IndexedFeeRatePerKcu(launch, genesis, work, 0); },
+           "zero relay reference subsidy");
+    Reject([&] { IndexedFeeRatePerKcu(P, genesis, work, reference); },
+           "unindexed profile has no relay rate");
+    // The relay fee: the token burn plus the cost at the rate, rounded up once.
+    Check(IndexedRelayFee(launch, 1'000'000, 8'000, 1) ==
+                  8'000'000 + 2 * launch.dust_limit &&
+              IndexedRelayFee(launch, 1'537, 8'000, 0) == 12'296 &&
+              IndexedRelayFee(launch, 1, 1, 0) == 1 &&
+              IndexedRelayFee(launch, 0, 8'000, 2) == 4 * launch.dust_limit,
+          "relay fee");
+    Reject([&] { IndexedRelayFee(launch, 1, 0, 0); }, "the relay rate is at least 1");
     // A block on a launch profile owes no burn beyond half of its fees and
     // its transactions owe no byte fee, whatever the block costs.
     const auto block1 =
@@ -461,25 +470,20 @@ MonetaryProfile Indexed(std::istream &in) {
     profile.index_tail = idx;
     return profile;
 }
-FeeIndex IndexOf(const MonetaryProfile &profile, const std::string &state_hex) {
-    return SubsidyIndex(profile, DecodeMonetaryState(Unhex(state_hex)));
-}
 // Differential rows for check_reference.py: the P05 fee rules.
 void FeeVectors() {
     std::string op;
     while (std::cin >> op) {
         try {
             if (op == "quote") {
+                // The relay fee of one transaction: its rate and what it owes.
                 const auto profile = Indexed(std::cin);
-                uint64_t cost, ema, bytes; unsigned tokens;
-                std::string cu_state, byte_state;
-                std::cin >> cost >> ema >> cu_state >> byte_state >> bytes >> tokens;
-                const auto q = RecommendedFee(profile, cost, ema,
-                                              IndexOf(profile, cu_state),
-                                              IndexOf(profile, byte_state), bytes,
-                                              static_cast<uint16_t>(tokens));
-                std::cout << q.byte_fee << ' ' << q.x_up << ' ' << q.radicand << ' '
-                          << q.linear << ' ' << q.cu_share << ' ' << q.token_burn << ' ' << q.fee << '\n';
+                std::string tip; Int anchor; uint64_t reference, cost; unsigned tokens;
+                std::cin >> tip >> anchor >> reference >> cost >> tokens;
+                const uint64_t rate = IndexedFeeRatePerKcu(
+                    profile, DecodeMonetaryState(Unhex(tip)), anchor, reference);
+                std::cout << rate << ' '
+                          << IndexedRelayFee(profile, cost, rate, tokens) << '\n';
             } else if (op == "block") {
                 const auto profile = Indexed(std::cin);
                 std::string parent_hex; Int work, enforce, account;

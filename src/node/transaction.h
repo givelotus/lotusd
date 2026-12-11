@@ -98,13 +98,17 @@ static const CFeeRate DEFAULT_MAX_RAW_TX_FEE_RATE{COIN / 10};
  * queues, have been processed to avoid stale result due to a sequentially RPC.
  * @param[in] use_rpc_admission_queue opt in only for an unlocked public RPC;
  * wallet/Chronik/internal callers keep the direct path
+ * @param[in] max_indexed_fee_multiple where the node requires an indexed fee
+ * of the transaction, reject fees above this multiple of it instead of
+ * max_tx_fee (MempoolAdmissionLimits); 0 keeps max_tx_fee alone
  * @return error
  */
 [[nodiscard]] TransactionError
 BroadcastTransaction(const NodeContext &node, CTransactionRef tx,
                      std::string &err_string, Amount max_tx_fee, bool relay,
                      bool wait_callback, bool rpc_fee_hysteresis = false,
-                     bool use_rpc_admission_queue = false);
+                     bool use_rpc_admission_queue = false,
+                     uint32_t max_indexed_fee_multiple = 0);
 
 /** RPC-only submission. Returns the owned authoritative commit result through
  * completion; the RPC coroutine then fences notifications and relays. Existing
@@ -112,7 +116,8 @@ BroadcastTransaction(const NodeContext &node, CTransactionRef tx,
  */
 void SubmitRpcAdmission(const NodeContext &node, CTransactionRef tx,
                         Amount max_tx_fee,
-                        RpcAdmissionDispatcher::Completion completion);
+                        RpcAdmissionDispatcher::Completion completion,
+                        uint32_t max_indexed_fee_multiple = 0);
 
 /**
  * Return transaction with a given txid.

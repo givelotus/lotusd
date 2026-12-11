@@ -67,8 +67,8 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
         try:
             node.sendrawtransaction(build(0).serialize().hex(), 0)
         except JSONRPCException as refusal:
-            assert "indexed fee floor not met" in refusal.error["message"]
-            fee = int(re.search(r"\d+ < (\d+)", refusal.error["message"]).group(1))
+            assert "indexed-fee-too-low" in refusal.error["message"]
+            fee = int(re.search(r"required=(\d+)", refusal.error["message"]).group(1))
         else:
             raise AssertionError("the node relayed a transaction that pays nothing")
         return node.sendrawtransaction(build(fee).serialize().hex(), 0), fee
