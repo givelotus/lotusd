@@ -121,7 +121,7 @@ namespace {
 
     bool InputWire(const Input &input, const TxProfile &p, bool core,
                    std::vector<uint8_t> &out, std::string &error) {
-        if (input.flags < 1 || input.flags > 3) {
+        if (input.flags < 1 || input.flags > 4) {
             error = "input flags";
             return false;
         }
@@ -155,6 +155,14 @@ namespace {
             }
             CS(input.has_coinbase_data ? 1 : 0, out);
             if (input.has_coinbase_data) Bytes(input.coinbase_data, out);
+        } else if (input.flags == 4) {
+            // Nothing follows the flags byte.
+            if (input.has_coinbase_data || !input.coinbase_data.empty() ||
+                input.path_index != 0 || !input.witnesses.empty() ||
+                input.sequence != UINT32_MAX) {
+                error = "expired spend carries no authorization";
+                return false;
+            }
         } else {
             if (input.has_coinbase_data || !input.coinbase_data.empty()) {
                 error = "mint coinbase data";
@@ -268,6 +276,8 @@ namespace {
             BranchWitness w;
             if (!ReadWitness(r, p, w, error)) return false;
             input.witnesses.push_back(std::move(w));
+        } else if (input.flags == 4) {
+            // Nothing follows the flags byte.
         } else {
             error = "input flags";
             return false;
@@ -355,7 +365,7 @@ bool EncodeTransaction(const Transaction &tx, const TxProfile &profile,
     bool has_coinbase = false;
     std::set<std::pair<Hash32, uint32_t>> outpoints;
     for (const auto &input : tx.inputs) {
-        has_spend |= input.flags == 1;
+        has_spend |= input.SpendsCoin();
         has_coinbase |= input.flags == 2;
         mint_count += input.flags == 3;
         if (!outpoints.emplace(input.prev_txid, input.prev_index).second) {
@@ -475,7 +485,7 @@ bool ComputeTransactionIdentities(const Transaction &tx,
     if (n_in <= 16) {
         for (size_t i = 0; i < n_in; ++i) {
             const auto &input = tx.inputs[i];
-            has_spend |= input.flags == 1;
+            has_spend |= input.SpendsCoin();
             has_coinbase |= input.flags == 2;
             for (size_t j = 0; j < i; ++j) {
                 if (tx.inputs[j].prev_index == input.prev_index &&
@@ -488,7 +498,7 @@ bool ComputeTransactionIdentities(const Transaction &tx,
     } else {
         std::set<std::pair<Hash32, uint32_t>> outpoints;
         for (const auto &input : tx.inputs) {
-            has_spend |= input.flags == 1;
+            has_spend |= input.SpendsCoin();
             has_coinbase |= input.flags == 2;
             if (!outpoints.emplace(input.prev_txid, input.prev_index).second) {
                 error = "repeated outpoint";
