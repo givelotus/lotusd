@@ -180,18 +180,23 @@ class ExpiredSpendTest(BitcoinTestFramework):
         )
         fan_txid = n0.sendrawtransaction(fan, 0)
         # The price of lifespan in the next block, fixed by the tip's state:
-        # blocks per atom of fee share, times 2^64. Both nodes derive the
+        # atoms per block of lifespan, times 2^32. Both nodes derive the
         # same number, and a restarted node derives it again.
         rent = [n.getfeerateinfo() for n in self.nodes]
-        for key in ("rent_blocks_per_atom_q64", "rent_atoms_per_block",
+        for key in ("rent_atoms_per_block_q32", "rent_atoms_per_block",
                     "rent_min_blocks", "rent_max_blocks", "rent_height"):
             assert_equal(rent[0][key], rent[1][key])
         assert_equal(rent[0]["rent_min_blocks"], MIN_LIFESPAN)
         assert_equal(rent[0]["rent_height"], n0.getblockcount())
-        q = int(rent[0]["rent_blocks_per_atom_q64"])
-        # For now the rate is one block per atom on every network.
-        assert_equal(q, 1 << 64)
-        assert_equal(rent[0]["rent_atoms_per_block"], "1.000000000000")
+        q = int(rent[0]["rent_atoms_per_block_q32"])
+        if self.options.launch:
+            # The rate follows the chain's index. It is one atom per block
+            # at the first block and stays near it on this short chain.
+            assert (1 << 32) * 9 // 10 < q < (1 << 32) * 11 // 10
+        else:
+            # A network without an index keeps one atom per block.
+            assert_equal(q, 1 << 32)
+            assert_equal(rent[0]["rent_atoms_per_block"], "1.000000000000")
         self.restart_node(1)
         self.connect_nodes(0, 1)
         assert_equal(

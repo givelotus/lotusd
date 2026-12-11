@@ -219,8 +219,7 @@ namespace {
 
 namespace {
 bool PriceNativePsbt(
-    const Transaction &shaped, const ResolvedCoins &resolved,
-    const NativePsbtContext &context,
+    const Transaction &shaped, const NativePsbtContext &context,
     const std::function<__uint128_t(uint64_t, size_t)> &price,
     __uint128_t &fee, std::string &error) {
     if (!price) {
@@ -251,19 +250,16 @@ bool PriceNativePsbt(
 } // namespace
 
 bool NativePsbtIndexedFee(const Transaction &shaped,
-                          const ResolvedCoins &resolved,
                           const NativePsbtContext &context, __uint128_t &fee,
                           std::string &error) {
-    return PriceNativePsbt(shaped, resolved, context, context.indexed_fee, fee,
-                           error);
+    return PriceNativePsbt(shaped, context, context.indexed_fee, fee, error);
 }
 
 bool NativePsbtIndexedFeeToPay(const Transaction &shaped,
-                               const ResolvedCoins &resolved,
                                const NativePsbtContext &context,
                                __uint128_t &fee, std::string &error) {
-    return PriceNativePsbt(shaped, resolved, context,
-                           context.indexed_fee_to_pay, fee, error);
+    return PriceNativePsbt(shaped, context, context.indexed_fee_to_pay, fee,
+                           error);
 }
 
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
