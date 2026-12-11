@@ -765,8 +765,8 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           registry, MetricName("mempool_min_fee_rate_sats_per_byte"),
           "Minimum fee rate: rolling (raised when the mempool is full, as "
           "getmempoolinfo's mempoolminfee) and effective (the admission "
-          "floor: the highest of the minimum relay fee, the rolling minimum "
-          "and the fee hysteresis rate).",
+          "floor: the higher of the minimum relay fee and the rolling "
+          "minimum).",
           std::vector<LabelDim>{{"kind", {"rolling", "effective"}}})},
       tx_pool_transactions{Add<Gauge>(
           registry, MetricName("tx_pool_transactions"),
