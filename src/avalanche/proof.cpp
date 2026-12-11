@@ -101,10 +101,9 @@ void Proof::computeScore() {
 
 uint32_t Proof::amountToScore(Amount amount) {
     amount = MoneyClamp(amount);
-    // One score point per hundredth of a COIN. Divide first so the largest
+    // One score point per PROOF_SCORE_UNIT. Divide first so the largest
     // amount cannot overflow, and saturate at the score's width.
-    static_assert(COIN % 100 == Amount::zero());
-    const int64_t score = amount / (COIN / 100);
+    const int64_t score = amount / PROOF_SCORE_UNIT;
     return uint32_t(
         std::min<int64_t>(score, std::numeric_limits<uint32_t>::max()));
 }

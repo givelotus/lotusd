@@ -400,28 +400,30 @@ BOOST_AUTO_TEST_CASE(rpc_format_monetary_values) {
                 "2099999999.999999");
 
     BOOST_CHECK_EQUAL(UniValue(Amount::zero()).write(), "0.000000");
-    BOOST_CHECK_EQUAL(UniValue(123456789 * (COIN / 10000)).write(),
+    BOOST_CHECK_EQUAL(UniValue(123456789 * (COIN / 100)).write(),
                       "1234567.890000");
-    BOOST_CHECK_EQUAL(UniValue(-1 * COIN).write(), "-100.000000");
-    BOOST_CHECK_EQUAL(UniValue(-1 * COIN / 10).write(), "-10.000000");
+    BOOST_CHECK_EQUAL(UniValue(-1 * COIN).write(), "-1.000000");
+    BOOST_CHECK_EQUAL(UniValue(-1 * COIN / 10).write(), "-0.100000");
 
-    BOOST_CHECK_EQUAL(UniValue(100000000 * COIN).write(), "10000000000.000000");
-    BOOST_CHECK_EQUAL(UniValue(10000000 * COIN).write(), "1000000000.000000");
-    BOOST_CHECK_EQUAL(UniValue(1000000 * COIN).write(), "100000000.000000");
-    BOOST_CHECK_EQUAL(UniValue(100000 * COIN).write(), "10000000.000000");
-    BOOST_CHECK_EQUAL(UniValue(10000 * COIN).write(), "1000000.000000");
-    BOOST_CHECK_EQUAL(UniValue(1000 * COIN).write(), "100000.000000");
-    BOOST_CHECK_EQUAL(UniValue(100 * COIN).write(), "10000.000000");
-    BOOST_CHECK_EQUAL(UniValue(10 * COIN).write(), "1000.000000");
-    BOOST_CHECK_EQUAL(UniValue(COIN).write(), "100.000000");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 10).write(), "10.000000");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 100).write(), "1.000000");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 1000).write(), "0.100000");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 10000).write(), "0.010000");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 100000).write(), "0.001000");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 1000000).write(), "0.000100");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 10000000).write(), "0.000010");
-    BOOST_CHECK_EQUAL(UniValue(COIN / 100000000).write(), "0.000001");
+    BOOST_CHECK_EQUAL(UniValue(int64_t{10000000000} * COIN).write(),
+                      "10000000000.000000");
+    BOOST_CHECK_EQUAL(UniValue(1000000000 * COIN).write(),
+                      "1000000000.000000");
+    BOOST_CHECK_EQUAL(UniValue(100000000 * COIN).write(), "100000000.000000");
+    BOOST_CHECK_EQUAL(UniValue(10000000 * COIN).write(), "10000000.000000");
+    BOOST_CHECK_EQUAL(UniValue(1000000 * COIN).write(), "1000000.000000");
+    BOOST_CHECK_EQUAL(UniValue(100000 * COIN).write(), "100000.000000");
+    BOOST_CHECK_EQUAL(UniValue(10000 * COIN).write(), "10000.000000");
+    BOOST_CHECK_EQUAL(UniValue(1000 * COIN).write(), "1000.000000");
+    BOOST_CHECK_EQUAL(UniValue(100 * COIN).write(), "100.000000");
+    BOOST_CHECK_EQUAL(UniValue(10 * COIN).write(), "10.000000");
+    BOOST_CHECK_EQUAL(UniValue(COIN).write(), "1.000000");
+    BOOST_CHECK_EQUAL(UniValue(COIN / 10).write(), "0.100000");
+    BOOST_CHECK_EQUAL(UniValue(COIN / 100).write(), "0.010000");
+    BOOST_CHECK_EQUAL(UniValue(COIN / 1000).write(), "0.001000");
+    BOOST_CHECK_EQUAL(UniValue(COIN / 10000).write(), "0.000100");
+    BOOST_CHECK_EQUAL(UniValue(COIN / 100000).write(), "0.000010");
+    BOOST_CHECK_EQUAL(UniValue(COIN / 1000000).write(), "0.000001");
 
     BOOST_CHECK_EQUAL(
         UniValue(std::numeric_limits<int64_t>::max() * SATOSHI).write(),
@@ -477,11 +479,11 @@ BOOST_AUTO_TEST_CASE(rpc_parse_monetary_values) {
                       int64_t(2099999999999999) * SATOSHI);
 
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("1e-6")),
-                      COIN / 100000000);
+                      SATOSHI);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("0.1e-5")),
-                      COIN / 100000000);
+                      SATOSHI);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("0.01e-4")),
-                      COIN / 100000000);
+                      SATOSHI);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString(
                           "0.00000000000000000000000000000000000001e+32")),
                       SATOSHI);
@@ -489,17 +491,17 @@ BOOST_AUTO_TEST_CASE(rpc_parse_monetary_values) {
                           "0."
                           "0000000000000000000000000000000000000000000000000000"
                           "000000000000000000000001e+70")),
-                      COIN / 100000000);
+                      SATOSHI);
     BOOST_CHECK_EQUAL(
         AmountFromValue(ValueFromString("10000000000000000000000000000000000000"
                                         "000000000000000000000000000e-62")),
-        COIN);
+        100 * COIN);
     BOOST_CHECK_EQUAL(
         AmountFromValue(ValueFromString(
             "0."
             "000000000000000000000000000000000000000000000000000000000000000100"
             "000000000000000000000000000000000000000000000000000e66")),
-        COIN);
+        100 * COIN);
 
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("1.234567")),
                       1234567 * SATOSHI);
