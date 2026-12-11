@@ -199,7 +199,7 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
  * fees follow the subsidy index:
- *   2 * DUST_LIMIT * token_outputs
+ *   1,092 * token_outputs
  *     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent)
  * with rate and dust_limit from GetV2IndexedFeeRate(tip), C_tx the
  * transaction's cost and coins_spent the number of its inputs that spend a

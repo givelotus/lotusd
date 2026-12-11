@@ -106,7 +106,7 @@ public:
      * The rate the node's mempool asks: a transaction of cost C_tx with n
      * token outputs that spends m coins owes
      * 1092 * n + max(0, ceil(C_tx * rate / 1000) - dust * m) atoms, dust
-     * being the node's indexed dust limit (546 at launch). nullopt
+     * being the node's indexed dust limit (10,000 at launch). nullopt
      * when the node has no such rate or cannot price.
      */
     virtual std::optional<IndexedFeeRate> GetIndexedFeeRate() const {

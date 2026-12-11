@@ -397,7 +397,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         published = node.getfeerateinfo()
         assert_equal(published["indexed_feerate_per_kcu"], rate)
         assert_equal(published["indexed_feerate_height"], height - 1)
-        assert_equal(fee, -(-linear * rate // 1000) - profile.dust_limit)
+        assert_equal(published["indexed_dust_limit"], m.RELAY_DUST_LIMIT)
+        assert_equal(fee, -(-linear * rate // 1000) - m.RELAY_DUST_LIMIT)
         # At launch the index is one, less the little the bootstrap has
         # decayed: about 8 atoms per cost unit, well above one atom per byte.
         assert 14_780 <= rate <= 14_800

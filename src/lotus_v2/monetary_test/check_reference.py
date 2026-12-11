@@ -198,7 +198,7 @@ print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} ac
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
-assert shared["schema"] == "lotus/fee-vectors/6", shared["schema"]
+assert shared["schema"] == "lotus/fee-vectors/7", shared["schema"]
 vp = shared["profile"]
 VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=18, ema_shift=vp["ema_shift"],
              ema_min=int(vp["ema_min"]), linear_shift=vp["linear_shift"], quad_shift=vp["quad_shift"],
@@ -285,7 +285,9 @@ for vector in shared["vectors"]:
     # block rule. The coinbase then claims the subsidy alone.
     least = block_line(VP, cu_state, cu_state.prev_work, block, block, paid.subsidy, 0, *shape,
                        [OrdinaryTx(burn + 10**7, 10**7, size, tokens, 0)])
-    assert least is not None and least.total_fees == burn < fee, vector["name"]
+    # (The relay fee is itself zero for a transaction whose coins-spent
+    # discount covers its cost.)
+    assert least is not None and least.total_fees == burn <= fee, vector["name"]
     assert (least.burned_fees, least.required_underclaim, least.actual_underclaim) == (0, 0, 0)
     if burn:  # one atom below the token burn is the only fee a block refuses
         assert block_line(VP, cu_state, cu_state.prev_work, block, block, 0, 0, *shape,

@@ -174,7 +174,7 @@ MonetaryState AfterBlock(const MonetaryProfile &profile, MonetaryState state,
 
 // At genesis the work is the reference and the subsidy the reference
 // subsidy, so the factor is 1 on every launch network: the rate is 14,800,
-// rent is 1 atom per block and the dust limit is 546 atoms.
+// rent is 1 atom per block and the dust limit is 10,000 atoms.
 BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
     for (const auto network :
          {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
@@ -182,7 +182,10 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
         const MonetaryProfile &profile = MonetaryProfileFor(network);
         const MonetaryState genesis = InitialMonetaryStateFor(network);
         BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(profile, genesis), 14800U);
-        BOOST_CHECK_EQUAL(IndexedDustLimit(profile, genesis), 546U);
+        BOOST_CHECK_EQUAL(IndexedDustLimit(profile, genesis), RELAY_DUST_LIMIT);
+        BOOST_CHECK_EQUAL(RELAY_DUST_LIMIT, 10'000U);
+        // The token burn's unit is the profile's own field, not the dust limit.
+        BOOST_CHECK_EQUAL(profile.dust_limit, 546U);
         BOOST_CHECK(IndexedRentPerBlock(profile, genesis) ==
                     MonetaryInteger(1) << INDEXED_RENT_SHIFT);
         BOOST_CHECK(IndexedAmount(profile, genesis, 1'000'000,
@@ -217,7 +220,7 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_recover_after_a_jump_in_work) {
     const uint64_t dust_after = IndexedDustLimit(profile, state);
     const MonetaryInteger rent_after = IndexedRentPerBlock(profile, state);
     BOOST_CHECK_EQUAL(rate_after, 2450U);
-    BOOST_CHECK_EQUAL(dust_after, 91U);
+    BOOST_CHECK_EQUAL(dust_after, 1656U);
     BOOST_CHECK(rent_after < (MonetaryInteger(1) << 32) / 6);
     BOOST_CHECK(rent_after > (MonetaryInteger(1) << 32) / 7);
     // While the average catches up, over the first million blocks, every
@@ -251,9 +254,10 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_recover_after_a_jump_in_work) {
     const uint64_t steady_rate = IndexedFeeRatePerKcu(profile, steady);
     BOOST_CHECK_LE(rate, steady_rate);
     BOOST_CHECK_GE(rate + steady_rate / 500, steady_rate);
-    BOOST_CHECK_LE(IndexedDustLimit(profile, steady) -
-                       IndexedDustLimit(profile, state),
-                   1U);
+    const uint64_t steady_dust = IndexedDustLimit(profile, steady);
+    BOOST_CHECK_LE(IndexedDustLimit(profile, state), steady_dust);
+    BOOST_CHECK_GE(IndexedDustLimit(profile, state) + steady_dust / 500,
+                   steady_dust);
 }
 
 // The calibration point of the rule: E = E_min and factor 1 give 14,800
@@ -275,7 +279,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded), 14800U);
     // Load does not move rent or the dust limit.
     loaded.ema_block_cost = 2 * launch.ema_min;
-    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 546U);
+    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 10'000U);
     BOOST_CHECK(IndexedRentPerBlock(launch, loaded) ==
                 MonetaryInteger(1) << INDEXED_RENT_SHIFT);
 
@@ -311,7 +315,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/6");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/7");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;
@@ -514,8 +518,13 @@ struct LaunchFeeSetup : public TestChain100Setup {
         tx.vin = {CTxIn(coin->GetId(), 0)};
         tx.vin[0].scriptSig =
             CScript() << std::vector<uint8_t>(redeem.begin(), redeem.end());
-        // The data output brings the transaction to the minimum size.
-        tx.vout = {CTxOut(coin->vout[0].nValue - fee, pay_to),
+        // The data output brings the transaction to the minimum size. The
+        // three further payments make it cost more than the dust limit its
+        // one input takes off the fee, so that what it owes is not zero.
+        const Amount each = 1'000'000 * SATOSHI;
+        tx.vout = {CTxOut(coin->vout[0].nValue - fee - 3 * each, pay_to),
+                   CTxOut(each, pay_to), CTxOut(each, pay_to),
+                   CTxOut(each, pay_to),
                    CTxOut(Amount::zero(),
                           CScript() << OP_RETURN << std::vector<uint8_t>(60))};
         return MakeTransactionRef(std::move(tx));
@@ -603,15 +612,17 @@ BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     const uint64_t cost = *linear;
     const CBlockIndex *tip = Active().m_chain.Tip();
     const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
+    const int64_t dust = GetV2IndexedFeeRate(tip)->dust_limit_atoms;
     const Amount fee = *V2IndexedRelayFee(*draft, tip);
     BOOST_CHECK_EQUAL(fee / SATOSHI,
-                      int64_t((cost * rate + 999) / 1000) - 546);
+                      int64_t((cost * rate + 999) / 1000) - dust);
+    BOOST_CHECK(fee > Amount::zero());
     BOOST_CHECK(V2IndexedRelayFee(*linear, 0, 1, tip) == fee);
     BOOST_CHECK(*V2IndexedRelayFee(*linear, 0, 0, tip) ==
-                fee + 546 * SATOSHI);
-    // Each token output adds 2 * DUST_LIMIT.
+                fee + dust * SATOSHI);
+    // Each token output adds the token burn, 1,092 atoms.
     BOOST_CHECK(*V2IndexedRelayFee(*linear, 3, 1, tip) ==
-                fee + 6 * 546 * SATOSHI);
+                fee + 3 * 1092 * SATOSHI);
 }
 
 BOOST_AUTO_TEST_CASE(single_admission_enforces_the_exact_fee) {

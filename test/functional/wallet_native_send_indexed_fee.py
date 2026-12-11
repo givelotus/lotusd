@@ -46,6 +46,9 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
 
         info = node.getfeerateinfo()
         rate = info["indexed_feerate_per_kcu"]
+        # Each coin a transaction spends takes this much off its fee.
+        dust = info["indexed_dust_limit"]
+        assert 9_990 <= dust <= 10_000
         assert_equal(info["indexed_feerate_height"], node.getblockcount())
         # At launch the index is one, less the little the bootstrap has decayed.
         assert 14_780 <= rate <= 14_800
@@ -62,10 +65,10 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
             raw = node.finalizepsbt(signed["psbt"])["hex"]
             # The fee is the transaction's cost at the published rate less
             # the dust limit for each coin it spends: some whole cost C with
-            # fee = ceil(C * rate / 1000) - 546 * inputs.
+            # fee = ceil(C * rate / 1000) - dust * inputs.
             inputs = len(node.decodepsbt(prepared["psbt"])["tx"]["vin"])
-            cost = (fee + 546 * inputs) * 1000 // rate
-            assert_equal(fee, -(-cost * rate // 1000) - 546 * inputs)
+            cost = (fee + dust * inputs) * 1000 // rate
+            assert_equal(fee, -(-cost * rate // 1000) - dust * inputs)
             assert_equal(node.testmempoolaccept([raw])[0]["allowed"], True)
             txid = node.sendrawtransaction(raw)
             assert_equal(node.getrawmempool(), [txid])
@@ -83,7 +86,7 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
         # rate, rounded up once.
         assert prepared["fee"] > Decimal("0.001")
         assert_equal(cost, 830)
-        assert_equal(int(prepared["fee"] * ATOMS), -(-830 * rate // 1000) - 546)
+        assert_equal(int(prepared["fee"] * ATOMS), -(-830 * rate // 1000) - dust)
 
         self.log.info("The fee can be taken from the recipient's amount")
         dest2 = recipient.getnewaddress("subtract", "native")

@@ -411,7 +411,7 @@ void SubsidyIndexRules() {
            "the development profile has no reference subsidy");
     // At genesis the work is the reference work, so the factor is 1.
     Check(IndexedFeeRatePerKcu(launch, genesis) == 14'800 &&
-              IndexedDustLimit(launch, genesis) == 546 &&
+              IndexedDustLimit(launch, genesis) == 10'000 && launch.dust_limit == 546 &&
               IndexedRentPerBlock(launch, genesis) == Int(1) << INDEXED_RENT_SHIFT &&
               IndexedAmount(launch, genesis, 1000, IndexRounding::Down) == 1000,
           "indexed amounts at block 1");
@@ -433,7 +433,7 @@ void SubsidyIndexRules() {
         Check(IndexedFeeRatePerKcu(launch, quarter) == (root + ((Int(1) << 32) - 1)) >> 32 &&
                   IndexedFeeRatePerKcu(launch, quarter) == 8'084,
               "the rate at four times the reference work");
-        Check(IndexedDustLimit(launch, quarter) == 299, "dust rounds up");
+        Check(IndexedDustLimit(launch, quarter) == 5462, "dust rounds up");
     }
     Reject([&] { IndexedFeeRatePerKcu(P, genesis); },
            "unindexed profile has no relay rate");

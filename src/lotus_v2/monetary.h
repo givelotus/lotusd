@@ -25,6 +25,10 @@ struct MonetaryProfile {
     uint32_t quad_shift;
     uint64_t tail_min;
     uint64_t tail_max;
+    // Consensus: a transaction burns twice this for each token output it
+    // creates (546 on the launch profiles, so 1,092 atoms). It is not the
+    // dust limit a node applies, which is RELAY_DUST_LIMIT moved by the
+    // index (IndexedDustLimit).
     uint64_t dust_limit;
     uint64_t min_fee_per_kb;
     uint64_t genesis_tail;
@@ -219,6 +223,12 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &,
 inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
 static_assert(RELAY_RATE_SCALE == 3700);
 
+// The dust limit at launch conditions, in atoms: 0.01 XPI. Relay and wallet
+// policy, not consensus, and not in any profile. IndexedDustLimit moves it
+// with the index.
+inline constexpr uint64_t RELAY_DUST_LIMIT = ATOMS_PER_XPI / 100;
+static_assert(RELAY_DUST_LIMIT == 10'000);
+
 // Relay and wallet fee policy of P05. It is not consensus: no block is invalid
 // for what its transactions paid. A node asks this fee before it accepts or
 // relays a transaction, and publishes the rate it is computed from.
@@ -231,8 +241,8 @@ static_assert(RELAY_RATE_SCALE == 3700);
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
 
 // The dust limit for outputs of the block built on `parent`, in atoms:
-//   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
-// Rounded up, never zero. 546 atoms at launch.
+//   max(1, IndexedAmount(parent, RELAY_DUST_LIMIT, Up)).
+// Rounded up, never zero. 10,000 atoms at launch.
 uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
 
 // Rent: what one output pays for each block of lifetime, for outputs created
@@ -250,15 +260,15 @@ MonetaryInteger IndexedRentLifetime(const MonetaryInteger &atoms,
                                     const MonetaryInteger &rent_per_block);
 
 // The fee a transaction of cost C_tx owes at that rate:
-//   2 * DUST_LIMIT * token_outputs
+//   2 * profile.dust_limit * token_outputs
 //     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
 // coins_spent is the number of inputs that spend a coin; a coinbase input and
 // a mint input spend none. Each coin spent takes dust_limit off what the
 // transaction owes for its cost, never below zero, so a transaction that
 // removes coins from the set pays less. dust_limit is IndexedDustLimit of
 // the state the rate was read from; this is the only place it enters the
-// fee. The token burn is a consensus rule on the profile's fixed DUST_LIMIT
-// and is not discounted.
+// fee. The token burn is the consensus rule on the profile's fixed
+// dust_limit field, does not follow the index, and is not discounted.
 MonetaryInteger IndexedRelayFee(const MonetaryProfile &,
                                 uint64_t transaction_cost,
                                 uint64_t rate_per_kcu, uint64_t token_outputs,

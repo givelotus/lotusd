@@ -27,6 +27,9 @@ struct NativePsbtContext {
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
                               size_t coins_spent)>
         indexed_fee;
+    // The smallest native output a wallet creates: the node's dust limit at
+    // its tip. Zero when the caller creates no outputs.
+    uint64_t dust_limit{0};
 };
 
 struct NativePsbtReview {

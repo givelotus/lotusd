@@ -236,7 +236,7 @@ uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
 uint64_t IndexedDustLimit(const MonetaryProfile &profile,
                           const MonetaryState &parent) {
     return std::max<uint64_t>(
-        1, AsU64(IndexedAmount(profile, parent, profile.dust_limit,
+        1, AsU64(IndexedAmount(profile, parent, RELAY_DUST_LIMIT,
                                IndexRounding::Up),
                  "indexed dust limit width"));
 }

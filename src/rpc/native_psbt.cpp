@@ -311,6 +311,7 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
             return CoinReadResult::Found;
         },
         SmtRoot(root), false, {}};
+    context.dust_limit = NodeV2MonetaryProfile().dust_limit;
     if (V2IssuanceGovernsCoinbase()) {
         // Price the signed transaction as mempool admission will.
         context.indexed_fee = [tip](uint64_t linear_cost, size_t token_outputs,
@@ -325,7 +326,9 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
             }
         };
         try {
-            if (!GetV2IndexedFeeRate(tip)) {
+            if (const auto rate = GetV2IndexedFeeRate(tip)) {
+                context.dust_limit = rate->dust_limit_atoms;
+            } else {
                 context.indexed_fee = nullptr;
             }
         } catch (const std::runtime_error &) {

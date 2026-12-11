@@ -1291,7 +1291,8 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     // the dust limit for the one coin the transaction spends.
     const uint64_t cost = linear;
     fees.emplace_back("cost at the published rate",
-                      (cost * hosted->atoms_per_kcu + 999) / 1000 - 546);
+                      (cost * hosted->atoms_per_kcu + 999) / 1000 -
+                          Assert(GetV2IndexedFeeRate(tip))->dust_limit_atoms);
     {
         LOCK(cs_main);
         fees.emplace_back(
