@@ -53,11 +53,11 @@ namespace {
 struct Slot {
 private:
     uint64_t start;
-    uint32_t score;
+    uint64_t score;
     PeerId peerid;
 
 public:
-    Slot(uint64_t startIn, uint32_t scoreIn, PeerId peeridIn)
+    Slot(uint64_t startIn, uint64_t scoreIn, PeerId peeridIn)
         : start(startIn), score(scoreIn), peerid(peeridIn) {}
 
     Slot withStart(uint64_t startIn) const {
@@ -72,7 +72,7 @@ public:
 
     uint64_t getStart() const { return start; }
     uint64_t getStop() const { return start + score; }
-    uint32_t getScore() const { return score; }
+    uint64_t getScore() const { return score; }
     PeerId getPeerId() const { return peerid; }
 
     bool contains(uint64_t slot) const {
@@ -107,7 +107,7 @@ struct Peer {
           nextPossibleConflictTime(std::move(nextPossibleConflictTime_)) {}
 
     const ProofId &getProofId() const { return proof->getId(); }
-    uint32_t getScore() const { return proof->getScore(); }
+    uint64_t getScore() const { return proof->getScore(); }
 };
 
 struct proof_index {
@@ -235,19 +235,17 @@ class PeerManager {
     /**
      * Quorum management.
      */
-    uint32_t totalPeersScore = 0;
-    Amount totalPeersStakedAmount = Amount::zero();
-    uint32_t connectedPeersScore = 0;
+    uint64_t totalPeersScore = 0;
+    uint64_t connectedPeersScore = 0;
 
     // Writers are serialized by the owning processor peer-manager lock.
     // Sequentially consistent atomics and a generation guard publish a
     // coherent tuple without acquiring that mutex on quorum reads.
     std::atomic<uint64_t> m_atomicQuorumGeneration{0};
     std::atomic<size_t> m_atomicNodeCount{0};
-    std::atomic<uint32_t> m_atomicTotalPeersScore{0};
-    std::atomic<uint32_t> m_atomicConnectedPeersScore{0};
+    std::atomic<uint64_t> m_atomicTotalPeersScore{0};
+    std::atomic<uint64_t> m_atomicConnectedPeersScore{0};
     std::atomic<bool> m_atomicLocalProofHasNoNode{false};
-    std::atomic<int64_t> m_atomicTotalPeersStakedSatoshis{0};
 
     Amount stakeUtxoDustThreshold;
 
@@ -462,14 +460,13 @@ public:
     /*
      * Quorum management
      */
-    uint32_t getTotalPeersScore() const { return totalPeersScore; }
-    uint32_t getConnectedPeersScore() const { return connectedPeersScore; }
+    uint64_t getTotalPeersScore() const { return totalPeersScore; }
+    uint64_t getConnectedPeersScore() const { return connectedPeersScore; }
     struct QuorumMetrics {
         size_t nodeCount;
-        uint32_t totalScore;
-        uint32_t connectedScore;
+        uint64_t totalScore;
+        uint64_t connectedScore;
         bool localProofHasNoNode;
-        int64_t totalStakedSatoshis;
     };
 
     QuorumMetrics getQuorumMetrics() const {
@@ -481,8 +478,7 @@ public:
             const QuorumMetrics metrics{
                 m_atomicNodeCount.load(), m_atomicTotalPeersScore.load(),
                 m_atomicConnectedPeersScore.load(),
-                m_atomicLocalProofHasNoNode.load(),
-                m_atomicTotalPeersStakedSatoshis.load()};
+                m_atomicLocalProofHasNoNode.load()};
             if (generation == m_atomicQuorumGeneration.load()) {
                 return metrics;
             }
