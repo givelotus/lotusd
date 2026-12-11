@@ -228,7 +228,6 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
  * be priced.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,

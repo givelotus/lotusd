@@ -35,25 +35,10 @@ bool DeriveFieldSizes(const VmExecutionContext &context,
         }
         outputs.push_back(size);
     }
-    std::vector<size_t> coins(context.tx.inputs.size(), 0);
-    std::vector<size_t> coin_paths;
     std::vector<size_t> output_paths;
-    for (size_t i = 0; i < context.tx.inputs.size(); ++i) {
-        if (i >= context.resolved.size() || !context.resolved[i]) continue;
-        const Output &coin = *context.resolved[i];
-        size_t size = 0;
-        if (!ComputeCoinOutputSerializedSize(coin, size, error)) {
-            field_sizes.clear();
-            return false;
-        }
-        coins[i] = size;
-        AccumulatePaths(coin.paths, coin_paths);
-    }
     for (const Output &output : context.tx.outputs)
         AccumulatePaths(output.paths, output_paths);
     field_sizes.clear();
-    field_sizes.emplace(0xdb, std::move(coin_paths));
-    field_sizes.emplace(0xdc, std::move(coins));
     field_sizes.emplace(0xe6, std::move(output_paths));
     field_sizes.emplace(0xe7, std::move(outputs));
     error.clear();

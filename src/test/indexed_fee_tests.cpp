@@ -88,10 +88,8 @@ const UniValue &SharedVectors() {
 
 BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 
-// The relay index anchor is relay policy. It is not a field of
-// MonetaryProfile and is not bound by the validation profile digest, so the
-// digests of the public networks are the ones their nodes already agree on.
-// The expected values were printed by the build that preceded the anchor.
+// The index reads only fields the profile already had, so the validation
+// profile digests of the public networks are unchanged.
 BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Testnet),
@@ -140,89 +138,173 @@ BOOST_AUTO_TEST_CASE(relay_anchors_are_the_work_of_named_targets) {
                 WorkOfCompact(0x207fffff));
     BOOST_CHECK_THROW(RelayIndexAnchorFor(MonetaryNetwork::Development),
                       std::invalid_argument);
-    // The development profile has no index and so no rate.
-    BOOST_CHECK_THROW(
-        IndexedFeeRatePerKcu(
-            MonetaryProfileFor(MonetaryNetwork::Development),
-            InitialMonetaryStateFor(MonetaryNetwork::Development), 2, 1),
-        std::invalid_argument);
 }
 
 // The reference subsidy is what block 1 pays under launch conditions: the
 // first bootstrap payment plus the genesis tail, the same on every launch
 // network, and derived from the profile rather than stored in it.
-BOOST_AUTO_TEST_CASE(relay_reference_subsidy_is_the_first_subsidy) {
+BOOST_AUTO_TEST_CASE(reference_subsidy_is_the_first_subsidy) {
     for (const auto network :
          {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
           MonetaryNetwork::RegtestLaunch}) {
         const MonetaryProfile &profile = MonetaryProfileFor(network);
         const MonetaryState genesis = InitialMonetaryStateFor(network);
-        BOOST_CHECK_EQUAL(RelayReferenceSubsidyFor(network),
+        BOOST_CHECK_EQUAL(IndexReferenceSubsidy(profile),
                           12'413'580'322'265ULL);
-        BOOST_CHECK_EQUAL(
-            RelayReferenceSubsidyFor(network),
-            BootstrapPayment(profile, genesis.bootstrap_reserve) +
-                profile.genesis_tail);
-        // It is not the profile's index tail, which no longer prices relay.
-        BOOST_CHECK(RelayReferenceSubsidyFor(network) != profile.index_tail);
+        BOOST_CHECK_EQUAL(IndexReferenceSubsidy(profile),
+                          SubsidyIndex(profile, genesis).subsidy);
+        // It is not the profile's index tail, which prices nothing.
+        BOOST_CHECK(IndexReferenceSubsidy(profile) != profile.index_tail);
     }
-    BOOST_CHECK_THROW(RelayReferenceSubsidyFor(MonetaryNetwork::Development),
-                      std::invalid_argument);
 }
 
-// The calibration point of the rule: E = E_min, S = S_ref and W = A give
-// 8,000 atoms per 1,000 cost units, and the fee of a transaction is its
-// token burn plus its cost at that rate, rounded up once.
+namespace {
+// The state after a block of the given work on `state`, as far as the index
+// reads it: the reserve pays its bootstrap, the average takes the work in,
+// and the tail is the one the new state pays.
+MonetaryState AfterBlock(const MonetaryProfile &profile, MonetaryState state,
+                         const MonetaryInteger &work) {
+    state.bootstrap_reserve -=
+        BootstrapPayment(profile, state.bootstrap_reserve);
+    const MonetaryInteger acc = NextReference(
+        profile, ReferenceWorkInteger(state.ref_work_acc), work);
+    for (auto &byte : state.prev_work) {
+        byte = 0;
+    }
+    MonetaryInteger w = work;
+    for (auto &byte : state.prev_work) {
+        byte = static_cast<uint8_t>((w & 255).convert_to<unsigned>());
+        w >>= 8;
+    }
+    MonetaryInteger a = acc;
+    for (auto &byte : state.ref_work_acc) {
+        byte = static_cast<uint8_t>((a & 255).convert_to<unsigned>());
+        a >>= 8;
+    }
+    state.tail_subsidy = MovingTail(profile, work, acc);
+    return state;
+}
+} // namespace
+
+// At genesis the work is the reference and the subsidy the reference
+// subsidy, so the factor is 1 on every launch network: the rate is 14,800,
+// rent is 1 atom per block and the dust limit is 546 atoms.
+BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
+    for (const auto network :
+         {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
+          MonetaryNetwork::RegtestLaunch}) {
+        const MonetaryProfile &profile = MonetaryProfileFor(network);
+        const MonetaryState genesis = InitialMonetaryStateFor(network);
+        BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(profile, genesis), 14800U);
+        BOOST_CHECK_EQUAL(IndexedDustLimit(profile, genesis), 546U);
+        BOOST_CHECK(IndexedRentPerBlock(profile, genesis) ==
+                    MonetaryInteger(1) << INDEXED_RENT_SHIFT);
+        BOOST_CHECK(IndexedAmount(profile, genesis, 1'000'000,
+                                  IndexRounding::Down) == 1'000'000);
+        BOOST_CHECK(IndexedAmount(profile, genesis, 1'000'000,
+                                  IndexRounding::Up) == 1'000'000);
+    }
+    // A fee of 12,314 atoms over two outputs buys each 6,157 blocks.
+    BOOST_CHECK(IndexedRentLifetime(6157, MonetaryInteger(1) << 32) == 6157);
+    // Lifetime rounds down, and a rent below one atom still counts.
+    BOOST_CHECK(IndexedRentLifetime(10, (MonetaryInteger(3) << 32) + 1) == 3);
+    BOOST_CHECK(IndexedRentLifetime(1, MonetaryInteger(1) << 22) == 1024);
+    BOOST_CHECK_THROW(IndexedRentLifetime(1, 0), std::invalid_argument);
+}
+
+// The factor is measured against the average of work the tail is paid
+// against, not against a fixed anchor. When work per block jumps a hundred
+// times, every indexed amount falls at once, and comes back as the average
+// catches up.
+BOOST_AUTO_TEST_CASE(indexed_amounts_recover_after_a_jump_in_work) {
+    const MonetaryProfile &profile =
+        MonetaryProfileFor(MonetaryNetwork::Mainnet);
+    const MonetaryState genesis =
+        InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
+    const MonetaryInteger launch_work("1800000641450944");
+    const MonetaryInteger jumped = 100 * launch_work;
+    MonetaryState state = AfterBlock(profile, genesis, jumped);
+    // Right after: work is 100 times the reference. The tail is ten times
+    // the genesis tail, so S is about 2.74 S_ref and the factor is
+    // sqrt(2.74 / 100), about 0.166.
+    const uint64_t rate_after = IndexedFeeRatePerKcu(profile, state);
+    const uint64_t dust_after = IndexedDustLimit(profile, state);
+    const MonetaryInteger rent_after = IndexedRentPerBlock(profile, state);
+    BOOST_CHECK_EQUAL(rate_after, 2450U);
+    BOOST_CHECK_EQUAL(dust_after, 91U);
+    BOOST_CHECK(rent_after < (MonetaryInteger(1) << 32) / 6);
+    BOOST_CHECK(rent_after > (MonetaryInteger(1) << 32) / 7);
+    // While the average catches up, over the first million blocks, every
+    // amount rises and none falls back. (After that the slow decline of the
+    // bootstrap payment is all that is left to move them.)
+    uint64_t rate = rate_after, dust = dust_after;
+    MonetaryInteger rent = rent_after;
+    for (int block = 0; block < 4'000'000; ++block) {
+        state = AfterBlock(profile, state, jumped);
+        if (block % 100'000 != 0) continue;
+        const uint64_t next_rate = IndexedFeeRatePerKcu(profile, state);
+        if (block <= 1'000'000) {
+            BOOST_REQUIRE_GE(next_rate, rate);
+            BOOST_REQUIRE_GE(IndexedDustLimit(profile, state), dust);
+            BOOST_REQUIRE(IndexedRentPerBlock(profile, state) >= rent);
+        }
+        rate = next_rate;
+        dust = IndexedDustLimit(profile, state);
+        rent = IndexedRentPerBlock(profile, state);
+    }
+    rate = IndexedFeeRatePerKcu(profile, state);
+    // After 4,000,000 blocks (7.6 times the averaging window, 15 years) the
+    // reference is the new work again. What is left of the fall is the
+    // bootstrap reserve having paid out for that long, not the jump: the
+    // same state with the work it started at reads the same.
+    BOOST_CHECK_GT(rate, 4 * rate_after);
+    MonetaryState steady = genesis;
+    for (int block = 0; block <= 4'000'000; ++block) {
+        steady = AfterBlock(profile, steady, launch_work);
+    }
+    const uint64_t steady_rate = IndexedFeeRatePerKcu(profile, steady);
+    BOOST_CHECK_LE(rate, steady_rate);
+    BOOST_CHECK_GE(rate + steady_rate / 500, steady_rate);
+    BOOST_CHECK_LE(IndexedDustLimit(profile, steady) -
+                       IndexedDustLimit(profile, state),
+                   1U);
+}
+
+// The calibration point of the rule: E = E_min and factor 1 give 14,800
+// atoms per 1,000 cost units, and the fee of a transaction is its token burn
+// plus its cost at that rate, rounded up once.
 BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const MonetaryProfile &launch =
         MonetaryProfileFor(MonetaryNetwork::Mainnet);
-    const MonetaryInteger anchor =
-        RelayIndexAnchorFor(MonetaryNetwork::Mainnet);
-    const uint64_t reference =
-        RelayReferenceSubsidyFor(MonetaryNetwork::Mainnet);
-    // Mainnet block 1 is the calibration point: S = B_0 + T_g = S_ref at the
-    // anchor's work, so the index is 1 and the rate exactly 8,000.
     const MonetaryState genesis =
         InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
-    BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, genesis, anchor, reference),
-                      8000U);
-    BOOST_CHECK(IndexedRelayFee(launch, 1537, 8000, 0) == 12296);
-    // Four times the anchor, or a quarter of the reference, doubles the rate.
-    BOOST_CHECK_EQUAL(
-        IndexedFeeRatePerKcu(launch, genesis, anchor * 4, reference), 16000U);
-    BOOST_CHECK_EQUAL(
-        IndexedFeeRatePerKcu(launch, genesis, anchor, reference / 4), 16001U);
-    // The profile's index tail is not the divisor: with it the rate would be
-    // about 42 times higher.
-    BOOST_CHECK_EQUAL(
-        IndexedFeeRatePerKcu(launch, genesis, anchor, launch.index_tail),
-        336892U);
+    BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, genesis), 14800U);
+    // The standard payment: 832 cost units, 12,314 atoms.
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0) == 12314);
     // E below E_min prices at E_min; E above it scales the rate.
     MonetaryState loaded = genesis;
     loaded.ema_block_cost = 2 * launch.ema_min;
-    BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded, anchor, reference),
-                      16000U);
+    BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded), 29600U);
     loaded.ema_block_cost = 1;
-    BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded, anchor, reference),
-                      8000U);
+    BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded), 14800U);
+    // Load does not move rent or the dust limit.
+    loaded.ema_block_cost = 2 * launch.ema_min;
+    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 546U);
+    BOOST_CHECK(IndexedRentPerBlock(launch, loaded) ==
+                MonetaryInteger(1) << INDEXED_RENT_SHIFT);
 
-    BOOST_CHECK(IndexedRelayFee(launch, 1537, 8000, 0) == 12296);
-    BOOST_CHECK(IndexedRelayFee(launch, 1537, 8000, 2) == 12296 + 4 * 546);
+    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 2) == 12314 + 4 * 546);
     BOOST_CHECK(IndexedRelayFee(launch, 1, 1, 0) == 1);
-    BOOST_CHECK(IndexedRelayFee(launch, 0, 8000, 0) == 0);
-    BOOST_CHECK(IndexedRelayFee(launch, 1001, 1415, 0) == 1417);
+    BOOST_CHECK(IndexedRelayFee(launch, 0, 14800, 0) == 0);
+    BOOST_CHECK(IndexedRelayFee(launch, 1001, 2617, 0) == 2620);
     BOOST_CHECK_THROW(IndexedRelayFee(launch, 1, 0, 0), std::invalid_argument);
-    BOOST_CHECK_THROW(IndexedFeeRatePerKcu(launch, genesis, 0, reference),
+    BOOST_CHECK_THROW(IndexedAmount(launch, genesis,
+                                    (MonetaryInteger(1) << 128),
+                                    IndexRounding::Up),
                       std::invalid_argument);
-    BOOST_CHECK_THROW(IndexedFeeRatePerKcu(launch, genesis, anchor, 0),
-                      std::invalid_argument);
-    BOOST_CHECK_THROW(
-        IndexedFeeRatePerKcu(launch, genesis, (MonetaryInteger(1) << 128),
-                             reference),
-        std::invalid_argument);
     MonetaryState wrong_tail = genesis;
     ++wrong_tail.tail_subsidy;
-    BOOST_CHECK_THROW(IndexedFeeRatePerKcu(launch, wrong_tail, anchor, reference),
+    BOOST_CHECK_THROW(IndexedFeeRatePerKcu(launch, wrong_tail),
                       std::invalid_argument);
 }
 
@@ -230,7 +312,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/3");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/5");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;
@@ -243,23 +325,23 @@ BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());
             networks.insert(row["network"].get_str());
-            BOOST_CHECK(RelayIndexAnchorFor(network) ==
-                        Integer(row["relay_index_anchor"]));
-            BOOST_CHECK(Integer(shared["relay_index_anchors"]
-                                      [row["network"].get_str()]) ==
-                        RelayIndexAnchorFor(network));
             const MonetaryProfile &profile = MonetaryProfileFor(network);
             const MonetaryState state = StateOf(row["monetary_state_hex"]);
             const FeeIndex index = SubsidyIndex(profile, state);
             BOOST_CHECK(MonetaryInteger(index.subsidy) ==
                         Integer(row["subsidy"]));
             BOOST_CHECK(index.work == Integer(row["tip_work"]));
-            BOOST_CHECK(MonetaryInteger(RelayReferenceSubsidyFor(network)) ==
-                        Integer(row["relay_reference_subsidy"]));
-            BOOST_CHECK(MonetaryInteger(IndexedFeeRatePerKcu(
-                            profile, state, RelayIndexAnchorFor(network),
-                            RelayReferenceSubsidyFor(network))) ==
+            BOOST_CHECK(ReferenceWorkInteger(state.ref_work_acc) >>
+                            profile.ref_shift ==
+                        Integer(row["reference_work"]));
+            BOOST_CHECK(MonetaryInteger(IndexReferenceSubsidy(profile)) ==
+                        Integer(row["reference_subsidy"]));
+            BOOST_CHECK(MonetaryInteger(IndexedFeeRatePerKcu(profile, state)) ==
                         Integer(row["rate_per_kcu"]));
+            BOOST_CHECK(MonetaryInteger(IndexedDustLimit(profile, state)) ==
+                        Integer(row["dust_limit_atoms"]));
+            BOOST_CHECK(IndexedRentPerBlock(profile, state) ==
+                        Integer(row["rent_per_block_q32"]));
         }
     }
     BOOST_CHECK_EQUAL(networks.size(), 3U);
@@ -303,12 +385,31 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
             const MonetaryProfile &profile = MonetaryProfileFor(network);
             const MonetaryState state =
                 StateOf(row["inputs"]["monetary_state_hex"]);
-            const uint64_t rate = IndexedFeeRatePerKcu(
-                profile, state, RelayIndexAnchorFor(network),
-                RelayReferenceSubsidyFor(network));
+            const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
             BOOST_CHECK(MonetaryInteger(rate) == Integer(row["rate_per_kcu"]));
             const uint64_t linear =
                 row["cost"]["linear_cost_cu"].getInt<uint64_t>();
+            // L(tx) is read from the transaction's bytes alone: 2 per byte
+            // plus the static charge of its scripts. The coins the vector
+            // lists are not consulted.
+            const std::vector<uint8_t> wire =
+                ParseHex(row["transaction_hex"].get_str());
+            Transaction tx;
+            std::string error;
+            BOOST_REQUIRE(DecodeTransaction(wire, DefaultTxProfile, tx, error));
+            VmCostUnits invocation = 0;
+            BOOST_REQUIRE(TransactionStaticInvocationCost(
+                tx, DefaultTxProfile, NodeV2VmProfile(),
+                ApprovedVmCostProfile(1000000), invocation, error));
+            uint64_t recorded_invocation = 0;
+            const UniValue &charges = row["cost"]["invocation_charges_cu"];
+            for (size_t k = 0; k < charges.size(); ++k) {
+                recorded_invocation += charges[k].getInt<uint64_t>();
+            }
+            BOOST_CHECK_EQUAL(uint64_t(invocation), recorded_invocation);
+            BOOST_CHECK_EQUAL(TransactionLinearCost(wire.size(), invocation),
+                              linear);
+            BOOST_CHECK_EQUAL(linear, 2 * wire.size() + recorded_invocation);
             const uint64_t cost = TransactionEffectiveCost(linear, profile);
             BOOST_CHECK_EQUAL(
                 cost, row["cost"]["transaction_cost_cu"].getInt<uint64_t>());
@@ -467,10 +568,7 @@ struct LaunchFeeSetup : public TestChain100Setup {
     Amount Required(const CTransactionRef &coin) {
         const CTransactionRef draft = Spend(coin, 1000 * SATOSHI);
         LOCK(cs_main);
-        const std::vector<::Coin> spent{
-            Active().CoinsTip().AccessCoin(draft->vin[0].prevout)};
-        return *Assert(
-            V2IndexedRelayFee(*draft, spent, Active().m_chain.Tip()));
+        return *Assert(V2IndexedRelayFee(*draft, Active().m_chain.Tip()));
     }
 
     MempoolAcceptResult Admit(const CTransactionRef &tx,
@@ -511,11 +609,7 @@ BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
         BOOST_REQUIRE(GetV2CommittedMonetaryState(
             tip->GetBlockHash(), uint64_t(tip->nHeight), state));
         return std::pair{
-            IndexedFeeRatePerKcu(
-                profile, state,
-                RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch),
-                RelayReferenceSubsidyFor(MonetaryNetwork::RegtestLaunch)),
-            tip->nHeight};
+            IndexedFeeRatePerKcu(profile, state), tip->nHeight};
     };
     for (int round = 0; round < 3; ++round) {
         const V2IndexedFeeRate rate = Rate();
@@ -528,8 +622,8 @@ BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
     }
     // Launch regtest is a launch network at its anchor: the index is 1 at
     // block 1 and falls slowly as the bootstrap decays.
-    BOOST_CHECK_GT(Rate().atoms_per_kcu, 7'990U);
-    BOOST_CHECK_LE(Rate().atoms_per_kcu, 8'000U);
+    BOOST_CHECK_GT(Rate().atoms_per_kcu, 14'780U);
+    BOOST_CHECK_LE(Rate().atoms_per_kcu, 14'800U);
     // No tip, no price: refused, not guessed.
     BOOST_CHECK_THROW(GetV2IndexedFeeRate(nullptr), std::runtime_error);
 }
@@ -538,16 +632,16 @@ BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
 BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     const CTransactionRef draft = Spend(coins[0], 1000 * SATOSHI);
     LOCK(cs_main);
-    const std::vector<::Coin> spent{
-        Active().CoinsTip().AccessCoin(draft->vin[0].prevout)};
-    const std::optional<uint64_t> linear =
-        V2TransactionLinearCost(*draft, V2SpentOutputs(*draft, spent));
+    const std::optional<uint64_t> linear = V2TransactionLinearCost(*draft);
     BOOST_REQUIRE(linear);
+    // The whole cost: 2 per byte, and one signature check for the coin this
+    // transaction of the inherited format spends.
+    BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 210);
     const MonetaryProfile &profile = GetDefaultV2MonetaryProfile();
     const uint64_t cost = TransactionEffectiveCost(*linear, profile);
     const CBlockIndex *tip = Active().m_chain.Tip();
     const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
-    const Amount fee = *V2IndexedRelayFee(*draft, spent, tip);
+    const Amount fee = *V2IndexedRelayFee(*draft, tip);
     BOOST_CHECK_EQUAL(fee / SATOSHI, int64_t((cost * rate + 999) / 1000));
     BOOST_CHECK(V2IndexedRelayFee(*linear, 0, tip) == fee);
     // Each token output adds 2 * DUST_LIMIT.
@@ -750,7 +844,7 @@ BOOST_FIXTURE_TEST_CASE(fixed_floor_chain_reports_no_indexed_rate,
         LOCK(cs_main);
         const CBlockIndex *tip = m_node.chainman->ActiveChain().Tip();
         BOOST_CHECK(!GetV2IndexedFeeRate(tip));
-        BOOST_CHECK(!V2IndexedRelayFee(uint64_t{1537}, 0, tip));
+        BOOST_CHECK(!V2IndexedRelayFee(uint64_t{832}, 0, tip));
     }
     GlobalConfig config;
     JSONRPCRequest request;
