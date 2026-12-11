@@ -121,6 +121,15 @@ BasicTestingSetup::BasicTestingSetup(
     SeedRandomForTest(SeedRand::SEED);
 
     SelectParams(chainType);
+    // Tests assume the genesis block is old: peers' version timestamps follow
+    // it, and a node sitting on it is still in initial block download. A
+    // genesis block dated in the future breaks both on the wall clock, so run
+    // such a chain on a clock two days past its genesis.
+    if (const int64_t aged_genesis_time =
+            Params().GenesisBlock().GetBlockTime() + 2 * 24 * 60 * 60;
+        GetTime() < aged_genesis_time) {
+        SetMockTime(aged_genesis_time);
+    }
     InitLogging(*m_node.args);
     AppInitParameterInteraction(config, *m_node.args);
     LogInstance().StartLogging();
