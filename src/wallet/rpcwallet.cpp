@@ -3069,6 +3069,9 @@ static RPCHelpMan listunspent() {
                       "the transaction output amount in " + ticker},
                      {RPCResult::Type::NUM, "confirmations",
                       "The number of confirmations"},
+                     {RPCResult::Type::NUM, "expiryheight", /*optional=*/true,
+                      "Height from which anyone may spend this coin (only "
+                      "for a confirmed coin)"},
                      {RPCResult::Type::STR_HEX, "redeemScript",
                       "The redeemScript if scriptPubKey is P2SH"},
                      {RPCResult::Type::BOOL, "spendable",
@@ -3209,6 +3212,13 @@ static RPCHelpMan listunspent() {
                                nMaximumCount);
             }
 
+            // Each coin's expiry height is the node's record of it.
+            std::map<COutPoint, Coin> node_coins;
+            for (const COutput &out : vecOutputs) {
+                node_coins[COutPoint(out.tx->GetId(), out.i)];
+            }
+            pwallet->chain().findCoins(node_coins);
+
             LOCK(pwallet->cs_wallet);
 
             const bool avoid_reuse =
@@ -3259,6 +3269,13 @@ static RPCHelpMan listunspent() {
                 entry.pushKV("scriptPubKey", HexStr(scriptPubKey));
                 entry.pushKV("amount", out.tx->tx->vout[out.i].nValue);
                 entry.pushKV("confirmations", out.nDepth);
+                if (const auto it =
+                        node_coins.find(COutPoint(out.tx->GetId(), out.i));
+                    out.nDepth > 0 && it != node_coins.end() &&
+                    !it->second.IsSpent()) {
+                    entry.pushKV("expiryheight",
+                                 it->second.GetExpirationHeight());
+                }
                 entry.pushKV("spendable", out.fSpendable);
                 entry.pushKV("solvable", out.fSolvable);
                 if (out.fSolvable) {

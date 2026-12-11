@@ -1238,6 +1238,9 @@ RPCHelpMan gettxout() {
                     {RPCResult::Type::STR_HEX, "stateRoot", /*optional=*/true,
                      "V2 HAS_STATE output state root (only if present)"},
                     {RPCResult::Type::BOOL, "coinbase", "Coinbase or not"},
+                    {RPCResult::Type::NUM, "expiryheight", /*optional=*/true,
+                     "Height from which anyone may spend this coin (only for "
+                     "a confirmed coin)"},
                 }},
         },
         RPCExamples{"\nGet unspent transactions\n" +
@@ -1282,21 +1285,27 @@ RPCHelpMan gettxout() {
                         } else {
                             uint32_t coin_height = 0;
                             bool is_cb = false;
+                            uint64_t fee_share = 0;
+                            uint64_t expiry = 0;
                             if (auto txout = LookupV2SmtCoin(
                                     snap->tip_utxo_root, out, &coin_height,
-                                    &is_cb)) {
+                                    &is_cb, &fee_share, &expiry)) {
                                 snap_coin.emplace(std::move(*txout),
-                                                  coin_height, is_cb);
+                                                  coin_height, is_cb,
+                                                  fee_share, expiry);
                             }
                         }
                     }
                 } else {
                     uint32_t coin_height = 0;
                     bool is_cb = false;
+                    uint64_t fee_share = 0;
+                    uint64_t expiry = 0;
                     if (auto txout = LookupV2SmtCoin(snap->tip_utxo_root, out,
-                                                     &coin_height, &is_cb)) {
+                                                     &coin_height, &is_cb,
+                                                     &fee_share, &expiry)) {
                         snap_coin.emplace(std::move(*txout), coin_height,
-                                          is_cb);
+                                          is_cb, fee_share, expiry);
                     }
                 }
                 if (!snap_coin) {
@@ -1319,6 +1328,10 @@ RPCHelpMan gettxout() {
                     ret.pushKV("stateRoot", HexStr(v2out.state_root));
                 }
                 ret.pushKV("coinbase", snap_coin->IsCoinBase());
+                if (snap_coin->GetHeight() != MEMPOOL_HEIGHT) {
+                    ret.pushKV("expiryheight",
+                               snap_coin->GetExpirationHeight());
+                }
                 return ret;
             }
 
@@ -1361,6 +1374,9 @@ RPCHelpMan gettxout() {
                 ret.pushKV("stateRoot", HexStr(v2out.state_root));
             }
             ret.pushKV("coinbase", coin->IsCoinBase());
+            if (coin->GetHeight() != MEMPOOL_HEIGHT) {
+                ret.pushKV("expiryheight", coin->GetExpirationHeight());
+            }
 
             return ret;
         },
@@ -2658,6 +2674,9 @@ static RPCHelpMan scantxoutset() {
                                "Whether this is a coinbase output"},
                               {RPCResult::Type::NUM, "height",
                                "Height of the unspent transaction output"},
+                              {RPCResult::Type::NUM, "expiryheight",
+                               "Height from which anyone may spend this "
+                               "coin"},
                           }},
                      }},
                     {RPCResult::Type::STR, "total_amount",
@@ -2764,6 +2783,8 @@ static RPCHelpMan scantxoutset() {
                     unspent.pushKV("amount", txo.nValue);
                     unspent.pushKV("coinbase", coin.IsCoinBase());
                     unspent.pushKV("height", int32_t(coin.GetHeight()));
+                    unspent.pushKV("expiryheight",
+                                   coin.GetExpirationHeight());
 
                     unspents.push_back(std::move(unspent));
                 }
