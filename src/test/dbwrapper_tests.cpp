@@ -13,6 +13,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <fstream>
+
 #include <memory>
 #include <optional>
 
@@ -687,6 +690,39 @@ BOOST_AUTO_TEST_CASE(leveldb_migration_tidies_after_its_commit_point) {
     CheckMigratedEntries(db);
     BOOST_CHECK(!fs::exists(path / manifest));
     BOOST_CHECK(fs::exists(path / "leveldb.bak" / manifest));
+}
+
+// A database is not judged by bytes of its file. The node once refused to
+// start when bytes 150 to 177 of mdbx.dat were not zero, which is true of any
+// database after 65,536 commits; such a database reopens and reads back.
+BOOST_AUTO_TEST_CASE(reopens_after_many_commits) {
+    const fs::path ph = m_args.GetDataDirBase() / "dbwrapper_many_commits";
+    const uint32_t commits = 66'000;
+    {
+        CDBWrapper dbw({.path = ph,
+                        .cache_bytes = 1 << 20,
+                        .memory_only = false,
+                        .wipe_data = true,
+                        .obfuscate = false});
+        for (uint32_t i = 0; i < commits; ++i) {
+            dbw.Write(uint8_t{'c'}, i);
+        }
+    }
+    {
+        std::ifstream file(ph / "mdbx.dat", std::ios::binary);
+        char head[200]{};
+        BOOST_REQUIRE(file.read(head, sizeof(head)));
+        BOOST_CHECK(std::any_of(head + 150, head + 178,
+                                [](char byte) { return byte != 0; }));
+    }
+    CDBWrapper reopened({.path = ph,
+                         .cache_bytes = 1 << 20,
+                         .memory_only = false,
+                         .wipe_data = false,
+                         .obfuscate = false});
+    uint32_t last = 0;
+    BOOST_REQUIRE(reopened.Read(uint8_t{'c'}, last));
+    BOOST_CHECK_EQUAL(last, commits - 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
