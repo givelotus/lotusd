@@ -156,8 +156,7 @@ the independent-RPC admission policy.
   previous call returns. Do not split arrays into parallel calls.
 - Duplicate accepted/mempool transactions retain today's success behavior;
   already-confirmed and invalid transactions retain their error mapping.
-- Per-request maximum fee and fee-hysteresis intent cannot be combined into one
-  slice-wide value.
+- Per-request maximum fee cannot be combined into one slice-wide value.
 - Per-transaction mempool sequence, native produced records, unbroadcast marking
   and validation notification order remain the ordinary commit order.
 - Queue overload must not drop requests or bypass policy. Prefer bounded producer
