@@ -240,6 +240,9 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_routes, TestChain100Setup) {
                                            int(status.body.size())));
     BOOST_CHECK(status_pb.ready());
     BOOST_CHECK_EQUAL(status_pb.reason(), "ready");
+    // This chain has fixed fee floors: the node has no indexed rate.
+    BOOST_CHECK(!status_pb.has_fee_rate());
+    BOOST_CHECK(!host.GetIndexedFeeRate());
 
     const cn::HttpResponse block =
         get("/explorer/blocks/by-height/" + std::to_string(tip.nHeight));
@@ -264,6 +267,70 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_routes, TestChain100Setup) {
 
     ext.Close();
     BOOST_CHECK_EQUAL(get("/status").status, 503);
+}
+
+namespace {
+// Regtest under the launch rule set, whose relay fee follows the subsidy
+// index.
+struct LaunchChain100Setup : public TestChain100Setup {
+    LaunchChain100Setup()
+        : TestChain100Setup(ChainType::REGTEST, {"-regtestlaunchissuance"}) {}
+};
+} // namespace
+
+// GET /status publishes the node's relay fee rate with the height of the tip
+// it was computed on, and follows the tip.
+BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
+    cn::abc::AbcV2ServiceExtension ext(m_node, host);
+    cn::Router router;
+    ext.RegisterRoutes(router);
+    auto status = [&](std::vector<cn::HttpHeader> headers = {}) {
+        cn::HttpRequest req;
+        req.method = "GET";
+        req.path = "/status";
+        req.headers = std::move(headers);
+        return router.Handle(req);
+    };
+    ext.Open(m_path_root / "indexes", /*wipe=*/false);
+    ext.Resync();
+
+    for (int round = 0; round < 2; ++round) {
+        const V2IndexedFeeRate node_rate = WITH_LOCK(
+            cs_main, return *Assert(GetV2IndexedFeeRate(chainman.ActiveTip())));
+        BOOST_CHECK_EQUAL(node_rate.height, 100 + round);
+        BOOST_CHECK_GT(node_rate.atoms_per_kcu, 7'990U);
+        BOOST_CHECK_LE(node_rate.atoms_per_kcu, 8'000U);
+
+        const std::optional<cn::IndexedFeeRate> host_rate =
+            host.GetIndexedFeeRate();
+        BOOST_REQUIRE(host_rate);
+        BOOST_CHECK_EQUAL(host_rate->atoms_per_kcu, node_rate.atoms_per_kcu);
+        BOOST_CHECK_EQUAL(host_rate->height, uint64_t(node_rate.height));
+
+        const cn::HttpResponse response = status();
+        BOOST_REQUIRE_EQUAL(response.status, 200);
+        cn::proto::LotusStatusResponse pb;
+        BOOST_REQUIRE(
+            pb.ParseFromArray(response.body.data(), int(response.body.size())));
+        BOOST_REQUIRE(pb.has_fee_rate());
+        BOOST_CHECK_EQUAL(pb.fee_rate().atoms_per_kcu(),
+                          node_rate.atoms_per_kcu);
+        BOOST_CHECK_EQUAL(pb.fee_rate().height(), uint64_t(node_rate.height));
+
+        const cn::HttpResponse json = status({{"Accept", "application/json"}});
+        const std::string text(json.body.begin(), json.body.end());
+        BOOST_CHECK(
+            text.find(strprintf("\"fee_rate\":{\"atoms_per_kcu\":\"%d\","
+                                "\"height\":\"%d\"}",
+                                node_rate.atoms_per_kcu, node_rate.height)) !=
+            std::string::npos);
+
+        mineBlocks(1);
+        ext.Resync();
+    }
+    ext.Close();
 }
 
 BOOST_FIXTURE_TEST_CASE(test_v2_decode_raw_tx, TestChain100Setup) {
