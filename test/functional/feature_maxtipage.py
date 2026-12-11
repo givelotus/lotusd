@@ -3,8 +3,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test logic for setting -maxtipage on command line.
 
-Nodes don't consider themselves out of "initial block download" as long as
-their best known block header time is more than -maxtipage in the past.
+A node is in "initial block download" while its tip is more than -maxtipage
+in the past and it knows a header chain with more work than its tip (or has
+only the genesis block). An old tip with nothing better known is not initial
+block download.
 """
 
 import time
@@ -22,23 +24,34 @@ class MaxTipAgeTest(BitcoinTestFramework):
     def test_maxtipage(self, maxtipage, set_parameter=True, test_deltas=True):
         node_miner = self.nodes[0]
         node_ibd = self.nodes[1]
-
-        self.restart_node(1, [f"-maxtipage={maxtipage}"] if set_parameter else None)
-        self.connect_nodes(0, 1)
         cur_time = int(time.time())
+        self.disconnect_nodes(0, 1)
 
         if test_deltas:
-            # tips older than maximum age -> stay in IBD
-            node_ibd.setmocktime(cur_time)
-            for delta in [5, 4, 3, 2, 1]:
-                node_miner.setmocktime(cur_time - maxtipage - delta)
-                self.generate(node_miner, 1)
-                assert_equal(node_ibd.getblockchaininfo()["initialblockdownload"], True)
+            # The node learns of a block it does not have before it restarts.
+            node_miner.setmocktime(cur_time - maxtipage - 5)
+            ahead = self.generate(node_miner, 1, sync_fun=self.no_op)[0]
+            node_ibd.submitheader(node_miner.getblockheader(ahead, False))
+
+        self.restart_node(1, [f"-maxtipage={maxtipage}"] if set_parameter else None)
+        node_ibd.setmocktime(cur_time)
+        if test_deltas:
+            # tip older than maximum age and a better header known -> in IBD
+            assert_equal(node_ibd.getblockchaininfo()["initialblockdownload"], True)
 
         # tip within maximum age -> leave IBD
         node_miner.setmocktime(max(cur_time - maxtipage, 0))
-        self.generate(node_miner, 1)
+        self.generate(node_miner, 1, sync_fun=self.no_op)
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
         assert_equal(node_ibd.getblockchaininfo()["initialblockdownload"], False)
+
+        if test_deltas:
+            # tip older than maximum age but nothing better known -> not IBD
+            self.restart_node(1, [f"-maxtipage={max(maxtipage - 3600, 1)}"])
+            node_ibd.setmocktime(cur_time)
+            assert_equal(node_ibd.getblockchaininfo()["initialblockdownload"], False)
+            self.connect_nodes(0, 1)
 
     def run_test(self):
         self.log.info("Test IBD with maximum tip age of 24 hours (default).")
