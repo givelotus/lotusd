@@ -261,12 +261,14 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         transaction meant for block `height`."""
         return self.m.indexed_fee_rate(self.profile, self.states[height - 1])
 
-    def relay_fee(self, height, linear_cost, token_outputs=0):
-        """Relay fee of a transaction meant for block `height`: policy, not a
-        rule a block must meet."""
+    def relay_fee(self, height, linear_cost, coins_spent=1):
+        """Relay fee of a transaction meant for block `height` that spends
+        `coins_spent` coins and makes no token output: policy, not a rule a
+        block must meet."""
         m, profile = self.m, self.profile
         cost = m.transaction_cost(linear_cost, profile)
-        return m.relay_fee(profile, cost, self.relay_rate(height), token_outputs)
+        dust = m.indexed_dust_limit(profile, self.states[height - 1])
+        return m.relay_fee(profile, cost, self.relay_rate(height), 0, coins_spent, dust)
 
     # ---- the node -----------------------------------------------------------
 
@@ -413,7 +415,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(published["indexed_feerate_per_kcu"], rate)
         assert_equal(published["indexed_feerate_height"], height - 1)
         cost = m.transaction_cost(linear, profile)
-        assert_equal(fee, -(-cost * rate // 1000))
+        assert_equal(fee, -(-cost * rate // 1000) - profile.dust_limit)
         # At launch the index is one, less the little the bootstrap has
         # decayed: about 8 atoms per cost unit, well above one atom per byte.
         assert 14_780 <= rate <= 14_800
