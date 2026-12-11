@@ -722,6 +722,10 @@ void CTxMemPool::check(const CCoinsViewCache &active_coins_tip,
 
         CTxMemPoolEntry::Parents setParentCheck;
         for (const CTxIn &txin : tx.vin) {
+            // A mint input creates tokens; it spends no coin.
+            if (txin.nFlags == 3) {
+                continue;
+            }
             // Check that every mempool transaction's inputs refer to available
             // coins, or other mempool tx's.
             txiter parentIt = mapTx.find(txin.prevout.GetTxId());
