@@ -114,14 +114,18 @@ BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
 }
 
 BOOST_AUTO_TEST_CASE(relay_anchors_are_the_work_of_named_targets) {
-    // Mainnet: the target its issuance profile is anchored on. Testnet: its
-    // proof-of-work limit, the target its blocks are mined at. Launch rules
-    // on regtest: the regtest target.
+    // A network's relay anchor is the work of its genesis target, the target
+    // its difficulty rule is anchored on. Testnet is the exception while it
+    // keeps minimum-difficulty blocks: its anchor is the work of its
+    // proof-of-work limit, the target those blocks are mined at.
+    const auto main = CreateChainParams(*m_node.args, ChainType::MAIN);
     const auto test = CreateChainParams(*m_node.args, ChainType::TESTNET);
+    BOOST_CHECK_EQUAL(main->GenesisBlock().nBits, 0x1a280830U);
     BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) ==
-                WorkOfCompact(0x1a280830));
+                WorkOfCompact(main->GenesisBlock().nBits));
     BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) ==
                 MonetaryInteger("1800000641450944"));
+    BOOST_CHECK(test->GetConsensus().fPowAllowMinDifficultyBlocks);
     BOOST_CHECK_EQUAL(
         UintToArith256(test->GetConsensus().powLimit).GetCompact(),
         0x1e7fffffU);
@@ -315,6 +319,105 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
     BOOST_CHECK_GE(testnet, 1U);
     BOOST_CHECK_GE(tokens_seen, 3U);
     BOOST_CHECK_GE(loaded, 3U);
+}
+
+// The first blocks of mainnet at the hash rate the launch is designed for, at
+// a hundred times it and at a hundredth of it. Each block arrives after the
+// time its target takes at that hash rate. The difficulty rule, the subsidy
+// and the relay rate all start from the one genesis target, so at the
+// designed hash rate nothing moves, and away from it the block time returns
+// to two minutes while the subsidy and the rate follow the work.
+BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
+    const auto params = CreateChainParams(*m_node.args, ChainType::MAIN);
+    const MonetaryNetwork network = MonetaryNetwork::Mainnet;
+    const MonetaryProfile &profile = MonetaryProfileFor(network);
+    const MonetaryInteger anchor = RelayIndexAnchorFor(network);
+    const uint64_t reference = RelayReferenceSubsidyFor(network);
+    const int64_t spacing = params->GetConsensus().nPowTargetSpacing;
+    BOOST_REQUIRE_EQUAL(spacing, 120);
+    const int blocks = 12'000;
+
+    struct Run {
+        const char *name;
+        // Hash rate as a fraction of the designed one, W_g per spacing.
+        int64_t num, den;
+    };
+    for (const Run &run : {Run{"designed", 1, 1}, Run{"100x", 100, 1},
+                           Run{"1/100", 1, 100}}) {
+        const BlockHash genesis_hash = params->GenesisBlock().GetHash();
+        std::vector<CBlockIndex> chain(blocks + 1);
+        chain[0] = CBlockIndex{params->GenesisBlock()};
+        chain[0].phashBlock = &genesis_hash;
+        chain[0].nHeight = 0;
+        chain[0].BuildSkip();
+        MonetaryState state = InitialMonetaryStateFor(network);
+        int64_t time = params->GenesisBlock().GetBlockTime();
+        int64_t last_gap = 0;
+        uint64_t last_subsidy = 0, last_rate = 0;
+        for (int h = 1; h <= blocks; ++h) {
+            CBlockIndex &block = chain[h];
+            block.pprev = &chain[h - 1];
+            block.nHeight = h;
+            CBlockHeader header;
+            block.nBits = GetNextWorkRequired(block.pprev, &header, *params);
+            const MonetaryInteger work = WorkOfCompact(block.nBits);
+            // Seconds to find the block: work / (hash rate), at least one.
+            const MonetaryInteger seconds =
+                work * spacing * run.den / (anchor * run.num);
+            const int64_t gap =
+                std::max<int64_t>(1, seconds.convert_to<int64_t>());
+            time += gap;
+            block.nTime = uint32_t(time);
+            block.BuildSkip();
+
+            const uint64_t subsidy = SubsidyIndex(profile, state).subsidy;
+            const uint64_t rate =
+                IndexedFeeRatePerKcu(profile, state, anchor, reference);
+            if (h == 1) {
+                // Block one of every run is the calibration point: the
+                // genesis target, the reference subsidy and the base rate,
+                // which prices a standard 1,537-unit payment at 12,296 atoms.
+                BOOST_CHECK_EQUAL(block.nBits, params->GenesisBlock().nBits);
+                BOOST_CHECK_EQUAL(subsidy, reference);
+                BOOST_CHECK_EQUAL(rate, 8000U);
+                BOOST_CHECK(IndexedRelayFee(profile, 1537, rate, 0) == 12296);
+            }
+            if (run.num == run.den) {
+                // At the designed hash rate the block time and the target
+                // never move, and the rate stays at its base but for the
+                // slow decline of the bootstrap subsidy.
+                BOOST_CHECK_EQUAL(gap, spacing);
+                BOOST_CHECK_EQUAL(block.nBits, params->GenesisBlock().nBits);
+                BOOST_CHECK_GE(rate, 7990U);
+                BOOST_CHECK_LE(rate, 8000U);
+            }
+            if (h == 1 || h == 10 || h == 100 || h == 1000 || h == blocks) {
+                BOOST_TEST_MESSAGE(strprintf(
+                    "%s height %d: block time %d s, bits %08x, subsidy %d "
+                    "atoms, relay rate %d atoms per 1000 cost units",
+                    run.name, h, gap, block.nBits, subsidy, rate));
+            }
+            last_gap = gap;
+            last_subsidy = subsidy;
+            last_rate = rate;
+            state = NextMonetaryState(profile, state, work, 0);
+        }
+        BOOST_CHECK_GT(last_subsidy, 0U);
+        if (run.num > run.den) {
+            // Blocks start a second apart and slow towards the spacing as
+            // the target falls. The rate is in atoms per unit of cost and
+            // falls as the work per block rises above the anchor.
+            BOOST_CHECK_GT(last_gap, 60);
+            BOOST_CHECK_LE(last_gap, spacing);
+            BOOST_CHECK_LT(last_rate, 8000U);
+        } else if (run.num < run.den) {
+            // Blocks start 12,000 seconds apart and speed up to the spacing
+            // as the target rises; with less work per block the rate rises.
+            BOOST_CHECK_GE(last_gap, spacing);
+            BOOST_CHECK_LE(last_gap, spacing + 2);
+            BOOST_CHECK_GT(last_rate, 8000U);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
