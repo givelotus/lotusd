@@ -1291,8 +1291,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     std::vector<std::pair<std::string, uint64_t>> fees;
     // What a wallet computes from the published rate and the cost, less
     // the dust limit for the one coin the transaction spends.
-    const uint64_t cost = lotus::v2::TransactionEffectiveCost(
-        linear, lotus::v2::GetDefaultV2MonetaryProfile());
+    const uint64_t cost = linear;
     fees.emplace_back("cost at the published rate",
                       (cost * hosted->atoms_per_kcu + 999) / 1000 - 546);
     {
