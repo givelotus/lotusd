@@ -2253,6 +2253,12 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
                           ws.m_base_fees / SATOSHI,
                           GetV2IndexedFeeRate(tip)->atoms_per_kcu));
         }
+    } catch (const V2StateCacheError &failure) {
+        // This node's own storage failed; that says nothing about the
+        // transaction, and the node cannot go on validating.
+        m_active_chainstate.m_chainman.GetNotifications().fatalError(
+            failure.what());
+        throw;
     } catch (const std::runtime_error &failure) {
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
                              "indexed fee floor unavailable", failure.what());
@@ -3880,6 +3886,10 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
                 ExceedsMaxAdmissionFee(limits, ws.m_base_fees, indexed_fee)) {
                 continue;
             }
+        } catch (const V2StateCacheError &failure) {
+            m_active_chainstate.m_chainman.GetNotifications().fatalError(
+                failure.what());
+            throw;
         } catch (const std::runtime_error &) {
             continue;
         }
@@ -4845,8 +4855,14 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     // Persist the authenticated native snapshot before publishing the atomic
     // chainstate marker. An interruption before the marker leaves an unused
     // snapshot; after it, startup can reconstruct provisional history.
-    if (!ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins, monetary_state,
-                                            pivot_frontier, true)) {
+    try {
+        ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins, monetary_state,
+                                           pivot_frontier, true);
+        // The marker below names this state as the base of the chain, so it
+        // has to be on disk first.
+        SyncBlockStatesToDisk();
+    } catch (const V2StateCacheError &failure) {
+        m_chainman.GetNotifications().fatalError(failure.what());
         error = "Failed to persist authenticated pivot state";
         return false;
     }
@@ -5373,9 +5389,18 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
-    if (!ImportV2BlockStateCoinsAndMonetary(
-            parent_index->GetBlockHash(), parent_utxo.Coins(), parent_mon_state,
-            parent_frontier, /*is_tip=*/false)) {
+    try {
+        // The parent's tree is the peeled block's tree with the block
+        // undone, so it is stored as its difference from that one. The
+        // progress marker written below names this state: it has to be on
+        // disk first.
+        ImportV2BlockStateCoinsAndMonetary(
+            parent_index->GetBlockHash(), parent_utxo.Coins(),
+            parent_mon_state, parent_frontier, /*is_tip=*/false,
+            /*derived_from=*/block_hash);
+        SyncBlockStatesToDisk();
+    } catch (const V2StateCacheError &failure) {
+        m_chainman.GetNotifications().fatalError(failure.what());
         err_out = "Failed to persist authenticated peeled parent state";
         return false;
     }
@@ -5478,9 +5503,15 @@ void Chainstate::InitCoinsDB(size_t cache_size_bytes, bool in_memory,
         leveldb_name += node::SNAPSHOT_CHAINSTATE_SUFFIX;
     }
 
-    SetV2StatePersistDir(
-        in_memory ? std::string{}
-                  : fs::PathToString(m_chainman.m_options.datadir / "v2_state"));
+    // Block states and the nodes of the UTXO tree. A wiped chainstate is
+    // rebuilt from genesis, and so is the tree.
+    const fs::path tree_dir = m_chainman.m_options.datadir / "utxo_tree";
+    if (should_wipe && !in_memory) {
+        SetV2StatePersistDir(std::string{});
+        fs::remove_all(tree_dir);
+    }
+    SetV2StatePersistDir(in_memory ? std::string{}
+                                   : fs::PathToString(tree_dir));
     const CBlock &genesis = m_chainman.GetParams().GenesisBlock();
     RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
 
@@ -7007,7 +7038,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                         uint64_t(pindex->pprev->GetMedianTimePast()), false,
                         &block_hash, &block.hashStateRoot);
                 } catch (const V2StateCacheError &error) {
-                    return state.Error(error.what());
+                    return FatalError(m_chainman.GetNotifications(), state,
+                                      error.what());
                 }
                 used_overlay_state_root = true;
 
@@ -7562,7 +7594,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 block, hashPrevBlock, uint64_t(pindex->nHeight),
                 uint64_t(pindex->pprev->GetMedianTimePast()), false);
         } catch (const V2StateCacheError &error) {
-            return state.Error(error.what());
+            return FatalError(m_chainman.GetNotifications(), state,
+                              error.what());
         }
     }
     // A null root means this node has lost its record of the parent's history
@@ -7606,7 +7639,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 !requireStateRoot);
         }
     } catch (const V2StateCacheError &error) {
-        return state.Error(error.what());
+        return FatalError(m_chainman.GetNotifications(), state, error.what());
     }
 
     const auto append_begin = undo_mode.empty() ? SteadyClock::time_point{}
@@ -7866,16 +7899,37 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                     // entries).
                     const auto empty_cache{(mode == FlushStateMode::ALWAYS) ||
                                            fCacheLarge || fCacheCritical};
-                    // Recovery and the next block also need the native parent
-                    // snapshot. Publish it before any partial coins batch can
-                    // advance DB_HEAD_BLOCKS or terminate through fault injection.
-                    if (!FlushV2BlockStatesToDisk()) {
-                        throw std::runtime_error(
-                            "Unable to persist native block states before coins flush");
-                    }
+                    // The state of every connected block is in the store
+                    // already. Make it durable before the coins database
+                    // can name any of those blocks as its best block: after
+                    // a crash the node then starts from a block whose state
+                    // it has. A failure here fails the flush.
+                    SyncBlockStatesToDisk();
                     const auto flush_start{SteadyClock::now()};
                     empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                     full_flush_completed = true;
+                    // The coins database now starts from this tip, so older
+                    // states are only needed to reorganise. A second
+                    // chainstate, or an unfinished fast sync, still needs
+                    // the states of its own, lower, blocks.
+                    if (m_chainman.GetAll().size() == 1 &&
+                        !CoinsDB().GetFastSyncSnapshot() &&
+                        uint64_t(m_chain.Height()) > BLOCK_STATE_RETENTION) {
+                        const uint64_t below = uint64_t(m_chain.Height()) -
+                                               BLOCK_STATE_RETENTION;
+                        const BlockStateStoreInfo before =
+                            GetBlockStateStoreInfo();
+                        PruneBlockStates(below);
+                        const BlockStateStoreInfo after =
+                            GetBlockStateStoreInfo();
+                        if (after.states != before.states) {
+                            LogPrintf("UTXO tree store: dropped %d block "
+                                      "states below height %d; %d block "
+                                      "states, %d tree nodes stored\n",
+                                      before.states - after.states, below,
+                                      after.states, after.nodes);
+                        }
+                    }
                     if (metrics) {
                         metrics->utxo_flush_seconds.RecordDuration(
                             SteadyClock::now() - flush_start,
@@ -11178,6 +11232,115 @@ void PruneBlockFilesManual(Chainstate &active_chainstate,
     }
 }
 
+bool Chainstate::NativeBlockStateMatchesHeader(const CBlockIndex *index) const {
+    std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
+    lotus::v2::MonetaryState monetary;
+    if (!GetV2BlockStateSnapshot(index->GetBlockHash(), utxo_root, monetary)) {
+        return false;
+    }
+    if (index->nHeight == 0) {
+        // The genesis state comes from the chain parameters, not the store.
+        return true;
+    }
+    const CBlockHeader header = index->GetBlockHeader();
+    if (header.hashStateRoot.IsNull() &&
+        m_chainman.GetConsensus().allowNullStateRoot &&
+        !gArgs.GetBoolArg("-strictstateroot", false)) {
+        // A header that commits to no state has nothing to compare with.
+        return true;
+    }
+    return lotus::v2::StateRoot(GetActiveV2ChainId(), uint64_t(index->nHeight),
+                                lotus::v2::SmtRoot(utxo_root), monetary) ==
+           header.ToV2Header().state_root;
+}
+
+bool Chainstate::LoadNativeBlockStates(std::string &error) {
+    AssertLockHeld(cs_main);
+    const CBlockIndex *tip = m_chain.Tip();
+    if (!tip) {
+        return true;
+    }
+    const std::string remedy =
+        " Restart with -reindex to rebuild the chain state from the blocks "
+        "on disk, or remove the data directory and synchronise again.";
+    try {
+        // The usual case: the store holds the tip's state. Nothing older is
+        // read, so this does not depend on the length of the chain.
+        std::vector<const CBlockIndex *> missing;
+        const CBlockIndex *base = tip;
+        while (!NativeBlockStateMatchesHeader(base)) {
+            missing.push_back(base);
+            base = base->pprev;
+            if (!base) {
+                error = "No UTXO tree state matches the block chain, not even "
+                        "the genesis block's." + remedy;
+                return false;
+            }
+        }
+        const BlockStateStoreInfo before = GetBlockStateStoreInfo();
+        if (missing.empty()) {
+            LogPrintf("UTXO tree store: state of tip %s (height %d) loaded; "
+                      "%d block states, %d tree nodes stored\n",
+                      tip->GetBlockHash().ToString(), tip->nHeight,
+                      before.states, before.nodes);
+            return true;
+        }
+        // The store lost states the coins database relies on (it was
+        // removed, or it is older than the coins database). Derive them
+        // again from the blocks, each checked against its header.
+        LogPrintf("UTXO tree store: no state for tip %s (height %d); "
+                  "rebuilding %d block states from block %s (height %d)\n",
+                  tip->GetBlockHash().ToString(), tip->nHeight, missing.size(),
+                  base->GetBlockHash().ToString(), base->nHeight);
+        const Consensus::Params &consensus = m_chainman.GetConsensus();
+        for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+            const CBlockIndex *index = *it;
+            const std::string name =
+                strprintf("block %s (height %d)",
+                          index->GetBlockHash().ToString(), index->nHeight);
+            CBlock block;
+            if (!index->nStatus.hasData() ||
+                !m_blockman.ReadBlock(block, *index)) {
+                error = "The UTXO tree store has no state for " + name +
+                        " and the block is not on disk to rebuild it from." +
+                        remedy;
+                return false;
+            }
+            const bool require_state_root =
+                !block.hashStateRoot.IsNull() ||
+                !consensus.allowNullStateRoot ||
+                gArgs.GetBoolArg("-strictstateroot", false);
+            try {
+                RecordV2BlockState(block, index->GetBlockHash(),
+                                   index->pprev->GetBlockHash(),
+                                   uint64_t(index->nHeight),
+                                   uint64_t(index->pprev->GetMedianTimePast()),
+                                   !require_state_root);
+            } catch (const std::invalid_argument &) {
+                error = "The UTXO tree state rebuilt for " + name +
+                        " does not match the block's header." + remedy;
+                return false;
+            }
+            if (!NativeBlockStateMatchesHeader(index)) {
+                error = "The UTXO tree store holds a state for " + name +
+                        " that does not match the block's header." + remedy;
+                return false;
+            }
+        }
+        SyncBlockStatesToDisk();
+        const BlockStateStoreInfo after = GetBlockStateStoreInfo();
+        LogPrintf("UTXO tree store: rebuilt %d block states up to tip %s "
+                  "(height %d); %d block states, %d tree nodes stored\n",
+                  missing.size(), tip->GetBlockHash().ToString(), tip->nHeight,
+                  after.states, after.nodes);
+        return true;
+    } catch (const V2StateCacheError &failure) {
+        error = std::string("The UTXO tree store cannot be used: ") +
+                failure.what() + "." + remedy;
+        return false;
+    }
+}
+
 bool Chainstate::LoadChainTip() {
     AssertLockHeld(cs_main);
     const CCoinsViewCache &coins_cache = CoinsTip();
@@ -11188,14 +11351,7 @@ bool Chainstate::LoadChainTip() {
         if (!pivot) return false;
         const auto root = pivot->GetBlockHeader().ToV2Header().state_root;
         if (!std::equal(root.begin(), root.end(), marker->second.begin())) return false;
-        std::vector<lotus::v2::Coin> coins;
-        lotus::v2::MonetaryState monetary;
-        if (!GetV2BlockStateCoinsAndMonetary(marker->first, pivot->nHeight, coins, monetary))
-            return false;
-        lotus::v2::UtxoSet verified;
-        for (const auto &coin : coins) if (!verified.Insert(coin)) return false;
-        if (lotus::v2::StateRoot(GetActiveV2ChainId(), pivot->nHeight,
-                               verified.Root(), monetary) != root) return false;
+        if (!NativeBlockStateMatchesHeader(pivot)) return false;
         CBlockIndex *live_tip =
             m_blockman.LookupBlockIndex(coins_cache.GetBestBlock());
         if (!live_tip || live_tip->GetAncestor(pivot->nHeight) != pivot) return false;
@@ -11208,13 +11364,7 @@ bool Chainstate::LoadChainTip() {
         const auto frontier_root = frontier->GetBlockHeader().ToV2Header().state_root;
         if (!std::equal(frontier_root.begin(), frontier_root.end(), progress->second.begin()))
             return false;
-        if (!GetV2BlockStateCoinsAndMonetary(progress->first, frontier->nHeight,
-                                           coins, monetary)) return false;
-        lotus::v2::UtxoSet verified_frontier;
-        for (const auto &coin : coins) if (!verified_frontier.Insert(coin)) return false;
-        if (lotus::v2::StateRoot(GetActiveV2ChainId(), frontier->nHeight,
-                                verified_frontier.Root(), monetary) != frontier_root)
-            return false;
+        if (!NativeBlockStateMatchesHeader(frontier)) return false;
         m_fast_sync_pivot_base = pivot;
         ActivateFastSyncPivot(frontier->nHeight);
         // Block-index loading cannot derive transaction counts through missing
@@ -12143,6 +12293,9 @@ void ChainstateManager::LoadExternalBlockFile(
                         NotifyHeaderTip();
                     }
                 }
+            } catch (const V2StateCacheError &) {
+                // This node's storage failed; the block file is not at fault.
+                throw;
             } catch (const std::exception &e) {
                 // Historical bugs added extra data to the block files that does
                 // not deserialize cleanly. Commonly this data is between
@@ -13317,10 +13470,14 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         LogPrintf("[snapshot] native anchor state does not match header\n");
         return false;
     }
-    if (!ImportV2BlockStateCoinsAndMonetary(
-            base_blockhash, native_coins, anchor_monetary, base_frontier,
-            true)) {
-        LogPrintf("[snapshot] failed to persist native anchor state\n");
+    try {
+        ImportV2BlockStateCoinsAndMonetary(base_blockhash, native_coins,
+                                           anchor_monetary, base_frontier,
+                                           true);
+        // The snapshot's coins database already names this block.
+        SyncBlockStatesToDisk();
+    } catch (const V2StateCacheError &failure) {
+        GetNotifications().fatalError(failure.what());
         return false;
     }
 

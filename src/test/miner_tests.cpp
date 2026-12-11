@@ -105,8 +105,8 @@ struct MinerTestingSetup : public AvalancheTestingSetup {
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
             tip->nHeight, frontier));
-        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-            tip->GetBlockHash(), coins, monetary, frontier));
+        ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins,
+                                           monetary, frontier);
     }
 
     void AddUnchecked(CTxMemPoolEntryRef entry)
@@ -405,9 +405,9 @@ void MinerTestingSetup::TestBasicMining(
     BOOST_REQUIRE(GetV2BlockStateSnapshot(m_node.chainman->ActiveTip()->GetBlockHash(),
                                           fake_parent_utxo, fake_monetary));
     const auto install_fake_tip_state = [&] {
-        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        ImportV2BlockStateCoinsAndMonetary(
             m_node.chainman->ActiveTip()->GetBlockHash(), {}, fake_monetary,
-            fake_frontier));
+            fake_frontier);
     };
     const auto extend_fake_frontier = [&](const BlockHash &hash) {
         lotus::v2::Hash256 hash_v2{};

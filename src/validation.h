@@ -1625,6 +1625,23 @@ public:
      */
     bool LoadChainTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+    /**
+     * Whether the recorded UTXO tree and monetary state of a block give the
+     * state root in the block's header.
+     */
+    bool NativeBlockStateMatchesHeader(const CBlockIndex *index) const;
+
+    /**
+     * Makes sure, after LoadChainTip, that the recorded state of the tip is
+     * the one its header commits to. When the store of block states does
+     * not hold it, the states from the nearest block that has one are
+     * derived again from the blocks on disk. Returns false, with a message
+     * for the operator, when that is not possible; the node must not run
+     * then.
+     */
+    bool LoadNativeBlockStates(std::string &error)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
     //! Dictates whether we need to flush the cache to disk or not.
     //!
     //! @return the state of the size of the coins cache.

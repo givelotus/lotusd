@@ -10,6 +10,7 @@
 #include <lotus_v2/header.h>
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
+#include <lotus_v2/utxo_tree_store.h>
 #include <memory>
 #include <functional>
 #include <optional>
@@ -21,11 +22,11 @@
 #include <uint256.h>
 #include <util/time.h>
 
-// Local persistence/cache failure, distinct from a peer consensus violation.
-class V2StateCacheError : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
+// A failure of this node's own block-state storage: the store cannot be
+// read or written, or a state or tree node it must hold is missing or
+// damaged. Never a property of a block or of a peer's data: a caller must
+// not turn it into "invalid".
+using V2StateCacheError = lotus::v2::UtxoTreeStoreError;
 
 typedef std::array<uint8_t, 6> block_time_t;
 
@@ -255,9 +256,25 @@ struct V2TemplateBaseState {
     uint64_t parent_mtp{0};
 };
 
+// Opens the store of block states and UTXO tree nodes in `dir_path`,
+// closing the one that was open. An empty path means no store: states and
+// whole trees are then kept in memory only. Throws V2StateCacheError when
+// the store cannot be opened.
 void SetV2StatePersistDir(const std::string &dir_path);
-// False if a pending native state could not be persisted.
-bool FlushV2BlockStatesToDisk();
+// Makes the state of every block recorded so far durable. Throws
+// V2StateCacheError when that fails.
+void SyncBlockStatesToDisk();
+// States are kept for this many blocks below the tip; a reorganisation
+// deeper than that needs a reindex.
+constexpr uint64_t BLOCK_STATE_RETENTION = 2016;
+// Drops the stored states of blocks below `below_height`.
+void PruneBlockStates(uint64_t below_height);
+struct BlockStateStoreInfo {
+    bool open{false};
+    uint64_t states{0};
+    uint64_t nodes{0};
+};
+BlockStateStoreInfo GetBlockStateStoreInfo();
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
@@ -345,14 +362,18 @@ bool GetV2BlockStateCoinsAndMonetary(
     uint64_t nHeight,
     std::vector<lotus::v2::Coin> &coins_out,
     lotus::v2::MonetaryState &monetary_out);
-// A configured persistence failure leaves the snapshot unpublished and returns
-// false. With no persistence directory this remains an in-memory import.
-bool ImportV2BlockStateCoinsAndMonetary(
+// Records the state of a block from its whole coin set. `derived_from`
+// names a block whose recorded state this one differs little from (for a
+// state derived backwards, the block's child), so that only the difference
+// is stored; null stores the whole tree. Throws V2StateCacheError when the
+// store fails.
+void ImportV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
-    bool is_tip = true);
+    bool is_tip = true,
+    const BlockHash &derived_from = BlockHash());
 /**
  * The monetary state after `block`, from its parent's state and the linear
  * cost of each of its transactions in block order (V2TransactionLinearCost).

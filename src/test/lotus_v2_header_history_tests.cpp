@@ -478,8 +478,6 @@ BOOST_AUTO_TEST_CASE(blocks_commit_root_of_all_ancestors_and_tree_rebuilds) {
     BOOST_CHECK(cs.m_header_history_tree.GetFrontier() == expected);
     BlockValidationState state;
     BOOST_REQUIRE(cs.FlushStateToDisk(state, FlushStateMode::ALWAYS));
-    BOOST_CHECK(!fs::exists(m_args.GetDataDirNet() / "v2_state" /
-                            "header_history_tree.bin"));
 
     // A stale tree left on another fork is corrected to the active chain.
     cs.m_header_history_tree.PopBack();
@@ -530,9 +528,9 @@ BOOST_AUTO_TEST_CASE(template_overlay_and_block_paths_agree_on_the_root) {
                     .IsNull());
 }
 
-BOOST_AUTO_TEST_CASE(state_file_requires_exactly_one_history_frontier) {
+BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
     const auto dir = std::filesystem::temp_directory_path() /
-        ("lotus-history-trailer-" +
+        ("lotus-history-stored-" +
          std::to_string(std::chrono::steady_clock::now()
                             .time_since_epoch()
                             .count()));
@@ -543,42 +541,50 @@ BOOST_AUTO_TEST_CASE(state_file_requires_exactly_one_history_frontier) {
     lotus::v2::MonetaryState monetary{};
     monetary.prev_work = lotus::v2::Hash{2};
     const BlockHash hash{uint256::ONE};
-    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier));
-    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
-    const auto path = dir / (hash.GetHex() + ".bin");
-    std::vector<uint8_t> good;
-    {
-        std::ifstream in(path, std::ios::binary);
-        good.assign(std::istreambuf_iterator<char>(in),
-                    std::istreambuf_iterator<char>());
-    }
-    const auto loads = [&](const std::vector<uint8_t> &bytes) {
-        {
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char *>(bytes.data()),
-                      static_cast<std::streamsize>(bytes.size()));
-        }
-        // Resetting the directory empties the cache, forcing a read of the file.
-        SetV2StatePersistDir("");
-        SetV2StatePersistDir(dir.string());
-        std::shared_ptr<const lotus::v2::SmtNode> root;
-        lotus::v2::MonetaryState loaded{};
-        const bool ok = GetV2BlockStateSnapshot(hash, root, loaded);
-        if (ok) {
-            BOOST_CHECK(loaded.history_root ==
-                        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(),
-                                                     frontier));
-        }
-        return ok;
-    };
-    BOOST_CHECK(loads(good));
-    const size_t trailer_size =
+    ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier);
+    SyncBlockStatesToDisk();
+
+    // Closing the store empties the cache, so this reads the stored state.
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(dir.string());
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState loaded{};
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(hash, root, loaded));
+    BOOST_CHECK(loaded.history_root ==
+                lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), frontier));
+
+    // A stored state that lost its frontier, or gained a byte, is damage:
+    // reported as a storage failure, never read as "no state" or as a state
+    // with an empty history.
+    SetV2StatePersistDir("");
+    const size_t frontier_size =
         4 + lotus::v2::EncodeHeaderHistoryFrontier(frontier).size();
-    std::vector<uint8_t> no_trailer(good.begin(), good.end() - trailer_size);
-    BOOST_CHECK(!loads(no_trailer));
-    std::vector<uint8_t> trailing = good;
-    trailing.push_back(0);
-    BOOST_CHECK(!loads(trailing));
+    uint256 two, three;
+    two.begin()[0] = 2;
+    three.begin()[0] = 3;
+    const BlockHash truncated{two};
+    const BlockHash extended{three};
+    {
+        lotus::v2::UtxoTreeStore store(dir, GetActiveV2ChainId());
+        lotus::v2::Hash key{};
+        std::copy(hash.begin(), hash.end(), key.begin());
+        const auto good = store.ReadVersion(key);
+        BOOST_REQUIRE(good);
+        std::vector<uint8_t> shorter(good->state.begin(),
+                                     good->state.end() - frontier_size);
+        std::copy(truncated.begin(), truncated.end(), key.begin());
+        BOOST_REQUIRE(store.CommitVersion(key, 1, std::nullopt, shorter, {}, {}));
+        std::vector<uint8_t> longer = good->state;
+        longer.push_back(0);
+        std::copy(extended.begin(), extended.end(), key.begin());
+        BOOST_REQUIRE(store.CommitVersion(key, 1, std::nullopt, longer, {}, {}));
+    }
+    SetV2StatePersistDir(dir.string());
+    BOOST_CHECK_THROW(GetV2BlockStateSnapshot(truncated, root, loaded),
+                      V2StateCacheError);
+    BOOST_CHECK_THROW(GetV2BlockStateSnapshot(extended, root, loaded),
+                      V2StateCacheError);
+    BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, loaded));
     SetV2StatePersistDir("");
     std::filesystem::remove_all(dir);
 }

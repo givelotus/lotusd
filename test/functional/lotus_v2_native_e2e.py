@@ -767,12 +767,12 @@ def main():
         print(
             "=== [6/6] Testing Node Restart, VerifyDB Level-3, and Post-Restart V2 Spending ==="
         )
-        # Verify v2_state snapshot file exists on disk for tip
-        v2_state_file = os.path.join(
-            nodes[0].datadir, "regtest", "v2_state", f"{tip_hash_hex}.bin"
+        # The store of block states and UTXO tree nodes exists on disk
+        utxo_tree_file = os.path.join(
+            nodes[0].datadir, "regtest", "utxo_tree", "mdbx.dat"
         )
-        assert os.path.exists(v2_state_file), (
-            f"Missing V2 state snapshot file: {v2_state_file}"
+        assert os.path.exists(utxo_tree_file), (
+            f"Missing UTXO tree store: {utxo_tree_file}"
         )
 
         nodes[0].stop()
