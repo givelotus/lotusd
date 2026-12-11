@@ -126,12 +126,12 @@ using namespace boost::asio::experimental::awaitable_operators;
 static const size_t MAX_HEADERS_SIZE = 8192;
 
 /**
- * Maximum body with RPC credentials: the hex of the largest block one P2P
- * message can carry, plus the unauthenticated allowance for the JSON around
- * it.
+ * Maximum body with RPC credentials: none. submitblock takes the hex of any
+ * block, and a block's size has no ceiling; a client with the credentials
+ * controls the node anyway, and the body is reserved as it arrives.
  */
 static const uint64_t MAX_AUTHORIZED_BODY_SIZE =
-    MIN_SUPPORTED_BODY_SIZE + 2 * MAX_SOLICITED_PAYLOAD_LENGTH;
+    std::numeric_limits<uint64_t>::max();
 
 using BeastRequest = http::request<http::string_body>;
 /**

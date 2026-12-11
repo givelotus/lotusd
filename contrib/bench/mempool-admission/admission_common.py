@@ -227,7 +227,7 @@ def p2p_frame(msgtype: bytes, payload: bytes) -> bytes:
         REGTEST_MAGIC
         + msgtype
         + b"\x00" * (12 - len(msgtype))
-        + struct.pack("<I", len(payload))
+        + struct.pack("<Q", len(payload))
         + hash256(payload)[:4]
         + payload
     )
@@ -261,12 +261,12 @@ def p2p_connect(port: int, timeout: float = 30.0, relay: bool = True) -> socket.
         if not chunk:
             raise ConnectionError("node closed during handshake")
         buf += chunk
-        while len(buf) >= 24:
-            length = struct.unpack("<I", buf[16:20])[0]
-            if len(buf) < 24 + length:
+        while len(buf) >= 28:
+            length = struct.unpack("<Q", buf[16:24])[0]
+            if len(buf) < 28 + length:
                 break
             cmd = buf[4:16].rstrip(b"\x00")
-            buf = buf[24 + length :]
+            buf = buf[28 + length :]
             if cmd == b"version":
                 got_version = True
                 sock.sendall(p2p_frame(b"verack", msg_verack().serialize()))
