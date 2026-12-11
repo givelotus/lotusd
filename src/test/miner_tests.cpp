@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <avalanche/treasury.h>
 #include <node/miner.h>
 
 #include <addresstype.h>
@@ -1363,9 +1364,10 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
         overlay_roots_ms > 0.0 ? (full_roots_ms / overlay_roots_ms) : 0.0));
 }
 
-// Lotus V2 pays no miner fund: on mainnet, with no Avalanche payees, the
-// template's coinbase pays the miner alone.
-BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
+// On mainnet, with no Avalanche winners, the template's coinbase pays the
+// miner and a quarter of its claim to the network's default treasury payee.
+BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_miner_and_default_treasury,
+                        TestingSetup) {
     BOOST_REQUIRE(Params().GetChainType() == ChainType::MAIN);
     const CScript minerScript = CScript() << OP_TRUE;
     Chainstate &chainstate = m_node.chainman->ActiveChainstate();
@@ -1374,8 +1376,12 @@ BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
             .CreateNewBlock(V0LeafOutput(Amount::zero(), minerScript));
     BOOST_REQUIRE(tmpl);
     const CTransaction &coinbase = *tmpl->block.vtx[0];
-    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 2U);
     BOOST_CHECK(CoinbaseOutputPaysScript(coinbase.vout[0], minerScript));
+    BOOST_CHECK(CoinbaseOutputPaysScript(
+        coinbase.vout[1], Params().GetConsensus().defaultPoolFeeScript));
+    BOOST_CHECK(coinbase.vout[1].nValue ==
+                GetTreasuryRewardsAmount(coinbase.GetValueOut()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

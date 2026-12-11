@@ -5,8 +5,8 @@
 """Which networks a node starts on.
 
 Testnet starts and serves its genesis block on the launch issuance rules.
-Mainnet has not launched: its genesis block and fund address are not set, so
-the node refuses to start there and names what is missing.
+Mainnet has not launched: its genesis block is not set, so the node refuses to
+start there and names what is missing.
 """
 
 import json
@@ -44,9 +44,7 @@ class NetworkStartupTest(BitcoinTestFramework):
             ["-regtest=0", "-coinbaseversion=7"],
             # One refusal names every launch constant that is still unset.
             "Error: Lotus mainnet has not launched, so this node does not "
-            "start on it. Not yet set: the fund address \\(the default "
-            "destination of the treasury and of the mining pool fee\\); the "
-            "genesis block's time and nonce.",
+            "start on it. Not yet set: the genesis block's time and nonce.",
             match=ErrorMatch.PARTIAL_REGEX,
         )
 

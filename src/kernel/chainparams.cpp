@@ -125,33 +125,41 @@ const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
 
 } // namespace
 
-/** The native key-hash script of an x-only public key. */
-static CScript KeyPayee(const char *xonly_key_hex) {
-    const std::vector<uint8_t> xonly_key = ParseHex(xonly_key_hex);
-    assert(xonly_key.size() == 32);
-    const std::vector<uint8_t> program =
-        lotus::v2::KeyHashProgram(lotus::v2::NativeKeyHash(
-            std::span<const uint8_t, 32>(xonly_key.data(), 32)));
+/** The native key-hash script that pays a key hash. */
+static CScript KeyHashPayee(const lotus::v2::Hash32 &key_hash) {
+    const std::vector<uint8_t> program = lotus::v2::KeyHashProgram(key_hash);
     return CScript(program.begin(), program.end());
 }
 
 /**
  * Each network's fund address: the default destination of both the treasury
- * and the built-in pool's fee.
+ * and the built-in pool's fee. An operator may still point either one
+ * elsewhere.
  *
- * Mainnet has none yet. The node refuses to start on mainnet until one is
- * set (UnsetLaunchConstants).
- *
- * PLACEHOLDER, to be replaced before the testnet reset by a key the testnet
- * treasury wallet holds: testnet uses the regtest test key for now.
- *
+ * Mainnet and testnet pay one key, held by the fund. This is its key hash,
+ * the payload of xpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vqacwkmxke
+ * on mainnet and of
+ * txpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vq7nrs8jmj on
+ * testnet.
+ */
+static const char *const FUND_KEY_HASH =
+    "df19a6d0f98cf579c49c1c12b6861b79abddfcb3ed844a326b1b01c3a927a958";
+
+/**
  * TEST ONLY: regtest pays the key the test framework owns and anyone can
  * derive, the secp256k1 secret key 0x00...01. Coins paid to it have no value
  * and anyone may spend them.
  */
 static const char *const REGTEST_FUND_KEY =
     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-static const char *const TESTNET_FUND_KEY = REGTEST_FUND_KEY;
+
+static lotus::v2::Hash32 Hash32FromHex(const char *hex) {
+    const std::vector<uint8_t> bytes = ParseHex(hex);
+    assert(bytes.size() == 32);
+    lotus::v2::Hash32 hash;
+    std::copy(bytes.begin(), bytes.end(), hash.begin());
+    return hash;
+}
 
 /** Point a network's two fund defaults, treasury and pool fee, at one payee. */
 static void SetDefaultFundPayee(Consensus::Params &consensus,
@@ -191,11 +199,8 @@ public:
         consensus.enableTreasury = true;
         consensus.avalancheStakeDust = 100'000 * COIN;
         consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
-        // UNSET: mainnet's fund address (SetDefaultFundPayee), the default
-        // destination of the treasury and of the pool fee.
-        m_unset_launch_constants.push_back(
-            "the fund address (the default destination of the treasury and "
-            "of the mining pool fee)");
+        SetDefaultFundPayee(consensus,
+                            KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -304,7 +309,8 @@ public:
         consensus.enableTreasury = true;
         consensus.avalancheStakeDust = 100'000 * COIN;
         consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
-        SetDefaultFundPayee(consensus, KeyPayee(TESTNET_FUND_KEY));
+        SetDefaultFundPayee(consensus,
+                            KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -403,7 +409,10 @@ public:
         consensus.enableTreasury = false;
         consensus.avalancheStakeDust = 10'000 * COIN;
         consensus.avalancheMinQuorumStake = 1'000'000 * COIN;
-        SetDefaultFundPayee(consensus, KeyPayee(REGTEST_FUND_KEY));
+        SetDefaultFundPayee(
+            consensus,
+            KeyHashPayee(lotus::v2::NativeKeyHash(std::span<const uint8_t, 32>(
+                Hash32FromHex(REGTEST_FUND_KEY)))));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");
