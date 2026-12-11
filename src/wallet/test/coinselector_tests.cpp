@@ -348,6 +348,11 @@ BOOST_AUTO_TEST_CASE(bnb_search_test) {
     }
 }
 
+// The knapsack cases below were written for a minimum change of one cent,
+// and use their own cent and coin so that they keep that ratio.
+static constexpr Amount KNAPSACK_CENT = MIN_CHANGE;
+static constexpr Amount KNAPSACK_COIN = 100 * MIN_CHANGE;
+
 BOOST_AUTO_TEST_CASE(knapsack_solver_test) {
     auto testChain = interfaces::MakeChain(testNode, Params());
     CWallet testWallet(testChain.get(), "", CreateDummyWalletDatabase());
@@ -364,179 +369,179 @@ BOOST_AUTO_TEST_CASE(knapsack_solver_test) {
         empty_wallet();
 
         // with an empty wallet we can't even pay one cent
-        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 1 * CENT, filter_standard,
+        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 1 * KNAPSACK_CENT, filter_standard,
                                         vCoins, setCoinsRet, nValueRet,
                                         coin_selection_params, bnb_used));
 
         // add a new 1 cent coin
-        add_coin(testWallet, 1 * CENT, 4);
+        add_coin(testWallet, 1 * KNAPSACK_CENT, 4);
 
         // with a new 1 cent coin, we still can't find a mature 1 cent
-        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 1 * CENT, filter_standard,
+        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 1 * KNAPSACK_CENT, filter_standard,
                                         vCoins, setCoinsRet, nValueRet,
                                         coin_selection_params, bnb_used));
 
         // but we can find a new 1 cent
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 1 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 1 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 1 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 1 * KNAPSACK_CENT);
         // add a mature 2 cent coin
-        add_coin(testWallet, 2 * CENT);
+        add_coin(testWallet, 2 * KNAPSACK_CENT);
 
         // we can't make 3 cents of mature coins
-        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 3 * CENT, filter_standard,
+        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 3 * KNAPSACK_CENT, filter_standard,
                                         vCoins, setCoinsRet, nValueRet,
                                         coin_selection_params, bnb_used));
 
         // we can make 3 cents of new coins
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 3 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 3 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 3 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 3 * KNAPSACK_CENT);
 
         // add a mature 5 cent coin,
-        add_coin(testWallet, 5 * CENT);
+        add_coin(testWallet, 5 * KNAPSACK_CENT);
         // a new 10 cent coin sent from one of our own addresses
-        add_coin(testWallet, 10 * CENT, 3, true);
+        add_coin(testWallet, 10 * KNAPSACK_CENT, 3, true);
         // and a mature 20 cent coin
-        add_coin(testWallet, 20 * CENT);
+        add_coin(testWallet, 20 * KNAPSACK_CENT);
 
         // now we have new: 1+10=11 (of which 10 was self-sent), and mature:
         // 2+5+20=27.  total = 38
 
         // we can't make 38 cents only if we disallow new coins:
-        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 38 * CENT, filter_standard,
+        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 38 * KNAPSACK_CENT, filter_standard,
                                         vCoins, setCoinsRet, nValueRet,
                                         coin_selection_params, bnb_used));
         // we can't even make 37 cents if we don't allow new coins even if
         // they're from us
         BOOST_CHECK(!SelectCoinsMinConf(
-            testWallet, 38 * CENT, filter_standard_extra, vCoins, setCoinsRet,
+            testWallet, 38 * KNAPSACK_CENT, filter_standard_extra, vCoins, setCoinsRet,
             nValueRet, coin_selection_params, bnb_used));
         // but we can make 37 cents if we accept new coins from ourself
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 37 * CENT, filter_standard,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 37 * KNAPSACK_CENT, filter_standard,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 37 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 37 * KNAPSACK_CENT);
         // and we can make 38 cents if we accept all new coins
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 38 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 38 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 38 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 38 * KNAPSACK_CENT);
 
         // try making 34 cents from 1,2,5,10,20 - we can't do it exactly
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 34 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 34 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
         // but 35 cents is closest
-        BOOST_CHECK_EQUAL(nValueRet, 35 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 35 * KNAPSACK_CENT);
         // the best should be 20+10+5.  it's incredibly unlikely the 1 or 2 got
         // included (but possible)
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 3U);
 
         // when we try making 7 cents, the smaller coins (1,2,5) are enough.  We
         // should see just 2+5
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 7 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 7 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 7 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 7 * KNAPSACK_CENT);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 2U);
 
         // when we try making 8 cents, the smaller coins (1,2,5) are exactly
         // enough.
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 8 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 8 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK(nValueRet == 8 * CENT);
+        BOOST_CHECK(nValueRet == 8 * KNAPSACK_CENT);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 3U);
 
         // when we try making 9 cents, no subset of smaller coins is enough, and
         // we get the next bigger coin (10)
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 9 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 9 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 10 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 10 * KNAPSACK_CENT);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 1U);
 
         // now clear out the wallet and start again to test choosing between
         // subsets of smaller coins and the next biggest coin
         empty_wallet();
 
-        add_coin(testWallet, 6 * CENT);
-        add_coin(testWallet, 7 * CENT);
-        add_coin(testWallet, 8 * CENT);
-        add_coin(testWallet, 20 * CENT);
+        add_coin(testWallet, 6 * KNAPSACK_CENT);
+        add_coin(testWallet, 7 * KNAPSACK_CENT);
+        add_coin(testWallet, 8 * KNAPSACK_CENT);
+        add_coin(testWallet, 20 * KNAPSACK_CENT);
         // now we have 6+7+8+20+30 = 71 cents total
-        add_coin(testWallet, 30 * CENT);
+        add_coin(testWallet, 30 * KNAPSACK_CENT);
 
         // check that we have 71 and not 72
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 71 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 71 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 72 * CENT, filter_confirmed,
+        BOOST_CHECK(!SelectCoinsMinConf(testWallet, 72 * KNAPSACK_CENT, filter_confirmed,
                                         vCoins, setCoinsRet, nValueRet,
                                         coin_selection_params, bnb_used));
 
         // now try making 16 cents.  the best smaller coins can do is 6+7+8 =
         // 21; not as good at the next biggest coin, 20
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 16 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 16 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
         // we should get 20 in one coin
-        BOOST_CHECK_EQUAL(nValueRet, 20 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 20 * KNAPSACK_CENT);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 1U);
 
         // now we have 5+6+7+8+20+30 = 75 cents total
-        add_coin(testWallet, 5 * CENT);
+        add_coin(testWallet, 5 * KNAPSACK_CENT);
 
         // now if we try making 16 cents again, the smaller coins can make 5+6+7
         // = 18 cents, better than the next biggest coin, 20
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 16 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 16 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
         // we should get 18 in 3 coins
-        BOOST_CHECK_EQUAL(nValueRet, 18 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 18 * KNAPSACK_CENT);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 3U);
 
         // now we have 5+6+7+8+18+20+30
-        add_coin(testWallet, 18 * CENT);
+        add_coin(testWallet, 18 * KNAPSACK_CENT);
 
         // and now if we try making 16 cents again, the smaller coins can make
         // 5+6+7 = 18 cents, the same as the next biggest coin, 18
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 16 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 16 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
         // we should get 18 in 1 coin
-        BOOST_CHECK_EQUAL(nValueRet, 18 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 18 * KNAPSACK_CENT);
         // because in the event of a tie, the biggest coin wins
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 1U);
 
         // now try making 11 cents.  we should get 5+6
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 11 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 11 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
-        BOOST_CHECK_EQUAL(nValueRet, 11 * CENT);
+        BOOST_CHECK_EQUAL(nValueRet, 11 * KNAPSACK_CENT);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 2U);
 
         // check that the smallest bigger coin is used
-        add_coin(testWallet, 1 * COIN);
-        add_coin(testWallet, 2 * COIN);
-        add_coin(testWallet, 3 * COIN);
+        add_coin(testWallet, 1 * KNAPSACK_COIN);
+        add_coin(testWallet, 2 * KNAPSACK_COIN);
+        add_coin(testWallet, 3 * KNAPSACK_COIN);
         // now we have 5+6+7+8+18+20+30+100+200+300+400 = 1094 cents
-        add_coin(testWallet, 4 * COIN);
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 95 * CENT, filter_confirmed,
+        add_coin(testWallet, 4 * KNAPSACK_COIN);
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 95 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
         // we should get 1,000,000 XEC in 1 coin
-        BOOST_CHECK_EQUAL(nValueRet, 1 * COIN);
+        BOOST_CHECK_EQUAL(nValueRet, 1 * KNAPSACK_COIN);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 1U);
 
-        BOOST_CHECK(SelectCoinsMinConf(testWallet, 195 * CENT, filter_confirmed,
+        BOOST_CHECK(SelectCoinsMinConf(testWallet, 195 * KNAPSACK_CENT, filter_confirmed,
                                        vCoins, setCoinsRet, nValueRet,
                                        coin_selection_params, bnb_used));
         // we should get 2,000,000 XEC in 1 coin
-        BOOST_CHECK_EQUAL(nValueRet, 2 * COIN);
+        BOOST_CHECK_EQUAL(nValueRet, 2 * KNAPSACK_COIN);
         BOOST_CHECK_EQUAL(setCoinsRet.size(), 1U);
 
         // empty the wallet and start again, now with fractions of a cent, to
