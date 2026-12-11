@@ -19,13 +19,12 @@ struct NativePsbtContext {
     CoinLookup lookup;
     std::optional<Hash> trusted_utxo_root;
     bool allow_partial_modes = false;
-    // On a chain whose fee floors follow the subsidy index: the fee the next
-    // block's rules ask of a signed transaction of this linear cost (the
-    // approved schedule's L(tx)), this many token outputs and this wire
-    // size. Empty keeps the fixed floors of one atom per byte and the
+    // On a chain whose relay fee follows the subsidy index: the fee the node
+    // asks of a signed transaction of this linear cost (the approved
+    // schedule's L(tx)) and this many token outputs. All ones when it cannot
+    // be priced. Empty keeps the fixed floors of one atom per byte and the
     // token-output burn.
-    std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
-                              uint64_t wire_bytes)>
+    std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs)>
         indexed_fee;
 };
 
@@ -40,6 +39,14 @@ struct NativePsbtReview {
 using NativePsbtKeyLookup =
     std::function<bool(std::span<const uint8_t>, std::array<uint8_t, 32> &)>;
 
+// context.indexed_fee of `shaped`, a transaction whose witness arguments
+// already have the sizes they will have when signed; their bytes do not
+// matter. `resolved` is the output each input spends. Requires
+// context.indexed_fee.
+bool NativePsbtIndexedFee(const Transaction &shaped,
+                          const ResolvedCoins &resolved,
+                          const NativePsbtContext &context, __uint128_t &fee,
+                          std::string &error);
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                       std::string &error);
 bool ReviewNativePsbt(const NativePsbt &psbt, const NativePsbtContext &context,
