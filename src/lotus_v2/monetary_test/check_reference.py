@@ -22,13 +22,14 @@ import json
 import random
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
 from lotus_v2_reference.block import empty_utxo_root, state_root  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
     FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, moving_tail, next_reference,
-    recommended_fee, subsidy_index)
+    indexed_fee_rate, relay_fee, subsidy_index)
 
 U256 = (1 << 256) - 1
 XPI = 10**6
@@ -197,13 +198,17 @@ print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} ac
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
-assert shared["schema"] == "lotus-v2/fee-vectors/2", shared["schema"]
+assert shared["schema"] == "lotus/fee-vectors/3", shared["schema"]
 vp = shared["profile"]
 VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=vp["tx_knee_shift"], ema_shift=vp["ema_shift"],
              ema_min=int(vp["ema_min"]), linear_shift=vp["linear_shift"], quad_shift=vp["quad_shift"],
              dust_limit=vp["dust_limit"], min_fee_per_kb=vp["min_fee_per_kb"],
              genesis_tail=int(vp["genesis_tail"]), genesis_work=int(vp["genesis_work"]),
              ref_shift=vp["ref_shift"], index_tail=int(vp["index_tail"]))
+# The networks differ only in their genesis work.
+PROFILES = {row["network"]: replace(VP, genesis_work=int(row["genesis_work"]))
+            for row in shared["rate_vectors"]}
+assert PROFILES["mainnet"] == VP, "the vector profile is the mainnet profile"
 assert (VP.tx_knee_shift, VP.ema_shift, VP.ema_min, VP.linear_shift, VP.quad_shift, VP.dust_limit,
         VP.min_fee_per_kb) == (18, 10, E_MIN, 32, 32, 546, 1000), "native test profile differs"
 
@@ -212,16 +217,13 @@ def args(p):
     return (p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, p.fee_index_tail)
 
 
-def quote_line(p, cost, ema, cu_state, byte_state, size, tokens):
-    """The relay fee of one transaction: byte_fee x_up radicand linear cu_share token_burn fee."""
+def quote_line(p, tip, anchor, reference, cost, tokens):
+    """The relay fee of one transaction: the rate at `tip` and the fee owed."""
     def run():
-        q = recommended_fee(p, cost, ema, subsidy_index(cu_state, p), subsidy_index(byte_state, p),
-                            size, tokens)
-        return " ".join(map(str, (q.byte_fee, q.x_up, q.radicand, q.linear, q.cu_share,
-                                  q.token_burn, q.fee)))
+        rate = indexed_fee_rate(p, tip, anchor, reference)
+        return f"{rate} {relay_fee(p, cost, rate, tokens)}"
     want = attempt(run)
-    add(("quote", *args(p), cost, ema, cu_state.to_bytes().hex(), byte_state.to_bytes().hex(),
-         size, tokens), want)
+    add(("quote", *args(p), tip.to_bytes().hex(), anchor, reference, cost, tokens), want)
     return want
 
 
@@ -251,17 +253,17 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
 
 for vector in shared["vectors"]:
     inputs, cost, alone = vector["inputs"], vector["cost"], vector["consensus_block_alone"]
-    cu_state = MonetaryState.from_bytes(bytes.fromhex(inputs["cu_index"]["monetary_state_hex"]))
-    byte_state = MonetaryState.from_bytes(bytes.fromhex(inputs["byte_fee_index"]["monetary_state_hex"]))
+    cu_state = MonetaryState.from_bytes(bytes.fromhex(inputs["monetary_state_hex"]))
     ema = int(inputs["ema_block_cost"])
     assert cu_state.ema_block_cost == ema, vector["name"]
-    share = vector["cu_share"]
     # Relay policy: the committed vector, the reference function and the node agree.
-    quoted = quote_line(VP, cost["transaction_cost_cu"], ema, cu_state, byte_state,
-                        vector["size_bytes"], vector["token_outputs"])
-    assert quoted == " ".join((vector["byte_fee"]["byte_fee_atoms"], share["x_up_cu"],
-                               share["radicand"], share["linear_atoms"], share["cu_share_atoms"],
-                               vector["token_burn_atoms"], vector["recommended_fee_atoms"])), vector["name"]
+    profile = PROFILES[vector["network"]]
+    quoted = quote_line(profile, cu_state, int(inputs["relay_index_anchor"]),
+                        int(inputs["relay_reference_subsidy"]),
+                        cost["transaction_cost_cu"], vector["token_outputs"])
+    assert quoted == f'{vector["rate_per_kcu"]} {vector["relay_fee_atoms"]}', vector["name"]
+    if profile != VP:  # the block rows below are on the mainnet constants
+        continue
     # Consensus: the block holding the transaction alone. Its coinbase claims
     # the subsidy plus the unburned half of the fee, and one atom more fails.
     fee, burn = int(vector["fee_paid_atoms"]), int(vector["token_burn_atoms"])
@@ -335,8 +337,8 @@ for _ in range(1500):
         return MonetaryState(rng.randrange(0, 1 << rng.choice((3, 64, 80))), cached, work,
                              rng.randrange(0, 1 << rng.choice((20, 34, 40))), acc)
 
-    parent, byte_state = state(), state()
-    if parent is None or byte_state is None:
+    parent, other = state(), state()
+    if parent is None or other is None:
         continue
     txs = []
     for _ in range(rng.randrange(0, 4)):
@@ -353,10 +355,11 @@ for _ in range(1500):
     block_line(p, parent, rng.randrange(1, 1 << rng.choice((8, 51, 128))), enforce, account,
                payout, rng.randrange(0, 2) * rng.randrange(0, payout + 1),
                rng.randrange(60, 400), rng.randrange(1, 12), txs)
-    # A relay quote from the same two states: the priced block's index and the lagged one.
-    quote_line(p, rng.randrange(1, 1 << rng.choice((12, 18, 30, 36, 64))), parent.ema_block_cost,
-               parent, byte_state, rng.randrange(0, 1 << rng.choice((9, 14, 20))),
-               rng.randrange(0, 4))
+    # A relay quote on each state, at an anchor of any width.
+    for tip in (parent, other):
+        quote_line(p, tip, rng.randrange(0, 1 << rng.choice((1, 17, 51, 100, 128, 130))),
+                   rng.randrange(0, 1 << rng.choice((1, 33, 44, 64))),
+                   rng.randrange(0, 1 << rng.choice((12, 18, 30, 36, 64))), rng.randrange(0, 4))
 
 result = subprocess.run([sys.argv[1], "--fee-vectors"], input="\n".join(rows) + "\n",
                         text=True, capture_output=True, check=True)

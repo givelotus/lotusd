@@ -17,10 +17,12 @@ repository), which is given only what a block contains:
   bridged legacy coins, signature checks and many-output transactions;
 - each mined coinbase pays exactly the model's largest valid claim;
 - a coinbase claiming one atom more is rejected, the exact claim accepted;
-- a transaction one atom below the indexed relay fee is refused by the mempool
-  and one at that fee is accepted and mined;
-- a block holding a transaction one atom below the indexed consensus byte fee
-  is rejected, and one at exactly that fee is accepted;
+- the node publishes the model's relay fee rate for its tip; a transaction
+  one atom below the fee at that rate is refused by the mempool, one at that
+  fee is accepted and mined, and one above a hundred times it is refused as
+  excessive unless the caller names its own maximum;
+- a block may hold a transaction that pays less than the relay fee, or
+  nothing: the relay fee is not a rule a block must meet;
 - a coinbase of 257 outputs is rejected, and one of 256 is accepted and
   priced as the model prices it.
 
@@ -32,7 +34,6 @@ test is skipped when the model cannot be found.
 import os
 import sys
 from decimal import Decimal
-from math import isqrt
 from pathlib import Path
 
 from test_framework.blocktools import create_block, create_coinbase
@@ -82,11 +83,6 @@ def work_of(bits):
     exponent, mantissa = bits >> 24, bits & 0x007FFFFF
     target = mantissa << (8 * (exponent - 3))
     return (1 << 256) // (target + 1)
-
-
-def ceil_isqrt(value):
-    root = isqrt(value)
-    return root + (root * root < value)
 
 
 class LaunchIssuanceTest(BitcoinTestFramework):
@@ -178,10 +174,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
                 genesis_work << self.profile.ref_shift,
             )
         ]
-
-    def byte_fee_index(self, height):
-        ancestor = self.m.fee_index_ancestor_height(height, COINBASE_MATURITY)
-        return self.m.subsidy_index(self.states[ancestor], self.profile)
 
     def remember(self, tx):
         for n, txout in enumerate(tx.vout):
@@ -294,18 +286,22 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         unclaimed = self.model_block(height, coinbase, ordinary, 0)
         return unclaimed.actual_underclaim - unclaimed.required_underclaim
 
-    def relay_fee(self, height, size, linear_cost):
-        """P05 relay fee of a transaction meant for block `height`: policy,
-        not a rule a block must meet."""
+    def relay_rate(self, height):
+        """The model's relay fee rate, in atoms per 1,000 cost units, for a
+        transaction meant for block `height`."""
+        return self.m.indexed_fee_rate(
+            self.profile,
+            self.states[height - 1],
+            self.m.RELAY_INDEX_ANCHOR["regtest-launch"],
+            self.m.RELAY_REFERENCE_SUBSIDY,
+        )
+
+    def relay_fee(self, height, linear_cost, token_outputs=0):
+        """Relay fee of a transaction meant for block `height`: policy, not a
+        rule a block must meet."""
         m, profile = self.m, self.profile
-        parent = self.states[height - 1]
-        cu_index = m.subsidy_index(parent, profile)
-        price = max(parent.ema_block_cost, profile.ema_min)
         cost = m.transaction_cost(linear_cost, profile)
-        x_up = -(-cost * price // (1 << profile.linear_shift))
-        linear = ceil_isqrt(m._index_radicand(x_up, cu_index, profile))
-        byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
-        return max(byte_fee, 2 * linear)
+        return m.relay_fee(profile, cost, self.relay_rate(height), token_outputs)
 
     # ---- the node -----------------------------------------------------------
 
@@ -430,12 +426,19 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         utxo = wallet.get_utxo(confirmed_only=True)
         trial = wallet.create_self_transfer(utxo_to_spend=utxo, fee=Decimal("1"))["tx"]
         size, linear = self.shape(trial)
-        fee = self.relay_fee(height, size, linear)
-        byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
-        # At launch the index is far above one: both floors exceed the fixed
-        # one atom per byte, and the cost share exceeds the byte fee.
-        assert byte_fee > 10 * size
-        assert fee > byte_fee
+        fee = self.relay_fee(height, linear)
+        # The node publishes the rate the fee is computed from, with the
+        # height of the tip it was computed on.
+        rate = self.relay_rate(height)
+        published = node.getfeerateinfo()
+        assert_equal(published["indexed_feerate_per_kcu"], rate)
+        assert_equal(published["indexed_feerate_height"], height - 1)
+        cost = m.transaction_cost(linear, profile)
+        assert_equal(fee, -(-cost * rate // 1000))
+        # At launch the index is one, less the little the bootstrap has
+        # decayed: about 8 atoms per cost unit, well above one atom per byte.
+        assert 7_990 <= rate <= 8_000
+        assert fee > 2 * size
 
         def spend(paying):
             # The wallet reads a fee of zero as "use the fee rate".
@@ -449,8 +452,23 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
         cheap = spend(fee - 1)
         assert_raises_rpc_error(
-            -26, "indexed fee floor not met", node.sendrawtransaction, cheap["hex"]
+            -26,
+            f"indexed-fee-too-low, required={fee} paid={fee - 1} rate={rate}",
+            node.sendrawtransaction,
+            cheap["hex"],
         )
+        # A caller that names no maximum may pay up to a hundred times the
+        # fee, and one that names a maximum is held to its own.
+        dear = spend(100 * fee + 1)
+        assert_raises_rpc_error(
+            -25, "Fee exceeds maximum", node.sendrawtransaction, dear["hex"]
+        )
+        assert_equal(
+            node.testmempoolaccept([dear["hex"]])[0]["reject-reason"],
+            "max-fee-exceeded",
+        )
+        assert node.testmempoolaccept([dear["hex"]], 0)[0]["allowed"]
+        assert node.testmempoolaccept([spend(100 * fee)["hex"]])[0]["allowed"]
         paid = spend(fee)
         txid = node.sendrawtransaction(paid["hex"])
         assert txid in node.getrawmempool()
@@ -472,7 +490,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         tip_time = node.getblockheader(node.getbestblockhash())["time"]
         utxo = wallet.get_utxo(confirmed_only=True)
         input_atoms = int(utxo["value"] * ATOMS)
-        byte_fee = m.indexed_byte_fee(size, self.byte_fee_index(height), profile)
 
         def block_with(paying):
             created = spend(paying)
@@ -486,15 +503,16 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
         # The relay fee is what a node asks before it accepts a transaction.
         # A miner may include one that pays less: here, one atom under the
-        # byte fee, and then nothing at all. The coinbase claims the subsidy
+        # relay fee, and then nothing at all. The coinbase claims the subsidy
         # and half of whatever the block's transactions did pay, never less.
-        for paying in (byte_fee - 1, 0):
+        for one_atom_short in (True, False):
             height = node.getblockcount() + 1
+            paying = self.relay_fee(height, linear) - 1 if one_atom_short else 0
             tip = int(node.getbestblockhash(), 16)
             tip_time = node.getblockheader(node.getbestblockhash())["time"]
             assert_raises_rpc_error(
                 -26,
-                "indexed fee floor not met",
+                "indexed-fee-too-low",
                 node.sendrawtransaction,
                 spend(paying)["hex"],
                 0,
@@ -552,7 +570,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         def at_fee(build, atoms):
             """`build(output atoms)` at twice the model's relay fee."""
             size, linear = self.shape(build(atoms))
-            tx = build(atoms - 2 * self.relay_fee(height, size, linear))
+            tx = build(atoms - 2 * self.relay_fee(height, linear))
             assert_equal(len(tx.serialize()), size)
             self.remember(tx)
             return tx, atoms
@@ -660,10 +678,10 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             )
 
         size, linear = self.shape(native_spend(0))
-        fee = self.relay_fee(height, size, linear)
+        fee = self.relay_fee(height, linear)
         assert_raises_rpc_error(
             -26,
-            "indexed fee floor not met",
+            f"indexed-fee-too-low, required={fee} paid={fee - 1}",
             node.sendrawtransaction,
             native_spend(fee - 1).serialize().hex(),
         )
