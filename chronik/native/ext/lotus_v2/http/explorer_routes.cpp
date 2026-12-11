@@ -1644,6 +1644,7 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
 HttpResponse StatusRoute(const V2HttpState &s,
                          const std::optional<AuthoritativeState> &stamp,
                          const std::optional<RelayFeeRate> &fee_rate,
+                         const std::optional<BlockSizeLimit> &size_limit,
                          SharedV2Db &db, WireFormat format) {
     const Binding binding = db.db.GetBinding();
     std::optional<Anchor> indexed;
@@ -1721,6 +1722,14 @@ HttpResponse StatusRoute(const V2HttpState &s,
         rate->set_atoms_per_kcu(fee_rate->atoms_per_kcu);
         rate->set_height(fee_rate->height);
     }
+    // Absent when the node has no chain tip.
+    if (size_limit) {
+        auto *limit = resp.mutable_block_size_limit();
+        limit->set_limit(size_limit->limit);
+        limit->set_median(size_limit->median);
+        limit->set_window(size_limit->window);
+        limit->set_height(size_limit->height);
+    }
 
     HttpResponse result = Response(200, resp, format);
     return Observe(s) == stamp ? std::move(result)
@@ -1768,6 +1777,10 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     if (path == "/status" && s.fee_rate) {
         fee_rate = s.fee_rate();
     }
+    std::optional<BlockSizeLimit> size_limit;
+    if (path == "/status" && s.block_size_limit) {
+        size_limit = s.block_size_limit();
+    }
     const std::optional<AuthoritativeState> observed = Observe(s);
     std::unique_lock<std::mutex> lock(s.db->mutex, std::try_to_lock);
     if (!lock) {
@@ -1777,7 +1790,7 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
         if (!params.empty() || !req.body.empty()) {
             return Failure(Invalid(), nullptr, format);
         }
-        return StatusRoute(s, observed, fee_rate, *s.db, format);
+        return StatusRoute(s, observed, fee_rate, size_limit, *s.db, format);
     }
     const auto index_error = [&] {
         return s.index_error && s.index_error->load();

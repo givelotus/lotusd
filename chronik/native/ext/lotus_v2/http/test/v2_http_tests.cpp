@@ -213,6 +213,30 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
     const JsonNode jv = Value(jresp);
     BOOST_CHECK_EQUAL(Str(At(jv, "fee_rate", "atoms_per_kcu")), "7190");
     BOOST_CHECK_EQUAL(Str(At(jv, "fee_rate", "height")), "115");
+
+    // The size limit of the next block: absent until the node gives one,
+    // then field 13 with its four numbers.
+    BOOST_CHECK(!status.has_block_size_limit());
+    f.state->block_size_limit = []() -> std::optional<BlockSizeLimit> {
+        return BlockSizeLimit{128'000'000, 32'000'000, 5040, 115};
+    };
+    const auto sized = DecodeProto<proto::LotusStatusResponse>(
+        Call(r, "GET", "/status"));
+    BOOST_REQUIRE(sized.has_block_size_limit());
+    BOOST_CHECK_EQUAL(sized.block_size_limit().limit(), 128'000'000u);
+    BOOST_CHECK_EQUAL(sized.block_size_limit().median(), 32'000'000u);
+    BOOST_CHECK_EQUAL(sized.block_size_limit().window(), 5040u);
+    BOOST_CHECK_EQUAL(sized.block_size_limit().height(), 115u);
+    BOOST_CHECK_EQUAL(proto::LotusStatusResponse::descriptor()
+                          ->FindFieldByName("block_size_limit")
+                          ->number(),
+                      13);
+    const JsonNode sized_json = Value(
+        Call(r, "GET", "/status", {}, {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(sized_json, "block_size_limit", "limit")),
+                      "128000000");
+    BOOST_CHECK_EQUAL(Str(At(sized_json, "block_size_limit", "median")),
+                      "32000000");
 }
 
 BOOST_AUTO_TEST_CASE(content_negotiation_protobuf_default_and_proto3_json) {

@@ -806,6 +806,21 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
     }
 }
 
+std::optional<NextBlockSizeLimit> AbcHost::GetNextBlockSizeLimit() const {
+    if (!m_node.chainman) {
+        return std::nullopt;
+    }
+    LOCK(cs_main);
+    const CBlockIndex *tip{m_node.chainman->ActiveTip()};
+    if (!tip) {
+        return std::nullopt;
+    }
+    const lotus::v2::BlockSizeLimitInfo info{
+        m_node.chainman->m_blockman.NextBlockSizeLimit(tip)};
+    return NextBlockSizeLimit{info.limit, info.median, info.window_blocks,
+                              uint64_t(tip->nHeight)};
+}
+
 std::optional<bool>
 AbcHost::IsFinalizedPreConsensus(const TxId &txid) const {
     if (!m_node.mempool) {
