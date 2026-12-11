@@ -1141,7 +1141,7 @@ void V2PeerProtocolHandler::HandleGetShortTx(
             ++m_stats.getshorttx_received;
         }
         std::vector<CTransactionRef> resolved{
-            m_relay_epochs->ResolveRelayShortIds(req.context_id,
+            m_relay_epochs->ResolveRelayShortIds(pfrom.GetId(), req.context_id,
                                                  req.short_ids)};
         if (!resolved.empty()) {
             ShortTxResponse resp;
