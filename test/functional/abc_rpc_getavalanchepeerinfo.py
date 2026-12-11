@@ -8,6 +8,7 @@ from random import choice
 from test_framework.avatools import (
     avalanche_proof_from_hex,
     create_coinbase_stakes,
+    generate_stake_blocks,
     get_ava_p2p_interface_no_handshake,
 )
 from test_framework.key import ECKey
@@ -40,9 +41,7 @@ class GetAvalanchePeerInfoTest(BitcoinTestFramework):
         self.log.info(f"Generating {peercount} peers with {nodecount} nodes each")
 
         addrkey0 = node.get_deterministic_priv_key()
-        blockhashes = self.generatetoaddress(
-            node, peercount, addrkey0.address, sync_fun=self.no_op
-        )
+        blockhashes = generate_stake_blocks(self, node, peercount, sync_fun=self.no_op)
         # Use the first coinbase to create a stake
         stakes = create_coinbase_stakes(node, blockhashes, addrkey0.key)
 
