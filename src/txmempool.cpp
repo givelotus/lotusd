@@ -12,6 +12,7 @@
 #include <config.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
+#include <lotus_v2/node_profile.h>
 #include <consensus/validation.h>
 #include <logging.h>
 #include <logging/values.h>
@@ -591,6 +592,30 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
     }
 }
 
+void CTxMemPool::RemoveBelowDustLimit(uint64_t dust_limit) {
+    AssertLockHeld(cs);
+    const uint64_t previous = std::exchange(m_dust_limit, dust_limit);
+    if (dust_limit <= previous || mapTx.empty()) {
+        // Every entry was admitted at a limit at least this high.
+        return;
+    }
+    setEntries below;
+    for (txiter it = mapTx.begin(); it != mapTx.end(); ++it) {
+        TxValidationState state;
+        if (!CheckNativeOutputMinimum((*it)->GetTx(), dust_limit, state)) {
+            CalculateDescendants(it, below);
+        }
+    }
+    if (!below.empty()) {
+        LogDebug(BCLog::MEMPOOL,
+                 "Removing %u transactions: the dust limit rose from %u to "
+                 "%u atoms and an output of theirs or of an ancestor is "
+                 "below it\n",
+                 below.size(), previous, dust_limit);
+        RemoveStaged(below, MemPoolRemovalReason::REORG);
+    }
+}
+
 void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
                                    uint64_t next_height,
                                    uint64_t next_mtp) {
@@ -601,6 +626,14 @@ void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
     GetV2BlockStateSnapshot(new_tip_hash, utxo_root, mon_state);
+    // The pool holds what the next block may include, and the next block's
+    // dust limit comes from the new tip's state.
+    try {
+        RemoveBelowDustLimit(lotus::v2::IndexedDustLimit(
+            NodeV2MonetaryProfile(), mon_state));
+    } catch (const std::invalid_argument &) {
+        // A state the profile does not derive has no limit to apply.
+    }
     if (mapTx.empty()) {
         m_pending_overlay_adds.clear();
         m_pending_overlay_removes.clear();

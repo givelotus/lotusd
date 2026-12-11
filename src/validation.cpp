@@ -47,6 +47,7 @@
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <lotus_v2/node_profile.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
@@ -6790,6 +6791,26 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "
                              "hold");
+    }
+    // Every spendable native output holds at least this block's dust limit,
+    // which the parent's committed state fixes.
+    if (pindex->pprev != nullptr) {
+        uint64_t dust_limit;
+        try {
+            dust_limit = V2DustLimitAfter(pindex->pprev->GetBlockHash(),
+                                          uint64_t(pindex->pprev->nHeight));
+        } catch (const std::runtime_error &failure) {
+            return state.Error(failure.what());
+        }
+        for (const CTransactionRef &ptx : block.vtx) {
+            TxValidationState tx_state;
+            if (!CheckNativeOutputMinimum(*ptx, dust_limit, tx_state)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     tx_state.GetRejectReason(),
+                                     strprintf("transaction %s",
+                                               ptx->GetId().ToString()));
+            }
+        }
     }
     int nInputs = 0;
 

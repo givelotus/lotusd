@@ -489,7 +489,8 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     // Who the coinbase pays besides the pool. The lookup may take Avalanche
     // locks, so run it outside both cs_main and the pool mutex.
     const ::node::CoinbasePayees payees = ::node::GetCoinbasePayees(
-        node.avalanche.get(), consensusParams, tmpl.prev_block_hash);
+        node.avalanche.get(), consensusParams, tmpl.prev_block_hash,
+        int(tmpl.next_height) - 1);
 
     const int64_t adjustedTime =
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
@@ -517,9 +518,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     // The pool's fee is a share of the miners' part of the coinbase. A fee
     // too small for an output to carry stays with the workers, as does every
     // rounding remainder.
-    const Amount dust =
-        int64_t(lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile())) *
-        SATOSHI;
+    const Amount dust = payees.dustLimit;
     Amount operatorCommission =
         OperatorCommission(minerSlice, m_operator_fee_bps);
     if (operatorCommission < dust) {
