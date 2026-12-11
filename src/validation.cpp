@@ -4574,7 +4574,9 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     // highest rate and the node accepts the lowest. A fee computed from a
     // published rate therefore stays acceptable while the block it was
     // computed on is in the window, on this branch or one that forked from
-    // it inside the window.
+    // it inside the window. The discount for coins spent runs the other
+    // way, so it is selected the other way: wallets are told the tip's dust
+    // limit and the node accepts the highest of the window.
     V2IndexedFeeRate rates;
     rates.height = tip->nHeight;
     rates.atoms_per_kcu = V2BlockIndexedFeeRate(*tip);
@@ -4582,12 +4584,15 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     rates.dust_limit_atoms =
         V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
     rates.rent = V2RentRateAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    rates.accepted_dust_limit_atoms = rates.dust_limit_atoms;
     const CBlockIndex *index = tip->pprev;
     for (int i = 1; i < V2_INDEXED_FEE_WINDOW && index != nullptr;
          ++i, index = index->pprev) {
-        uint64_t rate;
+        uint64_t rate, dust;
         try {
             rate = V2BlockIndexedFeeRate(*index);
+            dust = V2DustLimitAfter(index->GetBlockHash(),
+                                    uint64_t(index->nHeight));
         } catch (const std::runtime_error &) {
             // No state this far back (a node that joined by fast sync): the
             // window is what the node holds.
@@ -4596,6 +4601,8 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
         rates.atoms_per_kcu = std::max(rates.atoms_per_kcu, rate);
         rates.accepted_atoms_per_kcu =
             std::min(rates.accepted_atoms_per_kcu, rate);
+        rates.accepted_dust_limit_atoms =
+            std::max(rates.accepted_dust_limit_atoms, dust);
     }
     return rates;
 }
@@ -4626,22 +4633,38 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     for (const CTxOut &out : tx.vout) {
         token_outputs += (out.nFlags & 0x01) != 0;
     }
+    // Inputs that spend a coin: every input of a transaction in the
+    // inherited format but a coinbase's, and in a version 7 transaction the
+    // owner's spends and the expired spends (a coinbase input and a mint
+    // input spend none).
+    size_t coins_spent = 0;
+    if (tx.nVersion != 7) {
+        coins_spent = tx.IsCoinBase() ? 0 : tx.vin.size();
+    } else {
+        for (const CTxIn &in : tx.vin) {
+            coins_spent += in.nFlags == 1 || in.nFlags == 4;
+        }
+    }
     const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
-    return V2IndexedRelayFee(*linear, token_outputs, tip);
+    return V2IndexedRelayFee(*linear, token_outputs, coins_spent, tip);
 }
 
-/** Fee of a transaction of this cost at this rate, capped at MAX_MONEY. */
+/**
+ * Fee of a transaction of this cost at this rate and dust limit, capped at
+ * MAX_MONEY.
+ */
 static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
-                                 uint64_t atoms_per_kcu) {
+                                 size_t coins_spent, uint64_t atoms_per_kcu,
+                                 uint64_t dust_limit_atoms) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
             profile, lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            atoms_per_kcu, token_outputs);
+            atoms_per_kcu, token_outputs, coins_spent, dust_limit_atoms);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }
@@ -4653,23 +4676,27 @@ static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
 
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
+                                        size_t coins_spent,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
         return std::nullopt;
     }
-    return V2IndexedFeeAtRate(linear_cost, token_outputs,
-                              rate->accepted_atoms_per_kcu);
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
+                              rate->accepted_atoms_per_kcu,
+                              rate->accepted_dust_limit_atoms);
 }
 
 std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
+                                        size_t coins_spent,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
         return std::nullopt;
     }
-    return V2IndexedFeeAtRate(linear_cost, token_outputs, rate->atoms_per_kcu);
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
+                              rate->atoms_per_kcu, rate->dust_limit_atoms);
 }
 
 std::optional<Amount>

@@ -267,10 +267,13 @@ RentRate IndexedRentPerBlock(const MonetaryState &parent) {
 MonetaryInteger IndexedRelayFee(const MonetaryProfile &profile,
                                 uint64_t transaction_cost,
                                 uint64_t rate_per_kcu,
-                                uint64_t token_outputs) {
+                                uint64_t token_outputs,
+                                uint64_t coins_spent, uint64_t dust_limit) {
     Require(rate_per_kcu != 0, "zero indexed fee rate");
     const Int token_burn = Int(2) * profile.dust_limit * token_outputs;
-    return token_burn + CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
+    const Int cost_fee = CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
+    const Int discount = Int(dust_limit) * coins_spent;
+    return token_burn + (cost_fee > discount ? cost_fee - discount : Int(0));
 }
 
 const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
