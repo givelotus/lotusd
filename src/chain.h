@@ -79,7 +79,7 @@ public:
     CDiskBlockIndex() : hashPrev() {}
 
     explicit CDiskBlockIndex(const CBlockIndex *pindex) : CBlockIndex(*pindex) {
-        hashPrev = (pprev ? pprev->GetBlockHash() : BlockHash());
+        hashPrev = (pprev ? pprev->GetBlockHash() : pindex->hashPrevBlock);
     }
 
     SERIALIZE_METHODS(CDiskBlockIndex, obj) {
@@ -109,6 +109,7 @@ public:
 
         // block header
         READWRITE(obj.hashPrev);
+        SER_READ(obj, obj.hashPrevBlock = obj.hashPrev);
         READWRITE(obj.nBits);
         READWRITE(obj.nTime);
         READWRITE(obj.nNonce);

@@ -2,12 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chain.h>
 #include <chainparams.h>
 #include <core_io.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <streams.h>
+#include <txdb.h>
 #include <util/chaintype.h>
+#include <util/signalinterrupt.h>
 
 #include <test/util/setup_common.h>
 
@@ -61,6 +64,89 @@ static void CheckPlaceholderGenesis(ChainType type) {
 
 BOOST_AUTO_TEST_CASE(mainnet_placeholder_genesis) {
     CheckPlaceholderGenesis(ChainType::MAIN);
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+    const CBlock &genesis = params->GenesisBlock();
+    const BlockHash bitcoin_genesis = *BlockHash::FromHex(
+        "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+
+    BOOST_CHECK_EQUAL(genesis.hashPrevBlock, bitcoin_genesis);
+    BOOST_CHECK_EQUAL(genesis.GetBlockTime(), 1797886200);
+    const std::string cb_data(genesis.vtx[0]->vin[0].vCoinbaseData.begin(),
+                              genesis.vtx[0]->vin[0].vCoinbaseData.end());
+    BOOST_CHECK(cb_data.find("In the beginning was the Logos") !=
+                std::string::npos);
+    BOOST_CHECK(cb_data.find("John 1:1") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(mainnet_genesis_disk_block_index_roundtrip) {
+    LOCK(cs_main);
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+    const CBlock &genesis = params->GenesisBlock();
+    const BlockHash genesis_hash = genesis.GetHash();
+    const BlockHash bitcoin_genesis = *BlockHash::FromHex(
+        "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+    BOOST_REQUIRE_EQUAL(genesis.hashPrevBlock, bitcoin_genesis);
+
+    // 1. Direct CDiskBlockIndex serialization round-trip.
+    CBlockIndex index(genesis);
+    index.phashBlock = &genesis_hash;
+    index.pprev = nullptr;
+    index.nTx = uint32_t(genesis.vtx.size());
+    index.nStatus = index.nStatus.withData(true);
+
+    BOOST_CHECK_EQUAL(index.GetBlockHeader().hashPrevBlock, bitcoin_genesis);
+    BOOST_CHECK_EQUAL(index.GetBlockHeader().GetHash(), genesis_hash);
+
+    CDiskBlockIndex stored(&index), loaded;
+    BOOST_CHECK_EQUAL(stored.hashPrev, bitcoin_genesis);
+    DataStream stream;
+    stream << stored;
+    stream >> loaded;
+    BOOST_CHECK_EQUAL(loaded.hashPrev, bitcoin_genesis);
+    BOOST_CHECK_EQUAL(loaded.ConstructBlockHash(), genesis_hash);
+    BOOST_CHECK_EQUAL(loaded.GetBlockHeader().hashPrevBlock, bitcoin_genesis);
+    BOOST_CHECK_EQUAL(loaded.GetBlockHeader().GetHash(), genesis_hash);
+
+    // 2. Full CBlockTreeDB write + LoadBlockIndexGuts restart round-trip.
+    CBlockTreeDB db(DBParams{
+        .path = m_args.GetDataDirNet() / "blocks" / "index_genesis_roundtrip",
+        .cache_bytes = 1 << 20,
+        .memory_only = true,
+    });
+    BOOST_REQUIRE(db.Upgrade());
+    std::vector<const CBlockIndex *> to_write{&index};
+    db.WriteBatchSync({}, 0, to_write);
+
+    std::unordered_map<BlockHash, CBlockIndex, SaltedBlockHashHasher> block_map;
+    util::SignalInterrupt interrupt;
+    BOOST_REQUIRE(db.LoadBlockIndexGuts(
+        params->GetConsensus(),
+        [&](const BlockHash &hash) -> CBlockIndex * {
+            if (hash.IsNull()) {
+                return nullptr;
+            }
+            const auto [it, inserted] = block_map.try_emplace(hash);
+            if (inserted) {
+                it->second.phashBlock = &it->first;
+            }
+            return &it->second;
+        },
+        interrupt));
+
+    // Only the genesis block itself is loaded — never a fake orphan entry for
+    // Bitcoin's genesis hashPrevBlock.
+    BOOST_REQUIRE_EQUAL(block_map.size(), 1U);
+    BOOST_CHECK_EQUAL(block_map.count(bitcoin_genesis), 0U);
+    auto it = block_map.find(genesis_hash);
+    BOOST_REQUIRE(it != block_map.end());
+    const CBlockIndex &reloaded = it->second;
+    BOOST_CHECK(reloaded.pprev == nullptr);
+    BOOST_CHECK_EQUAL(reloaded.nHeight, 0);
+    BOOST_CHECK_EQUAL(reloaded.hashPrevBlock, bitcoin_genesis);
+    BOOST_CHECK_EQUAL(reloaded.GetBlockHeader().hashPrevBlock, bitcoin_genesis);
+    BOOST_CHECK_EQUAL(reloaded.GetBlockHeader().GetHash(), genesis_hash);
 }
 
 BOOST_AUTO_TEST_CASE(testnet_placeholder_genesis) {
