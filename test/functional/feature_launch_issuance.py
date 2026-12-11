@@ -266,9 +266,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         `coins_spent` coins and makes no token output: policy, not a rule a
         block must meet."""
         m, profile = self.m, self.profile
-        cost = m.transaction_cost(linear_cost, profile)
         dust = m.indexed_dust_limit(profile, self.states[height - 1])
-        return m.relay_fee(profile, cost, self.relay_rate(height), 0, coins_spent, dust)
+        return m.relay_fee(profile, linear_cost, self.relay_rate(height), 0, coins_spent, dust)
 
     # ---- the node -----------------------------------------------------------
 
@@ -414,8 +413,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         published = node.getfeerateinfo()
         assert_equal(published["indexed_feerate_per_kcu"], rate)
         assert_equal(published["indexed_feerate_height"], height - 1)
-        cost = m.transaction_cost(linear, profile)
-        assert_equal(fee, -(-cost * rate // 1000) - profile.dust_limit)
+        assert_equal(fee, -(-linear * rate // 1000) - profile.dust_limit)
         # At launch the index is one, less the little the bootstrap has
         # decayed: about 8 atoms per cost unit, well above one atom per byte.
         assert 14_780 <= rate <= 14_800
