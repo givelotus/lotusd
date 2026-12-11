@@ -312,21 +312,35 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
         },
         SmtRoot(root), false, {}};
     if (V2IssuanceGovernsCoinbase()) {
-        // Price the signed transaction as mempool admission will.
-        context.indexed_fee = [tip](uint64_t linear_cost,
-                                    size_t token_outputs) -> __uint128_t {
-            try {
-                const auto fee =
-                    V2IndexedRelayFee(linear_cost, token_outputs, tip);
-                return fee ? __uint128_t(*fee / SATOSHI) : 0;
-            } catch (const std::runtime_error &) {
-                // Unpriceable: refuse rather than sign below the floor.
-                return ~__uint128_t{0};
-            }
+        // Check a signed transaction against the floor mempool admission
+        // applies, and fund one at the published rate, which admission
+        // accepts for the blocks that follow (GetV2IndexedFeeRate).
+        const auto price = [tip](auto fee_of) {
+            return [tip, fee_of](uint64_t linear_cost,
+                                 size_t token_outputs) -> __uint128_t {
+                try {
+                    const auto fee = fee_of(linear_cost, token_outputs, tip);
+                    return fee ? __uint128_t(*fee / SATOSHI) : 0;
+                } catch (const std::runtime_error &) {
+                    // Unpriceable: refuse rather than sign below the floor.
+                    return ~__uint128_t{0};
+                }
+            };
         };
+        context.indexed_fee = price(
+            [](uint64_t linear_cost, size_t token_outputs,
+               const CBlockIndex *at) {
+                return V2IndexedRelayFee(linear_cost, token_outputs, at);
+            });
+        context.indexed_fee_to_pay = price(
+            [](uint64_t linear_cost, size_t token_outputs,
+               const CBlockIndex *at) {
+                return V2IndexedFeeToPay(linear_cost, token_outputs, at);
+            });
         try {
             if (!GetV2IndexedFeeRate(tip)) {
                 context.indexed_fee = nullptr;
+                context.indexed_fee_to_pay = nullptr;
             }
         } catch (const std::runtime_error &) {
             // Unpriceable: keep the callback, which refuses.
