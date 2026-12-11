@@ -215,13 +215,13 @@ RentRate CoinRentRate(const MonetaryState &parent);
 
 // Fee rate, in atoms per 1,000 cost units, for a transaction entering the
 // block built on `tip`:
-//   K    = 2000 * max(E, E_min)
+//   K    = RELAY_RATE_SCALE * max(E, E_min)
 //   N    = floor(floor(K^2 * S * A / W) / S_ref)
 //   rate = max(1, ceil(ceil_isqrt(N) / 2^S_linear))
 // E is tip.ema_block_cost; S and W are SubsidyIndex(profile, tip), the
 // subsidy of the next block and the tip's own work; A is `anchor` and S_ref
 // is `reference_subsidy`. At E = E_min, S = S_ref and W = A the rate is
-// 8,000. Throws std::invalid_argument for a profile without an index or a
+// 14,800. Throws std::invalid_argument for a profile without an index or a
 // state the profile does not derive.
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip,
                               const MonetaryInteger &anchor,
