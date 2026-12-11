@@ -11508,6 +11508,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 // First send after the handshake: from now on transactions
                 // may be queued for this peer (see RelayTransaction).
                 tx_relay->m_relay_ready = true;
+                // A transaction no peer has fetched yet is offered to every
+                // new connection straight away, not at the next rebroadcast:
+                // a payment accepted while the node had no peers leaves with
+                // the first peer that connects.
+                if (m_mempool.GetUnbroadcastTxCount() > 0) {
+                    for (const TxId &txid : m_mempool.GetUnbroadcastTxs()) {
+                        RelayTransaction(txid);
+                    }
+                }
                 if (node::GetSnowstorm()) ++m_relay_peers_ready;
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
