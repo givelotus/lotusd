@@ -2095,6 +2095,7 @@ void CConnman::CreateNodeFromAcceptedSocket(
     std::shared_ptr<WebSocketTransportInfo> websocket_info, bool classify,
     std::shared_ptr<QuicTransportInfo> quic_info) {
     int nInbound = 0;
+    int nOutbound = 0;
     int nMaxInbound = nMaxConnections - m_max_outbound;
 
     const bool inbound_onion =
@@ -2113,8 +2114,22 @@ void CConnman::CreateNodeFromAcceptedSocket(
         for (const CNode *pnode : m_nodes) {
             if (pnode->IsInboundConn()) {
                 nInbound++;
+            } else if (!pnode->fDisconnect) {
+                nOutbound++;
             }
         }
+    }
+
+    // Who connects inbound is the other side's choice, so inbound peers may
+    // outnumber outbound ones only by a margin.
+    if (const int margin{m_inbound_over_outbound.load()};
+        margin >= 0 && nInbound >= nOutbound + margin) {
+        LogEvent(BCLog::NET, "connection_inbound_over_outbound",
+                 "connection from {addr} dropped: {count} inbound peers is "
+                 "the most this node's outbound peers allow")
+            .Field(BCLog::LogField::Addr, static_cast<const CService &>(addr))
+            .Field(BCLog::LogField::Count, nInbound);
+        return;
     }
 
     if (!fNetworkActive) {
@@ -2717,9 +2732,25 @@ void CConnman::AddNodeLocked(CNode *pnode) {
     WakeSocketHandler();
 }
 
+void CConnman::EvictInboundOverOutbound() {
+    const int margin{m_inbound_over_outbound.load()};
+    if (margin < 0) return;
+    int inbound{0};
+    int outbound{0};
+    {
+        LOCK(m_nodes_mutex);
+        for (const CNode *pnode : m_nodes) {
+            if (pnode->fDisconnect) continue;
+            ++(pnode->IsInboundConn() ? inbound : outbound);
+        }
+    }
+    if (inbound > outbound + margin) AttemptToEvictConnection();
+}
+
 void CConnman::ThreadSocketHandler() {
     while (!interruptNet) {
         DisconnectNodes();
+        EvictInboundOverOutbound();
         NotifyNumConnectionsChanged();
         SocketHandler();
     }
