@@ -14,6 +14,7 @@
 #include <fstream>
 #include <core_memusage.h>
 #include <hash.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <stdexcept>
 #include <lotus_v2/commitment.h>
