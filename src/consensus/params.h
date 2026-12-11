@@ -116,6 +116,13 @@ struct Params {
      */
     CScript defaultPoolFeeScript;
 
+    /**
+     * Avalanche policy, not consensus: the smallest stake a proof may hold
+     * and the total stake a usable quorum needs on this network.
+     */
+    Amount avalancheStakeDust;
+    Amount avalancheMinQuorumStake;
+
     /** Proof of work parameters */
     uint256 powLimit;
     bool fPowAllowMinDifficultyBlocks;
