@@ -966,7 +966,7 @@ BOOST_AUTO_TEST_CASE(webtransport_p2p_socket_roundtrip) {
     std::vector<uint8_t> message(CMessageHeader::HEADER_SIZE, 0);
     std::memcpy(message.data() + CMessageHeader::MESSAGE_START_SIZE,
                 "version", 7);
-    WriteLE32(message.data() + CMessageHeader::MESSAGE_SIZE_OFFSET, 0);
+    WriteLE64(message.data() + CMessageHeader::MESSAGE_SIZE_OFFSET, 0);
     BOOST_REQUIRE_EQUAL(dialed->sock->Send(message.data(), message.size(), 0),
                          message.size());
     BOOST_REQUIRE(inbound.wait_for(10s) == std::future_status::ready);
