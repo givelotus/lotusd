@@ -125,6 +125,17 @@ struct ShortTxResponse {
     }
 };
 
+/**
+ * The shorttx messages that carry `txs`, in order: each holds at most
+ * ShortTxResponse::MAX_TXS transactions and serializes to at most
+ * MAX_PROTOCOL_MESSAGE_LENGTH bytes, the most a peer accepts. Every sender
+ * of shorttx uses this. A transaction that does not fit a message by itself
+ * is left out.
+ */
+std::vector<ShortTxResponse> SplitShortTxReply(uint8_t scope,
+                                               const uint256 &context_id,
+                                               std::vector<CTransactionRef> txs);
+
 /** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
  * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
  */
