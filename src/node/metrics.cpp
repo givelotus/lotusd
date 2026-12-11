@@ -920,7 +920,7 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           "Figures of the fee controller, none of which limits a block: "
           "max, target, max_generated, ema (moving average of block sizes). "
           "The consensus limit is block_size_limit_bytes.",
-          std::vector<LabelDim>{{"limit", L::AdaptiveLimits()}})},
+          std::vector<LabelDim>{{"figure", L::AdaptiveLimits()}})},
       adaptive_block_size_history_complete{Add<Gauge>(
           registry, MetricName("adaptive_block_size_history_complete"),
           "1 once the adaptive block capacity has a complete history of "
