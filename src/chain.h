@@ -44,6 +44,13 @@ static constexpr int64_t TIMESTAMP_WINDOW = MAX_FUTURE_BLOCK_TIME;
 static constexpr int64_t MAX_BLOCK_TIME_GAP = 90 * 60;
 
 arith_uint256 GetBlockProof(const CBlockIndex &block);
+/**
+ * The work of a block with this compact target: floor(2^256 / (target + 1)),
+ * zero for a target that is negative, zero or overflows. The one definition
+ * of a block's work: chain selection sums it, and the state a block commits
+ * carries that sum (MonetaryState::chain_work).
+ */
+arith_uint256 GetBlockProof(uint32_t nBits);
 
 /**
  * Return the time it would take to redo the work difference between from and
