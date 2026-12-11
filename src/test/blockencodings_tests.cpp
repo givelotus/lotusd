@@ -162,6 +162,13 @@ BOOST_AUTO_TEST_CASE(SimpleRoundTripTest) {
         BOOST_CHECK_EQUAL(block.hashMerkleRoot.ToString(),
                           BlockMerkleRoot(block3, &mutated).ToString());
         BOOST_CHECK(!mutated);
+        // The rebuilt block has the same bytes as the block it was made
+        // from, each transaction after its length.
+        DataStream original{}, rebuilt{};
+        original << block;
+        rebuilt << block3;
+        BOOST_CHECK(original.str() == rebuilt.str());
+        BOOST_CHECK_EQUAL(rebuilt.size(), block.GetSize());
     }
 }
 
