@@ -25,8 +25,8 @@ struct ProofRefComparatorByAddress {
  */
 struct ProofComparatorByScore {
     bool operator()(const Proof &lhs, const Proof &rhs) const {
-        uint32_t scoreLhs = lhs.getScore();
-        uint32_t scoreRhs = rhs.getScore();
+        uint64_t scoreLhs = lhs.getScore();
+        uint64_t scoreRhs = rhs.getScore();
 
         return (scoreLhs != scoreRhs) ? scoreLhs > scoreRhs
                                       : lhs.getId() < rhs.getId();
