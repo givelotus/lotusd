@@ -11,6 +11,7 @@
 #include <avalanche/proofbuilder.h>
 #include <avalanche/stakecontender.h>
 #include <avalanche/validation.h>
+#include <chainparams.h>
 #include <common/args.h>
 #include <config.h>
 #include <core_io.h>
@@ -101,7 +102,8 @@ static void verifyProofOrThrow(const NodeContext &node, avalanche::Proof &proof,
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, error.original);
     }
 
-    Amount stakeUtxoDustThreshold = avalanche::PROOF_DUST_THRESHOLD;
+    Amount stakeUtxoDustThreshold =
+        Params().GetConsensus().avalancheStakeDust;
     if (node.avalanche) {
         // If Avalanche is enabled, use the configured dust threshold
         node.avalanche->withPeerManager([&](avalanche::PeerManager &pm) {
