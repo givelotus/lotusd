@@ -185,6 +185,22 @@ MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network);
 // profiles. Throws for the development network.
 uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network);
 
+// Consensus. The price of coin lifespan in the block built on `parent`: the
+// number of blocks one atom of a coin's fee share adds to the network's
+// minimum lifespan, as a 64.64 fixed-point number (RentRate). A coin lives
+// min_blocks + floor(fee_per_output * rate) blocks, at most max_blocks
+// (ComputeCoinTerms), and its expiry is fixed when it is created. This is
+// the one call every builder of a coin record makes for the rate.
+//
+// STUB, TO BE REPLACED AT INTEGRATION: the rate is to follow the moving work
+// reference in committed state through the single conversion the fee rate
+// and the dust limit also use. For now it is the flat rate of the network's
+// lifespan parameters (1 atom per block) for every profile and state.
+RentRate CoinRentRate(const MonetaryProfile &profile,
+                      const MonetaryState &parent);
+// The same, for the active network's profile.
+RentRate CoinRentRate(const MonetaryState &parent);
+
 // Fee rate, in atoms per 1,000 cost units, for a transaction entering the
 // block built on `tip`:
 //   K    = 2000 * max(E, E_min)

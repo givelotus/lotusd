@@ -2073,6 +2073,23 @@ static RPCHelpMan getfeerateinfo() {
                 {RPCResult::Type::NUM, "indexed_feerate_height",
                  /*optional=*/true,
                  "Height of the chain tip the indexed rate was computed on"},
+                {RPCResult::Type::STR, "rent_blocks_per_atom_q64",
+                 /*optional=*/true,
+                 "Consensus price of coin lifespan in the next block: the "
+                 "blocks one atom of a coin's fee share adds to the minimum "
+                 "lifespan, times 2^64, as a decimal integer. A coin lives "
+                 "rent_min_blocks + floor(fee_per_output * this / 2^64) "
+                 "blocks, at most rent_max_blocks"},
+                {RPCResult::Type::STR, "rent_atoms_per_block",
+                 /*optional=*/true,
+                 "The same rate as atoms per block per coin, a decimal "
+                 "rounded down to 12 places, for display"},
+                {RPCResult::Type::NUM, "rent_min_blocks", /*optional=*/true,
+                 "Lifespan of a coin whose transaction paid no fee"},
+                {RPCResult::Type::NUM, "rent_max_blocks", /*optional=*/true,
+                 "Longest lifespan a fee can buy"},
+                {RPCResult::Type::NUM, "rent_height", /*optional=*/true,
+                 "Height of the chain tip the rent rate was computed on"},
             }},
         RPCExamples{HelpExampleCli("getfeerateinfo", "") +
                     HelpExampleRpc("getfeerateinfo", "")},
@@ -2119,6 +2136,33 @@ static RPCHelpMan getfeerateinfo() {
                 }
             } catch (const std::runtime_error &) {
                 // The tip cannot be priced: publish no rate.
+            }
+            try {
+                LOCK(::cs_main);
+                const CBlockIndex *tip = chainman.ActiveTip();
+                if (tip != nullptr) {
+                    const lotus::v2::RentRate rent = V2RentRateAfter(
+                        tip->GetBlockHash(), uint64_t(tip->nHeight));
+                    using boost::multiprecision::cpp_int;
+                    const cpp_int q =
+                        (cpp_int(rent.whole) << 64) + rent.fraction;
+                    const cpp_int scaled =
+                        (cpp_int(1) << 64) * 1'000'000'000'000ULL / q;
+                    ret.pushKV("rent_blocks_per_atom_q64", q.str());
+                    ret.pushKV("rent_atoms_per_block",
+                               strprintf("%s.%012u",
+                                         cpp_int(scaled / 1'000'000'000'000ULL)
+                                             .str(),
+                                         uint64_t(scaled %
+                                                  1'000'000'000'000ULL)));
+                    ret.pushKV("rent_min_blocks",
+                               lotus::v2::UtxoLifespan().min_blocks);
+                    ret.pushKV("rent_max_blocks",
+                               lotus::v2::UtxoLifespan().max_blocks);
+                    ret.pushKV("rent_height", tip->nHeight);
+                }
+            } catch (const std::runtime_error &) {
+                // The tip's state is not held: publish no rent rate.
             }
             return ret;
         },

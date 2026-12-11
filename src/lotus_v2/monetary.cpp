@@ -220,6 +220,19 @@ uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network) {
         .subsidy;
 }
 
+// STUB, TO BE REPLACED AT INTEGRATION. The rate is to come from the single
+// conversion built on the moving work reference in committed state
+// (ref_work_acc), which is being written on the transaction-cost branch.
+// Until that lands, every profile and every parent state give the flat rate
+// of the network's lifespan parameters: rent_atoms_per_block atoms per block.
+RentRate CoinRentRate(const MonetaryProfile &, const MonetaryState &) {
+    return FlatRentRate(UtxoLifespan());
+}
+
+RentRate CoinRentRate(const MonetaryState &parent) {
+    return CoinRentRate(MonetaryProfileFor(GetActiveMonetaryNetwork()), parent);
+}
+
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
                               const MonetaryState &tip,
                               const MonetaryInteger &anchor,

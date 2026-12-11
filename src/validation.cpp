@@ -4556,6 +4556,17 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
             token_outputs, burn};
 }
 
+// The rent rate of the block at pindex: the one its parent's state fixes. The
+// genesis block has no parent and creates only coinbase coins, which pay no
+// rent.
+static lotus::v2::RentRate RentRateOfBlock(const CBlockIndex *pindex) {
+    if (pindex->pprev == nullptr) {
+        return lotus::v2::FlatRentRate(lotus::v2::UtxoLifespan());
+    }
+    return V2RentRateAfter(pindex->pprev->GetBlockHash(),
+                           uint64_t(pindex->pprev->nHeight));
+}
+
 std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
@@ -5102,7 +5113,8 @@ bool Chainstate::PeelFastSyncBlock(
             *transaction, height,
             transaction->IsCoinBase()
                 ? Amount::zero()
-                : TransactionFee(*transaction, input_value));
+                : TransactionFee(*transaction, input_value),
+            lotus::v2::CoinRentRate(parent_mon_state));
         lotus::v2::Hash id{};
         std::copy_n(transaction->GetId().begin(), 32, id.begin());
         for (size_t index = 0; index < transaction->vout.size(); ++index) {
@@ -6877,6 +6889,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                           added_tx_count,         added_partial_out_count,
                           spent_tx_count,         spent_partial_in_count};
 
+    // What a fee buys in this block: fixed by the parent's committed state.
+    lotus::v2::RentRate rent{};
+    try {
+        rent = RentRateOfBlock(pindex);
+    } catch (const std::runtime_error &failure) {
+        return state.Error(failure.what());
+    }
     // Add all outputs
     try {
         for (; added_tx_count < block.vtx.size(); ++added_tx_count) {
@@ -6887,7 +6906,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             // starts with the terms of a transaction that paid none.
             const lotus::v2::CoinTerms unpaid = CoinTermsOf(
                 tx, static_cast<uint64_t>(std::max(0, pindex->nHeight)),
-                Amount::zero());
+                Amount::zero(), rent);
             added_partial_out_count = 0;
             for (; added_partial_out_count < tx.vout.size();
                  ++added_partial_out_count) {
@@ -7090,7 +7109,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             }
             const lotus::v2::CoinTerms terms = CoinTermsOf(
                 tx, static_cast<uint64_t>(std::max(0, pindex->nHeight)),
-                txfee);
+                txfee, rent);
             if (terms.fee_per_output != 0) {
                 const TxId txid = tx.GetId();
                 for (size_t o = 0; o < tx.vout.size(); ++o) {
@@ -11447,6 +11466,14 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
             .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash());
         return false;
     }
+    lotus::v2::RentRate rent{};
+    try {
+        rent = RentRateOfBlock(pindex);
+    } catch (const std::runtime_error &failure) {
+        LogPrintf("ReplayBlock(): %s at height %d\n", failure.what(),
+                  pindex->nHeight);
+        return false;
+    }
     std::vector<lotus::v2::CoinTerms> coin_terms(block.vtx.size());
     for (size_t i = 1; i < block.vtx.size(); ++i) {
         const CTransaction &tx = *block.vtx[i];
@@ -11463,8 +11490,8 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
                 .Field(BCLog::LogField::TxId, tx.GetId());
             return false;
         }
-        coin_terms[i] =
-            CoinTermsOf(tx, static_cast<uint64_t>(pindex->nHeight), fee);
+        coin_terms[i] = CoinTermsOf(
+            tx, static_cast<uint64_t>(pindex->nHeight), fee, rent);
     }
 
     for (size_t i = 0; i < block.vtx.size(); ++i) {

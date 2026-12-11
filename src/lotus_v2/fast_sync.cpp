@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 #include "fast_sync.h"
 #include "disk_block.h"
+#include "monetary.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1131,6 +1132,18 @@ bool PartitionBlockOutputsAndSpends(
 
     // Reconstruct the same authenticated lifetime metadata as forward
     // ordinary validation before comparing surviving canonical coin bytes.
+    // The rent rate of this block is fixed by its parent's monetary state,
+    // which the undo message carries and the caller checks against the
+    // parent header's state root.
+    RentRate rent{};
+    try {
+        rent = CoinRentRate(DecodeMonetaryState(
+            std::vector<uint8_t>(undo_msg.parent_monetary_state.begin(),
+                                 undo_msg.parent_monetary_state.end())));
+    } catch (const std::exception &failure) {
+        error = std::string("reverse peel rent rate: ") + failure.what();
+        return false;
+    }
     std::map<Outpoint, const Coin *, OutpointLess> prior_by_outpoint;
     for (const Coin &coin : prior_spent) {
         prior_by_outpoint.emplace(coin.outpoint, &coin);
@@ -1161,7 +1174,7 @@ bool PartitionBlockOutputsAndSpends(
         const CoinTerms terms = ComputeCoinTerms(
             block.header.height, tx_idx == 0,
             fee > UINT64_MAX ? UINT64_MAX : static_cast<uint64_t>(fee),
-            spendable_outputs);
+            spendable_outputs, rent);
         for (size_t j = 0; j < tx.outputs.size(); ++j) {
             if (tx.outputs[j].IsBurn()) continue;
             Coin &coin = created_in_block.at(

@@ -76,32 +76,72 @@ constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
                : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
 }
 
+// The price of lifespan beyond the minimum, as the number of blocks one atom
+// of fee share buys: a 64.64 fixed-point number, `whole` blocks plus
+// `fraction` / 2^64 of a block. It is derived from the committed monetary
+// state of the parent of the block that creates the coin (CoinRentRate in
+// monetary.h), so it follows the chain's subsidy index; a coin's expiry is
+// fixed when the coin is created and later rates do not move it.
+struct RentRate {
+    uint64_t whole{};
+    uint64_t fraction{};
+    bool operator==(const RentRate &) const = default;
+};
+
+// The rate of a network that has no subsidy index, and the rate every indexed
+// network has at its launch state: 1 / rent_atoms_per_block blocks per atom.
+constexpr RentRate FlatRentRate(const UtxoLifespanParams &params) {
+    const unsigned __int128 q =
+        (static_cast<unsigned __int128>(1) << 64) / params.rent_atoms_per_block;
+    return {static_cast<uint64_t>(q >> 64), static_cast<uint64_t>(q)};
+}
+
+// floor(fee_per_output * rate): the blocks a fee share buys, rounded down,
+// UINT64_MAX when it does not fit. Exact for every 64-bit fee share.
+constexpr uint64_t RentedBlocks(const RentRate &rate, uint64_t fee_per_output) {
+    using Wide = unsigned __int128;
+    const Wide blocks = Wide(fee_per_output) * rate.whole +
+                        ((Wide(fee_per_output) * rate.fraction) >> 64);
+    return blocks > std::numeric_limits<uint64_t>::max()
+               ? std::numeric_limits<uint64_t>::max()
+               : static_cast<uint64_t>(blocks);
+}
+
 constexpr uint64_t ComputeUtxoLifespanBlocks(const UtxoLifespanParams &params,
                                              bool coinbase,
-                                             uint64_t fee_per_output) {
+                                             uint64_t fee_per_output,
+                                             const RentRate &rate) {
     if (coinbase) {
         return params.max_blocks;
     }
-    const uint64_t extension = fee_per_output / params.rent_atoms_per_block;
+    const uint64_t extension = RentedBlocks(rate, fee_per_output);
     if (extension >= params.max_blocks - params.min_blocks) {
         return params.max_blocks;
     }
     return params.min_blocks + extension;
 }
 
-inline uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
-                                          uint64_t fee_per_output = 0) {
-    return ComputeUtxoLifespanBlocks(UtxoLifespan(), coinbase, fee_per_output);
-}
-
 inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
                                             bool coinbase,
-                                            uint64_t fee_per_output = 0) {
-    const uint64_t lifespan = ComputeUtxoLifespanBlocks(coinbase, fee_per_output);
+                                            uint64_t fee_per_output,
+                                            const RentRate &rate) {
+    const uint64_t lifespan = ComputeUtxoLifespanBlocks(
+        UtxoLifespan(), coinbase, fee_per_output, rate);
     if (creation_height > std::numeric_limits<uint64_t>::max() - lifespan) {
         return std::numeric_limits<uint64_t>::max();
     }
     return creation_height + lifespan;
+}
+
+// For a coin record that carries no expiry height (test fixtures): the
+// expiry at the flat rate. Every coin a block or the mempool creates gets its
+// expiry from ComputeCoinTerms and never comes this way.
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+                                            bool coinbase,
+                                            uint64_t fee_per_output = 0) {
+    return ComputeUtxoExpirationHeight(creation_height, coinbase,
+                                       fee_per_output,
+                                       FlatRentRate(UtxoLifespan()));
 }
 
 // What a transaction's fee buys each coin it creates. Every coin of one
@@ -115,17 +155,16 @@ struct CoinTerms {
 // fee_atoms is the creating transaction's fee: its native inputs less all of
 // its native outputs, burn outputs included among the outputs, so burned
 // value buys no lifespan. coin_count is the number of coins the transaction
-// creates (its outputs that are not burns). A coinbase pays no fee.
+// creates (its outputs that are not burns). A coinbase pays no fee. rate is
+// the rent rate of the block that creates the coin.
 inline CoinTerms ComputeCoinTerms(uint64_t creation_height, bool coinbase,
-                                  uint64_t fee_atoms, size_t coin_count) {
+                                  uint64_t fee_atoms, size_t coin_count,
+                                  const RentRate &rate) {
     const uint64_t fee_per_output =
         coinbase ? 0 : ComputeTxFeePerSpendableOutput(fee_atoms, coin_count);
-    return {fee_per_output, ComputeUtxoExpirationHeight(
-                                creation_height, coinbase, fee_per_output)};
-}
-
-inline uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
-    return ComputeUtxoLifespanBlocks(coin.coinbase, coin.fee_per_output);
+    return {fee_per_output,
+            ComputeUtxoExpirationHeight(creation_height, coinbase,
+                                        fee_per_output, rate)};
 }
 
 inline uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {

@@ -55,7 +55,9 @@ static bool OutputFeeShare(const CTransaction &tx, const CTxUndo *undo,
             .Field(BCLog::LogField::TxId, tx.GetId());
         return false;
     }
-    fee_share = CoinTermsOf(tx, uint64_t(std::max(0, height)), fee)
+    // Only the fee share is read here; it does not depend on the rent rate.
+    fee_share = CoinTermsOf(tx, uint64_t(std::max(0, height)), fee,
+                            lotus::v2::FlatRentRate(lotus::v2::UtxoLifespan()))
                     .fee_per_output;
     return true;
 }

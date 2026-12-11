@@ -183,6 +183,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		blockindex_tests.cpp
 		blockmanager_tests.cpp
 		v2_candidate_state_tests.cpp
+		v2_coin_rent_tests.cpp
 		v2_fee_definition_tests.cpp
 		v2_state_transition_tests.cpp
 		blockstatus_tests.cpp
