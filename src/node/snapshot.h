@@ -9,6 +9,7 @@
 #include <consensus/params.h>
 #include <feerate.h>
 #include <flatfile.h>
+#include <lotus_v2/block_size_limit.h>
 #include <lotus_v2/header.h>
 #include <primitives/block.h>
 #include <primitives/blockhash.h>
@@ -149,6 +150,8 @@ struct MiningTemplateSnapshot {
     Amount total_fees{Amount::zero()};
     Amount block_reward{Amount::zero()};
     uint64_t non_cb_serialized_size{0};
+    //! The block size limit of the block this template builds.
+    uint64_t block_size_limit{0};
     uint64_t max_generated_block_size{0};
     int64_t total_sigchecks{0};
     std::vector<CTransactionRef> non_coinbase_txs;
@@ -192,6 +195,8 @@ struct ChainAndMempoolSnapshot {
     double difficulty{0.0};
     int64_t time{0};
     int64_t mediantime{0};
+    //! The block size rule for the block that follows the tip.
+    lotus::v2::BlockSizeLimitInfo next_block_size_limit{};
     double verification_progress{0.0};
     bool initial_block_download{false};
     uint256 chainwork{};
