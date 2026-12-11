@@ -100,6 +100,11 @@ struct NativeTxPackageTest : TestChain100Setup {
 // created within these unit tests.
 static const Amount low_fee_amt{200 * SATOSHI};
 
+// What a coinbase pays.
+static Amount CoinbaseValue(const CTransactionRef &coinbase) {
+    return coinbase->vout[0].nValue;
+}
+
 struct TxPackageTest : TestChain100Setup {
     // Create placeholder transactions that have no meaning.
     inline CTransactionRef create_placeholder_tx(size_t num_inputs,
@@ -268,7 +273,7 @@ BOOST_AUTO_TEST_CASE(package_validation_tests) {
         /* input_transaction */ m_coinbase_txns[0], /* vout */ 0,
         /* input_height */ 0, /* input_signing_key */ coinbaseKey,
         /* output_destination */ parent_locking_script,
-        /* output_amount */ Amount(49 * COIN), /* submit */ false);
+        /* output_amount */ Amount(CoinbaseValue(m_coinbase_txns[0]) - 1 * COIN), /* submit */ false);
     CTransactionRef tx_parent = MakeTransactionRef(mtx_parent);
 
     CKey child_key;
@@ -279,7 +284,7 @@ BOOST_AUTO_TEST_CASE(package_validation_tests) {
         /* input_transaction */ tx_parent, /* vout */ 0,
         /* input_height */ 101, /* input_signing_key */ parent_key,
         /* output_destination */ child_locking_script,
-        /* output_amount */ Amount(48 * COIN), /* submit */ false);
+        /* output_amount */ Amount(CoinbaseValue(m_coinbase_txns[0]) - 2 * COIN), /* submit */ false);
     CTransactionRef tx_child = MakeTransactionRef(mtx_child);
     Package package_parent_child{tx_parent, tx_child};
     const auto result_parent_child =
@@ -359,12 +364,12 @@ BOOST_AUTO_TEST_CASE(noncontextual_package_tests) {
     // Parent and Child Package
     {
         auto mtx_parent = CreateValidMempoolTransaction(
-            m_coinbase_txns[0], 0, 0, coinbaseKey, spk, Amount(49 * COIN),
+            m_coinbase_txns[0], 0, 0, coinbaseKey, spk, Amount(CoinbaseValue(m_coinbase_txns[0]) - 1 * COIN),
             /* submit */ false);
         CTransactionRef tx_parent = MakeTransactionRef(mtx_parent);
 
         auto mtx_child = CreateValidMempoolTransaction(
-            tx_parent, 0, 101, placeholder_key, spk2, Amount(48 * COIN),
+            tx_parent, 0, 101, placeholder_key, spk2, Amount(CoinbaseValue(m_coinbase_txns[0]) - 2 * COIN),
             /* submit */ false);
         CTransactionRef tx_child = MakeTransactionRef(mtx_child);
 
@@ -385,11 +390,11 @@ BOOST_AUTO_TEST_CASE(noncontextual_package_tests) {
         for (int i{0}; i < 49; ++i) {
             auto parent = MakeTransactionRef(CreateValidMempoolTransaction(
                 m_coinbase_txns[i + 1], 0, 0, coinbaseKey, spk,
-                Amount(48 * COIN), false));
+                Amount(CoinbaseValue(m_coinbase_txns[i + 1]) - 2 * COIN), false));
             package.emplace_back(parent);
             child.vin.push_back(CTxIn(COutPoint(parent->GetId(), 0)));
         }
-        child.vout.push_back(CTxOut(47 * COIN, spk2));
+        child.vout.push_back(CTxOut(CoinbaseValue(m_coinbase_txns[1]) - 3 * COIN, spk2));
 
         // The child must be in the package.
         BOOST_CHECK(!IsChildWithParents(package));
@@ -469,7 +474,7 @@ BOOST_AUTO_TEST_CASE(package_submission_tests) {
             /*input_transaction=*/m_coinbase_txns[i + 25], /*input_vout=*/0,
             /*input_height=*/0, /*input_signing_key=*/coinbaseKey,
             /*output_destination=*/parent_locking_script,
-            /*output_amount=*/Amount(49 * COIN), /*submit=*/false);
+            /*output_amount=*/Amount(CoinbaseValue(m_coinbase_txns[i + 25]) - 1 * COIN), /*submit=*/false);
         package_unrelated.emplace_back(MakeTransactionRef(mtx));
     }
 
@@ -495,7 +500,7 @@ BOOST_AUTO_TEST_CASE(package_submission_tests) {
         /*input_transaction=*/m_coinbase_txns[0], /*input_vout=*/0,
         /*input_height=*/0, /*input_signing_key=*/coinbaseKey,
         /*output_destination=*/parent_locking_script,
-        /*output_amount=*/Amount(49 * COIN), /*submit=*/false);
+        /*output_amount=*/Amount(CoinbaseValue(m_coinbase_txns[0]) - 1 * COIN), /*submit=*/false);
     CTransactionRef tx_parent = MakeTransactionRef(mtx_parent);
     package_parent_child.push_back(tx_parent);
     package_3gen.push_back(tx_parent);
@@ -508,7 +513,7 @@ BOOST_AUTO_TEST_CASE(package_submission_tests) {
         /*input_transaction=*/tx_parent, /*input_vout=*/0,
         /*input_height=*/101, /*input_signing_key=*/parent_key,
         /*output_destination=*/child_locking_script,
-        /*output_amount=*/Amount(48 * COIN), /*submit=*/false);
+        /*output_amount=*/Amount(CoinbaseValue(m_coinbase_txns[0]) - 2 * COIN), /*submit=*/false);
     CTransactionRef tx_child = MakeTransactionRef(mtx_child);
     package_parent_child.push_back(tx_child);
     package_3gen.push_back(tx_child);
@@ -521,7 +526,7 @@ BOOST_AUTO_TEST_CASE(package_submission_tests) {
         /*input_transaction=*/tx_child, /*input_vout=*/0,
         /*input_height=*/101, /*input_signing_key=*/child_key,
         /*output_destination=*/grandchild_locking_script,
-        /*output_amount=*/Amount(47 * COIN), /*submit=*/false);
+        /*output_amount=*/Amount(CoinbaseValue(m_coinbase_txns[0]) - 3 * COIN), /*submit=*/false);
     CTransactionRef tx_grandchild = MakeTransactionRef(mtx_grandchild);
     package_3gen.push_back(tx_grandchild);
 
@@ -554,7 +559,7 @@ BOOST_AUTO_TEST_CASE(package_submission_tests) {
             /*input_transaction=*/tx_parent_invalid, /*input_vout=*/0,
             /*input_height=*/101, /*input_signing_key=*/parent_key,
             /*output_destination=*/child_locking_script,
-            /*output_amount=*/Amount(48 * COIN), /*submit=*/false);
+            /*output_amount=*/Amount(CoinbaseValue(m_coinbase_txns[0]) - 2 * COIN), /*submit=*/false);
         CTransactionRef tx_child_of_invalid_parent =
             MakeTransactionRef(mtx_child_of_invalid_parent);
 
@@ -688,7 +693,7 @@ BOOST_AUTO_TEST_CASE(package_mix) {
         /*input_transaction=*/m_coinbase_txns[1], /*input_vout=*/0,
         /*input_height=*/0, /*input_signing_key=*/coinbaseKey,
         /*output_destination=*/acs_spk,
-        /*output_amount=*/Amount{49 * COIN}, /*submit=*/true);
+        /*output_amount=*/Amount{CoinbaseValue(m_coinbase_txns[1]) - 1 * COIN}, /*submit=*/true);
     CTransactionRef ptx_parent1 = MakeTransactionRef(mtx_parent1);
     package_mixed.push_back(ptx_parent1);
 
@@ -698,7 +703,8 @@ BOOST_AUTO_TEST_CASE(package_mix) {
         /*input_transaction=*/m_coinbase_txns[3], /*input_vout=*/0,
         /*input_height=*/0, /*input_signing_key=*/coinbaseKey,
         /*output_destination=*/acs_spk,
-        /*output_amount=*/Amount{50 * COIN - low_fee_amt}, /*submit=*/false);
+        /*output_amount=*/Amount{CoinbaseValue(m_coinbase_txns[3]) - low_fee_amt},
+        /*submit=*/false);
     CTransactionRef ptx_parent2 = MakeTransactionRef(mtx_parent2);
     package_mixed.push_back(ptx_parent2);
     BOOST_CHECK(m_node.mempool->GetMinFee().GetFee(
@@ -718,7 +724,7 @@ BOOST_AUTO_TEST_CASE(package_mix) {
     mtx_mixed_child.vin.push_back(
         CTxIn(COutPoint(ptx_parent2->GetId(), 0), acs_scriptsig));
     mtx_mixed_child.vout.push_back(
-        CTxOut((49 + 50 - 1) * COIN, mixed_child_spk));
+        CTxOut(CoinbaseValue(m_coinbase_txns[1]) + CoinbaseValue(m_coinbase_txns[3]) - 2 * COIN, mixed_child_spk));
     CTransactionRef ptx_mixed_child = MakeTransactionRef(mtx_mixed_child);
     package_mixed.push_back(ptx_mixed_child);
 
@@ -782,7 +788,7 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
         GetScriptForDestination(PKHash(grandchild_key.GetPubKey()));
 
     // low-fee parent and high-fee child package
-    const Amount coinbase_value{50 * COIN};
+    const Amount coinbase_value{CoinbaseValue(m_coinbase_txns[0])};
     const Amount parent_value{coinbase_value - low_fee_amt};
     const Amount child_value{parent_value - COIN};
 
@@ -1085,11 +1091,11 @@ BOOST_FIXTURE_TEST_CASE(native_package_parent_child_and_missing_parent,
     parent_key.MakeNewKey(true);
     auto parent_mtx = CreateNativePackageTransaction(
         m_coinbase_txns[0], 0, 0, coinbaseKey,
-        NativePackageProgram(parent_key), 49 * COIN, false);
+        NativePackageProgram(parent_key), CoinbaseValue(m_coinbase_txns[0]) - 1 * COIN, false);
     const auto parent = MakeTransactionRef(parent_mtx);
     auto child_mtx = CreateNativePackageTransaction(
         parent, 0, 0, parent_key, NativePackageProgram(coinbaseKey),
-        48 * COIN, false);
+        CoinbaseValue(m_coinbase_txns[0]) - 2 * COIN, false);
     const auto child = MakeTransactionRef(child_mtx);
     BOOST_REQUIRE_EQUAL(parent->nVersion, 7U);
     BOOST_REQUIRE_EQUAL(child->nVersion, 7U);
