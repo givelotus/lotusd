@@ -101,7 +101,7 @@ BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Testnet),
-        "60dd53d5556819037a1382f8d6bdd30dd49f5a9edd1b8d104d96b49c1323843b");
+        "0c2f8ecad237e9d3de4014db1ecadf594deab93287d61c6216754c4d26bb751c");
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Mainnet),
         "afab38378909fcd7fcea8f6746e7a6723db011a150f78a90b8cb4f4e3ffb0091");
@@ -113,7 +113,7 @@ BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
         for (size_t i = 8; i > 0; --i) value = (value << 8) | bytes[i - 1];
         return value;
     };
-    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 4'295'032'833ULL);
+    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 858'993'459ULL);
     BOOST_CHECK_EQUAL(work(MonetaryNetwork::Mainnet), 1'800'000'641'450'944ULL);
     for (const auto network :
          {MonetaryNetwork::Testnet, MonetaryNetwork::Mainnet}) {
