@@ -99,7 +99,7 @@ static void WalletTxToJSON(const CWallet &wallet, const CWalletTx &wtx,
 static RPCHelpMan getnewaddress() {
     return RPCHelpMan{
         "getnewaddress",
-        "Returns a new eCash address for receiving payments.\n"
+        "Returns a new Lotus address for receiving payments.\n"
         "If 'label' is specified, it is added to the address book \n"
         "so payments received with the address will be associated with "
         "'label'.\n",
@@ -110,9 +110,11 @@ static RPCHelpMan getnewaddress() {
              "string \"\" to represent the default label. The label does not "
              "need to exist, it will be created if there is no label by the "
              "given name."},
-            {"address_type", RPCArg::Type::STR, RPCArg::Default{"legacy"},
-             "Address policy: legacy or native. Native is an explicit Lotus V2 "
-             "keyhash policy."},
+            {"address_type", RPCArg::Type::STR,
+             RPCArg::DefaultHint{"native; legacy on regtest"},
+             "native or legacy. A native address names a key hash. A legacy "
+             "address only exists on regtest, the one network that still "
+             "accepts legacy transactions."},
         },
         RPCResult{RPCResult::Type::STR, "address", "The new receiving address"},
         RPCExamples{HelpExampleCli("getnewaddress", "") +
@@ -139,13 +141,21 @@ static RPCHelpMan getnewaddress() {
                 label = LabelFromValue(request.params[0]);
             }
 
-            const std::string kind = request.params[1].isNull()
-                                         ? "legacy"
-                                         : request.params[1].get_str();
-            if (kind != "legacy" && kind != "native") {
-                throw JSONRPCError(
-                    RPC_INVALID_PARAMETER,
-                    "Unknown address_type; use legacy or native");
+            // A legacy address can only be paid by a legacy transaction.
+            const bool legacy_allowed = config.GetChainParams()
+                                            .GetConsensus()
+                                            .allowLegacyTransactions;
+            const std::string kind =
+                request.params[1].isNull()
+                    ? (legacy_allowed ? "legacy" : "native")
+                    : request.params[1].get_str();
+            if (kind != "native" && !(kind == "legacy" && legacy_allowed)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   legacy_allowed
+                                       ? "Unknown address_type; use legacy or "
+                                         "native"
+                                       : "Unknown address_type; this network "
+                                         "has only native addresses");
             }
             auto op_dest =
                 kind == "native"
@@ -164,7 +174,7 @@ static RPCHelpMan getnewaddress() {
 static RPCHelpMan getrawchangeaddress() {
     return RPCHelpMan{
         "getrawchangeaddress",
-        "Returns a new Bitcoin address, for receiving change.\n"
+        "Returns a new Lotus address, for receiving change.\n"
         "This is for use with raw transactions, NOT normal use.\n",
         {},
         RPCResult{RPCResult::Type::STR, "address", "The address"},
