@@ -586,4 +586,48 @@ BOOST_AUTO_TEST_CASE(memory_is_bounded_by_the_cache_not_the_coin_count) {
     BOOST_CHECK_EQUAL(seen.size(), 2 * tree_nodes);
 }
 
+// Changing a tree and storing the result read the nodes on the way to what
+// changed, not the tree: a block's cost must not grow with the coin set.
+BOOST_AUTO_TEST_CASE(work_is_proportional_to_the_change) {
+    FastRandomContext rng{uint256{15}};
+    UtxoTreeStore store(m_args.GetDataDirBase() / "tree_work", CHAIN);
+    lotus::v2::SmtAttachStore(&store);
+
+    CoinMap coins;
+    SmtNodePtr root;
+    Apply(root, RandomChange(rng, coins, 0, 60000), 1);
+    root = Persist(store, BlockId(0), 0, std::nullopt, nullptr, root);
+    const uint64_t tree_nodes = 2 * coins.size() - 1;
+
+    // Each coin erased or inserted is found below at most this many nodes
+    // (the depth of a tree of this size, with room to spare), and an erased
+    // coin's sibling is read too.
+    const uint64_t nodes_per_change = 2 * 32;
+    uint32_t block = 0;
+    for (const size_t changes : {size_t{1}, size_t{10}, size_t{100}}) {
+        for (unsigned how = 0; how < 3; ++how) {
+            const SmtNodePtr parent = root;
+            const Change change = RandomChange(rng, coins, changes, changes);
+            // Start from an empty cache: every node needed is a miss.
+            lotus::v2::SetSmtNodeCacheBytesForTest(
+                lotus::v2::SMT_NODE_CACHE_BYTES);
+            const uint64_t before = lotus::v2::GetSmtNodeCacheStats().misses;
+            Apply(root, change, how);
+            const uint64_t changed =
+                lotus::v2::GetSmtNodeCacheStats().misses - before;
+            ++block;
+            root = Persist(store, BlockId(block), block, BlockId(block - 1),
+                           parent, root);
+            const uint64_t stored =
+                lotus::v2::GetSmtNodeCacheStats().misses - before - changed;
+            BOOST_TEST_MESSAGE(
+                changes << " coins erased and inserted, way " << how << ": "
+                        << changed << " nodes read to change the tree, "
+                        << stored << " more to store it, of " << tree_nodes);
+            BOOST_CHECK_LE(changed, 2 * changes * nodes_per_change);
+            BOOST_CHECK_LE(stored, 2 * changes * nodes_per_change);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
