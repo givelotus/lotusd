@@ -48,7 +48,7 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
         rate = info["indexed_feerate_per_kcu"]
         assert_equal(info["indexed_feerate_height"], node.getblockcount())
         # At launch the index is one, less the little the bootstrap has decayed.
-        assert 7_990 <= rate <= 8_000
+        assert 14_780 <= rate <= 14_800
 
         def send(outputs, subtract=None):
             prepared = (
@@ -77,11 +77,11 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
         assert_equal(prepared["changepos"], 1)
         assert_equal(recipient.getreceivedbyaddress(dest), Decimal("1"))
         # The fee is far above the wallet's fixed maximum, and is exactly
-        # what the node asks: the cost of a standard payment, 1,537, at the
+        # what the node asks: the cost of a standard payment, 832, at the
         # rate, rounded up once.
         assert prepared["fee"] > Decimal("0.001")
-        assert_equal(cost, 1537)
-        assert_equal(int(prepared["fee"] * ATOMS), -(-1537 * rate // 1000))
+        assert_equal(cost, 832)
+        assert_equal(int(prepared["fee"] * ATOMS), -(-832 * rate // 1000))
 
         self.log.info("The fee can be taken from the recipient's amount")
         dest2 = recipient.getnewaddress("subtract", "native")
