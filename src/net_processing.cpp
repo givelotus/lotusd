@@ -705,6 +705,15 @@ struct Peer {
      * nonzero, the peer's other messages wait (m_tx_admission_held_msg), so
      * they are handled after its transactions, as with serial admission.
      */
+    /**
+     * The last transactions this node refused from the peer, by reject key
+     * (node::TxRejectKey), to tell a peer that sends one of them again.
+     */
+    std::array<uint256, 16> m_refused_txs GUARDED_BY(
+        NetEventsInterface::g_msgproc_mutex){};
+    size_t m_refused_txs_next GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
+        0};
+
     size_t m_tx_admission_pending
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** A non-transaction message read while transactions were pending. */
@@ -5705,14 +5714,10 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         return std::nullopt;
     }
 
-    // A native TxId doesn't commit to witnesses, so this failure may be down to
-    // this copy's witness alone. Refusing the TxId, or dropping its announcements,
-    // would let anyone holding a transaction block its honest copies until the next
-    // tip for the price of one bad body.
-    if (ptx->nVersion == 7 &&
-        state.GetResult() != TxValidationResult::TX_PACKAGE_RECONSIDERABLE) {
-        MaybePunishNodeForTx(nodeid, state);
-        return std::nullopt;
+    if (peer && first_time_failure) {
+        peer->m_refused_txs[peer->m_refused_txs_next++ %
+                            peer->m_refused_txs.size()] =
+            node::TxRejectKey(*ptx);
     }
     const auto &[add_extra_compact_tx, unique_parents, package_to_validate] =
         m_txdownloadman.MempoolRejectedTx(ptx, state, nodeid,
@@ -5793,13 +5798,18 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // Whichever way it came, it answers this peer's announcements of its short
     // id. Other peers' stay registered until the transaction is accepted: this
     // copy may never get a verdict, or may fail where another would not.
+    const auto now{GetTime<std::chrono::microseconds>()};
+    bool solicited{
+        m_txdownloadman.GetTxRequestRef().IsRequested(pfrom.GetId(), txid, now)};
     {
         LOCK(m_shortid_request_mutex);
         ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
                               EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
-            m_shortid_request.ReceivedResponse(
-                pfrom.GetId(), txrelay::ShortIdRequestKey(
-                    epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
+            const uint256 key{txrelay::ShortIdRequestKey(
+                epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid))};
+            solicited |=
+                m_shortid_request.IsRequested(pfrom.GetId(), key, now);
+            m_shortid_request.ReceivedResponse(pfrom.GetId(), key);
         });
     }
     if (m_mempool.exists(txid)) {
@@ -5814,6 +5824,15 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
         }
     }
     if (!should_validate) {
+        // A peer sends a transaction once, or when asked. One that sends
+        // again, unasked, the bytes this node refused from it is not
+        // relaying.
+        if (const PeerRef peer{GetPeerRef(pfrom.GetId())};
+            peer && !solicited && !m_mempool.exists(txid) &&
+            std::find(peer->m_refused_txs.begin(), peer->m_refused_txs.end(),
+                      node::TxRejectKey(tx)) != peer->m_refused_txs.end()) {
+            Misbehaving(*peer, "refused transaction sent again");
+        }
         if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
             // Always relay transactions received from peers with
             // forcerelay permission, even if they were already in the
