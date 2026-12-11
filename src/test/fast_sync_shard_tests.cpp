@@ -209,12 +209,22 @@ BOOST_AUTO_TEST_CASE(adversarial_hole_11_13_14_15_defenses) {
     BOOST_REQUIRE(ExportUtxoRoots(utxo, chain_id, pivot_header, monetary,
                                   roots_msg, error));
 
-    // Hole 11a: Spoofing cardinality_tag (1 -> 2) on single-leaf shard 0x01 must fail header verification.
+    // Hole 11a: the cardinality tag is not part of the state root, so a
+    // spoofed tag (1 -> 2) on single-leaf shard 0x01 passes header
+    // verification. It is refused when the shard's coins are checked against
+    // it, as the coins fix the tag.
     {
         UtxoRootsMessage spoofed = roots_msg;
         spoofed.shards[0x01].cardinality_tag = 2;
-        BOOST_CHECK(!VerifyUtxoRootsAgainstHeader(pivot_header, chain_id,
-                                                  spoofed, error));
+        BOOST_CHECK(VerifyUtxoRootsAgainstHeader(pivot_header, chain_id,
+                                                 spoofed, error));
+        UtxoShardMessage shard_s1{};
+        BOOST_REQUIRE(ExportUtxoShard(utxo, roots_msg.pivot_block_id, 8, 0x01,
+                                      shard_s1, error));
+        BOOST_CHECK(VerifyAndBuildUtxoShard(roots_msg.shards[0x01], pivot_height,
+                                            shard_s1, nullptr, error));
+        BOOST_CHECK(!VerifyAndBuildUtxoShard(spoofed.shards[0x01], pivot_height,
+                                             shard_s1, nullptr, error));
     }
 
     UtxoShardMessage shard_s2{};
@@ -897,7 +907,7 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         ShardRootEntry invalid_entry{3, EmptyUtxoRoot()};
         ShardRootEntry valid_empty{0, EmptyUtxoRoot()};
         ShardRootEntry out_entry{};
-        BOOST_CHECK(!FoldShardPair(0, invalid_entry, valid_empty, out_entry));
+        BOOST_CHECK(!FoldShardPair(0, 0, invalid_entry, valid_empty, out_entry));
 
         std::array<ShardRootEntry, kFastSyncShardCount> bad_shards{};
         for (auto &s : bad_shards) {
@@ -1307,6 +1317,71 @@ BOOST_AUTO_TEST_CASE(parallel_smt_batch_import_and_circulating_supply) {
         BOOST_REQUIRE(reconstructed.Insert(c));
     }
     BOOST_CHECK(reconstructed.Root() == utxo.Root());
+}
+
+BOOST_AUTO_TEST_CASE(shard_fold_passes_a_lone_side_up) {
+    // A pair of subtrees with one empty side is the other side itself,
+    // whatever it holds; only two non-empty sides make a node, which hashes
+    // its depth and the shared prefix bits below it.
+    const ShardRootEntry empty{0, EmptyUtxoRoot()};
+    const lotus::v2::Coin lone = MakeCoinWithIndex(0x82, 1, 1000);
+    lotus::v2::Hash lone_digest;
+    BOOST_REQUIRE(UtxoLeaf(lone, lone_digest));
+    const ShardRootEntry leaf{1, lone_digest};
+    // Three outputs of one transaction: all in shard 0x02, one sub-prefix.
+    std::vector<lotus::v2::Coin> outputs;
+    UtxoSet many;
+    for (uint32_t i = 0; i < 3; ++i) {
+        auto c = MakeCoinWithIndex(0x02, 0, 1000);
+        c.outpoint.tx_id[1] = 0;
+        c.outpoint.index = i;
+        outputs.push_back(c);
+        BOOST_REQUIRE(many.Insert(c));
+    }
+    const ShardRootEntry node{2, many.Root()};
+    ShardRootEntry out;
+    for (const ShardRootEntry &side : {leaf, node}) {
+        BOOST_REQUIRE(FoldShardPair(3, 0b101, empty, side, out));
+        BOOST_CHECK(out == side);
+        BOOST_REQUIRE(FoldShardPair(3, 0b101, side, empty, out));
+        BOOST_CHECK(out == side);
+    }
+    BOOST_REQUIRE(FoldShardPair(3, 0b101, empty, empty, out));
+    BOOST_CHECK(out == empty);
+    BOOST_REQUIRE(FoldShardPair(3, 0b101, node, leaf, out));
+    lotus::v2::Hash prefix{}, expected;
+    prefix[0] = 0b101;
+    BOOST_REQUIRE(UtxoNode(3, prefix, node.subtree_root, leaf.subtree_root, expected));
+    BOOST_CHECK(out.cardinality_tag == 2 && out.subtree_root == expected);
+    BOOST_CHECK_MESSAGE(!FoldShardPair(3, 0b1101, node, leaf, out),
+                        "a prefix bit at the pair's depth rejects");
+
+    // One non-empty shard folds to its subtree through all eight levels.
+    std::array<ShardRootEntry, kFastSyncShardCount> shards;
+    shards.fill(empty);
+    shards[0x02] = node;
+    BOOST_CHECK(FoldDepth8ShardRoots(shards) == many.Root());
+    // Two shards first differing at bit 7 meet in one node at depth 7.
+    shards[0x82] = leaf;
+    UtxoSet both = many;
+    BOOST_REQUIRE(both.Insert(lone));
+    BOOST_CHECK(FoldDepth8ShardRoots(shards) == both.Root());
+
+    // A sub-shard that is empty, beside a sibling holding the three outputs:
+    // the sibling passes up unchanged to the depth-8 entry.
+    UtxoShardMessage sub;
+    std::string error;
+    const uint16_t empty_bits = 0x002 | (1u << 9);
+    BOOST_REQUIRE_MESSAGE(ExportUtxoShard(many, lotus::v2::Hash{}, 10, empty_bits, sub, error),
+                          error);
+    BOOST_REQUIRE(sub.coins.empty() && sub.boundary_siblings.size() == 2);
+    BOOST_CHECK(sub.boundary_siblings[0] == many.Root());
+    BOOST_CHECK(sub.boundary_siblings[1] == EmptyUtxoRoot());
+    BOOST_CHECK_MESSAGE(VerifyAndBuildUtxoShard(node, 150, sub, nullptr, error), error);
+    // The full sub-shard holding them verifies against the same entry.
+    BOOST_REQUIRE(ExportUtxoShard(many, lotus::v2::Hash{}, 10, 0x002, sub, error));
+    BOOST_REQUIRE(sub.coins.size() == 3);
+    BOOST_CHECK_MESSAGE(VerifyAndBuildUtxoShard(node, 150, sub, nullptr, error), error);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

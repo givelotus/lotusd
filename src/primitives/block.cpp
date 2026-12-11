@@ -1956,9 +1956,8 @@ std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root
     op.index = outpoint.GetN();
     const lotus::v2::Hash key = lotus::v2::OutpointKey(op);
     std::shared_ptr<const SmtNode> node = root;
-    unsigned depth = 0;
-    while (node && !node->IsLeaf() && depth < 256) {
-        node = node->child[SmtKeyBit(key, depth++)];
+    while (node && !node->IsLeaf()) {
+        node = node->child[SmtKeyBit(key, node->depth)];
     }
     if (!node || !node->IsLeaf() || node->key != key || !node->coin ||
         node->coin->outpoint != op) {

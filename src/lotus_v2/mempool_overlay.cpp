@@ -160,75 +160,91 @@ uint32_t ChildMinExpiration(const std::shared_ptr<const SmtNode> &a,
                     b ? b->min_expiration_height : UINT32_MAX);
 }
 
-std::shared_ptr<const SmtNode>
-JoinSmtLeaves(const std::shared_ptr<const SmtNode> &existing,
-              const std::shared_ptr<const SmtNode> &added, unsigned depth) {
-    const Hash old_key = existing->key;
-    unsigned split = depth;
-    while (SmtKeyBit(existing->key, split) == SmtKeyBit(added->key, split)) {
-        ++split;
-    }
-    const SmtValue pair_value = SmtTotal(existing) + SmtTotal(added);
-    const uint32_t pair_min_exp = ChildMinExpiration(existing, added);
-    auto subtree = std::make_shared<SmtNode>();
-    subtree->count = 2;
-    subtree->total_value = pair_value;
-    subtree->min_expiration_height = pair_min_exp;
-    const unsigned old_bit = SmtKeyBit(existing->key, split);
-    subtree->child[old_bit] = existing;
-    subtree->child[1 - old_bit] = added;
-    subtree->Refresh(split);
-    for (unsigned d = split; d-- > depth;) {
-        auto parent = std::make_shared<SmtNode>();
-        parent->count = 2;
-        parent->total_value = pair_value;
-        parent->min_expiration_height = pair_min_exp;
-        parent->child[SmtKeyBit(old_key, d)] = std::move(subtree);
-        parent->Refresh(d);
-        subtree = std::move(parent);
-    }
-    return subtree;
+// Recompute an interior node's aggregates from its two children.
+void SumSmtChildren(SmtNode &node) noexcept {
+    node.count = node.child[0]->count + node.child[1]->count;
+    node.total_value = SmtTotal(node.child[0]) + SmtTotal(node.child[1]);
+    node.min_expiration_height = ChildMinExpiration(node.child[0], node.child[1]);
+    node.key = node.child[0]->key;
 }
 
+// A new node splitting at `split` above `existing`, whose prefix `key` leaves
+// at that bit. The digest is computed when `hash` is set; batch updates leave
+// it zero until FinalizeSmtBatch.
 std::shared_ptr<const SmtNode>
-SmtInsertAt(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
-            const Hash &key, const Hash &leaf_hash, unsigned depth) {
+SplitSmtAbove(const std::shared_ptr<const SmtNode> &existing,
+              std::shared_ptr<const SmtNode> added, unsigned split, bool hash) {
+    auto parent = std::make_shared<SmtNode>();
+    parent->depth = static_cast<uint16_t>(split);
+    const unsigned added_bit = SmtKeyBit(added->key, split);
+    parent->child[added_bit] = std::move(added);
+    parent->child[1 - added_bit] = existing;
+    SumSmtChildren(*parent);
+    if (hash) parent->Refresh();
+    return parent;
+}
+
+// The subtree `node` with `coin` inserted. An interior node is copied along
+// the path; a dirty (unhashed) batch node is updated in place. A different
+// outpoint at `key` leaves `node` unchanged and sets *rejected.
+std::shared_ptr<const SmtNode>
+SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
+              const Hash &key, const Hash &leaf_hash, bool batch,
+              bool *rejected = nullptr) {
     if (!node) {
         return MakeSmtLeaf(coin, key, leaf_hash);
     }
-    if (node->IsLeaf()) {
-        if (node->key == key) {
-            const uint64_t coin_exp = ComputeUtxoExpirationHeight(coin);
-            if (node->digest == leaf_hash &&
-                node->min_expiration_height == coin_exp) {
-                return node;
-            }
-            return MakeSmtLeaf(coin, key, leaf_hash);
+    // An interior node's key is one of its leaves' keys, so only a leaf can
+    // hold `key` itself; an interior node with the same key is descended.
+    const unsigned split = FirstDifferentBit(key, node->key);
+    if (split == 256 && node->IsLeaf()) {
+        // Same key: the tree holds one entry per key. A different outpoint
+        // there is rejected; the same outpoint's coin is replaced, and an
+        // identical leaf is kept.
+        if (node->coin->outpoint != coin.outpoint) {
+            if (rejected) *rejected = true;
+            return node;
         }
-        return JoinSmtLeaves(
-            node, MakeSmtLeaf(coin, key, leaf_hash), depth);
+        const uint64_t coin_exp = ComputeUtxoExpirationHeight(coin);
+        if (node->digest == leaf_hash && node->min_expiration_height == coin_exp) {
+            return node;
+        }
+        return MakeSmtLeaf(coin, key, leaf_hash);
     }
-    const unsigned bit = SmtKeyBit(key, depth);
-    auto new_child = SmtInsertAt(node->child[bit], coin, key, leaf_hash,
-                                 depth + 1);
-    if (new_child == node->child[bit]) {
+    if (split < node->depth) {
+        return SplitSmtAbove(node, MakeSmtLeaf(coin, key, leaf_hash), split, !batch);
+    }
+    const unsigned bit = SmtKeyBit(key, node->depth);
+    const auto &old_child = node->child[bit];
+    auto new_child = SmtInsertInto(old_child, coin, key, leaf_hash, batch, rejected);
+    const bool child_dirty =
+        new_child != old_child ||
+        (batch && !new_child->IsLeaf() && new_child->digest == Hash{});
+    if (!child_dirty) {
+        return node;
+    }
+    if (batch && node->digest == Hash{}) {
+        auto *mut = const_cast<SmtNode *>(node.get());
+        mut->child[bit] = std::move(new_child);
+        SumSmtChildren(*mut);
         return node;
     }
     auto next = std::make_shared<SmtNode>(*node);
     next->child[bit] = std::move(new_child);
-    next->count = (next->child[0] ? next->child[0]->count : 0) +
-                  (next->child[1] ? next->child[1]->count : 0);
-    next->total_value = SmtTotal(next->child[0]) +
-                        SmtTotal(next->child[1]);
-    next->min_expiration_height =
-        ChildMinExpiration(next->child[0], next->child[1]);
-    next->Refresh(depth);
+    SumSmtChildren(*next);
+    if (batch) {
+        next->digest = Hash{};
+    } else {
+        next->Refresh();
+    }
     return next;
 }
 
+// The subtree `node` without `outpoint`. A node left with one child is
+// replaced by that child, unchanged.
 std::shared_ptr<const SmtNode>
-SmtEraseAt(const std::shared_ptr<const SmtNode> &node,
-           const Outpoint &outpoint, const Hash &key, unsigned depth) {
+SmtEraseFrom(const std::shared_ptr<const SmtNode> &node,
+             const Outpoint &outpoint, const Hash &key, bool batch) {
     if (!node) {
         return nullptr;
     }
@@ -238,199 +254,66 @@ SmtEraseAt(const std::shared_ptr<const SmtNode> &node,
         }
         return nullptr;
     }
-    const unsigned bit = SmtKeyBit(key, depth);
-    auto new_child = SmtEraseAt(node->child[bit], outpoint, key, depth + 1);
-    if (new_child == node->child[bit]) {
+    if (FirstDifferentBit(key, node->key) < node->depth) {
         return node;
     }
-    const auto &other = node->child[1 - bit];
-    const size_t new_count =
-        (new_child ? new_child->count : 0) + (other ? other->count : 0);
-    if (new_count == 1) {
-        return new_child ? new_child : other;
+    const unsigned bit = SmtKeyBit(key, node->depth);
+    const auto &old_child = node->child[bit];
+    auto new_child = SmtEraseFrom(old_child, outpoint, key, batch);
+    const bool child_dirty =
+        new_child != old_child ||
+        (batch && new_child && !new_child->IsLeaf() && new_child->digest == Hash{});
+    if (!child_dirty) {
+        return node;
+    }
+    if (!new_child) {
+        return node->child[1 - bit];
+    }
+    if (batch && node->digest == Hash{}) {
+        auto *mut = const_cast<SmtNode *>(node.get());
+        mut->child[bit] = std::move(new_child);
+        SumSmtChildren(*mut);
+        return node;
     }
     auto next = std::make_shared<SmtNode>(*node);
     next->child[bit] = std::move(new_child);
-    next->count = new_count;
-    next->total_value = SmtTotal(next->child[0]) +
-                        SmtTotal(next->child[1]);
-    next->min_expiration_height =
-        ChildMinExpiration(next->child[0], next->child[1]);
-    next->Refresh(depth);
+    SumSmtChildren(*next);
+    if (batch) {
+        next->digest = Hash{};
+    } else {
+        next->Refresh();
+    }
     return next;
 }
 
-std::shared_ptr<const SmtNode>
-JoinSmtLeavesBatch(const std::shared_ptr<const SmtNode> &existing,
-                   const std::shared_ptr<const SmtNode> &added,
-                   unsigned depth) {
-    const Hash old_key = existing->key;
-    unsigned split = depth;
-    while (SmtKeyBit(existing->key, split) == SmtKeyBit(added->key, split)) {
-        ++split;
-    }
-    const SmtValue pair_value = SmtTotal(existing) + SmtTotal(added);
-    const uint64_t pair_min_exp = ChildMinExpiration(existing, added);
-    auto subtree = std::make_shared<SmtNode>();
-    subtree->count = 2;
-    subtree->total_value = pair_value;
-    subtree->min_expiration_height = pair_min_exp;
-    const unsigned old_bit = SmtKeyBit(existing->key, split);
-    subtree->child[old_bit] = existing;
-    subtree->child[1 - old_bit] = added;
-    for (unsigned d = split; d-- > depth;) {
-        auto parent = std::make_shared<SmtNode>();
-        parent->count = 2;
-        parent->total_value = pair_value;
-        parent->min_expiration_height = pair_min_exp;
-        parent->child[SmtKeyBit(old_key, d)] = std::move(subtree);
-        subtree = std::move(parent);
-    }
-    return subtree;
-}
-
-std::shared_ptr<const SmtNode>
-SmtInsertBatchAt(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
-                 const Hash &key, const Hash &leaf_hash, unsigned depth) {
-    if (!node) {
-        return MakeSmtLeaf(coin, key, leaf_hash);
-    }
-    if (node->IsLeaf()) {
-        if (node->key == key) {
-            const uint64_t coin_exp = ComputeUtxoExpirationHeight(coin);
-            if (node->digest == leaf_hash &&
-                node->min_expiration_height == coin_exp) {
-                return node;
-            }
-            return MakeSmtLeaf(coin, key, leaf_hash);
-        }
-        return JoinSmtLeavesBatch(
-            node, MakeSmtLeaf(coin, key, leaf_hash), depth);
-    }
-    const unsigned bit = SmtKeyBit(key, depth);
-    const auto &old_child = node->child[bit];
-    auto new_child = SmtInsertBatchAt(old_child, coin, key, leaf_hash,
-                                      depth + 1);
-    const bool child_dirty =
-        (new_child != old_child) ||
-        (new_child != nullptr && !new_child->IsLeaf() &&
-         new_child->digest == Hash{});
-    if (!child_dirty) {
-        return node;
-    }
-    if (node->digest == Hash{}) {
-        auto *mut = const_cast<SmtNode *>(node.get());
-        mut->child[bit] = std::move(new_child);
-        mut->count = (mut->child[0] ? mut->child[0]->count : 0) +
-                     (mut->child[1] ? mut->child[1]->count : 0);
-        mut->total_value =
-            SmtTotal(mut->child[0]) +
-            SmtTotal(mut->child[1]);
-        mut->min_expiration_height =
-            ChildMinExpiration(mut->child[0], mut->child[1]);
-        return node;
-    }
-    auto next = std::make_shared<SmtNode>();
-    next->child[1 - bit] = node->child[1 - bit];
-    next->child[bit] = std::move(new_child);
-    next->count = (next->child[0] ? next->child[0]->count : 0) +
-                  (next->child[1] ? next->child[1]->count : 0);
-    next->total_value = SmtTotal(next->child[0]) +
-                        SmtTotal(next->child[1]);
-    next->min_expiration_height =
-        ChildMinExpiration(next->child[0], next->child[1]);
-    return next;
-}
-
-std::shared_ptr<const SmtNode>
-SmtEraseBatchAt(const std::shared_ptr<const SmtNode> &node,
-                const Outpoint &outpoint, const Hash &key, unsigned depth) {
-    if (!node) {
-        return nullptr;
-    }
-    if (node->IsLeaf()) {
-        if (node->key != key || node->coin->outpoint != outpoint) {
-            return node;
-        }
-        return nullptr;
-    }
-    const unsigned bit = SmtKeyBit(key, depth);
-    const auto &old_child = node->child[bit];
-    auto new_child = SmtEraseBatchAt(old_child, outpoint, key, depth + 1);
-    const bool child_dirty =
-        (new_child != old_child) ||
-        (new_child != nullptr && !new_child->IsLeaf() &&
-         new_child->digest == Hash{});
-    if (!child_dirty) {
-        return node;
-    }
-    const auto &other = node->child[1 - bit];
-    const size_t new_count =
-        (new_child ? new_child->count : 0) + (other ? other->count : 0);
-    if (new_count == 0) {
-        return nullptr;
-    }
-    if (new_count == 1) {
-        return new_child ? new_child : other;
-    }
-    if (node->digest == Hash{}) {
-        auto *mut = const_cast<SmtNode *>(node.get());
-        mut->child[bit] = std::move(new_child);
-        mut->count = new_count;
-        mut->total_value =
-            SmtTotal(mut->child[0]) +
-            SmtTotal(mut->child[1]);
-        mut->min_expiration_height =
-            ChildMinExpiration(mut->child[0], mut->child[1]);
-        return node;
-    }
-    auto next = std::make_shared<SmtNode>();
-    next->child[1 - bit] = other;
-    next->child[bit] = std::move(new_child);
-    next->count = new_count;
-    next->total_value = SmtTotal(next->child[0]) +
-                        SmtTotal(next->child[1]);
-    next->min_expiration_height =
-        ChildMinExpiration(next->child[0], next->child[1]);
-    return next;
-}
-
-void FinalizeSmtBatch(const std::shared_ptr<const SmtNode> &node,
-                      unsigned depth) {
+void FinalizeSmtBatch(const std::shared_ptr<const SmtNode> &node) {
     if (!node || node->IsLeaf() || node->digest != Hash{}) {
         return;
     }
-    FinalizeSmtBatch(node->child[0], depth + 1);
-    FinalizeSmtBatch(node->child[1], depth + 1);
+    FinalizeSmtBatch(node->child[0]);
+    FinalizeSmtBatch(node->child[1]);
     auto *mut = const_cast<SmtNode *>(node.get());
-    mut->count = (mut->child[0] ? mut->child[0]->count : 0) +
-                 (mut->child[1] ? mut->child[1]->count : 0);
-    mut->total_value = SmtTotal(mut->child[0]) +
-                       SmtTotal(mut->child[1]);
-    mut->min_expiration_height =
-        ChildMinExpiration(mut->child[0], mut->child[1]);
-    mut->Refresh(depth);
+    SumSmtChildren(*mut);
+    mut->Refresh();
 }
 
+// The 16 subtrees holding the keys of each 4-bit prefix (key[0] & 0x0F). A
+// node splitting at depth 4 or deeper, or a leaf, holds keys of one prefix.
 void UnzipSmtToDepth4(const std::shared_ptr<const SmtNode> &node,
-                      unsigned depth, unsigned prefix,
                       std::array<std::shared_ptr<const SmtNode>, 16> &shards) {
     if (!node) {
         return;
     }
-    if (depth == 4) {
-        shards[prefix] = node;
+    if (node->depth >= 4) {
+        shards[node->key[0] & 0x0Fu] = node;
         return;
     }
-    if (node->IsLeaf()) {
-        const unsigned s = static_cast<unsigned>(node->key[0] & 0x0Fu);
-        shards[s] = node;
-        return;
-    }
-    UnzipSmtToDepth4(node->child[0], depth + 1, prefix, shards);
-    UnzipSmtToDepth4(node->child[1], depth + 1, prefix | (1u << depth), shards);
+    UnzipSmtToDepth4(node->child[0], shards);
+    UnzipSmtToDepth4(node->child[1], shards);
 }
 
+// Rejoin the 16 prefix subtrees. A prefix pair with one empty side passes the
+// other side up unchanged; two non-empty sides split at `depth`.
 std::shared_ptr<const SmtNode>
 ZipSmtFromDepth4(unsigned depth, unsigned prefix,
                  const std::array<std::shared_ptr<const SmtNode>, 16> &shards) {
@@ -439,23 +322,18 @@ ZipSmtFromDepth4(unsigned depth, unsigned prefix,
     }
     auto left = ZipSmtFromDepth4(depth + 1, prefix, shards);
     auto right = ZipSmtFromDepth4(depth + 1, prefix | (1u << depth), shards);
-    const size_t lc = left ? left->count : 0;
-    const size_t rc = right ? right->count : 0;
-    const size_t total = lc + rc;
-    if (total == 0) {
-        return nullptr;
+    if (!left) {
+        return right;
     }
-    if (total == 1) {
-        return left ? left : right;
+    if (!right) {
+        return left;
     }
     auto branch = std::make_shared<SmtNode>();
-    branch->count = total;
-    branch->total_value =
-        SmtTotal(left) + SmtTotal(right);
-    branch->min_expiration_height = ChildMinExpiration(left, right);
+    branch->depth = static_cast<uint16_t>(depth);
     branch->child[0] = std::move(left);
     branch->child[1] = std::move(right);
-    branch->Refresh(depth);
+    SumSmtChildren(*branch);
+    branch->Refresh();
     return branch;
 }
 
@@ -484,36 +362,36 @@ void CollectExpiredSmtAt(const std::shared_ptr<const SmtNode> &node,
 
 } // namespace
 
-void SmtNode::Refresh(unsigned depth) {
-    const bool ok = UtxoNode(depth, ChildHash(0), ChildHash(1), digest);
-    assert(ok);
-    (void)ok;
+void SmtNode::Refresh() {
+    digest = UtxoJoin(depth, key, child[0]->Subtree(), child[1]->Subtree());
 }
 
 bool SmtKeyBit(const Hash &key, unsigned depth) noexcept {
     return (key[depth / 8] >> (depth % 8)) & 1;
 }
 
-void SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin) {
+bool SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin) {
     Hash leaf_hash{};
     if (!UtxoLeaf(coin, leaf_hash)) {
-        return;
+        return false;
     }
     const Hash key = OutpointKey(coin.outpoint);
-    root = SmtInsertAt(root, coin, key, leaf_hash, 0);
+    bool rejected = false;
+    root = SmtInsertInto(root, coin, key, leaf_hash, false, &rejected);
+    return !rejected;
 }
 
 void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint) {
     const Hash key = OutpointKey(outpoint);
-    root = SmtEraseAt(root, outpoint, key, 0);
+    root = SmtEraseFrom(root, outpoint, key, false);
 }
 
-void SmtBatchUpdateParallel(
+size_t SmtBatchUpdateParallel(
     std::shared_ptr<const SmtNode> &root,
     std::span<const Outpoint> erased,
     std::span<const Coin> inserted) {
     if (erased.empty() && inserted.empty()) {
-        return;
+        return 0;
     }
 
     std::vector<Hash> erased_keys(erased.size());
@@ -553,22 +431,29 @@ void SmtBatchUpdateParallel(
     }
 
     std::array<std::shared_ptr<const SmtNode>, 16> shards{};
-    UnzipSmtToDepth4(root, 0, 0, shards);
+    UnzipSmtToDepth4(root, shards);
+    std::array<size_t, 16> shard_rejected{};
 
     ParallelFor16Shards(active_shards, [&](unsigned s) {
         auto cur = shards[s];
         for (size_t idx : shard_erased[s]) {
-            cur = SmtEraseBatchAt(cur, erased[idx], erased_keys[idx], 4);
+            cur = SmtEraseFrom(cur, erased[idx], erased_keys[idx], true);
         }
         for (size_t idx : shard_inserted[s]) {
-            cur = SmtInsertBatchAt(cur, inserted[idx], inserted_keys[idx],
-                                   inserted_leaf_hashes[idx], 4);
+            bool rejected = false;
+            cur = SmtInsertInto(cur, inserted[idx], inserted_keys[idx],
+                                inserted_leaf_hashes[idx], true, &rejected);
+            shard_rejected[s] += rejected;
         }
-        FinalizeSmtBatch(cur, 4);
+        FinalizeSmtBatch(cur);
         shards[s] = std::move(cur);
     });
 
     root = ZipSmtFromDepth4(0, 0, shards);
+    size_t left_out = 0;
+    for (size_t i = 0; i < inserted.size(); ++i) left_out += !inserted_valid[i];
+    for (size_t n : shard_rejected) left_out += n;
+    return left_out;
 }
 
 const Coin *SmtFindBorrowed(const SmtNode *root,
@@ -578,8 +463,7 @@ const Coin *SmtFindBorrowed(const SmtNode *root,
     }
     const Hash key = OutpointKey(outpoint);
     const SmtNode *curr = root;
-    unsigned depth = 0;
-    while (curr && depth < 256) {
+    while (curr) {
         if (curr->IsLeaf()) {
             if (curr->key == key && curr->coin &&
                 curr->coin->outpoint == outpoint) {
@@ -587,9 +471,7 @@ const Coin *SmtFindBorrowed(const SmtNode *root,
             }
             return nullptr;
         }
-        const unsigned bit = SmtKeyBit(key, depth);
-        curr = curr->child[bit].get();
-        ++depth;
+        curr = curr->child[SmtKeyBit(key, curr->depth)].get();
     }
     return nullptr;
 }
@@ -604,8 +486,7 @@ std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
     }
     const Hash key = OutpointKey(outpoint);
     const SmtNode *curr = pinned_root.get();
-    unsigned depth = 0;
-    while (curr && depth < 256) {
+    while (curr) {
         if (curr->IsLeaf()) {
             if (curr->key == key && curr->coin &&
                 curr->coin->outpoint == outpoint) {
@@ -613,15 +494,15 @@ std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
             }
             return nullptr;
         }
-        const unsigned bit = SmtKeyBit(key, depth);
-        curr = curr->child[bit].get();
-        ++depth;
+        curr = curr->child[SmtKeyBit(key, curr->depth)].get();
     }
     return nullptr;
 }
 
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root) {
-    return root ? root->digest : EmptyUtxoRoot();
+    if (!root) return EmptyUtxoRoot();
+    const UtxoSubtree top = root->Subtree();
+    return UtxoTopRoot(&top);
 }
 
 std::vector<Coin> SmtCollectExpired(
@@ -1018,6 +899,11 @@ uint32_t TxOverlayArena::InsertBatchParallel(
                     if (cur_ref.tx_hash == tx_hash) {
                         return node_idx;
                     }
+                    // In place is safe only because a local node was made in
+                    // this batch: local interior nodes keep a zero (dirty)
+                    // digest until finalize_local, and the tx arena never
+                    // imports clean nodes from the shared arena. Its parent is
+                    // therefore already dirty and is rehashed.
                     if (node_idx & kLocalBit) {
                         TxOverlayNode &mut = loc[node_idx & ~kLocalBit];
                         mut.tx_hash = tx_hash;
@@ -1158,6 +1044,205 @@ uint32_t TxOverlayArena::Count(uint32_t root_idx) const noexcept {
 // UtxoOverlayArena
 // ============================================================================
 
+namespace {
+constexpr uint32_t kLocalBit = 0x80000000u;
+
+UtxoOverlayNode OverlayNodeFromSmt(const std::shared_ptr<const SmtNode> &smt_node) {
+    UtxoOverlayNode node{};
+    node.digest = smt_node->digest;
+    node.count = smt_node->count;
+    node.key = smt_node->key;
+    node.depth = smt_node->depth;
+    node.base_self = smt_node;
+    node.is_leaf = smt_node->IsLeaf();
+    if (node.is_leaf && smt_node->coin) {
+        node.coin = smt_node->coin;
+    } else {
+        node.base_child[0] = smt_node->child[0];
+        node.base_child[1] = smt_node->child[1];
+    }
+    return node;
+}
+
+// Path-copying updates against a read-only arena. New nodes go to `loc`,
+// addressed with kLocalBit; a local interior node with a zero digest is dirty
+// until Finalize. Used by the parallel shard workers and for one-off roots.
+class LocalUtxoOverlay {
+public:
+    LocalUtxoOverlay(const std::vector<UtxoOverlayNode> &shared, size_t reserve)
+        : shared_(shared) {
+        loc.reserve(reserve);
+    }
+
+    std::vector<UtxoOverlayNode> loc;
+
+    const UtxoOverlayNode &Get(uint32_t idx) const {
+        return (idx & kLocalBit) ? loc[idx & ~kLocalBit] : shared_[idx];
+    }
+    Hash Digest(uint32_t idx) const {
+        return idx == UtxoOverlayArena::kNullIdx ? EmptyUtxoRoot() : Get(idx).digest;
+    }
+    UtxoSubtree Subtree(uint32_t idx) const {
+        const UtxoOverlayNode &n = Get(idx);
+        return {n.digest, n.key, n.depth};
+    }
+
+    uint32_t Insert(uint32_t node_idx, const Coin &coin, const Hash &key,
+                    const Hash &leaf_hash, bool *rejected = nullptr) {
+        if (node_idx == UtxoOverlayArena::kNullIdx) {
+            return MakeLeaf(coin, key, leaf_hash);
+        }
+        const unsigned depth = Get(node_idx).depth;
+        const unsigned split = FirstDifferentBit(key, Get(node_idx).key);
+        if (split == 256 && Get(node_idx).is_leaf) {
+            // A different outpoint at the key is rejected. A replaced coin
+            // gets a new leaf, so the parent sees its child change.
+            const UtxoOverlayNode &leaf = Get(node_idx);
+            if (!leaf.coin || leaf.coin->outpoint != coin.outpoint) {
+                if (rejected) *rejected = true;
+                return node_idx;
+            }
+            if (leaf.digest == leaf_hash) {
+                return node_idx;
+            }
+            return MakeLeaf(coin, key, leaf_hash);
+        }
+        if (split < depth) {
+            return SplitAbove(node_idx, MakeLeaf(coin, key, leaf_hash), split);
+        }
+        const unsigned bit = SmtKeyBit(key, depth);
+        const uint32_t old_child = EnsureChild(node_idx, bit);
+        const uint32_t new_child = Insert(old_child, coin, key, leaf_hash, rejected);
+        return Replace(node_idx, bit, old_child, new_child);
+    }
+
+    uint32_t Erase(uint32_t node_idx, const Outpoint &outpoint, const Hash &key) {
+        if (node_idx == UtxoOverlayArena::kNullIdx) {
+            return UtxoOverlayArena::kNullIdx;
+        }
+        const UtxoOverlayNode &cur = Get(node_idx);
+        if (cur.is_leaf) {
+            if (cur.key != key || !cur.coin || cur.coin->outpoint != outpoint) {
+                return node_idx;
+            }
+            return UtxoOverlayArena::kNullIdx;
+        }
+        if (FirstDifferentBit(key, cur.key) < cur.depth) {
+            return node_idx;
+        }
+        const unsigned bit = SmtKeyBit(key, cur.depth);
+        const uint32_t old_child = EnsureChild(node_idx, bit);
+        const uint32_t new_child = Erase(old_child, outpoint, key);
+        if (new_child == UtxoOverlayArena::kNullIdx) {
+            return EnsureChild(node_idx, 1 - bit);
+        }
+        return Replace(node_idx, bit, old_child, new_child);
+    }
+
+    void Finalize(uint32_t idx) {
+        if (idx == UtxoOverlayArena::kNullIdx || !(idx & kLocalBit)) {
+            return;
+        }
+        const uint32_t pos = idx & ~kLocalBit;
+        if (loc[pos].is_leaf || loc[pos].digest != Hash{}) {
+            return;
+        }
+        const uint32_t c0 = loc[pos].child[0];
+        const uint32_t c1 = loc[pos].child[1];
+        Finalize(c0);
+        Finalize(c1);
+        UtxoOverlayNode &n = loc[pos];
+        const UtxoSubtree left = ChildSubtree(n, 0);
+        const UtxoSubtree right = ChildSubtree(n, 1);
+        n.count = ChildCount(n, 0) + ChildCount(n, 1);
+        n.key = left.key;
+        n.digest = UtxoJoin(n.depth, n.key, left, right);
+    }
+
+private:
+    const std::vector<UtxoOverlayNode> &shared_;
+
+    uint32_t Alloc(UtxoOverlayNode n) {
+        const uint32_t idx = kLocalBit | static_cast<uint32_t>(loc.size());
+        loc.push_back(std::move(n));
+        return idx;
+    }
+    uint32_t MakeLeaf(const Coin &coin, const Hash &key, const Hash &leaf_hash) {
+        UtxoOverlayNode leaf{};
+        leaf.digest = leaf_hash;
+        leaf.count = 1;
+        leaf.key = key;
+        leaf.coin = std::make_shared<const Coin>(coin);
+        leaf.is_leaf = true;
+        return Alloc(std::move(leaf));
+    }
+    uint32_t EnsureChild(uint32_t node_idx, unsigned bit) {
+        const UtxoOverlayNode &cur = Get(node_idx);
+        if (cur.child[bit] != UtxoOverlayArena::kNullIdx) {
+            return cur.child[bit];
+        }
+        if (!cur.base_child[bit]) {
+            return UtxoOverlayArena::kNullIdx;
+        }
+        const std::shared_ptr<const SmtNode> base_ptr = cur.base_child[bit];
+        const uint32_t imported = Alloc(OverlayNodeFromSmt(base_ptr));
+        if (node_idx & kLocalBit) {
+            UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
+            mut.child[bit] = imported;
+            mut.base_child[bit].reset();
+        }
+        return imported;
+    }
+    UtxoSubtree ChildSubtree(const UtxoOverlayNode &n, unsigned bit) const {
+        if (n.child[bit] != UtxoOverlayArena::kNullIdx) return Subtree(n.child[bit]);
+        return n.base_child[bit]->Subtree();
+    }
+    uint64_t ChildCount(const UtxoOverlayNode &n, unsigned bit) const {
+        if (n.child[bit] != UtxoOverlayArena::kNullIdx) return Get(n.child[bit]).count;
+        return n.base_child[bit] ? n.base_child[bit]->count : 0;
+    }
+    uint32_t SplitAbove(uint32_t existing_idx, uint32_t added_idx, unsigned split) {
+        UtxoOverlayNode branch{};
+        branch.depth = static_cast<uint16_t>(split);
+        branch.key = Get(added_idx).key;
+        const unsigned added_bit = SmtKeyBit(branch.key, split);
+        branch.child[added_bit] = added_idx;
+        branch.child[1 - added_bit] = existing_idx;
+        branch.count = Get(existing_idx).count + 1;
+        return Alloc(std::move(branch));
+    }
+    // `node_idx` with child `bit` changed from old_child to new_child (both
+    // non-null): updated in place when local, else copied.
+    uint32_t Replace(uint32_t node_idx, unsigned bit, uint32_t old_child, uint32_t new_child) {
+        const bool child_dirty =
+            new_child != old_child ||
+            ((new_child & kLocalBit) && loc[new_child & ~kLocalBit].digest == Hash{});
+        if (!child_dirty) {
+            return node_idx;
+        }
+        if (node_idx & kLocalBit) {
+            UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
+            mut.child[bit] = new_child;
+            mut.base_child[bit].reset();
+            mut.base_self.reset();
+            mut.count = ChildCount(mut, 0) + ChildCount(mut, 1);
+            mut.digest = Hash{};
+            return node_idx;
+        }
+        const UtxoOverlayNode &src = Get(node_idx);
+        UtxoOverlayNode copy{};
+        copy.depth = src.depth;
+        copy.key = src.key;
+        copy.child = src.child;
+        copy.base_child[1 - bit] = src.base_child[1 - bit];
+        copy.child[bit] = new_child;
+        copy.is_leaf = false;
+        copy.count = ChildCount(copy, 0) + ChildCount(copy, 1);
+        return Alloc(std::move(copy));
+    }
+};
+} // namespace
+
 UtxoOverlayArena::UtxoOverlayArena() {
     Reset(nullptr);
 }
@@ -1196,19 +1281,7 @@ UtxoOverlayArena::ImportSmtNode(const std::shared_ptr<const SmtNode> &smt_node) 
     if (!smt_node) {
         return kNullIdx;
     }
-    UtxoOverlayNode node{};
-    node.digest = smt_node->digest;
-    node.count = static_cast<uint32_t>(smt_node->count);
-    node.base_self = smt_node;
-    node.key = smt_node->key;
-    node.is_leaf = smt_node->IsLeaf();
-    if (node.is_leaf && smt_node->coin) {
-        node.coin = smt_node->coin;
-    } else {
-        node.base_child[0] = smt_node->child[0];
-        node.base_child[1] = smt_node->child[1];
-    }
-    return AllocNode(node);
+    return AllocNode(OverlayNodeFromSmt(smt_node));
 }
 
 std::shared_ptr<const SmtNode>
@@ -1223,12 +1296,13 @@ UtxoOverlayArena::ExportSmtNode(uint32_t node_idx) const {
     auto smt = std::make_shared<SmtNode>();
     smt->digest = n.digest;
     smt->count = n.count;
+    smt->key = n.key;
+    smt->depth = n.depth;
     if (n.is_leaf) {
         smt->total_value = n.coin ? NativeValue(*n.coin) : SmtValue{0};
         smt->min_expiration_height =
             n.coin ? ClampExpirationHeight32(ComputeUtxoExpirationHeight(*n.coin))
                    : UINT32_MAX;
-        smt->key = n.key;
         smt->coin = n.coin;
         return smt;
     }
@@ -1236,8 +1310,7 @@ UtxoOverlayArena::ExportSmtNode(uint32_t node_idx) const {
         (n.child[0] != kNullIdx) ? ExportSmtNode(n.child[0]) : n.base_child[0];
     smt->child[1] =
         (n.child[1] != kNullIdx) ? ExportSmtNode(n.child[1]) : n.base_child[1];
-    smt->total_value = SmtTotal(smt->child[0]) +
-                       SmtTotal(smt->child[1]);
+    smt->total_value = SmtTotal(smt->child[0]) + SmtTotal(smt->child[1]);
     smt->min_expiration_height = ChildMinExpiration(smt->child[0], smt->child[1]);
     return smt;
 }
@@ -1258,71 +1331,71 @@ uint32_t UtxoOverlayArena::MakeLeaf(const Coin &coin, const Hash &key,
     return AllocNode(leaf);
 }
 
-Hash UtxoOverlayArena::ChildHash(const UtxoOverlayNode &node,
-                                 unsigned bit) const {
+UtxoSubtree UtxoOverlayArena::ChildSubtree(const UtxoOverlayNode &node,
+                                           unsigned bit) const {
     if (node.child[bit] != kNullIdx) {
-        return nodes_[node.child[bit]].digest;
+        const UtxoOverlayNode &c = nodes_[node.child[bit]];
+        return {c.digest, c.key, c.depth};
     }
-    if (node.base_child[bit]) {
-        return node.base_child[bit]->digest;
-    }
-    return EmptyUtxoRoot();
+    return node.base_child[bit]->Subtree();
 }
 
-uint32_t UtxoOverlayArena::ChildCount(const UtxoOverlayNode &node,
+uint64_t UtxoOverlayArena::ChildCount(const UtxoOverlayNode &node,
                                       unsigned bit) const {
     if (node.child[bit] != kNullIdx) {
         return nodes_[node.child[bit]].count;
     }
     if (node.base_child[bit]) {
-        return static_cast<uint32_t>(node.base_child[bit]->count);
+        return node.base_child[bit]->count;
     }
     return 0;
 }
 
-void UtxoOverlayArena::RefreshNode(uint32_t idx, unsigned depth) const {
-    const Hash lh = ChildHash(nodes_[idx], 0);
-    const Hash rh = ChildHash(nodes_[idx], 1);
-    const bool ok = UtxoNode(depth, lh, rh, nodes_[idx].digest);
-    assert(ok);
-    (void)ok;
-    nodes_[idx].digest_dirty = false;
+void UtxoOverlayArena::RefreshNode(uint32_t idx) const {
+    UtxoOverlayNode &n = nodes_[idx];
+    const UtxoSubtree left = ChildSubtree(n, 0);
+    const UtxoSubtree right = ChildSubtree(n, 1);
+    n.key = left.key;
+    n.digest = UtxoJoin(n.depth, n.key, left, right);
+    n.digest_dirty = false;
 }
 
-void UtxoOverlayArena::EnsureDigest(uint32_t idx, unsigned depth) const {
+void UtxoOverlayArena::EnsureDigest(uint32_t idx, bool top) const {
     if (idx == kNullIdx || nodes_[idx].is_leaf || !nodes_[idx].digest_dirty) {
         return;
     }
-    if (depth == 0 && (nodes_[idx].count >= 64 || nodes_.size() >= 64)) {
+    if (top && (nodes_[idx].count >= 64 || nodes_.size() >= 64)) {
+        // Hash the dirty subtrees of the 16 4-bit key prefixes in parallel.
         std::array<uint32_t, 16> shard_roots{};
         shard_roots.fill(kNullIdx);
         std::array<bool, 16> active{};
         unsigned active_count = 0;
-        auto collect = [&](auto &self, uint32_t n_idx, unsigned d, unsigned prefix) -> void {
+        auto collect = [&](auto &self, uint32_t n_idx) -> void {
             if (n_idx == kNullIdx || nodes_[n_idx].is_leaf || !nodes_[n_idx].digest_dirty) {
                 return;
             }
-            if (d == 4) {
-                shard_roots[prefix] = n_idx;
-                active[prefix] = true;
+            if (nodes_[n_idx].depth >= 4) {
+                const unsigned s = nodes_[n_idx].key[0] & 0x0Fu;
+                shard_roots[s] = n_idx;
+                active[s] = true;
                 ++active_count;
                 return;
             }
-            self(self, nodes_[n_idx].child[0], d + 1, prefix);
-            self(self, nodes_[n_idx].child[1], d + 1, prefix | (1u << d));
+            self(self, nodes_[n_idx].child[0]);
+            self(self, nodes_[n_idx].child[1]);
         };
-        collect(collect, idx, 0, 0);
+        collect(collect, idx);
         if (active_count >= 2) {
             ParallelFor16Shards(active, [&](unsigned s) {
-                EnsureDigest(shard_roots[s], 4);
+                EnsureDigest(shard_roots[s], false);
             });
         }
     }
     const uint32_t c0 = nodes_[idx].child[0];
     const uint32_t c1 = nodes_[idx].child[1];
-    EnsureDigest(c0, depth + 1);
-    EnsureDigest(c1, depth + 1);
-    RefreshNode(idx, depth);
+    EnsureDigest(c0, false);
+    EnsureDigest(c1, false);
+    RefreshNode(idx);
 }
 
 uint32_t UtxoOverlayArena::EnsureChildLoaded(uint32_t node_idx, unsigned bit) {
@@ -1339,57 +1412,46 @@ uint32_t UtxoOverlayArena::EnsureChildLoaded(uint32_t node_idx, unsigned bit) {
     return imported;
 }
 
-uint32_t UtxoOverlayArena::JoinLeaves(uint32_t existing_idx, uint32_t added_idx,
-                                      unsigned depth) {
-    const Hash existing_key = nodes_[existing_idx].key;
-    const Hash added_key = nodes_[added_idx].key;
-    unsigned split = depth;
-    while (split < 256 &&
-           SmtKeyBit(existing_key, split) == SmtKeyBit(added_key, split)) {
-        ++split;
-    }
+uint32_t UtxoOverlayArena::SplitAbove(uint32_t existing_idx, uint32_t added_idx,
+                                      unsigned split) {
     UtxoOverlayNode branch{};
-    branch.count = 2;
+    branch.depth = static_cast<uint16_t>(split);
+    branch.key = nodes_[added_idx].key;
+    branch.count = nodes_[existing_idx].count + 1;
     branch.is_leaf = false;
     branch.digest_dirty = true;
-    const unsigned old_bit = SmtKeyBit(existing_key, split);
-    branch.child[old_bit] = existing_idx;
-    branch.child[1 - old_bit] = added_idx;
-    uint32_t subtree_idx = AllocNode(branch);
-
-    for (unsigned d = split; d-- > depth;) {
-        UtxoOverlayNode parent{};
-        parent.count = 2;
-        parent.is_leaf = false;
-        parent.digest_dirty = true;
-        parent.child[SmtKeyBit(existing_key, d)] = subtree_idx;
-        subtree_idx = AllocNode(parent);
-    }
-    return subtree_idx;
+    const unsigned added_bit = SmtKeyBit(branch.key, split);
+    branch.child[added_bit] = added_idx;
+    branch.child[1 - added_bit] = existing_idx;
+    return AllocNode(branch);
 }
 
 uint32_t UtxoOverlayArena::InsertAt(uint32_t node_idx, const Coin &coin,
                                     const Hash &key, const Hash &leaf_hash,
-                                    unsigned depth) {
+                                    bool *rejected) {
     if (node_idx == kNullIdx) {
         return MakeLeaf(coin, key, leaf_hash);
     }
-    if (nodes_[node_idx].is_leaf) {
-        if (nodes_[node_idx].key == key) {
-            if (nodes_[node_idx].digest == leaf_hash) {
-                return node_idx;
-            }
-            return MakeLeaf(coin, key, leaf_hash);
+    const unsigned split = FirstDifferentBit(key, nodes_[node_idx].key);
+    if (split == 256 && nodes_[node_idx].is_leaf) {
+        // A different outpoint at the key is rejected.
+        if (!nodes_[node_idx].coin || nodes_[node_idx].coin->outpoint != coin.outpoint) {
+            if (rejected) *rejected = true;
+            return node_idx;
         }
-        const uint32_t added_idx = MakeLeaf(coin, key, leaf_hash);
-        return JoinLeaves(node_idx, added_idx, depth);
+        if (nodes_[node_idx].digest == leaf_hash) {
+            return node_idx;
+        }
+        return MakeLeaf(coin, key, leaf_hash);
     }
-    const unsigned bit = SmtKeyBit(key, depth);
+    if (split < nodes_[node_idx].depth) {
+        const uint32_t added_idx = MakeLeaf(coin, key, leaf_hash);
+        return SplitAbove(node_idx, added_idx, split);
+    }
+    const unsigned bit = SmtKeyBit(key, nodes_[node_idx].depth);
     const uint32_t old_child = EnsureChildLoaded(node_idx, bit);
-    const uint32_t new_child = InsertAt(old_child, coin, key, leaf_hash,
-                                        depth + 1);
-    if (new_child == old_child &&
-        (new_child == kNullIdx || !nodes_[new_child].digest_dirty)) {
+    const uint32_t new_child = InsertAt(old_child, coin, key, leaf_hash, rejected);
+    if (new_child == old_child && !nodes_[new_child].digest_dirty) {
         return node_idx;
     }
     nodes_[node_idx].child[bit] = new_child;
@@ -1402,7 +1464,7 @@ uint32_t UtxoOverlayArena::InsertAt(uint32_t node_idx, const Coin &coin,
 }
 
 uint32_t UtxoOverlayArena::EraseAt(uint32_t node_idx, const Outpoint &outpoint,
-                                   const Hash &key, unsigned depth) {
+                                   const Hash &key) {
     if (node_idx == kNullIdx) {
         return kNullIdx;
     }
@@ -1413,44 +1475,42 @@ uint32_t UtxoOverlayArena::EraseAt(uint32_t node_idx, const Outpoint &outpoint,
         }
         return kNullIdx;
     }
-    const unsigned bit = SmtKeyBit(key, depth);
+    if (FirstDifferentBit(key, nodes_[node_idx].key) < nodes_[node_idx].depth) {
+        return node_idx;
+    }
+    const unsigned bit = SmtKeyBit(key, nodes_[node_idx].depth);
     const uint32_t old_child = EnsureChildLoaded(node_idx, bit);
-    const uint32_t new_child = EraseAt(old_child, outpoint, key, depth + 1);
-    if (new_child == old_child &&
-        (new_child == kNullIdx || !nodes_[new_child].digest_dirty)) {
+    const uint32_t new_child = EraseAt(old_child, outpoint, key);
+    if (new_child == kNullIdx) {
+        // A node left with one child is replaced by that child, unchanged.
+        return EnsureChildLoaded(node_idx, 1 - bit);
+    }
+    if (new_child == old_child && !nodes_[new_child].digest_dirty) {
         return node_idx;
     }
     nodes_[node_idx].child[bit] = new_child;
     nodes_[node_idx].base_child[bit].reset();
     nodes_[node_idx].base_self.reset();
-    const uint32_t new_count =
+    nodes_[node_idx].count =
         ChildCount(nodes_[node_idx], 0) + ChildCount(nodes_[node_idx], 1);
-    if (new_count == 0) {
-        return kNullIdx;
-    }
-    if (new_count == 1) {
-        if (new_child != kNullIdx) {
-            return new_child;
-        }
-        return EnsureChildLoaded(node_idx, 1 - bit);
-    }
-    nodes_[node_idx].count = new_count;
     nodes_[node_idx].digest_dirty = true;
     return node_idx;
 }
 
-void UtxoOverlayArena::InsertCoin(const Coin &coin) {
+bool UtxoOverlayArena::InsertCoin(const Coin &coin) {
     Hash leaf_hash{};
     if (!UtxoLeaf(coin, leaf_hash)) {
-        return;
+        return false;
     }
     if (nodes_.capacity() < nodes_.size() + 32) {
         nodes_.reserve(std::max<size_t>(nodes_.capacity() * 2, 1024));
     }
     const Hash key = OutpointKey(coin.outpoint);
-    root_idx_ = InsertAt(root_idx_, coin, key, leaf_hash, 0);
+    bool rejected = false;
+    root_idx_ = InsertAt(root_idx_, coin, key, leaf_hash, &rejected);
     // [Optimization — Rolls into Patch 020]: Defer SmtNode export until GetSmtRoot()
     smt_root_dirty_ = true;
+    return !rejected;
 }
 
 void UtxoOverlayArena::EraseOutpoint(const Outpoint &outpoint) {
@@ -1458,18 +1518,18 @@ void UtxoOverlayArena::EraseOutpoint(const Outpoint &outpoint) {
         nodes_.reserve(std::max<size_t>(nodes_.capacity() * 2, 1024));
     }
     const Hash key = OutpointKey(outpoint);
-    root_idx_ = EraseAt(root_idx_, outpoint, key, 0);
+    root_idx_ = EraseAt(root_idx_, outpoint, key);
     // [Optimization — Rolls into Patch 020]: Defer SmtNode export until GetSmtRoot()
     smt_root_dirty_ = true;
 }
 
-void UtxoOverlayArena::BatchUpdateParallel(
+size_t UtxoOverlayArena::BatchUpdateParallel(
     std::span<const Outpoint> erased,
     std::span<const Coin> inserted) {
     if (erased.empty() && inserted.empty()) {
-        return;
+        return 0;
     }
-    EnsureDigest(root_idx_, 0);
+    EnsureDigest(root_idx_, true);
     const size_t needed = nodes_.size() + (erased.size() + inserted.size()) * 4 + 64;
     if (nodes_.capacity() < needed) {
         nodes_.reserve(std::max<size_t>(nodes_.capacity() * 2, needed));
@@ -1511,326 +1571,63 @@ void UtxoOverlayArena::BatchUpdateParallel(
         active_shards[s] = true;
     }
 
+    // The subtrees holding each 4-bit key prefix: a node splitting at depth 4
+    // or deeper, or a leaf.
     std::array<uint32_t, 16> shard_roots{};
     shard_roots.fill(kNullIdx);
-    auto unzip_utxo = [&](auto &self, uint32_t node_idx, unsigned depth,
-                          unsigned prefix) -> void {
+    auto unzip_utxo = [&](auto &self, uint32_t node_idx) -> void {
         if (node_idx == kNullIdx) {
             return;
         }
-        if (depth == 4) {
-            shard_roots[prefix] = node_idx;
-            return;
-        }
-        if (nodes_[node_idx].is_leaf) {
-            const unsigned s =
-                static_cast<unsigned>(nodes_[node_idx].key[0] & 0x0Fu);
-            shard_roots[s] = node_idx;
+        if (nodes_[node_idx].depth >= 4) {
+            shard_roots[nodes_[node_idx].key[0] & 0x0Fu] = node_idx;
             return;
         }
         const uint32_t c0 = EnsureChildLoaded(node_idx, 0);
         const uint32_t c1 = EnsureChildLoaded(node_idx, 1);
-        self(self, c0, depth + 1, prefix);
-        self(self, c1, depth + 1, prefix | (1u << depth));
+        self(self, c0);
+        self(self, c1);
     };
-    unzip_utxo(unzip_utxo, root_idx_, 0, 0);
+    unzip_utxo(unzip_utxo, root_idx_);
 
-    constexpr uint32_t kLocalBit = 0x80000000u;
-    std::array<std::vector<UtxoOverlayNode>, 16> local_nodes;
+    std::vector<std::unique_ptr<LocalUtxoOverlay>> local(16);
+    for (unsigned s = 0; s < 16; ++s) {
+        local[s] = std::make_unique<LocalUtxoOverlay>(
+            nodes_, active_shards[s] ? (shard_erased[s].size() + shard_inserted[s].size()) * 3 : 0);
+    }
 
+    std::array<size_t, 16> shard_rejected{};
     ParallelFor16Shards(active_shards, [&](unsigned s) {
-        auto &loc = local_nodes[s];
-        loc.reserve((shard_erased[s].size() + shard_inserted[s].size()) * 3);
-
-        auto get_node = [&](uint32_t idx) -> const UtxoOverlayNode & {
-            return (idx & kLocalBit) ? loc[idx & ~kLocalBit] : nodes_[idx];
-        };
-        auto alloc_local = [&](const UtxoOverlayNode &n) -> uint32_t {
-            const uint32_t idx = kLocalBit | static_cast<uint32_t>(loc.size());
-            loc.push_back(n);
-            return idx;
-        };
-        auto import_smt_local =
-            [&](const std::shared_ptr<const SmtNode> &smt_node) -> uint32_t {
-            if (!smt_node) {
-                return kNullIdx;
-            }
-            UtxoOverlayNode node{};
-            node.digest = smt_node->digest;
-            node.count = static_cast<uint32_t>(smt_node->count);
-            node.key = smt_node->key;
-            node.base_self = smt_node;
-            node.is_leaf = smt_node->IsLeaf();
-            if (node.is_leaf && smt_node->coin) {
-                node.coin = smt_node->coin;
-            } else {
-                node.base_child[0] = smt_node->child[0];
-                node.base_child[1] = smt_node->child[1];
-            }
-            return alloc_local(node);
-        };
-        auto ensure_child_local = [&](uint32_t node_idx,
-                                      unsigned bit) -> uint32_t {
-            const UtxoOverlayNode &cur_ref = get_node(node_idx);
-            if (cur_ref.child[bit] != kNullIdx) {
-                return cur_ref.child[bit];
-            }
-            if (!cur_ref.base_child[bit]) {
-                return kNullIdx;
-            }
-            const std::shared_ptr<const SmtNode> base_ptr =
-                cur_ref.base_child[bit];
-            const uint32_t imported = import_smt_local(base_ptr);
-            if (node_idx & kLocalBit) {
-                UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-                mut.child[bit] = imported;
-                mut.base_child[bit].reset();
-            }
-            return imported;
-        };
-        auto child_hash_local = [&](const UtxoOverlayNode &node,
-                                    unsigned bit) -> Hash {
-            if (node.child[bit] != kNullIdx) {
-                return get_node(node.child[bit]).digest;
-            }
-            if (node.base_child[bit]) {
-                return node.base_child[bit]->digest;
-            }
-            return EmptyUtxoRoot();
-        };
-        auto child_count_local = [&](const UtxoOverlayNode &node,
-                                     unsigned bit) -> uint32_t {
-            if (node.child[bit] != kNullIdx) {
-                return get_node(node.child[bit]).count;
-            }
-            if (node.base_child[bit]) {
-                return static_cast<uint32_t>(node.base_child[bit]->count);
-            }
-            return 0;
-        };
-        auto refresh_local = [&](uint32_t local_idx, unsigned depth) {
-            UtxoOverlayNode &target = loc[local_idx & ~kLocalBit];
-            const Hash lh = child_hash_local(target, 0);
-            const Hash rh = child_hash_local(target, 1);
-            const bool ok = UtxoNode(depth, lh, rh, target.digest);
-            assert(ok);
-            (void)ok;
-        };
-        auto make_leaf_local =
-            [&](const Coin &coin, const Hash &key, const Hash &leaf_hash) -> uint32_t {
-            UtxoOverlayNode leaf{};
-            leaf.digest = leaf_hash;
-            leaf.count = 1;
-            leaf.key = key;
-            leaf.coin = std::make_shared<const Coin>(coin);
-            leaf.is_leaf = true;
-            return alloc_local(leaf);
-        };
-        auto join_leaves_local = [&](uint32_t existing_idx, uint32_t added_idx,
-                                     unsigned depth) -> uint32_t {
-            const Hash existing_key = get_node(existing_idx).key;
-            const Hash added_key = get_node(added_idx).key;
-            unsigned split = depth;
-            while (split < 256 &&
-                   SmtKeyBit(existing_key, split) ==
-                       SmtKeyBit(added_key, split)) {
-                ++split;
-            }
-            UtxoOverlayNode branch{};
-            branch.count = 2;
-            branch.is_leaf = false;
-            const unsigned old_bit = SmtKeyBit(existing_key, split);
-            branch.child[old_bit] = existing_idx;
-            branch.child[1 - old_bit] = added_idx;
-            uint32_t subtree_idx = alloc_local(branch);
-
-            for (unsigned d = split; d-- > depth;) {
-                UtxoOverlayNode parent{};
-                parent.count = 2;
-                parent.is_leaf = false;
-                parent.child[SmtKeyBit(existing_key, d)] = subtree_idx;
-                subtree_idx = alloc_local(parent);
-            }
-            return subtree_idx;
-        };
-        auto insert_at_local =
-            [&](auto &self, uint32_t node_idx, const Coin &coin,
-                const Hash &key, const Hash &leaf_hash,
-                unsigned depth) -> uint32_t {
-            if (node_idx == kNullIdx) {
-                return make_leaf_local(coin, key, leaf_hash);
-            }
-            const UtxoOverlayNode &cur_ref = get_node(node_idx);
-            if (cur_ref.is_leaf) {
-                if (cur_ref.key == key) {
-                    if (cur_ref.digest == leaf_hash) {
-                        return node_idx;
-                    }
-                    if (node_idx & kLocalBit) {
-                        UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-                        mut.digest = leaf_hash;
-                        mut.coin = std::make_shared<const Coin>(coin);
-                        mut.base_self.reset();
-                        return node_idx;
-                    }
-                    return make_leaf_local(coin, key, leaf_hash);
-                }
-                const uint32_t added_idx =
-                    make_leaf_local(coin, key, leaf_hash);
-                return join_leaves_local(node_idx, added_idx, depth);
-            }
-            if (depth >= 256) {
-                return node_idx;
-            }
-            const unsigned bit = SmtKeyBit(key, depth);
-            const uint32_t old_child = ensure_child_local(node_idx, bit);
-            const uint32_t new_child =
-                self(self, old_child, coin, key, leaf_hash, depth + 1);
-            const bool child_dirty =
-                (new_child != old_child) ||
-                (new_child != kNullIdx && (new_child & kLocalBit) &&
-                 loc[new_child & ~kLocalBit].digest == Hash{});
-            if (!child_dirty) {
-                return node_idx;
-            }
-            if (node_idx & kLocalBit) {
-                UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-                mut.child[bit] = new_child;
-                mut.base_child[bit].reset();
-                mut.base_self.reset();
-                mut.count =
-                    child_count_local(mut, 0) + child_count_local(mut, 1);
-                mut.digest = Hash{};
-                return node_idx;
-            }
-            const UtxoOverlayNode &src = get_node(node_idx);
-            UtxoOverlayNode copy{};
-            copy.child[0] = src.child[0];
-            copy.child[1] = src.child[1];
-            copy.base_child[1 - bit] = src.base_child[1 - bit];
-            copy.child[bit] = new_child;
-            copy.is_leaf = false;
-            copy.count =
-                child_count_local(copy, 0) + child_count_local(copy, 1);
-            return alloc_local(copy);
-        };
-        auto erase_at_local = [&](auto &self, uint32_t node_idx,
-                                  const Outpoint &outpoint, const Hash &key,
-                                  unsigned depth) -> uint32_t {
-            if (node_idx == kNullIdx) {
-                return kNullIdx;
-            }
-            const UtxoOverlayNode &cur_ref = get_node(node_idx);
-            if (cur_ref.is_leaf) {
-                if (cur_ref.key != key || !cur_ref.coin ||
-                    cur_ref.coin->outpoint != outpoint) {
-                    return node_idx;
-                }
-                return kNullIdx;
-            }
-            if (depth >= 256) {
-                return node_idx;
-            }
-            const unsigned bit = SmtKeyBit(key, depth);
-            const uint32_t old_child = ensure_child_local(node_idx, bit);
-            const uint32_t new_child =
-                self(self, old_child, outpoint, key, depth + 1);
-            const bool child_dirty =
-                (new_child != old_child) ||
-                (new_child != kNullIdx && (new_child & kLocalBit) &&
-                 loc[new_child & ~kLocalBit].digest == Hash{});
-            if (!child_dirty) {
-                return node_idx;
-            }
-            if (node_idx & kLocalBit) {
-                UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-                mut.child[bit] = new_child;
-                mut.base_child[bit].reset();
-                mut.base_self.reset();
-                const uint32_t new_count =
-                    child_count_local(mut, 0) + child_count_local(mut, 1);
-                if (new_count == 0) {
-                    return kNullIdx;
-                }
-                if (new_count == 1) {
-                    if (new_child != kNullIdx) {
-                        return new_child;
-                    }
-                    return ensure_child_local(node_idx, 1 - bit);
-                }
-                mut.count = new_count;
-                mut.digest = Hash{};
-                return node_idx;
-            }
-            const UtxoOverlayNode &src = get_node(node_idx);
-            UtxoOverlayNode copy{};
-            copy.child[0] = src.child[0];
-            copy.child[1] = src.child[1];
-            copy.base_child[1 - bit] = src.base_child[1 - bit];
-            copy.child[bit] = new_child;
-            copy.is_leaf = false;
-            const uint32_t new_count =
-                child_count_local(copy, 0) + child_count_local(copy, 1);
-            if (new_count == 0) {
-                return kNullIdx;
-            }
-            if (new_count == 1) {
-                if (new_child != kNullIdx) {
-                    return new_child;
-                }
-                return ensure_child_local(node_idx, 1 - bit);
-            }
-            copy.count = new_count;
-            return alloc_local(copy);
-        };
-        auto finalize_local = [&](auto &self, uint32_t idx,
-                                  unsigned depth) -> void {
-            if (idx == kNullIdx || !(idx & kLocalBit)) {
-                return;
-            }
-            const uint32_t local_pos = idx & ~kLocalBit;
-            if (loc[local_pos].is_leaf || loc[local_pos].digest != Hash{}) {
-                return;
-            }
-            const uint32_t c0 = loc[local_pos].child[0];
-            const uint32_t c1 = loc[local_pos].child[1];
-            self(self, c0, depth + 1);
-            self(self, c1, depth + 1);
-            loc[local_pos].count =
-                child_count_local(loc[local_pos], 0) +
-                child_count_local(loc[local_pos], 1);
-            refresh_local(idx, depth);
-        };
-
+        LocalUtxoOverlay &overlay = *local[s];
         uint32_t cur_root = shard_roots[s];
         for (size_t idx : shard_erased[s]) {
-            cur_root = erase_at_local(erase_at_local, cur_root, erased[idx],
-                                      erased_keys[idx], 4);
+            cur_root = overlay.Erase(cur_root, erased[idx], erased_keys[idx]);
         }
         for (size_t idx : shard_inserted[s]) {
-            cur_root = insert_at_local(insert_at_local, cur_root,
-                                       inserted[idx], inserted_keys[idx],
-                                       inserted_leaf_hashes[idx], 4);
+            bool rejected = false;
+            cur_root = overlay.Insert(cur_root, inserted[idx], inserted_keys[idx],
+                                      inserted_leaf_hashes[idx], &rejected);
+            shard_rejected[s] += rejected;
         }
-        finalize_local(finalize_local, cur_root, 4);
+        overlay.Finalize(cur_root);
         shard_roots[s] = cur_root;
     });
 
     size_t total_new_nodes = 16;
     for (unsigned s = 0; s < 16; ++s) {
-        total_new_nodes += local_nodes[s].size();
+        total_new_nodes += local[s]->loc.size();
     }
     ReserveAmortized(nodes_, total_new_nodes);
 
     for (unsigned s = 0; s < 16; ++s) {
-        if (local_nodes[s].empty()) {
+        if (local[s]->loc.empty()) {
             continue;
         }
         const uint32_t base = static_cast<uint32_t>(nodes_.size());
         auto remap = [base](uint32_t idx) -> uint32_t {
             return (idx & kLocalBit) ? (base + (idx & ~kLocalBit)) : idx;
         };
-        for (UtxoOverlayNode &n : local_nodes[s]) {
+        for (UtxoOverlayNode &n : local[s]->loc) {
             n.child[0] = remap(n.child[0]);
             n.child[1] = remap(n.child[1]);
             nodes_.push_back(std::move(n));
@@ -1838,6 +1635,7 @@ void UtxoOverlayArena::BatchUpdateParallel(
         shard_roots[s] = remap(shard_roots[s]);
     }
 
+    // Rejoin: one empty side passes the other up; two sides split at depth.
     auto zip_utxo = [&](auto &self, unsigned depth,
                         unsigned prefix) -> uint32_t {
         if (depth == 4) {
@@ -1845,27 +1643,29 @@ void UtxoOverlayArena::BatchUpdateParallel(
         }
         const uint32_t left = self(self, depth + 1, prefix);
         const uint32_t right = self(self, depth + 1, prefix | (1u << depth));
-        const uint32_t lc = left != kNullIdx ? nodes_[left].count : 0;
-        const uint32_t rc = right != kNullIdx ? nodes_[right].count : 0;
-        const uint32_t total = lc + rc;
-        if (total == 0) {
-            return kNullIdx;
+        if (left == kNullIdx) {
+            return right;
         }
-        if (total == 1) {
-            return left != kNullIdx ? left : right;
+        if (right == kNullIdx) {
+            return left;
         }
         UtxoOverlayNode branch{};
-        branch.count = total;
+        branch.depth = static_cast<uint16_t>(depth);
+        branch.count = nodes_[left].count + nodes_[right].count;
         branch.child[0] = left;
         branch.child[1] = right;
         branch.is_leaf = false;
         const uint32_t idx = AllocNode(branch);
-        RefreshNode(idx, depth);
+        RefreshNode(idx);
         return idx;
     };
 
     root_idx_ = zip_utxo(zip_utxo, 0, 0);
     smt_root_dirty_ = true;
+    size_t left_out = 0;
+    for (size_t i = 0; i < inserted.size(); ++i) left_out += !inserted_valid[i];
+    for (size_t n : shard_rejected) left_out += n;
+    return left_out;
 }
 
 const std::shared_ptr<const SmtNode> &UtxoOverlayArena::GetSmtRoot() const {
@@ -1879,7 +1679,7 @@ const std::shared_ptr<const SmtNode> &UtxoOverlayArena::GetSmtRoot() const {
             smt_root_dirty_ = false;
             return current_smt_root_;
         }
-        EnsureDigest(root_idx_, 0);
+        EnsureDigest(root_idx_, true);
         if (root_idx_ != kNullIdx && !nodes_[root_idx_].is_leaf &&
             (nodes_[root_idx_].count >= 64 || nodes_.size() >= 64)) {
             std::array<uint32_t, 16> shard_idx{};
@@ -1887,47 +1687,30 @@ const std::shared_ptr<const SmtNode> &UtxoOverlayArena::GetSmtRoot() const {
             std::array<std::shared_ptr<const SmtNode>, 16> shard_base{};
             std::array<bool, 16> active{};
             auto collect = [&](auto &self, uint32_t n_idx,
-                               const std::shared_ptr<const SmtNode> &b_ptr,
-                               unsigned d, unsigned prefix) -> void {
-                if (d == 4) {
-                    if (n_idx != kNullIdx) {
-                        shard_idx[prefix] = n_idx;
-                        active[prefix] = true;
-                    } else {
-                        shard_base[prefix] = b_ptr;
-                    }
-                    return;
-                }
+                               const std::shared_ptr<const SmtNode> &b_ptr) -> void {
                 if (n_idx == kNullIdx) {
                     if (!b_ptr) {
                         return;
                     }
-                    if (b_ptr->IsLeaf()) {
-                        const unsigned s =
-                            static_cast<unsigned>(b_ptr->key[0] & 0x0Fu);
-                        shard_base[s] = b_ptr;
+                    if (b_ptr->depth >= 4) {
+                        shard_base[b_ptr->key[0] & 0x0Fu] = b_ptr;
                         return;
                     }
-                    self(self, kNullIdx, b_ptr->child[0], d + 1, prefix);
-                    self(self, kNullIdx, b_ptr->child[1], d + 1,
-                         prefix | (1u << d));
+                    self(self, kNullIdx, b_ptr->child[0]);
+                    self(self, kNullIdx, b_ptr->child[1]);
                     return;
                 }
                 const UtxoOverlayNode &n = nodes_[n_idx];
-                if (n.is_leaf) {
-                    const unsigned s = static_cast<unsigned>(n.key[0] & 0x0Fu);
+                if (n.depth >= 4) {
+                    const unsigned s = n.key[0] & 0x0Fu;
                     shard_idx[s] = n_idx;
                     active[s] = true;
                     return;
                 }
-                self(self, n.child[0],
-                     n.child[0] == kNullIdx ? n.base_child[0] : nullptr, d + 1,
-                     prefix);
-                self(self, n.child[1],
-                     n.child[1] == kNullIdx ? n.base_child[1] : nullptr, d + 1,
-                     prefix | (1u << d));
+                self(self, n.child[0], n.child[0] == kNullIdx ? n.base_child[0] : nullptr);
+                self(self, n.child[1], n.child[1] == kNullIdx ? n.base_child[1] : nullptr);
             };
-            collect(collect, root_idx_, nullptr, 0, 0);
+            collect(collect, root_idx_, nullptr);
             ParallelFor16Shards(active, [&](unsigned s) {
                 shard_base[s] = ExportSmtNode(shard_idx[s]);
             });
@@ -1944,198 +1727,19 @@ Hash UtxoOverlayArena::RootDigest() const {
     if (root_idx_ == kNullIdx) {
         return EmptyUtxoRoot();
     }
-    EnsureDigest(root_idx_, 0);
-    return nodes_[root_idx_].digest;
+    EnsureDigest(root_idx_, true);
+    const UtxoOverlayNode &n = nodes_[root_idx_];
+    const UtxoSubtree top{n.digest, n.key, n.depth};
+    return UtxoTopRoot(&top);
 }
 
 Hash UtxoOverlayArena::RootDigestWithExtraCoins(
     std::span<const Coin> extra_coins) const {
-    EnsureDigest(root_idx_, 0);
     if (extra_coins.empty()) {
-        return root_idx_ != kNullIdx ? nodes_[root_idx_].digest
-                                     : EmptyUtxoRoot();
+        return RootDigest();
     }
-
-    constexpr uint32_t kLocalBit = 0x80000000u;
-    std::vector<UtxoOverlayNode> loc;
-    loc.reserve(extra_coins.size() * 8 + 16);
-
-    auto get_node = [&](uint32_t idx) -> const UtxoOverlayNode & {
-        return (idx & kLocalBit) ? loc[idx & ~kLocalBit] : nodes_[idx];
-    };
-    auto alloc_local = [&](const UtxoOverlayNode &n) -> uint32_t {
-        const uint32_t idx = kLocalBit | static_cast<uint32_t>(loc.size());
-        loc.push_back(n);
-        return idx;
-    };
-    auto import_smt_local =
-        [&](const std::shared_ptr<const SmtNode> &smt_node) -> uint32_t {
-        if (!smt_node) {
-            return kNullIdx;
-        }
-        UtxoOverlayNode node{};
-        node.digest = smt_node->digest;
-        node.count = static_cast<uint32_t>(smt_node->count);
-        node.key = smt_node->key;
-        node.is_leaf = smt_node->IsLeaf();
-        if (node.is_leaf && smt_node->coin) {
-            node.coin = smt_node->coin;
-        } else {
-            node.base_child[0] = smt_node->child[0];
-            node.base_child[1] = smt_node->child[1];
-        }
-        return alloc_local(node);
-    };
-    auto ensure_child_local = [&](uint32_t node_idx, unsigned bit) -> uint32_t {
-        const UtxoOverlayNode &cur_ref = get_node(node_idx);
-        if (cur_ref.child[bit] != kNullIdx) {
-            return cur_ref.child[bit];
-        }
-        if (!cur_ref.base_child[bit]) {
-            return kNullIdx;
-        }
-        const std::shared_ptr<const SmtNode> base_ptr = cur_ref.base_child[bit];
-        const uint32_t imported = import_smt_local(base_ptr);
-        if (node_idx & kLocalBit) {
-            UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-            mut.child[bit] = imported;
-            mut.base_child[bit].reset();
-        }
-        return imported;
-    };
-    auto child_hash_local = [&](const UtxoOverlayNode &node,
-                                unsigned bit) -> Hash {
-        if (node.child[bit] != kNullIdx) {
-            return get_node(node.child[bit]).digest;
-        }
-        if (node.base_child[bit]) {
-            return node.base_child[bit]->digest;
-        }
-        return EmptyUtxoRoot();
-    };
-    auto child_count_local = [&](const UtxoOverlayNode &node,
-                                 unsigned bit) -> uint32_t {
-        if (node.child[bit] != kNullIdx) {
-            return get_node(node.child[bit]).count;
-        }
-        if (node.base_child[bit]) {
-            return static_cast<uint32_t>(node.base_child[bit]->count);
-        }
-        return 0;
-    };
-    auto make_leaf_local = [&](const Coin &coin, const Hash &key,
-                               const Hash &leaf_hash) -> uint32_t {
-        UtxoOverlayNode leaf{};
-        leaf.digest = leaf_hash;
-        leaf.count = 1;
-        leaf.key = key;
-        leaf.coin = std::make_shared<const Coin>(coin);
-        leaf.is_leaf = true;
-        return alloc_local(leaf);
-    };
-    auto join_leaves_local = [&](uint32_t existing_idx, uint32_t added_idx,
-                                 unsigned depth) -> uint32_t {
-        const Hash existing_key = get_node(existing_idx).key;
-        const Hash added_key = get_node(added_idx).key;
-        unsigned split = depth;
-        while (split < 256 &&
-               SmtKeyBit(existing_key, split) == SmtKeyBit(added_key, split)) {
-            ++split;
-        }
-        UtxoOverlayNode branch{};
-        branch.count = 2;
-        branch.is_leaf = false;
-        const unsigned old_bit = SmtKeyBit(existing_key, split);
-        branch.child[old_bit] = existing_idx;
-        branch.child[1 - old_bit] = added_idx;
-        uint32_t subtree_idx = alloc_local(branch);
-
-        for (unsigned d = split; d-- > depth;) {
-            UtxoOverlayNode parent{};
-            parent.count = 2;
-            parent.is_leaf = false;
-            parent.child[SmtKeyBit(existing_key, d)] = subtree_idx;
-            subtree_idx = alloc_local(parent);
-        }
-        return subtree_idx;
-    };
-    auto insert_at_local = [&](auto &self, uint32_t node_idx, const Coin &coin,
-                               const Hash &key, const Hash &leaf_hash,
-                               unsigned depth) -> uint32_t {
-        if (node_idx == kNullIdx) {
-            return make_leaf_local(coin, key, leaf_hash);
-        }
-        const UtxoOverlayNode &cur_ref = get_node(node_idx);
-        if (cur_ref.is_leaf) {
-            if (cur_ref.key == key) {
-                if (cur_ref.digest == leaf_hash) {
-                    return node_idx;
-                }
-                if (node_idx & kLocalBit) {
-                    UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-                    mut.digest = leaf_hash;
-                    mut.coin = std::make_shared<const Coin>(coin);
-                    return node_idx;
-                }
-                return make_leaf_local(coin, key, leaf_hash);
-            }
-            const uint32_t added_idx = make_leaf_local(coin, key, leaf_hash);
-            return join_leaves_local(node_idx, added_idx, depth);
-        }
-        if (depth >= 256) {
-            return node_idx;
-        }
-        const unsigned bit = SmtKeyBit(key, depth);
-        const uint32_t old_child = ensure_child_local(node_idx, bit);
-        const uint32_t new_child =
-            self(self, old_child, coin, key, leaf_hash, depth + 1);
-        const bool child_dirty =
-            (new_child != old_child) ||
-            (new_child != kNullIdx && (new_child & kLocalBit) &&
-             loc[new_child & ~kLocalBit].digest == Hash{});
-        if (!child_dirty) {
-            return node_idx;
-        }
-        if (node_idx & kLocalBit) {
-            UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-            mut.child[bit] = new_child;
-            mut.base_child[bit].reset();
-            mut.count = child_count_local(mut, 0) + child_count_local(mut, 1);
-            mut.digest = Hash{};
-            return node_idx;
-        }
-        const UtxoOverlayNode &src = get_node(node_idx);
-        UtxoOverlayNode copy{};
-        copy.child[0] = src.child[0];
-        copy.child[1] = src.child[1];
-        copy.base_child[1 - bit] = src.base_child[1 - bit];
-        copy.child[bit] = new_child;
-        copy.is_leaf = false;
-        copy.count = child_count_local(copy, 0) + child_count_local(copy, 1);
-        return alloc_local(copy);
-    };
-    auto finalize_local = [&](auto &self, uint32_t idx, unsigned depth) -> void {
-        if (idx == kNullIdx || !(idx & kLocalBit)) {
-            return;
-        }
-        const uint32_t local_pos = idx & ~kLocalBit;
-        if (loc[local_pos].is_leaf || loc[local_pos].digest != Hash{}) {
-            return;
-        }
-        const uint32_t c0 = loc[local_pos].child[0];
-        const uint32_t c1 = loc[local_pos].child[1];
-        self(self, c0, depth + 1);
-        self(self, c1, depth + 1);
-        loc[local_pos].count =
-            child_count_local(loc[local_pos], 0) +
-            child_count_local(loc[local_pos], 1);
-        const Hash lh = child_hash_local(loc[local_pos], 0);
-        const Hash rh = child_hash_local(loc[local_pos], 1);
-        const bool ok = UtxoNode(depth, lh, rh, loc[local_pos].digest);
-        assert(ok);
-        (void)ok;
-    };
-
+    EnsureDigest(root_idx_, true);
+    LocalUtxoOverlay overlay(nodes_, extra_coins.size() * 8 + 16);
     uint32_t cur_root = root_idx_;
     for (const Coin &coin : extra_coins) {
         Hash leaf_hash{};
@@ -2143,11 +1747,12 @@ Hash UtxoOverlayArena::RootDigestWithExtraCoins(
             continue;
         }
         const Hash key = OutpointKey(coin.outpoint);
-        cur_root = insert_at_local(insert_at_local, cur_root, coin, key,
-                                   leaf_hash, 0);
+        cur_root = overlay.Insert(cur_root, coin, key, leaf_hash);
     }
-    finalize_local(finalize_local, cur_root, 0);
-    return cur_root != kNullIdx ? get_node(cur_root).digest : EmptyUtxoRoot();
+    overlay.Finalize(cur_root);
+    if (cur_root == kNullIdx) return EmptyUtxoRoot();
+    const UtxoSubtree top = overlay.Subtree(cur_root);
+    return UtxoTopRoot(&top);
 }
 
 // ============================================================================

@@ -92,10 +92,18 @@ namespace {
         return coin;
     }
     CoinProof ProofOf(const UniValue &value) {
-        Keys(value, {"presence", "coin", "bitmap", "siblings"});
+        Keys(value, {"presence", "coin", "node", "bitmap", "siblings"});
         CoinProof proof;
-        proof.presence = ProofPresence(Number(value["presence"], 2));
+        proof.presence = ProofPresence(Number(value["presence"], 3));
         if (!value["coin"].isNull()) proof.coin = CoinOf(value["coin"]);
+        if (!value["node"].isNull()) {
+            // The divergent node ending an absence walk (presence 3).
+            const UniValue &node = value["node"];
+            Keys(node, {"depth", "prefix", "left", "right"});
+            proof.node = UtxoProofNode{static_cast<uint16_t>(Number(node["depth"], 255)),
+                                       HashOf(node["prefix"]), HashOf(node["left"]),
+                                       HashOf(node["right"])};
+        }
         proof.bitmap = HashOf(value["bitmap"]);
         const auto &siblings = value["siblings"];
         Require(siblings.isArray() && siblings.size() <= 256,

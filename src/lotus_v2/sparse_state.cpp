@@ -37,15 +37,24 @@ bool KeyBit(const Hash &key, unsigned depth) {
 void SetBit(Hash &bitmap, unsigned depth) { bitmap[depth / 8] |= uint8_t{1} << (depth % 8); }
 bool GetBit(const Hash &bitmap, unsigned depth) { return (bitmap[depth / 8] >> (depth % 8)) & 1; }
 
-Hash NodeAtDepth(unsigned depth, const Hash &left, const Hash &right) {
+Hash NodeHash(unsigned depth, const Hash &prefix, const Hash &left, const Hash &right) {
     assert(depth < 256);
-    std::array<uint8_t, 67> input{};
-    input[0] = 1;
+    std::array<uint8_t, 99> input{};
+    input[0] = 3;
     input[1] = static_cast<uint8_t>(depth);
     input[2] = static_cast<uint8_t>(depth >> 8);
-    std::copy(left.begin(), left.end(), input.begin() + 3);
-    std::copy(right.begin(), right.end(), input.begin() + 35);
+    std::copy(prefix.begin(), prefix.end(), input.begin() + 3);
+    std::copy(left.begin(), left.end(), input.begin() + 35);
+    std::copy(right.begin(), right.end(), input.begin() + 67);
     return TaggedHash(HashDomain::Utxo, input);
+}
+
+Hash Prefix(const Hash &key, unsigned depth) {
+    Hash out{};
+    for (unsigned d = 0; d < depth; ++d) {
+        if (KeyBit(key, d)) out[d / 8] |= uint8_t{1} << (d % 8);
+    }
+    return out;
 }
 
 struct Entry {
@@ -53,7 +62,20 @@ struct Entry {
     const Coin *coin;
 };
 
-Hash RootOf(const std::vector<Entry> &entries, unsigned depth) {
+// Reference recursion over the definition: a node at the lowest bit where
+// the keys differ, nothing for a single-child level. Independent of the
+// incremental helpers below.
+unsigned SplitDepth(const std::vector<Entry> &entries) {
+    for (unsigned d = 0; d < 256; ++d) {
+        for (const Entry &entry : entries) {
+            if (KeyBit(entry.key, d) != KeyBit(entries[0].key, d)) return d;
+        }
+    }
+    assert(false); // Insertion rejects equal keys.
+    return 256;
+}
+
+Hash RootOf(const std::vector<Entry> &entries) {
     if (entries.empty()) return EmptyUtxoRoot();
     if (entries.size() == 1) {
         Hash result;
@@ -62,12 +84,12 @@ Hash RootOf(const std::vector<Entry> &entries, unsigned depth) {
         (void)valid;
         return result;
     }
-    assert(depth < 256); // Insertion rejects equal keys.
+    const unsigned depth = SplitDepth(entries);
     std::vector<Entry> left, right;
     for (const Entry &entry : entries) {
         (KeyBit(entry.key, depth) ? right : left).push_back(entry);
     }
-    return NodeAtDepth(depth, RootOf(left, depth + 1), RootOf(right, depth + 1));
+    return NodeHash(depth, Prefix(entries[0].key, depth), RootOf(left), RootOf(right));
 }
 
 std::vector<Entry> Entries(const std::vector<Coin> &coins) {
@@ -77,8 +99,8 @@ std::vector<Entry> Entries(const std::vector<Coin> &coins) {
     return entries;
 }
 
-void ProveAt(const std::vector<Entry> &entries, unsigned depth,
-             const Outpoint &query, const Hash &query_key, CoinProof &proof) {
+void ProveAt(const std::vector<Entry> &entries, const Outpoint &query,
+             const Hash &query_key, CoinProof &proof) {
     if (entries.empty()) {
         proof.presence = ProofPresence::Empty;
         return;
@@ -89,19 +111,22 @@ void ProveAt(const std::vector<Entry> &entries, unsigned depth,
                              ? ProofPresence::Present : ProofPresence::OtherLeaf;
         return;
     }
-    assert(depth < 256);
+    const unsigned depth = SplitDepth(entries);
     std::vector<Entry> left, right;
     for (const Entry &entry : entries) {
         (KeyBit(entry.key, depth) ? right : left).push_back(entry);
     }
-    const bool bit = KeyBit(query_key, depth);
-    const auto &selected = bit ? right : left;
-    const auto &other = bit ? left : right;
-    ProveAt(selected, depth + 1, query, query_key, proof);
-    if (!other.empty()) {
-        SetBit(proof.bitmap, depth);
-        proof.siblings.push_back(RootOf(other, depth + 1));
+    const Hash prefix = Prefix(entries[0].key, depth);
+    if (Prefix(query_key, depth) != prefix) {
+        proof.presence = ProofPresence::Divergent;
+        proof.node = UtxoProofNode{static_cast<uint16_t>(depth), prefix, RootOf(left),
+                                   RootOf(right)};
+        return;
     }
+    const bool bit = KeyBit(query_key, depth);
+    ProveAt(bit ? right : left, query, query_key, proof);
+    SetBit(proof.bitmap, depth);
+    proof.siblings.push_back(RootOf(bit ? left : right));
 }
 } // namespace
 
@@ -222,10 +247,52 @@ bool UtxoLeaf(const Coin &coin, Hash &out) {
     return true;
 }
 
-bool UtxoNode(uint16_t depth, const Hash &left, const Hash &right, Hash &out) {
-    if (depth >= 256) return false;
-    out = NodeAtDepth(depth, left, right);
+bool UtxoNode(uint16_t depth, const Hash &prefix, const Hash &left, const Hash &right,
+              Hash &out) {
+    if (depth >= 256 || Prefix(prefix, depth) != prefix) return false;
+    out = NodeHash(depth, prefix, left, right);
     return true;
+}
+
+Hash KeyPrefix(const Hash &key, unsigned depth) {
+    assert(depth <= 256);
+    Hash out{};
+    const unsigned whole = depth / 8;
+    std::copy(key.begin(), key.begin() + whole, out.begin());
+    if (depth % 8) out[whole] = key[whole] & static_cast<uint8_t>((1u << (depth % 8)) - 1);
+    return out;
+}
+
+unsigned FirstDifferentBit(const Hash &a, const Hash &b) {
+    for (unsigned i = 0; i < 32; ++i) {
+        const uint8_t x = a[i] ^ b[i];
+        if (x) return 8 * i + static_cast<unsigned>(__builtin_ctz(x));
+    }
+    return 256;
+}
+
+Hash UtxoJoin(unsigned depth, const Hash &node_key, const UtxoSubtree &left,
+              const UtxoSubtree &right) {
+    assert(depth < 256 && depth < left.depth && depth < right.depth);
+    return NodeHash(depth, KeyPrefix(node_key, depth), left.digest, right.digest);
+}
+
+Hash UtxoTopRoot(const UtxoSubtree *top) {
+    return top ? top->digest : EmptyUtxoRoot();
+}
+
+Hash UtxoSubtreeRoot(unsigned, const UtxoSubtree &subtree) {
+    return subtree.digest;
+}
+
+void UtxoDivergence(CoinProof &proof, unsigned bit, const UtxoSubtree &node,
+                    const UtxoSubtree &left, const UtxoSubtree &right) {
+    assert(bit < node.depth);
+    (void)bit;
+    proof.presence = ProofPresence::Divergent;
+    proof.coin.reset();
+    proof.node = UtxoProofNode{node.depth, KeyPrefix(node.key, node.depth), left.digest,
+                               right.digest};
 }
 
 bool UtxoSet::Insert(const Coin &coin) {
@@ -306,18 +373,20 @@ ExpirySweepResult UtxoSet::SweepExpired(uint64_t block_height,
     return res;
 }
 
-Hash UtxoSet::Root() const { return RootOf(Entries(coins_), 0); }
+Hash UtxoSet::Root() const { return RootOf(Entries(coins_)); }
 
 CoinProof UtxoSet::Prove(const Outpoint &query) const {
     CoinProof proof;
-    ProveAt(Entries(coins_), 0, query, OutpointKey(query), proof);
+    ProveAt(Entries(coins_), query, OutpointKey(query), proof);
     return proof;
 }
 
 bool VerifyCoinProof(const Outpoint &query, const CoinProof &proof,
                      const Hash &expected_root) {
-    if (static_cast<uint8_t>(proof.presence) > 2) return false;
-    if ((proof.presence == ProofPresence::Empty) != !proof.coin.has_value()) return false;
+    const uint8_t presence = static_cast<uint8_t>(proof.presence);
+    if (presence > 3) return false;
+    if (proof.coin.has_value() != (presence == 1 || presence == 2)) return false;
+    if (proof.node.has_value() != (presence == 3)) return false;
     int highest = -1;
     size_t count = 0;
     for (unsigned d = 0; d < 256; ++d) {
@@ -330,27 +399,35 @@ bool VerifyCoinProof(const Outpoint &query, const CoinProof &proof,
     const unsigned k = highest + 1;
     const Hash query_key = OutpointKey(query);
     Hash acc = EmptyUtxoRoot();
-    if (proof.coin) {
+    if (proof.presence == ProofPresence::Empty) {
+        // Only an empty tree has an empty subtree on a walk.
+        if (count != 0) return false;
+    } else if (proof.coin) {
         const Coin &coin = *proof.coin;
-        if (proof.presence == ProofPresence::Present && coin.outpoint != query) return false;
-        if (proof.presence == ProofPresence::OtherLeaf && coin.outpoint == query) return false;
-        const Hash other_key = OutpointKey(coin.outpoint);
-        if (proof.presence == ProofPresence::OtherLeaf) {
-            for (unsigned d = 0; d < k; ++d) {
-                if (KeyBit(query_key, d) != KeyBit(other_key, d)) return false;
-            }
-        }
+        if ((coin.outpoint == query) != (proof.presence == ProofPresence::Present)) return false;
+        if (Prefix(OutpointKey(coin.outpoint), k) != Prefix(query_key, k)) return false;
         if (!UtxoLeaf(coin, acc)) return false;
+    } else {
+        const UtxoProofNode &node = *proof.node;
+        if (node.depth < k || node.depth >= 256) return false;
+        if (Prefix(node.prefix, node.depth) != node.prefix) return false;
+        // The node lies on the walk (agrees below k) but the query leaves its
+        // prefix (differs somewhere in k .. depth - 1).
+        if (Prefix(node.prefix, k) != Prefix(query_key, k) ||
+            Prefix(query_key, node.depth) == node.prefix) {
+            return false;
+        }
+        if (node.left == EmptyUtxoRoot() || node.right == EmptyUtxoRoot()) return false;
+        acc = NodeHash(node.depth, node.prefix, node.left, node.right);
     }
     size_t sibling_index = 0;
     for (int d = static_cast<int>(k) - 1; d >= 0; --d) {
-        Hash sibling = EmptyUtxoRoot();
-        if (GetBit(proof.bitmap, d)) {
-            sibling = proof.siblings[sibling_index++];
-            if (sibling == EmptyUtxoRoot()) return false;
-        }
-        acc = KeyBit(query_key, d) ? NodeAtDepth(d, sibling, acc)
-                                   : NodeAtDepth(d, acc, sibling);
+        if (!GetBit(proof.bitmap, d)) continue;
+        const Hash &sibling = proof.siblings[sibling_index++];
+        if (sibling == EmptyUtxoRoot()) return false;
+        const Hash prefix = Prefix(query_key, d);
+        acc = KeyBit(query_key, d) ? NodeHash(d, prefix, sibling, acc)
+                                   : NodeHash(d, prefix, acc, sibling);
     }
     return acc == expected_root;
 }

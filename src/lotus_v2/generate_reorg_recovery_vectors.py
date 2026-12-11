@@ -28,6 +28,14 @@ parser.add_argument(
 )
 parser.add_argument("--output", type=pathlib.Path, required=True)
 parser.add_argument("--check-cpp", type=pathlib.Path)
+parser.add_argument(
+    "--write-cpp",
+    type=pathlib.Path,
+    nargs="*",
+    default=[],
+    help="C++ files whose pinned `vectors{...};` table is rewritten in place "
+    "(test_reorg_recovery.cpp, development_runtime_test/fixtures.h)",
+)
 args = parser.parse_args()
 assert (
     hashlib.sha256(args.input.read_bytes()).hexdigest()
@@ -55,6 +63,18 @@ from lotus_v2_reference.asert import compact_decode
 from lotus_v2_reference.monetary import Profile, MonetaryState, advance, block_cost
 from lotus_v2_reference.encoding import encode_compact_size
 from lotus_v2_reference.vm import VMProfile, ASSIGNED
+
+# The frozen reference predates the current UTXO tree. Its root is replaced
+# by the node's independent Python model of the tree, which
+# generate_utxo_tree_reference_vectors.py checks against the current
+# reference.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import generate_sparse_vectors as utxo_model
+
+b.utxo_root = lambda coins: utxo_model.tree(
+    [utxo_model.entry(c.encode()) for c in coins.values()]
+)
+b.empty_utxo_root = lambda: utxo_model.EMPTY
 
 pat = r'\{"([a-z0-9-]+)",\s*"([0-9a-f]*)",\s*"([0-9a-f]*)",\s*"([0-9a-f]*)",\s*"([0-9a-f]*)",\s*\{([^}]*)\}\}'
 rows = manifest["original_vectors"]
@@ -301,6 +321,27 @@ for row in rows:
         file=sys.stderr,
     )
 args.output.write_text(json.dumps(result, indent=2) + "\n")
+TABLE = "const std::vector<Vector> vectors{\n"
+for path in args.write_cpp:
+    text = path.read_text()
+    begin = text.index(TABLE) + len(TABLE)
+    end = text.index("\n};\n", begin)
+    # Comment lines of the old table stay in front of the entry they precede.
+    comments, pending = {}, []
+    for line in text[begin:end].split("\n"):
+        if line.lstrip().startswith("//"):
+            pending.append(line)
+        elif line.startswith('        {"'):
+            comments[line.split('"')[1]], pending = pending, []
+    lines = []
+    for v in result:
+        coins = ",\n      ".join('"%s"' % c for c in v["coins"])
+        lines += comments.get(v["name"], [])
+        lines.append(
+            '        {"%s",\n     "%s",\n     "%s",\n     "%s",\n     "%s",\n     {%s}},'
+            % (v["name"], v["wire"], v["id"], v["root"], v["monetary"], coins)
+        )
+    path.write_text(text[:begin] + "\n".join(lines) + text[end:])
 if args.check_cpp:
     actual = [
         dict(
