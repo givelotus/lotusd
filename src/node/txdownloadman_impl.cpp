@@ -104,9 +104,18 @@ void TxDownloadManagerImpl::ActiveTipChange() {
 
 void TxDownloadManagerImpl::BlockConnected(
     const std::shared_ptr<const CBlock> &pblock) {
-    m_opts.m_mempool.withOrphanage([&pblock](TxOrphanage &orphanage) {
+    m_opts.m_mempool.withOrphanage([&](TxOrphanage &orphanage) {
         orphanage.EraseForBlock(*pblock);
     });
+    if (m_opts.m_mempool.HasOrphans()) {
+        // An orphan whose parent was never relayed but was mined can be
+        // admitted now, instead of waiting to expire.
+        m_opts.m_mempool.withOrphanage([&](TxOrphanage &orphanage) {
+            for (const CTransactionRef &ptx : pblock->vtx) {
+                orphanage.AddChildrenToWorkSet(*ptx, m_rng);
+            }
+        });
+    }
     m_opts.m_mempool.withConflicting([&pblock](TxConflicting &conflicting) {
         conflicting.EraseForBlock(*pblock);
     });
