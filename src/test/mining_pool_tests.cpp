@@ -672,7 +672,11 @@ BOOST_AUTO_TEST_CASE(pplns_multi_worker_coinbase_splitting_and_block_discovery) 
     // worker; the atoms the division leaves go to the other. The reward
     // follows the subsidy and is not a multiple of four.
     BOOST_CHECK_EQUAL(satsB, (satsA + satsB) / 4);
-    BOOST_CHECK_EQUAL(satsA + satsB, totalPayout);
+    // The rest is the pool's default fee.
+    const int64_t fee = node::MiningPoolManager::OperatorCommission(
+                            totalPayout * SATOSHI, 500) /
+                        SATOSHI;
+    BOOST_CHECK_EQUAL(satsA + satsB + fee, totalPayout);
 
     // 5. Full block discovery: solve a network-target nonce on split_job and submit
     CBlockHeader split_hdr;
