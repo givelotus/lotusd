@@ -298,6 +298,48 @@ bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     return true;
 }
 
+bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
+                                            const BlockHash &block) {
+    std::shared_ptr<const std::vector<uint8_t>> payload;
+    {
+        LOCK(m_mutex);
+        for (const ServedReply &reply : m_served_replies) {
+            if (reply.msg_type == msg_type && reply.block == block) {
+                payload = reply.payload;
+                break;
+            }
+        }
+    }
+    if (!payload) {
+        return false;
+    }
+    m_connman.PushMessage(&pfrom, NetMsg::Make(msg_type, Span{*payload}));
+    return true;
+}
+
+void V2PeerProtocolHandler::KeepServedReply(
+    const char *msg_type, const BlockHash &block,
+    const std::vector<uint8_t> &payload) {
+    LogDebug(BCLog::NET, "built %s for block %s (%u bytes)\n", msg_type,
+             block.ToString(), payload.size());
+    if (payload.size() > MAX_SERVED_REPLY_BYTES) {
+        return;
+    }
+    LOCK(m_mutex);
+    m_served_replies.push_front(ServedReply{
+        msg_type, block,
+        std::make_shared<const std::vector<uint8_t>>(payload)});
+    size_t bytes{0};
+    size_t keep{0};
+    while (keep < m_served_replies.size() && keep < MAX_SERVED_REPLIES &&
+           bytes + m_served_replies[keep].payload->size() <=
+               MAX_SERVED_REPLY_BYTES) {
+        bytes += m_served_replies[keep].payload->size();
+        ++keep;
+    }
+    m_served_replies.resize(keep);
+}
+
 void V2PeerProtocolHandler::RegisterCandidateOverlay(
     const BlockHash &prev_block_hash, std::vector<CTransactionRef> txs) {
     CandidateOverlayEntry entry;
@@ -2011,9 +2053,13 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds /*time_received*/) {
+    std::chrono::microseconds time_received) {
 
     if (!IsServeUtxoShardsEnabled()) {
+        vRecv.ignore(vRecv.size());
+        return;
+    }
+    if (!CheckPeerShardRateLimit(pfrom.GetId(), time_received)) {
         vRecv.ignore(vRecv.size());
         return;
     }
@@ -2052,6 +2098,9 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         hdr = pindex->GetBlockHeader();
         height = static_cast<uint64_t>(pindex->nHeight);
     }
+    if (SendServedReply(pfrom, NetMsgType::UTXOROOTS, block_hash)) {
+        return;
+    }
 
     std::vector<lotus::v2::Coin> coins;
     lotus::v2::MonetaryState mon_state{};
@@ -2073,6 +2122,7 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     }
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeUtxoRootsMessage(roots_msg);
+    KeepServedReply(NetMsgType::UTXOROOTS, block_hash, payload);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 }
@@ -2378,9 +2428,13 @@ void V2PeerProtocolHandler::HandleUtxoShard(
 
 void V2PeerProtocolHandler::HandleGetBlockUndo(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds /*time_received*/) {
+    std::chrono::microseconds time_received) {
 
     if (!IsServeUtxoShardsEnabled()) {
+        vRecv.ignore(vRecv.size());
+        return;
+    }
+    if (!CheckPeerShardRateLimit(pfrom.GetId(), time_received)) {
         vRecv.ignore(vRecv.size());
         return;
     }
@@ -2418,7 +2472,16 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
-        if (!m_chainman.m_blockman.ReadBlock(block, *pindex)) {
+    }
+    if (SendServedReply(pfrom, NetMsgType::BLOCKUNDO, block_hash)) {
+        return;
+    }
+    {
+        LOCK(cs_main);
+        const CBlockIndex *pindex =
+            m_chainman.m_blockman.LookupBlockIndex(block_hash);
+        if (!pindex || !pindex->pprev ||
+            !m_chainman.m_blockman.ReadBlock(block, *pindex)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();
@@ -2506,6 +2569,7 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
         return;
     }
+    KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 }
