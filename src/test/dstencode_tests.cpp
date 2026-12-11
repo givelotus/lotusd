@@ -37,9 +37,9 @@ BOOST_AUTO_TEST_CASE(test_addresses) {
     const CTxDestination dstScript = ScriptHash(uint160(hash));
 
     std::string cashaddr_pubkey =
-        "ecash:qpm2qsznhks23z7629mms6s4cwef74vcwva87rkuu2";
+        "lotus:qpm2qsznhks23z7629mms6s4cwef74vcwv0czvc87r";
     std::string cashaddr_script =
-        "ecash:ppm2qsznhks23z7629mms6s4cwef74vcwv2zrv3l8h";
+        "lotus:ppm2qsznhks23z7629mms6s4cwef74vcwvcalrly97";
     std::string base58_pubkey = "1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu";
     std::string base58_script = "3CWFddi6m4ndiGyKqzYvsFYagqDLPVMTzC";
 
