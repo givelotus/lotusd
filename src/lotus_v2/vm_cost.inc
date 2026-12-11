@@ -479,9 +479,11 @@ class SizePass {
                     if (quad > 1) operands.push_back((quad - 1) * 16);
                 }
                 if (op == 0xa0)
-                    push(a <= 16 && b <= 16
-                             ? 16
-                             : std::min<size_t>(VM_MAX_MUL_BYTES, clamped_a + clamped_b));
+                    // A product is as wide as it needs to be, up to the sum
+                    // of its operands' widths, and a later instruction is
+                    // charged by that width.
+                    push(std::min<size_t>(VM_MAX_MUL_BYTES,
+                                          clamped_a + clamped_b));
                 else if (op == 0xa3)
                     push(clamped_a);
                 else if (op == 0x9e || op == 0x9f || op == 0xa1 || op == 0xa2 ||
@@ -578,10 +580,8 @@ class SizePass {
                 pop();
                 pop();
                 pop();
-                // The widest argument in the prepared transaction, else the
-                // element cap.
-                push(prepared ? std::min(limit, prepared->MaxFieldBound(op))
-                              : limit);
+                // Any argument of any witness: the element limit.
+                push(limit);
             } else if (op == 0xec) { // TXTOKENBALANCE
                 pop();
                 push(16);
@@ -798,9 +798,12 @@ class SizePass {
                         out.exits[depth] =
                             MergeSizes(out.exits[depth], exit_state);
                     }
-                    // The depth is charged as one 16-byte numeric whenever
-                    // the stack shape is known, as the reference model does.
-                    const size_t depth_bound = starting.known ? 16 : limit;
+                    // The depth is charged at the bound of the stack entry
+                    // it is popped from.
+                    const size_t depth_bound =
+                        starting.known && !starting.main.empty()
+                            ? starting.main.back()
+                            : limit;
                     if (op == 0x6b) {
                         const std::array<size_t, 1> operand{depth_bound};
                         part = OpCost(op, operand, {}, schedule);
