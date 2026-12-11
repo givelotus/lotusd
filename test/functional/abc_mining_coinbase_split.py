@@ -20,7 +20,8 @@ a block of the second node that still keeps the stakers' quarter.
 import time
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
-from test_framework.messages import AvalancheProofVoteResponse
+from test_framework.blocktools import create_block, create_coinbase
+from test_framework.messages import AvalancheProofVoteResponse, CTxOut
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
 
@@ -72,6 +73,14 @@ class CoinbaseSplitTest(BitcoinTestFramework):
         # The other node, also without a quorum, follows.
         assert_equal(late.getbestblockhash(), tip)
 
+        # The template names the treasury output a coinbase owes.
+        tmpl = miner.getblocktemplate()
+        assert "stakingrewards" not in tmpl["coinbasetxn"]
+        assert_equal(
+            tmpl["treasuryrewards"],
+            [{"script": treasury_script, "amount": tmpl["coinbasevalue"] // 4}],
+        )
+
         self.log.info("The other node builds the same split")
         tip = self.generate(late, 1)[-1]
         late_outputs = self.coinbase_outputs(late, tip)
@@ -113,6 +122,32 @@ class CoinbaseSplitTest(BitcoinTestFramework):
         assert_equal(outputs[0][0], total - total / 4 - total / 4)
         # The node without a quorum enforces nothing and accepts it.
         assert_equal(late.getbestblockhash(), tip)
+
+        self.log.info("A miner builds the coinbase from the template's payouts alone")
+        tmpl = miner.getblocktemplate()
+        staking = tmpl["coinbasetxn"]["stakingrewards"]
+        assert_equal(staking["payoutscript"]["hex"], STAKER_SCRIPT)
+        assert_equal(
+            tmpl["treasuryrewards"],
+            [{"script": treasury_script, "amount": tmpl["coinbasevalue"] // 4}],
+        )
+        payouts = [(staking["minimumvalue"], STAKER_SCRIPT)] + [
+            (reward["amount"], reward["script"]) for reward in tmpl["treasuryrewards"]
+        ]
+        coinbase = create_coinbase(tmpl["height"])
+        coinbase.vout[0].nValue = tmpl["coinbasevalue"] - sum(
+            value for value, _ in payouts
+        )
+        coinbase.vout += [
+            CTxOut(value, bytes.fromhex(script)) for value, script in payouts
+        ]
+        block = create_block(tmpl=tmpl, coinbase=coinbase)
+        block.solve()
+        assert_equal(miner.submitblock(block.serialize().hex()), None)
+        # The node with a quorum, which enforces both shares, takes it.
+        tip = miner.getbestblockhash()
+        assert_equal(tip, block.hash_hex)
+        self.sync_blocks()
 
         self.log.info("A node with a quorum parks a block that keeps the staker's share")
         assert_equal(miner.getstakingreward(tip)[0]["hex"], STAKER_SCRIPT)

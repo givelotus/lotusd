@@ -2158,9 +2158,7 @@ void Processor::updatedBlockTip() {
         promoteAndPollStakeContenders(activeTip);
     }
     if (activeTip && IsTreasuryActivated(chainman.GetConsensus(), activeTip) &&
-        (gArgs.IsArgSet("-avalanchetreasuryaddress") ||
-         gArgs.GetBoolArg("-avalanchedefaulttreasury", false) ||
-         gArgs.GetBoolArg("-avalancheusedefaulttreasury", false))) {
+        gArgs.IsArgSet("-avalanchetreasuryaddress")) {
         const Amount nextBlockSubsidy =
             GetBlockSubsidy(activeTip, chainman.GetConsensus());
         registerDefaultTreasuryContender(activeTip, nextBlockSubsidy);
