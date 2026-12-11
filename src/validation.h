@@ -197,6 +197,12 @@ struct V2IndexedFeeRate {
     //! Atoms per 1,000 cost units this node accepts: the lowest rate of the
     //! same blocks.
     uint64_t accepted_atoms_per_kcu{0};
+    //! The two consensus amounts that follow the same index, for the block
+    //! built on that tip: its dust limit in atoms (V2DustLimitAfter) and
+    //! its rent rate (V2RentRateAfter). They are published with the rate
+    //! and are read from the same tip.
+    uint64_t dust_limit_atoms{0};
+    lotus::v2::RentRate rent{};
 };
 /**
  * The relay fee rates at `tip`, each block's rate being
