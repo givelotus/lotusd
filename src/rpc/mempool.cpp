@@ -114,7 +114,11 @@ static RPCHelpMan sendrawtransaction() {
              "Reject transactions whose fee rate is higher than the specified "
              "value, expressed in " +
                  Currency::getTicker() +
-                 "/kB\nSet to 0 to accept any fee rate.\n"},
+                 "/kB\nSet to 0 to accept any fee rate.\nWhen omitted on a "
+                 "network whose relay fee follows the subsidy index, the "
+                 "limit is instead " +
+                 ToString(DEFAULT_MAX_INDEXED_FEE_MULTIPLE) +
+                 " times the fee the node requires of the transaction.\n"},
         },
         RPCResult{RPCResult::Type::STR_HEX, "", "The transaction hash in hex"},
         RPCExamples{
@@ -149,6 +153,11 @@ static RPCHelpMan sendrawtransaction() {
 
             int64_t virtual_size = GetVirtualTransactionSize(*tx);
             Amount max_raw_tx_fee = max_raw_tx_fee_rate.GetFee(virtual_size);
+            // No maximum named: where the fee is indexed, cap it at a
+            // multiple of what the node requires.
+            const uint32_t indexed_fee_multiple =
+                request.params[1].isNull() ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
+                                           : 0;
 
             std::string err_string;
             AssertLockNotHeld(cs_main);
@@ -161,9 +170,11 @@ static RPCHelpMan sendrawtransaction() {
             {
                 HTTPScopedWaitSuspension suspended;
                 outcome = co_await util::AwaitCompletion<node::RpcAdmissionOutcome>(
-                    executor, [&node, tx, max_raw_tx_fee](auto complete) {
+                    executor, [&node, tx, max_raw_tx_fee,
+                               indexed_fee_multiple](auto complete) {
                         node::SubmitRpcAdmission(node, tx, max_raw_tx_fee,
-                                                  std::move(complete));
+                                                  std::move(complete),
+                                                  indexed_fee_multiple);
                     });
             }
             const TransactionError err = outcome.result;
@@ -326,6 +337,14 @@ static RPCHelpMan testmempoolaccept() {
                     ? DEFAULT_MAX_RAW_TX_FEE_RATE
                     : CFeeRate(AmountFromValue(request.params[1]));
 
+            // No maximum named on a network whose fee is indexed: a single
+            // transaction is capped inside admission at a multiple of the fee
+            // the node requires. A package is not capped there.
+            const bool indexed_fee_cap =
+                request.params[1].isNull() &&
+                lotus::v2::UsesSubsidyIndex(
+                    lotus::v2::GetDefaultV2MonetaryProfile());
+
             std::vector<CTransactionRef> txns;
             txns.reserve(raw_transactions.size());
             for (const auto &rawtx : raw_transactions.getValues()) {
@@ -349,8 +368,12 @@ static RPCHelpMan testmempoolaccept() {
                 }
                 return PackageMempoolAcceptResult(
                     txns[0]->GetId(),
-                    chainman.ProcessTransaction(txns[0],
-                                                /* test_accept*/ true));
+                    chainman.ProcessTransaction(
+                        txns[0], /* test_accept*/ true,
+                        MempoolAdmissionLimits{
+                            Amount::zero(), false,
+                            indexed_fee_cap ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
+                                            : 0}));
             }();
 
             UniValue rpc_result(UniValue::VARR);
@@ -387,7 +410,7 @@ static RPCHelpMan testmempoolaccept() {
                     const int64_t virtual_size = tx_result.m_vsize.value();
                     const Amount max_raw_tx_fee =
                         max_raw_tx_fee_rate.GetFee(virtual_size);
-                    if (max_raw_tx_fee != Amount::zero() &&
+                    if (!indexed_fee_cap && max_raw_tx_fee != Amount::zero() &&
                         fee > max_raw_tx_fee) {
                         result_inner.pushKV("allowed", false);
                         result_inner.pushKV("reject-reason",
@@ -1590,10 +1613,12 @@ static RPCHelpMan testrawtxbatch() {
 
             const PackageMempoolAcceptResult package_result = [&] {
                 LOCK(::cs_main);
-                return ProcessRawTxBatch(chainstate, mempool, txns,
-                                         /*test_accept=*/true,
-                                         max_raw_tx_fee_rate,
-                                         &precomputed_batch);
+                return ProcessRawTxBatch(
+                    chainstate, mempool, txns, /*test_accept=*/true,
+                    max_raw_tx_fee_rate, &precomputed_batch,
+                    request.params[1].isNull()
+                        ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
+                        : 0);
             }();
 
             UniValue results_arr(UniValue::VARR);
@@ -1745,7 +1770,11 @@ static RPCHelpMan submitrawtxbatch() {
              "Reject transactions whose fee rate is higher than the specified "
              "value, expressed in " +
                  ticker +
-                 "/kB\nSet to 0 to accept any fee rate.\n"},
+                 "/kB\nSet to 0 to accept any fee rate.\nWhen omitted on a "
+                 "network whose relay fee follows the subsidy index, the "
+                 "limit is instead " +
+                 ToString(DEFAULT_MAX_INDEXED_FEE_MULTIPLE) +
+                 " times the fee the node requires of each transaction.\n"},
         },
         RPCResult{
             RPCResult::Type::OBJ,
@@ -1860,7 +1889,10 @@ static RPCHelpMan submitrawtxbatch() {
                     ProcessRawTxBatch(chainman.ActiveChainstate(), mempool, txns,
                                       /*test_accept=*/false,
                                       max_raw_tx_fee_rate,
-                                      &precomputed_batch);
+                                      &precomputed_batch,
+                                      request.params[1].isNull()
+                                          ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
+                                          : 0);
 
                 if (res.m_state.IsValid() &&
                     res.m_tx_results.size() == txns.size()) {
@@ -2025,6 +2057,17 @@ static RPCHelpMan getfeerateinfo() {
                  "Adaptive maximum miner generated block size in bytes"},
                 {RPCResult::Type::NUM, "mempool_backlog_bytes",
                  "Current mempool backlog in bytes"},
+                {RPCResult::Type::NUM, "indexed_feerate_per_kcu",
+                 /*optional=*/true,
+                 "Relay fee rate, in atoms per 1,000 cost units, for a "
+                 "transaction entering the next block, on a network whose "
+                 "relay fee follows the subsidy index. A transaction of cost "
+                 "C_tx with n token outputs owes 1092 * n + "
+                 "ceil(C_tx * rate / 1000) atoms. Omitted when the network "
+                 "has fixed fee floors or the node cannot price"},
+                {RPCResult::Type::NUM, "indexed_feerate_height",
+                 /*optional=*/true,
+                 "Height of the chain tip the indexed rate was computed on"},
             }},
         RPCExamples{HelpExampleCli("getfeerateinfo", "") +
                     HelpExampleRpc("getfeerateinfo", "")},
@@ -2057,6 +2100,21 @@ static RPCHelpMan getfeerateinfo() {
             ret.pushKV("adaptive_max_generated_block_size",
                        info.adaptive_max_generated_block_size);
             ret.pushKV("mempool_backlog_bytes", info.mempool_backlog_bytes);
+            // Reported beside the hysteresis schedule and not fed into it.
+            const ChainstateManager &chainman =
+                EnsureAnyChainman(request.context);
+            try {
+                const std::optional<V2IndexedFeeRate> indexed = WITH_LOCK(
+                    ::cs_main,
+                    return GetV2IndexedFeeRate(chainman.ActiveTip()));
+                if (indexed) {
+                    ret.pushKV("indexed_feerate_per_kcu",
+                               indexed->atoms_per_kcu);
+                    ret.pushKV("indexed_feerate_height", indexed->height);
+                }
+            } catch (const std::runtime_error &) {
+                // The tip cannot be priced: publish no rate.
+            }
             return ret;
         },
     };

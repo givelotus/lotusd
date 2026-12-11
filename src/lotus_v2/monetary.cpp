@@ -97,17 +97,6 @@ void ValidateIndex(const FeeIndex &index) {
     Range(index.work, U256, "index work width");
     Require(index.work != 0, "zero index work");
 }
-// floor(floor(value^2 * S * W_g / W) / T_idx) = floor(value^2 * I), in u384.
-Int IndexRadicand(const Int &value, const FeeIndex &index,
-                  const MonetaryProfile &p) {
-    Require(UsesSubsidyIndex(p), "profile has no subsidy index");
-    ValidateIndex(index);
-    Require(value >= 0, "index value sign");
-    const Int numerator =
-        value * value * index.subsidy * WorkInteger(p.genesis_work);
-    Range(numerator, U384, "index numerator width");
-    return numerator / index.work / p.index_tail;
-}
 Int CeilIsqrt(const Int &radicand);
 Int CeilDiv(const Int &a, const Int &b) { return (a + b - 1) / b; }
 uint64_t ByteFee(uint64_t bytes, const MonetaryProfile &p) {
@@ -203,44 +192,63 @@ FeeIndex SubsidyIndex(const MonetaryProfile &profile,
             WorkInteger(parent.prev_work)};
 }
 
-uint64_t FeeIndexAncestorHeight(uint64_t height, uint64_t coinbase_maturity) {
-    Require(height != 0, "genesis has no ordinary transactions");
-    return height - 1 > coinbase_maturity ? height - 1 - coinbase_maturity : 0;
+MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network) {
+    switch (network) {
+        case MonetaryNetwork::Mainnet:
+            // Per-block work of the mainnet genesis target 0x1a280830.
+            return Int(1'800'000'641'450'944ULL);
+        case MonetaryNetwork::Testnet:
+            // Per-block work of the testnet proof-of-work limit 0x1e7fffff,
+            // the target its blocks are mined at.
+            return Int(131'072);
+        case MonetaryNetwork::RegtestLaunch:
+            // Per-block work of the regtest target 0x207fffff.
+            return Int(2);
+        case MonetaryNetwork::Development:
+            break;
+    }
+    throw std::invalid_argument("network has no relay index anchor");
 }
 
-MonetaryInteger IndexedLinear(const MonetaryInteger &value,
-                              const FeeIndex &index,
-                              const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    return Isqrt(IndexRadicand(value, index, profile));
+uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network) {
+    if (network == MonetaryNetwork::Development) {
+        throw std::invalid_argument("network has no relay reference subsidy");
+    }
+    // What block 1 pays: the first bootstrap payment plus the genesis tail.
+    return SubsidyIndex(MonetaryProfileFor(network),
+                        InitialMonetaryStateFor(network))
+        .subsidy;
 }
 
-uint64_t IndexedByteFee(uint64_t bytes, const FeeIndex &index,
-                        const MonetaryProfile &profile) {
+uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
+                              const MonetaryState &tip,
+                              const MonetaryInteger &anchor,
+                              uint64_t reference_subsidy) {
     ValidateProfile(profile);
-    return AsU64(CeilIsqrt(IndexRadicand(ByteFee(bytes, profile), index, profile)),
-                 "byte fee width");
+    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
+    Require(profile.linear_shift < 128, "linear shift range");
+    // A < 2^128 keeps the radicand's numerator inside u384:
+    // K^2 < 2^150, S < 2^64.
+    Require(anchor > 0 && anchor <= U128, "relay index anchor width");
+    Require(reference_subsidy != 0, "zero relay reference subsidy");
+    const FeeIndex index = SubsidyIndex(profile, tip);
+    ValidateIndex(index);
+    const Int scale = Int(2000) * std::max(tip.ema_block_cost, profile.ema_min);
+    const Int numerator = scale * scale * index.subsidy * anchor;
+    Range(numerator, U384, "index numerator width");
+    const Int radicand = numerator / index.work / reference_subsidy;
+    const Int rate =
+        CeilDiv(CeilIsqrt(radicand), Int(1) << profile.linear_shift);
+    return std::max<uint64_t>(1, AsU64(rate, "indexed fee rate width"));
 }
 
-FeeQuote RecommendedFee(const MonetaryProfile &profile,
-                        uint64_t transaction_cost, uint64_t ema,
-                        const FeeIndex &cu_index,
-                        const FeeIndex &byte_fee_index,
-                        uint64_t serialized_bytes, uint16_t token_outputs) {
-    ValidateProfile(profile);
-    Require(profile.ema_min != 0, "zero minimum EMA");
-    FeeQuote quote;
-    const Int price = std::max(ema, profile.ema_min);
-    quote.x_up = CeilDiv(Int(transaction_cost) * price,
-                         Int(1) << profile.linear_shift);
-    quote.radicand = IndexRadicand(quote.x_up, cu_index, profile);
-    quote.linear = CeilIsqrt(quote.radicand);
-    quote.cu_share = 2 * quote.linear;
-    quote.byte_fee = IndexedByteFee(serialized_bytes, byte_fee_index, profile);
-    quote.token_burn = Int(2) * profile.dust_limit * token_outputs;
-    quote.fee = std::max(Int(quote.byte_fee),
-                         Int(quote.token_burn + quote.cu_share));
-    return quote;
+MonetaryInteger IndexedRelayFee(const MonetaryProfile &profile,
+                                uint64_t transaction_cost,
+                                uint64_t rate_per_kcu,
+                                uint64_t token_outputs) {
+    Require(rate_per_kcu != 0, "zero indexed fee rate");
+    const Int token_burn = Int(2) * profile.dust_limit * token_outputs;
+    return token_burn + CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
 }
 
 const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
