@@ -231,7 +231,7 @@ WebSocketCodec::FinishMessage(std::vector<uint8_t> &plain) {
             }
             plain.insert(plain.end(), m_message.begin(), m_message.end());
         }
-        const uint32_t size{uint32_t(plain.size() - start - V2_LENGTH_SIZE)};
+        const uint64_t size{plain.size() - start - V2_LENGTH_SIZE};
         if (size == 0) {
             return std::string{"empty message"};
         }
@@ -279,7 +279,11 @@ WebSocketCodec::DecodeResult
 WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                        std::vector<uint8_t> &reply) {
     DecodeResult result;
-    while (!m_peer_closed) {
+    const size_t plain_start{plain.size()};
+    // Stop once a message's worth is decoded. Small frames can each expand
+    // to a whole message, and the P2P layer can only push back on what it
+    // has been handed: the rest waits in `in` for the next call.
+    while (!m_peer_closed && plain.size() - plain_start < PlainMessageLimit()) {
         const Span<const uint8_t> rest{in.subspan(result.consumed)};
         const auto h{ParseHeader(rest)};
         if (!h) {
@@ -358,7 +362,7 @@ WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                         result.error = err;
                         return result;
                     }
-                    m_message.clear();
+                    ClearReceiveBuffer(m_message);
                 }
                 break;
             }
