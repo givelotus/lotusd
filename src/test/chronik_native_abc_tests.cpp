@@ -1067,6 +1067,109 @@ BOOST_FIXTURE_TEST_CASE(test_get_block_header, TestChain100Setup) {
     BOOST_CHECK(host.RawHeadersByRange(10, 9).empty());
 }
 
+namespace {
+// Regtest under the launch rule set, whose relay fee follows the subsidy
+// index.
+struct LaunchChain100Setup : public TestChain100Setup {
+    LaunchChain100Setup()
+        : TestChain100Setup(ChainType::REGTEST, {"-regtestlaunchissuance"}) {}
+};
+} // namespace
+
+// Where the node requires an indexed fee, a Chronik broadcast accepts exactly
+// that fee and anything up to a hundred times it, whatever the fixed per-kB
+// maximum the core passes, and reports a fee below it with the numbers a
+// client needs to pay the right one.
+BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
+                        LaunchChain100Setup) {
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    const AbcHost host = MakeHost(m_node);
+
+    CScript anyoneScript = CScript() << OP_1;
+    CScript anyoneP2sh = GetScriptForDestination(ScriptHash(anyoneScript));
+    std::vector<CTransactionRef> coins;
+    for (int i = 0; i < 3; ++i) {
+        coins.push_back(
+            CreateAndProcessBlock({}, anyoneP2sh, &chainman.ActiveChainstate())
+                .vtx[0]);
+    }
+    mineBlocks(100);
+
+    const auto spend = [&](const CTransactionRef &coin, Amount fee) {
+        CMutableTransaction tx;
+        tx.vin = {CTxIn(coin->GetId(), 0)};
+        tx.vin[0].scriptSig =
+            CScript() << std::vector(anyoneScript.begin(), anyoneScript.end());
+        tx.vout = {
+            CTxOut(coin->vout[0].nValue - fee, anyoneP2sh),
+            CTxOut(Amount::zero(),
+                   CScript() << OP_RETURN << std::vector<uint8_t>(60)),
+        };
+        return CTransaction(tx);
+    };
+    const auto broadcast = [&](const CTransaction &tx) {
+        const cn::Bytes raw = Serialized(tx);
+        // As the core does: the host's own maximum for a tx of this size.
+        return host.Broadcast(raw, host.CalcMaxFee(raw.size()));
+    };
+
+    Amount required;
+    uint64_t rate;
+    {
+        LOCK(cs_main);
+        const CTransaction draft = spend(coins[0], 1000 * SATOSHI);
+        const std::vector<Coin> spent{
+            chainman.ActiveChainstate().CoinsTip().AccessCoin(
+                draft.vin[0].prevout)};
+        required =
+            *Assert(V2IndexedRelayFee(draft, spent, chainman.ActiveTip()));
+        rate = Assert(GetV2IndexedFeeRate(chainman.ActiveTip()))->atoms_per_kcu;
+    }
+    {
+        // One atom below the fee: refused, with what was required.
+        const cn::BroadcastResult result =
+            broadcast(spend(coins[0], required - SATOSHI));
+        BOOST_CHECK(!result.ok);
+        BOOST_CHECK_EQUAL(
+            result.error,
+            strprintf("Transaction rejected by mempool: indexed-fee-too-low, "
+                      "required=%d paid=%d rate=%d",
+                      required / SATOSHI, (required - SATOSHI) / SATOSHI,
+                      rate));
+    }
+    {
+        // One atom above a hundred times the fee: refused as excessive.
+        const cn::BroadcastResult result =
+            broadcast(spend(coins[0], 100 * required + SATOSHI));
+        BOOST_CHECK(!result.ok);
+        BOOST_CHECK_EQUAL(result.error,
+                          "Fee exceeds maximum configured by user "
+                          "(e.g. -maxtxfee, maxfeerate)");
+    }
+    {
+        // Exactly the fee.
+        const CTransaction tx = spend(coins[0], required);
+        const cn::BroadcastResult result = broadcast(tx);
+        BOOST_CHECK_MESSAGE(result.ok, result.error);
+        BOOST_CHECK_EQUAL(HexStr(result.txid.b), HexStr(ToHash(tx.GetId()).b));
+        BOOST_CHECK(m_node.mempool->exists(tx.GetId()));
+    }
+    {
+        // Exactly a hundred times the fee.
+        const CTransaction tx = spend(coins[1], 100 * required);
+        const cn::BroadcastResult result = broadcast(tx);
+        BOOST_CHECK_MESSAGE(result.ok, result.error);
+        BOOST_CHECK(m_node.mempool->exists(tx.GetId()));
+    }
+    {
+        // A fixed maximum of one atom does not refuse the indexed fee: the
+        // multiple is the cap here.
+        const CTransaction tx = spend(coins[2], required);
+        const cn::BroadcastResult result = host.Broadcast(Serialized(tx), 1);
+        BOOST_CHECK_MESSAGE(result.ok, result.error);
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_tx, TestChain100Setup) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
     const AbcHost host = MakeHost(m_node);
