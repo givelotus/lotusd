@@ -69,7 +69,7 @@ class P2PWebSocketOnlyTest(BitcoinTestFramework):
         header = (
             NET_MAGIC_BYTES[self.chain]
             + b"version".ljust(12, b"\x00")
-            + len(payload).to_bytes(4, "little")
+            + len(payload).to_bytes(8, "little")
         )
         with node0.assert_debug_log(["raw P2P is not accepted (-p2prawlisten=0)"]):
             with socket.create_connection(("127.0.0.1", p2p_port(0)), timeout=10) as s:
