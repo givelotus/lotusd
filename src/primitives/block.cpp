@@ -14,6 +14,7 @@
 #include <fstream>
 #include <core_memusage.h>
 #include <hash.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <stdexcept>
 #include <lotus_v2/commitment.h>
@@ -939,6 +940,20 @@ std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
         g_v2_tx_cost_cache.emplace(key, *cost);
     }
     return cost;
+}
+
+std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx) {
+    if (!V2IssuanceGovernsCoinbase()) {
+        return 0;
+    }
+    const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
+    if (!linear) {
+        return std::nullopt;
+    }
+    // L(tx) is the byte charge plus the script charge, so it is never less
+    // than the byte charge.
+    return *linear -
+           lotus::v2::WIRE_BYTE_COST * uint64_t(::GetSerializeSize(tx));
 }
 
 lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
