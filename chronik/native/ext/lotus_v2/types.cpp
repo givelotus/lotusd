@@ -103,7 +103,7 @@ std::optional<OutputError> Output::Validate() const {
     } else if (token_id != Hash32{}) {
         return fail("native token field");
     }
-    if (branches.empty() || branches.size() > 16) {
+    if (branches.empty() || branches.size() > MAX_OUTPUT_BRANCHES) {
         return fail("branch count");
     }
     for (size_t i = 0; i < branches.size(); ++i) {
@@ -116,7 +116,7 @@ std::optional<OutputError> Output::Validate() const {
         if (!paths.empty()) {
             return fail("burn paths");
         }
-    } else if (paths.empty() || paths.size() > 16) {
+    } else if (paths.empty() || paths.size() > MAX_OUTPUT_PATHS) {
         return fail("path count");
     }
     for (size_t p = 0; p < paths.size(); ++p) {
@@ -234,7 +234,7 @@ std::optional<Output> Output::Decode(ByteView bytes, OutputError *error) {
         return Fail(error, "truncated state root");
     }
     size_t n;
-    if (!r.Count(16, n)) {
+    if (!r.Count(MAX_OUTPUT_BRANCHES, n)) {
         return Fail(error, "branch count");
     }
     if (n > r.Remaining() / 32) {
@@ -246,7 +246,7 @@ std::optional<Output> Output::Decode(ByteView bytes, OutputError *error) {
             return Fail(error, "truncated branches");
         }
     }
-    if (!r.Count(16, n)) {
+    if (!r.Count(MAX_OUTPUT_PATHS, n)) {
         return Fail(error, "path count");
     }
     if (n > r.Remaining()) {
@@ -255,7 +255,7 @@ std::optional<Output> Output::Decode(ByteView bytes, OutputError *error) {
     output.paths.reserve(n);
     for (size_t p = 0; p < n; ++p) {
         size_t length;
-        if (!r.Count(16, length)) {
+        if (!r.Count(MAX_OUTPUT_BRANCHES, length)) {
             return Fail(error, "path length");
         }
         if (length > r.Remaining()) {
@@ -265,7 +265,7 @@ std::optional<Output> Output::Decode(ByteView bytes, OutputError *error) {
         path.reserve(length);
         for (size_t i = 0; i < length; ++i) {
             size_t idx;
-            if (!r.Count(15, idx)) {
+            if (!r.Count(MAX_OUTPUT_BRANCHES - 1, idx)) {
                 return Fail(error, "path index");
             }
             path.push_back(uint8_t(idx));
