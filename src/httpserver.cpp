@@ -16,6 +16,7 @@
 #include <compat/compat.h>
 #include <config.h>
 #include <crypto/sha256.h>
+#include <http_limits.h>
 #include <http_tls_stream.h>
 #ifdef ENABLE_HTTP2
 #include <http2_server.h>
@@ -125,12 +126,63 @@ using namespace boost::asio::experimental::awaitable_operators;
 static const size_t MAX_HEADERS_SIZE = 8192;
 
 /**
- * Maximum HTTP post body size. Twice the maximum block size is added to this
- * value in practice.
+ * Maximum body with RPC credentials: none. submitblock takes the hex of any
+ * block, and a block's size has no ceiling; a client with the credentials
+ * controls the node anyway, and the body is reserved as it arrives.
  */
-static const size_t MIN_SUPPORTED_BODY_SIZE = 0x02000000;
+static const uint64_t MAX_AUTHORIZED_BODY_SIZE =
+    std::numeric_limits<uint64_t>::max();
 
 using BeastRequest = http::request<http::string_body>;
+/**
+ * The body an HTTP/1 request is read into: a string_body that does not
+ * reserve its declared Content-Length, which is only a claim, but grows with
+ * the bytes that arrive (by at most HTTP_BODY_READ_CHUNK up front).
+ */
+struct RequestBody {
+    using value_type = std::string;
+    static std::uint64_t size(const value_type &body) { return body.size(); }
+    using writer = http::string_body::writer;
+    class reader {
+        value_type &m_body;
+
+    public:
+        template <bool isRequest, class Fields>
+        explicit reader(http::header<isRequest, Fields> &, value_type &body)
+            : m_body(body) {}
+        void init(const boost::optional<std::uint64_t> &length,
+                  beast::error_code &ec) {
+            if (length) {
+                if (*length > m_body.max_size()) {
+                    ec = http::error::buffer_overflow;
+                    return;
+                }
+                m_body.reserve(std::min(*length, HTTP_BODY_READ_CHUNK));
+            }
+            ec = {};
+        }
+        template <class ConstBufferSequence>
+        std::size_t put(const ConstBufferSequence &buffers,
+                        beast::error_code &ec) {
+            const std::size_t extra{beast::buffer_bytes(buffers)};
+            const std::size_t size{m_body.size()};
+            if (extra > m_body.max_size() - size) {
+                ec = http::error::buffer_overflow;
+                return 0;
+            }
+            // Amortized growth, from what has arrived.
+            m_body.resize(size + extra);
+            ec = {};
+            char *dest{m_body.data() + size};
+            for (const auto b : beast::buffers_range_ref(buffers)) {
+                std::memcpy(dest, b.data(), b.size());
+                dest += b.size();
+            }
+            return extra;
+        }
+        void finish(beast::error_code &ec) { ec = {}; }
+    };
+};
 using BeastResponse = http::response<http::string_body>;
 
 /** Backing store of an HTTPRequest (see httpserver.h). */
@@ -143,6 +195,8 @@ struct HTTPRequestImpl {
     bool tcp_peer_trusted{false};
     std::string client_cert_fingerprint_hex;
     uint64_t max_body_size{0};
+    //! The checked credentials (the RPC user, if valid), once checked
+    std::optional<std::optional<std::string>> credentials;
     //! Delivers the finished response to the connection that owns the
     //! request. May be called from any thread. Empty for detached requests.
     std::function<void(BeastResponse &&)> send_reply_fn;
@@ -382,7 +436,34 @@ static tls::SslPtr NewServerSsl();
 //! The configuration handlers are invoked with
 static Config *g_config{nullptr};
 //! Maximum accepted request body size
-static uint64_t g_max_body_size{MIN_SUPPORTED_BODY_SIZE};
+static GlobalMutex g_body_authorizer_mutex;
+static HTTPBodyAuthorizer g_body_authorizer GUARDED_BY(g_body_authorizer_mutex);
+
+void SetHTTPBodyAuthorizer(HTTPBodyAuthorizer authorizer) {
+    LOCK(g_body_authorizer_mutex);
+    g_body_authorizer = std::move(authorizer);
+}
+
+std::optional<std::string> HTTPAuthorize(const std::string &authorization) {
+    if (authorization.empty()) {
+        return std::nullopt;
+    }
+    // Called outside the lock: requests are not serialized on it.
+    const HTTPBodyAuthorizer authorizer{
+        WITH_LOCK(g_body_authorizer_mutex, return g_body_authorizer)};
+    return authorizer ? authorizer(authorization) : std::nullopt;
+}
+
+uint64_t HTTPBodyLimit(bool authorized) {
+    return authorized ? MAX_AUTHORIZED_BODY_SIZE : MIN_SUPPORTED_BODY_SIZE;
+}
+
+namespace {
+std::string AuthorizationOf(const http::request_header<> &header) {
+    const auto it{header.find(http::field::authorization)};
+    return it == header.end() ? std::string{} : std::string{it->value()};
+}
+} // namespace
 //! Idle/read/write timeout
 static std::chrono::seconds g_server_timeout{DEFAULT_HTTP_SERVER_TIMEOUT};
 //! How long a TLS connection may take to accept our close_notify
@@ -729,8 +810,13 @@ struct HTTPConnectionInfo {
  * Route a parsed request (the logic of the former libevent http_request_cb)
  * and wait for its reply.
  */
+/**
+ * credentials: the request's checked credentials (the RPC user, if valid),
+ * when the server checked them before (to bound the body).
+ */
 static asio::awaitable<BeastResponse>
-DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn) {
+DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn,
+                std::optional<std::optional<std::string>> credentials) {
     const unsigned version{beast_req.version()};
     auto executor{co_await asio::this_coro::executor};
 
@@ -748,7 +834,12 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn) {
     impl->is_tls = conn.is_tls;
     impl->tcp_peer_trusted = conn.tcp_peer_trusted;
     impl->client_cert_fingerprint_hex = conn.client_cert_fingerprint_hex;
-    impl->max_body_size = g_max_body_size;
+    // Only credentials the server checked for the body limit (an RPC
+    // request on an RPC listener) raise it; the RPC server checks any
+    // others itself (AuthorizedUser).
+    impl->max_body_size =
+        HTTPBodyLimit(credentials && credentials->has_value());
+    impl->credentials = std::move(credentials);
     impl->send_reply_fn = [slot, executor](BeastResponse &&res) {
         asio::post(executor, [slot, res = std::move(res)]() mutable {
             slot->response = std::move(res);
@@ -1793,6 +1884,52 @@ ForwardedClient(const BeastRequest &header, const HTTPConnectionInfo &conn) {
 }
 
 /**
+ * The Authorization header of a request whose credentials may raise its body
+ * limit: a JSON-RPC request (the RPC or wallet path) on an RPC listener.
+ * Empty for any other request, which has the unauthenticated limit whatever
+ * it carries.
+ */
+static std::string RPCBodyAuthorization(std::string_view target,
+                                        const http::request_header<> &header,
+                                        bool public_only) {
+    if (public_only) {
+        return {};
+    }
+    const node::HTTPEndpoint endpoint{MetricsEndpoint(target)};
+    if (endpoint != node::HTTPEndpoint::RPC &&
+        endpoint != node::HTTPEndpoint::WALLET) {
+        return {};
+    }
+    return AuthorizationOf(header);
+}
+
+static std::string RPCBodyAuthorization(const http::request_header<> &header,
+                                        bool public_only) {
+    return RPCBodyAuthorization(header.target(), header, public_only);
+}
+
+//! The 401 for wrong RPC credentials, as the RPC server sends it.
+static BeastResponse RPCUnauthorized(unsigned version) {
+    BeastResponse res{MakeSimpleResponse(HTTP_UNAUTHORIZED, version)};
+    res.set(http::field::www_authenticate, HTTP_RPC_AUTH_CHALLENGE);
+    res.keep_alive(false);
+    return res;
+}
+
+static bool ExpectsContinue(const http::request_header<> &header) {
+    const auto expect{header.find(http::field::expect)};
+    return expect != header.end() &&
+           beast::iequals(expect->value(), "100-continue");
+}
+
+//! As the RPC server logs wrong credentials (httprpc.cpp).
+static void LogRPCAuthFailure(const HTTPConnectionInfo &client) {
+    LogInfoEvent(BCLog::ALL, "rpc_authentication_failed",
+                 "ThreadRPCServer incorrect password attempt from {addr}")
+        .Field(BCLog::LogField::Addr, client.peer.ToStringAddrPort());
+}
+
+/**
  * Whether the WebSocket and Chronik endpoints serve this request: on public
  * listeners for anyone, on RPC listeners only for -rpcallowip clients.
  * Other requests go to DispatchRequest, which applies the same rules.
@@ -1813,7 +1950,8 @@ static bool EndpointAllowed(const BeastRequest &req,
  */
 static asio::awaitable<BeastResponse>
 RouteRequest(BeastRequest &&req, const HTTPConnectionInfo &client,
-             bool endpoint_allowed) {
+             bool endpoint_allowed,
+             std::optional<std::optional<std::string>> credentials) {
     if (endpoint_allowed && g_chronik_enabled &&
         !g_reject_requests.load() &&
         URIHasPathPrefix(req.target(), CHRONIK_PREFIX)) {
@@ -1827,7 +1965,8 @@ RouteRequest(BeastRequest &&req, const HTTPConnectionInfo &client,
         co_return MakeSimpleResponse(503, req.version(),
                                      "Chronik is not running");
     }
-    co_return co_await DispatchRequest(std::move(req), client);
+    co_return co_await DispatchRequest(std::move(req), client,
+                                       std::move(credentials));
 }
 
 /** Serve HTTP/1.1 keep-alive requests on an established (TLS or plain) stream */
@@ -1850,9 +1989,13 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
     } stop_watch{idle};
 
     while (true) {
-        http::request_parser<http::string_body> parser;
+        http::request_parser<RequestBody> parser;
         parser.header_limit(MAX_HEADERS_SIZE);
-        parser.body_limit(g_max_body_size);
+        // Beast checks a Content-Length against the limit as the header
+        // ends, before the credentials can be checked: admit the largest
+        // here and apply the request's own limit (HTTPBodyLimit) below,
+        // before any of the body is read or reserved.
+        parser.body_limit(MAX_AUTHORIZED_BODY_SIZE);
 
         idle->Touch();
         auto [hdr_ec, hdr_n] = co_await http::async_read_header(
@@ -1877,7 +2020,52 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
         }
 
         idle->Touch();
-        const auto &header{parser.get()};
+        // The helpers below read a request's header; the body is read into
+        // RequestBody.
+        const BeastRequest header{parser.get().base()};
+        // Only an RPC request on an RPC listener has its credentials checked
+        // here, once (the dispatched request reuses the result): they raise
+        // its body limit.
+        std::optional<std::optional<std::string>> credentials;
+        if (const std::string authorization{
+                RPCBodyAuthorization(header, conn.public_only)};
+            !authorization.empty()) {
+            credentials = HTTPAuthorize(authorization);
+            const bool too_large{parser.content_length().value_or(0) >
+                                 HTTPBodyLimit(credentials->has_value())};
+            if (too_large || ExpectsContinue(header)) {
+                // An answer to the header itself (413 or 100 Continue),
+                // which depends on the credentials: only after the
+                // brute-force delay, and a wrong password gets the RPC
+                // server's 401 then, so that neither the status nor its
+                // timing tells a wrong password from a right one sooner than
+                // the RPC server would. Other requests with wrong
+                // credentials reach the RPC server, which does the same.
+                asio::steady_timer delay{co_await asio::this_coro::executor,
+                                         HTTP_AUTH_FAILURE_DELAY};
+                co_await delay.async_wait(
+                    asio::as_tuple(asio::use_awaitable));
+                if (!credentials->has_value()) {
+                    LogRPCAuthFailure(
+                        ForwardedClient(header, conn).value_or(conn));
+                    BeastResponse res{RPCUnauthorized(header.version())};
+                    co_await WriteResponse(stream, res);
+                    co_return;
+                }
+            }
+        }
+        {
+            const uint64_t body_limit{
+                HTTPBodyLimit(credentials && credentials->has_value())};
+            if (parser.content_length().value_or(0) > body_limit) {
+                BeastResponse res{MakeSimpleResponse(
+                    413 /* Payload Too Large */, header.version())};
+                res.keep_alive(false);
+                co_await WriteResponse(stream, res);
+                co_return;
+            }
+            parser.body_limit(body_limit);
+        }
         // Request timing for metrics (one clock read, only when enabled)
         const auto request_start{node::GetNodeMetrics()
                                      ? std::chrono::steady_clock::now()
@@ -1910,9 +2098,7 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
             co_await RelayToPublicFallback(stream, buffer, header, client);
             co_return;
         }
-        if (auto expect{header.find(http::field::expect)};
-            expect != header.end() &&
-            beast::iequals(expect->value(), "100-continue")) {
+        if (ExpectsContinue(header)) {
             http::response<http::empty_body> cont{http::status::continue_,
                                                   header.version()};
             auto [ec, n] = co_await http::async_write(
@@ -1926,13 +2112,33 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
             // Beast otherwise reuses its initial 512-byte capacity as the
             // parser consumes each chunk. Grow lazily for bodies, with bounded
             // read-ahead rather than one receive operation per tiny chunk.
-            constexpr uint64_t body_read_chunk = 16 * 1024;
             buffer.reserve(std::min<uint64_t>(
-                body_read_chunk, parser.content_length().value_or(body_read_chunk)));
+                HTTP_BODY_READ_CHUNK,
+                parser.content_length().value_or(HTTP_BODY_READ_CHUNK)));
             auto [body_ec, body_n] = co_await http::async_read(
                 stream, buffer, parser, asio::as_tuple(asio::use_awaitable));
             if (body_ec) {
                 if (body_ec == http::error::body_limit) {
+                    if (credentials) {
+                        // A body with no declared length (chunked) found
+                        // over the limit its credentials allow: answered as
+                        // a declared one is above, after the brute-force
+                        // delay and with the RPC server's 401 for a wrong
+                        // password, so the limit is no password oracle.
+                        asio::steady_timer delay{
+                            co_await asio::this_coro::executor,
+                            HTTP_AUTH_FAILURE_DELAY};
+                        co_await delay.async_wait(
+                            asio::as_tuple(asio::use_awaitable));
+                        if (!credentials->has_value()) {
+                            LogRPCAuthFailure(
+                                ForwardedClient(header, conn).value_or(conn));
+                            BeastResponse res{
+                                RPCUnauthorized(header.version())};
+                            co_await WriteResponse(stream, res);
+                            co_return;
+                        }
+                    }
                     BeastResponse res{MakeSimpleResponse(
                         413 /* Payload Too Large */, header.version())};
                     res.keep_alive(false);
@@ -1942,7 +2148,8 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
             }
         }
 
-        BeastRequest req{parser.release()};
+        auto parsed{parser.release()};
+        BeastRequest req{std::move(parsed.base()), std::move(parsed.body())};
         const node::HTTPEndpoint endpoint{MetricsEndpoint(req.target())};
         const bool keep_alive{req.keep_alive()};
         const unsigned version{req.version()};
@@ -1960,7 +2167,8 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
         }
 
         BeastResponse res{
-            co_await RouteRequest(std::move(req), client, endpoint_allowed)};
+            co_await RouteRequest(std::move(req), client, endpoint_allowed,
+                                  std::move(credentials))};
 
         bool close{!keep_alive || g_reject_requests.load()};
         if (auto c{res.find(http::field::connection)};
@@ -2528,7 +2736,7 @@ public:
                  asio::any_io_executor ex)
         : m_stream{stream}, m_conn{conn}, m_ex{ex},
           m_wake{ex, asio::steady_timer::time_point::max()}, m_deadline{ex},
-          m_session{SessionLimits(), Handlers()} {}
+          m_session{SessionLimits(conn.public_only), Handlers()} {}
 
     asio::awaitable<void> Run(beast::flat_buffer &buffer) {
         auto self{shared_from_this()};
@@ -2556,9 +2764,20 @@ private:
         bool handler_running{false};
     };
 
-    static http2::Limits SessionLimits() {
+    static http2::Limits SessionLimits(bool public_only) {
         http2::Limits limits{g_http2_limits};
-        limits.max_body_size = g_max_body_size;
+        limits.max_body_size = MIN_SUPPORTED_BODY_SIZE;
+        limits.authorized_max_body_size = MAX_AUTHORIZED_BODY_SIZE;
+        limits.body_credentials =
+            [public_only](std::string_view path, const BeastRequest &req)
+            -> std::optional<std::optional<std::string>> {
+            const std::string authorization{
+                RPCBodyAuthorization(path, req, public_only)};
+            if (authorization.empty()) {
+                return std::nullopt;
+            }
+            return HTTPAuthorize(authorization);
+        };
         // WebSockets over HTTP/2 (RFC 8441): /p2p/ws and /chronik/ws
         limits.enable_connect_protocol = true;
         return limits;
@@ -2575,7 +2794,9 @@ private:
     http2::ServerSession::Handlers Handlers() {
         http2::ServerSession::Handlers h;
         h.on_request = [this](int32_t id, BeastRequest &&req) {
-            m_new_requests.emplace_back(id, std::move(req));
+            m_new_requests.push_back({id, std::move(req),
+                                      m_session.Credentials(id),
+                                      m_session.BodyTooLarge(id)});
         };
         h.on_connect = [this](int32_t id, BeastRequest &&req,
                               std::string protocol) {
@@ -2601,7 +2822,7 @@ private:
             // before SpawnNewRequests() runs. Do not dispatch closed streams
             // or recreate their application bookkeeping after this callback.
             std::erase_if(m_new_requests, [id](const auto &request) {
-                return request.first == id;
+                return std::get<0>(request) == id;
             });
             std::erase_if(m_new_connects, [id](const auto &connect) {
                 return connect.id == id;
@@ -2653,25 +2874,49 @@ private:
         }
         auto requests{std::move(m_new_requests)};
         m_new_requests.clear();
-        for (auto &[id, req] : requests) {
+        for (auto &[id, req, credentials, too_large] : requests) {
             m_streams[id].handler_running = true;
             ++m_handlers_running;
-            asio::co_spawn(
-                m_ex, HandleRequest(shared_from_this(), id, std::move(req)),
-                asio::detached);
+            asio::co_spawn(m_ex,
+                           HandleRequest(shared_from_this(), id, std::move(req),
+                                         std::move(credentials), too_large),
+                           asio::detached);
         }
     }
 
     /** One stream's request, routed like an HTTP/1.1 request */
     static asio::awaitable<void>
     HandleRequest(std::shared_ptr<H2Connection> self, int32_t id,
-                  BeastRequest req) {
+                  BeastRequest req,
+                  std::optional<std::optional<std::string>> credentials,
+                  bool body_too_large) {
         const auto request_start{node::GetNodeMetrics()
                                      ? std::chrono::steady_clock::now()
                                      : std::chrono::steady_clock::time_point{}};
         const std::optional<HTTPConnectionInfo> forwarded{
             ForwardedClient(req, self->m_conn)};
         HTTPConnectionInfo client{forwarded ? *forwarded : self->m_conn};
+        if (body_too_large) {
+            // A body over the limit its credentials allow (only an RPC
+            // request is left to answer here): as over HTTP/1, the answer
+            // waits the brute-force delay, and wrong credentials get the RPC
+            // server's 401.
+            asio::steady_timer delay{self->m_ex, HTTP_AUTH_FAILURE_DELAY};
+            co_await delay.async_wait(asio::as_tuple(asio::use_awaitable));
+            const node::HTTPEndpoint endpoint{MetricsEndpoint(req.target())};
+            BeastResponse res;
+            if (credentials && !credentials->has_value()) {
+                LogRPCAuthFailure(client);
+                res = RPCUnauthorized(11);
+                // The stream ends; the connection's other streams go on.
+                res.keep_alive(true);
+            } else {
+                res = MakeSimpleResponse(413 /* Payload Too Large */, 11);
+            }
+            self->Respond(id, std::move(res), /*is_head=*/false, endpoint,
+                          request_start);
+            co_return;
+        }
         // The work queue runs the requests of one connection id on one
         // strand, one at a time (right for HTTP/1.1, where they are
         // sequential anyway). Streams are independent: no id, so each gets
@@ -2692,7 +2937,8 @@ private:
                 // Reset by the client already: nothing to answer.
                 co_return;
             }
-            res = co_await RouteRequest(std::move(req), client, allowed);
+            res = co_await RouteRequest(std::move(req), client, allowed,
+                                        std::move(credentials));
         }
         self->Respond(id, std::move(res), is_head, endpoint, request_start);
     }
@@ -2973,7 +3219,10 @@ private:
     asio::steady_timer m_deadline;
     http2::ServerSession m_session;
     std::map<int32_t, StreamState> m_streams;
-    std::vector<std::pair<int32_t, BeastRequest>> m_new_requests;
+    //! Completed requests: id, request, checked credentials, body over limit
+    std::vector<std::tuple<int32_t, BeastRequest,
+                           std::optional<std::optional<std::string>>, bool>>
+        m_new_requests;
     struct NewConnect {
         int32_t id;
         BeastRequest req;
@@ -3822,7 +4071,6 @@ bool InitHTTPServer(Config &config, bool serve_rpc) {
     g_config = &config;
     g_server_timeout = std::chrono::seconds{std::max<int64_t>(
         gArgs.GetIntArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT), 1)};
-    g_max_body_size = MIN_SUPPORTED_BODY_SIZE + 2 * config.GetMaxBlockSize();
     g_reject_requests = false;
 
     if (!g_io) {
@@ -4027,6 +4275,14 @@ HTTPRequest::~HTTPRequest() {
     }
 }
 
+std::optional<std::string> HTTPRequest::AuthorizedUser() {
+    if (!m_impl->credentials) {
+        m_impl->credentials =
+            HTTPAuthorize(AuthorizationOf(m_impl->beast_req));
+    }
+    return *m_impl->credentials;
+}
+
 std::pair<bool, std::string>
 HTTPRequest::GetHeader(const std::string &hdr) const {
     assert(m_impl);
@@ -4192,6 +4448,20 @@ HTTPRequest::GetQueryParameter(const std::string &key) const {
     return GetQueryParameterFromUri(uri.c_str(), key);
 }
 
+uint64_t HTTPBodyCapacityForTesting(const std::string &raw) {
+    http::request_parser<RequestBody> parser;
+    parser.header_limit(MAX_HEADERS_SIZE);
+    parser.body_limit(MAX_AUTHORIZED_BODY_SIZE);
+    // Read into the body too, as the server does after the header.
+    parser.eager(true);
+    boost::system::error_code ec;
+    parser.put(asio::buffer(raw), ec);
+    if (ec && ec != http::error::need_more) {
+        return 0;
+    }
+    return parser.get().body().capacity();
+}
+
 std::unique_ptr<HTTPRequest>
 ParseHTTPRequestForTesting(const std::string &raw) {
     http::request_parser<http::string_body> parser;
@@ -4205,7 +4475,15 @@ ParseHTTPRequestForTesting(const std::string &raw) {
     }
     auto impl{std::make_unique<HTTPRequestImpl>()};
     impl->beast_req = parser.release();
-    impl->max_body_size = MIN_SUPPORTED_BODY_SIZE;
+    // As the server: an RPC request's credentials checked once, as the
+    // header arrives.
+    if (const std::string authorization{RPCBodyAuthorization(
+            impl->beast_req, /*public_only=*/false)};
+        !authorization.empty()) {
+        impl->credentials = HTTPAuthorize(authorization);
+    }
+    impl->max_body_size =
+        HTTPBodyLimit(impl->credentials && impl->credentials->has_value());
     return std::make_unique<HTTPRequest>(std::move(impl), /*replySent=*/true);
 }
 

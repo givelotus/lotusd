@@ -44,12 +44,12 @@ one message per class, preserving entry order inside each class. Their inner
 payload length and checksum are recomputed. This changes per-message counts
 while preserving inventory meaning. Unknown message names use CONTROL.
 
-Each application message is `u32 little-endian length`, one flags byte,
+Each application message is `u64 little-endian length`, one flags byte,
 and body. Length counts flags plus body. Flags 0 carries raw bytes; 1 carries
 zstd with one independent streaming context per class and direction; 2 carries
 an independent zstd frame. Both compressed forms use the existing P2P
 dictionary. Reserved flags, invalid lengths and excessive decompressed sizes
-close the peer. Inside the body is the current eCash 24-byte message header
+close the peer. Inside the body is the current eCash 28-byte message header
 and payload. Messages below 64 bytes remain raw; messages from 64 KiB use
 independent compression. Datagram P2P is not implemented.
 

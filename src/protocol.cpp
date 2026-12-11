@@ -8,9 +8,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <common/system.h>
-#include <config.h>
 #include <logging.h>
-#include <lotus_v2/fee_hysteresis.h>
 
 #include <algorithm>
 #include <atomic>
@@ -77,14 +75,6 @@ const char *UTXOSHARD = "utxoshard";
 const char *GETBLOCKUNDO = "getblockundo";
 const char *BLOCKUNDO = "blockundo";
 
-bool IsBlockLike(const std::string &strCommand) {
-    return strCommand == NetMsgType::BLOCK ||
-           strCommand == NetMsgType::CMPCTBLOCK ||
-           strCommand == NetMsgType::BLOCKTXN ||
-           strCommand == NetMsgType::SEALEDBLOCK ||
-           strCommand == NetMsgType::UTXOSHARD ||
-           strCommand == NetMsgType::BLOCKUNDO;
-}
 }; // namespace NetMsgType
 
 /**
@@ -129,13 +119,13 @@ static const std::vector<std::string>
 CMessageHeader::CMessageHeader() {
     memset(std::begin(pchMessageStart), 0, MESSAGE_START_SIZE);
     memset(m_msg_type.data(), 0, sizeof(m_msg_type));
-    nMessageSize = -1;
+    nMessageSize = std::numeric_limits<uint64_t>::max();
     memset(pchChecksum, 0, CHECKSUM_SIZE);
 }
 
 CMessageHeader::CMessageHeader(const MessageMagic &pchMessageStartIn,
                                const char *msg_type,
-                               unsigned int nMessageSizeIn) {
+                               uint64_t nMessageSizeIn) {
     memcpy(std::begin(pchMessageStart), std::begin(pchMessageStartIn),
            MESSAGE_START_SIZE);
     // Copy the message type name, zero-padding to MESSAGE_TYPE_SIZE bytes
@@ -179,28 +169,6 @@ bool CMessageHeader::IsMessageTypeValid() const {
     return true;
 }
 
-uint64_t lotus::v2::GetBlockPayloadLimit(const Config &config) {
-    uint64_t capacity = config.GetMaxBlockSize();
-    if (!gArgs.IsArgSet("-excessiveblocksize") && gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        capacity = std::max(capacity, GetGlobalFeeHysteresisController().GetAdaptiveMaxBlockSize());
-    }
-    constexpr uint64_t margin = 256 * 1024;
-    return capacity > std::numeric_limits<uint64_t>::max() - margin
-               ? std::numeric_limits<uint64_t>::max() : capacity + margin;
-}
-
-uint64_t CMessageHeader::GetMaxPayloadSize(const Config &config,
-                                           const std::string &msg_type) {
-    if (NetMsgType::IsBlockLike(msg_type)) {
-        return lotus::v2::GetBlockPayloadLimit(config);
-    }
-    return MAX_PROTOCOL_MESSAGE_LENGTH;
-}
-
-bool CMessageHeader::IsOversized(const Config &config) const {
-    return nMessageSize > GetMaxPayloadSize(config, GetMessageType());
-}
-
 ServiceFlags GetDesirableServiceFlags(ServiceFlags services) {
     if ((services & NODE_NETWORK_LIMITED) &&
         g_initial_block_download_completed) {
@@ -226,6 +194,8 @@ std::string CInv::GetMessageType() const {
             return cmd.append(NetMsgType::CMPCTBLOCK);
         case MSG_SEALED_HEADER:
             return cmd.append(NetMsgType::SEALEDHEADER);
+        case MSG_BLOCK_UNDO:
+            return cmd.append(NetMsgType::BLOCKUNDO);
         case MSG_AVA_PROOF:
             return cmd.append(NetMsgType::AVAPROOF);
         case MSG_AVA_STAKE_CONTENDER:

@@ -51,7 +51,8 @@ class FullBlockTest(BitcoinTestFramework):
     blocks = {}
     excessive_block_size = 100 * ONE_MEGABYTE
     noban_tx_relay = True
-    extra_args = [[f"-excessiveblocksize={excessive_block_size}"]]
+    # The floor of the block size limit, so that blocks 17 and 18 are valid.
+    extra_args = [[f"-regtestblocksizefloor={excessive_block_size + 1}"]]
     supports_cli = False
     # The default timeout is not enough when submitting large blocks with
     # TSAN enabled
@@ -205,35 +206,37 @@ class FullBlockTest(BitcoinTestFramework):
             block(n, spend=out[i], block_size=n * ONE_MEGABYTE)
             peer.send_blocks_and_test([self.tip], node)
 
-        # block of maximal size
+        # A block of 100 MB
         block(17, spend=out[16], block_size=self.excessive_block_size)
         peer.send_blocks_and_test([self.tip], node)
 
-        # Reject oversized blocks with bad-blk-length error
+        # A block of exactly the block size limit is valid.
         block(18, spend=out[17], block_size=self.excessive_block_size + 1)
-        peer.send_blocks_and_test(
-            [self.tip], node, success=False, reject_reason="bad-blk-length", timeout=360
-        )
+        peer.send_blocks_and_test([self.tip], node, timeout=360)
 
-        # Reject way oversized blocks that don't pass the header check
-        overrsize = self.excessive_block_size + 256 * 1024 + 1
-        block(19, spend=out[17], block_size=overrsize)
-        with node.assert_debug_log(
-            expected_msgs=[f"Header error: Size too large (block, {overrsize} bytes)"]
-        ):
-            peer.send_blocks_and_test(
-                [self.tip], node, success=False, timeout=360, expect_disconnect=True
-            )
+        # A block message above the unsolicited bound (2 MiB) that the node
+        # did not ask for disconnects the peer before the block is read. That
+        # is a transport bound, not a validity rule; a WebSocket transport may
+        # refuse it before the P2P header.
+        block(19, spend=out[18], block_size=self.excessive_block_size)
+        peer.send_blocks_and_test(
+            [self.tip],
+            node,
+            success=False,
+            force_send=True,
+            timeout=360,
+            expect_disconnect=True,
+        )
 
         # Disconnect all the peers now so our node doesn't try to relay the next
         # large block, which could cause a timeout during the test shutdown.
         node.disconnect_p2ps()
 
-        # Rewind bad blocks.
-        self.tip = self.blocks[17]
+        # Rewind the rejected block.
+        self.tip = self.blocks[18]
 
         # Submit a very large block via RPC
-        large_block = block(33, spend=out[17], block_size=self.excessive_block_size)
+        large_block = block(33, spend=out[18], block_size=self.excessive_block_size)
         assert_equal(node.submitblock(ToHex(large_block)), None)
 
 

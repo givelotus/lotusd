@@ -23,6 +23,7 @@
 #include <cstring>
 #include <exception>
 #include <mutex>
+#include <numeric>
 #include <unordered_set>
 
 
@@ -831,6 +832,13 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         return;
     }
 
+    // No peer can send a block the frame cannot carry: do not ask.
+    if (!CanFrameBlock(sealed.header.GetSize())) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
+        LOCK(m_mutex);
+        ++m_stats.sealedheader_rejected;
+        return;
+    }
     // Fast-path candidate overlay missed: fall back to requesting
     // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
     // The request is recorded as a block in flight from this peer. Otherwise
@@ -852,6 +860,9 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         ++m_stats.sealedheader_fallback_getdata;
         m_last_fallback_inv = fallback_inv;
     }
+    // The header in hand bounds the reply.
+    pfrom.m_solicited.SetBlockSize(uint256{block_hash},
+                                   sealed.header.GetSize());
     m_connman.PushMessage(
         &pfrom, NetMsg::Make(NetMsgType::GETDATA,
                              std::vector<CInv>{fallback_inv}));
@@ -1588,6 +1599,81 @@ bool V2PeerProtocolHandler::SendRawPayloadToPeerLocked(
     return sent;
 }
 
+void V2PeerProtocolHandler::NoteBlockSizeLocked(
+    NodeId peer_id, const BlockHash &hash, uint64_t size,
+    std::optional<uint64_t> spent_coins) {
+    AssertLockHeld(m_mutex);
+    if (size == 0) {
+        return;
+    }
+    if (!m_connman.ForNode(peer_id, [&](CNode *pnode) {
+            pnode->m_solicited.SetBlockSize(uint256{hash}, size, spent_coins);
+            return true;
+        })) {
+        auto it = m_peer_nodes.find(peer_id);
+        if (it != m_peer_nodes.end() && it->second != nullptr) {
+            it->second->m_solicited.SetBlockSize(uint256{hash}, size,
+                                                 spent_coins);
+        }
+    }
+}
+
+namespace {
+/**
+ * The coins a block's undo carries: its inputs that spend coins created
+ * before it, in the partition the peel checks (PeelFastSyncBlock), so
+ * neither coinbase inputs, nor inputs flagged 3, nor inputs spending an
+ * output of a later transaction of the same block.
+ */
+uint64_t PriorSpentCoins(const CBlock &block) {
+    std::set<COutPoint> created;
+    for (size_t i = 1; i < block.vtx.size(); ++i) {
+        const CTransaction &tx{*block.vtx[i]};
+        for (size_t j = 0; j < tx.vout.size(); ++j) {
+            if (!tx.vout[j].scriptPubKey.IsUnspendable() &&
+                !tx.vout[j].ToV2Output().IsBurn()) {
+                created.emplace(tx.GetId(), static_cast<uint32_t>(j));
+            }
+        }
+    }
+    uint64_t prior{0};
+    for (const auto &tx : block.vtx) {
+        if (tx->IsCoinBase()) {
+            continue;
+        }
+        for (const CTxIn &txin : tx->vin) {
+            if (txin.nFlags != 3 && !created.contains(txin.prevout)) {
+                ++prior;
+            }
+        }
+    }
+    return prior;
+}
+} // namespace
+
+FlatFilePos V2PeerProtocolHandler::StoredBlockPos(const CBlockIndex *pindex) {
+    AssertLockHeld(cs_main);
+    return pindex && pindex->nStatus.hasData() ? pindex->GetBlockPos()
+                                               : FlatFilePos{};
+}
+
+std::optional<uint64_t>
+V2PeerProtocolHandler::SpentCoinsAt(const FlatFilePos &pos,
+                                    const BlockHash &hash) const {
+    AssertLockNotHeld(cs_main);
+    if (pos.IsNull()) {
+        return std::nullopt;
+    }
+    CBlock block;
+    // Pruned meanwhile, or another block there now: no count, and the size
+    // bounds the undo instead.
+    if (!m_chainman.m_blockman.ReadBlock(block, pos) ||
+        block.GetHash() != hash) {
+        return std::nullopt;
+    }
+    return PriorSpentCoins(block);
+}
+
 bool V2PeerProtocolHandler::IsFastSyncBlockRequested(const BlockHash &hash) const {
     LOCK(m_mutex);
     return m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
@@ -1605,8 +1691,10 @@ void V2PeerProtocolHandler::BlockDataReceived(const BlockHash &hash) {
             return;
         }
         std::string err;
-        if (!lotus::v2::EncodeBlockUndoMessage(*m_swarm.pending_undo_for_block,
-                                               payload, err)) {
+        if (!lotus::v2::EncodeBlockUndoMessage(
+                *m_swarm.pending_undo_for_block,
+                m_swarm.pending_undo_for_block->prior_spent_coins.size(),
+                payload, err)) {
             return;
         }
         undo_peer = m_swarm.pending_undo_peer;
@@ -1677,6 +1765,12 @@ bool V2PeerProtocolHandler::RequestSwarmRootsLocked() {
 
 void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
     AssertLockHeld(m_mutex);
+    // At most MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER requests to each peer (its
+    // shard grants are capped there); the rest wait for replies.
+    std::map<NodeId, size_t> in_flight;
+    for (const auto &[key, peer] : m_swarm.in_flight_shards) {
+        ++in_flight[peer];
+    }
     while (!m_swarm.pending_shards.empty() && !m_swarm.healthy_peers.empty()) {
         const ShardKey key = m_swarm.pending_shards.front();
         m_swarm.pending_shards.pop_front();
@@ -1693,15 +1787,22 @@ void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
         }
 
         bool dispatched = false;
-        while (!m_swarm.healthy_peers.empty()) {
+        size_t full = 0;
+        while (!m_swarm.healthy_peers.empty() &&
+               full < m_swarm.healthy_peers.size()) {
             const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
             const NodeId peer_id = m_swarm.healthy_peers[idx];
             ++m_swarm.rr_cursor;
+            if (in_flight[peer_id] >= MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER) {
+                ++full;
+                continue;
+            }
             if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETUTXOSHARD,
                                            Span{payload})) {
                 m_swarm.request_deadlines[peer_id] =
                     GetTime<std::chrono::microseconds>() + 30s;
                 m_swarm.in_flight_shards[key] = peer_id;
+                ++in_flight[peer_id];
                 dispatched = true;
                 break;
             }
@@ -1721,7 +1822,8 @@ void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
 }
 
 bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
-    int target_height, const BlockHash &target_hash) {
+    int target_height, const BlockHash &target_hash, uint64_t target_size,
+    std::optional<uint64_t> spent_coins) {
     AssertLockHeld(m_mutex);
     if (target_height <= 0 || target_hash.IsNull() ||
         (m_swarm.max_peel_blocks > 0 &&
@@ -1737,15 +1839,36 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
 
     m_swarm.pending_peel_block.reset();
     m_swarm.pending_peel_undo.reset();
+    if ((m_swarm.need_peel_block && !CanFrameBlock(target_size)) ||
+        (spent_coins && !CanFrameBlockUndo(*spent_coins))) {
+        // No peer can send the body, or its undo: the peel cannot go on, and
+        // no peer is at fault.
+        // TODO: fetch such an undo in pieces
+        // (docs/lotus-v2/research/plans/lotus-v2-large-block-transfer.md).
+        m_swarm.undo_in_flight_hash = BlockHash{};
+        m_swarm.undo_in_flight_peer = -1;
+        m_swarm.state = FastSyncSwarmState::FAILED;
+        return false;
+    }
 
     lotus::v2::GetBlockUndoRequest req{};
     std::memcpy(req.block_id.data(), target_hash.begin(), 32);
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeGetBlockUndoRequest(req);
-    while (!m_swarm.healthy_peers.empty()) {
+    if (target_hash != m_swarm.undo_missed_hash) {
+        m_swarm.undo_missed_hash = target_hash;
+        m_swarm.undo_missed_peers.clear();
+    }
+    // Each healthy peer at most once; one that missed this undo not at all.
+    for (size_t tries{m_swarm.healthy_peers.size()};
+         tries > 0 && !m_swarm.healthy_peers.empty(); --tries) {
         const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
         const NodeId peer_id = m_swarm.healthy_peers[idx];
         ++m_swarm.rr_cursor;
+        if (m_swarm.undo_missed_peers.contains(peer_id)) {
+            continue;
+        }
+        NoteBlockSizeLocked(peer_id, target_hash, target_size, spent_coins);
         if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETBLOCKUNDO,
                                        Span{payload})) {
             if (m_swarm.need_peel_block) {
@@ -1766,16 +1889,38 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
             m_swarm.request_deadlines[peer_id] =
                 GetTime<std::chrono::microseconds>() + 30s;
             m_swarm.undo_in_flight_hash = target_hash;
+            m_swarm.undo_in_flight_size = target_size;
+            m_swarm.undo_in_flight_spent = spent_coins;
             m_swarm.undo_in_flight_peer = peer_id;
             return true;
         }
         m_swarm.healthy_peers.erase(m_swarm.healthy_peers.begin() +
                                     static_cast<std::ptrdiff_t>(idx));
     }
+    // No peer left to ask: every one failed, or answered that it cannot
+    // send this undo in one message (no fault of theirs).
     m_swarm.undo_in_flight_hash = BlockHash{};
     m_swarm.undo_in_flight_peer = -1;
     m_swarm.state = FastSyncSwarmState::FAILED;
     return false;
+}
+
+void V2PeerProtocolHandler::BlockUndoNotFound(CNode &pfrom,
+                                              const BlockHash &hash) {
+    LOCK(m_mutex);
+    if (m_swarm.state != FastSyncSwarmState::PIVOT_ACTIVE_PEELING ||
+        hash != m_swarm.undo_in_flight_hash ||
+        pfrom.GetId() != m_swarm.undo_in_flight_peer) {
+        return;
+    }
+    // An ordinary miss: this peer is not asked for it again, and the next
+    // is asked now rather than after the request deadline.
+    pfrom.m_solicited.Release(SolicitedReplyKind::BLOCK_UNDO, uint256{hash});
+    m_swarm.request_deadlines.erase(pfrom.GetId());
+    m_swarm.undo_missed_peers.insert(pfrom.GetId());
+    RequestNextReversePeelBlockLocked(/*target_height=*/1, hash,
+                                      m_swarm.undo_in_flight_size,
+                                      m_swarm.undo_in_flight_spent);
 }
 
 void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
@@ -1856,7 +2001,9 @@ void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
             const BlockHash retry_hash = m_swarm.undo_in_flight_hash;
             // A corrupt undo does not invalidate a body already available
             // locally. Retain the existing body requirement on failover.
-            RequestNextReversePeelBlockLocked(/*target_height=*/1, retry_hash);
+            RequestNextReversePeelBlockLocked(/*target_height=*/1, retry_hash,
+                                              m_swarm.undo_in_flight_size,
+                                              m_swarm.undo_in_flight_spent);
         }
     }
 }
@@ -1939,6 +2086,8 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
     BlockHash target_hash{};
     int target_height = 0;
     bool need_block = false;
+    uint64_t target_size = 0;
+    FlatFilePos target_pos;
     {
         LOCK(cs_main);
         Chainstate &cs = m_chainman.ActiveChainstate();
@@ -1958,7 +2107,11 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
         target_hash = pindex->GetBlockHash();
         target_height = pindex->nHeight;
         need_block = !pindex->nStatus.hasData();
+        target_size = pindex->nSize;
+        target_pos = StoredBlockPos(pindex);
     }
+    const std::optional<uint64_t> target_spent{
+        SpentCoinsAt(target_pos, target_hash)};
 
     std::vector<NodeId> connman_any_peers;
     if (peer_ids.empty()) {
@@ -1984,7 +2137,8 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
     m_swarm.auto_peel = true;
     m_swarm.need_peel_block = need_block;
     m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
-    if (!RequestNextReversePeelBlockLocked(target_height, target_hash)) {
+    if (!RequestNextReversePeelBlockLocked(target_height, target_hash,
+                                           target_size, target_spent)) {
         err = "failed to send GETBLOCKUNDO to any swarm peer";
         return false;
     }
@@ -2231,7 +2385,9 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
             m_swarm.need_peel_block = pivot_need_block;
             m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
             RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
-                                              m_swarm.pivot_hash);
+                                              m_swarm.pivot_hash,
+                                              m_swarm.pivot_header.size,
+                                              std::nullopt);
         } else {
             m_swarm.state = FastSyncSwarmState::COMPLETED;
         }
@@ -2426,7 +2582,9 @@ void V2PeerProtocolHandler::HandleUtxoShard(
             m_swarm.need_peel_block = pivot_need_block;
             m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
             RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
-                                              m_swarm.pivot_hash);
+                                              m_swarm.pivot_hash,
+                                              m_swarm.pivot_header.size,
+                                              std::nullopt);
         } else {
             m_swarm.state = FastSyncSwarmState::COMPLETED;
         }
@@ -2559,8 +2717,33 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
+    const auto not_framed{[&] {
+        m_connman.PushMessage(
+            &pfrom, NetMsg::Make(NetMsgType::NOTFOUND,
+                                 std::vector<CInv>{CInv{
+                                     MSG_BLOCK_UNDO, uint256{block_hash}}}));
+    }};
+    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
+        // A requester with the body does not ask for it (CanFrameBlockUndo);
+        // one without it learns here.
+        not_framed();
+        return;
+    }
     std::vector<uint8_t> payload;
-    if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
+    if (!lotus::v2::EncodeBlockUndoMessage(
+            undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
+        return;
+    }
+    if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
+        // Its coins are larger than the smallest, and together they do not
+        // fit one message: answered notfound, as a block no frame can carry
+        // is.
+        // TODO: send such an undo in pieces, as planned for blocks.
+        LogDebug(BCLog::NET,
+                 "blockundo for %s of %u bytes is too large for one message, "
+                 "notfound to peer=%d\n",
+                 block_hash.ToString(), payload.size(), pfrom.GetId());
+        not_framed();
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
@@ -2575,11 +2758,25 @@ void V2PeerProtocolHandler::HandleBlockUndo(
     const std::vector<uint8_t> bytes(span.begin(), span.end());
     vRecv.ignore(vRecv.size());
 
+    // An undo for the block in flight is bounded by that block: the coins
+    // its inputs spend if its body is at hand, else what its committed size
+    // can hold. Any other undo is bounded by its bytes alone (and ignored).
+    uint64_t max_spent{std::numeric_limits<uint64_t>::max()};
+    if (bytes.size() >= 32) {
+        uint256 id;
+        std::copy_n(bytes.begin(), 32, id.begin());
+        LOCK(m_mutex);
+        if (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
+            BlockHash{id} == m_swarm.undo_in_flight_hash) {
+            max_spent = m_swarm.undo_in_flight_spent.value_or(
+                m_swarm.undo_in_flight_size / MIN_SPENDING_INPUT_BYTES);
+        }
+    }
     lotus::v2::BlockUndoMessage undo_msg{};
     std::string err;
     const bool decoded =
         lotus::v2::DecodeBlockUndoMessage(
-            bytes, undo_msg, err,
+            bytes, max_spent, undo_msg, err,
             lotus::v2::MonetaryRecordBytes(
                 lotus::v2::GetDefaultV2MonetaryProfile()));
 
@@ -2615,6 +2812,10 @@ void V2PeerProtocolHandler::HandleBlockUndo(
                 if (body_missing && !m_swarm.need_peel_block && !m_swarm.pending_peel_block) {
                     m_swarm.need_peel_block = true;
                     const std::vector<CInv> request{CInv(MSG_BLOCK, block_hash)};
+                    if (m_swarm.undo_in_flight_size > 0) {
+                        pfrom.m_solicited.SetBlockSize(
+                            uint256{block_hash}, m_swarm.undo_in_flight_size);
+                    }
                     m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::GETDATA, request));
                 }
                 if (m_swarm.need_peel_block && !m_swarm.pending_peel_block) {
@@ -2641,6 +2842,8 @@ void V2PeerProtocolHandler::HandleBlockUndo(
     std::string peel_err;
     bool peeled = false;
     bool next_need_block = false;
+    uint64_t next_size = 0;
+    FlatFilePos next_pos;
     {
         LOCK(cs_main);
         peeled = m_chainman.ActiveChainstate().PeelFastSyncBlock(
@@ -2650,8 +2853,12 @@ void V2PeerProtocolHandler::HandleBlockUndo(
             const CBlockIndex *pnext =
                 m_chainman.m_blockman.LookupBlockIndex(peel_res.parent_blockhash);
             next_need_block = (pnext && !pnext->nStatus.hasData());
+            next_size = pnext ? pnext->nSize : 0;
+            next_pos = StoredBlockPos(pnext);
         }
     }
+    const std::optional<uint64_t> next_spent{
+        SpentCoinsAt(next_pos, peel_res.parent_blockhash)};
 
     bool peel_failed_discourage = false;
     {
@@ -2677,7 +2884,7 @@ void V2PeerProtocolHandler::HandleBlockUndo(
                 m_swarm.need_peel_block = next_need_block;
                 RequestNextReversePeelBlockLocked(
                     peel_res.earliest_verified_height,
-                    peel_res.parent_blockhash);
+                    peel_res.parent_blockhash, next_size, next_spent);
             }
         }
     }
@@ -2719,6 +2926,8 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
     std::string peel_err;
     bool peeled = false;
     bool next_need_block = false;
+    uint64_t next_size = 0;
+    FlatFilePos next_pos;
     {
         LOCK(cs_main);
         peeled = m_chainman.ActiveChainstate().PeelFastSyncBlock(
@@ -2728,8 +2937,12 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
             const CBlockIndex *pnext =
                 m_chainman.m_blockman.LookupBlockIndex(peel_res.parent_blockhash);
             next_need_block = (pnext && !pnext->nStatus.hasData());
+            next_size = pnext ? pnext->nSize : 0;
+            next_pos = StoredBlockPos(pnext);
         }
     }
+    const std::optional<uint64_t> next_spent{
+        SpentCoinsAt(next_pos, peel_res.parent_blockhash)};
 
     bool peel_failed_discourage = false;
     {
@@ -2757,7 +2970,7 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
                 m_swarm.need_peel_block = next_need_block;
                 RequestNextReversePeelBlockLocked(
                     peel_res.earliest_verified_height,
-                    peel_res.parent_blockhash);
+                    peel_res.parent_blockhash, next_size, next_spent);
             }
         }
     }
