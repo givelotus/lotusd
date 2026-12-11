@@ -140,8 +140,11 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script) {
 
 CoinbasePayees GetCoinbasePayees(const avalanche::Processor *avalanche,
                                  const Consensus::Params &params,
-                                 const BlockHash &prev_block) {
+                                 const BlockHash &prev_block,
+                                 int prev_height) {
     CoinbasePayees payees;
+    payees.dustLimit =
+        int64_t(V2DustLimitAfter(prev_block, uint64_t(prev_height))) * SATOSHI;
     std::vector<CScript> winners;
     if (avalanche != nullptr && avalanche->isQuorumEstablished() &&
         gArgs.GetBoolArg("-avalanchestakingrewards",
@@ -155,9 +158,7 @@ CoinbasePayees GetCoinbasePayees(const avalanche::Processor *avalanche,
 }
 
 CoinbaseShares SplitCoinbaseClaim(const CoinbasePayees &payees, Amount claim) {
-    const Amount dust =
-        int64_t(lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile())) *
-        SATOSHI;
+    const Amount dust = payees.dustLimit;
     CoinbaseShares shares;
     if (payees.staking) {
         const Amount staking = GetStakingRewardsAmount(claim);
@@ -183,9 +184,7 @@ void PayCoinbaseShares(CMutableTransaction &coinbase,
     std::vector<CTxOut> outputs;
     outputs.push_back(miner_payout);
     outputs[0].nValue = shares.miner;
-    if (native &&
-        uint64_t(shares.miner / SATOSHI) <
-            lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile())) {
+    if (native && shares.miner < payees.dustLimit) {
         // Too little for a spendable output to carry: claim nothing for the
         // miner. A coinbase still needs an output, so it holds an empty burn.
         outputs[0] = V0LeafOutput(Amount::zero(), CScript() << OP_RETURN);
@@ -543,7 +542,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     // payees fix the coinbase's outputs before the claim is known, because
     // an output's size doesn't depend on its value.
     const CoinbasePayees payees = GetCoinbasePayees(
-        m_avalanche, consensusParams, pindexPrev->GetBlockHash());
+        m_avalanche, consensusParams, pindexPrev->GetBlockHash(),
+        pindexPrev->nHeight);
     Amount coinbaseClaim = blockFitter.nFees + blockSubsidy;
     PayCoinbaseShares(coinbaseTx, payout, payees,
                       SplitCoinbaseClaim(payees, coinbaseClaim));
