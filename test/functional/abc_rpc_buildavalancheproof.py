@@ -4,7 +4,7 @@
 """Test the buildavalancheproof RPC"""
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
-from test_framework.avatools import create_coinbase_stakes
+from test_framework.avatools import create_coinbase_stakes, generate_stake_blocks
 from test_framework.key import ECKey
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_raises_rpc_error
@@ -19,9 +19,7 @@ class BuildAvalancheProofTest(BitcoinTestFramework):
         node = self.nodes[0]
 
         addrkey0 = node.get_deterministic_priv_key()
-        blockhashes = self.generatetoaddress(
-            node, 2, addrkey0.address, sync_fun=self.no_op
-        )
+        blockhashes = generate_stake_blocks(self, node, 2, sync_fun=self.no_op)
         stakes = create_coinbase_stakes(node, [blockhashes[0]], addrkey0.key)
 
         privkey = ECKey()
