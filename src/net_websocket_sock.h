@@ -144,7 +144,8 @@ private:
 
     //! Outgoing P2P message framing, tracked with independent frames only.
     //! Header of the current message, bytes of it seen so far.
-    mutable std::array<uint8_t, 24> m_out_header GUARDED_BY(m_mutex){};
+    mutable std::array<uint8_t, CMessageHeader::HEADER_SIZE> m_out_header
+        GUARDED_BY(m_mutex){};
     mutable size_t m_out_header_have GUARDED_BY(m_mutex){0};
     //! Part of the current header was already framed, so the message
     //! cannot be moved to an independent frame
