@@ -427,7 +427,7 @@ void SubsidyIndexRules() {
     // At genesis the work is the reference work, so the factor is 1.
     Check(IndexedFeeRatePerKcu(launch, genesis) == 14'800 &&
               IndexedDustLimit(launch, genesis) == 546 &&
-              IndexedRentPerBlock(launch, genesis) == Int(1) << INDEXED_RENT_SHIFT &&
+              Int(IndexedRentPerBlock(launch, genesis).per_block) == Int(1) << INDEXED_RENT_SHIFT &&
               IndexedAmount(launch, genesis, 1000, IndexRounding::Down) == 1000,
           "indexed amounts at block 1");
     // A state whose reference is a quarter of its work: the tail doubles,
@@ -508,7 +508,7 @@ void FeeVectors() {
                 std::cout << rate << ' '
                           << IndexedRelayFee(profile, cost, rate, tokens) << ' '
                           << IndexedDustLimit(profile, state) << ' '
-                          << IndexedRentPerBlock(profile, state) << '\n';
+                          << Int(IndexedRentPerBlock(profile, state).per_block) << '\n';
             } else if (op == "block") {
                 const auto profile = Indexed(std::cin);
                 std::string parent_hex; Int work, enforce, account;
