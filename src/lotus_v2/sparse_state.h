@@ -22,10 +22,29 @@ constexpr uint8_t COIN_ENCODING_VERSION = 2;
 constexpr size_t COIN_METADATA_BYTES = 34;
 constexpr size_t MAX_COIN_BYTES = 10085;
 
-// C17a Deterministic Fee-Backed UTXO Expiry & Fee-Capped Cleaning Crew constants.
-constexpr uint64_t UTXO_MIN_LIFESPAN_BLOCKS = 131400;      // ~3 months at 1-min blocks
-constexpr uint64_t UTXO_MAX_LIFESPAN_BLOCKS = 21024000;    // ~40 years at 1-min blocks (ordinary cap & coinbase lifespan)
-constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-8 XPI) per block of lifespan extension
+// A coin's lifespan, per network. An ordinary coin lives min_blocks plus one
+// block for every rent_atoms_per_block atoms of its creating transaction's
+// fee share, up to max_blocks; a coinbase coin lives max_blocks. The values
+// are fixed for a network when it is compiled, like its other consensus
+// parameters, and no option changes them.
+struct UtxoLifespanParams {
+    uint64_t min_blocks;
+    uint64_t max_blocks;
+    uint64_t rent_atoms_per_block;
+    bool operator==(const UtxoLifespanParams &) const = default;
+};
+// Mainnet and testnet, whose blocks are 120 seconds apart: at least 262,980
+// blocks (365.25 days), at most 21,024,000 blocks (29,200 days, about 80
+// years), and one more block for each atom of fee share.
+inline constexpr UtxoLifespanParams MAIN_UTXO_LIFESPAN{262980, 21024000, 1};
+// Regtest: short enough for a test to mine past a coin's expiry.
+inline constexpr UtxoLifespanParams REGTEST_UTXO_LIFESPAN{1000, 21024000, 1};
+// The lifespan parameters of the selected network (mainnet's until one is
+// selected). SetUtxoLifespan throws std::invalid_argument unless
+// 1 <= min_blocks <= max_blocks and rent_atoms_per_block >= 1.
+const UtxoLifespanParams &UtxoLifespan() noexcept;
+void SetUtxoLifespan(const UtxoLifespanParams &params);
+
 constexpr size_t MAX_EXPIRY_SWEEPS_PER_BLOCK = 1024;       // Hard cap on expired UTXO sweeps per block
 constexpr uint64_t CLEANING_CREW_BASE_REWARD_ATOMS = 2000; // 2,000 atoms per swept expired UTXO (capped by block fees)
 
@@ -60,21 +79,27 @@ constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
                : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
-                                             uint64_t fee_per_output = 0) {
+constexpr uint64_t ComputeUtxoLifespanBlocks(const UtxoLifespanParams &params,
+                                             bool coinbase,
+                                             uint64_t fee_per_output) {
     if (coinbase) {
-        return UTXO_MAX_LIFESPAN_BLOCKS;
+        return params.max_blocks;
     }
-    const uint64_t extension = fee_per_output / UTXO_RENT_ATOMS_PER_BLOCK;
-    if (extension >= UTXO_MAX_LIFESPAN_BLOCKS - UTXO_MIN_LIFESPAN_BLOCKS) {
-        return UTXO_MAX_LIFESPAN_BLOCKS;
+    const uint64_t extension = fee_per_output / params.rent_atoms_per_block;
+    if (extension >= params.max_blocks - params.min_blocks) {
+        return params.max_blocks;
     }
-    return UTXO_MIN_LIFESPAN_BLOCKS + extension;
+    return params.min_blocks + extension;
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
-                                               bool coinbase,
-                                               uint64_t fee_per_output = 0) {
+inline uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
+                                          uint64_t fee_per_output = 0) {
+    return ComputeUtxoLifespanBlocks(UtxoLifespan(), coinbase, fee_per_output);
+}
+
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+                                            bool coinbase,
+                                            uint64_t fee_per_output = 0) {
     const uint64_t lifespan = ComputeUtxoLifespanBlocks(coinbase, fee_per_output);
     if (creation_height > std::numeric_limits<uint64_t>::max() - lifespan) {
         return std::numeric_limits<uint64_t>::max();
@@ -82,11 +107,31 @@ constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
     return creation_height + lifespan;
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
+// What a transaction's fee buys each coin it creates. Every coin of one
+// transaction gets the same terms.
+struct CoinTerms {
+    uint64_t fee_per_output{};
+    uint64_t expiration_height{};
+};
+
+// The one place a new coin's fee share and expiration height are computed.
+// fee_atoms is the creating transaction's fee: its native inputs less all of
+// its native outputs, burn outputs included among the outputs, so burned
+// value buys no lifespan. coin_count is the number of coins the transaction
+// creates (its outputs that are not burns). A coinbase pays no fee.
+inline CoinTerms ComputeCoinTerms(uint64_t creation_height, bool coinbase,
+                                  uint64_t fee_atoms, size_t coin_count) {
+    const uint64_t fee_per_output =
+        coinbase ? 0 : ComputeTxFeePerSpendableOutput(fee_atoms, coin_count);
+    return {fee_per_output, ComputeUtxoExpirationHeight(
+                                creation_height, coinbase, fee_per_output)};
+}
+
+inline uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
     return ComputeUtxoLifespanBlocks(coin.coinbase, coin.fee_per_output);
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
+inline uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
     if (coin.expiration_height != 0) {
         return coin.expiration_height;
     }
@@ -94,7 +139,7 @@ constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
                                        coin.fee_per_output);
 }
 
-constexpr bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
+inline bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
     return block_height >= ComputeUtxoExpirationHeight(coin);
 }
 

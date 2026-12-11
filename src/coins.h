@@ -89,10 +89,6 @@ public:
     }
 
     bool IsExpired(uint64_t nSpendHeight) const {
-        if (nSpendHeight < lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS &&
-            nExpirationHeight == 0) {
-            return false;
-        }
         return nSpendHeight >= GetExpirationHeight();
     }
 
@@ -450,8 +446,7 @@ protected:
      */
     metrics::Counter *m_lookup_metric{nullptr};
     /* Lower bound on the minimum expiration height of any unspent Coin in cacheCoins. */
-    mutable uint64_t m_min_expiration_height{
-        lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS};
+    mutable uint64_t m_min_expiration_height{0};
 
     /**
      * Discard all modifications made to this cache without flushing to the

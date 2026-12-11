@@ -488,7 +488,7 @@ void CCoinsViewCache::Flush(bool reallocate_cache) {
         ReallocateCache();
     }
     cachedCoinsUsage = 0;
-    m_min_expiration_height = lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS;
+    m_min_expiration_height = 0;
 }
 
 void CCoinsViewCache::Sync() {
@@ -506,7 +506,7 @@ void CCoinsViewCache::Reset() noexcept {
     cacheCoins.clear();
     cachedCoinsUsage = 0;
     m_dirty_count = 0;
-    m_min_expiration_height = lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS;
+    m_min_expiration_height = 0;
     SetBestBlock(BlockHash{uint256::ZERO});
 }
 

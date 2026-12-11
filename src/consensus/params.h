@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <lotus_v2/sparse_state.h>
 #include <primitives/blockhash.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -74,6 +75,12 @@ struct Params {
      * compute the state root. -strictstateroot turns it off.
      */
     bool allowNullStateRoot{false};
+    /**
+     * How long a coin lives before it expires (lotus_v2/sparse_state.h). A
+     * compiled value of the network, as every parameter here; SelectParams
+     * installs it for the coin lifespan functions.
+     */
+    lotus::v2::UtxoLifespanParams utxoLifespan{lotus::v2::MAIN_UTXO_LIFESPAN};
     /**
      * Accept a legacy coinbase (version 1 or 2, BIP34 height in scriptSig)
      * after genesis. Regtest only: the inherited test suite mines and spends
