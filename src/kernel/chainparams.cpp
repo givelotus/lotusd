@@ -471,13 +471,16 @@ public:
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x57be901aa97b5d41d903747281afd1f299be"
-                                         "845c803cc13a06e5bb625398dc65")},
+                 AssumeutxoHash{uint256S("0xf89a4abfc64e81dd24e9348c3f75d03b6c54"
+                                         "e4400a8525976ec3b35d84eff191")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x18886aeef9f4af6e3df7b8f843547f16bfb6"
-                                    "b10c2873286ddd272ca4dc918788")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
+                 BlockHash{uint256S("0x5499b4a00480533db17e304d3e9f91136dcc"
+                                    "e9f56a37446f65a2d130fdaf76a2")},
+             // 300 blocks of work 2: 600 = 0x0258.
+             .native_monetary_state = lotus::v2::MonetaryState{
+                 0, 200, lotus::v2::Hash{2}, 583, {}, {},
+                 lotus::v2::Hash{0x58, 0x02}}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};
