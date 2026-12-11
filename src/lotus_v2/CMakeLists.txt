@@ -153,6 +153,10 @@ add_custom_target(check-lotus-v2-sparse-state
     DEPENDS test_lotus_v2_sparse_state
 )
 
+# Measures the in-memory UTXO commitment tree; see utxo_tree_bench.cpp.
+add_executable(lotus_v2_utxo_tree_bench utxo_tree_bench.cpp)
+target_link_libraries(lotus_v2_utxo_tree_bench lotus_v2_header)
+
 add_library(lotus_v2_incremental_utxo STATIC incremental_utxo.cpp)
 target_link_libraries(lotus_v2_incremental_utxo PUBLIC lotus_v2_sparse_state)
 add_executable(test_lotus_v2_incremental_utxo test_incremental_utxo.cpp)
