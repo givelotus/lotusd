@@ -35,7 +35,6 @@ void PeerManager::updateAtomicQuorumMetrics() {
     m_atomicNodeCount.store(nodes.size());
     m_atomicTotalPeersScore.store(totalPeersScore);
     m_atomicConnectedPeersScore.store(connectedPeersScore);
-    m_atomicTotalPeersStakedSatoshis.store(totalPeersStakedAmount / SATOSHI);
     bool localNoNode = false;
     if (localProof) {
         forPeer(localProof->getId(), [&](const Peer &peer) {
@@ -118,7 +117,7 @@ bool PeerManager::addNodeToPeer(const PeerSet::iterator &it) {
 
         // We need to allocate this peer.
         p.index = uint32_t(slots.size());
-        const uint32_t score = p.getScore();
+        const uint64_t score = p.getScore();
         const uint64_t start = slotCount;
         slots.emplace_back(start, score, it->peerid);
         slotCount = start + score;
@@ -469,7 +468,6 @@ bool PeerManager::registerProof(const ProofRef &proof,
 
     // Add to our registered score when adding to the peer list
     totalPeersScore += proof->getScore();
-    totalPeersStakedAmount += proof->getStakedAmount();
 
     // If there are nodes waiting for this proof, add them
     auto &pendingNodesView = pendingNodes.get<by_proofid>();
@@ -857,8 +855,6 @@ bool PeerManager::removePeer(const PeerId peerid) {
     // score total.
     assert(totalPeersScore >= it->getScore());
     totalPeersScore -= it->getScore();
-    assert(totalPeersStakedAmount >= it->proof->getStakedAmount());
-    totalPeersStakedAmount -= it->proof->getStakedAmount();
     peers.erase(it);
     updateAtomicQuorumMetrics();
     return true;
@@ -915,7 +911,7 @@ uint64_t PeerManager::compact() {
 
 bool PeerManager::verify() const {
     uint64_t prevStop = 0;
-    uint32_t scoreFromSlots = 0;
+    uint64_t scoreFromSlots = 0;
     for (size_t i = 0; i < slots.size(); i++) {
         const Slot &s = slots[i];
 
@@ -946,8 +942,8 @@ bool PeerManager::verify() const {
         return false;
     }
 
-    uint32_t scoreFromAllPeers = 0;
-    uint32_t scoreFromPeersWithNodes = 0;
+    uint64_t scoreFromAllPeers = 0;
+    uint64_t scoreFromPeersWithNodes = 0;
 
     std::unordered_set<COutPoint, SaltedOutpointHasher> peersUtxos;
     for (const auto &p : peers) {
@@ -1061,7 +1057,10 @@ PeerId selectPeerImpl(const std::vector<Slot> &slots, const uint64_t slot,
         }
 
         // Guesstimate the position of the slot.
-        size_t i = begin + ((slot - bottom) * (end - begin) / (top - bottom));
+        // In 128 bits: scores count whole XPI, and a score times a number
+        // of slots can pass 2^64.
+        size_t i = begin + size_t((unsigned __int128)(slot - bottom) *
+                                  (end - begin) / (top - bottom));
         assert(begin <= i && i < end);
 
         // We have a match.

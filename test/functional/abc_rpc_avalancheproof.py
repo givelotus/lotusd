@@ -161,8 +161,7 @@ class AvalancheProofTest(BitcoinTestFramework):
         assert_equal(decoded_proof["proofid"], uint256_hex(proofobj.proofid))
         assert_equal(decoded_proof["limitedid"], uint256_hex(proofobj.limited_proofid))
         assert_equal(decoded_proof["staked_amount"], Decimal("50000000.00"))
-        # One score point per whole 2,000 XPI staked: 5,000 XPI score 2.
-        assert_equal(decoded_proof["score"], 2)
+        assert_equal(decoded_proof["score"], 5000)
         assert_equal(decoded_proof["stakes"][0]["txid"], stakes[0]["txid"])
         assert_equal(decoded_proof["stakes"][0]["vout"], stakes[0]["vout"])
         assert_equal(decoded_proof["stakes"][0]["height"], stakes[0]["height"])

@@ -402,11 +402,7 @@ class AvaAddrTest(BitcoinTestFramework):
             0,
             extra_args=self.extra_args[0]
             + [
-                # Each proof stakes one 2,500 XPI coinbase and scores 1, one
-                # point per whole 2,000 XPI. The quorum's 20 points fall
-                # between 16 proofs, which stay below it, and 20, which
-                # reach it.
-                "-avaminquorumstake=40000",
+                "-avaminquorumstake=50000",
                 "-avaminquorumconnectedstakeratio=0.8",
             ],
         )
