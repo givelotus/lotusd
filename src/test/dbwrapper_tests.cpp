@@ -16,7 +16,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
+#include <thread>
 
 #include <memory>
 #include <optional>
@@ -747,6 +749,72 @@ BOOST_AUTO_TEST_CASE(reopens_after_many_commits) {
     uint32_t last = 0;
     BOOST_REQUIRE(reopened.Read(uint8_t{'c'}, last));
     BOOST_CHECK_EQUAL(last, commits - 1);
+}
+
+BOOST_AUTO_TEST_CASE(constructor_closes_env_on_failure) {
+    const fs::path ph = m_args.GetDataDirBase() / "dbwrapper_ctor_fail";
+    // Make mdbx.dat a directory so TryCreateDirectories(ph) and
+    // mdbx_env_create() succeed, then mdbx_env_open() fails with EISDIR.
+    fs::create_directories(ph / "mdbx.dat");
+
+    BOOST_CHECK_THROW(
+        CDBWrapper({.path = ph,
+                    .cache_bytes = 1 << 20,
+                    .memory_only = false,
+                    .wipe_data = false,
+                    .obfuscate = false}),
+        dbwrapper_error);
+
+    fs::remove_all(ph / "mdbx.dat");
+    // Reopening the same path succeeds cleanly after failed open.
+    CDBWrapper recovered({.path = ph,
+                          .cache_bytes = 1 << 20,
+                          .memory_only = false,
+                          .wipe_data = true,
+                          .obfuscate = false});
+    recovered.Write(uint8_t{'k'}, uint32_t{42});
+    uint32_t val = 0;
+    BOOST_REQUIRE(recovered.Read(uint8_t{'k'}, val));
+    BOOST_CHECK_EQUAL(val, 42U);
+}
+
+BOOST_AUTO_TEST_CASE(concurrent_pooled_read_renew_during_writes) {
+    const fs::path ph = m_args.GetDataDirBase() / "dbwrapper_concurrent_renew";
+    CDBWrapper dbw({.path = ph,
+                    .cache_bytes = 1 << 20,
+                    .memory_only = false,
+                    .wipe_data = true,
+                    .obfuscate = false});
+    for (uint32_t i = 0; i < 64; ++i) {
+        dbw.Write(i, i * 10);
+    }
+
+    std::atomic<bool> stop{false};
+    std::atomic<bool> failed{false};
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&, t] {
+            uint32_t key = static_cast<uint32_t>(t);
+            while (!stop.load(std::memory_order_relaxed)) {
+                uint32_t val = 0;
+                if (!dbw.Read(key % 64, val) || val != (key % 64) * 10) {
+                    failed.store(true, std::memory_order_relaxed);
+                    break;
+                }
+                ++key;
+            }
+        });
+    }
+    // Write enough data to trigger page allocations and reader txn renewals.
+    const std::vector<uint8_t> payload(4096, 0x5A);
+    for (uint32_t i = 64; i < 256; ++i) {
+        dbw.Write(i, payload);
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (auto &th : readers) {
+        th.join();
+    }
+    BOOST_CHECK(!failed.load());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
