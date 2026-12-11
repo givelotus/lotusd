@@ -485,58 +485,39 @@ const lotus::v2::VmCostProfile &NodeV2VmCost() {
     return V2IssuanceGovernsCoinbase() ? launch : development;
 }
 
-lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins) {
-    lotus::v2::ResolvedCoins spent(tx.vin.size());
-    if (tx.IsCoinBase()) {
-        return spent;
-    }
-    for (size_t i = 0; i < tx.vin.size() && i < spent_coins.size(); ++i) {
-        const CTxIn &txin = tx.vin[i];
-        if ((txin.IsLegacy() || txin.nFlags == 1 || txin.IsExpiredSpend()) &&
-            !spent_coins[i].IsSpent()) {
-            spent[i] = spent_coins[i].GetTxOut().ToV2Output();
-        }
-    }
-    return spent;
-}
-
 namespace {
-// L(tx) under the approved schedule (see V2TransactionLinearCost). A
-// transaction in the inherited serialization is priced as its projection, by
-// the bytes it actually travels in.
-std::optional<uint64_t>
-ScheduledLinearCost(const CTransaction &tx,
-                    const lotus::v2::ResolvedCoins &spent) {
+// L(tx) on a launch profile (see V2TransactionLinearCost), from the
+// transaction alone. A transaction in the inherited serialization is priced
+// by the bytes it actually travels in; it runs no VM script, and each coin it
+// spends pays one signature check.
+std::optional<uint64_t> LaunchLinearCost(const CTransaction &tx) {
     try {
-        const lotus::v2::Transaction v2tx = tx.ToV2Transaction();
-        if (spent.size() != v2tx.inputs.size()) {
-            return std::nullopt;
-        }
         lotus::v2::VmCostUnits invocation = 0;
-        std::string error;
-        if (!lotus::v2::TransactionStaticInvocationCost(
-                v2tx, lotus::v2::DefaultTxProfile, spent, NodeV2VmProfile(),
-                NodeV2VmCost(), lotus::v2::SCHEDULED_LEGACY_INPUT_CHARGE,
-                invocation, error)) {
-            LogDebug(BCLog::VALIDATION,
-                     "transaction %s has no scheduled cost: %s\n",
-                     tx.GetId().ToString(), error);
-            return std::nullopt;
+        if (tx.nVersion != 7) {
+            if (!tx.IsCoinBase()) {
+                invocation = lotus::v2::VmCostUnits(tx.vin.size()) *
+                             NodeV2VmCost().opcode[0xbb].base;
+            }
+        } else {
+            std::string error;
+            if (!lotus::v2::TransactionStaticInvocationCost(
+                    tx.ToV2Transaction(), lotus::v2::DefaultTxProfile,
+                    NodeV2VmProfile(), NodeV2VmCost(), invocation, error)) {
+                LogDebug(BCLog::VALIDATION, "transaction %s has no cost: %s\n",
+                         tx.GetId().ToString(), error);
+                return std::nullopt;
+            }
         }
-        const uint64_t wire_bytes = ::GetSerializeSize(tx);
-        return lotus::v2::ScheduledTransactionLinearCost(
-            v2tx, lotus::v2::DefaultTxProfile, spent, invocation,
-            lotus::v2::ApprovedCostSchedule, &wire_bytes);
+        return lotus::v2::TransactionLinearCost(::GetSerializeSize(tx),
+                                                invocation);
     } catch (const std::invalid_argument &failure) {
-        LogDebug(BCLog::VALIDATION,
-                 "transaction %s has no scheduled cost: %s\n",
+        LogDebug(BCLog::VALIDATION, "transaction %s has no cost: %s\n",
                  tx.GetId().ToString(), failure.what());
         return std::nullopt;
     }
 }
 [[maybe_unused]] const bool g_v2_cost_function_registered =
-    (SetV2TransactionCostFunction(&ScheduledLinearCost), true);
+    (SetV2TransactionCostFunction(&LaunchLinearCost), true);
 } // namespace
 
 namespace {
@@ -2234,31 +2215,8 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // or reloaded from disk is priced the same way, and a fee delta does not
     // count toward it.
     try {
-        // The price depends on the coins spent. The batch path has them
-        // already; a transaction whose scripts were verified ahead of
-        // admission (one received from a peer) brought its coins with it;
-        // the single-transaction path left them in the view.
-        const std::vector<Coin> *prepared = nullptr;
-        if (ws.m_resolved_inputs.size() == ws.m_ptx->vin.size()) {
-            prepared = &ws.m_resolved_inputs;
-        } else if (ws.m_precomputed && ws.m_precomputed->native &&
-                   ws.m_precomputed->native->WasReused()) {
-            prepared = &ws.m_precomputed->native->Coins();
-        }
-        std::vector<Coin> viewed;
-        if (prepared == nullptr &&
-            lotus::v2::UsesSubsidyIndex(
-                lotus::v2::GetDefaultV2MonetaryProfile())) {
-            viewed.resize(ws.m_ptx->vin.size());
-            for (size_t i = 0; i < viewed.size(); ++i) {
-                if (ws.m_ptx->vin[i].nFlags != 3) {
-                    viewed[i] = m_view.AccessCoin(ws.m_ptx->vin[i].prevout);
-                }
-            }
-        }
         const CBlockIndex *tip = m_active_chainstate.m_chain.Tip();
-        ws.m_indexed_fee = V2IndexedRelayFee(
-            *ws.m_ptx, prepared != nullptr ? *prepared : viewed, tip);
+        ws.m_indexed_fee = V2IndexedRelayFee(*ws.m_ptx, tip);
         if (ws.m_indexed_fee && ws.m_base_fees < *ws.m_indexed_fee) {
             return state.Invalid(
                 TxValidationResult::TX_MEMPOOL_POLICY, "indexed-fee-too-low",
@@ -2688,28 +2646,6 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
         ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "max-fee-exceeded");
         return MempoolAcceptResult::Failure(ws.m_state);
     }
-    if (args.m_limits.rpc_fee_hysteresis) {
-        const auto now = TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-        const auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-        const uint64_t rate = controller.GetRpcAdmissionRatePerKCu(now);
-        const uint64_t required = lotus::v2::FeeHysteresisController::ComputeFeeForCu(ws.m_vsize, rate);
-        if (rate > controller.GetConsensusFloorPerKCu() &&
-            uint64_t(std::max<int64_t>(0, ws.m_base_fees / SATOSHI)) < required) {
-            // Only rejection diagnostics need the wider coherent policy view.
-            const auto info = controller.GetFeeRateInfo(now);
-            const uint64_t recommended = std::max(required,
-                lotus::v2::FeeHysteresisController::ComputeFeeForCu(
-                    ws.m_vsize, info.recommended_sdk_feerate_per_kcu));
-            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
-                "rpc-fee-hysteresis-insufficient",
-                strprintf("required_fee_sats=%u, required_rate_per_kcu=%u, "
-                          "recommended_sdk_feerate_per_kcu=%u, recommended_sdk_fee_sats=%u",
-                          required, rate, info.recommended_sdk_feerate_per_kcu,
-                          recommended));
-            return MempoolAcceptResult::Failure(ws.m_state);
-        }
-    }
-
     if (!ConsensusScriptChecks(args, ws)) {
         return MempoolAcceptResult::Failure(ws.m_state);
     }
@@ -3230,8 +3166,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
         }
 
         const MempoolAdmissionLimits fee_limits{
-            max_raw_tx_fee_rate.GetFee(ws.m_vsize), false,
-            max_indexed_fee_multiple};
+            max_raw_tx_fee_rate.GetFee(ws.m_vsize), max_indexed_fee_multiple};
         if (ExceedsMaxAdmissionFee(fee_limits, ws.m_base_fees,
                                    ws.m_indexed_fee)) {
             package_state.Invalid(PackageValidationResult::PCKG_TX,
@@ -3901,8 +3836,8 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
             continue;
         }
         try {
-            const std::optional<Amount> indexed_fee = V2IndexedRelayFee(
-                *tx, ws.m_resolved_inputs, m_active_chainstate.m_chain.Tip());
+            const std::optional<Amount> indexed_fee =
+                V2IndexedRelayFee(*tx, m_active_chainstate.m_chain.Tip());
             if ((indexed_fee && ws.m_base_fees < *indexed_fee) ||
                 ExceedsMaxAdmissionFee(limits, ws.m_base_fees, indexed_fee)) {
                 continue;
@@ -4612,9 +4547,7 @@ static uint64_t V2BlockIndexedFeeRate(const CBlockIndex &index) {
     }
     uint64_t rate;
     try {
-        rate = lotus::v2::IndexedFeeRatePerKcu(
-            profile, state, lotus::v2::RelayIndexAnchorFor(network),
-            lotus::v2::RelayReferenceSubsidyFor(network));
+        rate = lotus::v2::IndexedFeeRatePerKcu(profile, state);
     } catch (const std::invalid_argument &failure) {
         throw std::runtime_error(failure.what());
     }
@@ -4663,8 +4596,23 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     return rates;
 }
 
+bool V2BlockScriptCostWithinBudget(const CBlock &block,
+                                   uint64_t max_block_size) {
+    const uint64_t budget = GetMaxBlockScriptCost(max_block_size);
+    uint64_t total = 0;
+    for (const CTransactionRef &tx : block.vtx) {
+        // A transaction with no cost makes the block invalid where its
+        // issuance is checked; it adds nothing here.
+        const uint64_t cost = V2TransactionScriptCost(*tx).value_or(0);
+        if (cost > budget - total) {
+            return false;
+        }
+        total += cost;
+    }
+    return true;
+}
+
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip) {
     if (!lotus::v2::UsesSubsidyIndex(
             lotus::v2::GetDefaultV2MonetaryProfile())) {
@@ -4674,8 +4622,7 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     for (const CTxOut &out : tx.vout) {
         token_outputs += (out.nFlags & 0x01) != 0;
     }
-    const std::optional<uint64_t> linear =
-        V2TransactionLinearCost(tx, V2SpentOutputs(tx, spent_coins));
+    const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
@@ -5182,7 +5129,7 @@ bool Chainstate::PeelFastSyncBlock(
             transaction->IsCoinBase()
                 ? Amount::zero()
                 : TransactionFee(*transaction, input_value),
-            lotus::v2::CoinRentRate(parent_mon_state));
+            lotus::v2::IndexedRentPerBlock(parent_mon_state));
         lotus::v2::Hash id{};
         std::copy_n(transaction->GetId().begin(), 32, id.begin());
         for (size_t index = 0; index < transaction->vout.size(); ++index) {
@@ -5257,25 +5204,10 @@ bool Chainstate::PeelFastSyncBlock(
         return false;
     }
 
-    // Price every transaction against the coins it spends: outputs of this
-    // block, or prior coins the parent state root has just authenticated.
-    const V2OutputFinder find_spent =
-        [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        const auto created = created_coins.find(op);
-        if (created != created_coins.end()) {
-            return created->second.output;
-        }
-        const auto prior = prior_coins.find(op);
-        if (prior != prior_coins.end()) {
-            return prior->second->output;
-        }
-        return std::nullopt;
-    };
     std::vector<std::optional<uint64_t>> peeled_costs;
     std::vector<uint64_t> peeled_linear;
     for (const auto &ptx : block.vtx) {
-        const std::optional<uint64_t> cost = V2TransactionLinearCost(
-            *ptx, V2ResolveSpentOutputs(*ptx, find_spent));
+        const std::optional<uint64_t> cost = V2TransactionLinearCost(*ptx);
         if (!cost) {
             err_out = "Peeled block holds a transaction that cannot be priced";
             return false;
@@ -6843,14 +6775,21 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     std::vector<int> prevheights;
     Amount nFees = Amount::zero();
     std::vector<lotus::v2::MonetaryOrdinaryTx> issuance_txs;
-    // Linear cost of each transaction in block order; the coinbase spends
-    // nothing, so it is priced here and the rest as their inputs are spent.
+    // Linear cost of each transaction in block order.
     std::vector<std::optional<uint64_t>> issuance_costs;
     issuance_costs.reserve(block.vtx.size());
-    if (!block.vtx.empty()) {
-        issuance_costs.push_back(V2TransactionLinearCost(
-            *block.vtx[0],
-            lotus::v2::ResolvedCoins(block.vtx[0]->vin.size())));
+    for (const CTransactionRef &ptx : block.vtx) {
+        issuance_costs.push_back(V2TransactionLinearCost(*ptx));
+    }
+    // Limit what the block's scripts are charged in total, a consensus rule.
+    // The charges are read from the transactions, so a block over the
+    // budget is rejected here, before a coin is read or a script runs.
+    if (!V2BlockScriptCostWithinBudget(block,
+                                       options.getExcessiveBlockSize())) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-script-cost",
+                             "the block's scripts cost more than a block may "
+                             "hold");
     }
     int nInputs = 0;
 
@@ -7195,8 +7134,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             }
             if (!isCoinBase) {
                 issuance_txs.push_back(V2OrdinaryAccounting(tx, txfee));
-                issuance_costs.push_back(V2TransactionLinearCost(
-                    tx, V2SpentOutputs(tx, txundo.vprevout)));
             }
             nFees += txfee;
         }

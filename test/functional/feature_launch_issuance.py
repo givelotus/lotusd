@@ -10,9 +10,9 @@ at regtest's trivial proof-of-work target. Every block is replayed through the
 separate Python reference model (tools/lotus-v2-reference in the Lotus
 repository), which is given only what a block contains:
 
-- every transaction's cost is the reference's price of it under the approved
-  cost schedule (wire bytes, hashes, storage reads, state keys and the static
-  charge of its scripts), so the monetary state each block commits equals the
+- every transaction's cost is the reference's price of it (2 per byte it
+  travels in plus the static charge of its scripts, read from the transaction
+  alone), so the monetary state each block commits equals the
   model's, block by block, for coinbases, legacy payments, native payments,
   bridged legacy coins, signature checks and many-output transactions;
 - each mined coinbase pays exactly the model's largest valid claim;
@@ -128,13 +128,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             sys.modules["blake3"] = shim
         from lotus_v2_reference import approved_cost
         from lotus_v2_reference.encoding import Profile as OutputProfile
-        from lotus_v2_reference.signing import TxProfile
 
         self.m = monetary
         self.approved_cost = approved_cost
         # The node's limits: its transaction profile and VM profile, with the
         # approved opcode charges and the node's per-invocation cap.
-        self.tx_profile = TxProfile(256, 256, 256, 10000, 65535, 8192, 64)
         self.output_profile = OutputProfile(16, 16, 844, 8192)
         self.vm = approved_cost.approved_vm_profile(
             max_script_bytes=10000,
@@ -148,7 +146,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         )
         # Every output seen, by outpoint: the output and whether its coin is
         # native (an output of a version 7 transaction) or legacy.
-        self.coins = {}
         self.profile = monetary.Profile(
             boot_shift=22,
             tx_knee_shift=18,
@@ -175,28 +172,24 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             )
         ]
 
-    def remember(self, tx):
-        for n, txout in enumerate(tx.vout):
-            self.coins[(tx.txid_hex, n)] = (txout, tx.nVersion == 7)
-
     def linear_cost(self, tx):
-        """The reference's L(tx) of a transaction as the node holds it.
+        """The reference's L(tx) of a transaction as the node holds it: 2 per
+        byte it travels in, plus the static charge of its scripts. Nothing
+        about the coins it spends enters.
 
-        A legacy transaction is priced as the node projects it: each input
-        one witness whose script is the scriptSig, each output a one-branch
-        native output. A legacy coin is priced as a legacy coin. The wire
-        charge is for the bytes the transaction actually travels in."""
+        A transaction in the inherited format runs no VM script: each coin
+        it spends pays one signature check."""
         from lotus_v2_reference.encoding import Output
-        from lotus_v2_reference.legacy import LegacyOutput
-        from lotus_v2_reference.signing import (
-            Input,
-            Transaction,
-            Witness,
-            encode_transaction,
-        )
+        from lotus_v2_reference.signing import Input, Transaction, Witness
 
         ac = self.approved_cost
-        self.remember(tx)
+        coinbase = len(tx.vin) == 1 and (
+            getattr(tx.vin[0], "nFlags", 0) == 2
+            or (tx.vin[0].prevout.txid == 0 and tx.vin[0].prevout.n == 0xFFFFFFFF)
+        )
+        wire = ac.WIRE_BYTE * len(tx.serialize())
+        if tx.nVersion != 7:
+            return wire + (0 if coinbase else ac.EMPTY_SCRIPT_CHARGE * len(tx.vin))
 
         def output(txout):
             flags, value, token, branches, paths = _lotus_v2_to_output(txout)
@@ -208,53 +201,30 @@ class LaunchIssuanceTest(BitcoinTestFramework):
                 tuple(tuple(path) for path in paths),
             )
 
-        native = tx.nVersion == 7
-        coinbase = len(tx.vin) == 1 and (
-            getattr(tx.vin[0], "nFlags", 0) == 2
-            or (tx.vin[0].prevout.txid == 0 and tx.vin[0].prevout.n == 0xFFFFFFFF)
-        )
-        inputs, resolved = [], []
+        inputs = []
         for txin in tx.vin:
-            flags = 2 if coinbase else getattr(txin, "nFlags", 1) if native else 1
-            previous = f"{txin.prevout.txid:064x}"
+            flags = 2 if coinbase else getattr(txin, "nFlags", 1)
             if flags == 2:
                 data = bytes(getattr(txin, "vCoinbaseData", txin.scriptSig))
                 inputs.append(Input(bytes(32), 0, 0xFFFFFFFF, 2, coinbase_data=data or None))
-                resolved.append(None)
                 continue
-            witnesses = getattr(txin, "vWitnesses", None) if native else None
-            if witnesses is None:
-                witnesses = [(bytes(txin.scriptSig) or b"\x4e", [], [])]
             inputs.append(
                 Input(
-                    bytes.fromhex(previous),
+                    bytes.fromhex(f"{txin.prevout.txid:064x}"),
                     txin.prevout.n,
                     txin.nSequence,
                     flags,
                     getattr(txin, "nPathIndex", 0),
                     tuple(
                         Witness(bytes(script), tuple(siblings), tuple(arguments))
-                        for script, siblings, arguments in witnesses
+                        for script, siblings, arguments in txin.vWitnesses
                     ),
                 )
             )
-            if flags != 1:
-                resolved.append(None)
-                continue
-            spent, spent_native = self.coins[(previous, txin.prevout.n)]
-            resolved.append(
-                output(spent)
-                if spent_native
-                else LegacyOutput(int(spent.nValue), bytes(spent.scriptPubKey))
-            )
         projected = Transaction(0, tuple(inputs), tuple(output(o) for o in tx.vout))
-        charges = ac.static_invocation_charges(
-            projected, resolved, self.vm, self.output_profile
+        return wire + sum(
+            ac.static_invocation_charges(projected, self.vm, self.output_profile)
         )
-        cost = ac.transaction_linear_cost(projected, self.tx_profile, resolved, charges)
-        # The schedule charges 2 per wire byte of the bytes on the wire.
-        projected_bytes = len(encode_transaction(projected, self.tx_profile))
-        return cost + 2 * (len(tx.serialize()) - projected_bytes)
 
     def model_block(self, height, coinbase, ordinary, claim):
         """Run block `height` through the model. `coinbase` and each entry of
@@ -289,12 +259,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
     def relay_rate(self, height):
         """The model's relay fee rate, in atoms per 1,000 cost units, for a
         transaction meant for block `height`."""
-        return self.m.indexed_fee_rate(
-            self.profile,
-            self.states[height - 1],
-            self.m.RELAY_INDEX_ANCHOR["regtest-launch"],
-            self.m.RELAY_REFERENCE_SUBSIDY,
-        )
+        return self.m.indexed_fee_rate(self.profile, self.states[height - 1])
 
     def relay_fee(self, height, linear_cost, token_outputs=0):
         """Relay fee of a transaction meant for block `height`: policy, not a
@@ -316,8 +281,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(int(header["bits"], 16), REGTEST_BITS)
         block = node.getblock(block_hash, 0)
         txs = block_transactions(block)
-        for tx in txs:
-            self.remember(tx)
         coinbase = txs[0]
         ordinary = []
         for tx in txs[1:]:
@@ -437,7 +400,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(fee, -(-cost * rate // 1000))
         # At launch the index is one, less the little the bootstrap has
         # decayed: about 8 atoms per cost unit, well above one atom per byte.
-        assert 7_990 <= rate <= 8_000
+        assert 14_780 <= rate <= 14_800
         assert fee > 2 * size
 
         def spend(paying):
@@ -547,8 +510,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             """Submit a block of (transaction, native input atoms) pairs at the
             model's largest claim, and replay it through the model."""
             txs = [tx for tx, _ in spends]
-            for tx in txs:
-                self.remember(tx)
             values = {
                 tx.txid_hex: (atoms, sum(out.nValue for out in tx.vout))
                 for tx, atoms in spends
@@ -572,7 +533,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             size, linear = self.shape(build(atoms))
             tx = build(atoms - 2 * self.relay_fee(height, linear))
             assert_equal(len(tx.serialize()), size)
-            self.remember(tx)
             return tx, atoms
 
         def native(inputs, outputs):
@@ -685,8 +645,21 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             node.sendrawtransaction,
             native_spend(fee - 1).serialize().hex(),
         )
+        # A transaction is priced from the script it reveals, before the
+        # coin it spends is looked up. Revealing a script the coin does not
+        # commit to still gets a price, and the fee it pays covers it, but
+        # the transaction is refused when the script is checked against the
+        # coin, and it never enters the mempool.
+        other_script = b"\x4f"
+        forged = native(
+            [v7_input(coin[2], other_script)], [v2_op_true_txout(value[2] - fee)]
+        )
+        assert_equal(self.shape(forged), (size, linear))
+        result = node.testmempoolaccept([forged.serialize().hex()])[0]
+        assert_equal(result["allowed"], False)
+        assert "script" in result["reject-reason"], result
+        assert_equal(node.getrawmempool(), [])
         paid = native_spend(fee)
-        self.remember(paid)
         txid = node.sendrawtransaction(paid.serialize().hex())
         block_hash = self.generate(wallet, 1)[0]
         assert txid in node.getblock(block_hash)["tx"]
@@ -734,6 +707,61 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(node.getbestblockhash(), widest.hash_hex)
         claim, expected, _ = self.check_block(widest.hash_hex)
         assert_equal(claim, expected)
+
+        self.log.info("A block's scripts may cost no more than the block budget")
+        height = node.getblockcount() + 1
+        tip = int(node.getbestblockhash(), 16)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        # Two nested loops of 256 passes over a small body: a short script
+        # that is charged a large part of what one script may be charged.
+        count = bytes([16]) + (256).to_bytes(16, "little")
+        costly = count + b"\x69\x79" + count + b"\x69\x79" + b"\x4e\x79" + b"\x6a\x6a\x4e"
+
+        def costly_tx(first, inputs):
+            return native(
+                [
+                    v7_input(COutPoint(0xC0570000 + first + i, 0), costly)
+                    for i in range(inputs)
+                ],
+                [v2_op_true_txout(1000)],
+            )
+
+        size, linear = self.shape(costly_tx(0, 1))
+        charge = linear - 2 * size
+        assert 100_000 < charge <= 1_000_000, charge
+        # The budget is 2 cost units for each byte of the largest block the
+        # node accepts, 32 MB.
+        budget = 2 * 32_000_000
+
+        def costly_block(inputs):
+            txs, first = [], 0
+            while first < inputs:
+                txs.append(costly_tx(first, min(256, inputs - first)))
+                first += 256
+            assert_equal(
+                sum(self.shape(tx)[1] - 2 * self.shape(tx)[0] for tx in txs),
+                inputs * charge,
+            )
+            block = create_block(
+                tip, create_coinbase(height), tip_time + 1, height=height, txlist=txs
+            )
+            block.solve()
+            return block
+
+        most = budget // charge
+        # One script too many: refused for its cost, though none of the
+        # coins it names exists. Nothing was looked up and nothing ran.
+        assert_equal(
+            node.submitblock(costly_block(most + 1).serialize().hex()),
+            "bad-blk-script-cost",
+        )
+        # At the budget the block passes this rule and is refused for the
+        # next thing wrong with it, its missing coins.
+        assert_equal(
+            node.submitblock(costly_block(most).serialize().hex()),
+            "bad-txns-inputs-missingorspent",
+        )
+        assert_equal(node.getblockcount(), height - 1)
 
 
 def block_transactions(block_hex):

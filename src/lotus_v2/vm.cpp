@@ -1155,6 +1155,8 @@ namespace {
         size_t steps = 0;
         VmCostUnits executed_cost = 0;
         bool tracking_step = false;
+        // The signature algorithm CHECKDATASIG ran with, which sets its price.
+        std::optional<Int> step_selector;
         std::vector<size_t> step_operands;
         std::vector<size_t> step_results;
 
@@ -1343,6 +1345,7 @@ namespace {
                 }
                 step_operands.clear();
                 step_results.clear();
+                step_selector.reset();
                 tracking_step = true;
                 if (op >= 1 && op <= 0x4c) {
                     Push(ins.data);
@@ -1877,6 +1880,7 @@ namespace {
                         const auto signature = Pop();
                         if (algorithm < 0 || algorithm > 3)
                             throw VmFailure("CHECKDATASIG algorithm");
+                        step_selector = algorithm;
                         if (message.size() != 32)
                             throw VmFailure("CHECKDATASIG message width");
                         if (simulation && simulation->AssumeSignatures() &&
@@ -2659,7 +2663,7 @@ namespace {
                 }
                 tracking_step = false;
                 Charge(OpCost(op, step_operands, step_results, cost_profile,
-                              false));
+                              false, step_selector));
             }
             return 0;
         }
@@ -2749,14 +2753,6 @@ bool PreparedVmTransaction::TryGetFieldSizeAt(uint8_t op, size_t idx,
         if (idx >= tx_.outputs.size()) return false;
         return OutputSerializedSize(tx_.outputs[idx], out_size, err);
     }
-    if (op == 0xdc) {
-        if (idx >= tx_.inputs.size()) return false;
-        if (idx >= coins_.size() || !coins_[idx]) {
-            out_size = 0;
-            return true;
-        }
-        return ComputeCoinOutputSerializedSize(*coins_[idx], out_size, err);
-    }
     if (op == 0xe6) {
         bool found = false;
         size_t best = 0;
@@ -2764,21 +2760,6 @@ bool PreparedVmTransaction::TryGetFieldSizeAt(uint8_t op, size_t idx,
             if (idx < output.paths.size()) {
                 found = true;
                 best = std::max(best, PathSerializedSize(output.paths[idx]));
-            }
-        }
-        if (!found) return false;
-        out_size = best;
-        return true;
-    }
-    if (op == 0xdb) {
-        bool found = false;
-        size_t best = 0;
-        for (size_t i = 0; i < tx_.inputs.size(); ++i) {
-            if (i < coins_.size() && coins_[i] &&
-                idx < coins_[i]->paths.size()) {
-                found = true;
-                best =
-                    std::max(best, PathSerializedSize(coins_[i]->paths[idx]));
             }
         }
         if (!found) return false;
@@ -2872,7 +2853,7 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
                                          1, 1};
             CheckCostProfile(cost_, hard_profile);
             if (cost_.field_sizes.empty()) {
-                size_t max_db = 0, max_dc = 0, max_e6 = 0, max_e7 = 0;
+                size_t max_e6 = 0, max_e7 = 0;
                 std::string sz_err;
                 for (const Output &output : tx_.outputs) {
                     size_t sz = 0;
@@ -2885,21 +2866,6 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
                         max_e6 = std::max(max_e6, PathSerializedSize(path));
                     }
                 }
-                for (size_t i = 0; i < tx_.inputs.size(); ++i) {
-                    if (i >= coins_.size() || !coins_[i]) continue;
-                    const Output &coin = *coins_[i];
-                    size_t sz = 0;
-                    if (!ComputeCoinOutputSerializedSize(coin, sz, sz_err)) {
-                        throw VmFailure("field-size output encoding",
-                                        VmStatus::OperationalError);
-                    }
-                    max_dc = std::max(max_dc, sz);
-                    for (const auto &path : coin.paths) {
-                        max_db = std::max(max_db, PathSerializedSize(path));
-                    }
-                }
-                field_maxima_[0xdb] = max_db;
-                field_maxima_[0xdc] = max_dc;
                 field_maxima_[0xe6] = max_e6;
                 field_maxima_[0xe7] = max_e7;
             } else {
@@ -2916,13 +2882,6 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
                     field_maxima_[op] = maximum;
                 }
             }
-            // INPUTWITNESSARG (df) can return any witness argument.
-            size_t max_argument = 0;
-            for (const Input &input : tx_.inputs)
-                for (const BranchWitness &witness : input.witnesses)
-                    for (const VmBytes &argument : witness.arguments)
-                        max_argument = std::max(max_argument, argument.size());
-            field_maxima_[0xdf] = max_argument;
         } catch (const VmFailure &failure) {
             error = failure.what();
             return failure.status == VmStatus::Unsupported
@@ -3207,54 +3166,55 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
 }
 bool TransactionStaticInvocationCost(const Transaction &tx,
                                      const TxProfile &tx_profile,
-                                     const ResolvedCoins &resolved,
                                      const VmProfile &profile,
                                      const VmCostProfile &cost_profile,
-                                     VmCostUnits legacy_input_charge,
                                      VmCostUnits &total, std::string &error) {
     total = 0;
     try {
-        if (tx.inputs.size() > UINT16_MAX || tx.outputs.size() > UINT16_MAX ||
-            resolved.size() != tx.inputs.size())
+        if (tx.inputs.size() > UINT16_MAX || tx.outputs.size() > UINT16_MAX)
             throw VmFailure("transaction count width");
         CheckCostProfile(cost_profile, profile);
-        // Field sizes come from this transaction and its resolved coins, as
-        // they do when an invocation is charged with its context.
+        // Field sizes come from the transaction's own outputs. No spent coin
+        // is consulted, so the context carries none.
         VmCostProfile cost = cost_profile;
         const ChainId unused_chain{};
-        const VmExecutionContext context{tx,      tx_profile, unused_chain,
-                                         resolved, 0,          0,
+        const ResolvedCoins no_coins(tx.inputs.size());
+        const VmExecutionContext context{tx,       tx_profile, unused_chain,
+                                         no_coins, 0,          0,
                                          std::nullopt};
         ApplyDerivedFieldSizes(cost, context);
-        for (size_t i = 0; i < tx.inputs.size(); ++i) {
-            const Input &input = tx.inputs[i];
+        for (const Input &input : tx.inputs) {
             if (input.flags != 1 && input.flags != 3) continue;
-            if (input.flags == 1) {
-                if (!resolved[i]) throw VmFailure("unresolved coin");
-                if (resolved[i]->legacy_script) {
-                    total = CostAdd(total, legacy_input_charge, cost);
+            for (const auto &witness : input.witnesses) {
+                const VmCostUnits structural = CostMul(
+                    witness.script.size(), cost.structural_byte_cost, cost);
+                if (witness.script.empty() && input.flags == 1) {
+                    total = CostAdd(total, cost.opcode[0xbb].base, cost);
                     continue;
                 }
-            }
-            for (const auto &witness : input.witnesses) {
-                if (witness.script.size() > profile.max_script_bytes ||
-                    witness.arguments.size() > profile.max_arguments)
-                    throw VmFailure("invocation framing limit");
-                std::vector<Instruction> code;
-                VmCostUnits charge = CostMul(witness.script.size(),
-                                             cost.structural_byte_cost, cost);
-                if (!Scan(witness.script, profile, code, false, false)) {
-                    Structure(code, profile);
-                    charge = CostAdd(
-                        charge,
-                        SizePass(code, profile, cost, witness.script.size(),
-                                 uint16_t(tx.inputs.size()),
-                                 uint16_t(tx.outputs.size()))
-                            .Charge(witness.arguments, input.flags == 3),
-                        cost);
+                VmCostUnits charge = structural;
+                try {
+                    if (witness.script.size() > profile.max_script_bytes ||
+                        witness.arguments.size() > profile.max_arguments)
+                        throw VmFailure("invocation framing limit");
+                    std::vector<Instruction> code;
+                    if (!Scan(witness.script, profile, code, false, false)) {
+                        Structure(code, profile);
+                        charge = CostAdd(
+                            structural,
+                            SizePass(code, profile, cost,
+                                     witness.script.size(),
+                                     uint16_t(tx.inputs.size()),
+                                     uint16_t(tx.outputs.size()))
+                                .Charge(witness.arguments, input.flags == 3),
+                            cost);
+                    }
+                    if (charge > cost.max_invocation_cost)
+                        throw VmFailure("static cost cap exceeded");
+                } catch (const VmFailure &) {
+                    // Not a script the VM will run: it pays for its bytes.
+                    charge = structural;
                 }
-                if (charge > cost.max_invocation_cost)
-                    throw VmFailure("static cost cap exceeded");
                 total = CostAdd(total, charge, cost);
             }
         }

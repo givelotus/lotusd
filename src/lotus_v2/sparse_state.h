@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace lotus::v2 {
@@ -76,32 +77,37 @@ constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
                : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
 }
 
-// The price of lifespan beyond the minimum, as the number of blocks one atom
-// of fee share buys: a 64.64 fixed-point number, `whole` blocks plus
-// `fraction` / 2^64 of a block. It is derived from the committed monetary
-// state of the parent of the block that creates the coin (CoinRentRate in
-// monetary.h), so it follows the chain's subsidy index; a coin's expiry is
-// fixed when the coin is created and later rates do not move it.
+// Rent: what a coin pays for each block of lifespan beyond the minimum, in
+// atoms times 2^INDEXED_RENT_SHIFT, so the rate keeps 32 bits below one atom
+// and does not round to zero as the index falls. It is derived from the
+// committed monetary state of the parent of the block that creates the coin
+// (IndexedRentPerBlock in monetary.h), so it follows the chain's index; a
+// coin's expiry is fixed when the coin is created and later rates do not
+// move it. A rate too large for 128 bits is held at the largest value, which
+// buys no block for any 64-bit fee share, as the exact rate would.
+inline constexpr uint32_t INDEXED_RENT_SHIFT = 32;
 struct RentRate {
-    uint64_t whole{};
-    uint64_t fraction{};
+    unsigned __int128 per_block{};
     bool operator==(const RentRate &) const = default;
 };
 
-// The rate of a network that has no subsidy index, and the rate every indexed
-// network has at its launch state: 1 / rent_atoms_per_block blocks per atom.
+// The rate of a network that has no index, and the rate every indexed
+// network has at its launch state: rent_atoms_per_block atoms per block.
 constexpr RentRate FlatRentRate(const UtxoLifespanParams &params) {
-    const unsigned __int128 q =
-        (static_cast<unsigned __int128>(1) << 64) / params.rent_atoms_per_block;
-    return {static_cast<uint64_t>(q >> 64), static_cast<uint64_t>(q)};
+    return {static_cast<unsigned __int128>(params.rent_atoms_per_block)
+            << INDEXED_RENT_SHIFT};
 }
 
-// floor(fee_per_output * rate): the blocks a fee share buys, rounded down,
-// UINT64_MAX when it does not fit. Exact for every 64-bit fee share.
-constexpr uint64_t RentedBlocks(const RentRate &rate, uint64_t fee_per_output) {
+// Blocks of lifespan that `atoms` buy one coin at that rent:
+//   floor(atoms * 2^INDEXED_RENT_SHIFT / rate.per_block),
+// rounded down, UINT64_MAX when it does not fit. Exact for every 64-bit
+// amount. Throws std::invalid_argument for a zero rate.
+constexpr uint64_t IndexedRentLifetime(uint64_t atoms, const RentRate &rate) {
     using Wide = unsigned __int128;
-    const Wide blocks = Wide(fee_per_output) * rate.whole +
-                        ((Wide(fee_per_output) * rate.fraction) >> 64);
+    if (rate.per_block == 0) {
+        throw std::invalid_argument("zero rent rate");
+    }
+    const Wide blocks = (Wide(atoms) << INDEXED_RENT_SHIFT) / rate.per_block;
     return blocks > std::numeric_limits<uint64_t>::max()
                ? std::numeric_limits<uint64_t>::max()
                : static_cast<uint64_t>(blocks);
@@ -114,7 +120,7 @@ constexpr uint64_t ComputeUtxoLifespanBlocks(const UtxoLifespanParams &params,
     if (coinbase) {
         return params.max_blocks;
     }
-    const uint64_t extension = RentedBlocks(rate, fee_per_output);
+    const uint64_t extension = IndexedRentLifetime(fee_per_output, rate);
     if (extension >= params.max_blocks - params.min_blocks) {
         return params.max_blocks;
     }

@@ -1128,11 +1128,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
     {
         LOCK(cs_main);
         const CTransaction draft = spend(coins[0], 1000 * SATOSHI);
-        const std::vector<Coin> spent{
-            chainman.ActiveChainstate().CoinsTip().AccessCoin(
-                draft.vin[0].prevout)};
-        required =
-            *Assert(V2IndexedRelayFee(draft, spent, chainman.ActiveTip()));
+        required = *Assert(V2IndexedRelayFee(draft, chainman.ActiveTip()));
         rate = Assert(GetV2IndexedFeeRate(chainman.ActiveTip()))->atoms_per_kcu;
     }
     const std::optional<cn::IndexedFeeRate> published =
@@ -1288,11 +1284,8 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     uint64_t linear;
     {
         LOCK(cs_main);
-        const std::vector<Coin> spent{
-            chainstate.CoinsTip().AccessCoin(draft->vin[0].prevout)};
-        required = *Assert(V2IndexedRelayFee(*draft, spent, tip));
-        linear = *Assert(
-            V2TransactionLinearCost(*draft, V2SpentOutputs(*draft, spent)));
+        required = *Assert(V2IndexedRelayFee(*draft, tip));
+        linear = *Assert(V2TransactionLinearCost(*draft));
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
     std::vector<std::pair<std::string, uint64_t>> fees;
@@ -1374,7 +1367,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     BOOST_CHECK_EQUAL(fees.size(), 11U);
 
     // --- The cap: 100 times that fee, wherever a fee is capped.
-    const MempoolAdmissionLimits capped{Amount::zero(), false,
+    const MempoolAdmissionLimits capped{Amount::zero(),
                                         DEFAULT_MAX_INDEXED_FEE_MULTIPLE};
     const Amount most = 100 * required;
     BOOST_CHECK(*MaxAdmissionFee(capped, required) == most);
@@ -1399,7 +1392,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
         std::string error;
         BOOST_CHECK(node::BroadcastTransaction(
                         m_node, dear, error, Amount::zero(), false, false,
-                        false, false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
+                        false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
                     node::TransactionError::MAX_FEE_EXCEEDED);
     }
     BOOST_CHECK(!host.Broadcast(Serialized(*dear), host.CalcMaxFee(1000)).ok);
@@ -1542,35 +1535,13 @@ BOOST_FIXTURE_TEST_CASE(test_host_fees, TestChain100Setup) {
             node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFee(size) / SATOSHI);
     }
 
-    // EstimateFeeRateSatsPerKb / MinRelayFeeRateSatsPerKb: same formulas as
-    // ChronikBridge::estimate_fee_rate_sats_per_kb / min_relay_fee...; time is
-    // frozen so the hysteresis controller is queried at the same instant.
-    SetMockTime(GetTime() + 1);
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const lotus::v2::FeeRateInfo fee_info =
-        lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(now_ms);
-    const int64_t hysteresis_rate =
-        fee_info.rpc_admission_feerate_per_kcu >
-                fee_info.consensus_floor_per_kcu
-            ? static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.recommended_sdk_feerate_per_kcu, INT64_MAX))
-            : static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.rpc_admission_feerate_per_kcu, INT64_MAX));
-    const int64_t mempool_estimate =
-        m_node.mempool->estimateFee().GetFeePerK() / SATOSHI;
+    // EstimateFeeRateSatsPerKb / MinRelayFeeRateSatsPerKb report the
+    // mempool's own values and nothing else.
     BOOST_CHECK_EQUAL(host.EstimateFeeRateSatsPerKb(),
-                      std::max(mempool_estimate, hysteresis_rate));
-    const int64_t base_relay =
-        m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() / SATOSHI;
-    const int64_t rpc_rate = static_cast<int64_t>(std::min<uint64_t>(
-        lotus::v2::GetGlobalFeeHysteresisController()
-            .GetRpcAdmissionRatePerKCu(now_ms),
-        INT64_MAX));
+                      m_node.mempool->estimateFee().GetFeePerK() / SATOSHI);
     BOOST_CHECK_EQUAL(host.MinRelayFeeRateSatsPerKb(),
-                      std::max(base_relay, rpc_rate));
-    BOOST_CHECK_GE(host.MinRelayFeeRateSatsPerKb(), base_relay);
-    SetMockTime(0);
+                      m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
+                          SATOSHI);
 
     // MempoolFeeRate: modified fee rate and virtual size of a mempool tx
     CScript anyoneScript = CScript() << OP_1;

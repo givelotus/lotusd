@@ -125,9 +125,10 @@ struct VmCostProfile {
     // two-byte opcode is assigned yet, so every entry is currently unused.
     std::array<VmOpcodeCost, 256> ext_opcode{};
     // P05 field-size hints for db/dc/e6/e7. With an execution context, an
-    // absent vector is the serialized authenticated field; a caller vector
-    // may only be larger. Without a context, an absent vector uses
-    // MAX_ELEMENT_BYTES.
+    // absent vector for the transaction's own outputs (e6, e7) is the
+    // serialized field; a caller vector may only be larger. An absent vector
+    // for a spent coin's fields (db, dc) uses MAX_ELEMENT_BYTES, as every
+    // absent vector does without a context.
     std::map<uint8_t, std::vector<size_t>> field_sizes;
     // The approved P05 schedule. When set, per_operand_byte and
     // per_result_byte are cost units per KiB of operand and result bounds
@@ -280,20 +281,28 @@ VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   const VmExecutionContext *context = nullptr,
                                   BatchSigCollector *batch_sigs = nullptr);
 
-// The static P05 charge of every script invocation of `tx`, summed, without
-// executing anything: what EvaluateVmCharged would charge for each witness of
-// each spend and mint input, with field sizes taken from the transaction and
-// its resolved coins. `resolved` has one entry per input. An input whose
-// resolved coin is a legacy output runs no VM script and is charged
-// `legacy_input_charge` once. Returns false if a script cannot be charged
-// (it is malformed or over the per-invocation cap); such a transaction is
-// invalid.
+// The static charge of every script `tx` reveals, summed, without executing
+// anything and without the coins it spends: for each witness of each spend
+// and mint input, what EvaluateVmCharged charges when it later runs that
+// script. Sizes come from the script, its arguments and the transaction's own
+// outputs; a read of the spent coin (UTXOPATH, UTXOOUTPUT) is bounded by the
+// element limit. Whether a revealed script is the one its coin commits to is
+// checked afterwards, when the coin is looked up and the script is run.
+//
+// Two kinds of witness are not VM scripts and are still charged from the
+// input alone. A spend witness with an empty script, the form that spends a
+// legacy pay-to-key-hash coin, is charged one signature check (the CHECKSIG
+// base charge). A script the VM cannot charge (it is malformed or over the
+// per-invocation cap) is charged its structural bytes only: it is either the
+// redeem script of a legacy pay-to-script-hash coin, which the VM never
+// runs, or the transaction is rejected when the script is run.
+//
+// Returns false only for a transaction or cost profile outside the VM's
+// width limits.
 bool TransactionStaticInvocationCost(const Transaction &tx,
                                      const TxProfile &tx_profile,
-                                     const ResolvedCoins &resolved,
                                      const VmProfile &profile,
                                      const VmCostProfile &cost_profile,
-                                     VmCostUnits legacy_input_charge,
                                      VmCostUnits &total, std::string &error);
 
 } // namespace lotus::v2
