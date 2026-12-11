@@ -867,12 +867,13 @@ Amount TransactionFee(const CTransaction &tx, const Amount native_in) {
 }
 
 lotus::v2::CoinTerms CoinTermsOf(const CTransaction &tx, uint64_t height,
-                                 const Amount fee) {
+                                 const Amount fee,
+                                 const lotus::v2::RentRate &rent) {
     const bool coinbase = tx.IsCoinBase();
     const uint64_t fee_atoms =
         (coinbase || fee <= Amount::zero()) ? 0 : uint64_t(fee / SATOSHI);
     return lotus::v2::ComputeCoinTerms(height, coinbase, fee_atoms,
-                                       tx.CoinOutputCount());
+                                       tx.CoinOutputCount(), rent);
 }
 
 std::string CTransaction::ToString() const {
