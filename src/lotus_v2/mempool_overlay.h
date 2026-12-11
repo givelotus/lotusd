@@ -52,6 +52,11 @@ struct SmtStoredValue {
  * or for an interior node a key in its subtree (its bits below `depth` are
  * the subtree's common prefix). An interior node's `digest` is its own hash;
  * SmtRoot() gives the tree root.
+ *
+ * A node may be unloaded: it then carries its digest, key, depth and sums,
+ * but neither its coin nor its children, which are in the node store
+ * (utxo_tree_cache.h). Everything that reads `coin` or `child` goes through
+ * SmtLoad() first. Without a store attached every node is loaded.
  */
 struct SmtNode {
     Hash digest{};
@@ -69,7 +74,10 @@ struct SmtNode {
     std::shared_ptr<const Coin> coin;
     std::array<std::shared_ptr<const SmtNode>, 2> child;
 
-    bool IsLeaf() const noexcept { return coin != nullptr; }
+    bool IsLeaf() const noexcept { return depth == UTXO_LEAF_DEPTH; }
+    bool IsLoaded() const noexcept {
+        return IsLeaf() ? coin != nullptr : child[0] != nullptr;
+    }
     UtxoSubtree Subtree() const noexcept { return {digest, key, depth}; }
     void Refresh();
 };
@@ -105,8 +113,6 @@ size_t SmtBatchUpdateParallel(
     std::span<const Coin> inserted);
 std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
                                     const Outpoint &outpoint);
-const Coin *SmtFindBorrowed(const SmtNode *root,
-                            const Outpoint &outpoint) noexcept;
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root);
 std::vector<Coin> SmtCollectExpired(
     const std::shared_ptr<const SmtNode> &root, uint64_t block_height,

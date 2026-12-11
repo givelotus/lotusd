@@ -20,6 +20,7 @@
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/tagged_hash.h>
+#include <lotus_v2/utxo_tree_cache.h>
 #include <limits>
 #include <list>
 #include <atomic>
@@ -48,7 +49,6 @@ uint64_t g_v2_state_directory_generation = 0;
 
 using lotus::v2::SmtErase;
 using lotus::v2::SmtInsert;
-using lotus::v2::SmtKeyBit;
 using lotus::v2::SmtNode;
 using lotus::v2::SmtRoot;
 
@@ -978,12 +978,14 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
     if (!node) {
         return;
     }
-    if (node->IsLeaf()) {
-        out.push_back(*node->coin);
+    std::shared_ptr<const SmtNode> hold;
+    const SmtNode *loaded = lotus::v2::SmtLoad(node, hold);
+    if (loaded->IsLeaf()) {
+        out.push_back(*loaded->coin);
         return;
     }
-    CollectSmtCoins(node->child[0], out);
-    CollectSmtCoins(node->child[1], out);
+    CollectSmtCoins(loaded->child[0], out);
+    CollectSmtCoins(loaded->child[1], out);
 }
 } // namespace
 
@@ -1954,22 +1956,18 @@ std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root
     lotus::v2::Outpoint op{};
     std::memcpy(op.tx_id.data(), outpoint.GetTxId().begin(), 32);
     op.index = outpoint.GetN();
-    const lotus::v2::Hash key = lotus::v2::OutpointKey(op);
-    std::shared_ptr<const SmtNode> node = root;
-    while (node && !node->IsLeaf()) {
-        node = node->child[SmtKeyBit(key, node->depth)];
-    }
-    if (!node || !node->IsLeaf() || node->key != key || !node->coin ||
-        node->coin->outpoint != op) {
+    const std::shared_ptr<const lotus::v2::Coin> coin =
+        lotus::v2::SmtFind(root, op);
+    if (!coin) {
         return std::nullopt;
     }
     if (height_out) {
-        *height_out = static_cast<uint32_t>(node->coin->creation_height);
+        *height_out = static_cast<uint32_t>(coin->creation_height);
     }
     if (coinbase_out) {
-        *coinbase_out = node->coin->coinbase;
+        *coinbase_out = coin->coinbase;
     }
-    return CTxOut::FromV2Output(node->coin->output);
+    return CTxOut::FromV2Output(coin->output);
 }
 
 lotus::v2::Header CBlockHeader::ToV2Header() const {

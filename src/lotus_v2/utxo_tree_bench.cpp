@@ -9,12 +9,22 @@
 // memory of the process.
 //
 // Usage: lotus_v2_utxo_tree_bench <coins> <outputs-per-transaction>
+//            [<store directory> [<node cache MiB>]]
+//
+// With a store directory (which must not exist yet) the tree is then written
+// to a UtxoTreeStore and the same kind of work is measured on the stored
+// tree, read through the node cache: blocks of erases and inserts, each
+// committed as a block's version, and coin lookups, both with an empty cache
+// ("cold": every node comes from the store) and with the cache as the
+// previous work left it ("warm").
 //
 // Only the public tree interface is used (SmtInsert, SmtErase,
 // SmtBatchUpdateParallel, SmtRoot and the child links of a node), so the same
 // source measures any tree shape behind that interface.
 
 #include "mempool_overlay.h"
+#include "utxo_tree_cache.h"
+#include "utxo_tree_store.h"
 
 #include <sys/resource.h>
 
@@ -24,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -134,12 +145,50 @@ double PeakRssMiB() {
 #endif
 }
 
+// Commits `root` as version `number`, as a diff against `link_root` when
+// that is the previous version, and returns it unloaded.
+NodePtr CommitVersion(lotus::v2::UtxoTreeStore &store, uint32_t number,
+                      const NodePtr &link_root, const NodePtr &root) {
+    const auto id = [](uint32_t n) {
+        Hash hash{};
+        hash[0] = 0xB1;
+        for (int i = 0; i < 4; ++i) {
+            hash[1 + i] = static_cast<uint8_t>(n >> (8 * i));
+        }
+        return hash;
+    };
+    std::vector<NodePtr> created;
+    std::vector<std::vector<uint8_t>> records;
+    std::vector<Hash> link_only;
+    lotus::v2::SmtDiff(
+        number ? link_root : nullptr, root,
+        [&](const Hash &digest) { link_only.push_back(digest); },
+        [&](const NodePtr &node) {
+            records.push_back(lotus::v2::SmtEncodeNode(*node));
+            created.push_back(node);
+        });
+    std::vector<lotus::v2::UtxoTreeNodeRecord> v_only;
+    for (size_t i = 0; i < created.size(); ++i) {
+        v_only.push_back({created[i]->digest, records[i]});
+    }
+    store.CommitVersion(id(number), number,
+                        number ? std::optional<Hash>(id(number - 1))
+                               : std::nullopt,
+                        {}, v_only, link_only);
+    for (size_t i = 0; i < created.size(); ++i) {
+        lotus::v2::SmtCacheNode(created[i], records[i].size());
+    }
+    return lotus::v2::SmtUnloaded(*root);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    if (argc < 3 || argc > 5) {
         std::fprintf(stderr,
-                     "usage: %s <coins> <outputs-per-transaction>\n", argv[0]);
+                     "usage: %s <coins> <outputs-per-transaction> "
+                     "[<store directory> [<node cache MiB>]]\n",
+                     argv[0]);
         return 2;
     }
     const size_t coin_count = std::strtoull(argv[1], nullptr, 10);
@@ -261,5 +310,83 @@ int main(int argc, char **argv) {
         std::printf("%02x", byte);
     }
     std::printf("\npeak_rss_mib=%.0f\n", PeakRssMiB());
+    if (argc < 4) {
+        return 0;
+    }
+
+    // 5. The same tree in a store, read through the node cache.
+    lotus::v2::UtxoTreeStore store(argv[3], Hash{});
+    lotus::v2::SmtAttachStore(&store);
+    if (argc == 5) {
+        lotus::v2::SetSmtNodeCacheBytesForTest(
+            std::strtoull(argv[4], nullptr, 10) << 20);
+    }
+    uint32_t version = 0;
+    start = std::chrono::steady_clock::now();
+    root = CommitVersion(store, version++, nullptr, root);
+    store.Sync();
+    std::printf("store_write_coins_per_second=%.0f\n",
+                after.leaves / Seconds(start));
+
+    const size_t block_coins = std::min<size_t>(coin_count / 50, 1000);
+    const size_t blocks = 5;
+    const size_t lookups = std::min<size_t>(coin_count / 10, 20000);
+    for (const bool cold : {true, false}) {
+        double update_seconds = 0;
+        double commit_seconds = 0;
+        for (size_t b = 0; b < blocks; ++b) {
+            std::vector<Outpoint> erased;
+            for (size_t i = 0; i < block_coins; ++i) {
+                erased.push_back(coins[order[next_victim++]].outpoint);
+            }
+            std::vector<Coin> inserted;
+            AppendTransactions(rng, block_coins, outputs_per_tx, inserted);
+            if (cold) {
+                lotus::v2::SmtAttachStore(&store);
+            }
+            start = std::chrono::steady_clock::now();
+            const NodePtr parent = root;
+            lotus::v2::SmtBatchUpdateParallel(root, erased, inserted);
+            update_seconds += Seconds(start);
+            start = std::chrono::steady_clock::now();
+            root = CommitVersion(store, version++, parent, root);
+            commit_seconds += Seconds(start);
+        }
+        const double touches = 2.0 * block_coins * blocks;
+        std::printf("store_%s_block_touches_per_second=%.0f (blocks of %zu "
+                    "erases + %zu inserts; update alone %.0f/s, commit alone "
+                    "%.0f/s)\n",
+                    cold ? "cold" : "warm",
+                    touches / (update_seconds + commit_seconds), block_coins,
+                    block_coins, touches / update_seconds,
+                    touches / commit_seconds);
+    }
+    // Coins nothing above erased: the last tenth of the shuffled order.
+    for (const bool cold : {true, false}) {
+        if (cold) {
+            lotus::v2::SmtAttachStore(&store);
+        }
+        start = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < lookups; ++i) {
+            if (!lotus::v2::SmtFind(
+                    root, coins[order[order.size() - 1 - i]].outpoint)) {
+                std::fprintf(stderr, "a stored coin was not found\n");
+                return 1;
+            }
+        }
+        std::printf("store_%s_lookups_per_second=%.0f\n",
+                    cold ? "cold" : "warm", lookups / Seconds(start));
+    }
+    start = std::chrono::steady_clock::now();
+    store.Sync();
+    const lotus::v2::SmtNodeCacheStats stats = lotus::v2::GetSmtNodeCacheStats();
+    std::printf("store_sync_seconds=%.3f store_nodes=%llu cache_mib=%.1f "
+                "cache_nodes=%llu\n",
+                Seconds(start),
+                static_cast<unsigned long long>(store.NodeCount()),
+                stats.bytes / 1048576.0,
+                static_cast<unsigned long long>(stats.nodes));
+    std::printf("peak_rss_with_store_mib=%.0f\n", PeakRssMiB());
+    lotus::v2::SmtAttachStore(nullptr);
     return 0;
 }

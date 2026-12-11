@@ -5,6 +5,7 @@
 #include "mempool_overlay.h"
 
 #include "tagged_hash.h"
+#include "utxo_tree_cache.h"
 
 #include <util/parallel_range.h>
 
@@ -136,36 +137,10 @@ uint32_t ClampExpirationHeight32(uint64_t exp_height) noexcept {
         std::min<uint64_t>(exp_height, UINT32_MAX));
 }
 
-std::shared_ptr<const SmtNode> MakeSmtLeaf(
-    const Coin &coin, const Hash &key, const Hash &leaf_hash) {
-    Coin stored = coin;
-    if (stored.expiration_height == 0) {
-        stored.expiration_height = ComputeUtxoExpirationHeight(
-            stored.creation_height, stored.coinbase, stored.fee_per_output);
-    }
-    auto node = std::make_shared<SmtNode>();
-    node->digest = leaf_hash;
-    node->count = 1;
-    node->total_value = NativeValue(stored);
-    node->min_expiration_height =
-        ClampExpirationHeight32(stored.expiration_height);
-    node->key = key;
-    node->coin = std::make_shared<const Coin>(std::move(stored));
-    return node;
-}
-
 uint32_t ChildMinExpiration(const std::shared_ptr<const SmtNode> &a,
                             const std::shared_ptr<const SmtNode> &b) noexcept {
     return std::min(a ? a->min_expiration_height : UINT32_MAX,
                     b ? b->min_expiration_height : UINT32_MAX);
-}
-
-// Recompute an interior node's aggregates from its two children.
-void SumSmtChildren(SmtNode &node) noexcept {
-    node.count = node.child[0]->count + node.child[1]->count;
-    node.total_value = SmtTotal(node.child[0]) + SmtTotal(node.child[1]);
-    node.min_expiration_height = ChildMinExpiration(node.child[0], node.child[1]);
-    node.key = node.child[0]->key;
 }
 
 // A new node splitting at `split` above `existing`, whose prefix `key` leaves
@@ -179,7 +154,7 @@ SplitSmtAbove(const std::shared_ptr<const SmtNode> &existing,
     const unsigned added_bit = SmtKeyBit(added->key, split);
     parent->child[added_bit] = std::move(added);
     parent->child[1 - added_bit] = existing;
-    SumSmtChildren(*parent);
+    SmtSumChildren(*parent);
     if (hash) parent->Refresh();
     return parent;
 }
@@ -197,11 +172,12 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     // An interior node's key is one of its leaves' keys, so only a leaf can
     // hold `key` itself; an interior node with the same key is descended.
     const unsigned split = FirstDifferentBit(key, node->key);
+    std::shared_ptr<const SmtNode> hold;
     if (split == 256 && node->IsLeaf()) {
         // Same key: the tree holds one entry per key. A different outpoint
         // there is rejected; the same outpoint's coin is replaced, and an
         // identical leaf is kept.
-        if (node->coin->outpoint != coin.outpoint) {
+        if (SmtLoad(node, hold)->coin->outpoint != coin.outpoint) {
             if (rejected) *rejected = true;
             return node;
         }
@@ -215,7 +191,8 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
         return SplitSmtAbove(node, MakeSmtLeaf(coin, key, leaf_hash), split, !batch);
     }
     const unsigned bit = SmtKeyBit(key, node->depth);
-    const auto &old_child = node->child[bit];
+    const SmtNode *loaded = SmtLoad(node, hold);
+    const auto &old_child = loaded->child[bit];
     auto new_child = SmtInsertInto(old_child, coin, key, leaf_hash, batch, rejected);
     const bool child_dirty =
         new_child != old_child ||
@@ -226,12 +203,12 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     if (batch && node->digest == Hash{}) {
         auto *mut = const_cast<SmtNode *>(node.get());
         mut->child[bit] = std::move(new_child);
-        SumSmtChildren(*mut);
+        SmtSumChildren(*mut);
         return node;
     }
-    auto next = std::make_shared<SmtNode>(*node);
+    auto next = std::make_shared<SmtNode>(*loaded);
     next->child[bit] = std::move(new_child);
-    SumSmtChildren(*next);
+    SmtSumChildren(*next);
     if (batch) {
         next->digest = Hash{};
     } else {
@@ -248,8 +225,10 @@ SmtEraseFrom(const std::shared_ptr<const SmtNode> &node,
     if (!node) {
         return nullptr;
     }
+    std::shared_ptr<const SmtNode> hold;
     if (node->IsLeaf()) {
-        if (node->key != key || node->coin->outpoint != outpoint) {
+        if (node->key != key ||
+            SmtLoad(node, hold)->coin->outpoint != outpoint) {
             return node;
         }
         return nullptr;
@@ -258,7 +237,8 @@ SmtEraseFrom(const std::shared_ptr<const SmtNode> &node,
         return node;
     }
     const unsigned bit = SmtKeyBit(key, node->depth);
-    const auto &old_child = node->child[bit];
+    const SmtNode *loaded = SmtLoad(node, hold);
+    const auto &old_child = loaded->child[bit];
     auto new_child = SmtEraseFrom(old_child, outpoint, key, batch);
     const bool child_dirty =
         new_child != old_child ||
@@ -267,17 +247,17 @@ SmtEraseFrom(const std::shared_ptr<const SmtNode> &node,
         return node;
     }
     if (!new_child) {
-        return node->child[1 - bit];
+        return loaded->child[1 - bit];
     }
     if (batch && node->digest == Hash{}) {
         auto *mut = const_cast<SmtNode *>(node.get());
         mut->child[bit] = std::move(new_child);
-        SumSmtChildren(*mut);
+        SmtSumChildren(*mut);
         return node;
     }
-    auto next = std::make_shared<SmtNode>(*node);
+    auto next = std::make_shared<SmtNode>(*loaded);
     next->child[bit] = std::move(new_child);
-    SumSmtChildren(*next);
+    SmtSumChildren(*next);
     if (batch) {
         next->digest = Hash{};
     } else {
@@ -293,7 +273,7 @@ void FinalizeSmtBatch(const std::shared_ptr<const SmtNode> &node) {
     FinalizeSmtBatch(node->child[0]);
     FinalizeSmtBatch(node->child[1]);
     auto *mut = const_cast<SmtNode *>(node.get());
-    SumSmtChildren(*mut);
+    SmtSumChildren(*mut);
     mut->Refresh();
 }
 
@@ -308,8 +288,10 @@ void UnzipSmtToDepth4(const std::shared_ptr<const SmtNode> &node,
         shards[node->key[0] & 0x0Fu] = node;
         return;
     }
-    UnzipSmtToDepth4(node->child[0], shards);
-    UnzipSmtToDepth4(node->child[1], shards);
+    std::shared_ptr<const SmtNode> hold;
+    const SmtNode *loaded = SmtLoad(node, hold);
+    UnzipSmtToDepth4(loaded->child[0], shards);
+    UnzipSmtToDepth4(loaded->child[1], shards);
 }
 
 // Rejoin the 16 prefix subtrees. A prefix pair with one empty side passes the
@@ -332,7 +314,7 @@ ZipSmtFromDepth4(unsigned depth, unsigned prefix,
     branch->depth = static_cast<uint16_t>(depth);
     branch->child[0] = std::move(left);
     branch->child[1] = std::move(right);
-    SumSmtChildren(*branch);
+    SmtSumChildren(*branch);
     branch->Refresh();
     return branch;
 }
@@ -349,18 +331,45 @@ void CollectExpiredSmtAt(const std::shared_ptr<const SmtNode> &node,
     if (!node || node->min_expiration_height > block_height) {
         return;
     }
-    if (node->IsLeaf()) {
-        if (node->coin && IsUtxoExpired(*node->coin, block_height)) {
-            out.push_back({ComputeUtxoExpirationHeight(*node->coin), node->key,
-                           *node->coin});
+    std::shared_ptr<const SmtNode> hold;
+    const SmtNode *loaded = SmtLoad(node, hold);
+    if (loaded->IsLeaf()) {
+        if (IsUtxoExpired(*loaded->coin, block_height)) {
+            out.push_back({ComputeUtxoExpirationHeight(*loaded->coin),
+                           loaded->key, *loaded->coin});
         }
         return;
     }
-    CollectExpiredSmtAt(node->child[0], block_height, out);
-    CollectExpiredSmtAt(node->child[1], block_height, out);
+    CollectExpiredSmtAt(loaded->child[0], block_height, out);
+    CollectExpiredSmtAt(loaded->child[1], block_height, out);
 }
 
 } // namespace
+
+std::shared_ptr<const SmtNode> MakeSmtLeaf(
+    const Coin &coin, const Hash &key, const Hash &leaf_hash) {
+    Coin stored = coin;
+    if (stored.expiration_height == 0) {
+        stored.expiration_height = ComputeUtxoExpirationHeight(
+            stored.creation_height, stored.coinbase, stored.fee_per_output);
+    }
+    auto node = std::make_shared<SmtNode>();
+    node->digest = leaf_hash;
+    node->count = 1;
+    node->total_value = NativeValue(stored);
+    node->min_expiration_height =
+        ClampExpirationHeight32(stored.expiration_height);
+    node->key = key;
+    node->coin = std::make_shared<const Coin>(std::move(stored));
+    return node;
+}
+
+void SmtSumChildren(SmtNode &node) noexcept {
+    node.count = node.child[0]->count + node.child[1]->count;
+    node.total_value = SmtTotal(node.child[0]) + SmtTotal(node.child[1]);
+    node.min_expiration_height = ChildMinExpiration(node.child[0], node.child[1]);
+    node.key = node.child[0]->key;
+}
 
 void SmtNode::Refresh() {
     digest = UtxoJoin(depth, key, child[0]->Subtree(), child[1]->Subtree());
@@ -456,45 +465,26 @@ size_t SmtBatchUpdateParallel(
     return left_out;
 }
 
-const Coin *SmtFindBorrowed(const SmtNode *root,
-                            const Outpoint &outpoint) noexcept {
+std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
+                                    const Outpoint &outpoint) {
     if (!root) {
         return nullptr;
     }
     const Hash key = OutpointKey(outpoint);
-    const SmtNode *curr = root;
-    while (curr) {
-        if (curr->IsLeaf()) {
-            if (curr->key == key && curr->coin &&
-                curr->coin->outpoint == outpoint) {
-                return curr->coin.get();
-            }
-            return nullptr;
+    // `root` owns every node it links to. A node loaded from the store is
+    // owned by `hold` instead, until the walk has moved below it.
+    std::shared_ptr<const SmtNode> hold, next_hold;
+    const SmtNode *curr = SmtLoad(root, hold);
+    while (!curr->IsLeaf()) {
+        const SmtNode *next =
+            SmtLoad(curr->child[SmtKeyBit(key, curr->depth)], next_hold);
+        if (next_hold) {
+            hold = std::move(next_hold);
         }
-        curr = curr->child[SmtKeyBit(key, curr->depth)].get();
+        curr = next;
     }
-    return nullptr;
-}
-
-std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
-                                    const Outpoint &outpoint) {
-    // A finalized immutable root owns every descendant transitively. Pin it
-    // once; copying a shared_ptr at each level adds no lifetime protection.
-    const auto pinned_root = root;
-    if (!pinned_root) {
-        return nullptr;
-    }
-    const Hash key = OutpointKey(outpoint);
-    const SmtNode *curr = pinned_root.get();
-    while (curr) {
-        if (curr->IsLeaf()) {
-            if (curr->key == key && curr->coin &&
-                curr->coin->outpoint == outpoint) {
-                return curr->coin;
-            }
-            return nullptr;
-        }
-        curr = curr->child[SmtKeyBit(key, curr->depth)].get();
+    if (curr->key == key && curr->coin->outpoint == outpoint) {
+        return curr->coin;
     }
     return nullptr;
 }
@@ -1053,13 +1043,17 @@ UtxoOverlayNode OverlayNodeFromSmt(const std::shared_ptr<const SmtNode> &smt_nod
     node.count = smt_node->count;
     node.key = smt_node->key;
     node.depth = smt_node->depth;
+    // The node itself is kept as it was given, loaded or not, so that an
+    // unchanged subtree is exported as the very same node.
     node.base_self = smt_node;
     node.is_leaf = smt_node->IsLeaf();
-    if (node.is_leaf && smt_node->coin) {
-        node.coin = smt_node->coin;
+    std::shared_ptr<const SmtNode> hold;
+    const SmtNode *loaded = SmtLoad(smt_node, hold);
+    if (node.is_leaf) {
+        node.coin = loaded->coin;
     } else {
-        node.base_child[0] = smt_node->child[0];
-        node.base_child[1] = smt_node->child[1];
+        node.base_child[0] = loaded->child[0];
+        node.base_child[1] = loaded->child[1];
     }
     return node;
 }
@@ -1696,8 +1690,10 @@ const std::shared_ptr<const SmtNode> &UtxoOverlayArena::GetSmtRoot() const {
                         shard_base[b_ptr->key[0] & 0x0Fu] = b_ptr;
                         return;
                     }
-                    self(self, kNullIdx, b_ptr->child[0]);
-                    self(self, kNullIdx, b_ptr->child[1]);
+                    std::shared_ptr<const SmtNode> hold;
+                    const SmtNode *loaded = SmtLoad(b_ptr, hold);
+                    self(self, kNullIdx, loaded->child[0]);
+                    self(self, kNullIdx, loaded->child[1]);
                     return;
                 }
                 const UtxoOverlayNode &n = nodes_[n_idx];
