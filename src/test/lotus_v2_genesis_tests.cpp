@@ -13,6 +13,8 @@
 #include <consensus/validation.h>
 #include <lotus_v2/monetary.h>
 #include <core_io.h>
+#include <key_io.h>
+#include <lotus_v2/address.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <streams.h>
@@ -97,10 +99,52 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
     const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
     BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1a280830U);
     BOOST_CHECK(!GenesisHasProofOfWork(ChainType::MAIN));
-    BOOST_CHECK(params->GetConsensus().defaultTreasuryOutputs.empty());
-    BOOST_CHECK(params->GetConsensus().defaultPoolFeeScript.empty());
-    // Start-up refuses mainnet with both named at once.
-    BOOST_CHECK_EQUAL(params->UnsetLaunchConstants().size(), 2U);
+    // Start-up refuses mainnet for the one constant still unset.
+    BOOST_REQUIRE_EQUAL(params->UnsetLaunchConstants().size(), 1U);
+    BOOST_CHECK_EQUAL(params->UnsetLaunchConstants()[0],
+                      "the genesis block's time and nonce");
+}
+
+// Mainnet and testnet pay the treasury share and the pool fee to the fund's
+// address by default, and both addresses name one key.
+BOOST_AUTO_TEST_CASE(fund_address) {
+    const std::pair<ChainType, std::string> networks[] = {
+        {ChainType::MAIN,
+         "xpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vqacwkmxke"},
+        {ChainType::TESTNET,
+         "txpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vq7nrs8jmj"},
+    };
+    std::vector<CScript> payees;
+    for (const auto &[chain, address] : networks) {
+        const auto params = CreateChainParams(ArgsManager{}, chain);
+        const Consensus::Params &consensus = params->GetConsensus();
+        // One payee, read by both defaults.
+        BOOST_REQUIRE_EQUAL(consensus.defaultTreasuryOutputs.size(), 1U);
+        const CScript payee = consensus.defaultTreasuryOutputs[0].first;
+        BOOST_CHECK(payee == consensus.defaultPoolFeeScript);
+        // The node's own decoder reads the address to that payee, and the
+        // payee encodes back to exactly that address.
+        BOOST_CHECK(NativePayeeScript(DecodeDestination(address, *params)) ==
+                    payee);
+        const auto dest = NativePayeeDestination(payee);
+        BOOST_REQUIRE(dest);
+        lotus::v2::Hash32 key_hash;
+        std::copy(dest->payload.begin(), dest->payload.end(),
+                  key_hash.begin());
+        BOOST_CHECK_EQUAL(
+            lotus::v2::EncodeKeyHashAddress(chain == ChainType::MAIN
+                                                ? lotus::v2::AddressNetwork::MAINNET
+                                                : lotus::v2::AddressNetwork::TESTNET,
+                                            key_hash),
+            address);
+        payees.push_back(payee);
+    }
+    // The same key on both networks.
+    BOOST_CHECK(payees[0] == payees[1]);
+    // Not the regtest test key, which anyone can spend.
+    BOOST_CHECK(payees[0] != CreateChainParams(ArgsManager{}, ChainType::REGTEST)
+                                 ->GetConsensus()
+                                 .defaultPoolFeeScript);
 }
 
 BOOST_AUTO_TEST_CASE(testnet_genesis) {
