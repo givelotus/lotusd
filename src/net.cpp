@@ -1548,6 +1548,25 @@ uint64_t GetP2PWebSocketMessageSizeLimit() {
                      CMessageHeader::HEADER_SIZE) + CMessageHeader::HEADER_SIZE;
 }
 
+uint64_t GetP2PWebSocketMessageSizeLimit(Span<const uint8_t> v2_prefix) {
+    std::string type;
+    uint64_t id_size{1};
+    if (!v2_prefix.empty() && v2_prefix[0] != 0) {
+        if (const std::string *known{GetP2PV2MessageType(v2_prefix[0])}) {
+            type = *known;
+        }
+    } else if (v2_prefix.size() >= 2 &&
+               v2_prefix[1] <= CMessageHeader::MESSAGE_TYPE_SIZE &&
+               v2_prefix.size() >= size_t{2} + v2_prefix[1]) {
+        type.assign(reinterpret_cast<const char *>(v2_prefix.data()) + 2,
+                    v2_prefix[1]);
+        id_size = 2 + v2_prefix[1];
+    }
+    return std::min<uint64_t>(
+        id_size + CMessageHeader::GetMaxPayloadSize(GetConfig(), type),
+        GetP2PWebSocketMessageSizeLimit());
+}
+
 std::string P2PWebSocketCompressionName(P2PWebSocketCompression c) {
     switch (c) {
         case P2PWebSocketCompression::NONE:
