@@ -22,7 +22,7 @@ std::vector<uint8_t> Message(const char *type, size_t payload = 0) {
     std::vector<uint8_t> msg(CMessageHeader::HEADER_SIZE + payload, 0);
     std::memcpy(msg.data() + CMessageHeader::MESSAGE_START_SIZE, type,
                 std::strlen(type));
-    WriteLE32(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET, payload);
+    WriteLE64(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET, payload);
     return msg;
 }
 struct Peer {
@@ -121,11 +121,12 @@ BOOST_AUTO_TEST_CASE(frame_roundtrips_and_fragmentation) {
 BOOST_AUTO_TEST_CASE(reject_invalid_frames) {
     FrameReassembler reassembler;
     std::vector<FrameReassembler::Frame> frames;
-    uint8_t length[4]{};
+    uint8_t length[quic_frame::LENGTH_SIZE]{};
     BOOST_CHECK(!reassembler.Feed(length, frames, quic_frame::MaxFrameLength()));
     FrameReassembler oversized;
-    WriteLE32(length, static_cast<uint32_t>(quic_frame::MaxFrameLength() + 1));
-    BOOST_CHECK(!oversized.Feed(length, frames, quic_frame::MaxFrameLength()));
+    const uint64_t bound{quic_frame::MaxFrameLength(MAX_PROTOCOL_MESSAGE_LENGTH)};
+    WriteLE64(length, bound + 1);
+    BOOST_CHECK(!oversized.Feed(length, frames, bound));
     StreamFramer decoder;
     std::vector<uint8_t> output;
     std::string error;
@@ -143,8 +144,8 @@ BOOST_AUTO_TEST_CASE(frames_follow_the_peer_budget) {
     {
         FrameReassembler reassembler;
         std::vector<FrameReassembler::Frame> frames;
-        uint8_t length[4];
-        WriteLE32(length, uint32_t(quic_frame::MaxFrameLength(unsolicited) + 1));
+        uint8_t length[quic_frame::LENGTH_SIZE];
+        WriteLE64(length, quic_frame::MaxFrameLength(unsolicited) + 1);
         BOOST_CHECK(!reassembler.Feed(length, frames,
                                       quic_frame::MaxFrameLength(unsolicited)));
         FrameReassembler granted;
@@ -183,6 +184,37 @@ BOOST_AUTO_TEST_CASE(frames_follow_the_peer_budget) {
     }
 }
 
+// A frame's length is 64-bit: a frame of 4 GiB or more is admitted when the
+// peer's bound allows it, and refused when it does not. Only the length is
+// fed, and a length reserves nothing.
+BOOST_AUTO_TEST_CASE(frame_length_is_64_bit) {
+    BOOST_CHECK_EQUAL(quic_frame::LENGTH_SIZE, 8U);
+    BOOST_CHECK_EQUAL(quic_frame::HEADER_SIZE, 9U);
+    const uint64_t granted{(uint64_t{5} << 32) + CMessageHeader::HEADER_SIZE};
+    const uint64_t bound{quic_frame::MaxFrameLength(granted)};
+    BOOST_CHECK_GT(bound, uint64_t{5} << 32);
+    // The bound of the largest message saturates.
+    BOOST_CHECK_EQUAL(
+        quic_frame::MaxFrameLength(std::numeric_limits<uint64_t>::max()),
+        std::numeric_limits<uint64_t>::max());
+    uint8_t length[quic_frame::LENGTH_SIZE];
+    std::vector<FrameReassembler::Frame> frames;
+    WriteLE64(length, bound);
+    FrameReassembler admitted;
+    BOOST_CHECK(admitted.Feed(length, frames, bound, granted));
+    BOOST_CHECK_EQUAL(admitted.PendingFrameLength(), bound);
+    BOOST_CHECK(frames.empty());
+    WriteLE64(length, bound + 1);
+    FrameReassembler refused;
+    BOOST_CHECK(!refused.Feed(length, frames, bound, granted));
+    // The same length is refused by a peer that asked for nothing.
+    const uint64_t unsolicited{quic_frame::MaxFrameLength(
+        MAX_PROTOCOL_MESSAGE_LENGTH + CMessageHeader::HEADER_SIZE)};
+    WriteLE64(length, bound);
+    FrameReassembler unasked;
+    BOOST_CHECK(!unasked.Feed(length, frames, unsolicited));
+}
+
 // Review R7: a frame is admitted once, as its length arrives. A grant that
 // ends while its body is in flight (a smaller bound in a later Feed) does
 // not close the session, and the frame keeps the limit it was admitted at.
@@ -190,10 +222,10 @@ BOOST_AUTO_TEST_CASE(frame_keeps_the_limit_it_was_admitted_at) {
     const uint64_t unsolicited{MAX_PROTOCOL_MESSAGE_LENGTH +
                                CMessageHeader::HEADER_SIZE};
     const uint64_t granted{4 * unsolicited};
-    const uint32_t len{uint32_t(quic_frame::MaxFrameLength(unsolicited) + 1)};
-    std::vector<uint8_t> frame(4 + size_t{len}, 0);
-    WriteLE32(frame.data(), len);
-    frame[4] = quic_frame::FLAG_RAW;
+    const uint64_t len{quic_frame::MaxFrameLength(unsolicited) + 1};
+    std::vector<uint8_t> frame(quic_frame::LENGTH_SIZE + size_t(len), 0);
+    WriteLE64(frame.data(), len);
+    frame[quic_frame::LENGTH_SIZE] = quic_frame::FLAG_RAW;
 
     P2PReceiveBudget budget;
     FrameReassembler reassembler;
@@ -216,7 +248,7 @@ BOOST_AUTO_TEST_CASE(frame_keeps_the_limit_it_was_admitted_at) {
     BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
     // A new frame of that length is checked against the bound now.
     FrameReassembler later;
-    BOOST_CHECK(!later.Feed(bytes.first(4), frames,
+    BOOST_CHECK(!later.Feed(bytes.first(quic_frame::LENGTH_SIZE), frames,
                             quic_frame::MaxFrameLength(unsolicited),
                             unsolicited, &budget));
     BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
@@ -228,7 +260,8 @@ BOOST_AUTO_TEST_CASE(independent_frame_window_is_limited) {
     StreamFramer framer;
     const std::vector<uint8_t> msg(quic_frame::INDEPENDENT_MIN + 1000, 0x5a);
     const std::vector<uint8_t> frame{framer.Encode(StreamClass::BLOCK, msg)};
-    BOOST_REQUIRE_EQUAL(frame[4], quic_frame::FLAG_INDEPENDENT);
+    BOOST_REQUIRE_EQUAL(frame[quic_frame::LENGTH_SIZE],
+                        quic_frame::FLAG_INDEPENDENT);
     std::vector<uint8_t> body(frame.begin() + quic_frame::HEADER_SIZE,
                               frame.end());
     BOOST_CHECK(P2PZstdFrameWindowWithinLimit(body));
@@ -322,7 +355,7 @@ BOOST_AUTO_TEST_CASE(coalesce_split_inventory_and_backpressure) {
 BOOST_AUTO_TEST_CASE(reject_inconsistent_message_length) {
     Peer p;
     auto msg{Message("version")};
-    WriteLE32(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET, 100);
+    WriteLE64(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET, 100);
     p.Receive(StreamClass::CONTROL, msg);
     uint8_t byte;
     BOOST_CHECK_EQUAL(p.sock->Recv(&byte, 1, 0), -1);
