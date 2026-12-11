@@ -1548,6 +1548,25 @@ uint64_t GetP2PWebSocketMessageSizeLimit() {
                      CMessageHeader::HEADER_SIZE) + CMessageHeader::HEADER_SIZE;
 }
 
+uint64_t GetP2PWebSocketMessageSizeLimit(Span<const uint8_t> v2_prefix) {
+    std::string type;
+    uint64_t id_size{1};
+    if (!v2_prefix.empty() && v2_prefix[0] != 0) {
+        if (const std::string *known{GetP2PV2MessageType(v2_prefix[0])}) {
+            type = *known;
+        }
+    } else if (v2_prefix.size() >= 2 &&
+               v2_prefix[1] <= CMessageHeader::MESSAGE_TYPE_SIZE &&
+               v2_prefix.size() >= size_t{2} + v2_prefix[1]) {
+        type.assign(reinterpret_cast<const char *>(v2_prefix.data()) + 2,
+                    v2_prefix[1]);
+        id_size = 2 + v2_prefix[1];
+    }
+    return std::min<uint64_t>(
+        id_size + CMessageHeader::GetMaxPayloadSize(GetConfig(), type),
+        GetP2PWebSocketMessageSizeLimit());
+}
+
 std::string P2PWebSocketCompressionName(P2PWebSocketCompression c) {
     switch (c) {
         case P2PWebSocketCompression::NONE:
@@ -2076,6 +2095,7 @@ void CConnman::CreateNodeFromAcceptedSocket(
     std::shared_ptr<WebSocketTransportInfo> websocket_info, bool classify,
     std::shared_ptr<QuicTransportInfo> quic_info) {
     int nInbound = 0;
+    int nOutbound = 0;
     int nMaxInbound = nMaxConnections - m_max_outbound;
 
     const bool inbound_onion =
@@ -2094,8 +2114,22 @@ void CConnman::CreateNodeFromAcceptedSocket(
         for (const CNode *pnode : m_nodes) {
             if (pnode->IsInboundConn()) {
                 nInbound++;
+            } else if (!pnode->fDisconnect) {
+                nOutbound++;
             }
         }
+    }
+
+    // Who connects inbound is the other side's choice, so inbound peers may
+    // outnumber outbound ones only by a margin.
+    if (const int margin{m_inbound_over_outbound.load()};
+        margin >= 0 && nInbound >= nOutbound + margin) {
+        LogEvent(BCLog::NET, "connection_inbound_over_outbound",
+                 "connection from {addr} dropped: {count} inbound peers is "
+                 "the most this node's outbound peers allow")
+            .Field(BCLog::LogField::Addr, static_cast<const CService &>(addr))
+            .Field(BCLog::LogField::Count, nInbound);
+        return;
     }
 
     if (!fNetworkActive) {
@@ -2698,9 +2732,25 @@ void CConnman::AddNodeLocked(CNode *pnode) {
     WakeSocketHandler();
 }
 
+void CConnman::EvictInboundOverOutbound() {
+    const int margin{m_inbound_over_outbound.load()};
+    if (margin < 0) return;
+    int inbound{0};
+    int outbound{0};
+    {
+        LOCK(m_nodes_mutex);
+        for (const CNode *pnode : m_nodes) {
+            if (pnode->fDisconnect) continue;
+            ++(pnode->IsInboundConn() ? inbound : outbound);
+        }
+    }
+    if (inbound > outbound + margin) AttemptToEvictConnection();
+}
+
 void CConnman::ThreadSocketHandler() {
     while (!interruptNet) {
         DisconnectNodes();
+        EvictInboundOverOutbound();
         NotifyNumConnectionsChanged();
         SocketHandler();
     }

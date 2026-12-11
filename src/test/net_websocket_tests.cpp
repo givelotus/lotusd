@@ -979,7 +979,9 @@ BOOST_AUTO_TEST_CASE(native_compression_follows_plain_message_budget) {
     } restore_threshold{previous_threshold};
     RestoreBlockLimit restore;
     BOOST_REQUIRE(restore.config.SetMaxBlockSize(100000000));
-    const std::vector<uint8_t> payload(65 * 1024 * 1024, 0x5a);
+    // The budget is that of the message type the first byte names.
+    std::vector<uint8_t> payload(65 * 1024 * 1024, 0x5a);
+    payload[0] = *GetP2PV2MessageId(NetMsgType::BLOCK);
     WebSocketCodec client{Role::CLIENT, C::P2P_V2};
     WebSocketCodec server{Role::SERVER, C::P2P_V2};
     std::vector<uint8_t> wire, plain, reply;
@@ -1538,7 +1540,9 @@ BOOST_AUTO_TEST_CASE(independent_compression_follows_configured_message_budget) 
     WebSocketCodec client{Role::CLIENT, C::P2P_V2};
     WebSocketCodec server{Role::SERVER, C::P2P_V2};
     std::vector<uint8_t> wire, plain, reply;
-    const std::vector<uint8_t> large(65 * 1024 * 1024, 0x5a);
+    // The budget is that of the message type the first byte names.
+    std::vector<uint8_t> large(65 * 1024 * 1024, 0x5a);
+    large[0] = *GetP2PV2MessageId(NetMsgType::BLOCK);
     client.EncodeMessage(large, wire);
     BOOST_REQUIRE_EQUAL(wire[0] & 0x70, 0x20);
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
@@ -1548,7 +1552,10 @@ BOOST_AUTO_TEST_CASE(independent_compression_follows_configured_message_budget) 
     BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
     const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
     FastRandomContext rng{true};
-    const auto random = rng.randbytes(limit);
+    // The largest block message: its id and a payload at the block limit.
+    auto random = rng.randbytes(
+        1 + CMessageHeader::GetMaxPayloadSize(restore.config, NetMsgType::BLOCK));
+    random[0] = *GetP2PV2MessageId(NetMsgType::BLOCK);
     wire.clear(); plain.clear(); reply.clear();
     client.EncodeMessage(random, wire);
     BOOST_CHECK_GT(wire.size(), random.size());
