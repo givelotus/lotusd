@@ -16,6 +16,7 @@
 #include <rpc/server.h>
 #include <rpc/util.h>
 #include <support/cleanse.h>
+#include <validation.h>
 #include <wallet/rpc/util.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
@@ -147,9 +148,17 @@ struct FundingCoin {
     PsbtBytes program;
 };
 
-uint64_t SignedFee(const CWallet &wallet, Transaction tx,
-                   const std::vector<FundingCoin> &selected,
-                   const NativePsbtContext &context) {
+// The fee the node will ask of the transaction once signed. `indexed` is the
+// part of it that follows the subsidy index, absent on a chain with fixed
+// floors.
+struct RequiredFee {
+    uint64_t fee{0};
+    std::optional<Amount> indexed;
+};
+
+RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
+                      const std::vector<FundingCoin> &selected,
+                      const NativePsbtContext &context) {
     for (size_t i = 0; i < selected.size(); ++i) {
         tx.inputs[i].witnesses.front().arguments = {
             PsbtBytes(64), selected[i].public_key};
@@ -160,7 +169,27 @@ uint64_t SignedFee(const CWallet &wallet, Transaction tx,
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     }
     const auto minimum = GetMinimumFee(wallet, wire.size(), CCoinControl{});
-    return std::max<uint64_t>(wire.size(), minimum / SATOSHI);
+    RequiredFee required{
+        std::max<uint64_t>(wire.size(), minimum / SATOSHI), std::nullopt};
+    if (context.indexed_fee) {
+        // Price by cost at the node's current rate, as mempool admission
+        // does. The byte-based minimum above still applies.
+        ResolvedCoins resolved;
+        for (const auto &coin : selected) {
+            resolved.push_back(coin.coin.output);
+        }
+        __uint128_t indexed = 0;
+        if (!NativePsbtIndexedFee(tx, resolved, context, indexed, error)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, error);
+        }
+        if (indexed > static_cast<uint64_t>(MAX_MONEY / SATOSHI)) {
+            throw JSONRPCError(RPC_WALLET_ERROR,
+                               "the node cannot price the native fee");
+        }
+        required.indexed = int64_t(indexed) * SATOSHI;
+        required.fee = std::max<uint64_t>(required.fee, uint64_t(indexed));
+    }
+    return required;
 }
 } // namespace
 
@@ -295,6 +324,7 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
 
     std::vector<FundingCoin> selected;
     uint64_t input_total = 0, fee = 0;
+    std::optional<Amount> indexed_fee;
     bool funded = false, change = false;
     for (const auto &candidate : candidates) {
         if (selected.size() >= context.profile.transaction.max_inputs ||
@@ -314,22 +344,27 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
         // placeholder simple recipient policy. Generate the real internal
         // change destination only after the selection has succeeded.
         tx.outputs = recipients;
-        const auto no_change_fee = SignedFee(wallet, tx, selected, context);
+        const auto no_change = SignedFee(wallet, tx, selected, context);
+        const auto no_change_fee = no_change.fee;
         tx.outputs.push_back(recipients.front());
-        const auto change_fee = SignedFee(wallet, tx, selected, context);
+        const auto with_change = SignedFee(wallet, tx, selected, context);
+        const auto change_fee = with_change.fee;
         const auto excess = input_total - total;
         const auto required = subtract.empty() ? change_fee : 0;
         if (excess >= required && excess - required >= dust) {
             change = true;
             fee = change_fee;
+            indexed_fee = with_change.indexed;
             tx.outputs.back().value = excess - required;
         } else if (subtract.empty() && excess >= no_change_fee) {
             // No dust change; report the actual fee including the remainder.
             tx.outputs = recipients;
             fee = excess;
+            indexed_fee = no_change.indexed;
         } else if (!subtract.empty() && excess == 0) {
             tx.outputs = recipients;
             fee = no_change_fee;
+            indexed_fee = no_change.indexed;
         } else {
             continue;
         }
@@ -340,7 +375,13 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
                            "insufficient confirmed native spendable funds");
     }
-    if (fee > static_cast<uint64_t>(wallet.m_default_max_tx_fee / SATOSHI)) {
+    // The wallet's fixed maximum cannot follow an indexed fee, so there the
+    // cap is the same multiple of the required fee that broadcast applies.
+    const std::optional<Amount> max_fee = MaxAdmissionFee(
+        MempoolAdmissionLimits{wallet.m_default_max_tx_fee, false,
+                               DEFAULT_MAX_INDEXED_FEE_MULTIPLE},
+        indexed_fee);
+    if (max_fee && fee > static_cast<uint64_t>(*max_fee / SATOSHI)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "native fee exceeds wallet maximum");
     }
 

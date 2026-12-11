@@ -158,24 +158,12 @@ namespace {
             // Price the transaction as it will be when signed: the
             // placeholder signatures above have their final sizes, and the
             // static script charges do not depend on their bytes.
-            VmCostUnits invocation = 0;
-            uint64_t linear = 0;
-            try {
-                if (!TransactionStaticInvocationCost(
-                        projected, context.profile.transaction,
-                        prepared.resolved, context.profile.vm,
-                        context.profile.vm_cost, SCHEDULED_LEGACY_INPUT_CHARGE,
-                        invocation, error))
-                    return false;
-                linear = ScheduledTransactionLinearCost(
-                    projected, context.profile.transaction, prepared.resolved,
-                    invocation, ApprovedCostSchedule);
-            } catch (const std::invalid_argument &failure) {
-                return Fail(error, failure.what());
-            }
-            // The indexed fee already includes the byte fee and token burn.
-            if (prepared.review.native_fee <
-                context.indexed_fee(linear, token_outputs, wire.size())) {
+            __uint128_t indexed = 0;
+            if (!NativePsbtIndexedFee(projected, prepared.resolved, context,
+                                      indexed, error))
+                return false;
+            // The indexed fee already includes the token burn.
+            if (prepared.review.native_fee < indexed) {
                 return Fail(error,
                             "native PSBT fee is below the indexed fee floor");
             }
@@ -232,6 +220,36 @@ namespace {
         return true;
     }
 } // namespace
+
+bool NativePsbtIndexedFee(const Transaction &shaped,
+                          const ResolvedCoins &resolved,
+                          const NativePsbtContext &context, __uint128_t &fee,
+                          std::string &error) {
+    if (!context.indexed_fee) {
+        error = "native PSBT context has no indexed fee";
+        return false;
+    }
+    size_t token_outputs = 0;
+    for (const auto &output : shaped.outputs)
+        token_outputs += output.HasToken();
+    VmCostUnits invocation = 0;
+    uint64_t linear = 0;
+    try {
+        if (!TransactionStaticInvocationCost(
+                shaped, context.profile.transaction, resolved,
+                context.profile.vm, context.profile.vm_cost,
+                SCHEDULED_LEGACY_INPUT_CHARGE, invocation, error))
+            return false;
+        linear = ScheduledTransactionLinearCost(
+            shaped, context.profile.transaction, resolved, invocation,
+            ApprovedCostSchedule);
+    } catch (const std::invalid_argument &failure) {
+        error = failure.what();
+        return false;
+    }
+    fee = context.indexed_fee(linear, token_outputs);
+    return true;
+}
 
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                       std::string &error) {

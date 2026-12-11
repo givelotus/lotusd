@@ -313,19 +313,23 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
         SmtRoot(root), false, {}};
     if (V2IssuanceGovernsCoinbase()) {
         // Price the signed transaction as mempool admission will.
-        context.indexed_fee = [tip](uint64_t linear_cost, size_t token_outputs,
-                                    uint64_t wire_bytes) -> __uint128_t {
+        context.indexed_fee = [tip](uint64_t linear_cost,
+                                    size_t token_outputs) -> __uint128_t {
             try {
-                const auto fee = V2IndexedRelayFee(linear_cost, token_outputs,
-                                                   wire_bytes, tip);
+                const auto fee =
+                    V2IndexedRelayFee(linear_cost, token_outputs, tip);
                 return fee ? __uint128_t(*fee / SATOSHI) : 0;
             } catch (const std::runtime_error &) {
                 // Unpriceable: refuse rather than sign below the floor.
                 return ~__uint128_t{0};
             }
         };
-        if (!V2IndexedRelayFee(uint64_t{1000}, 0, 100, tip)) {
-            context.indexed_fee = nullptr;
+        try {
+            if (!GetV2IndexedFeeRate(tip)) {
+                context.indexed_fee = nullptr;
+            }
+        } catch (const std::runtime_error &) {
+            // Unpriceable: keep the callback, which refuses.
         }
     }
     return context;

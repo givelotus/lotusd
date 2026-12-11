@@ -7,8 +7,8 @@
 On the launch issuance rules a block is checked against its parent's monetary
 state alone: the coinbase claims at most the subsidy plus half of the fees the
 block's transactions paid. What a transaction pays is relay policy, priced by
-the monetary state COINBASE_MATURITY blocks back; no block is invalid for
-holding a transaction that pays less, or nothing.
+the monetary state of the chain tip; no block is invalid for holding a
+transaction that pays less, or nothing.
 
 So a node that starts from a snapshot at a pivot block, and does not hold
 those older states, checks every block in full: the blocks it connects above
@@ -17,9 +17,9 @@ the pivot and the blocks it verifies backwards below it.
 This test builds a chain holding, below the pivot and above it, a transaction
 that paid the relay fee, one that paid a single atom per byte (far below the
 relay fee) and one that paid nothing. A second node joins from the snapshot,
-follows the chain above the pivot and verifies it back to genesis. Its mempool
-accepts nothing until it holds the state that prices the relay fee, and asks
-that fee from then on.
+follows the chain above the pivot and verifies it back to genesis. The relay
+fee is priced by the state of the tip alone, so the joined node publishes the
+same rate and asks the same fee as soon as it follows the chain.
 """
 
 from p2p_v2_fast_sync_and_reverse_peel import (
@@ -75,7 +75,7 @@ class LaunchFastSyncTest(BitcoinTestFramework):
         tx = self.spend_coinbase(height, fee_of)
         assert_raises_rpc_error(
             -26,
-            "indexed fee floor not met",
+            "indexed-fee-too-low",
             node.sendrawtransaction,
             tx.serialize().hex(),
             0,
@@ -175,15 +175,21 @@ class LaunchFastSyncTest(BitcoinTestFramework):
             assert_equal(joiner.submitblock(block), None)
         assert_equal(joiner.getbestblockhash(), source.getbestblockhash())
 
-        # The relay fee of the next block is priced by a state below the
-        # pivot, which this node does not hold yet. Until it does it takes
-        # no transaction into its mempool, whatever the transaction pays.
-        paid = self.spend_coinbase(7, lambda value, size: value // 10)
+        # The relay fee of the next block is priced by the state of the tip
+        # alone, which this node holds as soon as it follows the chain: it
+        # publishes the same rate as the node that has the whole history and
+        # asks the same fee, before it has verified anything below the pivot.
+        assert_equal(
+            joiner.getfeerateinfo()["indexed_feerate_per_kcu"],
+            source.getfeerateinfo()["indexed_feerate_per_kcu"],
+        )
+        assert_equal(joiner.getfeerateinfo()["indexed_feerate_height"], TIP)
+        underpaid = self.spend_coinbase(7, lambda value, size: size)
         assert_raises_rpc_error(
             -26,
-            "indexed fee floor unavailable",
+            "indexed-fee-too-low",
             joiner.sendrawtransaction,
-            paid.serialize().hex(),
+            underpaid.serialize().hex(),
             0,
         )
 
@@ -209,11 +215,12 @@ class LaunchFastSyncTest(BitcoinTestFramework):
         cheap = self.spend_coinbase(7, lambda value, size: size)
         assert_raises_rpc_error(
             -26,
-            "indexed fee floor not met",
+            "indexed-fee-too-low",
             joiner.sendrawtransaction,
             cheap.serialize().hex(),
             0,
         )
+        paid = self.spend_coinbase(7, lambda value, size: value // 10)
         txid = joiner.sendrawtransaction(paid.serialize().hex(), 0)
         mined = self.generatetoaddress(
             joiner, 1, V2_OP_TRUE_ADDRESS, coinbase_version=7, sync_fun=self.no_op

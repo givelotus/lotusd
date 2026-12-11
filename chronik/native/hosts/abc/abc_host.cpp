@@ -703,9 +703,14 @@ BroadcastResult AbcHost::Broadcast(std::span<const uint8_t> raw,
         std::string err_str;
         // wait_callback is false because this would deadlock; the core calls
         // SyncWithIndexer() after broadcasting instead.
+        // max_fee_sats is a fixed amount per byte. Where the node requires
+        // an indexed fee, admission caps the fee at a multiple of that
+        // instead (MempoolAdmissionLimits).
         TransactionError error = node::BroadcastTransaction(
             m_node, tx_ref, err_str, max_fee_sats * Amount::satoshi(),
-            /*relay=*/true, /*wait_callback=*/false);
+            /*relay=*/true, /*wait_callback=*/false,
+            /*rpc_fee_hysteresis=*/false, /*use_rpc_admission_queue=*/false,
+            DEFAULT_MAX_INDEXED_FEE_MULTIPLE);
         if (error != TransactionError::OK) {
             bilingual_str tx_error_msg = TransactionErrorString(error);
             result.error =

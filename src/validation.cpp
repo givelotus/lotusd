@@ -1521,7 +1521,8 @@ public:
     AcceptRawTxBatch(
         const std::vector<CTransactionRef> &txns, ATMPArgs &args,
         const CFeeRate &max_raw_tx_fee_rate,
-        const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr)
+        const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr,
+        uint32_t max_indexed_fee_multiple = 0)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
@@ -1613,6 +1614,10 @@ private:
         // Pre-resolved input coins and lock points captured during Pass 1 of
         // batch validation so Pass 2 can validate scripts/signatures in parallel.
         std::vector<Coin> m_resolved_inputs;
+        // The fee the node requires of this transaction on a profile whose
+        // relay fee follows the subsidy index; set by
+        // FinalizeDeferredPreChecks.
+        std::optional<Amount> m_indexed_fee;
         std::vector<int32_t> m_batch_parent_indices;
         bool m_has_mempool_parents{true};
         std::optional<LockPoints> m_lock_points;
@@ -2209,10 +2214,11 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // CPFP'd when entering the mempool, we do not have a DoS-resistant method
     // of ensuring the tx remains bumped. For example, the fee-bumping child
     // could disappear due to a replacement.
-    // On a profile whose fee floors follow the subsidy index, a transaction
-    // must pay what the next block's rules ask of it. The floor is consensus
-    // for the block that includes it, so nothing bypasses it and a fee delta
-    // does not count toward it.
+    // On a profile whose relay fee follows the subsidy index, a transaction
+    // must pay its token burn plus its cost at the rate of the current tip.
+    // This is relay policy, not consensus: a block may hold a transaction
+    // that pays less. Nothing bypasses it here, a transaction returned by a
+    // reorganisation included, and a fee delta does not count toward it.
     try {
         // The price depends on the coins spent. The batch path has them
         // already; the single-transaction path left them in the view.
@@ -2227,17 +2233,20 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
                 }
             }
         }
-        const std::optional<Amount> indexed_fee = V2IndexedRelayFee(
+        const CBlockIndex *tip = m_active_chainstate.m_chain.Tip();
+        ws.m_indexed_fee = V2IndexedRelayFee(
             *ws.m_ptx,
             ws.m_resolved_inputs.size() == ws.m_ptx->vin.size()
                 ? ws.m_resolved_inputs
                 : viewed,
-            m_active_chainstate.m_chain.Tip());
-        if (indexed_fee && ws.m_base_fees < *indexed_fee) {
+            tip);
+        if (ws.m_indexed_fee && ws.m_base_fees < *ws.m_indexed_fee) {
             return state.Invalid(
-                TxValidationResult::TX_MEMPOOL_POLICY,
-                "indexed fee floor not met",
-                strprintf("%d < %d", ws.m_base_fees, *indexed_fee));
+                TxValidationResult::TX_MEMPOOL_POLICY, "indexed-fee-too-low",
+                strprintf("required=%d paid=%d rate=%d",
+                          *ws.m_indexed_fee / SATOSHI,
+                          ws.m_base_fees / SATOSHI,
+                          GetV2IndexedFeeRate(tip)->atoms_per_kcu));
         }
     } catch (const std::runtime_error &failure) {
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
@@ -2655,7 +2664,8 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
         return MempoolAcceptResult::Failure(ws.m_state);
     }
 
-    if (args.m_limits.max_fee > Amount::zero() && ws.m_base_fees > args.m_limits.max_fee) {
+    if (ExceedsMaxAdmissionFee(args.m_limits, ws.m_base_fees,
+                               ws.m_indexed_fee)) {
         ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "max-fee-exceeded");
         return MempoolAcceptResult::Failure(ws.m_state);
     }
@@ -2863,7 +2873,8 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(
 PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
     const std::vector<CTransactionRef> &txns, ATMPArgs &args,
     const CFeeRate &max_raw_tx_fee_rate,
-    const std::vector<PrecomputedBatchTxData> *precomputed_batch) {
+    const std::vector<PrecomputedBatchTxData> *precomputed_batch,
+    uint32_t max_indexed_fee_multiple) {
     AssertLockHeld(cs_main);
 
     PackageValidationState package_state;
@@ -3187,10 +3198,11 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
                                               std::move(results));
         }
 
-        const Amount max_raw_tx_fee =
-            max_raw_tx_fee_rate.GetFee(ws.m_vsize);
-        if (max_raw_tx_fee != Amount::zero() &&
-            ws.m_base_fees > max_raw_tx_fee) {
+        const MempoolAdmissionLimits fee_limits{
+            max_raw_tx_fee_rate.GetFee(ws.m_vsize), false,
+            max_indexed_fee_multiple};
+        if (ExceedsMaxAdmissionFee(fee_limits, ws.m_base_fees,
+                                   ws.m_indexed_fee)) {
             package_state.Invalid(PackageValidationResult::PCKG_TX,
                                   "max-fee-exceeded");
             ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
@@ -3586,6 +3598,20 @@ void RecordMempoolAdmissions(const PackageMempoolAcceptResult &result) {
         RecordMempoolAdmission(tx_result);
     }
 }
+/**
+ * Fee cap of the advisory pre-verification steps, which run before the
+ * indexed fee of the transaction is known. Where the caller's cap is a
+ * multiple of that fee, they apply none and leave it to the commit.
+ */
+bool ExceedsAbsoluteMaxFeeHint(const MempoolAdmissionLimits &limits,
+                               Amount fee) {
+    if (limits.max_indexed_fee_multiple != 0 &&
+        lotus::v2::UsesSubsidyIndex(
+            lotus::v2::GetDefaultV2MonetaryProfile())) {
+        return false;
+    }
+    return limits.max_fee > Amount::zero() && fee > limits.max_fee;
+}
 } // namespace
 uint64_t GetMempoolAdmissionAttempts() noexcept {
     return g_mempool_admission_attempts.load(std::memory_order_relaxed);
@@ -3758,7 +3784,8 @@ ProcessRawTxBatch(
     Chainstate &active_chainstate, CTxMemPool &pool,
     const Package &package, bool test_accept,
     const CFeeRate &max_raw_tx_fee_rate,
-    const std::vector<PrecomputedBatchTxData> *precomputed_batch) {
+    const std::vector<PrecomputedBatchTxData> *precomputed_batch,
+    uint32_t max_indexed_fee_multiple) {
     AssertLockHeld(cs_main);
     assert(!package.empty());
     assert(std::all_of(package.cbegin(), package.cend(),
@@ -3771,7 +3798,7 @@ ProcessRawTxBatch(
     PackageMempoolAcceptResult result =
         MemPoolAccept(pool, active_chainstate)
             .AcceptRawTxBatch(package, args, max_raw_tx_fee_rate,
-                              precomputed_batch);
+                              precomputed_batch, max_indexed_fee_multiple);
     if (!test_accept) {
         RecordMempoolAdmissions(result);
     }
@@ -3838,15 +3865,14 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
         // sigchecks. The exact virtual-size minimum, fee limits and
         // package policy are evaluated again at commit time.
         if (ws.m_modified_fees <
-                m_pool.m_opts.min_relay_feerate.GetFee(tx->GetTotalSize()) ||
-            (limits.max_fee > Amount::zero() &&
-             ws.m_base_fees > limits.max_fee)) {
+            m_pool.m_opts.min_relay_feerate.GetFee(tx->GetTotalSize())) {
             continue;
         }
         try {
             const std::optional<Amount> indexed_fee = V2IndexedRelayFee(
                 *tx, ws.m_resolved_inputs, m_active_chainstate.m_chain.Tip());
-            if (indexed_fee && ws.m_base_fees < *indexed_fee) {
+            if ((indexed_fee && ws.m_base_fees < *indexed_fee) ||
+                ExceedsMaxAdmissionFee(limits, ws.m_base_fees, indexed_fee)) {
                 continue;
             }
         } catch (const std::runtime_error &) {
@@ -3875,7 +3901,7 @@ std::optional<std::vector<Coin>> MemPoolAccept::PrepareNativeCrypto(
     if (!PreChecks(args, ws, /*defer_script_checks=*/true) ||
         ws.m_modified_fees <
             m_pool.m_opts.min_relay_feerate.GetFee(tx->GetTotalSize()) ||
-        (limits.max_fee > Amount::zero() && ws.m_base_fees > limits.max_fee)) {
+        ExceedsAbsoluteMaxFeeHint(limits, ws.m_base_fees)) {
         return std::nullopt;
     }
     return std::move(ws.m_resolved_inputs);
@@ -3978,7 +4004,7 @@ bool PrepareNativeCryptoFromSnapshot(
             tx, resolved, state, snapshot->height + 1, fee) ||
         fee < snapshot->min_relay_tx_fee.GetFee(tx.GetTotalSize()) ||
         fee < snapshot->mempool_min_fee.GetFee(tx.GetTotalSize()) ||
-        (limits.max_fee > Amount::zero() && fee > limits.max_fee)) return true;
+        ExceedsAbsoluteMaxFeeHint(limits, fee)) return true;
     flags = *snapshot->next_script_flags | STANDARD_SCRIPT_VERIFY_FLAGS;
     fee_out = fee;
     coins = std::move(resolved);
@@ -4511,6 +4537,51 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
             token_outputs, burn};
 }
 
+std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    if (!lotus::v2::UsesSubsidyIndex(profile)) {
+        return std::nullopt;
+    }
+    if (tip == nullptr) {
+        throw std::runtime_error("no chain tip to price fees from");
+    }
+    // The rate depends on the tip alone, so it is derived once per tip and
+    // not once per transaction. A miss, the first use after startup
+    // included, reads the tip's own monetary state and nothing older.
+    struct Cached {
+        lotus::v2::MonetaryNetwork network;
+        BlockHash tip;
+        uint64_t atoms_per_kcu;
+    };
+    static Mutex cache_mutex;
+    static std::optional<Cached> cache GUARDED_BY(cache_mutex);
+    const lotus::v2::MonetaryNetwork network =
+        lotus::v2::GetActiveMonetaryNetwork();
+    const BlockHash hash = tip->GetBlockHash();
+    {
+        LOCK(cache_mutex);
+        if (cache && cache->network == network && cache->tip == hash) {
+            return V2IndexedFeeRate{cache->atoms_per_kcu, tip->nHeight};
+        }
+    }
+    lotus::v2::MonetaryState state;
+    if (!GetV2CommittedMonetaryState(hash, uint64_t(tip->nHeight), state)) {
+        throw std::runtime_error("monetary state to price fees is unavailable");
+    }
+    uint64_t rate;
+    try {
+        rate = lotus::v2::IndexedFeeRatePerKcu(
+            profile, state, lotus::v2::RelayIndexAnchorFor(network),
+            lotus::v2::RelayReferenceSubsidyFor(network));
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
+    LOCK(cache_mutex);
+    cache = Cached{network, hash, rate};
+    return V2IndexedFeeRate{rate, tip->nHeight};
+}
+
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
                                         const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip) {
@@ -4527,48 +4598,52 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
-    return V2IndexedRelayFee(*linear, token_outputs, ::GetSerializeSize(tx),
-                             tip);
+    return V2IndexedRelayFee(*linear, token_outputs, tip);
 }
 
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        uint64_t wire_bytes,
                                         const CBlockIndex *tip) {
-    const lotus::v2::MonetaryProfile &profile =
-        lotus::v2::GetDefaultV2MonetaryProfile();
-    if (!lotus::v2::UsesSubsidyIndex(profile)) {
+    const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
+    if (!rate) {
         return std::nullopt;
     }
-    if (tip == nullptr) {
-        throw std::runtime_error("no chain tip to price fees from");
-    }
-    lotus::v2::MonetaryState parent, ancestor_state;
-    const uint64_t ancestor_height = lotus::v2::FeeIndexAncestorHeight(
-        uint64_t(tip->nHeight) + 1, COINBASE_MATURITY);
-    const CBlockIndex *ancestor = tip->GetAncestor(int(ancestor_height));
-    if (!GetV2CommittedMonetaryState(tip->GetBlockHash(),
-                                     uint64_t(tip->nHeight), parent) ||
-        ancestor == nullptr ||
-        !GetV2CommittedMonetaryState(ancestor->GetBlockHash(), ancestor_height,
-                                     ancestor_state)) {
-        throw std::runtime_error("monetary state to price fees is unavailable");
-    }
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
     try {
-        const lotus::v2::FeeQuote quote = lotus::v2::RecommendedFee(
-            profile,
-            lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            parent.ema_block_cost,
-            lotus::v2::SubsidyIndex(profile, parent),
-            lotus::v2::SubsidyIndex(profile, ancestor_state), wire_bytes,
-            uint16_t(std::min<size_t>(token_outputs, UINT16_MAX)));
-        if (quote.fee > MAX_MONEY / SATOSHI) {
+        const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
+            profile, lotus::v2::TransactionEffectiveCost(linear_cost, profile),
+            rate->atoms_per_kcu, token_outputs);
+        if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }
-        return quote.fee.convert_to<int64_t>() * SATOSHI;
+        return fee.convert_to<int64_t>() * SATOSHI;
     } catch (const std::invalid_argument &failure) {
         throw std::runtime_error(failure.what());
     }
+}
+
+std::optional<Amount>
+MaxAdmissionFee(const MempoolAdmissionLimits &limits,
+                const std::optional<Amount> &indexed_fee) {
+    if (limits.max_indexed_fee_multiple != 0 && indexed_fee) {
+        const int64_t required = *indexed_fee / SATOSHI;
+        const int64_t ceiling = MAX_MONEY / SATOSHI;
+        if (required > ceiling / int64_t(limits.max_indexed_fee_multiple)) {
+            return MAX_MONEY;
+        }
+        return required * int64_t(limits.max_indexed_fee_multiple) * SATOSHI;
+    }
+    if (limits.max_fee > Amount::zero()) {
+        return limits.max_fee;
+    }
+    return std::nullopt;
+}
+
+bool ExceedsMaxAdmissionFee(const MempoolAdmissionLimits &limits, Amount fee,
+                            const std::optional<Amount> &indexed_fee) {
+    const std::optional<Amount> maximum = MaxAdmissionFee(limits, indexed_fee);
+    return maximum && fee > *maximum;
 }
 
 V2IssuanceResult CheckV2BlockIssuance(
