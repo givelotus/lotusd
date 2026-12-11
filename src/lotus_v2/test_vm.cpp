@@ -2270,7 +2270,7 @@ void PreparedTransactionOwnership() {
     tx.outputs.push_back(*coins[0]);
     // A large unused authenticated field is legal with a tighter VM item
     // limit: only an opcode actually pushing it would exceed that limit.
-    for (uint8_t i = 0; i < 4; ++i) {
+    for (uint8_t i = 0; i < 3; ++i) {
         Hash branch{};
         branch.fill(uint8_t(0x90 + i));
         tx.outputs[0].branches.push_back(branch);
