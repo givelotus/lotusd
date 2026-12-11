@@ -39,7 +39,7 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
  * it fail until they are set.
  */
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 3502133429;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 545871965;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
 /**
@@ -289,9 +289,8 @@ public:
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
-        // Testnet's one exception to the difficulty rule: see
-        // GetNextWorkRequired.
-        consensus.fPowAllowMinDifficultyBlocks = true;
+        // No exception to the difficulty rule, as on mainnet.
+        consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.fPowNoRetargeting = false;
 
         // two days
@@ -337,7 +336,7 @@ public:
             genesis = CreateGenesisBlock(
                 "11/Dec/2026 Lotus testnet: one rule in one place",
                 /*nTime=*/1796947200, TESTNET_GENESIS_NONCE,
-                /*nBits=*/0x1d00ffff);
+                /*nBits=*/0x1d050000);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
