@@ -30,17 +30,22 @@
 
 /**
  * Framing of P2P messages on a class stream:
- *   u32 LE length of (flags + body), u8 flags, body
+ *   u64 LE length of (flags + body), u8 flags, body
  * flags: 0 raw, 1 zstd (the stream's own compression context, primed with
  * the P2P dictionary, flushed per message), 2 zstd independent (dictionary
  * only, one frame per message); 3-255 reserved (the peer is dropped).
- * body (p2p-v1, this tier): the 24-byte message header and the payload.
+ * body (p2p-v1, this tier): the 28-byte message header and the payload.
+ * The length is 64-bit, as the message header's is: a block's size has no
+ * ceiling.
  */
 namespace quic_frame {
 constexpr uint8_t FLAG_RAW{0};
 constexpr uint8_t FLAG_STREAM{1};
 constexpr uint8_t FLAG_INDEPENDENT{2};
-constexpr size_t HEADER_SIZE{5};
+//! Size of the length field
+constexpr size_t LENGTH_SIZE{8};
+//! The length field and the flags byte
+constexpr size_t HEADER_SIZE{LENGTH_SIZE + 1};
 //! Messages below this are sent raw (compression costs more than it saves)
 constexpr size_t COMPRESS_MIN{64};
 //! Messages from this size are compressed independently (blocks)
@@ -113,12 +118,12 @@ public:
     //! Bytes of the frame being received
     size_t Buffered() const { return m_buf.size(); }
     //! Length admitted for the frame being received (0 if none)
-    uint32_t PendingFrameLength() const { return m_pending_len; }
+    uint64_t PendingFrameLength() const { return m_pending_len; }
 
 private:
     std::vector<uint8_t> m_buf;
     //! The frame at the start of m_buf, once its length was admitted
-    uint32_t m_pending_len{0};
+    uint64_t m_pending_len{0};
     uint64_t m_pending_message_limit{0};
     bool m_pending_large{false};
 };
