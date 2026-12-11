@@ -11,7 +11,12 @@ bounded by MAX_PROTOCOL_MESSAGE_LENGTH.
 
 from abc_p2p_fullblocktest import FullBlockTest, PreviousSpendableOutput
 from test_framework.messages import MAX_PROTOCOL_MESSAGE_LENGTH
-from test_framework.p2p import NetworkThread, P2PDataStore, P2PInterface
+from test_framework.p2p import (
+    MESSAGE_HEADER_SIZE,
+    NetworkThread,
+    P2PDataStore,
+    P2PInterface,
+)
 from test_framework.util import assert_equal
 
 
@@ -51,7 +56,7 @@ class WebSocketBlockLimitsTest(FullBlockTest):
             "unsolicited bound before its body"
         )
         small_peer = default_node.add_p2p_connection(P2PInterface())
-        limit = MAX_PROTOCOL_MESSAGE_LENGTH + 24
+        limit = MAX_PROTOCOL_MESSAGE_LENGTH + MESSAGE_HEADER_SIZE
         header = b"\x82\xff" + (limit + 1).to_bytes(8, "big") + b"\x00" * 4
         with default_node.assert_debug_log(["WebSocket peer error: message too large"]):
             NetworkThread.network_event_loop.call_soon_threadsafe(

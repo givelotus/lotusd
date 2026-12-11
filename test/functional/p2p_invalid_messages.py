@@ -134,8 +134,8 @@ class InvalidMessagesTest(BitcoinTestFramework):
             ]
         ):
             msg = conn.build_message(msg_unrecognized(str_data="d"))
-            # Checksum is after start bytes (4B), message type (12B), len (4B)
-            cut_len = 4 + 12 + 4
+            # Checksum is after start bytes (4B), message type (12B), len (8B)
+            cut_len = 4 + 12 + 8
             # modify checksum
             msg = msg[:cut_len] + b"\xff" * 4 + msg[cut_len + 4 :]
             conn.send_raw_message(msg)
