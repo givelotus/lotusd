@@ -298,6 +298,48 @@ bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     return true;
 }
 
+bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
+                                            const BlockHash &block) {
+    std::shared_ptr<const std::vector<uint8_t>> payload;
+    {
+        LOCK(m_mutex);
+        for (const ServedReply &reply : m_served_replies) {
+            if (reply.msg_type == msg_type && reply.block == block) {
+                payload = reply.payload;
+                break;
+            }
+        }
+    }
+    if (!payload) {
+        return false;
+    }
+    m_connman.PushMessage(&pfrom, NetMsg::Make(msg_type, Span{*payload}));
+    return true;
+}
+
+void V2PeerProtocolHandler::KeepServedReply(
+    const char *msg_type, const BlockHash &block,
+    const std::vector<uint8_t> &payload) {
+    LogDebug(BCLog::NET, "built %s for block %s (%u bytes)\n", msg_type,
+             block.ToString(), payload.size());
+    if (payload.size() > MAX_SERVED_REPLY_BYTES) {
+        return;
+    }
+    LOCK(m_mutex);
+    m_served_replies.push_front(ServedReply{
+        msg_type, block,
+        std::make_shared<const std::vector<uint8_t>>(payload)});
+    size_t bytes{0};
+    size_t keep{0};
+    while (keep < m_served_replies.size() && keep < MAX_SERVED_REPLIES &&
+           bytes + m_served_replies[keep].payload->size() <=
+               MAX_SERVED_REPLY_BYTES) {
+        bytes += m_served_replies[keep].payload->size();
+        ++keep;
+    }
+    m_served_replies.resize(keep);
+}
+
 void V2PeerProtocolHandler::RegisterCandidateOverlay(
     const BlockHash &prev_block_hash, std::vector<CTransactionRef> txs) {
     CandidateOverlayEntry entry;
@@ -1141,13 +1183,10 @@ void V2PeerProtocolHandler::HandleGetShortTx(
             ++m_stats.getshorttx_received;
         }
         std::vector<CTransactionRef> resolved{
-            m_relay_epochs->ResolveRelayShortIds(req.context_id,
+            m_relay_epochs->ResolveRelayShortIds(pfrom.GetId(), req.context_id,
                                                  req.short_ids)};
-        if (!resolved.empty()) {
-            ShortTxResponse resp;
-            resp.scope = req.scope;
-            resp.context_id = req.context_id;
-            resp.txs = std::move(resolved);
+        for (const ShortTxResponse &resp : SplitShortTxReply(
+                 req.scope, req.context_id, std::move(resolved))) {
             m_connman.PushMessage(&pfrom,
                                   NetMsg::Make(NetMsgType::SHORTTX, resp));
         }
@@ -1174,13 +1213,47 @@ void V2PeerProtocolHandler::HandleGetShortTx(
 
     std::vector<CTransactionRef> resolved = ResolveShortIds(
         scope, req.context_id, req.salt_k0, req.salt_k1, req.short_ids);
-    if (!resolved.empty()) {
-        ShortTxResponse resp;
-        resp.scope = req.scope;
-        resp.context_id = req.context_id;
-        resp.txs = std::move(resolved);
+    for (const ShortTxResponse &resp :
+         SplitShortTxReply(req.scope, req.context_id, std::move(resolved))) {
         m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::SHORTTX, resp));
     }
+}
+
+std::vector<ShortTxResponse> SplitShortTxReply(uint8_t scope,
+                                               const uint256 &context_id,
+                                               std::vector<CTransactionRef> txs) {
+    ShortTxResponse resp;
+    resp.scope = scope;
+    resp.context_id = context_id;
+    // An empty reply, with room for the widest transaction count.
+    const uint64_t fixed{::GetSerializeSize(resp) +
+                         GetSizeOfCompactSize(ShortTxResponse::MAX_TXS) - 1};
+    std::vector<ShortTxResponse> replies;
+    uint64_t size{fixed};
+    ShortTxResponse one;
+    const uint64_t empty{::GetSerializeSize(one)};
+    for (CTransactionRef &tx : txs) {
+        // The transaction's bytes as the reply encodes it.
+        one.txs.assign(1, tx);
+        const uint64_t bytes{::GetSerializeSize(one) - empty};
+        if (fixed + bytes > MAX_PROTOCOL_MESSAGE_LENGTH) {
+            continue;
+        }
+        if (resp.txs.size() == ShortTxResponse::MAX_TXS ||
+            size + bytes > MAX_PROTOCOL_MESSAGE_LENGTH) {
+            replies.push_back(std::move(resp));
+            resp = ShortTxResponse{};
+            resp.scope = scope;
+            resp.context_id = context_id;
+            size = fixed;
+        }
+        resp.txs.push_back(std::move(tx));
+        size += bytes;
+    }
+    if (!resp.txs.empty()) {
+        replies.push_back(std::move(resp));
+    }
+    return replies;
 }
 
 ShortTxResponse DecodeShortTxResponse(DataStream &stream) {
@@ -1329,21 +1402,21 @@ void V2PeerProtocolHandler::HandleShortTx(
                     ScopedShortId(scope, resp.context_id, it->second.salt_k0,
                                   it->second.salt_k1, tx->GetId());
                 // Receiving one requested body does not revoke opt-in for
-                // the other bodies in the same high-bandwidth response.
+                // the other bodies in the same pushed message.
                 if (it->second.requested_short_ids.erase(sid) > 0 ||
-                    high_bandwidth_opt_in) {
+                    relay_push) {
                     solicited_txs.push_back(tx);
                 }
             }
             if (it->second.requested_short_ids.empty()) {
                 m_pending_shorttx_requests.erase(it);
             }
-            if (solicited_txs.empty() && !high_bandwidth_opt_in) {
+            if (solicited_txs.empty() && !relay_push) {
                 ++m_stats.unsolicited_shorttx;
                 ++m_stats.unsolicited_shorttx_dropped;
                 return;
             }
-        } else if (high_bandwidth_opt_in) {
+        } else if (relay_push) {
             solicited_txs = resp.txs;
         } else {
             ++m_stats.unsolicited_shorttx;
@@ -1355,6 +1428,15 @@ void V2PeerProtocolHandler::HandleShortTx(
             solicited_txs = resp.txs;
         }
         ++m_stats.shorttx_received;
+    }
+
+    // Transactions for the live mempool, pushed or asked for, enter the way
+    // every other transaction from a peer does: the same refusal of peers
+    // that may not relay, the same reject memory, orphan handling and
+    // admission queue. Bodies nobody asked for are accepted only here.
+    if (scope == ReconScope::LIVE_MEMPOOL && resp.context_id.IsNull()) {
+        m_peerman.ProcessShortTxResponse(pfrom, solicited_txs);
+        return;
     }
 
     // Defect D2: Validate each transaction via ProcessRawTxBatch /
@@ -1980,9 +2062,13 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds /*time_received*/) {
+    std::chrono::microseconds time_received) {
 
     if (!IsServeUtxoShardsEnabled()) {
+        vRecv.ignore(vRecv.size());
+        return;
+    }
+    if (!CheckPeerShardRateLimit(pfrom.GetId(), time_received)) {
         vRecv.ignore(vRecv.size());
         return;
     }
@@ -2021,6 +2107,9 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         hdr = pindex->GetBlockHeader();
         height = static_cast<uint64_t>(pindex->nHeight);
     }
+    if (SendServedReply(pfrom, NetMsgType::UTXOROOTS, block_hash)) {
+        return;
+    }
 
     std::vector<lotus::v2::Coin> coins;
     lotus::v2::MonetaryState mon_state{};
@@ -2042,6 +2131,7 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     }
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeUtxoRootsMessage(roots_msg);
+    KeepServedReply(NetMsgType::UTXOROOTS, block_hash, payload);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 }
@@ -2347,9 +2437,13 @@ void V2PeerProtocolHandler::HandleUtxoShard(
 
 void V2PeerProtocolHandler::HandleGetBlockUndo(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds /*time_received*/) {
+    std::chrono::microseconds time_received) {
 
     if (!IsServeUtxoShardsEnabled()) {
+        vRecv.ignore(vRecv.size());
+        return;
+    }
+    if (!CheckPeerShardRateLimit(pfrom.GetId(), time_received)) {
         vRecv.ignore(vRecv.size());
         return;
     }
@@ -2387,7 +2481,16 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
-        if (!m_chainman.m_blockman.ReadBlock(block, *pindex)) {
+    }
+    if (SendServedReply(pfrom, NetMsgType::BLOCKUNDO, block_hash)) {
+        return;
+    }
+    {
+        LOCK(cs_main);
+        const CBlockIndex *pindex =
+            m_chainman.m_blockman.LookupBlockIndex(block_hash);
+        if (!pindex || !pindex->pprev ||
+            !m_chainman.m_blockman.ReadBlock(block, *pindex)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();
@@ -2475,6 +2578,7 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
         return;
     }
+    KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 }

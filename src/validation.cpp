@@ -2213,10 +2213,12 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // of ensuring the tx remains bumped. For example, the fee-bumping child
     // could disappear due to a replacement.
     // On a profile whose relay fee follows the subsidy index, a transaction
-    // must pay its token burn plus its cost at the rate of the current tip.
-    // This is relay policy, not consensus: a block may hold a transaction
-    // that pays less. Nothing bypasses it here, a transaction returned by a
-    // reorganisation included, and a fee delta does not count toward it.
+    // must pay its token burn plus its cost at the lowest rate of the last
+    // V2_INDEXED_FEE_WINDOW tips (GetV2IndexedFeeRate). This is relay
+    // policy, not consensus: a block may hold a transaction that pays less.
+    // Nothing bypasses it here: a transaction returned by a reorganisation
+    // or reloaded from disk is priced the same way, and a fee delta does not
+    // count toward it.
     try {
         // The price depends on the coins spent. The batch path has them
         // already; a transaction whose scripts were verified ahead of
@@ -2249,7 +2251,7 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
                 strprintf("required=%d paid=%d rate=%d",
                           *ws.m_indexed_fee / SATOSHI,
                           ws.m_base_fees / SATOSHI,
-                          GetV2IndexedFeeRate(tip)->atoms_per_kcu));
+                          GetV2IndexedFeeRate(tip)->accepted_atoms_per_kcu));
         }
     } catch (const std::runtime_error &failure) {
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
@@ -2784,6 +2786,18 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(
                                   "transaction failed");
             // Exit early to avoid doing pointless work. Update the failed tx
             // result; the rest are unfinished.
+            results.emplace(ws.m_ptx->GetId(),
+                            MempoolAcceptResult::Failure(ws.m_state));
+            return PackageMempoolAcceptResult(package_state,
+                                              std::move(results));
+        }
+        // The same fee cap a transaction submitted alone gets.
+        if (ExceedsMaxAdmissionFee(args.m_limits, ws.m_base_fees,
+                                   ws.m_indexed_fee)) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                  "transaction failed");
+            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                               "max-fee-exceeded");
             results.emplace(ws.m_ptx->GetId(),
                             MempoolAcceptResult::Failure(ws.m_state));
             return PackageMempoolAcceptResult(package_state,
@@ -3680,10 +3694,10 @@ MempoolAcceptResult ValidateOutsideMempool(Chainstate &active_chainstate,
     return result;
 }
 
-PackageMempoolAcceptResult ProcessNewPackage(Chainstate &active_chainstate,
-                                             CTxMemPool &pool,
-                                             const Package &package,
-                                             bool test_accept) {
+PackageMempoolAcceptResult
+ProcessNewPackage(Chainstate &active_chainstate, CTxMemPool &pool,
+                  const Package &package, bool test_accept,
+                  const MempoolAdmissionLimits &limits) {
     AssertLockHeld(cs_main);
     assert(!package.empty());
     assert(std::all_of(package.cbegin(), package.cend(),
@@ -3697,6 +3711,7 @@ PackageMempoolAcceptResult ProcessNewPackage(Chainstate &active_chainstate,
         if (test_accept) {
             auto args = MemPoolAccept::ATMPArgs::PackageTestAccept(
                 config, GetTime(), coins_to_uncache);
+            args.m_limits = limits;
             return MemPoolAccept(pool, active_chainstate)
                 .AcceptMultipleTransactions(package, args);
         } else {
@@ -4540,36 +4555,34 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
             token_outputs, burn};
 }
 
-std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
+/**
+ * The relay fee rate of one block: what a transaction entering the block
+ * built on it would be asked if that block alone decided. Derived once per
+ * block and remembered. Throws std::runtime_error when the node does not
+ * hold the block's monetary state.
+ */
+static uint64_t V2BlockIndexedFeeRate(const CBlockIndex &index) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
-    if (!lotus::v2::UsesSubsidyIndex(profile)) {
-        return std::nullopt;
-    }
-    if (tip == nullptr) {
-        throw std::runtime_error("no chain tip to price fees from");
-    }
-    // The rate depends on the tip alone, so it is derived once per tip and
-    // not once per transaction. A miss, the first use after startup
-    // included, reads the tip's own monetary state and nothing older.
-    struct Cached {
-        lotus::v2::MonetaryNetwork network;
-        BlockHash tip;
-        uint64_t atoms_per_kcu;
-    };
-    static Mutex cache_mutex;
-    static std::optional<Cached> cache GUARDED_BY(cache_mutex);
     const lotus::v2::MonetaryNetwork network =
         lotus::v2::GetActiveMonetaryNetwork();
-    const BlockHash hash = tip->GetBlockHash();
+    static Mutex cache_mutex;
+    static lotus::v2::MonetaryNetwork cache_network GUARDED_BY(cache_mutex){
+        network};
+    static std::map<BlockHash, uint64_t> cache GUARDED_BY(cache_mutex);
+    const BlockHash hash = index.GetBlockHash();
     {
         LOCK(cache_mutex);
-        if (cache && cache->network == network && cache->tip == hash) {
-            return V2IndexedFeeRate{cache->atoms_per_kcu, tip->nHeight};
+        if (cache_network != network) {
+            cache.clear();
+            cache_network = network;
+        }
+        if (const auto found = cache.find(hash); found != cache.end()) {
+            return found->second;
         }
     }
     lotus::v2::MonetaryState state;
-    if (!GetV2CommittedMonetaryState(hash, uint64_t(tip->nHeight), state)) {
+    if (!GetV2CommittedMonetaryState(hash, uint64_t(index.nHeight), state)) {
         throw std::runtime_error("monetary state to price fees is unavailable");
     }
     uint64_t rate;
@@ -4581,8 +4594,48 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
         throw std::runtime_error(failure.what());
     }
     LOCK(cache_mutex);
-    cache = Cached{network, hash, rate};
-    return V2IndexedFeeRate{rate, tip->nHeight};
+    // A few windows' worth: competing branches near the tip stay priced.
+    if (cache.size() >= 8 * size_t(V2_INDEXED_FEE_WINDOW)) {
+        cache.clear();
+    }
+    cache.emplace(hash, rate);
+    return rate;
+}
+
+std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
+    if (!lotus::v2::UsesSubsidyIndex(
+            lotus::v2::GetDefaultV2MonetaryProfile())) {
+        return std::nullopt;
+    }
+    if (tip == nullptr) {
+        throw std::runtime_error("no chain tip to price fees from");
+    }
+    // The one rule for which rate applies: over the last
+    // V2_INDEXED_FEE_WINDOW blocks ending at the tip, wallets are told the
+    // highest rate and the node accepts the lowest. A fee computed from a
+    // published rate therefore stays acceptable while the block it was
+    // computed on is in the window, on this branch or one that forked from
+    // it inside the window.
+    V2IndexedFeeRate rates;
+    rates.height = tip->nHeight;
+    rates.atoms_per_kcu = V2BlockIndexedFeeRate(*tip);
+    rates.accepted_atoms_per_kcu = rates.atoms_per_kcu;
+    const CBlockIndex *index = tip->pprev;
+    for (int i = 1; i < V2_INDEXED_FEE_WINDOW && index != nullptr;
+         ++i, index = index->pprev) {
+        uint64_t rate;
+        try {
+            rate = V2BlockIndexedFeeRate(*index);
+        } catch (const std::runtime_error &) {
+            // No state this far back (a node that joined by fast sync): the
+            // window is what the node holds.
+            break;
+        }
+        rates.atoms_per_kcu = std::max(rates.atoms_per_kcu, rate);
+        rates.accepted_atoms_per_kcu =
+            std::min(rates.accepted_atoms_per_kcu, rate);
+    }
+    return rates;
 }
 
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
@@ -4604,19 +4657,15 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     return V2IndexedRelayFee(*linear, token_outputs, tip);
 }
 
-std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
-                                        size_t token_outputs,
-                                        const CBlockIndex *tip) {
-    const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
-    if (!rate) {
-        return std::nullopt;
-    }
+/** Fee of a transaction of this cost at this rate, capped at MAX_MONEY. */
+static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
+                                 uint64_t atoms_per_kcu) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
             profile, lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            rate->atoms_per_kcu, token_outputs);
+            atoms_per_kcu, token_outputs);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }
@@ -4624,6 +4673,27 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
     } catch (const std::invalid_argument &failure) {
         throw std::runtime_error(failure.what());
     }
+}
+
+std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
+                                        size_t token_outputs,
+                                        const CBlockIndex *tip) {
+    const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
+    if (!rate) {
+        return std::nullopt;
+    }
+    return V2IndexedFeeAtRate(linear_cost, token_outputs,
+                              rate->accepted_atoms_per_kcu);
+}
+
+std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
+                                        size_t token_outputs,
+                                        const CBlockIndex *tip) {
+    const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
+    if (!rate) {
+        return std::nullopt;
+    }
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, rate->atoms_per_kcu);
 }
 
 std::optional<Amount>
@@ -5565,7 +5635,14 @@ bool ChainstateManager::IsInitialBlockDownload() const {
     if (chain.Tip()->nChainWork < MinimumChainWork()) {
         return true;
     }
-    if (chain.Tip()->Time() < Now<NodeSeconds>() - m_options.max_tip_age) {
+    // An old tip alone does not mean there is anything to download: a chain
+    // that stopped for a day must be able to start again. The node is still
+    // downloading only if it has nothing but the genesis block, or knows a
+    // header chain with more work than its tip.
+    if (chain.Tip()->Time() < Now<NodeSeconds>() - m_options.max_tip_age &&
+        (chain.Tip()->pprev == nullptr ||
+         (m_best_header != nullptr &&
+          m_best_header->nChainWork > chain.Tip()->nChainWork))) {
         return true;
     }
     LogInfoEvent(BCLog::ALL, "initial_download_finished",
@@ -8459,6 +8536,33 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
         m_chainman.MaybeCompleteSnapshotValidation();
     }
 
+#if ENABLE_CHRONIK
+    if (m_chainman.m_options.signals &&
+        this == &m_chainman.ActiveChainstate() &&
+        gArgs.GetBoolArg("-chronik", false)) {
+        // Chronik may persist this block before the coins cache reaches disk.
+        // Keep its rewind inputs durable even if the persisted tip stays behind.
+        LOG_TIME_MILLIS_WITH_CATEGORY("persist Chronik rewind inputs",
+                                      BCLog::BENCH);
+        try {
+            LOCK(m_blockman.cs_LastBlockFile);
+            const auto &cursor = m_blockman.m_blockfile_cursors[
+                m_blockman.BlockfileTypeForHeight(pindexNew->nHeight)];
+            if (!m_blockman.FlushBlockFile(pindexNew->nFile, false, false) ||
+                (cursor && cursor->file_num != pindexNew->nFile &&
+                 !m_blockman.FlushChainstateBlockFile(pindexNew->nHeight))) {
+                return FatalError(m_chainman.GetNotifications(), state,
+                                  "Failed to flush Chronik rewind data",
+                                  _("Failed to flush Chronik rewind data"));
+            }
+            m_blockman.WriteBlockIndexDB();
+        } catch (const std::runtime_error &error) {
+            return FatalError(m_chainman.GetNotifications(), state,
+                              "System error persisting Chronik rewind data",
+                              Untranslated(error.what()));
+        }
+    }
+#endif
     if (m_chainman.m_options.signals) {
         m_chainman.m_options.signals->BlockConnected(chainstate_role,
                                                      pthisBlock, pindexNew);
@@ -10831,7 +10935,8 @@ void ChainstateManager::ReportHeadersPresync(const arith_uint256 &work,
 bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
                                     BlockValidationState &state,
                                     bool fRequested, const FlatFilePos *dbp,
-                                    bool *fNewBlock, bool min_pow_checked) {
+                                    bool *fNewBlock, bool min_pow_checked,
+                                    const avalanche::Processor *avalanche) {
     AssertLockHeld(cs_main);
 
     const CBlock &block = *pblock;
@@ -10945,11 +11050,13 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
 
     // If connecting the new block would require rewinding more than one block
     // from the active chain (i.e., a "deep reorg"), then mark the new block as
-    // parked. If it has enough work then it will be automatically unparked
-    // later, during FindMostWorkChain. We mark the block as parked at the very
-    // last minute so we can make sure everything is ready to be reorged if
-    // needed.
-    if (m_options.park_deep_reorg) {
+    // parked, which asks the Avalanche quorum to vote on it. This is the one
+    // place that decides it: with no quorum nobody can vote the block back,
+    // so it is not parked and the node follows the most-work valid chain. We
+    // mark the block as parked at the very last minute so we can make sure
+    // everything is ready to be reorged if needed.
+    if (m_options.park_deep_reorg && avalanche &&
+        std::as_const(*avalanche).isQuorumEstablished()) {
         // Blocks that are below the snapshot height can't cause reorgs, as the
         // active tip is at least thousands of blocks higher. Don't park them,
         // they will most likely connect on the tip of the background chain.
@@ -11053,7 +11160,7 @@ bool ChainstateManager::ProcessNewBlock(
         if (ret) {
             // Store to disk
             ret = AcceptBlock(block, state, force_processing, nullptr,
-                              new_block, min_pow_checked);
+                              new_block, min_pow_checked, avalanche);
         }
 
         if (!ret) {

@@ -367,8 +367,9 @@ class InvalidMessagesTest(BitcoinTestFramework):
 
             self.log.info(f"Test block message of size {size} disconnects peer")
             conn = self.nodes[0].add_p2p_connection(P2PDataStore())
+            # Refused when the frame is decoded, before the message is read.
             with self.nodes[0].assert_debug_log(
-                [f"Header error: Size too large (block, {size} bytes)"]
+                ["WebSocket peer error: message too large"]
             ):
                 conn.send_raw_message(conn.build_message(msg))
                 conn.wait_for_disconnect()

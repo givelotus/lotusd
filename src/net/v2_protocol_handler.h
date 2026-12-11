@@ -125,6 +125,17 @@ struct ShortTxResponse {
     }
 };
 
+/**
+ * The shorttx messages that carry `txs`, in order: each holds at most
+ * ShortTxResponse::MAX_TXS transactions and serializes to at most
+ * MAX_PROTOCOL_MESSAGE_LENGTH bytes, the most a peer accepts. Every sender
+ * of shorttx uses this. A transaction that does not fit a message by itself
+ * is left out.
+ */
+std::vector<ShortTxResponse> SplitShortTxReply(uint8_t scope,
+                                               const uint256 &context_id,
+                                               std::vector<CTransactionRef> txs);
+
 /** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
  * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
  */
@@ -214,9 +225,10 @@ public:
     RelayEpochKey(const uint256 &context_id) const = 0;
     /** Short ids are truncated to this mask (all ones except in tests) */
     virtual uint64_t RelayShortIdMask() const = 0;
-    /** The mempool transactions with these short ids in this epoch */
+    /** The mempool transactions with these short ids in this epoch, which
+     * peer_id asked for and is about to be sent */
     virtual std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const = 0;
     /** Whether we have a transaction with this short id in this epoch */
     virtual bool HaveRelayShortId(const uint256 &context_id,
@@ -532,6 +544,19 @@ public:
     bool CheckPeerShardRateLimit(NodeId peer_id,
                                  std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * Answers to getutxoroots and getblockundo that were already built.
+     * Building one reads the whole coin set of its block, and the answer
+     * depends on nothing but the block, so it is built once and kept: the
+     * newest MAX_SERVED_REPLIES, within MAX_SERVED_REPLY_BYTES in total.
+     * SendServedReply sends a kept answer and says whether there was one.
+     */
+    bool SendServedReply(CNode &pfrom, const char *msg_type,
+                         const BlockHash &block)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void KeepServedReply(const char *msg_type, const BlockHash &block,
+                         const std::vector<uint8_t> &payload)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool CheckPeerRelayRateLimit(NodeId peer_id,
                                  std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -683,6 +708,15 @@ private:
     std::unordered_set<NodeId> m_sealed_header_gaps GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
         m_peer_shard_windows GUARDED_BY(m_mutex);
+    static constexpr size_t MAX_SERVED_REPLIES = 8;
+    static constexpr size_t MAX_SERVED_REPLY_BYTES = 4 * 1024 * 1024;
+    struct ServedReply {
+        const char *msg_type;
+        BlockHash block;
+        std::shared_ptr<const std::vector<uint8_t>> payload;
+    };
+    //! Newest first.
+    std::deque<ServedReply> m_served_replies GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
         m_peer_relay_windows GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, BlockHash>
