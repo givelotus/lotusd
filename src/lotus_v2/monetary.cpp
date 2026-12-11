@@ -430,15 +430,6 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
     return initial;
 }
 
-uint64_t TransactionEffectiveCost(uint64_t linear_cost,
-                                  const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    Int square = Int(linear_cost) * linear_cost;
-    Range(square, U128, "transaction square width");
-    return AsU64(Int(linear_cost) + (square >> profile.tx_knee_shift),
-                 "transaction effective cost width");
-}
-
 MonetaryInteger BlockEffectiveCost(
     const MonetaryInteger &envelope_cost,
     const std::vector<uint64_t> &transaction_linear_costs,
@@ -447,7 +438,7 @@ MonetaryInteger BlockEffectiveCost(
     Range(envelope_cost, U128, "envelope cost width");
     Int result = envelope_cost;
     for (uint64_t linear : transaction_linear_costs) {
-        result += TransactionEffectiveCost(linear, profile);
+        result += linear;
         Range(result, U128, "block cost width");
     }
     return result;
