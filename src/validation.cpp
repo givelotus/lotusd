@@ -8252,9 +8252,9 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
             !m_filterParkingPoliciesApplied.contains(blockhash)) {
             m_filterParkingPoliciesApplied.insert(blockhash);
 
-            const Amount blockSubsidy =
-                GetBlockSubsidy(pindexNew->pprev, consensusParams);
-            const Amount blockReward = blockFees + blockSubsidy;
+            // The staker and the treasury each get a quarter of what the
+            // coinbase claims.
+            const Amount coinbaseClaim = blockConnecting.vtx[0]->GetValueOut();
 
             std::vector<std::unique_ptr<ParkingPolicy>> parkingPolicies;
 
@@ -8278,16 +8278,23 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                     }
                 }
 
+                // Avalanche enforces the coinbase split, so nothing is
+                // enforced before this node has a quorum: it cannot yet know
+                // what the network voted. Miners pay the treasury's default
+                // slate in the meantime, and keep the stakers' share.
                 if (avalanche->isQuorumEstablished()) {
+                    if (IsTreasuryActivated(consensusParams,
+                                            pindexNew->pprev)) {
+                        parkingPolicies.emplace_back(
+                            std::make_unique<TreasuryPolicy>(
+                                *avalanche, consensusParams, *pindexNew,
+                                blockConnecting));
+                    }
+
                     parkingPolicies.emplace_back(
                         std::make_unique<StakingRewardsPolicy>(
                             *avalanche, consensusParams, *pindexNew,
-                            blockConnecting, blockSubsidy));
-
-                    parkingPolicies.emplace_back(
-                        std::make_unique<TreasuryPolicy>(
-                            *avalanche, consensusParams, *pindexNew,
-                            blockConnecting, blockSubsidy));
+                            blockConnecting, coinbaseClaim));
 
                     if (m_mempool) {
                         parkingPolicies.emplace_back(
