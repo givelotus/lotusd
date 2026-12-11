@@ -11,7 +11,11 @@
 
 /** 1MB */
 static const uint64_t ONE_MEGABYTE = 1000000;
-/** The maximum allowed size for a transaction, in bytes */
+/**
+ * The inherited 1 MB transaction size. Not a consensus rule: it only sizes
+ * buffers and sanity bounds. A transaction is bounded by the block that holds
+ * it and by its input, output and witness caps.
+ */
 static const uint64_t MAX_TX_SIZE = ONE_MEGABYTE;
 /** The minimum allowed size for a transaction, in bytes */
 static const uint64_t MIN_TX_SIZE = 100;
