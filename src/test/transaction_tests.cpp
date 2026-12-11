@@ -22,6 +22,7 @@
 #include <lotus_v2/transaction.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <primitives/block.h>
 #include <primitives/v2_outputs.h>
 #include <script/script.h>
 #include <script/script_error.h>
@@ -2095,6 +2096,79 @@ BOOST_AUTO_TEST_CASE(v7_without_structural_identity_does_not_construct) {
         BOOST_CHECK_THROW(CTransaction(deserialize, ss),
                           std::ios_base::failure);
     }
+}
+
+// The inherited 100-byte minimum never binds a version 7 transaction: the
+// smallest ordinary transaction and the smallest coinbase the grammar allows
+// are already that large. Only regtest's legacy transactions can be smaller.
+BOOST_AUTO_TEST_CASE(smallest_v7_transactions_meet_the_minimum_size) {
+    lotus::v2::Output burn;
+    burn.flags = 2;
+    burn.branches.push_back(lotus::v2::Hash32{});
+
+    lotus::v2::Transaction ordinary;
+    lotus::v2::Input spend;
+    spend.flags = 1;
+    spend.witnesses.push_back({{}, {}, {}});
+    ordinary.inputs.push_back(spend);
+    ordinary.outputs.push_back(burn);
+    BOOST_CHECK_GE(
+        CTransaction(CMutableTransaction::FromV2Transaction(ordinary))
+            .GetTotalSize(),
+        MIN_TX_SIZE);
+
+    lotus::v2::Transaction coinbase;
+    lotus::v2::Input cb;
+    cb.flags = 2;
+    cb.sequence = CTxIn::SEQUENCE_FINAL;
+    coinbase.inputs.push_back(cb);
+    coinbase.outputs.push_back(burn);
+    BOOST_CHECK_GE(
+        CTransaction(CMutableTransaction::FromV2Transaction(coinbase))
+            .GetTotalSize(),
+        MIN_TX_SIZE);
+}
+
+// V2 consensus has no transaction byte cap: the parabolic transaction cost
+// prices size. A transaction above 1,000,000 bytes that is otherwise well
+// formed passes the context-free checks, in both grammars.
+BOOST_AUTO_TEST_CASE(v2_transaction_above_one_megabyte_is_not_oversize) {
+    constexpr uint64_t ONE_MB{1'000'000};
+    const size_t arg_bytes{lotus::v2::DefaultTxProfile.max_argument_bytes};
+
+    lotus::v2::Transaction native;
+    lotus::v2::Input in;
+    in.prev_txid.fill(0x11);
+    in.sequence = CTxIn::SEQUENCE_FINAL;
+    in.flags = 1;
+    in.witnesses.push_back({{0x51}, {}, {}});
+    in.witnesses[0].arguments.assign(ONE_MB / arg_bytes + 2,
+                                     std::vector<uint8_t>(arg_bytes, 0xab));
+    native.inputs.push_back(in);
+    lotus::v2::Output out;
+    out.value = 1000;
+    out.branches.push_back(lotus::v2::Hash32{});
+    out.branches[0].fill(0x33);
+    out.paths.push_back({0});
+    native.outputs.push_back(out);
+    const CTransaction native_tx{CMutableTransaction::FromV2Transaction(native)};
+    BOOST_REQUIRE_GT(native_tx.GetTotalSize(), ONE_MB);
+    TxValidationState native_state;
+    BOOST_CHECK_MESSAGE(CheckRegularTransaction(native_tx, native_state),
+                        native_state.GetRejectReason());
+
+    CMutableTransaction legacy;
+    legacy.vin.emplace_back(COutPoint(TxId(uint256S("11")), 3),
+                            CScript() << OP_1);
+    const std::vector<uint8_t> data(9'990, 0x42);
+    for (int i = 0; i < 110; ++i) {
+        legacy.vout.emplace_back(Amount::zero(), CScript() << OP_RETURN << data);
+    }
+    const CTransaction legacy_tx{legacy};
+    BOOST_REQUIRE_GT(legacy_tx.GetTotalSize(), ONE_MB);
+    TxValidationState legacy_state;
+    BOOST_CHECK_MESSAGE(CheckRegularTransaction(legacy_tx, legacy_state),
+                        legacy_state.GetRejectReason());
 }
 
 // The version selects the grammar; any version other than 1, 2 or 7 (including
