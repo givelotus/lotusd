@@ -6,9 +6,11 @@
 
 #include <addresstype.h>
 #include <avalanche/validation.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
 #include <hash.h>
+#include <lotus_v2/address.h>
 #include <lotus_v2/signing.h>
 #include <policy/policy.h>
 #include <script/solver.h>
@@ -117,6 +119,17 @@ Amount Proof::getStakedAmount() const {
 }
 
 static bool IsStandardPayoutScript(const CScript &scriptPubKey) {
+    // A proof names its payee by the native key-hash program the staking
+    // reward is paid through.
+    if (lotus::v2::KeyHashOfProgram(std::span<const uint8_t>(
+            scriptPubKey.data(), scriptPubKey.size()))) {
+        return true;
+    }
+    // Only regtest, whose inherited tests mine legacy coinbases, also takes
+    // the inherited standard scripts.
+    if (!Params().GetConsensus().allowLegacyTransactions) {
+        return false;
+    }
     // Check the script's standardness against the default max OP_RETURN size,
     // so that a proof's validity is not affected by a local relay policy
     // parameter (see -datacarriersize config option)
