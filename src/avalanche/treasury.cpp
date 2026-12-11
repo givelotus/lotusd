@@ -31,41 +31,6 @@
 
 namespace avalanche {
 
-namespace {
-
-bool IsDefaultTreasuryExplicitlyDisabled() {
-    if (gArgs.IsArgSet("-avalanchedefaulttreasury") &&
-        !gArgs.GetBoolArg("-avalanchedefaulttreasury", true)) {
-        return true;
-    }
-    if (gArgs.IsArgSet("-avalancheusedefaulttreasury") &&
-        !gArgs.GetBoolArg("-avalancheusedefaulttreasury", true)) {
-        return true;
-    }
-    return false;
-}
-
-bool IsDefaultTreasuryExplicitlyEnabled() {
-    if (IsDefaultTreasuryExplicitlyDisabled()) {
-        return false;
-    }
-    if (gArgs.IsArgSet("-avalanchetreasuryaddress") &&
-        !gArgs.GetArgs("-avalanchetreasuryaddress").empty()) {
-        return true;
-    }
-    if (gArgs.IsArgSet("-avalanchedefaulttreasury") &&
-        gArgs.GetBoolArg("-avalanchedefaulttreasury", false)) {
-        return true;
-    }
-    if (gArgs.IsArgSet("-avalancheusedefaulttreasury") &&
-        gArgs.GetBoolArg("-avalancheusedefaulttreasury", false)) {
-        return true;
-    }
-    return false;
-}
-
-} // namespace
-
 bool IsValidTreasuryOutputs(const std::vector<CTxOut> &outputs,
                             std::optional<Amount> expectedTotalReward) {
     if (outputs.empty() || outputs.size() > MAX_TREASURY_OUTPUTS) {
@@ -407,7 +372,7 @@ TreasuryContenderId TreasuryContenderCache::registerDefaultTreasuryContender(
 TreasuryContenderId TreasuryContenderCache::registerDefaultTreasuryContender(
     const BlockHash &prevblockhash, int blockheight, Amount blockSubsidy,
     TreasuryContenderId *outContenderId) {
-    if (prevblockhash.IsNull() || IsDefaultTreasuryExplicitlyDisabled()) {
+    if (prevblockhash.IsNull()) {
         if (outContenderId) {
             *outContenderId = TreasuryContenderId();
         }
@@ -673,11 +638,8 @@ bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
         return !outputs.empty();
     }
 
-    if (IsDefaultTreasuryExplicitlyDisabled()) {
-        return false;
-    }
-
-    if (!defaultTreasuryOutputs.empty() || IsDefaultTreasuryExplicitlyEnabled()) {
+    if (!defaultTreasuryOutputs.empty() ||
+        gArgs.IsArgSet("-avalanchetreasuryaddress")) {
         std::vector<std::pair<CScript, uint32_t>> activeTemplate;
         if (gArgs.IsArgSet("-avalanchetreasuryaddress")) {
             const auto rawArgs = gArgs.GetArgs("-avalanchetreasuryaddress");
