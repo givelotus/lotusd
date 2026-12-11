@@ -48,7 +48,7 @@ def cmd12(name):
 
 
 def header(magic, name, length=0):
-    return magic + cmd12(name) + struct.pack("<I", length)
+    return magic + cmd12(name) + struct.pack("<Q", length)
 
 
 def compact(n):
