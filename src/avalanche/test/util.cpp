@@ -6,6 +6,8 @@
 #include <avalanche/test/util.h>
 #include <consensus/amount.h>
 #include <key.h>
+#include <key_io.h>
+#include <lotus_v2/output.h>
 #include <primitives/transaction.h>
 #include <random.h>
 #include <script/solver.h>
@@ -29,13 +31,24 @@ ProofRef buildRandomProof(Chainstate &active_chainstate, uint32_t score,
     {
         LOCK(cs_main);
         CCoinsViewCache &coins = active_chainstate.CoinsTip();
-        coins.AddCoin(o, Coin(CTxOut(v, script), height, is_coinbase), false);
+        coins.AddCoin(o,
+                      Coin(NativeStakeOutput(v, key.GetPubKey()), height,
+                           is_coinbase),
+                      false);
     }
 
     // Reuse output script as payout script so random proof payouts are unique
     ProofBuilder pb(0, std::numeric_limits<uint32_t>::max(), masterKey, script);
     BOOST_CHECK(pb.addUTXO(o, v, height, is_coinbase, std::move(key)));
     return pb.build();
+}
+
+CTxOut NativeStakeOutput(const Amount &amount, const CPubKey &pubkey) {
+    lotus::v2::Output out;
+    out.value = uint64_t(amount / SATOSHI);
+    out.branches = {NativeDestinationRoot(NativeKeyHashDestination(pubkey))};
+    out.paths = {{0}};
+    return CTxOut::FromV2Output(std::move(out));
 }
 
 bool hasDustStake(const ProofRef &proof) {
