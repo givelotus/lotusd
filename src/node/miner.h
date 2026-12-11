@@ -89,12 +89,19 @@ struct CoinbasePayees {
     //! The treasury slate (GetTreasurySlate): the one stakers voted, or the
     //! network's default. Empty when the treasury is not activated.
     std::vector<CTxOut> treasurySlate;
+    //! The block's dust limit (V2DustLimitAfter its parent): the least a
+    //! share must be for an output to carry it.
+    Amount dustLimit{Amount::zero()};
 };
 
-/** The payees of the block built on prev_block. */
+/**
+ * The payees of the block built on prev_block, which is at prev_height.
+ * Throws std::runtime_error when the node does not hold that block's state.
+ */
 CoinbasePayees GetCoinbasePayees(const avalanche::Processor *avalanche,
                                  const Consensus::Params &params,
-                                 const BlockHash &prev_block);
+                                 const BlockHash &prev_block,
+                                 int prev_height);
 
 /** What each party gets of a coinbase's claim. */
 struct CoinbaseShares {

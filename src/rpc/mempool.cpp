@@ -10,6 +10,7 @@
 #include <common/args.h>
 #include <core_io.h>
 #include <httpserver.h>
+#include <lotus_v2/node_profile.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <net.h>
@@ -1950,6 +1951,13 @@ static RPCHelpMan getfeerateinfo() {
                  "Longest lifespan a fee can buy"},
                 {RPCResult::Type::NUM, "rent_height", /*optional=*/true,
                  "Height of the chain tip the rent rate was computed on"},
+                {RPCResult::Type::NUM, "dust_limit", /*optional=*/true,
+                 "Consensus dust limit of the next block, in atoms: the "
+                 "least a spendable native output of that block may hold. "
+                 "It is computed on the same tip as the rent rate and "
+                 "follows the chain's index, so it can rise before a "
+                 "transaction is included; an output meant to stay valid "
+                 "should hold more than this"},
             }},
         RPCExamples{HelpExampleCli("getfeerateinfo", "") +
                     HelpExampleRpc("getfeerateinfo", "")},
@@ -2008,6 +2016,9 @@ static RPCHelpMan getfeerateinfo() {
                     ret.pushKV("rent_max_blocks",
                                lotus::v2::UtxoLifespan().max_blocks);
                     ret.pushKV("rent_height", tip->nHeight);
+                    ret.pushKV("dust_limit",
+                               V2DustLimitAfter(tip->GetBlockHash(),
+                                                uint64_t(tip->nHeight)));
                 }
             } catch (const std::runtime_error &) {
                 // The tip's state is not held: publish no rent rate.
