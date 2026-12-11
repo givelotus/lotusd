@@ -35,7 +35,8 @@ namespace avalanche {
 class Processor;
 
 /**
- * Percentage of the block subsidy allocated to the treasury.
+ * Percentage of a coinbase's claim (the sum of its outputs) that goes to the
+ * treasury.
  */
 static constexpr int TREASURY_REWARD_RATIO = 25;
 
@@ -55,6 +56,17 @@ static constexpr size_t MAX_TRACKED_TREASURY_BLOCKS = 128;
  * explicit :weight suffix is provided.
  */
 static constexpr uint32_t DEFAULT_TREASURY_OUTPUT_WEIGHT = 100;
+
+/**
+ * The treasury outputs a block pays to a slate, given the block's treasury
+ * share. The slate's outputs fix only the proportions: output i gets
+ * floor(v_i * share / sum v), the rounding remainder goes to the first
+ * output, and an output that ends up below dustLimit is left out, its amount
+ * going to the first output kept. Returns nothing (the share stays with the
+ * miner) if no output reaches dustLimit or the slate is invalid.
+ */
+std::vector<CTxOut> ScaleTreasuryOutputs(const std::vector<CTxOut> &slate,
+                                         Amount share, Amount dustLimit);
 
 /**
  * Validate treasury proposal outputs and optional expected total reward.
@@ -323,45 +335,46 @@ public:
 
 } // namespace avalanche
 
+/**
+ * Parks a block whose coinbase doesn't pay the treasury its share:
+ * TREASURY_REWARD_RATIO percent of the coinbase's claim, split across the
+ * block's slate (GetTreasurySlate) as ScaleTreasuryOutputs splits it. The
+ * rule holds with or without an Avalanche quorum.
+ */
 class TreasuryPolicy : public ParkingPolicy {
 private:
     const avalanche::Processor &m_avalanche;
     const CBlock &m_block;
-    const Amount m_blockSubsidy;
     const CBlockIndex &m_blockIndex;
     const Consensus::Params &m_consensusParams;
 
 public:
     TreasuryPolicy(const avalanche::Processor &avalanche,
                    const Consensus::Params &consensusParams,
-                   BlockPolicyValidationState &,
-                   const CBlockIndex *pindexNew, const CBlock &block,
-                   const Amount &blockSubsidy)
-        : m_avalanche(avalanche), m_block(block), m_blockSubsidy(blockSubsidy),
-          m_blockIndex(*pindexNew), m_consensusParams(consensusParams) {}
-
-    TreasuryPolicy(const avalanche::Processor &avalanche,
-                   const CBlockIndex &blockIndex, const CBlock &block,
-                   const Consensus::Params &consensusParams,
-                   const Amount &blockSubsidy)
-        : m_avalanche(avalanche), m_block(block), m_blockSubsidy(blockSubsidy),
-          m_blockIndex(blockIndex), m_consensusParams(consensusParams) {}
-
-    TreasuryPolicy(const avalanche::Processor &avalanche,
-                   const Consensus::Params &consensusParams,
-                   const CBlockIndex &blockIndex, const CBlock &block,
-                   const Amount &blockSubsidy)
-        : m_avalanche(avalanche), m_block(block), m_blockSubsidy(blockSubsidy),
-          m_blockIndex(blockIndex), m_consensusParams(consensusParams) {}
+                   const CBlockIndex &blockIndex, const CBlock &block)
+        : m_avalanche(avalanche), m_block(block), m_blockIndex(blockIndex),
+          m_consensusParams(consensusParams) {}
 
     virtual ~TreasuryPolicy() = default;
 
     bool operator()(BlockPolicyValidationState &state) override;
 };
 
+/** Whether blocks after pprev pay the treasury: one parameter per network. */
 bool IsTreasuryActivated(const Consensus::Params &params,
                          const CBlockIndex *pprev);
 
-Amount GetTreasuryRewardsAmount(const Amount &coinbaseSubsidy);
+/**
+ * The slate the block after prevBlockHash pays its treasury share to: the
+ * slate stakers finalized through Avalanche, or the network's default slate
+ * when there is no quorum or no finalized slate. Empty when the treasury is
+ * not activated.
+ */
+std::vector<CTxOut> GetTreasurySlate(const avalanche::Processor *avalanche,
+                                     const Consensus::Params &params,
+                                     const BlockHash &prevBlockHash);
+
+/** The treasury's share of a coinbase claiming `claim`. */
+Amount GetTreasuryRewardsAmount(const Amount &claim);
 
 #endif // BITCOIN_AVALANCHE_TREASURY_H
