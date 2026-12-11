@@ -16,6 +16,7 @@
 #include <consensus/validation.h>
 #include <lotus_v2/deferred_checks.h>
 #include <lotus_v2/lock.h>
+#include <lotus_v2/node_profile.h>
 #include <primitives/transaction.h>
 #include <script/script_flags.h>
 #include <util/check.h>
@@ -68,6 +69,21 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
     if (::GetSerializeSize(tx) < MIN_TX_SIZE) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-undersize");
+    }
+
+    // A spendable native output holds at least the dust limit (C14c). A burn
+    // output, whose value is destroyed, may hold less, and a token output
+    // pays the token burn instead. Legacy outputs keep their own rules.
+    if (tx.nVersion == 7) {
+        const uint64_t minimum =
+            lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile());
+        for (const CTxOut &out : tx.vout) {
+            if ((out.nFlags & 0x03) == 0 &&
+                uint64_t(out.nValue / SATOSHI) < minimum) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-vout-dust");
+            }
+        }
     }
 
     // A transaction is version 7. Regtest also accepts the inherited
