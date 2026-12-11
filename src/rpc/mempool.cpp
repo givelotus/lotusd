@@ -337,9 +337,9 @@ static RPCHelpMan testmempoolaccept() {
                     ? DEFAULT_MAX_RAW_TX_FEE_RATE
                     : CFeeRate(AmountFromValue(request.params[1]));
 
-            // No maximum named on a network whose fee is indexed: a single
-            // transaction is capped inside admission at a multiple of the fee
-            // the node requires. A package is not capped there.
+            // No maximum named on a network whose fee is indexed: each
+            // transaction, alone or in a package, is capped inside admission
+            // at a multiple of the fee the node requires.
             const bool indexed_fee_cap =
                 request.params[1].isNull() &&
                 lotus::v2::UsesSubsidyIndex(
@@ -362,18 +362,17 @@ static RPCHelpMan testmempoolaccept() {
             Chainstate &chainstate = chainman.ActiveChainstate();
             const PackageMempoolAcceptResult package_result = [&] {
                 LOCK(::cs_main);
+                const MempoolAdmissionLimits limits{
+                    Amount::zero(), false,
+                    indexed_fee_cap ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE : 0};
                 if (txns.size() > 1) {
                     return ProcessNewPackage(chainstate, mempool, txns,
-                                             /* test_accept */ true);
+                                             /* test_accept */ true, limits);
                 }
                 return PackageMempoolAcceptResult(
                     txns[0]->GetId(),
-                    chainman.ProcessTransaction(
-                        txns[0], /* test_accept*/ true,
-                        MempoolAdmissionLimits{
-                            Amount::zero(), false,
-                            indexed_fee_cap ? DEFAULT_MAX_INDEXED_FEE_MULTIPLE
-                                            : 0}));
+                    chainman.ProcessTransaction(txns[0], /* test_accept*/ true,
+                                                limits));
             }();
 
             UniValue rpc_result(UniValue::VARR);
@@ -2064,12 +2063,21 @@ static RPCHelpMan getfeerateinfo() {
                  "Current mempool backlog in bytes"},
                 {RPCResult::Type::NUM, "indexed_feerate_per_kcu",
                  /*optional=*/true,
-                 "Relay fee rate, in atoms per 1,000 cost units, for a "
-                 "transaction entering the next block, on a network whose "
-                 "relay fee follows the subsidy index. A transaction of cost "
-                 "C_tx with n token outputs owes 1092 * n + "
-                 "ceil(C_tx * rate / 1000) atoms. Omitted when the network "
-                 "has fixed fee floors or the node cannot price"},
+                 "Relay fee rate to pay, in atoms per 1,000 cost units, on a "
+                 "network whose relay fee follows the subsidy index: the "
+                 "highest rate of the last " +
+                     ToString(V2_INDEXED_FEE_WINDOW) +
+                     " blocks. A transaction of cost C_tx with n token "
+                     "outputs pays 1092 * n + ceil(C_tx * rate / 1000) atoms, "
+                     "and a fee computed this way is accepted for the next " +
+                     ToString(V2_INDEXED_FEE_WINDOW - 1) +
+                     " blocks. Omitted when the network has fixed fee floors "
+                     "or the node cannot price"},
+                {RPCResult::Type::NUM, "indexed_feerate_accepted_per_kcu",
+                 /*optional=*/true,
+                 "Lowest rate of the same blocks, which is what this node "
+                 "asks of a transaction it admits or relays. For diagnosis; "
+                 "pay indexed_feerate_per_kcu"},
                 {RPCResult::Type::NUM, "indexed_feerate_height",
                  /*optional=*/true,
                  "Height of the chain tip the indexed rate was computed on"},
@@ -2115,6 +2123,8 @@ static RPCHelpMan getfeerateinfo() {
                 if (indexed) {
                     ret.pushKV("indexed_feerate_per_kcu",
                                indexed->atoms_per_kcu);
+                    ret.pushKV("indexed_feerate_accepted_per_kcu",
+                               indexed->accepted_atoms_per_kcu);
                     ret.pushKV("indexed_feerate_height", indexed->height);
                 }
             } catch (const std::runtime_error &) {

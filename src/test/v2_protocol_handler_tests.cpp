@@ -969,6 +969,12 @@ BOOST_AUTO_TEST_CASE(single_tx_relays_wait_for_the_relay_tick) {
         for (size_t i = 0; i < announced_ids.size(); ++i) {
             BOOST_CHECK(announced_ids[i] == txs[i]->GetId());
         }
+        // Unbroadcast transactions are offered to each new peer; keep them
+        // out of the next scenario.
+        for (const auto &tx : txs) {
+            LOCK(m_node.mempool->cs);
+            m_node.mempool->RemoveUnbroadcastTx(tx->GetId());
+        }
         peerman->FinalizeNode(config, node);
     }
     SetMockTime(0);
@@ -1349,6 +1355,12 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
         }
         BOOST_CHECK_EQUAL(announced, 16U);
         BOOST_CHECK_EQUAL(pushed, high_bandwidth ? 16U : 0U);
+        // Unbroadcast transactions are offered to each new peer; keep them
+        // out of the next scenario.
+        for (const auto &tx : txs) {
+            LOCK(m_node.mempool->cs);
+            m_node.mempool->RemoveUnbroadcastTx(tx->GetId());
+        }
         peerman->FinalizeNode(config, node);
     }
     SetMockTime(0);
@@ -2434,6 +2446,9 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
 BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockRelayTick tick{std::chrono::milliseconds{9'000'001}};
+    // Live-mempool bodies enter as every peer transaction does, which takes
+    // none during initial block download.
+    static_cast<TestChainstateManager &>(*m_node.chainman).JumpOutOfIbd();
 
     const Config &config = m_node.chainman->GetConfig();
     auto connman = std::make_unique<ConnmanTestMsg>(config, 0x3560, 0x3560,
@@ -2659,6 +2674,9 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     }
     BOOST_CHECK_EQUAL(v2_handler->GetStats().rate_limited_messages,
                       limited_before_push);
+    // The child came before its parent: it waited as an orphan and is taken
+    // at the peer's next turn, as for any transaction from a peer.
+    peerman->ProcessMessages(config, &peer_from, interrupt);
 
     // All 20 transactions must be admitted through ordinary transaction validation.
     for (const auto &tx : valid_batch) {
@@ -2756,6 +2774,15 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
 
     const uint256 mixed_ctx = rng.rand256();
     {
+        // Bodies for a set other than the live mempool are taken only when
+        // this node asked for them.
+        const auto [k0, k1] =
+            DeriveReconSipHashKey(ReconScope::BLOCK_RECON, mixed_ctx, 0);
+        v2_handler->RecordPendingShortTxRequest(
+            peer_from.GetId(), ReconScope::BLOCK_RECON, mixed_ctx, k0, k1,
+            {ComputeMerklixShortId(k0, k1, mixed_valid_1->GetId()),
+             ComputeMerklixShortId(k0, k1, mixed_invalid->GetId()),
+             ComputeMerklixShortId(k0, k1, mixed_valid_2->GetId())});
         ShortTxResponse mixed_resp;
         mixed_resp.scope = static_cast<uint8_t>(ReconScope::BLOCK_RECON);
         mixed_resp.context_id = mixed_ctx;

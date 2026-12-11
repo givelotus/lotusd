@@ -104,9 +104,18 @@ void TxDownloadManagerImpl::ActiveTipChange() {
 
 void TxDownloadManagerImpl::BlockConnected(
     const std::shared_ptr<const CBlock> &pblock) {
-    m_opts.m_mempool.withOrphanage([&pblock](TxOrphanage &orphanage) {
+    m_opts.m_mempool.withOrphanage([&](TxOrphanage &orphanage) {
         orphanage.EraseForBlock(*pblock);
     });
+    if (m_opts.m_mempool.HasOrphans()) {
+        // An orphan whose parent was never relayed but was mined can be
+        // admitted now, instead of waiting to expire.
+        m_opts.m_mempool.withOrphanage([&](TxOrphanage &orphanage) {
+            for (const CTransactionRef &ptx : pblock->vtx) {
+                orphanage.AddChildrenToWorkSet(*ptx, m_rng);
+            }
+        });
+    }
     m_opts.m_mempool.withConflicting([&pblock](TxConflicting &conflicting) {
         conflicting.EraseForBlock(*pblock);
     });
@@ -127,6 +136,10 @@ void TxDownloadManagerImpl::BlockDisconnected() {
     // presumably the most common case of relaying a confirmed transaction
     // should be just after a new block containing it is found.
     RecentConfirmedTransactionsFilter().reset();
+}
+
+uint256 TxRejectKey(const CTransaction &tx) {
+    return tx.nVersion == 7 ? uint256{tx.GetHash()} : uint256{tx.GetId()};
 }
 
 bool TxDownloadManagerImpl::AlreadyHaveTx(const TxId &txid,
@@ -535,9 +548,14 @@ RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(
                 package_to_validate = Find1P1CPackage(ptx, nodeid);
             }
         } else {
-            RecentRejectsFilter().insert(txid);
+            RecentRejectsFilter().insert(TxRejectKey(tx));
         }
-        m_txrequest.ForgetInvId(txid);
+        // The id of a native transaction does not commit to its witness
+        // arguments, so this copy may be the only bad one: other peers'
+        // announcements of the id stay, and their copies are fetched.
+        if (tx.nVersion != 7) {
+            m_txrequest.ForgetInvId(txid);
+        }
     }
 
     // If the tx failed in ProcessOrphanTx, it should be removed from the
@@ -570,7 +588,8 @@ TxDownloadManagerImpl::ReceivedTx(NodeId nodeid, const CTransactionRef &ptx) {
     m_txrequest.ReceivedResponse(nodeid, txid);
 
     // First check if we should drop this tx.
-    if (AlreadyHaveTx(txid, /*include_reconsiderable=*/false)) {
+    if (AlreadyHaveTx(txid, /*include_reconsiderable=*/false) ||
+        RecentRejectsFilter().contains(TxRejectKey(*ptx))) {
         // If a tx is detected by m_recent_rejects it is ignored. Because we
         // haven't submitted the tx to our mempool, we won't have computed a
         // DoS score for it or determined exactly why we consider it invalid.

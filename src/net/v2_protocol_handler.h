@@ -125,6 +125,17 @@ struct ShortTxResponse {
     }
 };
 
+/**
+ * The shorttx messages that carry `txs`, in order: each holds at most
+ * ShortTxResponse::MAX_TXS transactions and serializes to at most
+ * MAX_PROTOCOL_MESSAGE_LENGTH bytes, the most a peer accepts. Every sender
+ * of shorttx uses this. A transaction that does not fit a message by itself
+ * is left out.
+ */
+std::vector<ShortTxResponse> SplitShortTxReply(uint8_t scope,
+                                               const uint256 &context_id,
+                                               std::vector<CTransactionRef> txs);
+
 /** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
  * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
  */
@@ -214,9 +225,10 @@ public:
     RelayEpochKey(const uint256 &context_id) const = 0;
     /** Short ids are truncated to this mask (all ones except in tests) */
     virtual uint64_t RelayShortIdMask() const = 0;
-    /** The mempool transactions with these short ids in this epoch */
+    /** The mempool transactions with these short ids in this epoch, which
+     * peer_id asked for and is about to be sent */
     virtual std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const = 0;
     /** Whether we have a transaction with this short id in this epoch */
     virtual bool HaveRelayShortId(const uint256 &context_id,
