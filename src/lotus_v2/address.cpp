@@ -135,6 +135,17 @@ std::vector<uint8_t> KeyHashProgram(const Hash32 &key_hash) {
     return script;
 }
 
+std::optional<Hash32> KeyHashOfProgram(std::span<const uint8_t> script) {
+    Hash32 key_hash{};
+    if (script.size() != 3 + key_hash.size() + 2) return std::nullopt;
+    std::copy_n(script.begin() + 3, key_hash.size(), key_hash.begin());
+    const std::vector<uint8_t> program = KeyHashProgram(key_hash);
+    if (!std::equal(script.begin(), script.end(), program.begin())) {
+        return std::nullopt;
+    }
+    return key_hash;
+}
+
 Hash32 KeyHashRoot(const Hash32 &key_hash) {
     return BranchLeaf(KeyHashProgram(key_hash));
 }

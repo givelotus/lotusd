@@ -30,6 +30,8 @@ std::string EncodeKeyHashAddress(AddressNetwork network, const Hash32 &key_hash)
 Hash32 NativeKeyHash(std::span<const uint8_t, 32> xonly_key);
 std::vector<uint8_t> KeyHashProgram(const Hash32 &key_hash);
 Hash32 KeyHashRoot(const Hash32 &key_hash);
+// The key hash of a script that is exactly KeyHashProgram(key_hash).
+std::optional<Hash32> KeyHashOfProgram(std::span<const uint8_t> script);
 
 struct DecodedAddress {
     AddressNetwork network;

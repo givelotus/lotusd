@@ -6,6 +6,7 @@ Tests for Bitcoin ABC mining RPCs
 """
 
 from test_framework.address import SCRIPT_UNSPENDABLE_HEX
+from test_framework.avatools import get_ava_p2p_interface
 from test_framework.cdefs import (
     BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO,
     DEFAULT_MAX_BLOCK_SIZE,
@@ -49,10 +50,31 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         assert_equal(gbt["coinbasevalue"], block_reward * XEC)
 
     def test_simplified_gbt(self):
-        self.restart_node(0, extra_args=["-avalanchestakingrewards"])
+        # A staking reward is only paid once the node has a quorum.
+        quorum_args = [
+            "-avalanchestakingrewards",
+            "-avaproofstakeutxodustthreshold=100",
+            "-avaproofstakeutxoconfirmations=1",
+            "-avacooldown=0",
+            "-avaminquorumstake=0",
+            "-avaminavaproofsnodecount=0",
+            "-persistavapeers=0",
+        ]
+
+        def build_quorum(node):
+            for _ in range(16):
+                get_ava_p2p_interface(self, node)
+            self.wait_until(lambda: node.getavalancheinfo()["ready_to_poll"])
+
+        self.restart_node(0, extra_args=quorum_args)
 
         node = self.nodes[0]
         node.add_p2p_connection(P2PInterface())
+
+        # Without a quorum the miner keeps the stakers' share.
+        node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
+        assert "stakingrewards" not in node.getblocktemplate()["coinbasetxn"]
+        build_quorum(node)
 
         # Force a staking reward winner so we have an block template output
         node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
@@ -65,10 +87,11 @@ class AbcMiningRPCTest(BitcoinTestFramework):
 
         self.restart_node(
             0,
-            extra_args=["-avalanchestakingrewards", "-simplegbt"],
+            extra_args=quorum_args + ["-simplegbt"],
         )
 
         node.add_p2p_connection(P2PInterface())
+        build_quorum(node)
 
         node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
 

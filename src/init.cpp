@@ -1774,9 +1774,17 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
         "-poolfeepercent=<percent>",
-        "Operator commission from the built-in pool miner reward after required "
-        "payees: exact percent 0..100 with at most two decimals (default: 0). "
-        "Requires an explicit native -pooladdress, also used for fallback payouts",
+        strprintf("Fee the built-in pool takes from the miners' share of each "
+                  "coinbase, after the staking reward and the treasury: exact "
+                  "percent 0..100 with at most two decimals (default: %s). "
+                  "Paid to -poolfeeaddress",
+                  lotus::v2::node::DEFAULT_POOL_FEE_PERCENT),
+        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg(
+        "-poolfeeaddress=<addr>",
+        "Native Lotus address the built-in pool pays its fee to (default: the "
+        "network's fund address, which is also the treasury's default "
+        "destination; a treasury vote does not change it)",
         ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
         "-poolpplnswindow=<n>",
@@ -2093,28 +2101,35 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchetreasury",
-        strprintf("Enable the avalanche treasury feature (default: %u, "
-                  "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableStakingRewards,
-                  testnetChainParams->GetConsensus().enableStakingRewards,
-                  regtestChainParams->GetConsensus().enableStakingRewards),
+        strprintf("Pay a quarter of each coinbase to the treasury: the slate "
+                  "stakers voted, or the network's default slate (default: "
+                  "%u, testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus().enableTreasury,
+                  testnetChainParams->GetConsensus().enableTreasury,
+                  regtestChainParams->GetConsensus().enableTreasury),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchedefaulttreasury",
         strprintf("Enable the built-in default node-developer treasury payout "
                   "slate when no contender has been finalized (default: %u, "
                   "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableDefaultTreasury,
-                  testnetChainParams->GetConsensus().enableDefaultTreasury,
-                  regtestChainParams->GetConsensus().enableDefaultTreasury),
+                  !defaultChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !testnetChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !regtestChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty()),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalancheusedefaulttreasury",
         strprintf("Alias for -avalanchedefaulttreasury (default: %u, "
                   "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableDefaultTreasury,
-                  testnetChainParams->GetConsensus().enableDefaultTreasury,
-                  regtestChainParams->GetConsensus().enableDefaultTreasury),
+                  !defaultChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !testnetChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !regtestChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty()),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchetreasuryaddress=<addr[:weight]>",
@@ -2681,8 +2696,8 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
 
     if (chainparams.GetChainType() == ChainType::MAIN) {
         return InitError(Untranslated(
-            "Lotus mainnet has not launched. Its genesis block and consensus "
-            "parameters are not final, so this node does not start on "
+            "Lotus mainnet has not launched. Its genesis block and fund "
+            "address are not set, so this node does not start on "
             "mainnet. Use -testnet for the public test network or -regtest "
             "for local testing."));
     }
@@ -2690,12 +2705,6 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         chainparams.GetChainType() != ChainType::REGTEST) {
         return InitError(
             Untranslated("-regtestlaunchissuance applies to regtest only."));
-    }
-
-    if (chainparams.IsPlaceholderGenesis()) {
-        warnings += Untranslated(
-            "This network uses a placeholder Lotus V2 genesis block. Its "
-            "chain will be discarded when Lotus V2 launches.\n");
     }
 
     if (!warnings.empty()) {

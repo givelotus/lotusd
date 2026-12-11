@@ -50,17 +50,29 @@ struct Params {
     /** Block height at which CSV (BIP68, BIP112 and BIP113) becomes active */
     int CSVHeight;
 
-    /** Enable or disable the staking rewards by default */
+    /** Whether a quarter of each coinbase goes to the staking reward winner. */
     bool enableStakingRewards;
 
-    /** Enable or disable the default node-developer treasury slate by default */
-    bool enableDefaultTreasury{false};
+    /**
+     * Whether a quarter of each coinbase goes to the treasury: the slate
+     * stakers voted through Avalanche, or defaultTreasuryOutputs when there
+     * is no quorum or no vote.
+     */
+    bool enableTreasury{false};
 
     /**
-     * Built-in default node-developer treasury destinations and their relative
-     * weights (basis points or arbitrary positive weights).
+     * The network's default treasury slate: each payee, named by the native
+     * script it is paid through, with its relative weight.
      */
     std::vector<std::pair<CScript, uint32_t>> defaultTreasuryOutputs;
+
+    /**
+     * Where the built-in mining pool pays its fee unless its operator names
+     * another destination, as a native payee script. A setting of its own:
+     * the treasury's destination can change by vote and this does not. Each
+     * network sets it and the default treasury slate from one constant.
+     */
+    CScript defaultPoolFeeScript;
 
     /** Proof of work parameters */
     uint256 powLimit;

@@ -1116,8 +1116,12 @@ std::string ValidateWithCoinbaseVersion(node::NodeContext &node,
         PrepareBlock(GetConfig(), node, CScript() << OP_TRUE);
     LOCK(cs_main);
     CBlockIndex *tip = node.chainman->ActiveTip();
-    // The same payee: the block pays OP_TRUE.
-    const std::vector<CScript> payees{CScript() << OP_TRUE};
+    // The same payees: the miner's OP_TRUE and the default treasury slate.
+    std::vector<CScript> payees{CScript() << OP_TRUE};
+    for (const auto &[script, weight] :
+         node.chainman->GetConsensus().defaultTreasuryOutputs) {
+        payees.push_back(script);
+    }
     std::vector<CTxOut> outputs;
     for (const CTxOut &out : block->vtx[0]->vout) {
         const auto payee =
