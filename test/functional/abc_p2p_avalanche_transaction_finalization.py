@@ -37,6 +37,8 @@ QUORUM_NODE_COUNT = 16
 
 class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
     extended = True
+    # The fee rates below are in XEC per kB.
+    legacy_xec_amounts = True
 
     num_nodes = 1
     noban_tx_relay = True
@@ -54,6 +56,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "-persistavapeers=0",
             # Make the test faster by avoiding unwanted polls
             "-avalanchestakingpreconsensus=0",
+            # Off by default
+            "-avalanchepreconsensus=1",
         ]
     ]
 
