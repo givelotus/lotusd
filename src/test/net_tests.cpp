@@ -2065,8 +2065,8 @@ std::vector<uint8_t> FakeP2PMessage(const std::string &command,
     std::string cmd{command};
     cmd.resize(CMessageHeader::MESSAGE_TYPE_SIZE, '\0');
     msg.insert(msg.end(), cmd.begin(), cmd.end());
-    const uint32_t len = payload.size();
-    for (int i = 0; i < 4; ++i) {
+    const uint64_t len = payload.size();
+    for (int i = 0; i < 8; ++i) {
         msg.push_back((len >> (8 * i)) & 0xff);
     }
     const uint256 hash{Hash(payload)};
@@ -2367,14 +2367,14 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
     };
     // Known type: length, then a 1-byte id; no magic, no checksum.
     const auto ping{header_for(NetMsgType::PING, 8)};
-    BOOST_REQUIRE_EQUAL(ping.size(), 5U);
-    BOOST_CHECK_EQUAL(ReadLE32(ping.data()), 9U);
-    BOOST_CHECK_EQUAL(ping[4], *GetP2PV2MessageId(NetMsgType::PING));
+    BOOST_REQUIRE_EQUAL(ping.size(), 9U);
+    BOOST_CHECK_EQUAL(ReadLE64(ping.data()), 9U);
+    BOOST_CHECK_EQUAL(ping[8], *GetP2PV2MessageId(NetMsgType::PING));
     // Type without an id: 0, its length and name.
     const auto other{header_for("custommsg", 3)};
-    BOOST_CHECK_EQUAL(ReadLE32(other.data()), 2U + 9U + 3U);
-    BOOST_CHECK_EQUAL(other[4], 0);
-    BOOST_CHECK_EQUAL(other[5], 9);
+    BOOST_CHECK_EQUAL(ReadLE64(other.data()), 2U + 9U + 3U);
+    BOOST_CHECK_EQUAL(other[8], 0);
+    BOOST_CHECK_EQUAL(other[9], 9);
     // Ids are fixed: these never change.
     BOOST_CHECK_EQUAL(*GetP2PV2MessageId(NetMsgType::VERSION), 1);
     BOOST_CHECK_EQUAL(*GetP2PV2MessageId(NetMsgType::AVAPROOFSREQ), 41);
@@ -2441,7 +2441,7 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
     BOOST_CHECK(!reject);
     BOOST_CHECK_EQUAL(msg->m_type, NetMsgType::PING);
     BOOST_CHECK_EQUAL(msg->m_message_size, 8U);
-    BOOST_CHECK_EQUAL(msg->m_raw_message_size, 13U);
+    BOOST_CHECK_EQUAL(msg->m_raw_message_size, 17U);
     msg = parse(with_payload(other, 3), reject);
     BOOST_REQUIRE(msg);
     BOOST_CHECK_EQUAL(msg->m_type, "custommsg");
@@ -2452,18 +2452,21 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
     BOOST_CHECK_EQUAL(msg->m_type, NetMsgType::VERACK);
     BOOST_CHECK_EQUAL(msg->m_message_size, 0U);
     // Unassigned id or unprintable name: rejected message.
-    msg = parse({2, 0, 0, 0, 200, 0x01}, reject);
+    msg = parse({2, 0, 0, 0, 0, 0, 0, 0, 200, 0x01}, reject);
     BOOST_REQUIRE(msg);
     BOOST_CHECK(reject);
-    msg = parse({3, 0, 0, 0, 0, 1, 0x01}, reject);
+    msg = parse({3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x01}, reject);
     BOOST_REQUIRE(msg);
     BOOST_CHECK(reject);
     // Empty, oversized, a type longer than its message, a long name: the
     // stream is invalid.
-    BOOST_CHECK(!parse({0, 0, 0, 0}, reject));
-    BOOST_CHECK(!parse({0xff, 0xff, 0xff, 0x7f, 16, 0}, reject));
-    BOOST_CHECK(!parse({2, 0, 0, 0, 0, 5, 'a', 'b', 'c', 'd', 'e'}, reject));
-    BOOST_CHECK(!parse({20, 0, 0, 0, 0, 13}, reject));
+    BOOST_CHECK(!parse({0, 0, 0, 0, 0, 0, 0, 0}, reject));
+    BOOST_CHECK(!parse({0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 16, 0}, reject));
+    // A length above 2^32 is the length it says, not its low 32 bits.
+    BOOST_CHECK(!parse({9, 0, 0, 0, 1, 0, 0, 0, 16, 0}, reject));
+    BOOST_CHECK(!parse(
+        {2, 0, 0, 0, 0, 0, 0, 0, 0, 5, 'a', 'b', 'c', 'd', 'e'}, reject));
+    BOOST_CHECK(!parse({20, 0, 0, 0, 0, 0, 0, 0, 0, 13}, reject));
 }
 
 BOOST_AUTO_TEST_CASE(p2p_websocket_url_parsing) {
@@ -2661,8 +2664,8 @@ BOOST_AUTO_TEST_CASE(p2p_v2_header_counts_a_shared_payload) {
     std::vector<uint8_t> shared;
     ser.prepareForTransport(config, copy, shared);
     BOOST_CHECK(direct == shared);
-    BOOST_CHECK_EQUAL(ReadLE32(shared.data()),
-                      shared.size() - 4 + payload.size());
+    BOOST_CHECK_EQUAL(ReadLE64(shared.data()),
+                      shared.size() - 8 + payload.size());
 }
 
 BOOST_AUTO_TEST_CASE(precomputed_checksum_is_used) {
@@ -2675,14 +2678,18 @@ BOOST_AUTO_TEST_CASE(precomputed_checksum_is_used) {
     serializer.prepareForTransport(config, msg, computed);
     const uint256 sum{Hash(msg.data)};
     BOOST_CHECK(
-        std::equal(computed.begin() + 20, computed.begin() + 24, sum.begin()));
+        std::equal(computed.begin() + CMessageHeader::CHECKSUM_OFFSET,
+                   computed.begin() + CMessageHeader::HEADER_SIZE,
+                   sum.begin()));
     msg.m_checksum = {9, 8, 7, 6};
     serializer.prepareForTransport(config, msg, given);
     BOOST_CHECK_EQUAL(given.size(), CMessageHeader::HEADER_SIZE);
     BOOST_CHECK(
-        std::equal(given.begin(), given.begin() + 20, computed.begin()));
-    BOOST_CHECK_EQUAL(given[20], 9);
-    BOOST_CHECK_EQUAL(given[23], 6);
+        std::equal(given.begin(),
+                   given.begin() + CMessageHeader::CHECKSUM_OFFSET,
+                   computed.begin()));
+    BOOST_CHECK_EQUAL(given[CMessageHeader::CHECKSUM_OFFSET], 9);
+    BOOST_CHECK_EQUAL(given[CMessageHeader::CHECKSUM_OFFSET + 3], 6);
     CSerializedNetMsg copy1 = msg.Copy();
     CSerializedNetMsg copy2 = msg.Copy();
     BOOST_CHECK(copy1.m_checksum == msg.m_checksum);
