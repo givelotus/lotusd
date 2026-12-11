@@ -17,7 +17,6 @@ class InvalidChainsTest(BitcoinTestFramework):
     tip = None
     blocks = {}
     block_heights = {}
-    extra_args = [["-automaticunparking=1"]]
 
     def next_block(self, number):
         if self.tip is None:
