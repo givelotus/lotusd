@@ -54,7 +54,7 @@ CMutableTransaction LegacyFixture() {
                   << std::vector<uint8_t>(33, 0x02),
         0xfffffffe);
     mtx.vout.emplace_back(
-        4999 * COIN / 100,
+        int64_t(4'999'000'000) * SATOSHI,
         CScript() << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20, 0xab)
                   << OP_EQUALVERIFY << OP_CHECKSIG);
     mtx.nLockTime = 100;

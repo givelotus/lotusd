@@ -304,7 +304,11 @@ void MinerTestingSetup::TestBasicMining(
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
     BOOST_CHECK(pblocktemplate);
 
-    const Amount BLOCKSUBSIDY = 50 * COIN;
+    // What the fixture's coinbases claim: the subsidy less the required
+    // underclaim. The declared fees below must match the real ones, since a
+    // coin's expiry follows its transaction's fee.
+    const Amount BLOCKSUBSIDY = txFirst[0]->vout[0].nValue;
+    BOOST_REQUIRE(txFirst[1]->vout[0].nValue == BLOCKSUBSIDY);
     const Amount LOWFEE = CENT;
     const Amount HIGHFEE = COIN;
     const Amount HIGHERFEE = 4 * COIN;

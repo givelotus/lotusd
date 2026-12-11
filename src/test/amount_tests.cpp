@@ -201,9 +201,8 @@ BOOST_AUTO_TEST_CASE(XPIDenominationTest) {
     BOOST_CHECK_EQUAL(currency.baseunit, 1000000 * SATOSHI);
     BOOST_CHECK_EQUAL(currency.subunit, SATOSHI);
     BOOST_CHECK_EQUAL(currency.decimals, 6);
-    // COIN is an inherited integer accounting constant, not the XPI
-    // denominator.
-    BOOST_CHECK_EQUAL(COIN / SATOSHI, 100000000);
+    // COIN is one XPI.
+    BOOST_CHECK_EQUAL(COIN, currency.baseunit);
     for (int64_t atoms : {0, 1, 9999, 10000, 1234567, 100000000}) {
         const Amount amount = atoms * SATOSHI;
         Amount parsed;

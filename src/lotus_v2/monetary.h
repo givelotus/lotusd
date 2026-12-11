@@ -4,6 +4,7 @@
 #define LOTUS_V2_MONETARY_H
 
 #include "ordinary_validation.h"
+#include "unit.h"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
@@ -135,7 +136,6 @@ inline MonetaryInteger TokenOutputBurn(const MonetaryProfile &profile,
 
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
-inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
 // E_0 = E_min = 2^34 cu.
 inline constexpr uint64_t LAUNCH_INITIAL_EMA_COST = uint64_t{1} << 34;

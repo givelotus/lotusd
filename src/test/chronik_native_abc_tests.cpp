@@ -381,12 +381,14 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                                               &chainman.ActiveChainstate());
     mineBlocks(100);
 
+    // The coinbase's value, in atoms.
+    const int64_t coins_sats = coinsBlock.vtx[0]->vout[0].nValue / SATOSHI;
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx1;
     tx1.nVersion = 1;
     tx1.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), 0)};
     tx1.vout = {
-        CTxOut(50 * COIN - 10000 * SATOSHI, CScript() << OP_3),
+        CTxOut((coins_sats - 10000) * SATOSHI, CScript() << OP_3),
         CTxOut(1000 * SATOSHI, CScript() << OP_4),
         CTxOut(Amount::zero(), scriptPad),
     };
@@ -396,7 +398,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     tx2.nVersion = 1;
     tx2.vin = {CTxIn(tx1.GetId(), 0), CTxIn(tx1.GetId(), 1)};
     tx2.vout = {
-        CTxOut(50 * COIN - 30000 * SATOSHI, CScript() << OP_5),
+        CTxOut((coins_sats - 30000) * SATOSHI, CScript() << OP_5),
         CTxOut(Amount::zero(), scriptPad),
     };
 

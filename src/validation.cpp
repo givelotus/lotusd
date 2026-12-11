@@ -4495,7 +4495,10 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
         return Amount::zero();
     }
 
-    Amount nSubsidy = 50 * COIN;
+    // The starting subsidy of the development profile, which only regtest
+    // uses (the launch networks issue by the monetary rule instead):
+    // 5,000 XPI.
+    Amount nSubsidy = 5000 * COIN;
     // Subsidy is cut in half every 210,000 blocks which will occur
     // approximately every 4 years.
     return ((nSubsidy / SATOSHI) >> halvings) * SATOSHI;
