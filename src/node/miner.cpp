@@ -11,6 +11,7 @@
 
 #include <avalanche/avalanche.h>
 #include <avalanche/processor.h>
+#include <avalanche/treasury.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <coins.h>
@@ -135,6 +136,68 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script) {
     } else {
         in.scriptSig = script;
     }
+}
+
+CoinbasePayees GetCoinbasePayees(const avalanche::Processor *avalanche,
+                                 const Consensus::Params &params,
+                                 const BlockHash &prev_block) {
+    CoinbasePayees payees;
+    std::vector<CScript> winners;
+    if (avalanche != nullptr && avalanche->isQuorumEstablished() &&
+        gArgs.GetBoolArg("-avalanchestakingrewards",
+                         params.enableStakingRewards) &&
+        avalanche->getStakingRewardWinners(prev_block, winners) &&
+        !winners.empty()) {
+        payees.staking = winners[0];
+    }
+    payees.treasurySlate = GetTreasurySlate(avalanche, params, prev_block);
+    return payees;
+}
+
+CoinbaseShares SplitCoinbaseClaim(const CoinbasePayees &payees, Amount claim) {
+    const Amount dust =
+        int64_t(lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile())) *
+        SATOSHI;
+    CoinbaseShares shares;
+    if (payees.staking) {
+        const Amount staking = GetStakingRewardsAmount(claim);
+        shares.staking = staking < dust ? Amount::zero() : staking;
+    }
+    shares.treasury = avalanche::ScaleTreasuryOutputs(
+        payees.treasurySlate, GetTreasuryRewardsAmount(claim), dust);
+    shares.miner = claim - shares.staking;
+    for (const CTxOut &out : shares.treasury) {
+        shares.miner -= out.nValue;
+    }
+    return shares;
+}
+
+void PayCoinbaseShares(CMutableTransaction &coinbase,
+                       const CTxOut &miner_payout,
+                       const CoinbasePayees &payees,
+                       const CoinbaseShares &shares) {
+    const bool native = coinbase.nVersion == 7;
+    const auto payeeOutput = [native](Amount value, const CScript &script) {
+        return native ? V0LeafOutput(value, script) : CTxOut(value, script);
+    };
+    std::vector<CTxOut> outputs;
+    outputs.push_back(miner_payout);
+    outputs[0].nValue = shares.miner;
+    if (native &&
+        uint64_t(shares.miner / SATOSHI) <
+            lotus::v2::NativeOutputMinimum(NodeV2MonetaryProfile())) {
+        // Too little for a spendable output to carry: claim nothing for the
+        // miner. A coinbase still needs an output, so it holds an empty burn.
+        outputs[0] = V0LeafOutput(Amount::zero(), CScript() << OP_RETURN);
+    }
+    if (shares.staking > Amount::zero()) {
+        outputs.push_back(payeeOutput(shares.staking, *payees.staking));
+    }
+    for (const CTxOut &out : shares.treasury) {
+        outputs.push_back(payeeOutput(out.nValue, out.scriptPubKey));
+    }
+    SetCoinbaseOutputs(coinbase, outputs);
+    PadCoinbaseToMinSize(coinbase);
 }
 
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase) {
@@ -469,50 +532,15 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     }
     CMutableTransaction coinbaseTx = CreateCoinbaseShell(
         coinbase_version, pindexPrev->GetBlockHash(), nHeight);
-    coinbaseTx.vout.resize(1);
-    coinbaseTx.vout[0] = payout;
-    coinbaseTx.vout[0].nValue = blockFitter.nFees + blockSubsidy;
-
-    const Amount blockReward = coinbaseTx.vout[0].nValue;
-
-    if (m_avalanche && m_avalanche->isQuorumEstablished()) {
-        std::vector<CScript> stakingRewardsPayoutScripts;
-        if (IsStakingRewardsActivated(consensusParams, pindexPrev) &&
-            m_avalanche->getStakingRewardWinners(pindexPrev->GetBlockHash(),
-                                                 stakingRewardsPayoutScripts)) {
-            const Amount stakingRewards = GetStakingRewardsAmount(blockSubsidy);
-            coinbaseTx.vout[0].nValue -= stakingRewards;
-            coinbaseTx.vout.emplace_back(stakingRewards,
-                                         stakingRewardsPayoutScripts[0]);
-        }
-
-        std::vector<CTxOut> treasuryOutputs;
-        if (IsTreasuryActivated(consensusParams, pindexPrev) &&
-            m_avalanche->getTreasuryRewardWinner(pindexPrev->GetBlockHash(),
-                                                 treasuryOutputs) &&
-            !treasuryOutputs.empty()) {
-            const Amount treasuryRewards =
-                GetTreasuryRewardsAmount(blockSubsidy);
-            Amount totalTreasuryOut = Amount::zero();
-            for (const auto &out : treasuryOutputs) {
-                totalTreasuryOut += out.nValue;
-            }
-            if (totalTreasuryOut < treasuryRewards) {
-                treasuryOutputs[0].nValue +=
-                    (treasuryRewards - totalTreasuryOut);
-                totalTreasuryOut = treasuryRewards;
-            }
-            coinbaseTx.vout[0].nValue -= totalTreasuryOut;
-            for (const auto &out : treasuryOutputs) {
-                coinbaseTx.vout.push_back(out);
-            }
-        }
-    }
-
-    SetCoinbaseOutputs(coinbaseTx, std::vector<CTxOut>(coinbaseTx.vout));
-
-    // Make sure the coinbase is big enough.
-    PadCoinbaseToMinSize(coinbaseTx);
+    // The coinbase claims the subsidy and the fees, and the claim is split
+    // between the miner, the staking reward winner and the treasury. The
+    // payees fix the coinbase's outputs before the claim is known, because
+    // an output's size doesn't depend on its value.
+    const CoinbasePayees payees = GetCoinbasePayees(
+        m_avalanche, consensusParams, pindexPrev->GetBlockHash());
+    Amount coinbaseClaim = blockFitter.nFees + blockSubsidy;
+    PayCoinbaseShares(coinbaseTx, payout, payees,
+                      SplitCoinbaseClaim(payees, coinbaseClaim));
 
     if (V2IssuanceGovernsCoinbase()) {
         // The coinbase may not collect every fee: half of the fees burn.
@@ -560,26 +588,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                 "%s: template holds an invalid transaction: %s", __func__,
                 failure.what()));
         }
-        lotus::v2::MonetaryInteger others = 0;
-        for (size_t i = 1; i < coinbaseTx.vout.size(); ++i) {
-            if ((coinbaseTx.vout[i].nFlags & 0x01) == 0) {
-                others += coinbaseTx.vout[i].nValue / SATOSHI;
-            }
-        }
-        if (max_claim < others || max_claim - others > MAX_MONEY / SATOSHI) {
+        if (max_claim > MAX_MONEY / SATOSHI) {
             throw std::runtime_error(strprintf(
-                "%s: coinbase allowance does not cover the reward outputs",
-                __func__));
+                "%s: coinbase allowance is out of range", __func__));
         }
-        coinbaseTx.vout[0].nValue =
-            (max_claim - others).convert_to<int64_t>() * SATOSHI;
-        // A native output's script is the encoding of the whole output, its
-        // value included, so it follows the new amount.
-        if (!coinbaseTx.vout[0].IsLegacy() &&
-            !coinbaseTx.vout[0].scriptPubKey.empty()) {
-            coinbaseTx.vout[0].scriptPubKey =
-                CTxOut::V2ScriptPubKey(coinbaseTx.vout[0].ToV2Output());
-        }
+        coinbaseClaim = max_claim.convert_to<int64_t>() * SATOSHI;
+        PayCoinbaseShares(coinbaseTx, payout, payees,
+                          SplitCoinbaseClaim(payees, coinbaseClaim));
     }
 
     pblocktemplate->entries[0].tx = MakeTransactionRef(coinbaseTx);

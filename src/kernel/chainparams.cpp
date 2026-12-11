@@ -11,6 +11,7 @@
 #include <chainparamsconstants.h>
 #include <consensus/amount.h>
 #include <consensus/merkle.h>
+#include <lotus_v2/address.h>
 #include <lotus_v2/commitment.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -162,23 +163,28 @@ const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
 
 } // namespace
 
-static std::vector<std::pair<CScript, uint32_t>>
-CreateDefaultDeveloperTreasuryOutputs() {
-    // Deterministic standard P2PKH node-developer treasury payout slate
-    // (7000 bps / 70% core protocol development, 3000 bps / 30% ecosystem &
-    // infrastructure maintenance).
-    const CScript primaryDevScript =
-        CScript() << OP_DUP << OP_HASH160
-                  << ParseHex("7a4f1b2c3d4e5f60718293a4b5c6d7e8f9012345")
-                  << OP_EQUALVERIFY << OP_CHECKSIG;
-    const CScript secondaryDevScript =
-        CScript() << OP_DUP << OP_HASH160
-                  << ParseHex("c3d4e5f60718293a4b5c6d7e8f90123456789abc")
-                  << OP_EQUALVERIFY << OP_CHECKSIG;
-    return {
-        {primaryDevScript, 7000},
-        {secondaryDevScript, 3000},
-    };
+/**
+ * TEST ONLY. The fund payee of testnet and regtest: the native key-hash
+ * script of a key the tests own and anyone can derive, the secp256k1 secret
+ * key 0x00...01 (the generator point). Coins paid to it have no value and
+ * anyone may spend them. It is the default destination of both the treasury
+ * and the built-in pool's fee. Mainnet has none until its real destination is
+ * set, which is one of the things that keep mainnet from starting.
+ */
+static CScript TestFundPayee() {
+    const std::vector<uint8_t> xonly_key = ParseHex(
+        "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    const std::vector<uint8_t> program =
+        lotus::v2::KeyHashProgram(lotus::v2::NativeKeyHash(
+            std::span<const uint8_t, 32>(xonly_key.data(), 32)));
+    return CScript(program.begin(), program.end());
+}
+
+/** Point a network's two fund defaults, treasury and pool fee, at one payee. */
+static void SetDefaultFundPayee(Consensus::Params &consensus,
+                                const CScript &payee) {
+    consensus.defaultTreasuryOutputs = {{payee, 1}};
+    consensus.defaultPoolFeeScript = payee;
 }
 
 /**
@@ -206,13 +212,13 @@ public:
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The staking rewards are enabled by default on mainnet.
+        // A quarter of each coinbase goes to the staking reward winner and a
+        // quarter to the treasury.
         consensus.enableStakingRewards = true;
-
-        // Built-in default node-developer treasury payout slate on mainnet.
-        consensus.enableDefaultTreasury = true;
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        consensus.enableTreasury = true;
+        // UNSET: mainnet's fund payee (SetDefaultFundPayee), the default
+        // destination of the treasury and of the pool fee. The node refuses
+        // to start on mainnet until it and the genesis block are final.
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -320,13 +326,11 @@ public:
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The staking rewards are disabled by default on testnet.
-        consensus.enableStakingRewards = false;
-
-        // Built-in default node-developer treasury payout slate on testnet.
-        consensus.enableDefaultTreasury = false;
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        // As on mainnet: a quarter of each coinbase to the staking reward
+        // winner and a quarter to the treasury.
+        consensus.enableStakingRewards = true;
+        consensus.enableTreasury = true;
+        SetDefaultFundPayee(consensus, TestFundPayee());
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -424,15 +428,11 @@ public:
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The staking rewards are disabled by default on regtest.
+        // Off by default on regtest, so the inherited tests keep their
+        // one-output coinbases. Tests of the split turn both on.
         consensus.enableStakingRewards = false;
-
-        // Built-in default node-developer treasury payout slate on regtest
-        // (auto-synthesis disabled by default for regtest backward compatibility
-        // unless opted in via -avalanchedefaulttreasury=1 or -avalanchetreasuryaddress).
-        consensus.enableDefaultTreasury = false;
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        consensus.enableTreasury = false;
+        SetDefaultFundPayee(consensus, TestFundPayee());
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");
