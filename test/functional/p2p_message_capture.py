@@ -16,7 +16,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
 TIME_SIZE = 8
-LENGTH_SIZE = 4
+LENGTH_SIZE = 8
 MSGTYPE_SIZE = 12
 
 

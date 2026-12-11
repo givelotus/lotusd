@@ -119,13 +119,13 @@ static const std::vector<std::string>
 CMessageHeader::CMessageHeader() {
     memset(std::begin(pchMessageStart), 0, MESSAGE_START_SIZE);
     memset(m_msg_type.data(), 0, sizeof(m_msg_type));
-    nMessageSize = -1;
+    nMessageSize = std::numeric_limits<uint64_t>::max();
     memset(pchChecksum, 0, CHECKSUM_SIZE);
 }
 
 CMessageHeader::CMessageHeader(const MessageMagic &pchMessageStartIn,
                                const char *msg_type,
-                               unsigned int nMessageSizeIn) {
+                               uint64_t nMessageSizeIn) {
     memcpy(std::begin(pchMessageStart), std::begin(pchMessageStartIn),
            MESSAGE_START_SIZE);
     // Copy the message type name, zero-padding to MESSAGE_TYPE_SIZE bytes

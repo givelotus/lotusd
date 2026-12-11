@@ -119,6 +119,13 @@ Lotus V2:
   Two metrics follow the tip: `block_size_limit_bytes` and
   `block_size_median_bytes`.
 - A block holds at most 33,554,432 transactions (`MAX_BLOCK_TRANSACTIONS`).
+- Peer-to-peer message lengths are 64-bit, so that a block of any size the
+  block size rule allows can be sent. The message header is 28 bytes (the
+  payload length is 8 bytes, little-endian), and the WebTransport frame
+  length is 8 bytes. A node of this version cannot talk to an earlier one.
+  Messages a node did not ask for are still limited to 2 MiB. With RPC
+  credentials an HTTP request body has no size limit, so `submitblock`
+  takes any block. Chronik's size bounds are 64-bit as well.
 - Regtest only: `-regtestblocksizefloor` and `-regtestblocksizewindow` set
   the floor and the window of the block size rule for tests. Every node of a
   test network needs the same values.

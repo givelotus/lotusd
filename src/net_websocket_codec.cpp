@@ -221,7 +221,7 @@ WebSocketCodec::FinishMessage(std::vector<uint8_t> &plain) {
             }
             plain.insert(plain.end(), m_message.begin(), m_message.end());
         }
-        const uint32_t size{uint32_t(plain.size() - start - V2_LENGTH_SIZE)};
+        const uint64_t size{plain.size() - start - V2_LENGTH_SIZE};
         if (size == 0) {
             return std::string{"empty message"};
         }
@@ -348,7 +348,7 @@ WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                         result.error = err;
                         return result;
                     }
-                    m_message.clear();
+                    ClearReceiveBuffer(m_message);
                 }
                 break;
             }

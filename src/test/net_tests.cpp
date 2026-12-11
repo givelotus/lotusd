@@ -2065,8 +2065,8 @@ std::vector<uint8_t> FakeP2PMessage(const std::string &command,
     std::string cmd{command};
     cmd.resize(CMessageHeader::MESSAGE_TYPE_SIZE, '\0');
     msg.insert(msg.end(), cmd.begin(), cmd.end());
-    const uint32_t len = payload.size();
-    for (int i = 0; i < 4; ++i) {
+    const uint64_t len = payload.size();
+    for (int i = 0; i < 8; ++i) {
         msg.push_back((len >> (8 * i)) & 0xff);
     }
     const uint256 hash{Hash(payload)};
@@ -2367,14 +2367,14 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
     };
     // Known type: length, then a 1-byte id; no magic, no checksum.
     const auto ping{header_for(NetMsgType::PING, 8)};
-    BOOST_REQUIRE_EQUAL(ping.size(), 5U);
-    BOOST_CHECK_EQUAL(ReadLE32(ping.data()), 9U);
-    BOOST_CHECK_EQUAL(ping[4], *GetP2PV2MessageId(NetMsgType::PING));
+    BOOST_REQUIRE_EQUAL(ping.size(), 9U);
+    BOOST_CHECK_EQUAL(ReadLE64(ping.data()), 9U);
+    BOOST_CHECK_EQUAL(ping[8], *GetP2PV2MessageId(NetMsgType::PING));
     // Type without an id: 0, its length and name.
     const auto other{header_for("custommsg", 3)};
-    BOOST_CHECK_EQUAL(ReadLE32(other.data()), 2U + 9U + 3U);
-    BOOST_CHECK_EQUAL(other[4], 0);
-    BOOST_CHECK_EQUAL(other[5], 9);
+    BOOST_CHECK_EQUAL(ReadLE64(other.data()), 2U + 9U + 3U);
+    BOOST_CHECK_EQUAL(other[8], 0);
+    BOOST_CHECK_EQUAL(other[9], 9);
     // Ids are fixed: these never change.
     BOOST_CHECK_EQUAL(*GetP2PV2MessageId(NetMsgType::VERSION), 1);
     BOOST_CHECK_EQUAL(*GetP2PV2MessageId(NetMsgType::AVAPROOFSREQ), 41);
@@ -2441,7 +2441,7 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
     BOOST_CHECK(!reject);
     BOOST_CHECK_EQUAL(msg->m_type, NetMsgType::PING);
     BOOST_CHECK_EQUAL(msg->m_message_size, 8U);
-    BOOST_CHECK_EQUAL(msg->m_raw_message_size, 13U);
+    BOOST_CHECK_EQUAL(msg->m_raw_message_size, 17U);
     msg = parse(with_payload(other, 3), reject);
     BOOST_REQUIRE(msg);
     BOOST_CHECK_EQUAL(msg->m_type, "custommsg");
@@ -2452,18 +2452,21 @@ BOOST_AUTO_TEST_CASE(p2p_v2_transport) {
     BOOST_CHECK_EQUAL(msg->m_type, NetMsgType::VERACK);
     BOOST_CHECK_EQUAL(msg->m_message_size, 0U);
     // Unassigned id or unprintable name: rejected message.
-    msg = parse({2, 0, 0, 0, 200, 0x01}, reject);
+    msg = parse({2, 0, 0, 0, 0, 0, 0, 0, 200, 0x01}, reject);
     BOOST_REQUIRE(msg);
     BOOST_CHECK(reject);
-    msg = parse({3, 0, 0, 0, 0, 1, 0x01}, reject);
+    msg = parse({3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x01}, reject);
     BOOST_REQUIRE(msg);
     BOOST_CHECK(reject);
     // Empty, oversized, a type longer than its message, a long name: the
     // stream is invalid.
-    BOOST_CHECK(!parse({0, 0, 0, 0}, reject));
-    BOOST_CHECK(!parse({0xff, 0xff, 0xff, 0x7f, 16, 0}, reject));
-    BOOST_CHECK(!parse({2, 0, 0, 0, 0, 5, 'a', 'b', 'c', 'd', 'e'}, reject));
-    BOOST_CHECK(!parse({20, 0, 0, 0, 0, 13}, reject));
+    BOOST_CHECK(!parse({0, 0, 0, 0, 0, 0, 0, 0}, reject));
+    BOOST_CHECK(!parse({0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 16, 0}, reject));
+    // A length above 2^32 is the length it says, not its low 32 bits.
+    BOOST_CHECK(!parse({9, 0, 0, 0, 1, 0, 0, 0, 16, 0}, reject));
+    BOOST_CHECK(!parse(
+        {2, 0, 0, 0, 0, 0, 0, 0, 0, 5, 'a', 'b', 'c', 'd', 'e'}, reject));
+    BOOST_CHECK(!parse({20, 0, 0, 0, 0, 0, 0, 0, 0, 13}, reject));
 }
 
 BOOST_AUTO_TEST_CASE(p2p_websocket_url_parsing) {
@@ -2661,8 +2664,8 @@ BOOST_AUTO_TEST_CASE(p2p_v2_header_counts_a_shared_payload) {
     std::vector<uint8_t> shared;
     ser.prepareForTransport(config, copy, shared);
     BOOST_CHECK(direct == shared);
-    BOOST_CHECK_EQUAL(ReadLE32(shared.data()),
-                      shared.size() - 4 + payload.size());
+    BOOST_CHECK_EQUAL(ReadLE64(shared.data()),
+                      shared.size() - 8 + payload.size());
 }
 
 BOOST_AUTO_TEST_CASE(precomputed_checksum_is_used) {
@@ -2675,14 +2678,18 @@ BOOST_AUTO_TEST_CASE(precomputed_checksum_is_used) {
     serializer.prepareForTransport(config, msg, computed);
     const uint256 sum{Hash(msg.data)};
     BOOST_CHECK(
-        std::equal(computed.begin() + 20, computed.begin() + 24, sum.begin()));
+        std::equal(computed.begin() + CMessageHeader::CHECKSUM_OFFSET,
+                   computed.begin() + CMessageHeader::HEADER_SIZE,
+                   sum.begin()));
     msg.m_checksum = {9, 8, 7, 6};
     serializer.prepareForTransport(config, msg, given);
     BOOST_CHECK_EQUAL(given.size(), CMessageHeader::HEADER_SIZE);
     BOOST_CHECK(
-        std::equal(given.begin(), given.begin() + 20, computed.begin()));
-    BOOST_CHECK_EQUAL(given[20], 9);
-    BOOST_CHECK_EQUAL(given[23], 6);
+        std::equal(given.begin(),
+                   given.begin() + CMessageHeader::CHECKSUM_OFFSET,
+                   computed.begin()));
+    BOOST_CHECK_EQUAL(given[CMessageHeader::CHECKSUM_OFFSET], 9);
+    BOOST_CHECK_EQUAL(given[CMessageHeader::CHECKSUM_OFFSET + 3], 6);
     CSerializedNetMsg copy1 = msg.Copy();
     CSerializedNetMsg copy2 = msg.Copy();
     BOOST_CHECK(copy1.m_checksum == msg.m_checksum);
@@ -3303,8 +3310,8 @@ BOOST_AUTO_TEST_CASE(solicited_grants_are_per_peer) {
 // before reading its body.
 BOOST_AUTO_TEST_CASE(deserializer_admits_large_messages_only_when_solicited) {
     const Config &config{GetConfig()};
-    const uint32_t big{MAX_PROTOCOL_MESSAGE_LENGTH + 1};
-    const auto header_bytes = [&](const char *type, uint32_t size) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + 1};
+    const auto header_bytes = [&](const char *type, uint64_t size) {
         CMessageHeader hdr{config.GetChainParams().NetMagic(), type, size};
         DataStream ss{};
         ss << hdr;
@@ -3354,22 +3361,110 @@ BOOST_AUTO_TEST_CASE(deserializer_admits_large_messages_only_when_solicited) {
                   std::chrono::microseconds::max());
     {
         V1TransportDeserializer des{config, 0, &bounded};
-        const auto bytes{header_bytes(NetMsgType::BLOCK, uint32_t(bound))};
+        const auto bytes{header_bytes(NetMsgType::BLOCK, bound)};
         Span<const uint8_t> span{bytes};
         BOOST_CHECK_GT(des.Read(config, span), 0);
     }
     {
         V1TransportDeserializer des{config, 0, &bounded};
-        const auto bytes{header_bytes(NetMsgType::BLOCK, uint32_t(bound + 1))};
+        const auto bytes{header_bytes(NetMsgType::BLOCK, bound + 1)};
         Span<const uint8_t> span{bytes};
         BOOST_CHECK_LT(des.Read(config, span), 0);
     }
 }
 
+// A message's length is 64-bit: a block of 4 GiB or more is framed like any
+// other. Only headers are read here, and a header reserves nothing.
+BOOST_AUTO_TEST_CASE(message_length_is_64_bit) {
+    const Config &config{GetConfig()};
+    BOOST_CHECK_EQUAL(CMessageHeader::MESSAGE_SIZE_SIZE, 8U);
+    BOOST_CHECK_EQUAL(CMessageHeader::HEADER_SIZE, 28U);
+    constexpr uint64_t FOUR_GIB{uint64_t{1} << 32};
+    // The eight bytes are the length, little-endian, after magic and type.
+    {
+        CMessageHeader hdr{config.GetChainParams().NetMagic(),
+                           NetMsgType::BLOCK, 5 * FOUR_GIB + 7};
+        DataStream ss{};
+        ss << hdr;
+        BOOST_REQUIRE_EQUAL(ss.size(), CMessageHeader::HEADER_SIZE);
+        BOOST_CHECK_EQUAL(
+            ReadLE64(UCharCast(ss.data()) + CMessageHeader::MESSAGE_SIZE_OFFSET),
+            5 * FOUR_GIB + 7);
+        CMessageHeader back;
+        ss >> back;
+        BOOST_CHECK_EQUAL(back.nMessageSize, 5 * FOUR_GIB + 7);
+    }
+
+    CBlockHeader sized;
+    sized.nHeaderVersion = lotus::v2::kHeaderVersion;
+    sized.SetSize(5 * FOUR_GIB);
+    BOOST_CHECK(CanFrameBlock(sized.GetSize()));
+    const uint64_t bound{MaxBlockReplyBytes(sized.GetSize())};
+    BOOST_CHECK_GT(bound, 5 * FOUR_GIB);
+    const auto grant = [&](SolicitedReplies &replies, bool granted) {
+        if (granted) {
+            replies.Grant(SolicitedReplyKind::BLOCK, uint256{sized.GetHash()},
+                          bound, std::chrono::microseconds::max());
+        }
+    };
+
+    // The plain header: admitted up to the grant, refused one byte above it,
+    // and refused without a grant. A length that is small modulo 2^32 is
+    // still the large length it says.
+    const auto v1_accepts = [&](bool granted, uint64_t size) {
+        SolicitedReplies replies;
+        grant(replies, granted);
+        CMessageHeader hdr{config.GetChainParams().NetMagic(),
+                           NetMsgType::BLOCK, size};
+        DataStream ss{};
+        ss << hdr;
+        V1TransportDeserializer des{config, 0, &replies};
+        Span<const uint8_t> span{UCharCast(ss.data()), ss.size()};
+        return des.Read(config, span) > 0;
+    };
+    BOOST_CHECK(v1_accepts(true, bound));
+    BOOST_CHECK(!v1_accepts(true, bound + 1));
+    BOOST_CHECK(!v1_accepts(false, FOUR_GIB + 1));
+    BOOST_CHECK(v1_accepts(false, 1));
+
+    // The p2p-v2 prefix between the connection manager and the WebSocket
+    // socket: the same, with the message id counted in the length.
+    const auto v2_accepts = [&](bool granted, uint64_t size) {
+        SolicitedReplies replies;
+        grant(replies, granted);
+        std::vector<uint8_t> bytes(8);
+        WriteLE64(bytes.data(), size + 1);
+        bytes.push_back(*GetP2PV2MessageId(NetMsgType::BLOCK));
+        // The size is checked when the first byte of the payload arrives.
+        bytes.push_back(0);
+        P2PV2TransportDeserializer des{config, 0, &replies};
+        Span<const uint8_t> span{bytes};
+        return des.Read(config, span) > 0;
+    };
+    BOOST_CHECK(v2_accepts(true, bound));
+    BOOST_CHECK(!v2_accepts(true, bound + 1));
+    BOOST_CHECK(!v2_accepts(false, FOUR_GIB + 1));
+    BOOST_CHECK(v2_accepts(false, 1));
+
+    // Bounds saturate; they never wrap to a small number.
+    constexpr uint64_t MAX{std::numeric_limits<uint64_t>::max()};
+    BOOST_CHECK_EQUAL(MaxBlockReplyBytes(MAX), MAX_SOLICITED_PAYLOAD_LENGTH);
+    BOOST_CHECK_EQUAL(MaxBlockReplyBytes(MAX - 1),
+                      MAX_SOLICITED_PAYLOAD_LENGTH);
+    BOOST_CHECK(!CanFrameBlock(MAX));
+    BOOST_CHECK(CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH));
+    BOOST_CHECK(!CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH + 1));
+    // The receive buffer follows the bytes that arrive, whatever the header
+    // declares.
+    BOOST_CHECK_EQUAL(NextReceiveBufferSize(5 * FOUR_GIB, 0, 10),
+                      10U + SOCKET_RECEIVE_CHUNK);
+    BOOST_CHECK_EQUAL(NextReceiveBufferSize(MAX, MAX - 5, 5), MAX);
+}
+
 // The V1 receive buffer grows a socket read ahead of the copy, never past the
-// message. Near 2^32 the sum must not wrap: a wrapped size would shrink the
-// buffer below the bytes about to be copied.
-BOOST_AUTO_TEST_CASE(receive_buffer_growth_does_not_wrap_near_u32) {
+// message. Near 2^32 and near 2^64 the sum must not wrap: a wrapped size
+// would shrink the buffer below the bytes about to be copied.
+BOOST_AUTO_TEST_CASE(receive_buffer_growth_does_not_wrap) {
     const uint64_t size{MAX_SOLICITED_PAYLOAD_LENGTH};
     BOOST_CHECK_EQUAL(NextReceiveBufferSize(1000, 0, 10), 1000U);
     constexpr uint64_t ahead{SOCKET_RECEIVE_CHUNK};

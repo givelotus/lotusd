@@ -91,7 +91,11 @@ from test_framework.util import (
     p2p_port,
     wait_until_helper_internal,
 )
-from test_framework.ws_transport import P2P_WS_PATH, WebSocketLayer
+from test_framework.ws_transport import (
+    MESSAGE_HEADER_SIZE,
+    P2P_WS_PATH,
+    WebSocketLayer,
+)
 
 logger = logging.getLogger("TestFramework.p2p")
 
@@ -101,7 +105,7 @@ logger = logging.getLogger("TestFramework.p2p")
 P2P_TRANSPORT = os.environ.get("TEST_P2P_TRANSPORT", "websocket")
 # Bytes a node counts per message on top of the payload (getpeerinfo's
 # bytes*_per_msg): the v1 header, or p2p-v2's length and id.
-P2P_MSG_OVERHEAD = 4 + 1 if P2P_TRANSPORT == "websocket" else 24
+P2P_MSG_OVERHEAD = 8 + 1 if P2P_TRANSPORT == "websocket" else MESSAGE_HEADER_SIZE
 
 
 def p2p_msg_overhead(msgtype):
@@ -111,7 +115,7 @@ def p2p_msg_overhead(msgtype):
 
     if P2P_TRANSPORT != "websocket" or msgtype in P2P_V2_IDS:
         return P2P_MSG_OVERHEAD
-    return 4 + 2 + len(msgtype)
+    return 8 + 2 + len(msgtype)
 
 
 # The minimum P2P version that this test framework supports
@@ -361,18 +365,20 @@ class P2PConnection(asyncio.Protocol):
                         "magic bytes mismatch: "
                         f"{self.magic_bytes!r} != {self.recvbuf!r}"
                     )
-                if len(self.recvbuf) < 4 + 12 + 4 + 4:
+                # Magic (4), message type (12), payload length (8, 64-bit
+                # so that it frames a block of any size), checksum (4).
+                if len(self.recvbuf) < MESSAGE_HEADER_SIZE:
                     return None
                 msgtype = self.recvbuf[4 : 4 + 12].split(b"\x00", 1)[0]
-                msglen = struct.unpack("<i", self.recvbuf[4 + 12 : 4 + 12 + 4])[0]
-                checksum = self.recvbuf[4 + 12 + 4 : 4 + 12 + 4 + 4]
-                if len(self.recvbuf) < 4 + 12 + 4 + 4 + msglen:
+                msglen = struct.unpack("<Q", self.recvbuf[4 + 12 : 4 + 12 + 8])[0]
+                checksum = self.recvbuf[4 + 12 + 8 : MESSAGE_HEADER_SIZE]
+                if len(self.recvbuf) < MESSAGE_HEADER_SIZE + msglen:
                     return None
-                msg = self.recvbuf[4 + 12 + 4 + 4 : 4 + 12 + 4 + 4 + msglen]
+                msg = self.recvbuf[MESSAGE_HEADER_SIZE : MESSAGE_HEADER_SIZE + msglen]
                 h = sha256(sha256(msg))
                 if checksum != h[:4]:
                     raise ValueError(f"got bad checksum {repr(self.recvbuf)}")
-                self.recvbuf = self.recvbuf[4 + 12 + 4 + 4 + msglen :]
+                self.recvbuf = self.recvbuf[MESSAGE_HEADER_SIZE + msglen :]
                 if msgtype not in MESSAGEMAP:
                     raise ValueError(
                         f"Received unknown msgtype from {self.dstaddr}:{self.dstport}:"
@@ -442,7 +448,7 @@ class P2PConnection(asyncio.Protocol):
         tmsg = self.magic_bytes
         tmsg += msgtype
         tmsg += b"\x00" * (12 - len(msgtype))
-        tmsg += len(data).to_bytes(4, "little")
+        tmsg += len(data).to_bytes(8, "little")
         th = sha256(data)
         h = sha256(th)
         tmsg += h[:4]

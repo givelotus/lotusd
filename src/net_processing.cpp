@@ -4691,7 +4691,7 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
                      __func__, pfrom.GetId());
             return;
         }
-        // A block the u32 message length cannot frame is not served whole,
+        // A block the message length cannot frame is not served whole,
         // and its compact form cannot be completed by blocktxn: say so
         // rather than send a truncated length.
         if (!CanFrameBlock(pindex->nSize) && !inv.IsMsgSealedHeader()) {

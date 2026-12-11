@@ -314,10 +314,10 @@ BOOST_AUTO_TEST_CASE(roundtrip_all_modes_and_sizes) {
 
 #ifdef MSG_MORE
 namespace {
-/** A p2p-v2 message as CConnman writes it: [LE32 length][id][payload] */
+/** A p2p-v2 message as CConnman writes it: [LE64 length][id][payload] */
 std::vector<uint8_t> V2Local(uint8_t id, const std::vector<uint8_t> &payload) {
-    std::vector<uint8_t> out(4);
-    WriteLE32(out.data(), uint32_t(1 + payload.size()));
+    std::vector<uint8_t> out(8);
+    WriteLE64(out.data(), uint64_t{1 + payload.size()});
     out.push_back(id);
     out.insert(out.end(), payload.begin(), payload.end());
     return out;
@@ -367,11 +367,11 @@ BOOST_AUTO_TEST_CASE(p2p_v2_compression_flag) {
     const auto result{client.Decode(wire, plain, reply)};
     BOOST_REQUIRE(!result.error);
     BOOST_CHECK_EQUAL(result.consumed, wire.size());
-    std::vector<uint8_t> expected(4);
-    WriteLE32(expected.data(), small.size());
+    std::vector<uint8_t> expected(8);
+    WriteLE64(expected.data(), small.size());
     expected.insert(expected.end(), small.begin(), small.end());
-    expected.resize(expected.size() + 4);
-    WriteLE32(expected.data() + expected.size() - 4, large.size());
+    expected.resize(expected.size() + 8);
+    WriteLE64(expected.data() + expected.size() - 8, large.size());
     expected.insert(expected.end(), large.begin(), large.end());
     BOOST_CHECK(plain == expected);
 
@@ -772,8 +772,8 @@ BOOST_AUTO_TEST_CASE(independent_frames_preserve_stream_history) {
     std::vector<uint8_t> expected;
     for (const auto *p : {&small, &large, &small}) {
         const auto begin = expected.size();
-        expected.resize(begin + 4);
-        WriteLE32(expected.data() + begin, p->size());
+        expected.resize(begin + 8);
+        WriteLE64(expected.data() + begin, p->size());
         expected.insert(expected.end(), p->begin(), p->end());
     }
     BOOST_CHECK(plain == expected);
@@ -783,7 +783,7 @@ BOOST_AUTO_TEST_CASE(independent_frames_preserve_stream_history) {
     std::vector<uint8_t> independent;
     encoder.EncodeMessage(large, independent);
     BOOST_REQUIRE(!alone.Decode(independent, plain, reply).error);
-    BOOST_CHECK_EQUAL(plain.size(), large.size() + 4);
+    BOOST_CHECK_EQUAL(plain.size(), large.size() + 8);
 }
 
 BOOST_AUTO_TEST_CASE(independent_thresholds_and_control) {
@@ -1010,9 +1010,9 @@ BOOST_AUTO_TEST_CASE(native_compression_follows_plain_message_budget) {
     std::vector<uint8_t> wire, plain, reply;
     client.EncodeMessage(payload, wire);
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
-    BOOST_REQUIRE_EQUAL(plain.size(), payload.size() + 4);
-    BOOST_CHECK_EQUAL(ReadLE32(plain.data()), payload.size());
-    BOOST_CHECK(std::equal(payload.begin(), payload.end(), plain.begin() + 4));
+    BOOST_REQUIRE_EQUAL(plain.size(), payload.size() + 8);
+    BOOST_CHECK_EQUAL(ReadLE64(plain.data()), payload.size());
+    BOOST_CHECK(std::equal(payload.begin(), payload.end(), plain.begin() + 8));
 
     outstanding.reset();
     WebSocketCodec raw_server{Role::SERVER, C::P2P_V2, TestBudget()};
@@ -1031,7 +1031,7 @@ BOOST_AUTO_TEST_CASE(native_compression_follows_plain_message_budget) {
     const auto result{small_server.Decode(wire, plain, reply)};
     BOOST_REQUIRE(result.error);
     BOOST_CHECK(result.error->find("decompressed message too large") != std::string::npos);
-    BOOST_CHECK_LE(plain.size(), limit + 4);
+    BOOST_CHECK_LE(plain.size(), limit + 8);
 }
 
 BOOST_AUTO_TEST_CASE(incompressible_stream_wire_overhead_is_allowed) {
@@ -1552,7 +1552,8 @@ BOOST_AUTO_TEST_CASE(independent_frames_follow_unusual_send_patterns) {
         const auto bytes{block.Bytes()};
         size_t off{0};
         for (const size_t piece :
-             {size_t(24), size_t(100000), bytes.size() - 100024}) {
+             {CMessageHeader::HEADER_SIZE, size_t(100000),
+              bytes.size() - 100000 - CMessageHeader::HEADER_SIZE}) {
             BOOST_REQUIRE_EQUAL(p.server->Send(bytes.data() + off, piece, 0),
                                 ssize_t(piece));
             off += piece;
@@ -1615,8 +1616,8 @@ BOOST_AUTO_TEST_CASE(independent_compression_follows_configured_message_budget) 
     client.EncodeMessage(large, wire);
     BOOST_REQUIRE_EQUAL(wire[0] & 0x70, 0x20);
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
-    BOOST_CHECK_EQUAL(plain.size(), large.size() + 4);
-    BOOST_CHECK(std::equal(large.begin(), large.end(), plain.begin() + 4));
+    BOOST_CHECK_EQUAL(plain.size(), large.size() + 8);
+    BOOST_CHECK(std::equal(large.begin(), large.end(), plain.begin() + 8));
 
     outstanding.reset();
     const uint64_t limit{TestBudget()->MessageLimit()};
@@ -1626,15 +1627,15 @@ BOOST_AUTO_TEST_CASE(independent_compression_follows_configured_message_budget) 
     client.EncodeMessage(random, wire);
     BOOST_CHECK_GT(wire.size(), random.size());
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
-    BOOST_CHECK_EQUAL(plain.size(), random.size() + 4);
-    BOOST_CHECK(std::equal(random.begin(), random.end(), plain.begin() + 4));
+    BOOST_CHECK_EQUAL(plain.size(), random.size() + 8);
+    BOOST_CHECK(std::equal(random.begin(), random.end(), plain.begin() + 8));
 
     wire.clear(); plain.clear(); reply.clear();
     client.EncodeMessage(std::vector<uint8_t>(limit + 1, 0x00), wire);
     const auto result = server.Decode(wire, plain, reply);
     BOOST_REQUIRE(result.error);
     BOOST_CHECK(result.error->find("content size") != std::string::npos);
-    BOOST_CHECK_LE(plain.size(), 4U);
+    BOOST_CHECK_LE(plain.size(), WebSocketCodec::V2_LENGTH_SIZE);
 }
 
 BOOST_AUTO_TEST_CASE(independent_cache_bounds_allocated_capacity) {

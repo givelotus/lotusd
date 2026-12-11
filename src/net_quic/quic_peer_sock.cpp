@@ -23,8 +23,10 @@ uint64_t quic_frame::MaxFrameLength() {
 }
 
 uint64_t quic_frame::MaxFrameLength(uint64_t message_limit) {
-    return std::min<uint64_t>(P2PZstdMaxWireSize(message_limit) + 1,
-                              std::numeric_limits<uint32_t>::max());
+    // The body and the flags byte; saturating, since the limit may be the
+    // largest 64-bit value.
+    const uint64_t body{P2PZstdMaxWireSize(message_limit)};
+    return body == std::numeric_limits<uint64_t>::max() ? body : body + 1;
 }
 
 namespace {
@@ -77,8 +79,8 @@ std::vector<uint8_t> RebuildMessage(Span<const uint8_t> original_header,
     std::vector<uint8_t> msg(original_header.begin(),
                              original_header.begin() +
                                  CMessageHeader::HEADER_SIZE);
-    WriteLE32(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET,
-              static_cast<uint32_t>(payload.size()));
+    WriteLE64(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET,
+              uint64_t{payload.size()});
     const uint256 hash{Hash(payload)};
     std::memcpy(msg.data() + CMessageHeader::CHECKSUM_OFFSET, hash.begin(),
                 CMessageHeader::CHECKSUM_SIZE);
@@ -114,11 +116,12 @@ std::vector<uint8_t> StreamFramer::Encode(StreamClass cls,
         flags = quic_frame::FLAG_STREAM;
         Session(m_tx, cls).CompressFrame(msg, frame);
     }
-    if (frame.size() - 4 > quic_frame::MaxFrameLength()) {
+    constexpr size_t LENGTH{quic_frame::LENGTH_SIZE};
+    if (frame.size() - LENGTH > quic_frame::MaxFrameLength()) {
         throw std::length_error("P2P frame length is not representable");
     }
-    WriteLE32(frame.data(), static_cast<uint32_t>(frame.size() - 4));
-    frame[4] = flags;
+    WriteLE64(frame.data(), uint64_t{frame.size() - LENGTH});
+    frame[LENGTH] = flags;
     return frame;
 }
 
@@ -226,10 +229,12 @@ bool FrameReassembler::Feed(Span<const uint8_t> data, std::vector<Frame> &out,
     const uint64_t unsolicited{quic_frame::MaxFrameLength(
         MAX_PROTOCOL_MESSAGE_LENGTH + CMessageHeader::HEADER_SIZE)};
     m_buf.insert(m_buf.end(), data.begin(), data.end());
+    constexpr size_t LENGTH{quic_frame::LENGTH_SIZE};
+    constexpr size_t HEADER{quic_frame::HEADER_SIZE};
     size_t pos{0};
     bool ok{true};
-    while (m_buf.size() - pos >= 4) {
-        const uint32_t len{ReadLE32(m_buf.data() + pos)};
+    while (m_buf.size() - pos >= LENGTH) {
+        const uint64_t len{ReadLE64(m_buf.data() + pos)};
         // The frame at the start of the buffer was admitted when its length
         // arrived; any other is admitted now.
         if (pos != 0 || m_pending_len == 0) {
@@ -244,28 +249,31 @@ bool FrameReassembler::Feed(Span<const uint8_t> data, std::vector<Frame> &out,
                 budget->LargeMessageStarted();
             }
         }
-        if (m_buf.size() - pos - 4 < len) {
+        if (m_buf.size() - pos - LENGTH < len) {
             break;
         }
         Frame f;
-        f.flags = m_buf[pos + 4];
+        f.flags = m_buf[pos + LENGTH];
         f.message_limit = m_pending_message_limit;
         f.large = m_pending_large;
         m_pending_len = 0;
-        if (pos == 0 && m_buf.size() == 4 + size_t{len}) {
+        // The frame is in the buffer, so its length fits a size_t.
+        const size_t frame_size{LENGTH + size_t(len)};
+        if (pos == 0 && m_buf.size() == frame_size) {
             // Transfer a completed large frame instead of keeping a second
             // full-sized buffer in each of the five reassemblers.
-            m_buf.erase(m_buf.begin(), m_buf.begin() + 5);
+            m_buf.erase(m_buf.begin(), m_buf.begin() + HEADER);
             f.body = std::move(m_buf);
             m_buf.clear();
-            f.wire_size = 4 + size_t{len};
+            f.wire_size = frame_size;
             out.push_back(std::move(f));
             return true;
         }
-        f.body.assign(m_buf.begin() + pos + 5, m_buf.begin() + pos + 4 + len);
-        f.wire_size = 4 + size_t{len};
+        f.body.assign(m_buf.begin() + pos + HEADER,
+                      m_buf.begin() + pos + frame_size);
+        f.wire_size = frame_size;
         out.push_back(std::move(f));
-        pos += 4 + size_t{len};
+        pos += frame_size;
     }
     if (pos > 0 && m_buf.capacity() > 64 * 1024 &&
         m_buf.size() - pos < 64 * 1024) {
@@ -493,10 +501,17 @@ ssize_t QuicPeerSock::Send(const void *data, size_t len, int) const {
     bool queued{false};
     try {
         while (m_assembling.size() >= CMessageHeader::HEADER_SIZE) {
-            const uint32_t payload_len{ReadLE32(
+            const uint64_t payload_len{ReadLE64(
                 m_assembling.data() + CMessageHeader::MESSAGE_SIZE_OFFSET)};
+            // The sum below must not wrap.
+            if (payload_len > std::numeric_limits<size_t>::max() -
+                                  CMessageHeader::HEADER_SIZE) {
+                m_failed = true;
+                errno = EMSGSIZE;
+                return -1;
+            }
             const size_t total{CMessageHeader::HEADER_SIZE +
-                               size_t{payload_len}};
+                               size_t(payload_len)};
             if (total > GetP2PMessageFramingLimit()) {
                 m_failed = true;
                 errno = EMSGSIZE;
@@ -538,7 +553,7 @@ bool QuicPeerSock::FillLocked() const {
                                       m_channel->ReceiveBudget()
                                           ->MessageLimit())) ||
             msg.size() < CMessageHeader::HEADER_SIZE ||
-            ReadLE32(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET) !=
+            ReadLE64(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET) !=
                 msg.size() - CMessageHeader::HEADER_SIZE) {
             m_failed = true;
             return false;

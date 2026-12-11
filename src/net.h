@@ -368,9 +368,9 @@ public:
     //! time of message receipt
     NodeClock::time_point m_time{NodeClock::epoch};
     //! size of the payload
-    uint32_t m_message_size{0};
+    uint64_t m_message_size{0};
     //! used wire size of the message (including header/checksum)
-    uint32_t m_raw_message_size{0};
+    uint64_t m_raw_message_size{0};
     std::string m_type;
 
     CNetMessage(DataStream &&recv_in) : m_recv(std::move(recv_in)) {}
@@ -385,19 +385,25 @@ public:
 };
 
 /**
- * Largest payload a solicited reply may have: what the u32 message length
- * can frame with its envelope. Large-block transfer design §6.3 and §8: only
- * a reply to a request may exceed MAX_PROTOCOL_MESSAGE_LENGTH.
+ * Largest payload a solicited reply may have: what the 64-bit message
+ * length can frame with its envelope. Large-block transfer design §6.3 and
+ * §8: only a reply to a request may exceed MAX_PROTOCOL_MESSAGE_LENGTH.
+ *
+ * Every transport frames a message with a 64-bit length (the message
+ * header, the p2p-v2 length prefix, WebSocket frames, the WebTransport
+ * frame), so this is no limit in practice: a reply about a block is bounded
+ * by the size its header declares, which the block size rule bounds.
  */
 static constexpr uint64_t MAX_SOLICITED_PAYLOAD_LENGTH{
-    std::numeric_limits<uint32_t>::max() - CMessageHeader::HEADER_SIZE};
+    std::numeric_limits<uint64_t>::max() - CMessageHeader::HEADER_SIZE};
 
 /**
  * Whether a block whose header commits to this size can be sent at all: a
- * block message is framed by the u32 message length. No peer can send a
- * larger one (an honest peer answers a request for it with notfound), so
- * this node never asks for it, deciding from the header alone (large-block
- * transfer design §8).
+ * block message is framed by the 64-bit message length, so only a size
+ * within a header's length of 2^64 cannot. No peer can send such a block
+ * (an honest peer answers a request for it with notfound), so this node
+ * never asks for it, deciding from the header alone (large-block transfer
+ * design §8).
  */
 constexpr bool CanFrameBlock(uint64_t committed_size) {
     return committed_size <= MAX_SOLICITED_PAYLOAD_LENGTH;
@@ -454,12 +460,12 @@ uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins);
 /**
  * Largest blockundo reply for a block whose header commits to this size,
  * when its body is not at hand: a spent coin per input, each input at least
- * MIN_SPENDING_INPUT_BYTES. Only the u32 frame caps it.
+ * MIN_SPENDING_INPUT_BYTES. Only the frame caps it.
  */
 uint64_t MaxBlockUndoReplyBytes(uint64_t block_size);
 /**
  * Whether the undo of a block whose inputs spend this many earlier coins can
- * be sent at all: even its smallest encoding must fit the u32 message
+ * be sent at all: even its smallest encoding must fit the 64-bit message
  * length. Like CanFrameBlock, the requester decides from the block alone and
  * does not ask for it, and the server answers notfound (MSG_BLOCK_UNDO) for an
  * undo that does not fit, which the requester takes as an ordinary miss;
@@ -686,8 +692,9 @@ static constexpr size_t SOCKET_RECEIVE_CHUNK{0x10000};
 /**
  * Size to grow a receive buffer to before copying `incoming` more bytes of a
  * `message_size`-byte message of which `received` have arrived: a socket
- * read (SOCKET_RECEIVE_CHUNK) ahead, never past the message. 64-bit, as a
- * solicited message may be close to 2^32 bytes.
+ * read (SOCKET_RECEIVE_CHUNK) ahead, never past the message. Nothing is
+ * reserved by the length a header declares. 64-bit, as a message's length
+ * is.
  */
 uint64_t NextReceiveBufferSize(uint64_t message_size, uint64_t received,
                                uint64_t incoming);
@@ -731,7 +738,7 @@ private:
     // Received message data.
     DataStream vRecv{};
     uint32_t nHdrPos;
-    uint32_t nDataPos;
+    uint64_t nDataPos;
 
     const uint256 &GetMessageHash() const;
     int readHeader(const Config &config, Span<const uint8_t> msg_bytes);
@@ -740,7 +747,7 @@ private:
     void Reset() {
         vRecv.clear();
         hdrbuf.clear();
-        hdrbuf.resize(24);
+        hdrbuf.resize(CMessageHeader::HEADER_SIZE);
         in_data = false;
         nHdrPos = 0;
         nDataPos = 0;
@@ -800,7 +807,7 @@ public:
 
 /**
  * Lotus v2 P2P over WebSocket ("p2p-v2"). Between CConnman and the
- * WebSocketSock each message is [4-byte LE length][id][payload], where id is
+ * WebSocketSock each message is [8-byte LE length][id][payload], where id is
  * a 1-byte message id or 0, a 1-byte name length and the name (see
  * GetP2PV2MessageId). There is no network magic and no checksum: TLS (or Tor)
  * protects the bytes, the WebSocket frames them, and no payload is hashed.
@@ -829,11 +836,13 @@ private:
     //! decoder reads this node's own output (tests): framing bounds it.
     SolicitedReplies *const m_solicited;
     State m_state{State::LENGTH};
+    //! Size of the length prefix.
+    static constexpr size_t LENGTH_SIZE{8};
     //! Bytes read of the current field
-    uint32_t m_pos{0};
-    uint8_t m_length_bytes[4]{};
+    uint64_t m_pos{0};
+    uint8_t m_length_bytes[LENGTH_SIZE]{};
     //! Length of the message (id and payload)
-    uint32_t m_length{0};
+    uint64_t m_length{0};
     //! Bytes of it consumed by the id (1, or 2 + the name)
     uint32_t m_id_size{0};
     std::string m_type;

@@ -30,14 +30,15 @@ static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = 2 * 1024 * 1024;
  * Message header.
  * (4) message start.
  * (12) message type.
- * (4) size.
+ * (8) size of the payload, little-endian. It is 64-bit so that the header
+ *     can frame any block the block size rule allows, which has no ceiling.
  * (4) checksum.
  */
 class CMessageHeader {
 public:
     static constexpr size_t MESSAGE_START_SIZE = 4;
     static constexpr size_t MESSAGE_TYPE_SIZE = 12;
-    static constexpr size_t MESSAGE_SIZE_SIZE = 4;
+    static constexpr size_t MESSAGE_SIZE_SIZE = 8;
     static constexpr size_t CHECKSUM_SIZE = 4;
     static constexpr size_t MESSAGE_SIZE_OFFSET =
         MESSAGE_START_SIZE + MESSAGE_TYPE_SIZE;
@@ -57,7 +58,7 @@ public:
      * in a run-time assertion error.
      */
     CMessageHeader(const MessageMagic &pchMessageStartIn, const char *msg_type,
-                   unsigned int nMessageSizeIn);
+                   uint64_t nMessageSizeIn);
 
     std::string GetMessageType() const;
     bool IsMessageTypeValid() const;
@@ -69,7 +70,7 @@ public:
 
     MessageMagic pchMessageStart;
     std::array<char, MESSAGE_TYPE_SIZE> m_msg_type;
-    uint32_t nMessageSize;
+    uint64_t nMessageSize;
     uint8_t pchChecksum[CHECKSUM_SIZE];
 };
 

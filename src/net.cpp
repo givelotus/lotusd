@@ -961,7 +961,10 @@ int V1TransportDeserializer::readHeader(const Config &config,
 
 uint64_t NextReceiveBufferSize(uint64_t message_size, uint64_t received,
                                uint64_t incoming) {
-    return std::min(message_size, received + incoming + SOCKET_RECEIVE_CHUNK);
+    // received <= message_size, so neither sum wraps, however large the
+    // message is.
+    return received + std::min(message_size - received,
+                               incoming + SOCKET_RECEIVE_CHUNK);
 }
 
 int V1TransportDeserializer::readData(Span<const uint8_t> msg_bytes) {
@@ -1054,14 +1057,15 @@ int P2PV2TransportDeserializer::Read(const Config &config,
     while (!msg_bytes.empty() && m_state != State::DONE) {
         switch (m_state) {
             case State::LENGTH: {
-                const size_t n{std::min<size_t>(4 - m_pos, msg_bytes.size())};
+                const size_t n{std::min<size_t>(LENGTH_SIZE - m_pos,
+                                                msg_bytes.size())};
                 std::memcpy(m_length_bytes + m_pos, msg_bytes.data(), n);
                 msg_bytes = msg_bytes.subspan(n);
                 m_pos += n;
-                if (m_pos < 4) {
+                if (m_pos < LENGTH_SIZE) {
                     break;
                 }
-                m_length = ReadLE32(m_length_bytes);
+                m_length = ReadLE64(m_length_bytes);
                 m_pos = 0;
                 if (m_length == 0) {
                     LogDebug(BCLog::NET, "p2p-v2: empty message, peer=%d\n",
@@ -1127,7 +1131,7 @@ int P2PV2TransportDeserializer::Read(const Config &config,
                     Reset();
                     return -1;
                 }
-                const uint32_t size{m_length - m_id_size};
+                const uint64_t size{m_length - m_id_size};
                 if (m_pos == 0) {
                     // Size check once the type is known, as for v1 headers.
                     if (!AdmitsMessage(m_solicited, m_type, size)) {
@@ -1139,10 +1143,10 @@ int P2PV2TransportDeserializer::Read(const Config &config,
                         return -1;
                     }
                 }
-                const size_t n{
-                    std::min<size_t>(size - m_pos, msg_bytes.size())};
+                const size_t n{size_t(
+                    std::min<uint64_t>(size - m_pos, msg_bytes.size()))};
                 if (m_payload.size() < m_pos + n) {
-                    // Allocate up to 256 KiB ahead, never past the message.
+                    // Allocate a socket read ahead, never past the message.
                     m_payload.resize(NextReceiveBufferSize(size, m_pos, n));
                 }
                 std::memcpy(m_payload.data() + m_pos, msg_bytes.data(), n);
@@ -1176,7 +1180,7 @@ P2PV2TransportDeserializer::GetMessage(NodeClock::time_point time,
     msg.m_type = std::move(m_type);
     msg.m_time = time;
     msg.m_message_size = m_length - m_id_size;
-    msg.m_raw_message_size = m_length + 4;
+    msg.m_raw_message_size = m_length + LENGTH_SIZE;
     // Harvest entropy from the timing of messages, as v1 does with checksums.
     RandAddEvent(uint32_t(time.time_since_epoch().count()));
     Reset();
@@ -1188,10 +1192,10 @@ void P2PV2TransportSerializer::prepareForTransport(
     std::vector<uint8_t> &header) const {
     const auto id{GetP2PV2MessageId(msg.m_type)};
     const size_t id_size{id ? 1 : 2 + msg.m_type.size()};
-    const uint32_t length{uint32_t(id_size + msg.PayloadSize())};
-    header.reserve(4 + id_size);
-    header.resize(4);
-    WriteLE32(header.data(), length);
+    const uint64_t length{uint64_t{id_size} + msg.PayloadSize()};
+    header.reserve(8 + id_size);
+    header.resize(8);
+    WriteLE64(header.data(), length);
     if (id) {
         header.push_back(*id);
     } else {
@@ -1557,8 +1561,8 @@ bool CConnman::ClassifyP2PPortNode(CNode &node,
 }
 
 uint64_t GetP2PMessageFramingLimit() {
-    // The legacy envelope is larger than p2p-v2's id/name envelope. The
-    // native length prefix is uint32_t; never frame an unrepresentable body.
+    // The legacy envelope is larger than p2p-v2's id/name envelope. Every
+    // length prefix is 64-bit: this is the largest value one holds.
     return MAX_SOLICITED_PAYLOAD_LENGTH + CMessageHeader::HEADER_SIZE;
 }
 
@@ -1632,11 +1636,11 @@ static_assert(MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER ==
 } // namespace
 
 uint64_t MaxBlockReplyBytes(uint64_t block_size) {
-    if (block_size >= MAX_SOLICITED_PAYLOAD_LENGTH) {
+    // Saturating: the sum must not wrap.
+    if (block_size >= MAX_SOLICITED_PAYLOAD_LENGTH - BLOCK_REPLY_ENVELOPE) {
         return MAX_SOLICITED_PAYLOAD_LENGTH;
     }
-    return std::min(block_size + BLOCK_REPLY_ENVELOPE,
-                    MAX_SOLICITED_PAYLOAD_LENGTH);
+    return block_size + BLOCK_REPLY_ENVELOPE;
 }
 
 uint64_t MaxUtxoShardReplyBytes() {
@@ -1656,11 +1660,10 @@ uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins) {
         HASH_BYTES + MONETARY_STATE_BYTES + MAX_COMPACT_SIZE_BYTES +
         MAX_COMPACT_SIZE_BYTES +
         SweptCoinsBytes(lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK)};
-    if (spent_coins > MAX_SOLICITED_PAYLOAD_LENGTH / CoinsBytes(1)) {
+    if (spent_coins > (MAX_SOLICITED_PAYLOAD_LENGTH - fixed) / CoinsBytes(1)) {
         return MAX_SOLICITED_PAYLOAD_LENGTH;
     }
-    return std::min(fixed + CoinsBytes(spent_coins),
-                    MAX_SOLICITED_PAYLOAD_LENGTH);
+    return fixed + CoinsBytes(spent_coins);
 }
 
 bool CanFrameBlockUndo(uint64_t prior_spent_coins) {
@@ -5004,7 +5007,7 @@ bool CConnman::NodeFullyConnected(const CNode *pnode) {
 
 void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg) {
     const size_t nMessageSize = msg.PayloadSize();
-    // The u32 message length cannot frame a larger payload; never send a
+    // The message length cannot frame a larger payload; never send a
     // truncated one. Callers answer notfound for such a block.
     if (nMessageSize > MAX_SOLICITED_PAYLOAD_LENGTH) {
         LogEvent(BCLog::NET, "peer_message_unframeable",
@@ -5146,8 +5149,8 @@ void CaptureMessageToFile(const CAddress &addr, const std::string &msg_type,
          ++i) {
         f << uint8_t{'\0'};
     }
-    uint32_t size = data.size();
-    ser_writedata32(f, size);
+    // 64-bit, as a message's length is.
+    ser_writedata64(f, uint64_t{data.size()});
     f << data;
 }
 

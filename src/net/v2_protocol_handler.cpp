@@ -792,7 +792,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         return;
     }
 
-    // No peer can send a block the u32 frame cannot carry: do not ask.
+    // No peer can send a block the frame cannot carry: do not ask.
     if (!CanFrameBlock(sealed.header.GetSize())) {
         node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
         LOCK(m_mutex);
