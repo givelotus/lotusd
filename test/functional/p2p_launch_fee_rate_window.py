@@ -17,7 +17,9 @@ rise at a new tip. Three default nodes:
 - a payment made below the step stays when the tip moves up across it;
 - a transaction paying exactly the accepted (lowest) rate is admitted and
   relayed while the published rate is higher, and the published rate follows
-  once the window has passed the step.
+  once the window has passed the step;
+- a transaction paying far more than the required fee is refused by
+  testmempoolaccept whether it is tested alone or with another.
 """
 
 import re
@@ -150,6 +152,16 @@ class LaunchFeeRateWindowTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), step + WINDOW - 1)
         assert_equal(self.rates(node), (7999, 7999))
         assert_equal(self.rates(far), (7999, 7999))
+
+        self.log.info("The fee cap is the same for one transaction and for several")
+        costly = []
+        for _ in range(2):
+            utxo = op_true.get_utxo()
+            costly.append(build(1000 * required))
+        for txs in ([costly[0]], costly):
+            verdict = node.testmempoolaccept(txs)[0]
+            assert_equal(verdict["allowed"], False)
+            assert_equal(verdict["reject-reason"], "max-fee-exceeded")
 
 
 if __name__ == "__main__":
