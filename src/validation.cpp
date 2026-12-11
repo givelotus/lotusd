@@ -4866,6 +4866,10 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
         error = "Failed to persist authenticated pivot state";
         return false;
     }
+    // The marker also names the pivot block. A node that finds the marker
+    // and not the block's header in its block index cannot start, so the
+    // headers received so far go to disk first.
+    m_blockman.WriteBlockIndexDB();
     uint256 marker_root;
     std::copy(root.begin(), root.end(), marker_root.begin());
     CoinsDB().InstallFastSyncSnapshot(pivot_hash, marker_root, installed);
