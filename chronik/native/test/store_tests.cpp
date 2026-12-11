@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <chrono>
 #include <map>
 #include <random>
@@ -715,6 +716,20 @@ BOOST_AUTO_TEST_CASE(sha256_helper) {
 }
 
 #if CHRONIK_NATIVE_HAVE_MDBX
+BOOST_AUTO_TEST_CASE(mdbx_rejects_truncated_data_file) {
+    TempDir dir("mdbx-truncated");
+    std::filesystem::create_directories(dir.path);
+    const auto data_path = dir.path / "mdbx.dat";
+    std::ofstream(data_path) << "truncated";
+    BOOST_CHECK_EXCEPTION(
+        OpenMdbxStore(dir.path, kTestTables, Opts(), ChronikIndexProfile()),
+        ChronikError, [](const ChronikError &err) {
+            return std::string_view(err.what()).starts_with(
+                "Truncated MDBX data file");
+        });
+    BOOST_CHECK_EQUAL(std::filesystem::file_size(data_path), 9U);
+}
+
 BOOST_AUTO_TEST_CASE(mdbx_env_matches_rust) {
     // chronik-db/src/db.rs Db::open_with_cfs and test_mdbx_durability_policy
     TempDir dir("mdbxenv");
