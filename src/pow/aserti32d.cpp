@@ -42,9 +42,8 @@ GetNextASERTWorkRequired(const CBlockIndex *pindexPrev,
 
     const arith_uint256 powLimit = UintToArith256(params.powLimit);
 
-    // Special difficulty rule for testnet
-    // If the new block's timestamp is more than 2* 10 minutes then allow
-    // mining of a min-difficulty block.
+    // Regtest only: a block stamped more than two target spacings after its
+    // parent may use the minimum difficulty.
     if (params.fPowAllowMinDifficultyBlocks &&
         (pblock->GetBlockTime() >
          pindexPrev->GetBlockTime() + 2 * params.nPowTargetSpacing)) {
