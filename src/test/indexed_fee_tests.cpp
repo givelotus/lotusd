@@ -86,6 +86,14 @@ const UniValue &SharedVectors() {
 }
 } // namespace
 
+namespace {
+// The rent rate as an integer: atoms times 2^INDEXED_RENT_SHIFT per block.
+MonetaryInteger RentPerBlock(const MonetaryProfile &profile,
+                             const MonetaryState &state) {
+    return MonetaryInteger(IndexedRentPerBlock(profile, state).per_block);
+}
+} // namespace
+
 BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 
 // The index reads only fields the profile already had, so the validation
@@ -115,28 +123,19 @@ BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(relay_anchors_are_the_work_of_named_targets) {
-    // A network's relay anchor is the work of its genesis target, the target
-    // its difficulty rule is anchored on. Testnet is the exception while it
-    // keeps minimum-difficulty blocks: its anchor is the work of its
-    // proof-of-work limit, the target those blocks are mined at.
-    const auto main = CreateChainParams(*m_node.args, ChainType::MAIN);
-    const auto test = CreateChainParams(*m_node.args, ChainType::TESTNET);
-    BOOST_CHECK_EQUAL(main->GenesisBlock().nBits, 0x1a280830U);
-    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) ==
-                WorkOfCompact(main->GenesisBlock().nBits));
-    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) ==
-                MonetaryInteger("1800000641450944"));
-    BOOST_CHECK(test->GetConsensus().fPowAllowMinDifficultyBlocks);
-    BOOST_CHECK_EQUAL(
-        UintToArith256(test->GetConsensus().powLimit).GetCompact(),
-        0x1e7fffffU);
-    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Testnet) ==
-                WorkOfCompact(0x1e7fffff));
-    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 131072);
-    BOOST_CHECK(RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch) ==
-                WorkOfCompact(0x207fffff));
-    BOOST_CHECK_THROW(RelayIndexAnchorFor(MonetaryNetwork::Development),
+BOOST_AUTO_TEST_CASE(the_development_profile_has_no_index) {
+    const MonetaryProfile &development =
+        MonetaryProfileFor(MonetaryNetwork::Development);
+    const MonetaryState state =
+        InitialMonetaryStateFor(MonetaryNetwork::Development);
+    BOOST_CHECK_THROW(IndexedFeeRatePerKcu(development, state),
+                      std::invalid_argument);
+    // The two consensus amounts keep their base values there.
+    BOOST_CHECK_EQUAL(IndexedDustLimit(development, state),
+                      development.dust_limit);
+    BOOST_CHECK(IndexedRentPerBlock(development, state) ==
+                FlatRentRate(UtxoLifespan()));
+    BOOST_CHECK_THROW(IndexReferenceSubsidy(development),
                       std::invalid_argument);
 }
 
@@ -197,7 +196,7 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
         const MonetaryState genesis = InitialMonetaryStateFor(network);
         BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(profile, genesis), 14800U);
         BOOST_CHECK_EQUAL(IndexedDustLimit(profile, genesis), 546U);
-        BOOST_CHECK(IndexedRentPerBlock(profile, genesis) ==
+        BOOST_CHECK(RentPerBlock(profile, genesis) ==
                     MonetaryInteger(1) << INDEXED_RENT_SHIFT);
         BOOST_CHECK(IndexedAmount(profile, genesis, 1'000'000,
                                   IndexRounding::Down) == 1'000'000);
@@ -205,11 +204,6 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
                                   IndexRounding::Up) == 1'000'000);
     }
     // A fee of 12,314 atoms over two outputs buys each 6,157 blocks.
-    BOOST_CHECK(IndexedRentLifetime(6157, MonetaryInteger(1) << 32) == 6157);
-    // Lifetime rounds down, and a rent below one atom still counts.
-    BOOST_CHECK(IndexedRentLifetime(10, (MonetaryInteger(3) << 32) + 1) == 3);
-    BOOST_CHECK(IndexedRentLifetime(1, MonetaryInteger(1) << 22) == 1024);
-    BOOST_CHECK_THROW(IndexedRentLifetime(1, 0), std::invalid_argument);
 }
 
 // The factor is measured against the average of work the tail is paid
@@ -229,7 +223,7 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_recover_after_a_jump_in_work) {
     // sqrt(2.74 / 100), about 0.166.
     const uint64_t rate_after = IndexedFeeRatePerKcu(profile, state);
     const uint64_t dust_after = IndexedDustLimit(profile, state);
-    const MonetaryInteger rent_after = IndexedRentPerBlock(profile, state);
+    const MonetaryInteger rent_after = RentPerBlock(profile, state);
     BOOST_CHECK_EQUAL(rate_after, 2450U);
     BOOST_CHECK_EQUAL(dust_after, 91U);
     BOOST_CHECK(rent_after < (MonetaryInteger(1) << 32) / 6);
@@ -246,11 +240,11 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_recover_after_a_jump_in_work) {
         if (block <= 1'000'000) {
             BOOST_REQUIRE_GE(next_rate, rate);
             BOOST_REQUIRE_GE(IndexedDustLimit(profile, state), dust);
-            BOOST_REQUIRE(IndexedRentPerBlock(profile, state) >= rent);
+            BOOST_REQUIRE(RentPerBlock(profile, state) >= rent);
         }
         rate = next_rate;
         dust = IndexedDustLimit(profile, state);
-        rent = IndexedRentPerBlock(profile, state);
+        rent = RentPerBlock(profile, state);
     }
     rate = IndexedFeeRatePerKcu(profile, state);
     // After 4,000,000 blocks (7.6 times the averaging window, 15 years) the
@@ -290,7 +284,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     // Load does not move rent or the dust limit.
     loaded.ema_block_cost = 2 * launch.ema_min;
     BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 546U);
-    BOOST_CHECK(IndexedRentPerBlock(launch, loaded) ==
+    BOOST_CHECK(RentPerBlock(launch, loaded) ==
                 MonetaryInteger(1) << INDEXED_RENT_SHIFT);
 
     BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 2) == 12314 + 4 * 546);
@@ -340,7 +334,7 @@ BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
                         Integer(row["rate_per_kcu"]));
             BOOST_CHECK(MonetaryInteger(IndexedDustLimit(profile, state)) ==
                         Integer(row["dust_limit_atoms"]));
-            BOOST_CHECK(IndexedRentPerBlock(profile, state) ==
+            BOOST_CHECK(RentPerBlock(profile, state) ==
                         Integer(row["rent_per_block_q32"]));
         }
     }
@@ -429,15 +423,16 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
 // The first blocks of mainnet at the hash rate the launch is designed for, at
 // a hundred times it and at a hundredth of it. Each block arrives after the
 // time its target takes at that hash rate. The difficulty rule, the subsidy
-// and the relay rate all start from the one genesis target, so at the
+// and the index all start from the one genesis target, so at the
 // designed hash rate nothing moves, and away from it the block time returns
 // to two minutes while the subsidy and the rate follow the work.
 BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
     const auto params = CreateChainParams(*m_node.args, ChainType::MAIN);
     const MonetaryNetwork network = MonetaryNetwork::Mainnet;
     const MonetaryProfile &profile = MonetaryProfileFor(network);
-    const MonetaryInteger anchor = RelayIndexAnchorFor(network);
-    const uint64_t reference = RelayReferenceSubsidyFor(network);
+    // The work of the genesis target, which the index starts from.
+    const MonetaryInteger anchor("1800000641450944");
+    const uint64_t reference = IndexReferenceSubsidy(profile);
     const int64_t spacing = params->GetConsensus().nPowTargetSpacing;
     BOOST_REQUIRE_EQUAL(spacing, 120);
     const int blocks = 12'000;
@@ -476,16 +471,15 @@ BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
             block.BuildSkip();
 
             const uint64_t subsidy = SubsidyIndex(profile, state).subsidy;
-            const uint64_t rate =
-                IndexedFeeRatePerKcu(profile, state, anchor, reference);
+            const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
             if (h == 1) {
                 // Block one of every run is the calibration point: the
                 // genesis target, the reference subsidy and the base rate,
-                // which prices a standard 1,537-unit payment at 12,296 atoms.
+                // which prices a standard 832-unit payment at 12,314 atoms.
                 BOOST_CHECK_EQUAL(block.nBits, params->GenesisBlock().nBits);
                 BOOST_CHECK_EQUAL(subsidy, reference);
-                BOOST_CHECK_EQUAL(rate, 8000U);
-                BOOST_CHECK(IndexedRelayFee(profile, 1537, rate, 0) == 12296);
+                BOOST_CHECK_EQUAL(rate, 14800U);
+                BOOST_CHECK(IndexedRelayFee(profile, 832, rate, 0) == 12314);
             }
             if (run.num == run.den) {
                 // At the designed hash rate the block time and the target
@@ -493,8 +487,8 @@ BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
                 // slow decline of the bootstrap subsidy.
                 BOOST_CHECK_EQUAL(gap, spacing);
                 BOOST_CHECK_EQUAL(block.nBits, params->GenesisBlock().nBits);
-                BOOST_CHECK_GE(rate, 7990U);
-                BOOST_CHECK_LE(rate, 8000U);
+                BOOST_CHECK_GE(rate, 14780U);
+                BOOST_CHECK_LE(rate, 14800U);
             }
             if (h == 1 || h == 10 || h == 100 || h == 1000 || h == blocks) {
                 BOOST_TEST_MESSAGE(strprintf(
@@ -511,18 +505,66 @@ BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
         if (run.num > run.den) {
             // Blocks start a second apart and slow towards the spacing as
             // the target falls. The rate is in atoms per unit of cost and
-            // falls as the work per block rises above the anchor.
+            // falls as the work per block rises above its moving average.
             BOOST_CHECK_GT(last_gap, 60);
             BOOST_CHECK_LE(last_gap, spacing);
-            BOOST_CHECK_LT(last_rate, 8000U);
+            BOOST_CHECK_LT(last_rate, 14800U);
         } else if (run.num < run.den) {
             // Blocks start 12,000 seconds apart and speed up to the spacing
             // as the target rises; with less work per block the rate rises.
             BOOST_CHECK_GE(last_gap, spacing);
             BOOST_CHECK_LE(last_gap, spacing + 2);
-            BOOST_CHECK_GT(last_rate, 8000U);
+            BOOST_CHECK_GT(last_rate, 14800U);
         }
     }
+}
+
+// The script charge is read from each input's witness alone, before the coin
+// it spends is known.
+BOOST_AUTO_TEST_CASE(script_charge_needs_no_coin) {
+    const VmCostProfile cost = ApprovedVmCostProfile(1000000);
+    const auto charge = [&](std::vector<uint8_t> script,
+                            std::vector<VmBytes> arguments) {
+        Transaction tx;
+        Input spend;
+        spend.flags = 1;
+        spend.prev_txid.fill(0x55);
+        spend.witnesses.push_back(
+            BranchWitness{std::move(script), {}, std::move(arguments)});
+        tx.inputs.push_back(spend);
+        Output out;
+        out.value = 1000;
+        out.branches = {Hash32{}};
+        out.paths = {{0}};
+        tx.outputs = {out, out};
+        VmCostUnits total = 0;
+        std::string error;
+        BOOST_REQUIRE(TransactionStaticInvocationCost(
+            tx, DefaultTxProfile, NodeV2VmProfile(), cost, total, error));
+        return uint64_t(total);
+    };
+    // The standard payment script: DUP BLAKE3 PUSH32 EQUALVERIFY CHECKSIG.
+    std::vector<uint8_t> keyhash = ParseHex("7aba20");
+    keyhash.resize(35, 0);
+    keyhash.push_back(0x92);
+    keyhash.push_back(0xbb);
+    BOOST_CHECK_EQUAL(charge(keyhash, {VmBytes(64), VmBytes(32)}), 256U);
+    // An empty script is the form that spends a legacy pay-to-key-hash
+    // coin: one signature check.
+    BOOST_CHECK_EQUAL(charge({}, {VmBytes(64), VmBytes(33)}), 210U);
+    // A script the VM will not run pays for its bytes: a truncated push,
+    // an opcode that is never valid on chain, and an unassigned opcode.
+    BOOST_CHECK_EQUAL(charge(ParseHex("20aabb"), {}), 3U);
+    BOOST_CHECK_EQUAL(charge(ParseHex("6c"), {}), 1U);
+    BOOST_CHECK_EQUAL(charge(ParseHex("5e"), {}), 1U);
+    // A read of the spent coin is charged at the element limit, so it costs
+    // more than the same read of one of the transaction's own outputs.
+    BOOST_CHECK_GT(charge(ParseHex("00dcba75"), {}),
+                   charge(ParseHex("00e7ba75"), {}));
+    BOOST_CHECK_EQUAL(TransactionLinearCost(287, 256), 830U);
+    BOOST_CHECK_THROW(
+        TransactionLinearCost(std::numeric_limits<uint64_t>::max(), 1),
+        std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

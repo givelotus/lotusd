@@ -2389,7 +2389,7 @@ void MerklixOverlayManager::ReanchorExistingTxs(
 
     // A coin's expiry is bought at the rent rate of the block that creates
     // it, which is now the block after this tip.
-    const RentRate rent = CoinRentRate(base_mon_state);
+    const RentRate rent = IndexedRentPerBlock(base_mon_state);
     const bool same_or_unset_tip =
         (speculative_layer_.GetParentBlockId() == tip_block_id ||
          speculative_layer_.GetParentBlockId() == Hash{});
