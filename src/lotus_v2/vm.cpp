@@ -1215,6 +1215,8 @@ namespace {
         size_t steps = 0;
         VmCostUnits executed_cost = 0;
         bool tracking_step = false;
+        // The signature algorithm CHECKDATASIG ran with, which sets its price.
+        std::optional<Int> step_selector;
         std::vector<size_t> step_operands;
         std::vector<size_t> step_results;
 
@@ -1362,6 +1364,16 @@ namespace {
                 Tick();
                 const auto &ins = code[i];
                 const VmOpcode op = ins.op;
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+                if (vm_size_probe) {
+                    VmSizeProbe::Actual seen{i, uint16_t(op), {}, {}};
+                    for (const auto &item : stack)
+                        seen.main.push_back(item.size());
+                    for (const auto &item : alternate)
+                        seen.alt.push_back(item.size());
+                    vm_size_probe->actual.push_back(std::move(seen));
+                }
+#endif
                 if (op == 0x61 || op == 0x62) {
                     VmBytes cond_bytes = Pop();
                     const std::array<size_t, 1> cond_op{cond_bytes.size()};
@@ -1403,6 +1415,7 @@ namespace {
                 }
                 step_operands.clear();
                 step_results.clear();
+                step_selector.reset();
                 tracking_step = true;
                 if (op >= 1 && op <= 0x4c) {
                     Push(ins.data);
@@ -1937,6 +1950,7 @@ namespace {
                         const auto signature = Pop();
                         if (algorithm < 0 || algorithm > 3)
                             throw VmFailure("CHECKDATASIG algorithm");
+                        step_selector = algorithm;
                         if (message.size() != 32)
                             throw VmFailure("CHECKDATASIG message width");
                         if (simulation && simulation->AssumeSignatures() &&
@@ -2719,7 +2733,7 @@ namespace {
                 }
                 tracking_step = false;
                 Charge(OpCost(op, step_operands, step_results, cost_profile,
-                              false));
+                              false, step_selector));
             }
             return 0;
         }
@@ -2939,13 +2953,6 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
                     field_maxima_[op] = maximum;
                 }
             }
-            // INPUTWITNESSARG (df) can return any witness argument.
-            size_t max_argument = 0;
-            for (const Input &input : tx_.inputs)
-                for (const BranchWitness &witness : input.witnesses)
-                    for (const VmBytes &argument : witness.arguments)
-                        max_argument = std::max(max_argument, argument.size());
-            field_maxima_[0xdf] = max_argument;
         } catch (const VmFailure &failure) {
             error = failure.what();
             return failure.status == VmStatus::Unsupported
