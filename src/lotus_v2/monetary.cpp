@@ -161,9 +161,10 @@ constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
 // Mainnet: the genesis target 0x1a280830.
 constexpr MonetaryProfile kMainnetMonetaryProfile =
     LaunchMonetaryProfile(1'800'000'641'450'944ULL);
-// Testnet: the same rules at its own genesis target, 0x1d00ffff.
+// Testnet: the same rules at its own genesis target, 0x1d050000,
+// which three processor cores meet about every two minutes.
 constexpr MonetaryProfile kTestnetMonetaryProfile =
-    LaunchMonetaryProfile(4'295'032'833ULL);
+    LaunchMonetaryProfile(858'993'459ULL);
 
 // Tests only: the same rules at regtest's genesis target, 0x207fffff.
 constexpr MonetaryProfile kRegtestLaunchMonetaryProfile =
