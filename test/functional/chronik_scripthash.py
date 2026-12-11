@@ -13,19 +13,21 @@ from test_framework.address import (
 from test_framework.blocktools import (
     GENESIS_CB_PK,
     GENESIS_CB_SCRIPT_PUBKEY,
-    GENESIS_CB_TXID,
     create_block,
 )
-from test_framework.chronik.test_data import GENESIS_NATIVE_OUTPUT
 from test_framework.hash import hex_be_sha256
-from test_framework.messages import XEC, CTransaction, FromHex, ToHex
+from test_framework.messages import CTransaction, FromHex, ToHex
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_CHECKSIG, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet, MiniWalletMode
 
-GENESIS_CB_SCRIPTHASH = hex_be_sha256(GENESIS_NATIVE_OUTPUT)
+# The regtest genesis coinbase pays nothing, so no script has it in its
+# history. The first block's coinbase pays this script and stands in for it:
+# one script with exactly one confirmed transaction.
+STAND_IN_SCRIPT = bytes.fromhex("76a914" + 20 * "5a" + "88ac")
+STAND_IN_SCRIPTHASH = hex_be_sha256(STAND_IN_SCRIPT)
 LEGACY_GENESIS_CB_SCRIPTHASH = hex_be_sha256(GENESIS_CB_SCRIPT_PUBKEY)
 SCRIPTHASH_P2SH_OP_TRUE_HEX = hex_be_sha256(P2SH_OP_TRUE)
 
@@ -85,7 +87,6 @@ class ChronikScriptHashTest(BitcoinTestFramework):
 
     def test_valid_requests(self):
         from test_framework.chronik.client import pb
-        from test_framework.chronik.test_data import genesis_cb_tx
 
         # Unknown scripthash yields an empty history
         valid_payload = 32 * "ff"
@@ -110,40 +111,47 @@ class ChronikScriptHashTest(BitcoinTestFramework):
             pb.TxHistoryPage(),
         )
 
+        stand_in_block = self.generatetodescriptor(
+            self.node, 1, f"raw({STAND_IN_SCRIPT.hex()})"
+        )[0]
+        stand_in_txid = self.node.getblock(stand_in_block)["tx"][0]
+        stand_in_tx = self.chronik.tx(stand_in_txid).ok()
+        assert_equal(stand_in_tx.outputs[0].output_script, STAND_IN_SCRIPT)
         expected_cb_history = pb.TxHistoryPage(
-            txs=[genesis_cb_tx()], num_pages=1, num_txs=1
+            txs=[stand_in_tx], num_pages=1, num_txs=1
         )
         assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH)
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH)
             .confirmed_txs()
             .ok(),
             expected_cb_history,
         )
         assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH).history().ok(),
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH).history().ok(),
             expected_cb_history,
         )
         assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH).utxos().ok(),
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH).utxos().ok(),
             pb.ScriptUtxos(
-                script=GENESIS_NATIVE_OUTPUT,
+                script=STAND_IN_SCRIPT,
                 utxos=[
                     pb.ScriptUtxo(
                         outpoint=pb.OutPoint(
-                            txid=bytes.fromhex(GENESIS_CB_TXID)[::-1],
+                            txid=bytes.fromhex(stand_in_txid)[::-1],
                             out_idx=0,
                         ),
-                        block_height=0,
+                        block_height=1,
                         is_coinbase=True,
-                        sats=5000 * XEC,
+                        sats=stand_in_tx.outputs[0].sats,
                         is_final=False,
+                        is_legacy=True,
                     )
                 ],
             ),
         )
-        # No txs in mempool for the genesis pubkey
+        # No txs in mempool for the stand-in script
         assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH)
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH)
             .unconfirmed_txs()
             .ok(),
             pb.TxHistoryPage(num_pages=0, num_txs=0),
@@ -499,14 +507,14 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         ):
             self.restart_node(0, ["-chronik", "-chronikscripthashindex=0"])
         assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH)
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH)
             .confirmed_txs()
             .err(400)
             .msg,
             "400: Script hash index disabled",
         )
         assert_equal(
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH)
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH)
             .utxos()
             .err(400)
             .msg,
@@ -516,10 +524,8 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         self.log.info("Restarting with chronikscripthashindex=1 restores the index")
         self.restart_node(0, ["-chronik", "-chronikscripthashindex=1"])
         assert_equal(
-            self.chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
-            .confirmed_txs()
-            .ok(),
-            self.chronik.script("scripthash", GENESIS_CB_SCRIPTHASH)
+            self.chronik.script("p2pkh", 20 * "5a").confirmed_txs().ok(),
+            self.chronik.script("scripthash", STAND_IN_SCRIPTHASH)
             .confirmed_txs()
             .ok(),
         )
