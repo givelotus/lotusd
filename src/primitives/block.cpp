@@ -680,8 +680,9 @@ Amount V2TransactionFee(const CTransaction &tx,
 std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
                                             uint64_t nHeight,
                                             uint64_t nParentMtp,
-                                            const Amount fee) {
-    const lotus::v2::CoinTerms terms = CoinTermsOf(tx, nHeight, fee);
+                                            const Amount fee,
+                                            const lotus::v2::RentRate &rent) {
+    const lotus::v2::CoinTerms terms = CoinTermsOf(tx, nHeight, fee, rent);
     lotus::v2::Hash txid{};
     std::memcpy(txid.data(), tx.GetId().begin(), 32);
     std::vector<lotus::v2::Coin> coins;
@@ -826,6 +827,7 @@ struct V2TransactionEffects {
 
 V2TransactionEffects V2EffectsOf(const CTransaction &tx, uint64_t nHeight,
                                  uint64_t nParentMtp,
+                                 const lotus::v2::RentRate &rent,
                                  const V2OutputFinder &find_spent) {
     V2TransactionEffects effects;
     effects.linear_cost = LinearCostOrStandIn(tx, find_spent);
@@ -842,7 +844,7 @@ V2TransactionEffects V2EffectsOf(const CTransaction &tx, uint64_t nHeight,
         }
     }
     effects.created = V2CreatedCoins(tx, nHeight, nParentMtp,
-                                     V2TransactionFee(tx, find_spent));
+                                     V2TransactionFee(tx, find_spent), rent);
     return effects;
 }
 
@@ -1215,7 +1217,8 @@ bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
         return std::nullopt;
     };
     const V2TransactionEffects effects = V2EffectsOf(
-        *ptx, overlay.GetHeight(), overlay.GetParentMtp(), find_spent);
+        *ptx, overlay.GetHeight(), overlay.GetParentMtp(),
+        lotus::v2::CoinRentRate(overlay.GetBaseMonetaryState()), find_spent);
     return overlay.AddTransaction(tx_id, tx_hash, effects.linear_cost,
                                   effects.spent, effects.created, fee_sats,
                                   sigchecks, ptx, OverlayPayloadBytes(ptx));
@@ -1276,6 +1279,8 @@ size_t AddTransactionsToOverlayBatch(
         return std::nullopt;
     };
 
+    const lotus::v2::RentRate rent =
+        lotus::v2::CoinRentRate(overlay.GetBaseMonetaryState());
     auto extract_range = [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             const auto &[ptx, fee_sats, sigchecks] = txs[i];
@@ -1286,7 +1291,7 @@ size_t AddTransactionsToOverlayBatch(
             std::memcpy(e.tx_id.data(), ptx->GetId().begin(), 32);
             std::memcpy(e.tx_hash.data(), ptx->GetHash().begin(), 32);
             V2TransactionEffects effects =
-                V2EffectsOf(*ptx, nHeight, nParentMtp, find_spent);
+                V2EffectsOf(*ptx, nHeight, nParentMtp, rent, find_spent);
             e.linear_cost = effects.linear_cost;
             e.spent_outpoints = std::move(effects.spent);
             e.created_coins = std::move(effects.created);
@@ -1461,9 +1466,10 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     };
     std::vector<uint64_t> linear_costs;
     linear_costs.reserve(non_coinbase_txs.size());
+    const lotus::v2::RentRate rent = lotus::v2::CoinRentRate(base.mon_state);
     for (const auto &ptx : non_coinbase_txs) {
         V2TransactionEffects effects =
-            V2EffectsOf(*ptx, nHeight, nParentMtp, find_spent);
+            V2EffectsOf(*ptx, nHeight, nParentMtp, rent, find_spent);
         linear_costs.push_back(effects.linear_cost);
         for (const lotus::v2::Outpoint &op : effects.spent) {
             block_spent.insert(op);
@@ -1527,7 +1533,8 @@ V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
     if (coinbase_tx != nullptr) {
         for (lotus::v2::Coin &coin :
              V2CreatedCoins(*coinbase_tx, base.height, base.parent_mtp,
-                            Amount::zero())) {
+                            Amount::zero(),
+                            lotus::v2::CoinRentRate(base.mon_state))) {
             SmtInsert(state.utxo_root, coin);
             state.inserted_coins.push_back(std::move(coin));
         }
@@ -1651,6 +1658,16 @@ void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
     if (!CacheV2BlockStateLocked(lock, blockHash, std::move(*state)))
         throw V2StateCacheError("Unable to persist evicted V2 state");
     g_latest_v2_circulating_supply = supply;
+}
+
+lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
+                                    uint64_t nParentHeight) {
+    lotus::v2::MonetaryState parent{};
+    if (!GetV2CommittedMonetaryState(parentHash, nParentHeight, parent)) {
+        throw std::runtime_error(
+            "monetary state to price coin lifespan is unavailable");
+    }
+    return lotus::v2::CoinRentRate(parent);
 }
 
 bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,

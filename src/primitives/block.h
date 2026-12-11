@@ -464,7 +464,8 @@ Amount V2TransactionFee(const CTransaction &tx,
 std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
                                             uint64_t nHeight,
                                             uint64_t nParentMtp,
-                                            const Amount fee);
+                                            const Amount fee,
+                                            const lotus::v2::RentRate &rent);
 /** The outputs `tx` spends, found with `find`, for V2TransactionLinearCost. */
 lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
                                                const V2OutputFinder &find);
@@ -481,6 +482,14 @@ bool V2IssuanceGovernsCoinbase();
  */
 bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
                                  lotus::v2::MonetaryState &monetary_out);
+/**
+ * The price of coin lifespan in the block built on the block with this hash
+ * at this height (lotus::v2::CoinRentRate of the monetary state that block
+ * committed). Throws std::runtime_error when this node does not hold that
+ * state.
+ */
+lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
+                                    uint64_t nParentHeight);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>

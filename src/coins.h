@@ -71,11 +71,6 @@ public:
         nFeePerOutput = fee_per_output;
     }
 
-    uint64_t GetLifespanBlocks() const {
-        return lotus::v2::ComputeUtxoLifespanBlocks(IsCoinBase(),
-                                                    nFeePerOutput);
-    }
-
     uint64_t GetExpirationHeight() const {
         if (nExpirationHeight != 0) {
             return nExpirationHeight;
@@ -638,9 +633,10 @@ private:
 //! queried to determine whether an addition is an overwrite.
 // TODO: pass in a boolean to limit these possible overwrites to known
 // (pre-BIP34) cases.
+//! The coins start with the terms of a transaction that paid no fee; the
+//! caller that knows the fee sets what it bought (UpdateCoinFeeLifespan).
 void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
-              bool check = false,
-              const Amount fee = Amount::zero());
+              bool check = false);
 
 //! Utility function to find any unspent output with a given txid.
 //! This function can be quite expensive because in the event of a transaction
