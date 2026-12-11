@@ -9,6 +9,7 @@
 #include <feerate.h>
 
 #include <cstdint>
+#include <optional>
 
 class ArgsManager;
 class Config;
@@ -18,6 +19,8 @@ namespace node {
 /** Check for block limits when adding transactions */
 class BlockFitter {
     // Configuration parameters for the block size
+    //! -blockmaxsize, if the operator gave one.
+    std::optional<uint64_t> m_configured_max_generated_block_size;
     uint64_t nMaxGeneratedBlockSize;
     uint64_t nMaxGeneratedBlockSigChecks;
     uint64_t nMaxGeneratedBlockScriptCost;
@@ -37,13 +40,26 @@ public:
 
     struct Options {
         Options();
-        uint64_t nExcessiveBlockSize;
-        uint64_t nMaxGeneratedBlockSize;
+        //! The consensus block size limit of the block being built. The
+        //! assembler sets the real one for the block's parent
+        //! (setBlockSizeLimit); this is where a fitter starts.
+        uint64_t nBlockSizeLimit;
+        //! The largest block to build (-blockmaxsize). Unset: build up to
+        //! the block size limit.
+        std::optional<uint64_t> nMaxGeneratedBlockSize;
         CFeeRate blockMinFeeRate{Amount::zero()};
     };
 
     BlockFitter(const Options &options);
+    /** The operator's options, starting from the chain's floor. */
     BlockFitter(const Config &config);
+
+    /**
+     * Build for a block whose consensus size limit is this (the block size
+     * rule, BlockManager::NextBlockSizeLimit). The block built is as large
+     * as the limit allows unless -blockmaxsize asks for less.
+     */
+    void setBlockSizeLimit(uint64_t block_size_limit);
 
     uint64_t getMaxGeneratedBlockSize() const { return nMaxGeneratedBlockSize; }
 
