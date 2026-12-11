@@ -31,14 +31,27 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
 }
 
 /**
- * The nonces that give the testnet and regtest genesis blocks their proof of
- * work. They are the only genesis constants: each block and its id follow
- * from CreateGenesisBlock and the network's parameters, and everything that
- * names a genesis block reads it from the chain parameters. A change to
- * anything a genesis block commits to needs new nonces; the unit test
- * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
- * it fail until they are set.
+ * The nonces that give the genesis blocks their proof of work. They are the
+ * only genesis constants: each block and its id follow from
+ * CreateGenesisBlock and the network's parameters, and everything that names
+ * a genesis block reads it from the chain parameters. A change to anything a
+ * genesis block commits to needs new nonces; the unit test
+ * lotus_v2_genesis_tests/find_genesis_nonces finds testnet's and regtest's,
+ * and the tests beside it fail until they are set.
+ *
+ * Mainnet's genesis block is named by its id, set here with its nonce. The
+ * nonce is the best one found by the launch deadline, the one that gives the
+ * lowest id, and the id need not meet the block's own target: nothing checks
+ * a genesis block's proof of work. Its target still sets block 1's difficulty
+ * and the work anchor.
+ *
+ * UNSET: mainnet's nonce and id, chosen last, once everything else the block
+ * commits to is final. lotus_v2_genesis_tests/mainnet_genesis_work prints
+ * what a grinder needs and the id a nonce gives. Mainnet does not start until
+ * the block built with the nonce has the id.
  */
+static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
+static constexpr const char *MAINNET_GENESIS_ID = "";
 static constexpr uint64_t TESTNET_GENESIS_NONCE = 872125839;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
@@ -242,15 +255,17 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            // UNSET: mainnet's genesis is not final. Its target is the one
-            // the issuance constants are calibrated for, but its time and
-            // nonce are not chosen and it has no proof of work.
-            m_unset_launch_constants.push_back(
-                "the genesis block's time and nonce");
+            // 2026-12-21T20:50:00Z, the December solstice.
             genesis = CreateGenesisBlock("In the beginning was the Logos",
-                                         /*nTime=*/1797886200, /*nNonce=*/0,
+                                         /*nTime=*/1797886200,
+                                         MAINNET_GENESIS_NONCE,
                                          /*nBits=*/0x1a280830);
             consensus.hashGenesisBlock = genesis.GetHash();
+            if (consensus.hashGenesisBlock !=
+                BlockHash(uint256S(MAINNET_GENESIS_ID))) {
+                m_unset_launch_constants.push_back(
+                    "the genesis block's nonce and id");
+            }
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
