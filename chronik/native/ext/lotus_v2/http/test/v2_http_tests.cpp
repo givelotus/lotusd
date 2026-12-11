@@ -186,7 +186,7 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
              .has_fee_rate());
     // A rate: both fields, on the wire as field 11 and in Proto3 JSON.
     f.state->fee_rate = []() -> std::optional<RelayFeeRate> {
-        return RelayFeeRate{7190, 115};
+        return RelayFeeRate{7190, 115, 531, "4176193536"};
     };
     const HttpResponse resp = Call(r, "GET", "/status");
     BOOST_REQUIRE_EQUAL(resp.status, 200);
@@ -194,6 +194,17 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
     BOOST_REQUIRE(status.has_fee_rate());
     BOOST_CHECK_EQUAL(status.fee_rate().atoms_per_kcu(), 7190u);
     BOOST_CHECK_EQUAL(status.fee_rate().height(), 115u);
+    // The dust limit and the rent rate of the same tip, fields 14 and 15.
+    BOOST_CHECK_EQUAL(status.dust_limit_atoms(), 531u);
+    BOOST_CHECK_EQUAL(status.rent_atoms_per_block_q32(), "4176193536");
+    BOOST_CHECK_EQUAL(proto::LotusStatusResponse::descriptor()
+                          ->FindFieldByName("dust_limit_atoms")
+                          ->number(),
+                      14);
+    BOOST_CHECK_EQUAL(proto::LotusStatusResponse::descriptor()
+                          ->FindFieldByName("rent_atoms_per_block_q32")
+                          ->number(),
+                      15);
     BOOST_CHECK(status.ready());
     BOOST_CHECK_EQUAL(
         proto::LotusStatusResponse::descriptor()
@@ -213,6 +224,8 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
     const JsonNode jv = Value(jresp);
     BOOST_CHECK_EQUAL(Str(At(jv, "fee_rate", "atoms_per_kcu")), "7190");
     BOOST_CHECK_EQUAL(Str(At(jv, "fee_rate", "height")), "115");
+    BOOST_CHECK_EQUAL(Str(At(jv, "dust_limit_atoms")), "531");
+    BOOST_CHECK_EQUAL(Str(At(jv, "rent_atoms_per_block_q32")), "4176193536");
 }
 
 BOOST_AUTO_TEST_CASE(content_negotiation_protobuf_default_and_proto3_json) {
