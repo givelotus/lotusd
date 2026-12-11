@@ -28,6 +28,11 @@ protocol.
 
 It is uniquely identified by a [`ProofId`](.#ProofId)
 
+Each stake is signed with a compressed public key and names a coin that must be
+locked to that key's native keyhash (type 1) address: a plain native output
+whose single branch is the keyhash leaf of the key. Legacy coins and coins with
+any other lock cannot be staked.
+
 ### DelegationId
 
 A `DelegationId` is a hash (`uint256`) of a [`Delegation`](.#Delegation). It is mainly used when
