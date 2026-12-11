@@ -523,8 +523,20 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                 return std::nullopt;
             }
             return lotus_v2::http::MakeV2HttpState(
-                *service, [this](ByteView data, uint8_t out[32]) {
+                *service,
+                [this](ByteView data, uint8_t out[32]) {
                     m_host.Sha256(data, out);
+                },
+                [this]() -> std::optional<lotus_v2::http::RelayFeeRate> {
+                    const std::optional<IndexedFeeRate> rate =
+                        m_host.GetIndexedFeeRate();
+                    if (!rate) {
+                        return std::nullopt;
+                    }
+                    return lotus_v2::http::RelayFeeRate{
+                        rate->atoms_per_kcu, rate->height,
+                        rate->floor_atoms_per_kcu, rate->dust_limit_atoms,
+                        rate->rent_atoms_per_block_q32};
                 });
         });
 }
