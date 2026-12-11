@@ -127,33 +127,41 @@ private:
  */
 class Bounds {
 public:
-    /** Largest supported block-size limit (hosts pass it in 32 bits). */
-    static constexpr uint64_t MAX_BLOCK_BYTES = UINT32_MAX;
+    /**
+     * Largest supported block-size limit: the largest for which every bound
+     * below fits 64 bits (about 10^16 bytes). The consensus limit has no
+     * ceiling, so the index must not have a lower one than its arithmetic
+     * needs; sizes and positions in the index are 64-bit.
+     */
+    static constexpr uint64_t MAX_BLOCK_BYTES =
+        (UINT64_MAX - STAGING_PER_BLOCK) / STAGING_PER_WIRE_BYTE;
 
     /** Bounds for blocks of at most `max_block_bytes` wire bytes. */
     explicit Bounds(uint64_t max_block_bytes) {
         if (max_block_bytes == 0 || max_block_bytes > MAX_BLOCK_BYTES) {
             ThrowInvalid("block size limit");
         }
-        m_block_bytes = size_t(max_block_bytes);
+        m_block_bytes = max_block_bytes;
     }
     /** Consensus block-size limit in wire bytes. */
-    size_t BlockBytes() const { return m_block_bytes; }
+    uint64_t BlockBytes() const { return m_block_bytes; }
     /** Most transactions a block within the limit can hold. */
-    size_t Transactions() const { return m_block_bytes / MIN_TX_WIRE_BYTES; }
+    uint64_t Transactions() const { return m_block_bytes / MIN_TX_WIRE_BYTES; }
     /** Most created plus consumed outputs such a block can hold. */
-    size_t Changes() const { return m_block_bytes / MIN_LEGACY_OUTPUT_WIRE_BYTES; }
+    uint64_t Changes() const {
+        return m_block_bytes / MIN_LEGACY_OUTPUT_WIRE_BYTES;
+    }
     /**
      * Bound on the staging reserved for one block within the limit, and on
      * its receipt, undo and write batch.
      */
-    size_t BatchBytes() const {
+    uint64_t BatchBytes() const {
         return m_block_bytes * STAGING_PER_WIRE_BYTE + STAGING_PER_BLOCK;
     }
     bool operator==(const Bounds &) const = default;
 
 private:
-    size_t m_block_bytes;
+    uint64_t m_block_bytes;
 };
 
 /** Immutable deployment binding; all bytes are native V2 wire order. */
