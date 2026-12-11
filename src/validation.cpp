@@ -2221,9 +2221,18 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // reorganisation included, and a fee delta does not count toward it.
     try {
         // The price depends on the coins spent. The batch path has them
-        // already; the single-transaction path left them in the view.
+        // already; a transaction whose scripts were verified ahead of
+        // admission (one received from a peer) brought its coins with it;
+        // the single-transaction path left them in the view.
+        const std::vector<Coin> *prepared = nullptr;
+        if (ws.m_resolved_inputs.size() == ws.m_ptx->vin.size()) {
+            prepared = &ws.m_resolved_inputs;
+        } else if (ws.m_precomputed && ws.m_precomputed->native &&
+                   ws.m_precomputed->native->WasReused()) {
+            prepared = &ws.m_precomputed->native->Coins();
+        }
         std::vector<Coin> viewed;
-        if (ws.m_resolved_inputs.size() != ws.m_ptx->vin.size() &&
+        if (prepared == nullptr &&
             lotus::v2::UsesSubsidyIndex(
                 lotus::v2::GetDefaultV2MonetaryProfile())) {
             viewed.resize(ws.m_ptx->vin.size());
@@ -2235,11 +2244,7 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
         }
         const CBlockIndex *tip = m_active_chainstate.m_chain.Tip();
         ws.m_indexed_fee = V2IndexedRelayFee(
-            *ws.m_ptx,
-            ws.m_resolved_inputs.size() == ws.m_ptx->vin.size()
-                ? ws.m_resolved_inputs
-                : viewed,
-            tip);
+            *ws.m_ptx, prepared != nullptr ? *prepared : viewed, tip);
         if (ws.m_indexed_fee && ws.m_base_fees < *ws.m_indexed_fee) {
             return state.Invalid(
                 TxValidationResult::TX_MEMPOOL_POLICY, "indexed-fee-too-low",
