@@ -35,8 +35,7 @@
 #include <unordered_set>
 
 namespace {
-uint64_t LinearCostOrStandIn(const CTransaction &tx,
-                             const V2OutputFinder &find);
+uint64_t LinearCostOrStandIn(const CTransaction &tx);
 lotus::v2::MonetaryInteger EnvelopeCost(uint64_t count);
 // Startup-selected process domain, immutable while node worker threads run.
 lotus::v2::ChainId g_active_v2_chain_id{};
@@ -903,9 +902,8 @@ uint64_t V2StandInLinearCost(const CTransaction &tx) {
 
 namespace {
 std::atomic<V2TransactionCostFn> g_v2_tx_cost_fn{nullptr};
-// Prices by transaction hash. The hash fixes the transaction, its witnesses
-// and, through its outpoints, every output it spends, so a price never
-// changes. Bounded: dropped whole when full, then refilled on demand.
+// Prices by transaction hash. The hash fixes the transaction and its
+// witnesses, which are all a price is read from, so a price never changes. Bounded: dropped whole when full, then refilled on demand.
 std::mutex g_v2_tx_cost_cache_mutex;
 std::map<uint256, uint64_t> g_v2_tx_cost_cache;
 constexpr size_t V2_TX_COST_CACHE_ENTRIES = size_t{1} << 19;
@@ -915,9 +913,7 @@ void SetV2TransactionCostFunction(V2TransactionCostFn fn) {
     g_v2_tx_cost_fn.store(fn);
 }
 
-std::optional<uint64_t>
-V2TransactionLinearCost(const CTransaction &tx,
-                        const lotus::v2::ResolvedCoins &spent) {
+std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
     if (!V2IssuanceGovernsCoinbase()) {
         return V2StandInLinearCost(tx);
     }
@@ -934,7 +930,7 @@ V2TransactionLinearCost(const CTransaction &tx,
         throw std::logic_error(
             "the launch cost schedule is not linked into this program");
     }
-    const std::optional<uint64_t> cost = fn(tx, spent);
+    const std::optional<uint64_t> cost = fn(tx);
     if (cost) {
         std::lock_guard<std::mutex> lock(g_v2_tx_cost_cache_mutex);
         if (g_v2_tx_cost_cache.size() >= V2_TX_COST_CACHE_ENTRIES) {
@@ -966,16 +962,14 @@ lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
 
 namespace {
 // A transaction's cost where the caller builds state from a block or a
-// template. One that cannot be priced is invalid and is rejected where the
-// block or the transaction is validated; the stand-in only keeps the
-// arithmetic here defined for it.
-uint64_t LinearCostOrStandIn(const CTransaction &tx,
-                             const V2OutputFinder &find) {
+// template. One with no price (it is outside the VM's width limits) is
+// invalid and is rejected where the block or the transaction is validated;
+// the stand-in only keeps the arithmetic here defined for it.
+uint64_t LinearCostOrStandIn(const CTransaction &tx) {
     if (!V2IssuanceGovernsCoinbase()) {
         return V2StandInLinearCost(tx);
     }
-    return V2TransactionLinearCost(tx, V2ResolveSpentOutputs(tx, find))
-        .value_or(V2StandInLinearCost(tx));
+    return V2TransactionLinearCost(tx).value_or(V2StandInLinearCost(tx));
 }
 // Header and framing cost of a block of `count` transactions: nothing on a
 // launch profile, the stand-in on the development profile.
