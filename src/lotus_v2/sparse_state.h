@@ -45,9 +45,6 @@ inline constexpr UtxoLifespanParams REGTEST_UTXO_LIFESPAN{1000, 21024000, 1};
 const UtxoLifespanParams &UtxoLifespan() noexcept;
 void SetUtxoLifespan(const UtxoLifespanParams &params);
 
-constexpr size_t MAX_EXPIRY_SWEEPS_PER_BLOCK = 1024;       // Hard cap on expired UTXO sweeps per block
-constexpr uint64_t CLEANING_CREW_BASE_REWARD_ATOMS = 2000; // 2,000 atoms per swept expired UTXO (capped by block fees)
-
 struct Outpoint {
     Hash tx_id{};
     uint32_t index{};
@@ -143,21 +140,6 @@ inline bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
     return block_height >= ComputeUtxoExpirationHeight(coin);
 }
 
-constexpr uint64_t ComputeCleaningCrewBounty(size_t swept_count,
-                                             uint64_t total_block_fees_atoms) {
-    const uint64_t capped_count = std::min<uint64_t>(
-        static_cast<uint64_t>(swept_count), MAX_EXPIRY_SWEEPS_PER_BLOCK);
-    const uint64_t uncapped = capped_count * CLEANING_CREW_BASE_REWARD_ATOMS;
-    return std::min(uncapped, total_block_fees_atoms / 2);
-}
-
-struct ExpirySweepResult {
-    std::vector<Coin> swept_coins;
-    uint64_t swept_count{};
-    uint64_t burned_value_atoms{};
-    uint64_t cleaning_crew_bounty_atoms{};
-};
-
 // Coin output grammar is checked by the P01 Output codec. Burn outputs reject.
 bool EncodeCoin(const Coin &coin, std::vector<uint8_t> &encoded);
 bool DecodeCoinBytes(std::span<const uint8_t> encoded, Coin &coin);
@@ -185,12 +167,6 @@ public:
     bool Insert(const Coin &coin); // Reject duplicate outpoint or occupied key.
     bool Erase(const Outpoint &outpoint);
     const Coin *Find(const Outpoint &outpoint) const;
-    std::vector<Coin> CollectExpiredCoins(
-        uint64_t block_height,
-        size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK) const;
-    ExpirySweepResult SweepExpired(
-        uint64_t block_height, uint64_t total_block_fees_atoms = 0,
-        size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
     Hash Root() const;
     CoinProof Prove(const Outpoint &query) const;
     size_t Size() const { return coins_.size(); }

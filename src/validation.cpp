@@ -495,7 +495,7 @@ lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
     }
     for (size_t i = 0; i < tx.vin.size() && i < spent_coins.size(); ++i) {
         const CTxIn &txin = tx.vin[i];
-        if ((txin.IsLegacy() || txin.nFlags == 1) &&
+        if ((txin.IsLegacy() || txin.nFlags == 1 || txin.IsExpiredSpend()) &&
             !spent_coins[i].IsSpent()) {
             spent[i] = spent_coins[i].GetTxOut().ToV2Output();
         }
@@ -4669,8 +4669,7 @@ V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs,
-    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms) {
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs) {
     V2IssuanceResult result;
     if (!V2IssuanceGovernsCoinbase()) {
         return result;
@@ -4726,8 +4725,7 @@ V2IssuanceResult CheckV2BlockIssuance(
             lotus::v2::AdvanceMonetary(
                 profile, parent, V2WorkFromBits(block.nBits), transactions,
                 claimed, burned, cost.coinbase_bytes,
-                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block,
-                swept_count, swept_atoms);
+                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block);
         result.subsidy = int64_t(transition.subsidy) * SATOSHI;
     } catch (const std::invalid_argument &failure) {
         const std::string why = failure.what();
@@ -5152,17 +5150,6 @@ bool Chainstate::PeelFastSyncBlock(
             return false;
         }
     }
-    for (const auto &coin : undo_msg.expired_swept_coins) {
-        std::vector<uint8_t> encoded_coin;
-        if (current_view.count(coin.outpoint) > 0 ||
-            !lotus::v2::EncodeCoin(coin, encoded_coin) ||
-            coin.output.IsBurn() ||
-            !lotus::v2::IsUtxoExpired(coin, height) ||
-            !parent_utxo.Insert(coin)) {
-            err_out = "Failed to restore expired swept coin";
-            return false;
-        }
-    }
 
     CBlockIndex *parent_index = pindex->pprev;
     const lotus::v2::Header parent_hdr =
@@ -5243,17 +5230,6 @@ bool Chainstate::PeelFastSyncBlock(
                 Coin(CTxOut::FromV2Output(sc.output),
                      static_cast<uint32_t>(sc.creation_height), sc.coinbase,
                      sc.fee_per_output, sc.expiration_height),
-                /*possible_overwrite=*/false);
-        }
-        for (const auto &ec : undo_msg.expired_swept_coins) {
-            const COutPoint outp(TxId(uint256(Span<const uint8_t>(
-                                     ec.outpoint.tx_id.data(), 32))),
-                                 ec.outpoint.index);
-            parent_view.AddCoin(
-                outp,
-                Coin(CTxOut::FromV2Output(ec.output),
-                     static_cast<uint32_t>(ec.creation_height), ec.coinbase,
-                     ec.fee_per_output, ec.expiration_height),
                 /*possible_overwrite=*/false);
         }
         try {
@@ -5341,28 +5317,11 @@ bool Chainstate::PeelFastSyncBlock(
             ++tx_undo_idx;
         }
 
-        auto swept_peeled = parent_view.SweepExpiredCoins(height);
-        blockundo.vexpired.reserve(swept_peeled.size());
-        const size_t swept_count = swept_peeled.size();
-        lotus::v2::MonetaryInteger swept_atoms = 0;
-        for (auto &[op, coin] : swept_peeled) {
-            if ((coin.GetTxOut().nFlags & 0x01) == 0) {
-                swept_atoms += coin.GetTxOut().nValue / SATOSHI;
-            }
-            blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
-        }
-        const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
-            swept_peeled.size(),
-            static_cast<uint64_t>(std::max<int64_t>(0, nFees / SATOSHI)));
-        const Amount cleaningBounty =
-            static_cast<int64_t>(bounty_atoms) * SATOSHI;
-
         const Amount blockReward =
-            nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
-            cleaningBounty;
+            nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
             block, pindex->pprev, &parent_mon_state, issuance_txs,
-            peeled_costs, swept_count, swept_atoms);
+            peeled_costs);
         if (issuance.local_fault || issuance.invalid) {
             err_out = "Issuance rules failed on peeled block: " +
                       issuance.debug;
@@ -5886,6 +5845,11 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                          ptxTo->vin[nIn].prevout.GetTxId().ToString(),
                          ptxTo->vin[nIn].prevout.GetN());
     };
+    // An expired spend runs no script: that the coin's expiry height has
+    // passed is all that authorizes it, and CheckTxInputs has checked that.
+    if (ptxTo->vin[nIn].IsExpiredSpend()) {
+        return std::nullopt;
+    }
     if (ptxTo->vin[nIn].nFlags == 1 || ptxTo->vin[nIn].nFlags == 3) {
         if (ptxTo->vin[nIn].vWitnesses.empty()) {
             return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
@@ -6435,16 +6399,6 @@ DisconnectResult ApplyBlockUndo(CBlockUndo &&blockUndo, const CBlock &block,
         // At this point, all of txundo.vprevout should have been moved out.
     }
 
-    for (size_t i = 0; i < blockUndo.vexpired.size(); ++i) {
-        ExpiredCoinUndo &exp_undo = blockUndo.vexpired[i];
-        DisconnectResult res = UndoCoinSpend(
-            std::move(exp_undo.coin), view, exp_undo.outpoint);
-        if (res == DisconnectResult::FAILED) {
-            return DisconnectResult::FAILED;
-        }
-        fClean = fClean && res != DisconnectResult::UNCLEAN;
-    }
-
     // Second, revert created outputs.
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
@@ -6866,13 +6820,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             if (!enabled || committed) {
                 return;
             }
-            // 0. Restore any expired coins swept before failure.
-            for (const auto &exp : blockundo.vexpired) {
-                if (!exp.coin.IsSpent()) {
-                    view.AddCoin(exp.outpoint, Coin(exp.coin),
-                                 /*possible_overwrite=*/false);
-                }
-            }
             // 1. Restore all inputs spent so far. Copy coins (do not move) so
             // any shared blockundo handed to an async pipeline remains valid.
             for (size_t i = 0; i < spent_tx_count; ++i) {
@@ -7250,29 +7197,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                Ticks<MillisecondsDouble>(m_chainman.time_connect) /
                    m_chainman.num_blocks_total);
 
-    Amount cleaningBounty = Amount::zero();
-    size_t swept_count = 0;
-    lotus::v2::MonetaryInteger swept_atoms = 0;
-    if (state.IsValid()) {
-        auto swept = view.SweepExpiredCoins(
-            static_cast<uint64_t>(std::max(0, pindex->nHeight)));
-        blockundo.vexpired.reserve(swept.size());
-        swept_count = swept.size();
-        for (auto &[op, coin] : swept) {
-            if ((coin.GetTxOut().nFlags & 0x01) == 0) {
-                swept_atoms += coin.GetTxOut().nValue / SATOSHI;
-            }
-            blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
-        }
-        const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
-            swept.size(),
-            static_cast<uint64_t>(std::max<int64_t>(0, nFees / SATOSHI)));
-        cleaningBounty = static_cast<int64_t>(bounty_atoms) * SATOSHI;
-    }
-
     const Amount blockReward =
-        nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
-        cleaningBounty;
+        nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
     if (state.IsValid()) {
         // A profile that pays by the committed monetary state checks the
         // claim and the burn of half the fees against the parent state. It
@@ -7280,8 +7206,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         // the blocks above its pivot in full. The development profile keeps
         // the inherited limit.
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
-            block, pindex->pprev, nullptr, issuance_txs, issuance_costs,
-            swept_count, swept_atoms);
+            block, pindex->pprev, nullptr, issuance_txs, issuance_costs);
         if (issuance.local_fault) {
             return state.Error(issuance.debug);
         }
@@ -11567,12 +11492,6 @@ bool Chainstate::RollforwardBlock(const CBlockIndex *pindex,
             }
         }
     }
-    // Expiration removals belong to the same committed block transition, even
-    // when the block has no ordinary spends. Replaying them is idempotent too.
-    for (const auto &expired : undo.vexpired) {
-        view.SpendCoin(expired.outpoint);
-    }
-
     return true;
 }
 

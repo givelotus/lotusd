@@ -206,7 +206,7 @@ bool CheckOrdinaryLocks(const Transaction &tx, const std::vector<Coin> &spent,
     }
     size_t spent_index = 0;
     for (const Input &input : tx.inputs) {
-        if (input.flags != 1) continue;
+        if (!input.SpendsCoin()) continue;
         const Coin &coin = spent[spent_index++];
         if (coin.creation_height > profile.candidate_height ||
             !AtLeastAfter(profile.candidate_height, coin.creation_height,
@@ -214,8 +214,11 @@ bool CheckOrdinaryLocks(const Transaction &tx, const std::vector<Coin> &spent,
             error = "coinbase maturity or future coin";
             return false;
         }
-        if (IsUtxoExpired(coin, profile.candidate_height)) {
-            error = "bad-txns-input-expired";
+        // Anyone may spend a coin once its expiry height has passed, and
+        // nobody before. Its owner's script spends it at any height.
+        if (input.flags == 4 &&
+            !IsUtxoExpired(coin, profile.candidate_height)) {
+            error = "bad-txns-input-not-expired";
             return false;
         }
         if (input.sequence == UINT32_MAX) continue;
@@ -495,7 +498,7 @@ CandidateCheckResult CheckOrdinaryWithLookup(const Transaction &tx,
                 error = "coinbase is not an ordinary transaction";
                 return CandidateCheckResult::Invalid;
             }
-            if (input.flags != 1) continue;
+            if (!input.SpendsCoin()) continue;
             const Outpoint outpoint{input.prev_txid, input.prev_index};
             if (!seen.insert(outpoint).second) {
                 error = "repeated spend";

@@ -339,6 +339,27 @@ static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
     return true;
 }
 
+/**
+ * The one rule of coin expiry. A coin whose expiry height is E may be spent
+ * by anyone, with an expired-spend input and no script, in a block of height
+ * E or more; an expired-spend input in an earlier block is invalid. Expiry
+ * takes nothing from the coin's owner: a script spend is valid at any height
+ * for as long as the coin is unspent.
+ */
+static bool CheckExpiredSpend(const CTxIn &in, const Coin &coin,
+                              int nSpendHeight, TxValidationState &state) {
+    if (!in.IsExpiredSpend() ||
+        (nSpendHeight >= 0 &&
+         coin.IsExpired(static_cast<uint64_t>(nSpendHeight)))) {
+        return true;
+    }
+    return state.Invalid(
+        TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-input-not-expired",
+        strprintf("expired spend at height %d of a coin that expires at %llu",
+                  nSpendHeight,
+                  static_cast<unsigned long long>(coin.GetExpirationHeight())));
+}
+
 bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
                    const CCoinsViewCache &inputs, int nSpendHeight,
                    Amount &txfee) {
@@ -369,17 +390,8 @@ bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
                           nSpendHeight - coin.GetHeight()));
         }
 
-        // C17a: Reject spending expired UTXOs (spend height >= expiration height)
-        if (nSpendHeight >= 0 &&
-            coin.IsExpired(static_cast<uint64_t>(nSpendHeight))) {
-            return state.Invalid(
-                TxValidationResult::TX_CONSENSUS, "bad-txns-input-expired",
-                strprintf("tried to spend expired coin at height %d (expired at %llu)",
-                          nSpendHeight,
-                          static_cast<unsigned long long>(coin.GetExpirationHeight())));
-        }
-
-        if (!CheckSpentCoin(tx, in, coin, state)) {
+        if (!CheckExpiredSpend(in, coin, nSpendHeight, state) ||
+            !CheckSpentCoin(tx, in, coin, state)) {
             return false;
         }
 
@@ -456,17 +468,8 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
                           nSpendHeight - coin.GetHeight()));
         }
 
-        // C17a: Reject spending expired UTXOs (spend height >= expiration height)
-        if (nSpendHeight >= 0 &&
-            coin.IsExpired(static_cast<uint64_t>(nSpendHeight))) {
-            return state.Invalid(
-                TxValidationResult::TX_CONSENSUS, "bad-txns-input-expired",
-                strprintf("tried to spend expired coin at height %d (expired at %llu)",
-                          nSpendHeight,
-                          static_cast<unsigned long long>(coin.GetExpirationHeight())));
-        }
-
-        if (!CheckSpentCoin(tx, tx.vin[i], coin, state)) {
+        if (!CheckExpiredSpend(tx.vin[i], coin, nSpendHeight, state) ||
+            !CheckSpentCoin(tx, tx.vin[i], coin, state)) {
             return false;
         }
 

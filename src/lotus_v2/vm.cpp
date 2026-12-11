@@ -1220,7 +1220,7 @@ namespace {
         const Output &CoinAt(Int index) const {
             const auto &ctx = Context();
             const size_t i = Index(index, ctx.tx.inputs.size());
-            if (ctx.tx.inputs[i].flags != 1 || !ctx.resolved[i])
+            if (!ctx.tx.inputs[i].SpendsCoin() || !ctx.resolved[i])
                 throw VmFailure("UTXO read at nonspend input");
             return *ctx.resolved[i];
         }
@@ -2804,7 +2804,7 @@ bool ComputeVmAssetTotals(const Transaction &tx, const ResolvedCoins &resolved,
                           VmAssetTotalsMap &totals, std::string &error) {
     totals.clear();
     for (size_t i = 0; i < tx.inputs.size() && i < resolved.size(); ++i) {
-        if (tx.inputs[i].flags != 1 || !resolved[i]) continue;
+        if (!tx.inputs[i].SpendsCoin() || !resolved[i]) continue;
         if (!AddVmAssetTotal(totals, *resolved[i], true, error)) return false;
     }
     for (const Output &output : tx.outputs)

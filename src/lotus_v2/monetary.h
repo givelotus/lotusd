@@ -61,9 +61,6 @@ struct MonetaryTransition {
     MonetaryInteger required_underclaim{};
     MonetaryInteger actual_underclaim{};
     MonetaryInteger spendable_supply_delta{}; // signed mathematical amount
-    size_t expired_swept_count{};
-    MonetaryInteger expired_burned_atoms{};
-    MonetaryInteger cleaning_crew_bounty{};
     MonetaryInteger burned_total{};
 };
 
@@ -245,9 +242,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0);
+    const MonetaryInteger &enforce_block_cost);
 
 // The state a block leaves for its child. It depends only on the parent state,
 // the block's work and its accounting cost, so a node can commit it before the
@@ -264,7 +259,7 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count = 0);
+    const MonetaryInteger &enforce_block_cost);
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const MonetaryInteger &work,
@@ -272,14 +267,11 @@ inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0) {
+    const MonetaryInteger &enforce_block_cost) {
     return AdvanceMonetary(profile, parent, work, transactions,
                            coinbase_native_outputs, coinbase_native_burn,
                            coinbase_bytes, tx_frame_prefix_bytes,
-                           account_block_cost, enforce_block_cost,
-                           expired_swept_count, expired_burned_atoms);
+                           account_block_cost, enforce_block_cost);
 }
 
 } // namespace lotus::v2

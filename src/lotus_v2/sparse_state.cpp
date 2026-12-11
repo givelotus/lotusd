@@ -272,54 +272,6 @@ const Coin *UtxoSet::Find(const Outpoint &outpoint) const {
     return it == coins_.end() ? nullptr : &(*it);
 }
 
-std::vector<Coin> UtxoSet::CollectExpiredCoins(uint64_t block_height,
-                                               size_t max_sweeps) const {
-    if (max_sweeps == 0) return {};
-    struct Candidate {
-        uint64_t expiration_height;
-        Hash key;
-        Coin coin;
-    };
-    std::vector<Candidate> candidates;
-    for (const Coin &coin : coins_) {
-        if (IsUtxoExpired(coin, block_height)) {
-            candidates.push_back(
-                {ComputeUtxoExpirationHeight(coin), OutpointKey(coin.outpoint), coin});
-        }
-    }
-    std::sort(candidates.begin(), candidates.end(),
-              [](const Candidate &a, const Candidate &b) {
-                  if (a.expiration_height != b.expiration_height) {
-                      return a.expiration_height < b.expiration_height;
-                  }
-                  return a.key < b.key;
-              });
-    const size_t count = std::min(candidates.size(), max_sweeps);
-    std::vector<Coin> out;
-    out.reserve(count);
-    for (size_t i = 0; i < count; ++i) {
-        out.push_back(std::move(candidates[i].coin));
-    }
-    return out;
-}
-
-ExpirySweepResult UtxoSet::SweepExpired(uint64_t block_height,
-                                        uint64_t total_block_fees_atoms,
-                                        size_t max_sweeps) {
-    ExpirySweepResult res{};
-    res.swept_coins = CollectExpiredCoins(block_height, max_sweeps);
-    res.swept_count = res.swept_coins.size();
-    for (const Coin &coin : res.swept_coins) {
-        if (!coin.output.HasToken()) {
-            res.burned_value_atoms += coin.output.value;
-        }
-        Erase(coin.outpoint);
-    }
-    res.cleaning_crew_bounty_atoms =
-        ComputeCleaningCrewBounty(res.swept_count, total_block_fees_atoms);
-    return res;
-}
-
 Hash UtxoSet::Root() const { return RootOf(Entries(coins_), 0); }
 
 CoinProof UtxoSet::Prove(const Outpoint &query) const {
