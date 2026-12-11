@@ -57,6 +57,17 @@ std::string ProfileDigestHex(MonetaryNetwork network) {
         HeaderChainProfile{}, ordinary, monetary, BlockCostProfile{1, 1, 1, 1});
     return HexStr(digest);
 }
+// TODO: regenerate the shared vectors in the monorepo with
+// tools/lotus-v2-reference/vectors/gen_fee_vectors.py after the reference
+// takes testnet's new genesis target (0x1d050000, work 858993459) and its
+// relay anchor (the same work, no longer 131072), then copy the file here and
+// delete this function. Until then the testnet rows describe the old testnet:
+// relay_index_anchors.testnet, every rate_vectors[] row and every vectors[]
+// row whose network is "testnet".
+bool StaleTestnetVector(const UniValue &row) {
+    return row["network"].get_str() == "testnet";
+}
+
 MonetaryNetwork NetworkNamed(const std::string &name) {
     if (name == "mainnet") return MonetaryNetwork::Mainnet;
     if (name == "testnet") return MonetaryNetwork::Testnet;
@@ -135,7 +146,7 @@ BOOST_AUTO_TEST_CASE(profile_digests) {
         for (size_t i = 8; i > 0; --i) value = (value << 8) | bytes[i - 1];
         return value;
     };
-    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 4'295'032'833ULL);
+    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 858'993'459ULL);
     BOOST_CHECK_EQUAL(work(MonetaryNetwork::Mainnet), 1'800'000'641'450'944ULL);
     for (const auto network :
          {MonetaryNetwork::Testnet, MonetaryNetwork::Mainnet}) {
@@ -364,6 +375,10 @@ BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
                       DEFAULT_MAX_INDEXED_FEE_MULTIPLE);
     for (size_t i = 0; i < rows.size(); ++i) {
         const UniValue &row = rows[i];
+        networks.insert(row["network"].get_str());
+        if (StaleTestnetVector(row)) {
+            continue;
+        }
         BOOST_TEST_CONTEXT(row["name"].get_str()) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());
@@ -464,6 +479,10 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
     size_t testnet = 0, tokens_seen = 0, loaded = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
         const UniValue &row = rows[i];
+        if (StaleTestnetVector(row)) {
+            ++testnet;
+            continue;
+        }
         BOOST_TEST_CONTEXT(row["name"].get_str()) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());
