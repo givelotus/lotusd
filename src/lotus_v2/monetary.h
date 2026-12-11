@@ -38,6 +38,8 @@ struct MonetaryProfile {
     // the subsidy paid per unit of work, and a block owes no byte charge and
     // no burn floor: its coinbase claims the subsidy plus half of the fees.
     // 0 leaves the profile on the fixed floors (the development profile).
+    // Its value does not price relay: the relay rate is measured against the
+    // network's relay reference subsidy (RelayReferenceSubsidyFor).
     uint64_t index_tail{0};
 };
 
@@ -147,9 +149,8 @@ private:
 };
 
 
-// P05 subsidy index of one block, I = subsidy * W_g / (T_idx * work): the
-// subsidy the block pays per unit of its parent's work, relative to T_idx per
-// W_g. Kept as its two inputs; every use is an exact integer expression.
+// The two inputs of the subsidy index of one block: the subsidy the block
+// pays and its parent's work. Every use is an exact integer expression.
 struct FeeIndex {
     uint64_t subsidy{};     // the block's S = B + T
     MonetaryInteger work{}; // its parent's per-block work, positive u256
@@ -164,38 +165,48 @@ uint64_t BootstrapPayment(const MonetaryProfile &, MonetaryReserve reserve);
 // Index of the block built on parent: the subsidy it pays and parent's work.
 // Throws when parent's cached tail is not the one the profile derives.
 FeeIndex SubsidyIndex(const MonetaryProfile &, const MonetaryState &parent);
-// Height of the MonetaryState that prices the relay byte fee of a transaction
-// meant for block height: max(0, height - coinbase_maturity - 1). It is the
-// index of block max(1, h - COINBASE_MATURITY), computed from the state one
-// block earlier, so a reorg shallower than the maturity leaves the relay fee
-// the same on both branches.
-uint64_t FeeIndexAncestorHeight(uint64_t height, uint64_t coinbase_maturity);
-// floor(value * sqrt(I)), exactly: isqrt(floor(floor(value^2 S W_g / W) / T_idx)).
-MonetaryInteger IndexedLinear(const MonetaryInteger &value, const FeeIndex &,
-                              const MonetaryProfile &);
-// The relay byte fee: the ceiling square root of the same radicand at
-// value = ceil(min_fee_per_kb * bytes / 1000).
-uint64_t IndexedByteFee(uint64_t bytes, const FeeIndex &,
-                        const MonetaryProfile &);
 
 // Relay and wallet fee policy of P05. It is not consensus: no block is invalid
 // for what its transactions paid. A node asks this fee before it accepts or
-// relays a transaction.
-struct FeeQuote {
-    MonetaryInteger x_up{};      // ceil(C_tx * max(E, E_min) / 2^S_linear)
-    MonetaryInteger radicand{};  // floor(floor(X^2 S W_g / W) / T_idx)
-    MonetaryInteger linear{};    // its ceiling square root
-    MonetaryInteger cu_share{};  // 2 * linear
-    uint64_t byte_fee{};         // IndexedByteFee at the lagged index
-    MonetaryInteger token_burn{}; // 2 * DUST_LIMIT * token outputs
-    MonetaryInteger fee{};       // max(byte_fee, token_burn + cu_share)
-};
-// transaction_cost is C_tx. cu_index is the index of the block the
-// transaction is priced for, byte_fee_index the lagged one.
-FeeQuote RecommendedFee(const MonetaryProfile &, uint64_t transaction_cost,
-                        uint64_t ema, const FeeIndex &cu_index,
-                        const FeeIndex &byte_fee_index,
-                        uint64_t serialized_bytes, uint16_t token_outputs);
+// relays a transaction, and publishes the rate it is computed from.
+
+// The relay index of a tip is I = S * A / (S_ref * W): the subsidy the next
+// block pays per unit of the tip's work, relative to a reference subsidy
+// S_ref per anchor work A. It reads 1 at launch conditions. A and S_ref are
+// relay policy, deliberately not fields of MonetaryProfile: block validation,
+// issuance and the validation profile digest never read them, so nodes with
+// different values still agree on every block. The profile's index_tail does
+// not price relay.
+
+// Relay index anchor A of a network: the per-block work the index is measured
+// against. Throws for the development network, which has no subsidy index.
+MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network);
+
+// Relay reference subsidy S_ref of a network: the subsidy of its first block,
+// the first bootstrap payment plus the genesis tail, derived from the
+// network's profile and initial state. 12,413,580.322265 XPI on the launch
+// profiles. Throws for the development network.
+uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network);
+
+// Fee rate, in atoms per 1,000 cost units, for a transaction entering the
+// block built on `tip`:
+//   K    = 2000 * max(E, E_min)
+//   N    = floor(floor(K^2 * S * A / W) / S_ref)
+//   rate = max(1, ceil(ceil_isqrt(N) / 2^S_linear))
+// E is tip.ema_block_cost; S and W are SubsidyIndex(profile, tip), the
+// subsidy of the next block and the tip's own work; A is `anchor` and S_ref
+// is `reference_subsidy`. At E = E_min, S = S_ref and W = A the rate is
+// 8,000. Throws std::invalid_argument for a profile without an index or a
+// state the profile does not derive.
+uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip,
+                              const MonetaryInteger &anchor,
+                              uint64_t reference_subsidy);
+
+// The fee a transaction of cost C_tx owes at that rate:
+//   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000).
+MonetaryInteger IndexedRelayFee(const MonetaryProfile &,
+                                uint64_t transaction_cost,
+                                uint64_t rate_per_kcu, uint64_t token_outputs);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
