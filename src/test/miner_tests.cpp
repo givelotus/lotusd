@@ -249,48 +249,6 @@ void MinerTestingSetup::TestPackageSelection(
     }
 }
 
-static void TestCoinbaseMessageEB(uint64_t eb, std::string cbmsg,
-                                  const CTxMemPool &mempool,
-                                  const ChainstateManager &chainman) {
-    GlobalConfig config;
-    config.SetMaxBlockSize(eb);
-
-    CScript scriptPubKey =
-        CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
-                              "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
-                              "de5c384df7ba0b8d578a4c702b6bf11d5f")
-                  << OP_CHECKSIG;
-
-    std::unique_ptr<CBlockTemplate> pblocktemplate =
-        BlockAssembler{config, chainman.ActiveChainstate(), &mempool}
-            .CreateNewBlock(V0LeafOutput(Amount::zero(), scriptPubKey));
-
-    CBlock *pblock = &pblocktemplate->block;
-
-    CBlockIndex *active_chain_tip =
-        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
-    createCoinbaseAndMerkleRoot(pblock, active_chain_tip,
-                                config.GetMaxBlockSize());
-
-    unsigned int nHeight = active_chain_tip->nHeight + 1;
-    std::vector<uint8_t> vec(cbmsg.begin(), cbmsg.end());
-    BOOST_CHECK(node::GetCoinbaseScript(*pblock->vtx[0]) ==
-                (CScript() << nHeight << vec));
-}
-
-// Coinbase scriptSig has to contains the correct EB value
-// converted to MB, rounded down to the first decimal
-BOOST_AUTO_TEST_CASE(CheckCoinbase_EB) {
-    TestCoinbaseMessageEB(1000001, "/EB1.0/", *m_node.mempool,
-                          *m_node.chainman);
-    TestCoinbaseMessageEB(2000000, "/EB2.0/", *m_node.mempool,
-                          *m_node.chainman);
-    TestCoinbaseMessageEB(8000000, "/EB8.0/", *m_node.mempool,
-                          *m_node.chainman);
-    TestCoinbaseMessageEB(8320000, "/EB8.3/", *m_node.mempool,
-                          *m_node.chainman);
-}
-
 void MinerTestingSetup::TestBasicMining(
     const CChainParams &chainparams, const CScript &scriptPubKey,
     const std::vector<CTransactionRef> &txFirst, int baseheight) {
@@ -831,8 +789,7 @@ void MinerTestingSetup::CreateNewBlock_validity() {
             CMutableTransaction coinbase(*block.vtx[0]);
             coinbase.vout[0].scriptPubKey = CScript();
             block.vtx[0] = MakeTransactionRef(std::move(coinbase));
-            createCoinbaseAndMerkleRoot(&block, m_node.chainman->ActiveTip(),
-                                        config.GetMaxBlockSize());
+            createCoinbaseAndMerkleRoot(&block, m_node.chainman->ActiveTip());
             if (i == 0) {
                 baseheight = m_node.chainman->ActiveHeight();
             }
@@ -909,26 +866,15 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
     const CTxMemPool &mempool = *m_node.mempool;
     Chainstate &active_chainstate = m_node.chainman->ActiveChainstate();
 
-    // Test around historical 1MB (plus one byte because that's mandatory)
-    config.SetMaxBlockSize(ONE_MEGABYTE + 1);
+    // A fitter starts from the chain's floor and keeps COINBASE_RESERVED_SIZE
+    // bytes below it. -blockmaxsize asks for less and never gets more.
     CheckBlockMaxSize(config, mempool, active_chainstate, 0, 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate, 1000, 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate, 1001, 1001);
     CheckBlockMaxSize(config, mempool, active_chainstate, 12345, 12345);
-
-    CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE - 1001,
-                      ONE_MEGABYTE - 1001);
-    CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE - 1000,
-                      ONE_MEGABYTE - 1000);
-    CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE - 999,
-                      ONE_MEGABYTE - 999);
     CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE,
-                      ONE_MEGABYTE - 999);
+                      ONE_MEGABYTE);
 
-    // Test around default cap
-    config.SetMaxBlockSize(DEFAULT_MAX_BLOCK_SIZE);
-
-    // Now we can use the default max block size.
     CheckBlockMaxSize(config, mempool, active_chainstate,
                       DEFAULT_MAX_BLOCK_SIZE - 1001,
                       DEFAULT_MAX_BLOCK_SIZE - 1001);
@@ -940,15 +886,30 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
                       DEFAULT_MAX_BLOCK_SIZE - 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate,
                       DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE - 1000);
+    CheckBlockMaxSize(config, mempool, active_chainstate,
+                      100 * DEFAULT_MAX_BLOCK_SIZE,
+                      DEFAULT_MAX_BLOCK_SIZE - 1000);
 
-    // If the parameter is not specified, we use
-    // DEFAULT_MAX_GENERATED_BLOCK_SIZE
+    // Without -blockmaxsize a block is built up to the limit.
     {
         gArgs.ClearForcedArg("-blockmaxsize");
         BlockAssembler ba{config, m_node.chainman->ActiveChainstate(),
                           m_node.mempool.get()};
         BOOST_CHECK_EQUAL(ba.GetMaxGeneratedBlockSize(),
-                          DEFAULT_MAX_GENERATED_BLOCK_SIZE);
+                          DEFAULT_MAX_BLOCK_SIZE - 1000);
+    }
+
+    // The limit is the one of the block being built.
+    {
+        node::BlockFitter fitter{config};
+        fitter.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
+        BOOST_CHECK_EQUAL(fitter.getMaxGeneratedBlockSize(),
+                          4 * DEFAULT_MAX_BLOCK_SIZE - 1000);
+        gArgs.ForceSetArg("-blockmaxsize", "5000000");
+        node::BlockFitter small{config};
+        small.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
+        BOOST_CHECK_EQUAL(small.getMaxGeneratedBlockSize(), 5'000'000U);
+        gArgs.ClearForcedArg("-blockmaxsize");
     }
 }
 
