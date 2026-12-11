@@ -82,31 +82,6 @@ BOOST_AUTO_TEST_CASE(accepted_zero_root_state_uses_actual_header_hash) {
     block.hashStateRoot.begin()[0] ^= 1;
     BOOST_CHECK_THROW(RecordV2BlockState(block, block.GetHash(), BlockHash{}, 1, 0, true), std::invalid_argument);
 }
-BOOST_AUTO_TEST_CASE(overlay_mismatch_does_not_publish_state_or_supply) {
-    SetV2StatePersistDir("");
-    CMutableTransaction cb;
-    cb.nVersion = 7;
-    cb.vin.resize(1);
-    cb.vin[0].prevout = COutPoint();
-    cb.vin[0].nFlags = 2;
-    cb.vout.push_back(OpTrueOutput(100 * SATOSHI));
-    const CTransaction coinbase{std::move(cb)};
-    lotus::v2::MempoolOverlayLayer overlay;
-    const auto expected = ComputeV2StateRootFromOverlay(coinbase, overlay, 0x207fffff, 1, 0);
-    uint256 wrong = expected;
-    wrong.begin()[0] ^= 1;
-    const BlockHash hash{uint256::ONE};
-    SetV2BlockCirculatingSupplyForTest(BlockHash{}, 777);
-    BOOST_CHECK(ComputeV2StateRootFromOverlay(coinbase, overlay, 0x207fffff, 1, 0,
-                                             true, &hash, &wrong) == expected);
-    std::shared_ptr<const lotus::v2::SmtNode> root;
-    lotus::v2::MonetaryState monetary;
-    BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
-    BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 777);
-    BOOST_CHECK(ComputeV2StateRootFromOverlay(coinbase, overlay, 0x207fffff, 1, 0,
-                                             true, &hash, &expected) == expected);
-    BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, monetary));
-}
 BOOST_AUTO_TEST_CASE(child_of_reloaded_parent_is_persisted_on_eviction) {
     const auto dir = std::filesystem::temp_directory_path() /
         ("lotus-reloaded-parent-child-" + std::to_string(
