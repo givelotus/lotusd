@@ -266,8 +266,7 @@ BOOST_FIXTURE_TEST_CASE(rpc_barrier_survives_throw_after_callback_registration,
     try {
         returned = node::BroadcastTransaction(
             m_node, tx, error, Amount::zero(), /*relay=*/false,
-            /*wait_callback=*/true, /*rpc_fee_hysteresis=*/false,
-            /*use_rpc_admission_queue=*/true);
+            /*wait_callback=*/true, /*use_rpc_admission_queue=*/true);
     } catch (const std::runtime_error &exception) {
         injected_exception = true;
         BOOST_CHECK_EQUAL(exception.what(), "scheduled callback retained");
