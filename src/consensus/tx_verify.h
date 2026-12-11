@@ -86,8 +86,22 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
                                 int64_t nMedianTimePast);
 
 /**
+ * Consensus: every spendable native output of a version 7 transaction holds
+ * at least dust_limit atoms, the dust limit of the block that includes the
+ * transaction (V2DustLimitAfter that block's parent). A burn output, whose
+ * value is destroyed, may hold less, and a token output pays the token burn
+ * instead. Outputs in the inherited format keep their own rules. The limit
+ * depends on the parent's committed state, so a block's transactions are
+ * checked when the block is connected and a transaction entering the mempool
+ * is checked against the limit of the next block.
+ */
+bool CheckNativeOutputMinimum(const CTransaction &tx, uint64_t dust_limit,
+                              TxValidationState &state);
+
+/**
  * This is a variant of ContextualCheckTransaction which computes the contextual
- * check for a transaction based on the chain tip.
+ * check for a transaction based on the chain tip, and checks its outputs
+ * against the dust limit of the block built on that tip.
  */
 bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
