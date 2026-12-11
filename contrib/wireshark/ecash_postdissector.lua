@@ -33,7 +33,7 @@ proto_ecash.fields = {
   f_round_resp, f_cooldown, f_burst, f_vote_error, f_vote_hash,
 }
 
-local HEADER_LEN = 24
+local HEADER_LEN = 28
 local CMD_AVAPOLL = "avapoll"
 local CMD_AVARESPONSE = "avaresponse"
 
@@ -126,7 +126,7 @@ function proto_ecash.dissector(tvb, pinfo, tree)
     end
 
     local cmd = cmd12(tvb, pos + 4)
-    local payload_len = tvb(pos + 16, 4):le_uint()
+    local payload_len = tvb(pos + 16, 8):le_uint64():tonumber()
     local payload_start = pos + HEADER_LEN
     local total_len = HEADER_LEN + payload_len
 
