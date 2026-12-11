@@ -11,6 +11,7 @@
 #include <avalanche/proofbuilder.h>
 #include <avalanche/stakecontender.h>
 #include <avalanche/validation.h>
+#include <chainparams.h>
 #include <common/args.h>
 #include <config.h>
 #include <core_io.h>
@@ -101,7 +102,8 @@ static void verifyProofOrThrow(const NodeContext &node, avalanche::Proof &proof,
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, error.original);
     }
 
-    Amount stakeUtxoDustThreshold = avalanche::PROOF_DUST_THRESHOLD;
+    Amount stakeUtxoDustThreshold =
+        Params().GetConsensus().avalancheStakeDust;
     if (node.avalanche) {
         // If Avalanche is enabled, use the configured dust threshold
         node.avalanche->withPeerManager([&](avalanche::PeerManager &pm) {
@@ -245,7 +247,8 @@ static RPCHelpMan buildavalancheproof() {
                              "Indicate whether the UTXO is a coinbase"},
                             {"privatekey", RPCArg::Type::STR,
                              RPCArg::Optional::NO,
-                             "private key in base58-encoding"},
+                             "private key in base58-encoding. The UTXO must "
+                             "pay this key's native keyhash address."},
                         },
                     },
                 },
@@ -469,10 +472,15 @@ static RPCHelpMan decodeavalancheproof() {
                 stake.pushKV("height", uint64_t(s.getStake().getHeight()));
                 stake.pushKV("iscoinbase", s.getStake().isCoinbase());
                 stake.pushKV("pubkey", HexStr(s.getStake().getPubkey()));
-                // Only PKHash destination is supported, so this is safe
-                stake.pushKV("address",
-                             EncodeDestination(PKHash(s.getStake().getPubkey()),
-                                               config));
+                // The keyhash address of the stake key, the only lock its
+                // coin can have.
+                const CPubKey &stakeKey = s.getStake().getPubkey();
+                if (stakeKey.IsFullyValid() && stakeKey.IsCompressed()) {
+                    stake.pushKV("address",
+                                 EncodeDestination(
+                                     NativeKeyHashDestination(stakeKey),
+                                     config));
+                }
                 stake.pushKV("signature", EncodeBase64(s.getSignature()));
                 stakes.push_back(stake);
             }

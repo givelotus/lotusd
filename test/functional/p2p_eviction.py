@@ -18,6 +18,7 @@ from test_framework.avatools import (
     AvaP2PInterface,
     avalanche_proof_from_hex,
     create_coinbase_stakes,
+    generate_stake_blocks,
 )
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.key import ECKey
@@ -107,7 +108,7 @@ class P2PEvict(BitcoinTestFramework):
         privkey.generate()
         wif_privkey = bytes_to_wif(privkey.get_bytes())
 
-        blocks = [node.getblockhash(n) for n in range(1, 5)]
+        blocks = generate_stake_blocks(self, node, 4, sync_fun=self.no_op)
         stakes = create_coinbase_stakes(
             node, blocks, node.get_deterministic_priv_key().key
         )
