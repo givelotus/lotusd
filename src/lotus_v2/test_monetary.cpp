@@ -398,12 +398,6 @@ void SubsidyIndexRules() {
     const uint64_t anchor = 7'000ULL * ATOMS_PER_XPI;
     Check(UsesSubsidyIndex(launch) && launch.index_tail == anchor &&
           !UsesSubsidyIndex(P), "only the launch profiles index fees");
-    Check(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) == work &&
-              RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 131'072 &&
-              RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch) == 2,
-          "relay index anchors");
-    Reject([] { RelayIndexAnchorFor(MonetaryNetwork::Development); },
-           "the development network has no relay index anchor");
     // Block 1: S = B_0 + T_g at W_g, I about 1,773 and sqrt(I) about 42.1.
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const FeeIndex first = SubsidyIndex(launch, genesis);
@@ -412,22 +406,40 @@ void SubsidyIndexRules() {
     // The relay rate: one integer per tip, 14,800 atoms per 1,000 cost units
     // at E = E_min where the subsidy per unit of work is that of block 1,
     // scaling with the square root of that ratio.
-    const uint64_t reference = RelayReferenceSubsidyFor(MonetaryNetwork::Mainnet);
+    const uint64_t reference = IndexReferenceSubsidy(launch);
     Check(reference == first.subsidy &&
-              RelayReferenceSubsidyFor(MonetaryNetwork::Testnet) == reference &&
-              RelayReferenceSubsidyFor(MonetaryNetwork::RegtestLaunch) == reference,
-          "the relay reference subsidy is what block 1 pays");
-    Reject([] { RelayReferenceSubsidyFor(MonetaryNetwork::Development); },
-           "the development network has no relay reference subsidy");
-    Check(IndexedFeeRatePerKcu(launch, genesis, work, reference) == 14'800 &&
-              IndexedFeeRatePerKcu(launch, genesis, 4 * work, reference) == 29'600 &&
-              IndexedFeeRatePerKcu(launch, genesis, work, launch.index_tail) == 623'249,
-          "relay rate at block 1, square-root scaling, and the divisor");
-    Reject([&] { IndexedFeeRatePerKcu(launch, genesis, 0, reference); },
-           "zero relay index anchor");
-    Reject([&] { IndexedFeeRatePerKcu(launch, genesis, work, 0); },
-           "zero relay reference subsidy");
-    Reject([&] { IndexedFeeRatePerKcu(P, genesis, work, reference); },
+              IndexReferenceSubsidy(MonetaryProfileFor(MonetaryNetwork::Testnet)) == reference &&
+              IndexReferenceSubsidy(MonetaryProfileFor(MonetaryNetwork::RegtestLaunch)) == reference,
+          "the reference subsidy is what block 1 pays");
+    Reject([] { IndexReferenceSubsidy(P); },
+           "the development profile has no reference subsidy");
+    // At genesis the work is the reference work, so the factor is 1.
+    Check(IndexedFeeRatePerKcu(launch, genesis) == 14'800 &&
+              IndexedDustLimit(launch, genesis) == 546 &&
+              IndexedRentPerBlock(launch, genesis) == Int(1) << INDEXED_RENT_SHIFT &&
+              IndexedAmount(launch, genesis, 1000, IndexRounding::Down) == 1000,
+          "indexed amounts at block 1");
+    // A state whose reference is a quarter of its work: the tail doubles,
+    // and the factor is sqrt(S / S_ref / 4).
+    {
+        MonetaryState quarter = genesis;
+        Int acc = (work / 4) << launch.ref_shift;
+        for (auto &byte : quarter.ref_work_acc) {
+            byte = static_cast<uint8_t>((acc & 255).convert_to<unsigned>());
+            acc >>= 8;
+        }
+        quarter.tail_subsidy = StateTail(launch, quarter);
+        Check(quarter.tail_subsidy == 2 * launch.genesis_tail, "tail at four times the reference");
+        const Int s = Int(10'013'580'322'265ULL) + 2 * launch.genesis_tail;
+        const Int k = Int(RELAY_RATE_SCALE) << 34;
+        Int root = sqrt(k * k * s * (work / 4) / work / reference);
+        if (root * root < k * k * s * (work / 4) / work / reference) ++root;
+        Check(IndexedFeeRatePerKcu(launch, quarter) == (root + ((Int(1) << 32) - 1)) >> 32 &&
+                  IndexedFeeRatePerKcu(launch, quarter) == 8'084,
+              "the rate at four times the reference work");
+        Check(IndexedDustLimit(launch, quarter) == 299, "dust rounds up");
+    }
+    Reject([&] { IndexedFeeRatePerKcu(P, genesis); },
            "unindexed profile has no relay rate");
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
     Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1) ==
@@ -478,12 +490,14 @@ void FeeVectors() {
             if (op == "quote") {
                 // The relay fee of one transaction: its rate and what it owes.
                 const auto profile = Indexed(std::cin);
-                std::string tip; Int anchor; uint64_t reference, cost; unsigned tokens;
-                std::cin >> tip >> anchor >> reference >> cost >> tokens;
-                const uint64_t rate = IndexedFeeRatePerKcu(
-                    profile, DecodeMonetaryState(Unhex(tip)), anchor, reference);
+                std::string tip; uint64_t cost; unsigned tokens;
+                std::cin >> tip >> cost >> tokens;
+                const MonetaryState state = DecodeMonetaryState(Unhex(tip));
+                const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
                 std::cout << rate << ' '
-                          << IndexedRelayFee(profile, cost, rate, tokens) << '\n';
+                          << IndexedRelayFee(profile, cost, rate, tokens) << ' '
+                          << IndexedDustLimit(profile, state) << ' '
+                          << IndexedRentPerBlock(profile, state) << '\n';
             } else if (op == "block") {
                 const auto profile = Indexed(std::cin);
                 std::string parent_hex; Int work, enforce, account;

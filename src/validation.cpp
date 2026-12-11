@@ -4534,9 +4534,7 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     }
     uint64_t rate;
     try {
-        rate = lotus::v2::IndexedFeeRatePerKcu(
-            profile, state, lotus::v2::RelayIndexAnchorFor(network),
-            lotus::v2::RelayReferenceSubsidyFor(network));
+        rate = lotus::v2::IndexedFeeRatePerKcu(profile, state);
     } catch (const std::invalid_argument &failure) {
         throw std::runtime_error(failure.what());
     }

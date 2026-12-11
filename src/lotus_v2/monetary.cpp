@@ -192,54 +192,67 @@ FeeIndex SubsidyIndex(const MonetaryProfile &profile,
             WorkInteger(parent.prev_work)};
 }
 
-MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network) {
-    switch (network) {
-        case MonetaryNetwork::Mainnet:
-            // Per-block work of the mainnet genesis target 0x1a280830.
-            return Int(1'800'000'641'450'944ULL);
-        case MonetaryNetwork::Testnet:
-            // Per-block work of the testnet proof-of-work limit 0x1e7fffff,
-            // the target its blocks are mined at.
-            return Int(131'072);
-        case MonetaryNetwork::RegtestLaunch:
-            // Per-block work of the regtest target 0x207fffff.
-            return Int(2);
-        case MonetaryNetwork::Development:
-            break;
-    }
-    throw std::invalid_argument("network has no relay index anchor");
+uint64_t IndexReferenceSubsidy(const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
+    // What block 1 pays: the first bootstrap payment plus the genesis tail.
+    const MonetaryReserve reserve =
+        MonetaryReserve(LAUNCH_BOOTSTRAP_RESERVE_XPI) * ATOMS_PER_XPI;
+    return AsU64(Int(BootstrapPayment(profile, reserve)) + profile.genesis_tail,
+                 "reference subsidy width");
 }
 
-uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network) {
-    if (network == MonetaryNetwork::Development) {
-        throw std::invalid_argument("network has no relay reference subsidy");
-    }
-    // What block 1 pays: the first bootstrap payment plus the genesis tail.
-    return SubsidyIndex(MonetaryProfileFor(network),
-                        InitialMonetaryStateFor(network))
-        .subsidy;
+MonetaryInteger IndexedAmount(const MonetaryProfile &profile,
+                              const MonetaryState &parent,
+                              const MonetaryInteger &amount,
+                              IndexRounding rounding) {
+    ValidateProfile(profile);
+    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
+    Require(profile.ref_shift != 0, "the index needs a moving reference");
+    Range(amount, U128, "indexed amount width");
+    const FeeIndex index = SubsidyIndex(profile, parent);
+    ValidateIndex(index);
+    const Int reference =
+        ReferenceWorkInteger(parent.ref_work_acc) >> profile.ref_shift;
+    Require(reference != 0, "zero reference work");
+    const Int radicand = amount * amount * index.subsidy * reference /
+                         index.work / IndexReferenceSubsidy(profile);
+    return rounding == IndexRounding::Up ? CeilIsqrt(radicand)
+                                         : Isqrt(radicand);
 }
 
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
-                              const MonetaryState &tip,
-                              const MonetaryInteger &anchor,
-                              uint64_t reference_subsidy) {
+                              const MonetaryState &tip) {
     ValidateProfile(profile);
-    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
     Require(profile.linear_shift < 128, "linear shift range");
-    // A < 2^128 keeps the radicand's numerator inside u384:
-    // K^2 < 2^150, S < 2^64.
-    Require(anchor > 0 && anchor <= U128, "relay index anchor width");
-    Require(reference_subsidy != 0, "zero relay reference subsidy");
-    const FeeIndex index = SubsidyIndex(profile, tip);
-    ValidateIndex(index);
-    const Int scale = Int(RELAY_RATE_SCALE) * std::max(tip.ema_block_cost, profile.ema_min);
-    const Int numerator = scale * scale * index.subsidy * anchor;
-    Range(numerator, U384, "index numerator width");
-    const Int radicand = numerator / index.work / reference_subsidy;
+    const Int scale = Int(RELAY_RATE_SCALE) *
+                      std::max(tip.ema_block_cost, profile.ema_min);
     const Int rate =
-        CeilDiv(CeilIsqrt(radicand), Int(1) << profile.linear_shift);
+        CeilDiv(IndexedAmount(profile, tip, scale, IndexRounding::Up),
+                Int(1) << profile.linear_shift);
     return std::max<uint64_t>(1, AsU64(rate, "indexed fee rate width"));
+}
+
+uint64_t IndexedDustLimit(const MonetaryProfile &profile,
+                          const MonetaryState &parent) {
+    return std::max<uint64_t>(
+        1, AsU64(IndexedAmount(profile, parent, profile.dust_limit,
+                               IndexRounding::Up),
+                 "indexed dust limit width"));
+}
+
+MonetaryInteger IndexedRentPerBlock(const MonetaryProfile &profile,
+                                    const MonetaryState &parent) {
+    return std::max<Int>(
+        1, IndexedAmount(profile, parent,
+                         Int(UTXO_RENT_ATOMS_PER_BLOCK) << INDEXED_RENT_SHIFT,
+                         IndexRounding::Up));
+}
+
+MonetaryInteger IndexedRentLifetime(const MonetaryInteger &atoms,
+                                    const MonetaryInteger &rent_per_block) {
+    Require(atoms >= 0 && rent_per_block > 0, "rent lifetime range");
+    return (atoms << INDEXED_RENT_SHIFT) / rent_per_block;
 }
 
 MonetaryInteger IndexedRelayFee(const MonetaryProfile &profile,

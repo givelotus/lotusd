@@ -187,8 +187,8 @@ struct V2IndexedFeeRate {
 };
 /**
  * Rate this node asks of a transaction entering the block built on `tip`
- * (lotus::v2::IndexedFeeRatePerKcu with the network's relay index anchor and
- * reference subsidy). It is derived once per tip and remembered. nullopt on
+ * (lotus::v2::IndexedFeeRatePerKcu). It is derived once per tip and
+ * remembered. nullopt on
  * a profile with fixed floors. Throws std::runtime_error when the node does
  * not hold the monetary state of `tip` itself.
  */

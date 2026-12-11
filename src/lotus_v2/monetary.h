@@ -38,8 +38,8 @@ struct MonetaryProfile {
     // the subsidy paid per unit of work, and a block owes no byte charge and
     // no burn floor: its coinbase claims the subsidy plus half of the fees.
     // 0 leaves the profile on the fixed floors (the development profile).
-    // Its value does not price relay: the relay rate is measured against the
-    // network's relay reference subsidy (RelayReferenceSubsidyFor).
+    // Its value does not price anything: indexed amounts are measured
+    // against IndexReferenceSubsidy.
     uint64_t index_tail{0};
 };
 
@@ -166,50 +166,86 @@ uint64_t BootstrapPayment(const MonetaryProfile &, MonetaryReserve reserve);
 // Throws when parent's cached tail is not the one the profile derives.
 FeeIndex SubsidyIndex(const MonetaryProfile &, const MonetaryState &parent);
 
-// Relay and wallet fee policy of P05. It is not consensus: no block is invalid
-// for what its transactions paid. A node asks this fee before it accepts or
-// relays a transaction, and publishes the rate it is computed from.
+// The index. Three amounts follow it: the relay fee rate, the rent a coin
+// pays for each block it stays in the set, and the dust limit. Each is a
+// constant, set at launch, times one factor read from the parent block's
+// committed monetary state:
+//
+//   factor = sqrt( (S / S_ref) * (R / W) )
+//
+// S is the subsidy the next block pays and W the parent's own work
+// (SubsidyIndex). R is the reference work, the average of per-block work
+// carried over 2^k_ref blocks (ref_work_acc >> k_ref): the same reference
+// the tail subsidy is paid against, T = T_g * sqrt(W / R). S_ref is
+// IndexReferenceSubsidy. S / W is XPI issued per unit of work. The chain
+// cannot know the energy of a unit of work, so it measures against its own
+// recent past: S_ref / R is what the same ratio would be at the launch
+// subsidy and the average work. At genesis S = S_ref and R = W, so the
+// factor is 1 and every indexed amount is its launch constant.
+//
+// Because R follows W, a lasting change in work per block moves the factor
+// only until the average catches up, about 2^k_ref blocks. Hardware that
+// does a hundred times the work for the same energy does not make every
+// indexed amount ten times cheaper for good.
+//
+// Every input is the profile or the parent's state, so every node computes
+// the same integers: rent and the dust limit can be consensus rules.
 
-// The relay index of a tip is I = S * A / (S_ref * W): the subsidy the next
-// block pays per unit of the tip's work, relative to a reference subsidy
-// S_ref per anchor work A. It reads 1 at launch conditions. A and S_ref are
-// relay policy, deliberately not fields of MonetaryProfile: block validation,
-// issuance and the validation profile digest never read them, so nodes with
-// different values still agree on every block. The profile's index_tail does
-// not price relay.
+// S_ref: the subsidy of a launch network's first block, the first bootstrap
+// payment plus the genesis tail. 12,413,580.322265 XPI on the launch
+// profiles. Throws for a profile without a subsidy index.
+uint64_t IndexReferenceSubsidy(const MonetaryProfile &);
 
-// Relay index anchor A of a network: the per-block work the index is measured
-// against. Throws for the development network, which has no subsidy index.
-MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network);
-
-// Relay reference subsidy S_ref of a network: the subsidy of its first block,
-// the first bootstrap payment plus the genesis tail, derived from the
-// network's profile and initial state. 12,413,580.322265 XPI on the launch
-// profiles. Throws for the development network.
-uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network);
+enum class IndexRounding { Down, Up };
+// amount * factor, as one exact integer expression:
+//   N      = floor(floor(amount^2 * S * R / W) / S_ref)
+//   result = isqrt(N), or the least integer whose square is at least N.
+// `amount` carries whatever fixed-point scale the caller wants in the
+// result, and is at most 2^128. This is the only place the index is
+// computed. Throws std::invalid_argument for a profile without a subsidy
+// index or a moving reference, or a state the profile does not derive.
+MonetaryInteger IndexedAmount(const MonetaryProfile &,
+                              const MonetaryState &parent,
+                              const MonetaryInteger &amount, IndexRounding);
 
 // The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
-// S_linear = 32, S = S_ref, W = A) the rate is RELAY_RATE_SCALE * 4 atoms per
-// 1,000 cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
+// S_linear = 32, factor 1) the rate is RELAY_RATE_SCALE * 4 atoms per 1,000
+// cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
 // standard 287-byte payment of 832 cost units. Relay policy, not consensus.
 // It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
 // atoms to the XPI.
 inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
 static_assert(RELAY_RATE_SCALE == 3700);
 
+// Relay and wallet fee policy of P05. It is not consensus: no block is invalid
+// for what its transactions paid. A node asks this fee before it accepts or
+// relays a transaction, and publishes the rate it is computed from.
+//
 // Fee rate, in atoms per 1,000 cost units, for a transaction entering the
 // block built on `tip`:
 //   K    = RELAY_RATE_SCALE * max(E, E_min)
-//   N    = floor(floor(K^2 * S * A / W) / S_ref)
-//   rate = max(1, ceil(ceil_isqrt(N) / 2^S_linear))
-// E is tip.ema_block_cost; S and W are SubsidyIndex(profile, tip), the
-// subsidy of the next block and the tip's own work; A is `anchor` and S_ref
-// is `reference_subsidy`. At E = E_min, S = S_ref and W = A the rate is
-// 14,800. Throws std::invalid_argument for a profile without an index or a
-// state the profile does not derive.
-uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip,
-                              const MonetaryInteger &anchor,
-                              uint64_t reference_subsidy);
+//   rate = max(1, ceil(IndexedAmount(tip, K, Up) / 2^S_linear))
+// E is tip.ema_block_cost. At E = E_min and factor 1 the rate is 14,800.
+uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
+
+// The dust limit for outputs of the block built on `parent`, in atoms:
+//   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
+// Rounded up, never zero. 546 atoms at launch.
+uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
+
+// Rent: what one output pays for each block of lifetime, for outputs created
+// in the block built on `parent`. In atoms times 2^INDEXED_RENT_SHIFT, so the
+// rate keeps 32 bits below one atom and does not round to zero as the index
+// falls:
+//   max(1, IndexedAmount(parent, UTXO_RENT_ATOMS_PER_BLOCK << 32, Up)).
+// Rounded up. 1 atom per block (2^32) at launch.
+inline constexpr uint32_t INDEXED_RENT_SHIFT = 32;
+MonetaryInteger IndexedRentPerBlock(const MonetaryProfile &,
+                                    const MonetaryState &parent);
+// Blocks of lifetime that `atoms` buy one output at that rent:
+//   floor(atoms * 2^INDEXED_RENT_SHIFT / rent_per_block), rounded down.
+MonetaryInteger IndexedRentLifetime(const MonetaryInteger &atoms,
+                                    const MonetaryInteger &rent_per_block);
 
 // The fee a transaction of cost C_tx owes at that rate:
 //   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000).
