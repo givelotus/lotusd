@@ -4569,6 +4569,17 @@ lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
             token_outputs, burn};
 }
 
+// The rent rate of the block at pindex: the one its parent's state fixes. The
+// genesis block has no parent and creates only coinbase coins, which pay no
+// rent.
+static lotus::v2::RentRate RentRateOfBlock(const CBlockIndex *pindex) {
+    if (pindex->pprev == nullptr) {
+        return lotus::v2::FlatRentRate(lotus::v2::UtxoLifespan());
+    }
+    return V2RentRateAfter(pindex->pprev->GetBlockHash(),
+                           uint64_t(pindex->pprev->nHeight));
+}
+
 /**
  * The relay fee rate of one block: what a transaction entering the block
  * built on it would be asked if that block alone decided. Derived once per
@@ -7195,7 +7206,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         // the fees in a wide integer (CheckV2BlockIssuance). nFees is an
         // Amount, whose sums stay pinned at 2^63 - 1 atoms instead of
         // wrapping. It is compared only with amounts of at most MAX_MONEY
-        // (a coinbase's outputs, the cleaning bounty), so a pinned total
+        // (a coinbase's outputs), so a pinned total
         // decides every such comparison as the true total would.
 
         // Check that transaction is BIP68 final. BIP68 lock checks (as
