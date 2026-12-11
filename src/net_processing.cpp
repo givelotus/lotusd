@@ -5892,9 +5892,11 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     if (!should_validate) {
         // A peer sends a transaction once, or when asked. One that sends
         // again, unasked, the bytes this node refused from it is not
-        // relaying.
+        // relaying. A peer the operator trusted to force relay is left to
+        // the handling of that permission below.
         if (const PeerRef peer{GetPeerRef(pfrom.GetId())};
             peer && !solicited && !m_mempool.exists(txid) &&
+            !pfrom.HasPermission(NetPermissionFlags::ForceRelay) &&
             std::find(peer->m_refused_txs.begin(), peer->m_refused_txs.end(),
                       node::TxRejectKey(tx)) != peer->m_refused_txs.end()) {
             Misbehaving(*peer, "refused transaction sent again");
