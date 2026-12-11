@@ -72,10 +72,14 @@ CBlockIndex *CChain::FindEarliestAtLeast(int64_t nTime, int height) const {
 }
 
 arith_uint256 GetBlockProof(const CBlockIndex &block) {
+    return GetBlockProof(block.nBits);
+}
+
+arith_uint256 GetBlockProof(uint32_t nBits) {
     arith_uint256 bnTarget;
     bool fNegative;
     bool fOverflow;
-    bnTarget.SetCompact(block.nBits, &fNegative, &fOverflow);
+    bnTarget.SetCompact(nBits, &fNegative, &fOverflow);
     if (fNegative || fOverflow || bnTarget == 0) {
         return 0;
     }
