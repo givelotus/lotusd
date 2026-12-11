@@ -83,7 +83,7 @@ void V2BranchGroup::InputMembers(const GroupQuery &query, const GroupAux *,
 
 void V2BranchGroup::OutputMembers(const GroupQuery &query, const GroupAux *,
                                   std::vector<MemberItem> &out) const {
-    if (query.tx->version != 7) return;
+    if (query.tx->version < 7) return;
     for (size_t idx = 0; idx < query.tx->outputs.size(); ++idx) {
         auto v2_out = DecodeV2OutputScript(query.tx->outputs[idx].script);
         if (!v2_out || v2_out->IsBurn()) {
@@ -129,7 +129,7 @@ void V2AssetGroup::InputMembers(const GroupQuery &query, const GroupAux *,
 
 void V2AssetGroup::OutputMembers(const GroupQuery &query, const GroupAux *,
                                  std::vector<MemberItem> &out) const {
-    if (query.tx->version != 7) return;
+    if (query.tx->version < 7) return;
     for (size_t idx = 0; idx < query.tx->outputs.size(); ++idx) {
         auto v2_out = DecodeV2OutputScript(query.tx->outputs[idx].script);
         if (v2_out && v2_out->HasToken() && !v2_out->IsBurn()) {
