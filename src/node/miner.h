@@ -36,9 +36,9 @@ class Processor;
 namespace node {
 static const bool DEFAULT_PRINTPRIORITY = false;
 /**
- * Version of the coinbase transactions this node builds. 1 and 2 are legacy
- * legacy coinbases, valid only where Consensus::Params::allowLegacyCoinbase
- * selects one; the setting does not exist on another network.
+ * Default version of the coinbase transactions this node builds. 1 and 2 are
+ * legacy coinbases, valid only where Consensus::Params::allowLegacyTransactions
+ * (regtest); -coinbaseversion selects one there.
  */
 static constexpr uint32_t DEFAULT_COINBASE_VERSION = 7;
 
