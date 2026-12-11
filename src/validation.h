@@ -2215,7 +2215,9 @@ public:
     bool AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
                      BlockValidationState &state, bool fRequested,
                      const FlatFilePos *dbp, bool *fNewBlock,
-                     bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+                     bool min_pow_checked,
+                     const avalanche::Processor *avalanche = nullptr)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     void ReceivedBlockTransactions(const CBlock &block, CBlockIndex *pindexNew,
                                    const FlatFilePos &pos)

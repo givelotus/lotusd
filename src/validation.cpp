@@ -10828,7 +10828,8 @@ void ChainstateManager::ReportHeadersPresync(const arith_uint256 &work,
 bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
                                     BlockValidationState &state,
                                     bool fRequested, const FlatFilePos *dbp,
-                                    bool *fNewBlock, bool min_pow_checked) {
+                                    bool *fNewBlock, bool min_pow_checked,
+                                    const avalanche::Processor *avalanche) {
     AssertLockHeld(cs_main);
 
     const CBlock &block = *pblock;
@@ -10942,11 +10943,13 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
 
     // If connecting the new block would require rewinding more than one block
     // from the active chain (i.e., a "deep reorg"), then mark the new block as
-    // parked. If it has enough work then it will be automatically unparked
-    // later, during FindMostWorkChain. We mark the block as parked at the very
-    // last minute so we can make sure everything is ready to be reorged if
-    // needed.
-    if (m_options.park_deep_reorg) {
+    // parked, which asks the Avalanche quorum to vote on it. This is the one
+    // place that decides it: with no quorum nobody can vote the block back,
+    // so it is not parked and the node follows the most-work valid chain. We
+    // mark the block as parked at the very last minute so we can make sure
+    // everything is ready to be reorged if needed.
+    if (m_options.park_deep_reorg && avalanche &&
+        std::as_const(*avalanche).isQuorumEstablished()) {
         // Blocks that are below the snapshot height can't cause reorgs, as the
         // active tip is at least thousands of blocks higher. Don't park them,
         // they will most likely connect on the tip of the background chain.
@@ -11050,7 +11053,7 @@ bool ChainstateManager::ProcessNewBlock(
         if (ret) {
             // Store to disk
             ret = AcceptBlock(block, state, force_processing, nullptr,
-                              new_block, min_pow_checked);
+                              new_block, min_pow_checked, avalanche);
         }
 
         if (!ret) {
