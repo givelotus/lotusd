@@ -3,7 +3,15 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <arith_uint256.h>
+#include <atomic>
+#include <iostream>
+#include <limits>
+#include <thread>
 #include <chainparams.h>
+#include <consensus/tx_verify.h>
+#include <consensus/validation.h>
+#include <lotus_v2/monetary.h>
 #include <core_io.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
@@ -22,20 +30,35 @@
 
 BOOST_FIXTURE_TEST_SUITE(lotus_v2_genesis_tests, BasicTestingSetup)
 
-static void CheckPlaceholderGenesis(ChainType type) {
+// Every network's genesis block follows the same rules: no previous block and
+// one transaction, a version 7 coinbase naming the zero parent at height 0
+// that claims nothing. Its only output is an empty burn, so genesis creates
+// no coins.
+static void CheckGenesisShape(ChainType type) {
     const auto params = CreateChainParams(ArgsManager{}, type);
     const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
     const CBlock &genesis = params->GenesisBlock();
 
-    BOOST_CHECK(params->IsPlaceholderGenesis());
     BOOST_CHECK_EQUAL(genesis.GetHash(),
                       params->GetConsensus().hashGenesisBlock);
+    BOOST_CHECK(genesis.hashPrevBlock.IsNull());
+    BOOST_CHECK_EQUAL(genesis.nHeight, 0);
+    BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 1U);
+    const CTransaction &coinbase = *genesis.vtx[0];
+    BOOST_CHECK_EQUAL(coinbase.nVersion, 7);
+    BOOST_CHECK(coinbase.IsCoinBase());
+    BOOST_REQUIRE_EQUAL(coinbase.vin.size(), 1U);
+    BOOST_CHECK(coinbase.vin[0].prevout == COutPoint(TxId(), 0));
+    BOOST_CHECK(!coinbase.vin[0].vCoinbaseData.empty());
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    BOOST_CHECK(coinbase.vout[0].nValue == Amount::zero());
+    BOOST_CHECK_EQUAL(coinbase.vout[0].nFlags, 2);
+    BOOST_CHECK(coinbase.vout[0].vPaths.empty());
+    BOOST_CHECK(coinbase.GetValueOut() == Amount::zero());
 
-    // Valid proof of work on its own, without CheckProofOfWork's genesis
-    // exemption.
-    Consensus::Params consensus = params->GetConsensus();
-    consensus.hashGenesisBlock = BlockHash{};
-    BOOST_CHECK(CheckProofOfWork(genesis.GetHash(), genesis.nBits, consensus));
+    TxValidationState tx_state;
+    BOOST_CHECK(ContextualCheckTransaction(params->GetConsensus(), coinbase,
+                                           tx_state, 0, 0));
 
     DataStream stream{};
     stream << genesis;
@@ -44,72 +67,126 @@ static void CheckPlaceholderGenesis(ChainType type) {
     BOOST_CHECK_EQUAL(decoded.GetHash(), genesis.GetHash());
     BOOST_CHECK_EQUAL(decoded.hashMerkleRoot, genesis.hashMerkleRoot);
 
-    // The second transaction spends Bitcoin's genesis coinbase output.
-    BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 2U);
-    // A V2 coinbase and a legacy version 1 transaction: a transaction is
-    // either all legacy or all V2.
-    BOOST_CHECK_EQUAL(genesis.vtx[0]->nVersion, 7);
-    BOOST_CHECK(genesis.vtx[0]->IsCoinBase());
-    BOOST_CHECK_EQUAL(genesis.vtx[1]->nVersion, 1);
-    BOOST_CHECK(genesis.vtx[1]->vin[0].IsLegacy());
-    BOOST_CHECK(genesis.vtx[1]->vout[0].IsLegacy());
-    BOOST_CHECK(genesis.vtx[1]->GetId() == TxId(genesis.vtx[1]->GetHash()));
-    const CTxIn &in = genesis.vtx[1]->vin[0];
-    BOOST_CHECK_EQUAL(in.prevout.GetTxId().ToString(),
-                      "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7a"
-                      "fdeda33b");
-    BOOST_CHECK_EQUAL(in.prevout.GetN(), 0U);
-    BOOST_CHECK(genesis.vtx[1]->vout[0].nValue == 50 * COIN);
+    // The genesis target is the monetary profile's work anchor, the same
+    // value the difficulty rule is anchored on.
+    arith_uint256 target;
+    target.SetCompact(genesis.nBits);
+    const arith_uint256 work = (~target / (target + 1)) + 1;
+    const lotus::v2::Hash &anchor =
+        lotus::v2::MonetaryProfileFor(params->GetMonetaryNetwork())
+            .genesis_work;
+    uint256 anchor_le;
+    std::copy(anchor.begin(), anchor.end(), anchor_le.begin());
+    BOOST_CHECK(work == UintToArith256(anchor_le));
 }
 
-BOOST_AUTO_TEST_CASE(mainnet_placeholder_genesis) {
-    CheckPlaceholderGenesis(ChainType::MAIN);
-    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+static bool GenesisHasProofOfWork(ChainType type) {
+    const auto params = CreateChainParams(ArgsManager{}, type);
     const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
-    const CBlock &genesis = params->GenesisBlock();
-    const BlockHash bitcoin_genesis = *BlockHash::FromHex(
-        "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
-
-    BOOST_CHECK_EQUAL(genesis.hashPrevBlock, bitcoin_genesis);
-    BOOST_CHECK_EQUAL(genesis.GetBlockTime(), 1797886200);
-    const std::string cb_data(genesis.vtx[0]->vin[0].vCoinbaseData.begin(),
-                              genesis.vtx[0]->vin[0].vCoinbaseData.end());
-    BOOST_CHECK(cb_data.find("In the beginning was the Logos") !=
-                std::string::npos);
-    BOOST_CHECK(cb_data.find("John 1:1") == std::string::npos);
+    // Without CheckProofOfWork's exemption for the genesis block.
+    Consensus::Params consensus = params->GetConsensus();
+    consensus.hashGenesisBlock = BlockHash{};
+    return CheckProofOfWork(params->GenesisBlock().GetHash(),
+                            params->GenesisBlock().nBits, consensus);
 }
 
-BOOST_AUTO_TEST_CASE(mainnet_genesis_disk_block_index_roundtrip) {
-    LOCK(cs_main);
+// Mainnet's genesis has its final target and rules, but its time and nonce
+// are not set, so it has no proof of work yet, and it has no fund payee.
+BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
+    CheckGenesisShape(ChainType::MAIN);
     const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1a280830U);
+    BOOST_CHECK(!GenesisHasProofOfWork(ChainType::MAIN));
+    BOOST_CHECK(params->GetConsensus().defaultTreasuryOutputs.empty());
+    BOOST_CHECK(params->GetConsensus().defaultPoolFeeScript.empty());
+    // Start-up refuses mainnet with both named at once.
+    BOOST_CHECK_EQUAL(params->UnsetLaunchConstants().size(), 2U);
+}
+
+BOOST_AUTO_TEST_CASE(testnet_genesis) {
+    CheckGenesisShape(ChainType::TESTNET);
+    BOOST_CHECK(GenesisHasProofOfWork(ChainType::TESTNET));
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
+    BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1d00ffffU);
+    BOOST_CHECK(!params->GetConsensus().allowLegacyTransactions);
+    BOOST_CHECK(params->UnsetLaunchConstants().empty());
+    BOOST_CHECK(!params->GetConsensus().defaultPoolFeeScript.empty());
+}
+
+BOOST_AUTO_TEST_CASE(regtest_genesis) {
+    CheckGenesisShape(ChainType::REGTEST);
+    BOOST_CHECK(GenesisHasProofOfWork(ChainType::REGTEST));
+    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::REGTEST)
+                    ->UnsetLaunchConstants()
+                    .empty());
+}
+
+// Not a test: finds the nonces of the testnet and regtest genesis blocks.
+// Run it by name after a change to anything a genesis block commits to,
+//   test_bitcoin --run_test=lotus_v2_genesis_tests/find_genesis_nonces
+// and set the constants it prints in kernel/chainparams.cpp. Testnet's
+// target takes about four billion hashes.
+BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
+    for (const ChainType type : {ChainType::REGTEST, ChainType::TESTNET}) {
+        const auto params = CreateChainParams(ArgsManager{}, type);
+        const CBlockHeader genesis = params->GenesisBlock();
+        arith_uint256 target;
+        target.SetCompact(genesis.nBits);
+        const uint64_t threads =
+            std::max(1U, std::thread::hardware_concurrency());
+        std::atomic<uint64_t> found{std::numeric_limits<uint64_t>::max()};
+        std::vector<std::thread> workers;
+        for (uint64_t t = 0; t < threads; ++t) {
+            workers.emplace_back([&, t] {
+                const ScopedV2ChainId scoped(params->V2ChainId());
+                CBlockHeader header = genesis;
+                // Each worker walks its own residue; the lowest hit wins.
+                for (uint64_t n = t; n < found.load(); n += threads) {
+                    header.nNonce = n;
+                    if (UintToArith256(header.GetHash()) <= target) {
+                        uint64_t seen = found.load();
+                        while (n < seen &&
+                               !found.compare_exchange_weak(seen, n)) {
+                        }
+                        return;
+                    }
+                }
+            });
+        }
+        for (std::thread &worker : workers) {
+            worker.join();
+        }
+        CBlockHeader header = genesis;
+        header.nNonce = found.load();
+        const ScopedV2ChainId scoped(params->V2ChainId());
+        std::cout << params->GetChainTypeString()
+                  << " genesis nonce = " << found.load() << ", block id "
+                  << header.GetHash().ToString() << std::endl;
+    }
+}
+
+// The genesis block survives the block index's disk round trip.
+BOOST_AUTO_TEST_CASE(genesis_disk_block_index_roundtrip) {
+    LOCK(cs_main);
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
     const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
     const CBlock &genesis = params->GenesisBlock();
     const BlockHash genesis_hash = genesis.GetHash();
-    const BlockHash bitcoin_genesis = *BlockHash::FromHex(
-        "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
-    BOOST_REQUIRE_EQUAL(genesis.hashPrevBlock, bitcoin_genesis);
 
-    // 1. Direct CDiskBlockIndex serialization round-trip.
     CBlockIndex index(genesis);
     index.phashBlock = &genesis_hash;
     index.pprev = nullptr;
     index.nTx = uint32_t(genesis.vtx.size());
     index.nStatus = index.nStatus.withData(true);
-
-    BOOST_CHECK_EQUAL(index.GetBlockHeader().hashPrevBlock, bitcoin_genesis);
     BOOST_CHECK_EQUAL(index.GetBlockHeader().GetHash(), genesis_hash);
 
     CDiskBlockIndex stored(&index), loaded;
-    BOOST_CHECK_EQUAL(stored.hashPrev, bitcoin_genesis);
     DataStream stream;
     stream << stored;
     stream >> loaded;
-    BOOST_CHECK_EQUAL(loaded.hashPrev, bitcoin_genesis);
+    BOOST_CHECK(loaded.hashPrev.IsNull());
     BOOST_CHECK_EQUAL(loaded.ConstructBlockHash(), genesis_hash);
-    BOOST_CHECK_EQUAL(loaded.GetBlockHeader().hashPrevBlock, bitcoin_genesis);
-    BOOST_CHECK_EQUAL(loaded.GetBlockHeader().GetHash(), genesis_hash);
 
-    // 2. Full CBlockTreeDB write + LoadBlockIndexGuts restart round-trip.
     CBlockTreeDB db(DBParams{
         .path = m_args.GetDataDirNet() / "blocks" / "index_genesis_roundtrip",
         .cache_bytes = 1 << 20,
@@ -134,31 +211,12 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_disk_block_index_roundtrip) {
             return &it->second;
         },
         interrupt));
-
-    // Only the genesis block itself is loaded — never a fake orphan entry for
-    // Bitcoin's genesis hashPrevBlock.
     BOOST_REQUIRE_EQUAL(block_map.size(), 1U);
-    BOOST_CHECK_EQUAL(block_map.count(bitcoin_genesis), 0U);
-    auto it = block_map.find(genesis_hash);
-    BOOST_REQUIRE(it != block_map.end());
-    const CBlockIndex &reloaded = it->second;
+    const CBlockIndex &reloaded = block_map.at(genesis_hash);
     BOOST_CHECK(reloaded.pprev == nullptr);
     BOOST_CHECK_EQUAL(reloaded.nHeight, 0);
-    BOOST_CHECK_EQUAL(reloaded.hashPrevBlock, bitcoin_genesis);
-    BOOST_CHECK_EQUAL(reloaded.GetBlockHeader().hashPrevBlock, bitcoin_genesis);
     BOOST_CHECK_EQUAL(reloaded.GetBlockHeader().GetHash(), genesis_hash);
 }
-
-BOOST_AUTO_TEST_CASE(testnet_placeholder_genesis) {
-    CheckPlaceholderGenesis(ChainType::TESTNET);
-}
-
-BOOST_AUTO_TEST_CASE(regtest_genesis_is_not_placeholder) {
-    const auto params = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
-    BOOST_CHECK(!params->IsPlaceholderGenesis());
-    BOOST_CHECK_EQUAL(params->GenesisBlock().vtx.size(), 1U);
-}
-
 
 namespace {
 CMutableTransaction IdentityDomainFixture(bool fallback) {
