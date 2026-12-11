@@ -591,7 +591,8 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
  */
 PackageMempoolAcceptResult
 ProcessNewPackage(Chainstate &active_chainstate, CTxMemPool &pool,
-                  const Package &txns, bool test_accept)
+                  const Package &txns, bool test_accept,
+                  const MempoolAdmissionLimits &limits = {})
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /** Maximum number of transactions in a testrawtxbatch / submitrawtxbatch call. */
