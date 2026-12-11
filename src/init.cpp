@@ -2115,21 +2115,10 @@ void SetupServerArgs(NodeContext &node) {
                   regtestChainParams->GetConsensus().enableTreasury),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
-        "-avalanchedefaulttreasury",
-        strprintf("Enable the built-in default node-developer treasury payout "
-                  "slate when no contender has been finalized (default: %u, "
-                  "testnet: %u, regtest: %u)",
-        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
-    argsman.AddArg(
-        "-avalancheusedefaulttreasury",
-        strprintf("Alias for -avalanchedefaulttreasury (default: %u, "
-                  "testnet: %u, regtest: %u)",
-        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
-    argsman.AddArg(
         "-avalanchetreasuryaddress=<addr[:weight]>",
-        "Override the built-in default node-developer treasury destinations "
-        "with one or more weighted addresses or hex scriptPubKeys "
-        "(repeatable or comma-separated; default weight: 100)",
+        "Propose and vote this treasury slate in place of the network's "
+        "default: one or more weighted addresses of this network or hex "
+        "scripts (repeatable or comma-separated; default weight: 100)",
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg("-avalanchestakingpreconsensus",
                    strprintf("Enable the avalanche staking rewards "
