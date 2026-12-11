@@ -12,7 +12,7 @@ from itertools import product
 
 import test_framework.messages
 from test_framework import p2p
-from test_framework.avatools import create_coinbase_stakes
+from test_framework.avatools import create_coinbase_stakes, generate_stake_blocks
 from test_framework.key import ECKey
 from test_framework.messages import NODE_NETWORK
 from test_framework.p2p import P2PInterface
@@ -108,7 +108,7 @@ class NetTest(BitcoinTestFramework):
         for node in reversed(self.nodes):
             node.setmocktime(time_now)
         self.sync_mempools()
-        tip = self.generate(self.nodes[1], 1)[0]
+        tip = generate_stake_blocks(self, self.nodes[1], 1)[0]
 
         stake = create_coinbase_stakes(
             self.nodes[1], [tip], self.nodes[1].get_deterministic_priv_key().key

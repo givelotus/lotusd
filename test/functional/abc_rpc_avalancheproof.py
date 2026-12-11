@@ -6,22 +6,24 @@
 import base64
 from decimal import Decimal
 
+from test_framework import xpiaddr
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE, base58_to_byte
 from test_framework.avatools import (
     avalanche_proof_from_hex,
     create_coinbase_stakes,
     create_stakes,
+    generate_stake_blocks,
     get_proof_ids,
     wait_for_proof,
 )
 from test_framework.blocktools import COINBASE_MATURITY
-from test_framework.cashaddr import PUBKEY_TYPE, encode_full
 from test_framework.key import ECKey
 from test_framework.messages import (
     AvalancheDelegation,
     AvalancheDelegationLevel,
     AvalancheProof,
     FromHex,
+    blake3_single_chunk,
     msg_avaproof,
 )
 from test_framework.p2p import P2PInterface, p2p_lock
@@ -77,17 +79,17 @@ class AvalancheProofTest(BitcoinTestFramework):
 
         node = self.nodes[0]
 
-        # FIXME Remove after the hardcoded addresses have been converted in the
-        # LUT from test_node.py
-        def legacy_to_ecash_p2pkh(legacy):
-            payload, _ = base58_to_byte(legacy)
-            return encode_full("ecregtest", PUBKEY_TYPE, payload)
-
         addrkey0 = node.get_deterministic_priv_key()
-        node_ecash_addr = legacy_to_ecash_p2pkh(addrkey0.address)
+        # The keyhash address of the stake key, which its coins pay.
+        payload, _ = base58_to_byte(addrkey0.key)
+        stake_key = ECKey()
+        stake_key.set(payload[:32], True)
+        stake_address = xpiaddr.encode(
+            "rxpi", blake3_single_chunk(stake_key.get_pubkey().get_bytes()[1:]), 1
+        )
 
-        blockhashes = self.generatetoaddress(
-            node, COINBASE_MATURITY, node_ecash_addr, sync_fun=self.no_op
+        blockhashes = generate_stake_blocks(
+            self, node, COINBASE_MATURITY, sync_fun=self.no_op
         )
 
         self.log.info("Make build a valid proof and restart the node to use it")
@@ -164,7 +166,7 @@ class AvalancheProofTest(BitcoinTestFramework):
         assert_equal(decoded_proof["stakes"][0]["vout"], stakes[0]["vout"])
         assert_equal(decoded_proof["stakes"][0]["height"], stakes[0]["height"])
         assert_equal(decoded_proof["stakes"][0]["iscoinbase"], stakes[0]["iscoinbase"])
-        assert_equal(decoded_proof["stakes"][0]["address"], node_ecash_addr)
+        assert_equal(decoded_proof["stakes"][0]["address"], stake_address)
         assert_equal(
             decoded_proof["stakes"][0]["signature"],
             base64.b64encode(proofobj.stakes[0].sig).decode("ascii"),
@@ -373,6 +375,17 @@ class AvalancheProofTest(BitcoinTestFramework):
             ),
         )
 
+        # A legacy coin paying the stake key cannot be staked.
+        legacy_block = self.generatetoaddress(
+            node, 1, addrkey0.address, coinbase_version=2, sync_fun=self.no_op
+        )
+        legacy_stake = node.buildavalancheproof(
+            proof_sequence,
+            proof_expiration,
+            wif_privkey,
+            create_coinbase_stakes(node, legacy_block, addrkey0.key),
+        )
+
         missing_stake = node.buildavalancheproof(
             proof_sequence,
             proof_expiration,
@@ -446,31 +459,21 @@ class AvalancheProofTest(BitcoinTestFramework):
 
         self.log.info("Check the verifyavalancheproof and sendavalancheproof RPCs")
 
-        if self.is_wallet_compiled():
-            self.import_deterministic_coinbase_privkeys()
+        self.log.info("Check a proof with the maximum number of UTXO is valid")
+        too_many_stakes = create_stakes(self, node, AVALANCHE_MAX_PROOF_STAKES + 1)
+        # Make the newly split UTXOs mature
+        self.generate(node, stake_age, sync_fun=self.no_op)
 
-            self.log.info("Check a proof with the maximum number of UTXO is valid")
-            new_blocks = self.generate(
-                node, AVALANCHE_MAX_PROOF_STAKES // 10 + 1, sync_fun=self.no_op
-            )
-            # confirm the coinbase UTXOs
-            self.generate(node, 101, sync_fun=self.no_op)
-            too_many_stakes = create_stakes(
-                self, node, new_blocks, AVALANCHE_MAX_PROOF_STAKES + 1
-            )
-            # Make the newly split UTXOs mature
-            self.generate(node, stake_age, sync_fun=self.no_op)
+        maximum_stakes = too_many_stakes[:-1]
+        good_proof = node.buildavalancheproof(
+            proof_sequence, proof_expiration, wif_privkey, maximum_stakes
+        )
 
-            maximum_stakes = too_many_stakes[:-1]
-            good_proof = node.buildavalancheproof(
-                proof_sequence, proof_expiration, wif_privkey, maximum_stakes
-            )
+        too_many_utxos = node.buildavalancheproof(
+            proof_sequence, proof_expiration, wif_privkey, too_many_stakes
+        )
 
-            too_many_utxos = node.buildavalancheproof(
-                proof_sequence, proof_expiration, wif_privkey, too_many_stakes
-            )
-
-            assert node.verifyavalancheproof(good_proof)
+        assert node.verifyavalancheproof(good_proof)
 
         for rpc in [node.verifyavalancheproof, node.sendavalancheproof]:
             assert_raises_rpc_error(
@@ -487,11 +490,11 @@ class AvalancheProofTest(BitcoinTestFramework):
             check_rpc_failure(dust, "amount-below-dust-threshold")
             check_rpc_failure(duplicate_stake, "duplicated-stake")
             check_rpc_failure(missing_stake, "utxo-missing-or-spent")
+            check_rpc_failure(legacy_stake, "destination-type-not-supported")
             check_rpc_failure(bad_sig, "invalid-stake-signature")
             check_rpc_failure(wrong_order, "wrong-stake-ordering")
             check_rpc_failure(expired, "expired-proof")
-            if self.is_wallet_compiled():
-                check_rpc_failure(too_many_utxos, "too-many-utxos")
+            check_rpc_failure(too_many_utxos, "too-many-utxos")
 
         conflicting_utxo = node.buildavalancheproof(
             proof_sequence - 1, proof_expiration, wif_privkey, stakes
@@ -630,18 +633,17 @@ class AvalancheProofTest(BitcoinTestFramework):
         check_proof_init_error(
             bad_sig, "The avalanche proof has invalid stake signatures."
         )
-        if self.is_wallet_compiled():
-            # The too many utxos case creates a proof which is that large that it
-            # cannot fit on the command line
-            append_config(node.datadir, [f"avaproof={too_many_utxos}"])
-            node.assert_start_raises_init_error(
-                self.extra_args[0]
-                + [
-                    "-avamasterkey=cND2ZvtabDbJ1gucx9GWH6XT9kgTAqfb6cotPt5Q5CyxVDhid2EN",
-                ],
-                expected_msg="Error: The avalanche proof has too many utxos.",
-                match=ErrorMatch.PARTIAL_REGEX,
-            )
+        # The too many utxos case creates a proof which is that large that it
+        # cannot fit on the command line
+        append_config(node.datadir, [f"avaproof={too_many_utxos}"])
+        node.assert_start_raises_init_error(
+            self.extra_args[0]
+            + [
+                "-avamasterkey=cND2ZvtabDbJ1gucx9GWH6XT9kgTAqfb6cotPt5Q5CyxVDhid2EN",
+            ],
+            expected_msg="Error: The avalanche proof has too many utxos.",
+            match=ErrorMatch.PARTIAL_REGEX,
+        )
 
         # Master private key mismatch
         random_privkey = ECKey()
