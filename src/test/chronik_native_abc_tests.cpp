@@ -1289,16 +1289,17 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
     std::vector<std::pair<std::string, uint64_t>> fees;
-    // What a wallet computes from the published rate and the cost.
+    // What a wallet computes from the published rate and the cost, less
+    // the dust limit for the one coin the transaction spends.
     const uint64_t cost = lotus::v2::TransactionEffectiveCost(
         linear, lotus::v2::GetDefaultV2MonetaryProfile());
     fees.emplace_back("cost at the published rate",
-                      (cost * hosted->atoms_per_kcu + 999) / 1000);
+                      (cost * hosted->atoms_per_kcu + 999) / 1000 - 546);
     {
         LOCK(cs_main);
         fees.emplace_back(
             "fee from the linear cost",
-            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, tip)) / SATOSHI));
+            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 1, tip)) / SATOSHI));
     }
     // The PSBT review and the wallet's funding price through this callback.
     {
@@ -1308,7 +1309,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
             rpc::NativePsbtNodeContext(request);
         BOOST_REQUIRE(context.indexed_fee);
         fees.emplace_back("native PSBT context",
-                          uint64_t(context.indexed_fee(linear, 0)));
+                          uint64_t(context.indexed_fee(linear, 0, 1)));
     }
     // Each admission path refuses one atom less, and says what it wanted.
     const CTransactionRef cheap = spend(required - SATOSHI);
