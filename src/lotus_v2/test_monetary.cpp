@@ -157,13 +157,12 @@ void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
     Check(value == 0, "test integer width");
 }
 std::vector<uint8_t> MovingWire(const Int &reserve, const Int &tail,
-                                const Int &work, const Int &acc, const Int &ema) {
+                                const Int &work, const Int &acc) {
     std::vector<uint8_t> wire;
     PutInt(wire, reserve, 16);
     PutInt(wire, tail, 8);
     PutInt(wire, work, 32);
     PutInt(wire, acc, 36);
-    PutInt(wire, ema, 8);
     return wire;
 }
 Int IntOf(std::span<const uint8_t> bytes) {
@@ -179,8 +178,10 @@ std::string Hex(std::span<const uint8_t> bytes) {
 }
 MonetaryProfile Moving(uint64_t tail, uint32_t ref_shift, const Int &work,
                        uint32_t boot_shift = 22) {
-    MonetaryProfile p{boot_shift, 10, uint64_t{1} << 34, 32, 32, 0, 0, 10'000,
-                      1000, tail, Hash{}, ref_shift, 0};
+    // A launch-shaped profile: no burn floor constants, and an index tail,
+    // which the callers that price by it replace.
+    MonetaryProfile p{boot_shift, 0, 0, 0, 0, 0, 0, 10'000,
+                      1000, tail, Hash{}, ref_shift, 1};
     Int value = work;
     for (auto &byte : p.genesis_work) {
         byte = static_cast<uint8_t>((value & 255).convert_to<unsigned>());
@@ -197,7 +198,9 @@ void MovingReference() {
           launch.genesis_tail == tail && launch.index_tail == 7'000'000'000ULL &&
           IntOf(launch.genesis_work) == work && launch.tail_min == 0 &&
           launch.tail_max == 0 && TailFormulaVersion(launch) == 2 &&
-          MonetaryRecordBytes(launch) == 100, "accepted mainnet constants");
+          MonetaryRecordBytes(launch) == 92 && launch.ema_shift == 0 &&
+          launch.ema_min == 0 && launch.linear_shift == 0 &&
+          launch.quad_shift == 0, "accepted mainnet constants");
     const MonetaryProfile &testnet = MonetaryProfileFor(MonetaryNetwork::Testnet);
     Check(testnet.ref_shift == 19 && testnet.genesis_tail == tail &&
           IntOf(testnet.genesis_work) == Int("858993459"),
@@ -207,12 +210,29 @@ void MovingReference() {
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const Int reserve = Int("42000000000000000000");
     const auto wire = EncodeMonetaryState(genesis);
-    Check(wire.size() == 100 &&
+    // The launch record: reserve, tail, previous work and the carried
+    // average of work. It holds no average of block cost.
+    Check(wire.size() == 92 &&
           std::vector<uint8_t>(wire.begin(), wire.end()) ==
-              MovingWire(reserve, tail, work, work << 19, Int(1) << 34),
-          "100-byte genesis record");
-    Check(DecodeMonetaryState({wire.begin(), wire.end()}) == genesis,
-          "100-byte record round trip");
+              MovingWire(reserve, tail, work, work << 19),
+          "92-byte genesis record");
+    Check(DecodeMonetaryState({wire.begin(), wire.end()}) == genesis &&
+              genesis.ema_block_cost == 0,
+          "92-byte record round trip");
+    {
+        MonetaryState averaged = genesis;
+        averaged.ema_block_cost = 1;
+        Reject([&] { EncodeMonetaryState(averaged); },
+               "an average of block cost in the 92-byte record");
+        Reject([&] { GenesisMonetaryState(launch, reserve, 1); },
+               "an initial average of block cost on a launch profile");
+        auto floored = launch; floored.ema_min = 4;
+        Reject([&] { ValidateMonetaryProfile(floored); },
+               "burn floor constants on a launch profile");
+        auto unindexed = launch; unindexed.index_tail = 0;
+        Reject([&] { ValidateMonetaryProfile(unindexed); },
+               "a moving-reference profile without an index tail");
+    }
     Check(StateTail(launch, genesis) == tail, "T_0 is the base tail");
     Check(EncodeMonetaryState(InitialMonetaryStateFor(MonetaryNetwork::Development))
               .size() == 56, "development record stays 56 bytes");
@@ -257,7 +277,7 @@ void MovingReference() {
     Reject([&] { StateTail(launch, State(9, 200, 9, 4)); },
            "56-byte record under a moving-reference profile");
     Reject([&] { StateTail(P, genesis); },
-           "100-byte record under the fixed-reference profile");
+           "92-byte record under the fixed-reference profile");
     Reject([&] { AbsoluteTail(launch, 9); }, "fixed formula under version 2");
     Reject([&] { MovingTail(P, 9, 9); }, "moving formula under version 1");
     auto tampered = genesis; tampered.tail_subsidy += 1;
@@ -273,27 +293,29 @@ void MovingReference() {
     auto wide_work = launch; wide_work.genesis_work[16] = 1;
     Reject([&] { ValidateMonetaryProfile(wide_work); }, "W_g below 2^128");
     // C16a: the largest subsidy must fit the per-amount limit.
-    Reject([&] { GenesisMonetaryState(launch, Int(1) << 100, 1); },
+    Reject([&] { GenesisMonetaryState(launch, Int(1) << 100); },
            "first bootstrap payment above the per-amount limit");
-    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(100)); },
-           "zero work in a 100-byte record");
-    auto zero_acc = MovingWire(1, 1, 1, 0, 1);
+    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(92)); },
+           "zero work in a 92-byte record");
+    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(100, 1)); },
+           "the earlier 100-byte record");
+    auto zero_acc = MovingWire(1, 1, 1, 0);
     Reject([&] { DecodeMonetaryState(zero_acc); }, "zero reference work");
-    auto with_history = MovingWire(1, 2, 3, 4, 5);
-    with_history.resize(132, 7);
+    auto with_history = MovingWire(1, 2, 3, 4);
+    with_history.resize(124, 7);
     const auto decoded = DecodeMonetaryState(with_history);
     Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
-          decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
-          "132-byte record with history root");
+          decoded.ema_block_cost == 0 && decoded.ref_work_acc[0] == 4,
+          "124-byte record with history root");
     // The committed form is what the state root hashes: a moving-reference
-    // state is 132 bytes whether or not its history root is zero, and the
+    // state is 124 bytes whether or not its history root is zero, and the
     // decoder inverts it.
     Check(EncodeCommittedMonetaryState(decoded) == with_history,
           "committed form round trip");
-    const auto no_history = DecodeMonetaryState(MovingWire(1, 2, 3, 4, 5));
+    const auto no_history = DecodeMonetaryState(MovingWire(1, 2, 3, 4));
     const auto committed_zero = EncodeCommittedMonetaryState(no_history);
-    Check(committed_zero.size() == 132 &&
-              std::vector<uint8_t>(committed_zero.begin() + 100,
+    Check(committed_zero.size() == 124 &&
+              std::vector<uint8_t>(committed_zero.begin() + 92,
                                    committed_zero.end()) ==
                   std::vector<uint8_t>(32, 0) &&
               DecodeMonetaryState(committed_zero) == no_history,
@@ -536,7 +558,7 @@ void SubsidyIndexRules() {
         AdvanceMonetary(launch, genesis, work, {}, 0, 0, 300, 1, 2000, 2000);
     Check(block1.required_underclaim == 0 && block1.subsidy == first.subsidy,
           "coinbase-only block");
-    const Int huge = Int(launch.ema_min) * 1000;
+    const Int huge = Int(1) << 44;
     // Two transactions of 830 cost units: 3,072 atoms each (3,071 and a
     // fraction, rounded up).
     const MonetaryOrdinaryTx exact_fee{1000 + 3'072, 1000, 287, 0, 0, 830};
@@ -707,9 +729,9 @@ void MovingVectors() {
                 std::cout << NextReference(Moving(tg, k, wg), acc, work) << '\n';
             } else if (op == "root") {
                 std::string chain_hex, utxo_hex, history_hex; uint64_t height;
-                Int reserve, tail, work, acc, ema;
+                Int reserve, tail, work, acc;
                 std::cin >> chain_hex >> height >> utxo_hex >> history_hex
-                         >> reserve >> tail >> work >> acc >> ema;
+                         >> reserve >> tail >> work >> acc;
                 const auto chain = Unhex(chain_hex), utxo = Unhex(utxo_hex),
                            history = Unhex(history_hex);
                 if (chain.size() != 32 || utxo.size() != 32 ||
@@ -719,23 +741,23 @@ void MovingVectors() {
                 std::copy(chain.begin(), chain.end(), chain_id.begin());
                 std::copy(utxo.begin(), utxo.end(), utxo_root.begin());
                 auto committed = DecodeMonetaryState(
-                    MovingWire(reserve, tail, work, acc, ema));
+                    MovingWire(reserve, tail, work, acc));
                 std::copy(history.begin(), history.end(),
                           committed.history_root.begin());
                 const Hash root =
                     StateRoot(chain_id, height, utxo_root, committed);
                 std::cout << Hex({root.data(), root.size()}) << '\n';
             } else if (op == "enc") {
-                Int reserve, tail, work, acc, ema;
-                std::cin >> reserve >> tail >> work >> acc >> ema;
-                const auto state = DecodeMonetaryState(MovingWire(reserve, tail, work, acc, ema));
+                Int reserve, tail, work, acc;
+                std::cin >> reserve >> tail >> work >> acc;
+                const auto state = DecodeMonetaryState(MovingWire(reserve, tail, work, acc));
                 const auto wire = EncodeMonetaryState(state);
                 std::cout << Hex({wire.data(), wire.size()}) << '\n';
             } else if (op == "adv") {
-                uint64_t tg; uint32_t k, boot; Int wg, reserve, tail, prev, acc, ema, work;
-                std::cin >> tg >> k >> wg >> boot >> reserve >> tail >> prev >> acc >> ema >> work;
+                uint64_t tg; uint32_t k, boot; Int wg, reserve, tail, prev, acc, work;
+                std::cin >> tg >> k >> wg >> boot >> reserve >> tail >> prev >> acc >> work;
                 const auto profile = Moving(tg, k, wg, boot);
-                const auto parent = DecodeMonetaryState(MovingWire(reserve, tail, prev, acc, ema));
+                const auto parent = DecodeMonetaryState(MovingWire(reserve, tail, prev, acc));
                 const auto r = AdvanceMonetary(profile, parent, work, {}, 0, 0, 300, 1, 2000, 2000);
                 const auto wire = EncodeMonetaryState(r.state);
                 std::cout << Hex({wire.data(), wire.size()}) << ' '
