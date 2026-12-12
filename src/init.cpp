@@ -808,7 +808,7 @@ void SetupServerArgs(NodeContext &node) {
          {"-snowstormmaxset=<n>", "-snowstormcontestedbound=<n>",
           "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
           "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>", "-snowstormtemplatelagms=<n>",
-          "-snowstormjournalcap=<n>",
+          "-snowstormjournalcap=<n>", "-snowstormsamplesize=<n>",
           "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormwaittransient",
           "-snowstormholdperdonor=<n>", "-snowstormholdbudgetrate=<n>", "-snowstormexclusive", "-snowstormtrace", "-snowstormcheckmap", "-snowstormholdstepunits=<n>"}) {
         argsman.AddArg(name,
@@ -2630,6 +2630,12 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                          DEFAULT_AVALANCHE_PRECONSENSUS) ||
          args.GetBoolArg("-avalanchepreconsensusmining",
                          DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
+    if (const auto sample_size{node::SnowstormSampleSize(
+            args.GetIntArg("-snowstormsamplesize",
+                           node::DEFAULT_SNOWSTORM_SAMPLE_SIZE))};
+        !sample_size) {
+        return InitError(util::ErrorString(sample_size));
+    }
     if (snowstorm_requested && snowstorm_explicit) {
         if (!node::SnowstormCompiled()) {
             return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
@@ -4028,8 +4034,9 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
     if (node.snowstorm) {
-        // Each poll samples 37 outbound peers, and Snowstorm is off below 37,
-        // so outbound peers are what it needs. Inbound ones are bounded by them.
+        // Each poll samples -snowstormsamplesize outbound peers, 37 unless
+        // set, and Snowstorm is off below that, so outbound peers are what it
+        // needs. Inbound ones are bounded by them.
         connOptions.m_max_outbound_full_relay =
             node::SnowstormOutboundFullRelay(
                 connOptions.nMaxConnections,
