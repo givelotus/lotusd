@@ -11,7 +11,7 @@ mining RPCs take a coinbase_version argument that overrides it.
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
-from test_framework.messages import lotus_v2_branch_leaf
+from test_framework.messages import CBlock, CTransaction, FromHex, lotus_v2_branch_leaf
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.v7tx import regtest_native_address
 
@@ -25,7 +25,14 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
     def coinbase_of(self, block_hash):
         node = self.nodes[0]
         block = node.getblock(block_hash, 2)
-        return block["tx"][0]
+        coinbase = block["tx"][0]
+        # The "coinbase" field shows the coinbase input's data: a version 7
+        # input carries it as coinbase data, a legacy input as its scriptSig.
+        txin = FromHex(CBlock(), node.getblock(block_hash, 0)).vtx[0].vin[0]
+        data = txin.vCoinbaseData if coinbase["version"] == 7 else txin.scriptSig
+        assert len(data) > 0
+        assert_equal(coinbase["vin"][0]["coinbase"], bytes(data).hex())
+        return coinbase
 
     def run_test(self):
         node = self.nodes[0]
@@ -62,10 +69,11 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
             h = self.generateblock(node, payout, [], coinbase_version=version)["hash"]
             assert_equal(self.coinbase_of(h)["version"], version)
             tmpl = node.getblocktemplate({"coinbase_version": version})
-            assert_equal(
-                node.decoderawtransaction(tmpl["coinbasetxhex"])["version"],
-                version,
-            )
+            decoded = node.decoderawtransaction(tmpl["coinbasetxhex"])
+            assert_equal(decoded["version"], version)
+            txin = FromHex(CTransaction(), tmpl["coinbasetxhex"]).vin[0]
+            data = txin.vCoinbaseData if version == 7 else txin.scriptSig
+            assert_equal(decoded["vin"][0]["coinbase"], bytes(data).hex())
 
         self.log.info("Other versions are refused")
         for version in (0, 3, 6, 8):
