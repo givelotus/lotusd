@@ -553,8 +553,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     m_last_block_size = blockFitter.nBlockSize;
 
     // Create coinbase transaction.
-    // On a profile that pays by the committed monetary state this is the
-    // bootstrap payment plus the tail of the parent's state.
+    // The bootstrap payment plus the tail of the parent's state.
     const Amount blockSubsidy = GetBlockSubsidy(pindexPrev, consensusParams);
     // INHERITED-FORMAT-ONLY: the block assembler builds version 1 or 2
     // coinbases where allowLegacyTransactions is set. It builds version 7
@@ -578,60 +577,55 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     PayCoinbaseShares(coinbaseTx, payout, payees,
                       SplitCoinbaseClaim(payees, coinbaseClaim));
 
-    if (V2IssuanceGovernsCoinbase()) {
-        // The coinbase may not collect every fee: half of the fees burn.
-        // The other outputs keep their amounts and the miner's output takes
-        // the rest.
-        std::vector<lotus::v2::MonetaryOrdinaryTx> accounting;
-        accounting.reserve(pblocktemplate->entries.size());
-        for (size_t i = 1; i < pblocktemplate->entries.size(); ++i) {
-            const CBlockTemplateEntry &entry = pblocktemplate->entries[i];
-            accounting.push_back(V2OrdinaryAccounting(*entry.tx, entry.fees));
-            accounting.back().cost =
-                V2TransactionLinearCost(*entry.tx).value_or(0);
-        }
-        const lotus::v2::MonetaryProfile &profile =
-            lotus::v2::GetDefaultV2MonetaryProfile();
-        lotus::v2::MonetaryState parent_state;
-        if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
-                                         uint64_t(pindexPrev->nHeight),
-                                         parent_state)) {
-            throw std::runtime_error(strprintf(
-                "%s: parent monetary state is unavailable", __func__));
-        }
-        // The claim is the subsidy plus the unburned half of the fees. The
-        // transactions were chosen to meet the fee floor together
-        // (SelectAtFeeFloor), which this checks again.
-        lotus::v2::MonetaryInteger max_claim = 0;
-        try {
-            max_claim = lotus::v2::CoinbaseAllowanceFor(
-                            profile, parent_state, accounting,
-                            GetSerializeSize(coinbaseTx),
-                            /*tx_frame_prefix_bytes=*/0,
-                            /*enforce_block_cost=*/0,
-                            m_chainstate.m_blockman
-                                .NextBlockSizeLimit(pindexPrev)
-                                .limit)
-                            .max_claim;
-        } catch (const std::invalid_argument &failure) {
-            // Only a transaction that is invalid in this block (a fee below
-            // its token burn or the fee floor) or a sum out of range reaches
-            // this.
-            throw std::runtime_error(strprintf(
-                "%s: template holds an invalid transaction: %s", __func__,
-                failure.what()));
-        }
-        if (max_claim > MAX_MONEY / SATOSHI) {
-            throw std::runtime_error(strprintf(
-                "%s: coinbase allowance is out of range", __func__));
-        }
-        coinbaseClaim = max_claim.convert_to<int64_t>() * SATOSHI;
-        PayCoinbaseShares(coinbaseTx, payout, payees,
-                          SplitCoinbaseClaim(payees, coinbaseClaim));
+    // The coinbase may not collect every fee: half of the fees burn.
+    // The other outputs keep their amounts and the miner's output takes
+    // the rest.
+    std::vector<lotus::v2::MonetaryOrdinaryTx> accounting;
+    accounting.reserve(pblocktemplate->entries.size());
+    for (size_t i = 1; i < pblocktemplate->entries.size(); ++i) {
+        const CBlockTemplateEntry &entry = pblocktemplate->entries[i];
+        accounting.push_back(V2OrdinaryAccounting(*entry.tx, entry.fees));
+        accounting.back().cost =
+            V2TransactionLinearCost(*entry.tx).value_or(0);
     }
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    lotus::v2::MonetaryState parent_state;
+    if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
+                                     uint64_t(pindexPrev->nHeight),
+                                     parent_state)) {
+        throw std::runtime_error(strprintf(
+            "%s: parent monetary state is unavailable", __func__));
+    }
+    // The claim is the subsidy plus the unburned half of the fees. The
+    // transactions were chosen to meet the fee floor together
+    // (SelectAtFeeFloor), which this checks again.
+    lotus::v2::MonetaryInteger max_claim = 0;
+    try {
+        max_claim = lotus::v2::CoinbaseAllowanceFor(
+                        profile, parent_state, accounting,
+                        GetSerializeSize(coinbaseTx),
+                        m_chainstate.m_blockman
+                            .NextBlockSizeLimit(pindexPrev)
+                            .limit)
+                        .max_claim;
+    } catch (const std::invalid_argument &failure) {
+        // Only a transaction that is invalid in this block (a fee below
+        // its token burn or the fee floor) or a sum out of range reaches
+        // this.
+        throw std::runtime_error(strprintf(
+            "%s: template holds an invalid transaction: %s", __func__,
+            failure.what()));
+    }
+    if (max_claim > MAX_MONEY / SATOSHI) {
+        throw std::runtime_error(strprintf(
+            "%s: coinbase allowance is out of range", __func__));
+    }
+    coinbaseClaim = max_claim.convert_to<int64_t>() * SATOSHI;
+    PayCoinbaseShares(coinbaseTx, payout, payees,
+                      SplitCoinbaseClaim(payees, coinbaseClaim));
 
-    if (V2IssuanceGovernsCoinbase() &&
-        GetSerializeSize(coinbaseTx) > lotus::v2::MAX_COINBASE_BYTES) {
+    if (GetSerializeSize(coinbaseTx) > lotus::v2::MAX_COINBASE_BYTES) {
         throw std::runtime_error(strprintf(
             "%s: coinbase of %d bytes with %d outputs is over the maximum "
             "coinbase size of %d bytes",
@@ -732,9 +726,6 @@ std::vector<bool> SelectForFeeFloor(
     const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
-    if (!V2IssuanceGovernsCoinbase() || !lotus::v2::UsesSubsidyIndex(profile)) {
-        return std::vector<bool>(txs.size(), true);
-    }
     std::vector<lotus::v2::FeeFloorCandidate> candidates;
     candidates.reserve(txs.size());
     for (const auto &[tx, fee] : txs) {
@@ -787,10 +778,6 @@ std::vector<bool> SelectForFeeFloor(
 std::vector<bool> BlockAssembler::SelectAtFeeFloor(
     const CBlockIndex *pindexPrev,
     const std::vector<std::pair<const CTransaction *, Amount>> &txs) const {
-    if (!V2IssuanceGovernsCoinbase() ||
-        !lotus::v2::UsesSubsidyIndex(lotus::v2::GetDefaultV2MonetaryProfile())) {
-        return std::vector<bool>(txs.size(), true);
-    }
     lotus::v2::MonetaryState parent;
     if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
                                      uint64_t(pindexPrev->nHeight), parent)) {
