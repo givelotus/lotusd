@@ -110,6 +110,9 @@ step are listed under "Findings" once the whole list has run.
   state `fetching_pivot_block` in the status RPC): the pivot's own coinbase
   coins are not in its coin tree and come from the block. A node that serves
   fast sync must be able to serve the pivot block.
+- `setfastsyncpivot` has a new optional fourth argument `block_hex`, the
+  serialized pivot block; with shards it is needed when the node has not
+  stored that block.
 - A miner or pool may change the coinbase without recomputing the state
   root; it recomputes the transaction root, the header's size, and the block
   id. `getblocktemplate`, `getminingjob`, `getrawunsolvedblock` return a
