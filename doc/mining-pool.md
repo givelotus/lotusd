@@ -195,3 +195,32 @@ worker's `unpaid_weight` and, once the pool has built a job,
 `paid_next_block`: whether a block found now would pay the worker's address;
 and `expected_payment_sats`: how much, on the terms of the last job built.
 These change with every share the pool accepts.
+
+## Real-time targeting
+
+A node with a finalized tip holds every new block to a real-time target as
+well as to the network target: the block's hash must not exceed a target that
+starts far below the network's and grows with the seconds since the node
+received the block's parent (and, more loosely, the blocks before it). A
+block that arrives too soon for its hash is parked. About three blocks in
+ten found at the network target fail it, nearly all of those found within
+some 23 seconds of their parent.
+
+The pool asks the node's own rule before it submits a block. A share that
+meets the network target and the real-time target is submitted at once. A
+share that meets the network target only is held: the pool keeps the block
+with the lowest hash found on the current tip and submits it in the second
+the real-time target reaches that hash, which it checks every second and on
+every share. If another block becomes the tip first, the held block is
+dropped. `-enablertt=0` turns the rule off for the node and the pool
+together.
+
+What a miner sees: the share is accepted and counted whether or not its
+block is held, and its work is unpaid like any other share's. The reply to
+the share says `block_found` only if that share's block joined the chain in
+the same call. A held block shows as `block_held` in `getpoolinfo` (and
+`/pool/stats`); when it is released, `blocks_found` and the finder's
+`worker_blocks_found` go up. The shares of a held block that is dropped
+stay unpaid and are paid by the pool's later blocks. A held block is not
+kept across a restart. The pool counts a block as found when the active
+chain has it.
