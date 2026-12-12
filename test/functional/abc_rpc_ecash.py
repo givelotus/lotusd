@@ -20,7 +20,6 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 class ECashRPCTest(BitcoinTestFramework):
     num_nodes = 1
     setup_clean_chain = True
-    extra_args = [["-fallbackfee=0"]]
 
     def test_currency(self, *, ticker: str, satoshis_per_unit: int, decimals: int):
         info = self.nodes[0].getcurrencyinfo()
@@ -73,7 +72,7 @@ class ECashRPCTest(BitcoinTestFramework):
         )
 
         # Regtest restates the same atoms in XEC, and nothing else changes.
-        self.restart_node(0, extra_args=["-ecash=1", "-fallbackfee=0"])
+        self.restart_node(0, extra_args=["-ecash=1"])
         self.test_currency(ticker="XEC", satoshis_per_unit=100, decimals=2)
         assert_equal(
             node.validateaddress(ADDRESS_ECREG_UNSPENDABLE)["isvalid"], True
