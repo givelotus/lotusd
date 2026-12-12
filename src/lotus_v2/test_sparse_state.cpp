@@ -204,12 +204,13 @@ int main() {
     money.bootstrap_reserve = 11;
     money.tail_subsidy = 22;
     for (unsigned i = 0; i < 32; ++i) money.prev_work[i] = i;
-    money.ema_block_cost = 33;
+    money.ref_work_acc[0] = 33;
     const auto monetary = EncodeMonetaryState(money);
     Check(Hex(monetary.data(), monetary.size()) ==
-              "0b000000000000001600000000000000000102030405060708090a0b0c0d0e0f"
-              "101112131415161718191a1b1c1d1e1f2100000000000000",
-          "exact 56-byte monetary envelope");
+              "0b00000000000000000000000000000016000000000000000001020304050607"
+              "08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2100000000000000"
+              "00000000000000000000000000000000000000000000000000000000",
+          "exact 92-byte monetary record");
     ChainId chain;
     for (unsigned i = 0; i < 32; ++i) chain[i] = i + 32;
     const Hash state = StateRoot(chain, 9, original, money);
@@ -218,13 +219,13 @@ int main() {
     // Both values are from the reference model (state_core and
     // state_root_from_core) on the same inputs.
     Check(Hex(StateCore(original, money)) ==
-              "67ba99dd822af06f1cfd0f9c4acf1148ca13ad9de34b85b8464847757c5e9853",
+              "e735842e44b0fd56c64c14c3458ca9ee57339123179359756742d5a086adead1",
           "state core vector");
-    Check(Hex(state) == "8d0ac8e6e80c93b854541392b5fb2f3967c61978382082a64e2c10936ade63d9",
+    Check(Hex(state) == "128ccee94538002da3836f3478cb5079d5c2486dab41e9f7315f4c5138fb74f4",
           "state root vector");
-    money.ema_block_cost++;
+    money.ref_work_acc[0]++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
-    money.ema_block_cost--;
+    money.ref_work_acc[0]--;
     Check(StateRoot(chain, 9, original, money) == state, "monetary undo restores state root");
     Check(StateRoot(chain, 10, original, money) != state, "height binds state root");
     std::cout << "V2 sparse UTXO and state vectors passed\n";
