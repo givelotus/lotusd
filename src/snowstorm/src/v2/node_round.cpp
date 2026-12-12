@@ -23,7 +23,7 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
-    return has_tip_ && on_ && !round_.open && pollable_peers() >= rules::K && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
+    return has_tip_ && on_ && !round_.open && pollable_peers() >= config_.sample_size && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
 }
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
@@ -33,7 +33,7 @@ void SnowstormNode::Impl::open_round() {
     }
     const auto d = static_cast<std::uint32_t>(population.size());
     // §8.1: every round samples exactly K, and none opens below it.
-    const auto k = rules::K;
+    const auto k = config_.sample_size;
     const auto threshold = table_->threshold(k);
     const auto n = k;
     auto rng = rng_state_;
