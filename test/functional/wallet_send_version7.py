@@ -6,7 +6,8 @@
 No test setting selects a transaction format here: coinbases are version 7,
 the wallet's addresses are native, standard transactions are required, and
 the send RPCs build version 7 transactions. A payment is funded from the
-wallet's confirmed native coins, signed, accepted by the node's own mempool,
+wallet's confirmed native coins, and from the unconfirmed change of its own
+earlier payments when those do not cover it, signed, accepted by the node's own mempool,
 mined, pays exactly the fee the node asks, and shows in both wallets'
 balances and history.
 
@@ -119,6 +120,37 @@ class WalletSendVersion7Test(BitcoinTestFramework):
         assert_equal(node.getrawmempool(), [txid])
         node.rpc.generatetoaddress(1, mining)
         assert_equal(wallet.getreceivedbyaddress(back), Decimal("100"))
+
+        self.log.info("A wallet with one coin sends three times before a block")
+        node.createwallet("single")
+        single = node.get_wallet_rpc("single")
+        txid = wallet.sendtoaddress(single.getnewaddress("coin", "native"), 1000)
+        mined(txid)
+        assert_equal(len(single.listunspent()), 1)
+        chain = [
+            single.sendtoaddress(recipient.getnewaddress("", "native"), 100)
+            for _ in range(3)
+        ]
+        # Each payment after the first spends the change of the one before
+        # it, which no block holds yet, and the mempool accepts all three.
+        assert_equal(sorted(node.getrawmempool()), sorted(chain))
+        for parent, child in zip(chain, chain[1:]):
+            spent = node.getrawtransaction(child, True)["vin"]
+            assert_equal([vin["txid"] for vin in spent], [parent])
+        block = node.rpc.generatetoaddress(1, mining)[0]
+        assert_equal(node.getrawmempool(), [])
+        for txid in chain:
+            assert txid in node.getblock(block)["tx"]
+            assert_equal(single.gettransaction(txid)["confirmations"], 1)
+        # A PSBT handed out for others to sign spends confirmed coins only.
+        single.sendtoaddress(recipient.getnewaddress("", "native"), 100)
+        assert_raises_rpc_error(
+            -6,
+            "insufficient confirmed",
+            single.walletcreatefundednativepsbt,
+            [{recipient.getnewaddress("", "native"): 100}],
+        )
+        node.rpc.generatetoaddress(1, mining)
 
         self.log.info("An address of the inherited form is refused")
         inherited = wallet.getnewaddress("old", "legacy")

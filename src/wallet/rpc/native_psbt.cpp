@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see COPYING.
 #include <wallet/rpc/native_psbt.h>
 
+#include <map>
+
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <outputtype.h>
@@ -161,6 +163,8 @@ struct FundingCoin {
     lotus::v2::Coin coin;
     PsbtBytes public_key;
     PsbtBytes program;
+    //! Created by a transaction of this wallet that is in the mempool.
+    bool unconfirmed{false};
 };
 
 // The fee the node will ask of the transaction once signed. `indexed` is the
@@ -222,11 +226,20 @@ struct FundedNativePayment {
  * the node asks of the signed transaction, with native change. `subtract`
  * holds the indices of the payments the fee is taken from. Signs nothing and
  * reserves nothing. Throws JSONRPCError.
+ *
+ * With `spend_own_unconfirmed`, when the confirmed coins do not cover the
+ * payment it also spends outputs of this wallet's own transactions that are
+ * in the mempool: change of a payment it just made. The mempool accepts a
+ * transaction that spends an output of one it holds, so a wallet that has
+ * sent need not wait for a block to send again. The returned context then
+ * resolves those coins too, for the signer; nobody else can check them
+ * against the chain, so a PSBT handed out for others to sign never has them.
  */
 FundedNativePayment
 FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
                   const std::vector<std::pair<std::string, Amount>> &payments,
-                  const std::set<size_t> &subtract) {
+                  const std::set<size_t> &subtract,
+                  bool spend_own_unconfirmed) {
     auto *node = wallet.chain().context();
     if (!node) {
         throw JSONRPCError(RPC_WALLET_ERROR,
@@ -243,7 +256,7 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
     // Take the node's authenticated confirmed UTXO snapshot before acquiring
     // cs_wallet. The PSBT signer/finalizer reauthenticate on use; a stale
     // review can never be silently re-funded or spend a different input.
-    const auto context = rpc::NativePsbtNodeContext(node_request);
+    auto context = rpc::NativePsbtNodeContext(node_request);
     LOCK(wallet.cs_wallet);
     auto *manager = wallet.GetLegacyScriptPubKeyMan();
     if (!manager || wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
@@ -290,15 +303,17 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
     const auto recipients = tx.outputs;
 
     CCoinControl coin_control;
-    coin_control.m_min_depth = 1;
+    coin_control.m_min_depth = spend_own_unconfirmed ? 0 : 1;
     std::vector<COutput> coins;
     AvailableCoins(wallet, coins, &coin_control);
     // Native ownership is recorded separately from legacy solvability. Only
-    // select confirmed, safe coins whose complete policy is authenticated and
-    // for which the ordinary in-wallet native PSBT signer has the key.
+    // select safe coins whose complete policy is authenticated and for which
+    // the ordinary in-wallet native PSBT signer has the key. An unconfirmed
+    // coin is safe when this wallet made the transaction that creates it,
+    // from coins of its own, and the mempool holds it.
     std::vector<FundingCoin> candidates;
     for (const auto &available : coins) {
-        if (!available.fSafe || available.nDepth <= 0) continue;
+        if (!available.fSafe || available.nDepth < 0) continue;
         const auto &out = available.tx->tx->vout[available.i];
         if (out.IsLegacy() || out.nFlags != 0 || out.vBranches.size() != 1 ||
             out.vPaths != std::vector<std::vector<uint8_t>>{{0}} ||
@@ -320,12 +335,24 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         const auto txid = available.tx->GetId();
         std::copy(txid.begin(), txid.end(), point.tx_id.begin());
         point.index = available.i;
-        std::string error;
-        const auto read = context.lookup(point, candidate.coin, error);
-        if (read == CoinReadResult::Missing) continue;
-        if (read != CoinReadResult::Found) {
-            throw JSONRPCError(RPC_WALLET_ERROR,
-                               "unable to authenticate native funding coin");
+        if (available.nDepth == 0) {
+            // Not in the chain's coin tree yet: the coin is the output of
+            // the wallet's own transaction, created by the next block at the
+            // earliest.
+            candidate.unconfirmed = true;
+            candidate.coin.outpoint = point;
+            candidate.coin.output = out.ToV2Output();
+            candidate.coin.creation_height = context.profile.candidate_height;
+            candidate.coin.creation_parent_mtp = context.profile.parent_mtp;
+        } else {
+            std::string error;
+            const auto read = context.lookup(point, candidate.coin, error);
+            if (read == CoinReadResult::Missing) continue;
+            if (read != CoinReadResult::Found) {
+                throw JSONRPCError(
+                    RPC_WALLET_ERROR,
+                    "unable to authenticate native funding coin");
+            }
         }
         const auto &coin = candidate.coin;
         if (coin.outpoint != point || coin.output != out.ToV2Output() ||
@@ -335,8 +362,12 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
             std::span<const uint8_t, 32>(candidate.public_key.data(), 32)));
         candidates.push_back(std::move(candidate));
     }
-    // Largest first bounds input count/fees. Ties use stable outpoint order.
+    // Confirmed coins first. Among equals, largest first bounds input
+    // count/fees. Ties use stable outpoint order.
     std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        if (a.unconfirmed != b.unconfirmed) {
+            return !a.unconfirmed;
+        }
         if (a.coin.output.value != b.coin.output.value) {
             return a.coin.output.value > b.coin.output.value;
         }
@@ -394,7 +425,32 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
     }
     if (!funded) {
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                           "insufficient confirmed native spendable funds");
+                           spend_own_unconfirmed
+                               ? "insufficient native spendable funds"
+                               : "insufficient confirmed native spendable "
+                                 "funds");
+    }
+    // The signer resolves each input through the context: let it find the
+    // wallet's own unconfirmed coins this payment spends.
+    {
+        std::map<Outpoint, lotus::v2::Coin, OutpointLess> own;
+        for (const FundingCoin &coin : selected) {
+            if (coin.unconfirmed) {
+                own.emplace(coin.coin.outpoint, coin.coin);
+            }
+        }
+        if (!own.empty()) {
+            context.lookup = [confirmed = context.lookup, own = std::move(own)](
+                                 const Outpoint &outpoint,
+                                 lotus::v2::Coin &coin, std::string &error) {
+                const auto found = own.find(outpoint);
+                if (found == own.end()) {
+                    return confirmed(outpoint, coin, error);
+                }
+                coin = found->second;
+                return CoinReadResult::Found;
+            };
+        }
     }
     // The wallet's fixed maximum cannot follow an indexed fee, so there the
     // cap is the same multiple of the required fee that broadcast applies.
@@ -496,7 +552,8 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
         }
     }
     const FundedNativePayment funded =
-        FundNativePayment(request, wallet, payments, subtract);
+        FundNativePayment(request, wallet, payments, subtract,
+                          /*spend_own_unconfirmed=*/false);
     UniValue result(UniValue::VOBJ);
     result.pushKV("psbt", rpc::EncodeNativePsbtBase64(funded.psbt));
     result.pushKV("fee", int64_t(funded.fee) * SATOSHI);
@@ -531,7 +588,8 @@ SendNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         }
     }
     FundedNativePayment funded =
-        FundNativePayment(request, wallet, payments, subtract);
+        FundNativePayment(request, wallet, payments, subtract,
+                          /*spend_own_unconfirmed=*/true);
     SignNativePsbtWithWallet(wallet, funded.psbt, funded.context);
     Transaction signed_tx;
     std::string error;
