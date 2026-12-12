@@ -33,9 +33,11 @@
 #include <primitives/v2_outputs.h>
 #include <node/snapshot.h>
 #include <node/pool_payout.h>
+#include <policy/block/rtt.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
 #include <pow/pow.h>
+#include <scheduler.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <addresstype.h>
@@ -220,6 +222,7 @@ void MiningPoolManager::Reset() {
         job = PoolJob{};
     }
     m_workers.clear();
+    m_held.reset();
     m_unpaid = PoolUnpaidState{};
     m_unpaid_dirty = true;
     SaveUnpaidLocked();
@@ -802,15 +805,9 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
     const Consensus::Params &consensusParams =
         config.GetChainParams().GetConsensus();
 
-    std::shared_ptr<CBlock> candidate_block;
-    BlockHash candidate_pow_hash;
-    std::vector<PoolWork> candidate_work;
-    std::string resolved_worker_key;
-
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
-        resolved_worker_key = worker.worker_id;
         result.share_target = worker.share_target;
 
         if (job_id == 0) {
@@ -927,86 +924,178 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             (worker.newsletter_credits_usd_cents >= 25.0 ||
              worker.accepted_shares > 0);
 
-        // Check if this share ALSO satisfies the full network target
+        // A share that also meets the network target is a block. Whether
+        // it can be submitted yet is for ReleaseHeld to say.
         if (!job.block_sealed &&
             CheckProofOfWork(pow_hash, header.nBits, consensusParams)) {
-            candidate_block = std::make_shared<CBlock>(header);
-            candidate_block->vtx.reserve(1 + job.template_txs.size());
-            candidate_block->vtx.push_back(job.coinbase_tx);
-            candidate_block->vtx.insert(candidate_block->vtx.end(),
-                                        job.template_txs.begin(),
-                                        job.template_txs.end());
-            candidate_block->m_checked_merkle_root = true;
-            candidate_pow_hash = pow_hash;
-            candidate_work = job.work;
-            job.block_sealed = true;
+            HeldBlock found;
+            found.block = std::make_shared<CBlock>(header);
+            found.block->vtx.reserve(1 + job.template_txs.size());
+            found.block->vtx.push_back(job.coinbase_tx);
+            found.block->vtx.insert(found.block->vtx.end(),
+                                    job.template_txs.begin(),
+                                    job.template_txs.end());
+            found.block->m_checked_merkle_root = true;
+            found.hash = pow_hash;
+            found.work = job.work;
+            found.job_id = job.job_id;
+            found.worker_key = worker.worker_id;
+            HoldBlockLocked(std::move(found));
         }
     }
 
-    // Submit candidate block outside m_mutex to avoid lock-order inversion with cs_main
-    if (candidate_block && node.chainman) {
-        ChainstateManager &chainman = *node.chainman;
-        bool should_submit = false;
-        {
-            LOCK(cs_main);
-            const CBlockIndex *tip = chainman.ActiveTip();
-            if (tip &&
-                tip->GetBlockHash() == candidate_block->hashPrevBlock) {
-                should_submit = true;
-            }
-        }
-        if (should_submit) {
-            {
-                // Saved before the block is: the pool then knows the block
-                // as its own whenever the chain has it.
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_unpaid.pending.push_back(
-                    {candidate_pow_hash, int32_t(candidate_block->nHeight),
-                     std::move(candidate_work), {}});
-                m_unpaid_dirty = true;
-                SaveUnpaidLocked();
-            }
-            bool new_block = false;
-            const bool processed = chainman.ProcessNewBlock(
-                candidate_block, /*force_processing=*/true,
-                /*min_pow_checked=*/true, &new_block, node.avalanche.get());
-            if (chainman.m_options.signals) {
-                chainman.m_options.signals
-                    ->SyncWithValidationInterfaceQueue();
-            }
-            bool block_valid = false;
-            {
-                LOCK(cs_main);
-                const CBlockIndex *pindex =
-                    chainman.m_blockman.LookupBlockIndex(candidate_pow_hash);
-                if (processed && pindex && !pindex->nStatus.isInvalid()) {
-                    block_valid = true;
-                }
-            }
-            if (block_valid) {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                ++m_blocks_found;
-                auto it = m_workers.find(resolved_worker_key);
-                if (it != m_workers.end()) {
-                    ++it->second.blocks_found;
-                }
-                result.block_found = true;
-                result.block_hash = candidate_pow_hash;
-            } else {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                if (std::erase_if(m_unpaid.pending,
-                                  [&](const PoolBlockRecord &record) {
-                                      return record.hash == candidate_pow_hash;
-                                  }) > 0) {
-                    m_unpaid_dirty = true;
-                    SaveUnpaidLocked();
-                }
-            }
-            SyncUnpaid(chainman);
-        }
+    // Outside m_mutex to avoid lock-order inversion with cs_main.
+    if (ReleaseHeld(node, /*sync_queue=*/true) == result.share_hash) {
+        result.block_found = true;
+        result.block_hash = result.share_hash;
     }
 
     return result;
+}
+
+void MiningPoolManager::HoldBlockLocked(HeldBlock &&block) {
+    if (m_held) {
+        const bool same_parent =
+            m_held->block->hashPrevBlock == block.block->hashPrevBlock;
+        if (same_parent ? !(block.hash < m_held->hash)
+                        : block.job_id < m_held->job_id) {
+            return;
+        }
+    }
+    m_held = std::move(block);
+}
+
+void MiningPoolManager::ReleaseHeldBlock(::node::NodeContext &node) {
+    std::optional<Operation> operation;
+    try {
+        operation.emplace(*this);
+    } catch (const std::runtime_error &) {
+        // The pool is stopping.
+        return;
+    }
+    ReleaseHeld(node, /*sync_queue=*/false);
+}
+
+std::optional<BlockHash>
+MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue) {
+    std::optional<BlockHash> on_chain;
+    if (!node.chainman || !m_config) {
+        return on_chain;
+    }
+    ChainstateManager &chainman = *node.chainman;
+    const Consensus::Params &consensusParams =
+        m_config->GetChainParams().GetConsensus();
+
+    // One thread at a time takes the held block, so that it is submitted
+    // once. A block found meanwhile is held and looked at next time round.
+    while (true) {
+        HeldBlock held;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_held || m_releasing) {
+                return on_chain;
+            }
+            held = std::move(*m_held);
+            m_held.reset();
+            m_releasing = true;
+        }
+
+        // The node's own rule, at the node's own clock: the target a block
+        // on this tip must meet if its header is received now.
+        bool stale = false;
+        bool allowed = false;
+        {
+            LOCK(cs_main);
+            const CBlockIndex *tip = chainman.ActiveTip();
+            if (!tip || tip->GetBlockHash() != held.block->hashPrevBlock) {
+                stale = true;
+            } else {
+                const auto rtt = GetRTTWorkRequiredForBlock(
+                    consensusParams, tip, held.block->GetBlockTime(),
+                    GetTime());
+                allowed = !rtt ||
+                          CheckProofOfWork(held.hash, *rtt, consensusParams);
+            }
+        }
+
+        if (stale || !allowed) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_releasing = false;
+            if (stale) {
+                // Another block took its place. Its shares stay unpaid work
+                // for a later block of the pool to pay.
+                continue;
+            }
+            HoldBlockLocked(std::move(held));
+            return on_chain;
+        }
+
+        {
+            // Saved before the block is: the pool then knows the block
+            // as its own whenever the chain has it.
+            std::lock_guard<std::mutex> lock(m_mutex);
+            PoolJob &job = m_jobs[held.job_id % POOL_JOB_RING_SIZE];
+            if (job.job_id == held.job_id) {
+                job.block_sealed = true;
+            }
+            m_unpaid.pending.push_back({held.hash,
+                                        int32_t(held.block->nHeight),
+                                        std::move(held.work),
+                                        {}});
+            m_unpaid_dirty = true;
+            SaveUnpaidLocked();
+        }
+        bool processed = false;
+        try {
+            processed = chainman.ProcessNewBlock(
+                held.block, /*force_processing=*/true,
+                /*min_pow_checked=*/true, nullptr, node.avalanche.get());
+            if (sync_queue && chainman.m_options.signals) {
+                chainman.m_options.signals
+                    ->SyncWithValidationInterfaceQueue();
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_releasing = false;
+            throw;
+        }
+        // The pool has found a block when the chain has it. A block the
+        // node parked, or that lost to another, is valid and not on the
+        // chain: its record stays among the pending ones, which take its
+        // work if the chain ever has it and are forgotten once too deep
+        // (ReconcilePoolUnpaid).
+        bool invalid = true;
+        bool joined = false;
+        {
+            LOCK(cs_main);
+            const CBlockIndex *pindex =
+                chainman.m_blockman.LookupBlockIndex(held.hash);
+            if (processed && pindex && !pindex->nStatus.isInvalid()) {
+                invalid = false;
+                joined = chainman.ActiveChain().Contains(pindex);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_releasing = false;
+            if (joined) {
+                ++m_blocks_found;
+                auto it = m_workers.find(held.worker_key);
+                if (it != m_workers.end()) {
+                    ++it->second.blocks_found;
+                }
+                on_chain = held.hash;
+            } else if (invalid &&
+                       std::erase_if(m_unpaid.pending,
+                                     [&](const PoolBlockRecord &record) {
+                                         return record.hash == held.hash;
+                                     }) > 0) {
+                m_unpaid_dirty = true;
+                SaveUnpaidLocked();
+            }
+        }
+        SyncUnpaid(chainman);
+    }
 }
 
 UniValue MiningPoolManager::GetPoolInfoJSON() const {
@@ -1028,6 +1117,8 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
     obj.pushKV("active_workers", static_cast<uint64_t>(m_workers.size()));
     obj.pushKV("pool_hashrate", pool_hashrate);
     obj.pushKV("blocks_found", m_blocks_found);
+    // A block found too soon for the real time target, waiting for it.
+    obj.pushKV("block_held", m_held.has_value() || m_releasing);
     obj.pushKV("total_accepted_shares", m_total_accepted_shares);
     obj.pushKV("total_rejected_shares", m_total_rejected_shares);
     obj.pushKV("total_work", m_total_work);
@@ -1157,6 +1248,20 @@ void StartMiningPool(NodeContext &node, const Config &config) {
     auto pool = std::make_shared<MiningPoolManager>();
     pool->Configure(*node.args, config, PoolUnpaidPath(*node.args));
     std::atomic_store(&node.mining_pool, std::move(pool));
+    // The real time target changes by the second: a held block is looked at
+    // as often.
+    if (node.scheduler) {
+        node.scheduler->scheduleEvery(
+            [&node] {
+                const auto running = GetMiningPool(node);
+                if (!running) {
+                    return false;
+                }
+                running->ReleaseHeldBlock(node);
+                return true;
+            },
+            std::chrono::seconds{1});
+    }
 }
 
 void InterruptMiningPool(NodeContext &node) {
