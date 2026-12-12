@@ -68,6 +68,11 @@ public:
     void I16(int16_t v) { Varint(Zigzag64(v)); }
     void I32(int32_t v) { Varint(Zigzag64(v)); }
     void I64(int64_t v) { Varint(Zigzag64(v)); }
+    /** Zigzag like I64, so a value in the range of int64_t has I64's bytes. */
+    void I128(__int128 v) {
+        U128((static_cast<unsigned __int128>(v) << 1) ^
+             static_cast<unsigned __int128>(v >> 127));
+    }
     /** Fixed-size array ([u8; N]): raw bytes, no length. */
     void Raw(ByteView v) { m_out.insert(m_out.end(), v.begin(), v.end()); }
     /** Vec<u8> / Bytes: length then bytes. */
@@ -111,6 +116,10 @@ public:
     int16_t I16() { return int16_t(Unzigzag(U16())); }
     int32_t I32() { return int32_t(Unzigzag(U32())); }
     int64_t I64() { return Unzigzag(U64()); }
+    __int128 I128() {
+        const unsigned __int128 v = U128();
+        return static_cast<__int128>(v >> 1) ^ -static_cast<__int128>(v & 1);
+    }
     /** Fixed-size array: view of the next n bytes. */
     ByteView Raw(size_t n);
     template <size_t N> std::array<uint8_t, N> Array() {

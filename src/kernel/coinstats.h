@@ -35,8 +35,8 @@ struct CCoinsStats {
     uint64_t nBogoSize{0};
     uint256 hashSerialized{};
     uint64_t nDiskSize{0};
-    //! The total amount, or nullopt if an overflow occurred calculating it
-    std::optional<Amount> total_amount{Amount::zero()};
+    //! The total amount of the unspent outputs
+    AmountTotal total_amount{};
 
     //! The number of coins contained.
     uint64_t coins_count{0};
@@ -48,28 +48,28 @@ struct CCoinsStats {
 
     //! Total cumulative amount of block subsidies up to and including this
     //! block
-    Amount total_subsidy{Amount::zero()};
+    AmountTotal total_subsidy{};
     //! Total cumulative amount of unspendable coins up to and including this
     //! block
-    Amount total_unspendable_amount{Amount::zero()};
+    AmountTotal total_unspendable_amount{};
     //! Total cumulative amount of prevouts spent up to and including this block
-    Amount total_prevout_spent_amount{Amount::zero()};
+    AmountTotal total_prevout_spent_amount{};
     //! Total cumulative amount of outputs created up to and including this
     //! block
-    Amount total_new_outputs_ex_coinbase_amount{Amount::zero()};
+    AmountTotal total_new_outputs_ex_coinbase_amount{};
     //! Total cumulative amount of coinbase outputs up to and including this
     //! block
-    Amount total_coinbase_amount{Amount::zero()};
+    AmountTotal total_coinbase_amount{};
     //! The unspendable coinbase amount from the genesis block
-    Amount total_unspendables_genesis_block{Amount::zero()};
+    AmountTotal total_unspendables_genesis_block{};
     //! The two unspendable coinbase outputs total amount caused by BIP30
-    Amount total_unspendables_bip30{Amount::zero()};
+    AmountTotal total_unspendables_bip30{};
     //! Total cumulative amount of outputs sent to unspendable scripts
     //! (OP_RETURN for example) up to and including this block
-    Amount total_unspendables_scripts{Amount::zero()};
+    AmountTotal total_unspendables_scripts{};
     //! Total cumulative amount of coins lost due to unclaimed miner rewards up
     //! to and including this block
-    Amount total_unspendables_unclaimed_rewards{Amount::zero()};
+    AmountTotal total_unspendables_unclaimed_rewards{};
 
     CCoinsStats() = default;
     CCoinsStats(int block_height, const BlockHash &block_hash);

@@ -955,6 +955,7 @@ static CoinStatsHashType ParseHashType(const std::string &hash_type_input) {
 }
 
 static RPCHelpMan gettxoutsetinfo() {
+    const auto ticker = Currency::getTicker();
     return RPCHelpMan{
         "gettxoutsetinfo",
         "Returns statistics about the unspent transaction output set.\n"
@@ -999,36 +1000,39 @@ static RPCHelpMan gettxoutsetinfo() {
                 {RPCResult::Type::NUM, "disk_size",
                  "The estimated size of the chainstate on disk (not "
                  "available when coinstatsindex is used)"},
-                {RPCResult::Type::STR_AMOUNT, "total_amount",
-                 "The total amount"},
-                {RPCResult::Type::STR_AMOUNT, "total_unspendable_amount",
+                {RPCResult::Type::STR, "total_amount",
+                 "The total amount of the unspent outputs, as a decimal string "
+                 "in " + ticker + ". This and every amount below is a sum over many "
+                 "outputs, which can be larger than a JSON number holds "
+                 "exactly, so each is a string."},
+                {RPCResult::Type::STR, "total_unspendable_amount",
                  "The total amount of coins permanently excluded from the UTXO "
                  "set (only available if coinstatsindex is used)"},
                 {RPCResult::Type::OBJ,
                  "block_info",
                  "Info on amounts in the block at this block height (only "
                  "available if coinstatsindex is used)",
-                 {{RPCResult::Type::STR_AMOUNT, "prevout_spent",
+                 {{RPCResult::Type::STR, "prevout_spent",
                    "Total amount of all prevouts spent in this block"},
-                  {RPCResult::Type::STR_AMOUNT, "coinbase",
+                  {RPCResult::Type::STR, "coinbase",
                    "Coinbase subsidy amount of this block"},
-                  {RPCResult::Type::STR_AMOUNT, "new_outputs_ex_coinbase",
+                  {RPCResult::Type::STR, "new_outputs_ex_coinbase",
                    "Total amount of new outputs created by this block"},
-                  {RPCResult::Type::STR_AMOUNT, "unspendable",
+                  {RPCResult::Type::STR, "unspendable",
                    "Total amount of unspendable outputs created in this block"},
                   {RPCResult::Type::OBJ,
                    "unspendables",
                    "Detailed view of the unspendable categories",
                    {
-                       {RPCResult::Type::STR_AMOUNT, "genesis_block",
+                       {RPCResult::Type::STR, "genesis_block",
                         "The unspendable amount of the Genesis block subsidy"},
-                       {RPCResult::Type::STR_AMOUNT, "bip30",
+                       {RPCResult::Type::STR, "bip30",
                         "Transactions overridden by duplicates (no longer "
                         "possible with BIP30)"},
-                       {RPCResult::Type::STR_AMOUNT, "scripts",
+                       {RPCResult::Type::STR, "scripts",
                         "Amounts sent to scripts that are unspendable (for "
                         "example OP_RETURN outputs)"},
-                       {RPCResult::Type::STR_AMOUNT, "unclaimed_rewards",
+                       {RPCResult::Type::STR, "unclaimed_rewards",
                         "Fee rewards that miners did not claim in their "
                         "coinbase transaction"},
                    }}}},
@@ -1123,16 +1127,7 @@ static RPCHelpMan gettxoutsetinfo() {
                 if (hash_type == CoinStatsHashType::MUHASH) {
                     ret.pushKV("muhash", stats.hashSerialized.GetHex());
                 }
-                // The sum is checked: once the unspent outputs hold more
-                // than an amount field can, say so instead of reporting a
-                // wrapped or clamped figure.
-                if (!stats.total_amount.has_value()) {
-                    throw JSONRPCError(
-                        RPC_MISC_ERROR,
-                        "The total amount of the UTXO set exceeds the range "
-                        "of an amount field");
-                }
-                ret.pushKV("total_amount", stats.total_amount.value());
+                ret.pushKV("total_amount", stats.total_amount);
                 if (!stats.index_used) {
                     ret.pushKV("transactions",
                                static_cast<int64_t>(stats.nTransactions));
@@ -2265,12 +2260,16 @@ static RPCHelpMan getblockstats() {
                 {RPCResult::Type::NUM, "outs", "The number of outputs"},
                 {RPCResult::Type::NUM, "subsidy", "The block subsidy"},
                 {RPCResult::Type::NUM, "time", "The block time"},
-                {RPCResult::Type::NUM, "total_out",
+                {RPCResult::Type::STR, "total_out",
                  "Total amount in all outputs (excluding coinbase and thus "
-                 "reward [ie subsidy + totalfee])"},
+                 "reward [ie subsidy + totalfee]), as a decimal string in " +
+                     ticker},
                 {RPCResult::Type::NUM, "total_size",
                  "Total size of all non-coinbase transactions"},
-                {RPCResult::Type::NUM, "totalfee", "The fee total"},
+                {RPCResult::Type::STR, "totalfee",
+                 "The fee total, as a decimal string in " + ticker +
+                     " (a sum over the block can be larger than a JSON "
+                     "number holds exactly)"},
                 {RPCResult::Type::NUM, "txs",
                  "The number of transactions (including coinbase)"},
                 {RPCResult::Type::NUM, "utxo_increase",
@@ -2334,8 +2333,9 @@ static RPCHelpMan getblockstats() {
             Amount maxfeerate = Amount::zero();
             Amount minfee = MAX_MONEY;
             Amount minfeerate = MAX_MONEY;
-            Amount total_out = Amount::zero();
-            Amount totalfee = Amount::zero();
+            // Sums over the block: wider than one amount.
+            AmountTotal total_out;
+            AmountTotal totalfee;
             int64_t inputs = 0;
             int64_t spent_coins = 0;
             int64_t maxtxsize = 0;
@@ -2418,24 +2418,13 @@ static RPCHelpMan getblockstats() {
                 }
             }
 
-            // Amount sums saturate at the top of their range. A block whose
-            // outputs or fees sum to more than an amount field holds has no
-            // correct figure to report, so say so.
-            const Amount amount_limit =
-                std::numeric_limits<int64_t>::max() * SATOSHI;
-            if (total_out == amount_limit || totalfee == amount_limit) {
-                throw JSONRPCError(RPC_MISC_ERROR,
-                                   "A total of this block exceeds the range "
-                                   "of an amount field");
-            }
-
             UniValue ret_all(UniValue::VOBJ);
             ret_all.pushKV("avgfee",
                            block.vtx.size() > 1
-                               ? (totalfee / int((block.vtx.size() - 1)))
+                               ? totalfee.DividedBy(block.vtx.size() - 1)
                                : Amount::zero());
             ret_all.pushKV("avgfeerate", total_size > 0
-                                             ? (totalfee / total_size)
+                                             ? totalfee.DividedBy(total_size)
                                              : Amount::zero());
             ret_all.pushKV("avgtxsize",
                            (block.vtx.size() > 1)
@@ -2671,8 +2660,9 @@ static RPCHelpMan scantxoutset() {
                                "Height of the unspent transaction output"},
                           }},
                      }},
-                    {RPCResult::Type::STR_AMOUNT, "total_amount",
-                     "The total amount of all found unspent outputs in " +
+                    {RPCResult::Type::STR, "total_amount",
+                     "The total amount of all found unspent outputs, as a "
+                     "decimal string in " +
                          ticker},
                 }},
         },
@@ -2714,7 +2704,8 @@ static RPCHelpMan scantxoutset() {
 
                 std::set<CScript> needles;
                 std::map<CScript, std::string> descriptors;
-                Amount total_in = Amount::zero();
+                // A sum over every coin found: wider than one amount.
+                AmountTotal total_in;
 
                 // loop through the scan objects
                 for (const UniValue &scanobject :

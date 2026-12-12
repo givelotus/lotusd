@@ -352,10 +352,14 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         # report the difference between the two subsidies here.
         for height in (1, 2, COINBASE_MATURITY, blocks):
             info = node.gettxoutsetinfo("muhash", height)
-            assert_equal(info["block_info"]["coinbase"] * ATOMS, claims[height - 1])
-            assert_equal(info["block_info"]["unspendables"]["unclaimed_rewards"], 0)
-            assert_equal(info["block_info"]["unspendable"], 0)
-            assert_equal(info["total_amount"] * ATOMS, sum(claims[:height]))
+            # Sums of amounts are decimal strings.
+            block_info = info["block_info"]
+            assert_equal(Decimal(block_info["coinbase"]) * ATOMS, claims[height - 1])
+            assert_equal(
+                Decimal(block_info["unspendables"]["unclaimed_rewards"]), 0
+            )
+            assert_equal(Decimal(block_info["unspendable"]), 0)
+            assert_equal(Decimal(info["total_amount"]) * ATOMS, sum(claims[:height]))
 
         self.log.info("A coinbase one atom over the claim is rejected")
         height = node.getblockcount() + 1
