@@ -2175,8 +2175,7 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds time_received) {
-
+    std::chrono::microseconds time_received) try {
     if (!IsServeUtxoShardsEnabled()) {
         vRecv.ignore(vRecv.size());
         return;
@@ -2217,6 +2216,16 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
+        // The tree of a block below the tip is derived from the tip's on
+        // request. The node keeps what that takes for the last
+        // BLOCK_STATE_RETENTION blocks.
+        std::string state_error;
+        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION ||
+            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
+                                                            state_error)) {
+            return;
+        }
         hdr = pindex->GetBlockHeader();
         height = static_cast<uint64_t>(pindex->nHeight);
     }
@@ -2247,6 +2256,10 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     KeepServedReply(NetMsgType::UTXOROOTS, block_hash, payload);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
+} catch (const V2StateCacheError &failure) {
+    // This node could not read the state it was asked for. The request
+    // goes unanswered; the peer did nothing wrong.
+    LogError("%s: %s\n", __func__, failure.what());
 }
 
 void V2PeerProtocolHandler::HandleUtxoRoots(
@@ -2356,8 +2369,8 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
 }
 
 void V2PeerProtocolHandler::HandleGetUtxoShard(
-    CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
-
+    CNode &pfrom, DataStream &vRecv,
+    std::chrono::microseconds time_received) try {
     if (!IsServeUtxoShardsEnabled()) {
         vRecv.ignore(vRecv.size());
         return;
@@ -2397,6 +2410,16 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
+        // The tree of a block below the tip is derived from the tip's on
+        // request. The node keeps what that takes for the last
+        // BLOCK_STATE_RETENTION blocks.
+        std::string state_error;
+        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION ||
+            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
+                                                            state_error)) {
+            return;
+        }
         height = static_cast<uint64_t>(pindex->nHeight);
     }
 
@@ -2424,6 +2447,10 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     }
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
+} catch (const V2StateCacheError &failure) {
+    // This node could not read the state it was asked for. The request
+    // goes unanswered; the peer did nothing wrong.
+    LogError("%s: %s\n", __func__, failure.what());
 }
 
 void V2PeerProtocolHandler::HandleUtxoShard(
@@ -2554,8 +2581,7 @@ void V2PeerProtocolHandler::HandleUtxoShard(
 
 void V2PeerProtocolHandler::HandleGetBlockUndo(
     CNode &pfrom, DataStream &vRecv,
-    std::chrono::microseconds time_received) {
-
+    std::chrono::microseconds time_received) try {
     if (!IsServeUtxoShardsEnabled()) {
         vRecv.ignore(vRecv.size());
         return;
@@ -2608,6 +2634,16 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             m_chainman.m_blockman.LookupBlockIndex(block_hash);
         if (!pindex || !pindex->pprev ||
             !m_chainman.m_blockman.ReadBlock(block, *pindex)) {
+            return;
+        }
+        // The tree of a block below the tip is derived from the tip's on
+        // request. The node keeps what that takes for the last
+        // BLOCK_STATE_RETENTION blocks.
+        std::string state_error;
+        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION ||
+            !m_chainman.ActiveChainstate().EnsureBlockState(pindex->pprev,
+                                                            state_error)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();
@@ -2686,6 +2722,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
+} catch (const V2StateCacheError &failure) {
+    // This node could not read the state it was asked for. The request
+    // goes unanswered; the peer did nothing wrong.
+    LogError("%s: %s\n", __func__, failure.what());
 }
 
 void V2PeerProtocolHandler::HandleBlockUndo(
