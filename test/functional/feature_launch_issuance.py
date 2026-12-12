@@ -21,8 +21,9 @@ repository), which is given only what a block contains:
   one atom below the fee at that rate is refused by the mempool, one at that
   fee is accepted and mined, and one above a hundred times it is refused as
   excessive unless the caller names its own maximum;
-- a block may hold a transaction that pays less than the relay fee, or
-  nothing: the relay fee is not a rule a block must meet;
+- a block may hold a transaction that pays less than the relay fee, down to
+  the fee floor of the block, and no less: one atom under the floor, or
+  nothing, makes the block invalid;
 - a coinbase of 257 outputs is rejected, and one of 256 is accepted and
   priced as the model prices it.
 
@@ -66,6 +67,7 @@ from test_framework.wallet import MiniWallet
 COINBASE_MATURITY = 100
 ATOMS = 10**6  # atoms per XPI
 REGTEST_BITS = 0x207FFFFF
+BLOCK_SIZE_LIMIT = 32_000_000
 
 
 def reference_path():
@@ -233,15 +235,15 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(height, len(self.states))
         linears = [coinbase[1]] + [tx[1] for tx in ordinary]
         # The block's cost is the sum of its transactions' costs. It feeds
-        # the average the state carries and nothing else: no rule compares
-        # it with what the block burns.
+        # the average the state carries. The fee floor reads the costs of
+        # the transactions other than the coinbase, at the block size limit.
         cost = m.block_cost(0, tuple(linears), profile)
         return m.advance(
             profile,
             self.states[height - 1],
             work=work_of(REGTEST_BITS),
             transactions=tuple(
-                m.OrdinaryTx(tx[2], tx[3], tx[0], 0, 0) for tx in ordinary
+                m.OrdinaryTx(tx[2], tx[3], tx[0], 0, 0, tx[1]) for tx in ordinary
             ),
             coinbase_native_outputs=claim,
             coinbase_native_burn=0,
@@ -249,25 +251,50 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             tx_frame_prefix_bytes=0,
             account_block_cost=cost,
             enforce_block_cost=cost,
+            block_size_limit=BLOCK_SIZE_LIMIT,
         )
 
     def max_claim(self, height, coinbase, ordinary):
         unclaimed = self.model_block(height, coinbase, ordinary, 0)
         return unclaimed.actual_underclaim - unclaimed.required_underclaim
 
+    def recent_block_cost(self, height):
+        """How full the blocks before `height` were, as the node measures it
+        for relay: twice the mean size of the last 8 of them."""
+        node = self.nodes[0]
+        sizes = [
+            node.getblock(node.getblockhash(h))["size"]
+            for h in range(max(0, height - 8), height)
+        ]
+        return 2 * (sum(sizes) // 8)
+
+    def relay_rates(self, height):
+        """The model's relay fee rate and floor rate, in atoms per 1,000 cost
+        units, for a transaction meant for block `height`."""
+        args = (self.profile, self.states[height - 1], BLOCK_SIZE_LIMIT,
+                self.recent_block_cost(height))
+        return self.m.indexed_fee_rate(*args), self.m.relay_floor_rate(*args)
+
     def relay_rate(self, height):
-        """The model's relay fee rate, in atoms per 1,000 cost units, for a
-        transaction meant for block `height`."""
-        return self.m.indexed_fee_rate(self.profile, self.states[height - 1])
+        return self.relay_rates(height)[0]
 
     def relay_fee(self, height, linear_cost, coins_removed=0):
         """Relay fee of a transaction meant for block `height` that makes no
         token output and spends `coins_removed` more coins than it creates
         (none, for the one-coin-in, one-coin-out spends of this test):
-        policy, not a rule a block must meet."""
+        policy, four times what a quiet block must ask."""
         m, profile = self.m, self.profile
         dust = m.indexed_dust_limit(profile, self.states[height - 1])
-        return m.relay_fee(linear_cost, self.relay_rate(height), 0, coins_removed, dust)
+        rate, floor_rate = self.relay_rates(height)
+        return m.relay_fee(linear_cost, rate, floor_rate, 0, coins_removed, dust)
+
+    def floor_fee(self, height, linear_cost, block_cost=None):
+        """What block `height` asks of a transaction of this cost: the fee
+        floor at the block's cost, the transaction's own when it is alone."""
+        return self.m.fee_floor(
+            self.profile, self.states[height - 1], BLOCK_SIZE_LIMIT,
+            linear_cost if block_cost is None else block_cost,
+        ).fee(linear_cost)
 
     # ---- the node -----------------------------------------------------------
 
@@ -421,7 +448,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             self.m.indexed_dust_limit(self.profile, self.states[height - 1]),
         )
         # At launch the index is one, less the little the bootstrap has
-        # decayed: about 8 atoms per cost unit, well above one atom per byte.
+        # decayed: about 14.8 atoms per cost unit, well above one atom per
+        # byte, and four times the floor rate published beside it.
+        assert_equal(published["floor_feerate_per_kcu"], self.relay_rates(height)[1])
+        assert_equal(published["block_cost_capacity"], 2 * BLOCK_SIZE_LIMIT)
+        assert_equal(published["recent_block_cost"], self.recent_block_cost(height))
         assert 14_780 <= rate <= 14_800
         assert fee > 2 * size
 
@@ -468,7 +499,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(claim, transition.subsidy + fee // 2)
         assert_equal(transition.required_underclaim, 0)
 
-        self.log.info("A block may hold a transaction that pays any fee, or none")
+        self.log.info("A block may hold a transaction that pays less than the relay fee, down to the floor")
         wallet.rescan_utxos()
         height = node.getblockcount() + 1
         tip = int(node.getbestblockhash(), 16)
@@ -488,11 +519,14 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
         # The relay fee is what a node asks before it accepts a transaction.
         # A miner may include one that pays less: here, one atom under the
-        # relay fee, and then nothing at all. The coinbase claims the subsidy
-        # and half of whatever the block's transactions did pay, never less.
+        # relay fee, and then exactly the fee floor of the block. The
+        # coinbase claims the subsidy and half of what the block's
+        # transactions paid, never less.
         for one_atom_short in (True, False):
             height = node.getblockcount() + 1
-            paying = self.relay_fee(height, linear) - 1 if one_atom_short else 0
+            floor = self.floor_fee(height, linear)
+            paying = self.relay_fee(height, linear) - 1 if one_atom_short else floor
+            assert floor <= paying < self.relay_fee(height, linear)
             tip = int(node.getbestblockhash(), 16)
             tip_time = node.getblockheader(node.getbestblockhash())["time"]
             assert_raises_rpc_error(
@@ -502,6 +536,27 @@ class LaunchIssuanceTest(BitcoinTestFramework):
                 spend(paying)["hex"],
                 0,
             )
+            # One atom under the floor, or nothing: no block may hold it,
+            # and the model refuses the block as the node does.
+            for below in (floor - 1, 0):
+                created = spend(below)
+                refused, _ = block_paying(0, [created["tx"]], height)
+                assert_equal(
+                    node.submitblock(refused.serialize().hex()),
+                    "bad-txns-fee-below-floor",
+                )
+                try:
+                    self.model_block(
+                        height,
+                        self.shape(refused.vtx[0]),
+                        [self.shape(created["tx"]) + (input_atoms, input_atoms - below)],
+                        0,
+                    )
+                except ValueError as refusal:
+                    assert "fee below the floor" in str(refusal)
+                else:
+                    raise AssertionError("the model accepted a fee below the floor")
+            assert_equal(node.getblockcount(), height - 1)
             low, over, tx, entry = block_with(paying)
             assert_equal(node.submitblock(over.serialize().hex()), "bad-cb-amount")
             assert_equal(node.submitblock(low.serialize().hex()), None)
