@@ -375,8 +375,9 @@ BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
     // A duplicate is an admission only of the very same body.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", true) == AdmissionVerdict::ADMITTED);
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", false) == AdmissionVerdict::REFUSED_CONTEXT);
+    // Another body of the same TxId conflicts with the one in the mempool.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "txn-already-in-mempool", false) ==
-                AdmissionVerdict::REFUSED_CONTEXT);
+                AdmissionVerdict::HOLD_CANDIDATE);
 }
 
 BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
