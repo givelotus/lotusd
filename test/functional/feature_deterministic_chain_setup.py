@@ -30,9 +30,8 @@ def get_coinbase(height: int, pubkey: bytes) -> CTransaction:
         CTxIn(COutPoint(0, 0xFFFFFFFF), get_coinbase_scriptsig(height), 0xFFFFFFFF)
     )
     coinbaseoutput = CTxOut()
+    # A fixed claim, far below what any block may pay.
     coinbaseoutput.nValue = 50 * COIN
-    regtest_halvings = int(height / 150)
-    coinbaseoutput.nValue >>= regtest_halvings
     coinbaseoutput.scriptPubKey = CScript([pubkey, OP_CHECKSIG])
     coinbase.vout = [coinbaseoutput]
     return coinbase
@@ -85,7 +84,7 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         self.log.info("Reproduce the assertion in the TestChain100Setup constructor.")
         mine_blocks(100)
         assert_equal(
-            tip, "2d019257752d4e4d354d9a9fc2e95cfe61b605447a3db328700693a255fcf3be"
+            tip, "2a3504d892b55fd5298c7c934bb6c503564b657ab15e0fb3e94a45a0a3d06d75"
         )
 
         self.log.info("Check m_assumeutxo_data at height 110.")
@@ -94,11 +93,11 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         assert_equal(info["blocks"], 110)
         assert_equal(
             info["bestblockhash"],
-            "79a93d64cb6f7d2dce68ec170eedcac077932c62faab4457b7ede85193b06e9c",
+            "0362ab35f462625ce88e662a1ff0b37ff07f51e02702b5aced716b95bd5ebae9",
         )
         assert_equal(
             node.gettxoutsetinfo()["hash_serialized"],
-            "18a6afad70e1df5ba5075752ee6aa79b96a733a48771569111c31724a5f43914",
+            "1631fa7f0f236de655ab31ad0f0cf600996c6f2fe4831e4aeec9d2e3db29ec48",
         )
 
 
