@@ -574,7 +574,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     }
 
     if (!snap || !snap->chain_valid || !snap->mining_template.template_valid) {
-        throw std::runtime_error("Mining template snapshot unavailable");
+        throw MiningJobRetry();
     }
 
     // A valid snapshot can still carry a deferred, empty template stub.
@@ -598,7 +598,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     // has them at the block the job builds on. A block that arrived since
     // the template was taken makes the job one for a chain that has moved.
     if (SyncUnpaid(chainman) != tmpl.prev_block_hash) {
-        throw std::runtime_error("Mining template snapshot unavailable");
+        throw MiningJobRetry();
     }
 
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -698,7 +698,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     std::memcpy(pow_limit_bytes.data(), consensusParams.powLimit.begin(), 32);
     lotus::v2::Hash v2_target_bytes{};
     if (!lotus::v2::DecodeTarget(nBits, pow_limit_bytes, v2_target_bytes)) {
-        throw std::runtime_error("The template's bits give no target");
+        throw MiningJobRetry();
     }
     uint256 network_target;
     std::memcpy(network_target.begin(), v2_target_bytes.data(), 32);
