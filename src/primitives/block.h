@@ -470,52 +470,32 @@ bool ImportV2BlockStateCoinsAndMonetary(
     uint32_t nBits,
     bool is_tip = true);
 /**
- * The monetary state after `block`, from its parent's state and the linear
- * cost of each of its transactions in block order (V2TransactionLinearCost).
+ * The monetary state a block of these bits leaves, from its parent's state.
+ * It depends on nothing else about the block. The history root is left zero
+ * for the caller to set.
  */
-lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
-    const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state,
-    const std::vector<uint64_t> &tx_linear_costs);
-/**
- * Cost of a block from the linear cost of each of its transactions in block
- * order. A launch profile charges nothing for the header or framing, so the
- * block's cost is the sum of its transactions' costs; the development profile
- * adds its stand-in envelope of 138 plus 64 per transaction. own is the cost
- * of the same block with its coinbase alone.
- */
-struct V2BlockCost {
-    lotus::v2::MonetaryInteger block;
-    lotus::v2::MonetaryInteger own;
-    uint64_t coinbase_bytes{0};
-};
-V2BlockCost ComputeV2BlockCost(const CBlock &block,
-                               const std::vector<uint64_t> &tx_linear_costs);
+lotus::v2::MonetaryState
+AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
+                               uint32_t nBits);
 /**
  * L(tx), a transaction's linear cost.
  *
- * On a launch profile it is 2 cost units for each byte the transaction
- * travels in, plus the static charge of every script it reveals. Both are
- * read from the transaction alone; the coins it spends play no part, so a
- * transaction can be priced before any of them is looked up. Nothing is
- * returned for a transaction outside the VM's width limits; such a
- * transaction is invalid.
- *
- * The development profile keeps its stand-in, the serialized size plus 64 per
- * input and output.
+ * It is 2 cost units for each byte the transaction travels in, plus the
+ * static charge of every script it reveals. Both are read from the
+ * transaction alone; the coins it spends play no part, so a transaction can
+ * be priced before any of them is looked up. Nothing is returned for a
+ * transaction outside the VM's width limits; such a transaction is invalid.
  */
 std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx);
 /**
  * The script term of L(tx): what the transaction is charged for the scripts
  * it reveals, its cost less 2 per byte. A block's total is limited by
- * GetMaxBlockScriptCost. Zero on the development profile, which has no such
- * limit. Nothing is returned for a transaction that has no cost.
+ * GetMaxBlockScriptCost. Nothing is returned for a transaction that has no
+ * cost.
  */
 std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx);
-/** The development profile's stand-in for L(tx). */
-uint64_t V2StandInLinearCost(const CTransaction &tx);
 /**
- * The launch pricing function, which needs the script VM. The validation
+ * The pricing function, which needs the script VM. The validation
  * code registers it at start-up; a program that never validates does not
  * link it. V2TransactionLinearCost remembers each price by the transaction's
  * hash.
@@ -553,11 +533,6 @@ lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
  * number chain selection sums (GetBlockProof), as 32 little-endian bytes.
  */
 lotus::v2::HistoryWork V2HistoryWorkOfBits(uint32_t nBits);
-/**
- * True when the active profile pays by the committed monetary state (tail
- * formula version 2). The development profile keeps the inherited schedule.
- */
-bool V2IssuanceGovernsCoinbase();
 /**
  * Monetary state committed by the block with this hash at this height; the
  * initial state for genesis. False when this node does not hold it.
