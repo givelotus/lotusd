@@ -286,6 +286,7 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
         in.prev_out.out_idx = input.prevout.GetN();
         in.script = InputScript(input);
         in.sequence = input.nSequence;
+        in.expired_spend = input.IsExpiredSpend();
         if (!is_coinbase) {
             if (idx >= spent_coins.size()) {
                 throw std::runtime_error("Missing coin for input");
@@ -626,6 +627,7 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
                 in.prev_out.out_idx = input.prevout.GetN();
                 in.script = InputScript(input);
                 in.sequence = input.nSequence;
+                in.expired_spend = input.IsExpiredSpend();
                 tx.inputs.push_back(std::move(in));
             }
             tx.wire_size = uint32_t(SerializeLegacyTx(tx).size());
@@ -802,6 +804,51 @@ std::optional<NextBlockSizeLimit> AbcHost::GetNextBlockSizeLimit() const {
         m_node.chainman->m_blockman.NextBlockSizeLimit(tip)};
     return NextBlockSizeLimit{info.limit, info.median, info.window_blocks,
                               uint64_t(tip->nHeight)};
+}
+
+std::optional<CoinLifespan> AbcHost::GetCoinLifespan() const {
+    if (!m_node.chainman) {
+        return std::nullopt;
+    }
+    const Consensus::Params &consensus = m_node.chainman->GetConsensus();
+    const lotus::v2::UtxoLifespanParams &lifespan = consensus.utxoLifespan;
+    LOCK(cs_main);
+    const CBlockIndex *tip = m_node.chainman->ActiveTip();
+    if (!tip) {
+        return std::nullopt;
+    }
+    return CoinLifespan{
+        .height = uint64_t(tip->nHeight),
+        .target_block_interval_seconds =
+            uint32_t(consensus.nPowTargetSpacing),
+        .min_blocks = lifespan.min_blocks,
+        .max_blocks = lifespan.max_blocks,
+    };
+}
+
+std::vector<std::optional<uint64_t>>
+AbcHost::CoinExpiryHeights(std::span<const OutPoint> outpoints) const {
+    std::vector<std::optional<uint64_t>> result(outpoints.size());
+    if (!m_node.chainman || outpoints.empty()) {
+        return result;
+    }
+    LOCK(cs_main);
+    CCoinsViewCache &coins_cache =
+        m_node.chainman->GetChainstateForIndexing().CoinsTip();
+    for (size_t i = 0; i < outpoints.size(); ++i) {
+        const COutPoint outpoint(::TxId(FromHash(outpoints[i].txid)),
+                                 outpoints[i].out_idx);
+        // A lookup must not grow the node's coin cache.
+        const bool had_cached = coins_cache.HaveCoinInCache(outpoint);
+        if (const std::optional<::Coin> coin{coins_cache.GetCoin(outpoint)}) {
+            // The node's own record of the coin, never a second formula.
+            result[i] = coin->GetExpirationHeight();
+        }
+        if (!had_cached) {
+            coins_cache.Uncache(outpoint);
+        }
+    }
+    return result;
 }
 
 std::optional<bool>
