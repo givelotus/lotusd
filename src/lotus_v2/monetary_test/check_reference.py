@@ -4,21 +4,20 @@
 Usage: check_reference.py NATIVE_TEST_EXE PATH_TO_lotus-v2-reference
 The reference source is supplied explicitly; no source is copied into this tree.
 
-Covers tail formula version 2 (the moving reference for work): the carried
-average, the tail, the 92-byte MonetaryState record and one issuance step of a
+Covers the tail (the moving reference for work): the carried average, the
+tail, the 92-byte MonetaryState record and one issuance step of a
 coinbase-only block, and StateRoot over that record. Every row is computed by the reference model and by the
 native test executable's --moving-vectors mode, and must agree exactly.
 
-Then the launch-profile fee rules, against --fee-vectors. Consensus: every
+Then the fee rules, against --fee-vectors. Consensus: every
 row of the fee floor in the reference's vectors/fee_vectors.json and
 randomized floors; the block that holds each vector's transaction alone, the
 same block with the transaction paying exactly its token burn and fee floor,
 one atom less, and only its token burn; named blocks filled to a share of
 their capacity; the coinbase size cap; and randomized whole blocks. Relay
 policy: every vector and randomized quotes (the relay rate, the floor rate
-and the fee). A block on a profile with an index tail owes no burn beyond
-half of its fees and its token burn, so every accepted row has a required
-underclaim of zero.
+and the fee). A block owes no burn beyond half of its fees and its token
+burn.
 """
 import json
 import random
@@ -43,11 +42,9 @@ R_0 = 42_000_000_000_000 * XPI
 
 
 def profile(tail=T_G, ref_shift=K_REF, work=W_G, boot_shift=22):
-    # A launch-shaped profile: no burn floor constants, and an index tail,
-    # which the rows that price by it replace.
-    return Profile(boot_shift=boot_shift, ema_shift=0, ema_min=0,
-                   linear_shift=0, quad_shift=0, dust_limit=10_000, min_fee_per_kb=1000,
-                   genesis_tail=tail, genesis_work=work, ref_shift=ref_shift, index_tail=1)
+    # An index tail of 1, which the rows that price by it replace.
+    return Profile(boot_shift=boot_shift, dust_limit=10_000, genesis_tail=tail,
+                   genesis_work=work, ref_shift=ref_shift, index_tail=1)
 
 
 def attempt(fn):
@@ -83,14 +80,11 @@ def add_next(acc, work, k=K_REF):
 
 def add_record(reserve, tail, work, acc):
     add(("enc", reserve, tail, work, acc),
-        attempt(lambda: MonetaryState(reserve, tail, work, 0, acc).to_bytes().hex()))
+        attempt(lambda: MonetaryState(reserve, tail, work, acc).to_bytes().hex()))
 
 
 def step(p, state, work):
-    """One coinbase-only block of 2,000 cu that claims nothing.
-
-    The profiles have the launch rules: no burn is owed and the record keeps
-    no average of the block's cost."""
+    """One coinbase-only block that claims nothing."""
     result = advance(p, state, work=work, transactions=(), coinbase_native_outputs=0,
                      coinbase_native_burn=0, coinbase_bytes=300, tx_frame_prefix_bytes=1,
                      account_block_cost=2000, enforce_block_cost=2000)
@@ -143,18 +137,18 @@ def add_root(chain, height, utxo, state, history=bytes(32)):
         attempt(lambda: state_root(chain, height, utxo, state, history).hex()))
 
 
-add_root(bytes(32), 0, empty_utxo_root(), MonetaryState(R_0, T_G, W_G, 0, GENESIS_ACC))
+add_root(bytes(32), 0, empty_utxo_root(), MonetaryState(R_0, T_G, W_G, GENESIS_ACC))
 root_rng = random.Random(0x57A7E)
 for _ in range(40):
     add_root(root_rng.randbytes(32), root_rng.randrange(1 << root_rng.choice((1, 20, 64))),
              root_rng.randbytes(32),
              MonetaryState(root_rng.randrange(1 << 128), root_rng.randrange(1 << 64),
-                           root_rng.randrange(1, 1 << 256), 0,
+                           root_rng.randrange(1, 1 << 256),
                            root_rng.randrange(1, 1 << 288)),
              root_rng.randbytes(32))
 
 # Issuance steps from the accepted genesis state, including a long leap.
-genesis = MonetaryState(R_0, T_G, W_G, 0, GENESIS_ACC)
+genesis = MonetaryState(R_0, T_G, W_G, GENESIS_ACC)
 state = genesis
 for work in (W_G, W_G, 100 * W_G, W_G // 100, 1, U256, 10**6 * W_G, 10**6 * W_G, W_G):
     add_step(P, state, work)
@@ -162,9 +156,9 @@ for work in (W_G, W_G, 100 * W_G, W_G // 100, 1, U256, 10**6 * W_G, 10**6 * W_G,
         state = step(P, state, work).state
     except ValueError:
         pass
-add_step(P, MonetaryState(R_0, T_G + 1, W_G, 0, GENESIS_ACC), W_G)   # wrong cached tail
-add_step(P, MonetaryState(0, T_G, W_G, 0, GENESIS_ACC), W_G)          # reserve exhausted
-add_step(P, MonetaryState(5, T_G, W_G, 0, GENESIS_ACC), W_G)          # B = max(1, ...)
+add_step(P, MonetaryState(R_0, T_G + 1, W_G, GENESIS_ACC), W_G)   # wrong cached tail
+add_step(P, MonetaryState(0, T_G, W_G, GENESIS_ACC), W_G)          # reserve exhausted
+add_step(P, MonetaryState(5, T_G, W_G, GENESIS_ACC), W_G)          # B = max(1, ...)
 
 rng = random.Random(0xC16A06)
 for _ in range(400):
@@ -181,7 +175,7 @@ for _ in range(400):
     if cached != "ERR" and int(cached) < 1 << 64:
         reserve = rng.randrange(0, 1 << rng.choice((3, 64, 80)))
         parent = MonetaryState(reserve, int(cached) + (rng.randrange(8) == 0), prev,
-                               0, acc)
+                               acc)
         add_step(p, parent, work)
         add_record(reserve, int(cached), prev, acc)
 
@@ -196,22 +190,21 @@ accepted = sum(value != "ERR" for value in expected)
 assert accepted >= 400, f"too few valid rows: {accepted}"
 print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} accepted)")
 
-# ---- P05: fees on a profile with an index tail ------------------------------
+# ---- P05: fees ---------------------------------------------------------------
 # Relay policy (quotes) and consensus (blocks), against --fee-vectors.
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
 assert shared["schema"] == "lotus/fee-vectors/9", shared["schema"]
 vp = shared["profile"]
-VP = Profile(boot_shift=vp["boot_shift"], ema_shift=0, ema_min=0, linear_shift=0, quad_shift=0,
-             dust_limit=vp["dust_limit"], min_fee_per_kb=vp["min_fee_per_kb"],
+VP = Profile(boot_shift=vp["boot_shift"], dust_limit=vp["dust_limit"],
              genesis_tail=int(vp["genesis_tail"]), genesis_work=int(vp["genesis_work"]),
              ref_shift=vp["ref_shift"], index_tail=int(vp["index_tail"]))
 # The networks differ only in their genesis work.
 PROFILES = {row["network"]: replace(VP, genesis_work=int(row["genesis_work"]))
             for row in shared["rate_vectors"]}
 assert PROFILES["mainnet"] == VP, "the vector profile is the mainnet profile"
-assert (VP.dust_limit, VP.min_fee_per_kb) == (10_000, 1000), "native test profile differs"
+assert VP.dust_limit == 10_000, "native test profile differs"
 
 
 def args(p):
@@ -253,11 +246,13 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
                limit=LIMIT):
     """One block through the consensus step. No fee index and no own cost:
     the block is priced by its parent state and its block size limit."""
+    # The reference still range-checks a block cost and a frame prefix that
+    # enter no rule; the node takes neither.
     flat = [field for tx in txs for field in (tx.native_inputs, tx.native_outputs,
-                                              tx.serialized_bytes, tx.token_outputs,
+                                              tx.token_outputs,
                                               tx.explicit_native_burn, tx.cost)]
-    row = ("block", *args(p), parent.to_bytes().hex(), work, enforce, account, payout, cb_burn,
-           cb_bytes, prefix, limit, len(txs), *flat)
+    row = ("block", *args(p), parent.to_bytes().hex(), work, payout, cb_burn,
+           cb_bytes, limit, len(txs), *flat)
     try:
         result = advance(p, parent, work=work, transactions=tuple(txs),
                          coinbase_native_outputs=payout, coinbase_native_burn=cb_burn,
@@ -267,10 +262,10 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
     except (ValueError, OverflowError):
         add(row, "ERR")
         return None
-    assert result.required_underclaim == 0, "an indexed profile requires no underclaim"
+    assert result.required_underclaim == 0, "no burn follows a block's cost"
     add(row, " ".join(map(str, (
         result.state.to_bytes().hex(), result.bootstrap_issued, result.subsidy, result.total_fees,
-        result.token_burn, result.burned_fees, result.required_underclaim,
+        result.token_burn, result.burned_fees,
         result.actual_underclaim, result.spendable_supply_delta))))
     return result
 
@@ -336,8 +331,8 @@ shared_rows = len(rows)
 # EMA, which the floor does not read: blocks filled to a share of their
 # capacity by equal transactions that each pay exactly the floor, or one atom
 # less. The enforced block cost is range-checked only.
-named_parent = MonetaryState(R_0, T_G, W_G, 0, GENESIS_ACC)
-spent_parent = MonetaryState(0, T_G, W_G, 0, GENESIS_ACC)   # bootstrap reserve exhausted
+named_parent = MonetaryState(R_0, T_G, W_G, GENESIS_ACC)
+spent_parent = MonetaryState(0, T_G, W_G, GENESIS_ACC)   # bootstrap reserve exhausted
 named = []
 for parent in (named_parent, spent_parent):
     subsidy = subsidy_index(parent, VP).subsidy
@@ -375,8 +370,7 @@ for _ in range(5000):
     k = rng.choice((1, 5, 19, 19, 32))
     wg = rng.randrange(1, 1 << rng.choice((8, 51, 100, 128)))
     tail = rng.randrange(1, 1 << rng.choice((8, 41, 44)))
-    p = Profile(boot_shift=rng.choice((1, 20, 22)), ema_shift=0, ema_min=0,
-                linear_shift=0, quad_shift=0, dust_limit=10_000, min_fee_per_kb=1000,
+    p = Profile(boot_shift=rng.choice((1, 20, 22)), dust_limit=10_000,
                 genesis_tail=tail, genesis_work=wg, ref_shift=k,
                 index_tail=rng.randrange(1, 1 << rng.choice((4, 33, 44))))
 
@@ -390,7 +384,7 @@ for _ in range(5000):
         if cached >= 1 << 64:
             return None
         return MonetaryState(rng.randrange(0, 1 << rng.choice((3, 64, 80))), cached, work,
-                             0, acc)
+                               acc)
 
     parent, other = state(), state()
     if parent is None or other is None:
