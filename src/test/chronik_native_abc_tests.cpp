@@ -327,10 +327,11 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
     expectedGenesisTx.wire_size =
         ExpectedWireSize(*genesisBlock.vtx[0], expectedGenesisTx);
 
-    // The block record header (magic and u64 length), +header +1 compact
-    // size
+    // The block record header (magic and u64 length), the header, the
+    // 4-byte transaction count and the coinbase's CompactSize frame length
     const uint32_t genesisTxDataPos =
-        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 1;
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 4 +
+        GetSizeOfCompactSize(::GetSerializeSize(*genesisBlock.vtx[0]));
     cn::Block expectedGenesisBlock;
     expectedGenesisBlock.info = {
         .hash = ToHash(genesisBlock.GetHash()),
@@ -701,10 +702,13 @@ BOOST_FIXTURE_TEST_CASE(test_load_tx_bad, TestChain100Setup) {
                       "Reading tx data from disk failed");
     CheckRuntimeError([&] { host.LoadTx(0, 0x7fffffff, 0); },
                       "Reading tx data from disk failed");
-    // The block record header (magic and u64 length), the header and the
-    // 1-byte transaction count
+    // The block record header (magic and u64 length), the header, the
+    // 4-byte transaction count and the coinbase's CompactSize frame length
+    const CTransaction &genesisCb =
+        *m_node.chainman->GetParams().GenesisBlock().vtx[0];
     const uint32_t genesisCbDataPos =
-        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 1;
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 4 +
+        GetSizeOfCompactSize(::GetSerializeSize(genesisCb));
     CheckRuntimeError([&] { host.LoadTx(0, genesisCbDataPos, 0x7fffffff); },
                       "Reading tx undo data from disk failed");
     // sanity check
