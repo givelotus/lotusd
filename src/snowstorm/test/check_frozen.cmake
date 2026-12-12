@@ -24,7 +24,7 @@ if(NOT DEFINED SNOWSTORM_SPEC_ROOT OR SNOWSTORM_SPEC_ROOT STREQUAL "")
     endif()
 endif()
 get_filename_component(SNOWSTORM_SPEC_ROOT "${SNOWSTORM_SPEC_ROOT}" REALPATH)
-if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus-v2/snowstorm.md")
+if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus/snowstorm-core.md")
     message(FATAL_ERROR "Normative parent specification missing; set SNOWSTORM_SPEC_ROOT explicitly")
 endif()
 set(_manifest "${SNOWSTORM_SOURCE_ROOT}/src/snowstorm/ACCEPTANCE.sha256")
@@ -78,7 +78,7 @@ function(snowstorm_hash_span INPUT BEGIN END OUTPUT KEY)
 endfunction()
 
 set(_required_keys
-    "normative:docs/lotus-v2/snowstorm.md"
+    "normative:docs/lotus/snowstorm-core.md"
     "span:src/CMakeLists.txt#option"
     "span:src/CMakeLists.txt#registration"
     "span:src/snowstorm/CMakeLists.txt#test-registration"
@@ -118,7 +118,7 @@ foreach(_line IN LISTS _lines)
     endif()
     list(APPEND _seen_keys "${_key}")
     if(_kind STREQUAL "normative")
-        if(NOT _path STREQUAL "docs/lotus-v2/snowstorm.md")
+        if(NOT _path STREQUAL "docs/lotus/snowstorm-core.md")
             message(FATAL_ERROR "Unexpected normative path: ${_path}")
         endif()
         snowstorm_hash_span("${SNOWSTORM_SPEC_ROOT}/${_path}"
