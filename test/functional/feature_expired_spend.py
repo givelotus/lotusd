@@ -100,7 +100,9 @@ class ExpiredSpendTest(BitcoinTestFramework):
         self.rpc_timeout = 240
 
     def setup_network(self):
-        args = ["-acceptnonstdtxn=1", "-coinbaseversion=7"]
+        # Standard transactions are required, as on the launch networks: an
+        # expired spend must relay there.
+        args = ["-acceptnonstdtxn=0", "-coinbaseversion=7"]
         self.extra_args = [args, args]
         super().setup_network()
 
