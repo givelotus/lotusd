@@ -4,14 +4,18 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A node killed at any moment resumes with the UTXO tree of its chain.
 
-One node is killed with SIGKILL again and again while a peer that is never
-killed keeps mining blocks that spend and create coins:
+The node writes its UTXO tree when it flushes its chain state: the coins
+first, then the tree of the block the coins are at. One node is killed with
+SIGKILL again and again while a peer that is never killed keeps mining blocks
+that spend and create coins:
 
 - while blocks stream in from the peer;
 - right after it connected a block;
 - during a flush of the chain state, and right after one (the chain is longer
-  than the number of block states the store retains, so every flush also
-  drops old states);
+  than the number of block state records the store retains, so every flush
+  also drops old records);
+- as soon as the coins database was written, before the tree is: the node
+  then starts with a tree that is behind its coins;
 - inside the write of the coins database (-dbcrashratio);
 - while it starts, while it derives a removed store again from its blocks,
   and while it reindexes.
@@ -22,8 +26,9 @@ a block the peer accepts and accept one the peer mines. A node that came up
 with a tree other than its chain's would fail the last two: its block would
 carry a state root the peer rejects.
 
-The test also reports how each start found the tree: read from the store, or
-derived again from blocks.
+The test also reports how each start found the tree: read from the store as
+it was, brought forward from an older stored tree by applying blocks, or
+derived again from all blocks.
 """
 
 import os
@@ -37,13 +42,22 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
-LOADED = re.compile(r"UTXO tree store: state of tip \w+ \(height (\d+)\) loaded")
-REBUILDING = re.compile(
-    r"UTXO tree store: no state for tip \w+ \(height (\d+)\); rebuilding (\d+) block states"
+LOADED = re.compile(
+    r"UTXO tree store: tree of tip block \w+ \(height (\d+)\) loaded"
 )
-REBUILT = re.compile(r"UTXO tree store: rebuilt (\d+) block states")
+BEHIND = re.compile(
+    r"UTXO tree store: tree is at block \w+ \(height (\d+)\), the coins at "
+    r"block \w+ \(height (\d+)\); deriving the tree of the tip"
+)
+REBUILDING = re.compile(
+    r"UTXO tree store: no stored tree; deriving the tree of tip block \w+ "
+    r"\(height (\d+)\) from the blocks"
+)
+BROUGHT = re.compile(r"UTXO tree store: tree brought to tip block")
 TIP = re.compile(r"UpdateTip: new best=\w+ height=(\d+)")
-DROPPED = re.compile(r"UTXO tree store: dropped (\d+) block states")
+DROPPED = re.compile(
+    r"UTXO tree store: flushed at .* those below height [1-9]\d* dropped"
+)
 
 # More blocks than the store retains states for.
 CHAIN_LENGTH = 2100
@@ -57,7 +71,9 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
         self.rpc_timeout = 120
 
     def store_dir(self):
-        return os.path.join(self.victim.datadir, self.chain, "utxo_tree")
+        return os.path.join(
+            self.victim.datadir, self.chain, "chainstate", "utxo_tree"
+        )
 
     def mine(self, blocks, transactions=4):
         """The peer mines blocks that spend and create coins."""
@@ -90,9 +106,16 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
             started = log.read()
         resumed_at = self.victim.getblockcount()
         if rebuilding := REBUILDING.search(started):
-            assert REBUILT.search(started), "a rebuild that did not finish"
+            assert BROUGHT.search(started), "a rebuild that did not finish"
             path = "rebuilt"
-            self.rebuilt_states.append(int(rebuilding.group(2)))
+            self.rebuilt_states.append(int(rebuilding.group(1)))
+        elif behind := BEHIND.search(started):
+            # The coins were written and the tree was not.
+            assert BROUGHT.search(started), "a tree that did not reach the tip"
+            path = "brought forward"
+            self.brought_forward.append(
+                int(behind.group(2)) - int(behind.group(1))
+            )
         elif LOADED.search(started):
             path = "loaded"
         else:
@@ -132,6 +155,7 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
         self.kills = 0
         self.paths = {}
         self.rebuilt_states = []
+        self.brought_forward = []
         rng = random.Random(2016)
 
         self.generate(self.wallet, 200)
@@ -168,7 +192,7 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
 
         self.log.info("Killed during a flush, which also drops old states")
         self.paths["during flush"] = {}
-        for _ in range(10):
+        for _ in range(12):
             self.mine(3)
             self.sync_blocks()
 
@@ -185,6 +209,33 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
             self.kill()
             flusher.join()
             self.recover("during flush")
+
+        self.log.info("Killed once the coins are written, before the tree is")
+        self.paths["between coins and tree"] = {}
+        coins_file = os.path.join(
+            self.victim.datadir, self.chain, "chainstate", "mdbx.dat"
+        )
+        for _ in range(12):
+            self.mine(3)
+            self.sync_blocks()
+            written = os.stat(coins_file).st_mtime_ns
+            flusher = threading.Thread(target=flush)
+            flusher.start()
+            deadline = time.time() + 30
+            while (
+                os.stat(coins_file).st_mtime_ns == written
+                and time.time() < deadline
+            ):
+                pass
+            self.kill()
+            flusher.join()
+            self.recover("between coins and tree")
+        hit = self.paths["between coins and tree"].get("brought forward", 0)
+        self.log.info(
+            f"  {hit} of 12 kills left the tree behind the coins; the tree was "
+            f"then brought forward over {self.brought_forward} blocks"
+        )
+        assert hit > 0
 
         self.log.info("Killed right after a flush")
         self.paths["after flush"] = {}
@@ -252,35 +303,6 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
             self.recover("rebuild")
         assert self.paths["rebuild"].get("rebuilt", 0) > 0
 
-        self.log.info("Killed around a flush that drops hundreds of old states")
-        self.paths["dropping states"] = {}
-        dropped_before_kill = 0
-        for delay in (0, 0.001, 0.002, 0.004, 0.008, 0.016):
-            # A store derived again holds the state of every block.
-            self.stop_node(0)
-            shutil.rmtree(self.store_dir())
-            self.start_node(0)
-            started_at = os.path.getsize(self.victim.debug_log_path)
-
-            def flush():
-                try:
-                    self.victim.gettxoutsetinfo()
-                except Exception:
-                    pass
-
-            flusher = threading.Thread(target=flush)
-            flusher.start()
-            time.sleep(delay)
-            self.kill()
-            flusher.join()
-            with open(self.victim.debug_log_path, encoding="utf-8") as log:
-                log.seek(started_at)
-                dropped_before_kill += DROPPED.search(log.read()) is not None
-            self.recover("dropping states")
-        self.log.info(
-            f"  {dropped_before_kill} of 6 kills came after the states were dropped"
-        )
-
         self.log.info("Killed while reindexing")
         self.paths["reindex"] = {}
         for delay in (0.3, 0.8, 1.5):
@@ -295,8 +317,9 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
         self.log.info(f"{self.kills} kills, every one recovered. How the tree was found:")
         for where, paths in self.paths.items():
             self.log.info(f"  {where}: {paths}")
-        self.log.info(f"  block states rebuilt per rebuild: {self.rebuilt_states}")
-        assert self.kills >= 30
+        self.log.info(f"  height of each tree rebuilt from all blocks: {self.rebuilt_states}")
+        self.log.info(f"  blocks each older tree was brought forward: {self.brought_forward}")
+        assert self.kills >= 60
 
 
 if __name__ == "__main__":

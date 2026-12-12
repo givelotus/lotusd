@@ -333,6 +333,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		util_tests.cpp
 		utxo_tree_reference_tests.cpp
 		utxo_tree_cache_tests.cpp
+		utxo_tree_flush_tests.cpp
 		utxo_tree_store_tests.cpp
 		util_threadnames_tests.cpp
 		tx_merklix_tests.cpp

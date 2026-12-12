@@ -9,12 +9,13 @@ chain above the pivot and verifies the blocks below it backwards, one at a
 time. Blocks below and above the pivot spend and create coins. The test
 checks that
 
-- the snapshot's tree and the state of every block the node goes through are
-  in the node's store (<datadir>/utxo_tree), and a restart resumes from it
-  without going through blocks again;
+- the snapshot's tree is in the node's store
+  (<datadir>/chainstate/utxo_tree) when the node has joined, and a restart
+  resumes from the stored tree without going through all blocks again;
 - the node survives being killed with SIGKILL right after joining, between
   two steps of the backwards verification and in the middle of one: started
-  again it knows how far it had come and carries on from there;
+  again it knows how far it had come, derives the tree of that block from
+  the stored one with the undo data, and carries on from there;
 - in the end it has the best block, the state root and the coin set of the
   node that connected every block from genesis, mines a block that node
   accepts and accepts that node's next block.
@@ -39,11 +40,13 @@ from test_framework.util import assert_equal
 PIVOT = 160
 TIP = 190
 ATOMS = 10**6
+# The tree of the tip as the store had it, or brought forward from an older
+# stored tree when the node was killed between writing its coins and its tree.
 LOADED = re.compile(
-    r"UTXO tree store: state of tip (\w+) \(height (\d+)\) loaded; "
-    r"(\d+) block states, (\d+) tree nodes stored"
+    r"UTXO tree store: tree (?:of|brought to) tip block (\w+) \(height (\d+)\)"
+    r"(?: loaded)?; (\d+) block states, (\d+) tree nodes stored"
 )
-REBUILDING = "UTXO tree store: no state for tip"
+REBUILDING = "UTXO tree store: no stored tree"
 
 
 class UtxoTreeFastSyncTest(BitcoinTestFramework):
@@ -159,7 +162,9 @@ class UtxoTreeFastSyncTest(BitcoinTestFramework):
         joined = joiner.setfastsyncpivot(pivot_hash, roots.raw_payload.hex(), shard_hex)
         assert_equal(joined["earliest_verified_height"], PIVOT)
         assert os.path.isfile(
-            os.path.join(joiner.datadir, self.chain, "utxo_tree", "mdbx.dat")
+            os.path.join(
+                joiner.datadir, self.chain, "chainstate", "utxo_tree", "mdbx.dat"
+            )
         )
         self.kill_and_restart("right after joining")
         assert_equal(joiner.getbestblockhash(), pivot_hash)

@@ -6,6 +6,8 @@
 #include <lotus_v2/utxo_tree_store.h>
 
 #include <mdbx.h>
+#include <primitives/block.h>
+#include <primitives/block_state_store.h>
 #include <script/script.h>
 #include <util/fs.h>
 
@@ -27,8 +29,6 @@ using lotus::v2::Outpoint;
 using lotus::v2::OutpointLess;
 using lotus::v2::SmtNode;
 using lotus::v2::SmtNodePtr;
-using lotus::v2::UtxoTreeNodeRecord;
-using lotus::v2::UtxoTreeStore;
 using lotus::v2::UtxoTreeStoreError;
 using TreeCoin = lotus::v2::Coin;
 
@@ -177,28 +177,57 @@ void CheckDiff(const SmtNodePtr &a, const SmtNodePtr &b,
     BOOST_CHECK(diff.only_b == expect_b);
 }
 
-// Commits `root` as the version of `block`, as a diff against `link_root`
-// when there is a link, and returns it unloaded: from here on the tree is
-// read from the store.
-SmtNodePtr Persist(UtxoTreeStore &store, const TreeHash &block, uint64_t height,
-                   const std::optional<TreeHash> &link,
-                   const SmtNodePtr &link_root, const SmtNodePtr &root) {
-    std::vector<TreeHash> hashes;
-    std::vector<std::vector<uint8_t>> records;
-    std::vector<TreeHash> link_only;
-    lotus::v2::SmtDiff(
-        link ? link_root : nullptr, root,
-        [&](const TreeHash &digest) { link_only.push_back(digest); },
-        [&](const SmtNodePtr &node) {
-            hashes.push_back(node->digest);
-            records.push_back(lotus::v2::SmtEncodeNode(*node));
-        });
-    std::vector<UtxoTreeNodeRecord> v_only;
-    for (size_t i = 0; i < hashes.size(); ++i) {
-        v_only.push_back({hashes[i], records[i]});
+// A store and the tree it holds.
+struct TreeOnDisk {
+    BlockStateStore store;
+    uint32_t flushes{0};
+
+    explicit TreeOnDisk(const fs::path &dir)
+        : store(fs::PathToString(dir), CHAIN) {}
+
+    // Makes `root` the stored tree and returns it unloaded: from here on
+    // the tree is read from the store.
+    SmtNodePtr Flush(const SmtNodePtr &root,
+                     BlockStateFlushResult *result = nullptr) {
+        StoredBlockState state;
+        state.utxo_root = root;
+        state.mon_state = lotus::v2::GetInitialV2MonetaryState();
+        state.height = ++flushes;
+        const TreeHash id = BlockId(flushes);
+        BlockHash block;
+        std::memcpy(block.begin(), id.data(), 32);
+        const BlockStateFlushResult flushed = store.Flush(block, state, {}, 0);
+        if (result) {
+            *result = flushed;
+        }
+        BOOST_REQUIRE(store.Flushed());
+        BOOST_CHECK(store.Flushed()->first == block);
+        const SmtNodePtr stored = store.Flushed()->second.utxo_root;
+        BOOST_CHECK(!stored || !stored->IsLoaded());
+        BOOST_CHECK(lotus::v2::SmtRoot(stored) == lotus::v2::SmtRoot(root));
+        return stored;
     }
-    BOOST_REQUIRE(store.CommitVersion(block, height, link, {}, v_only, link_only));
-    return root ? lotus::v2::SmtUnloaded(*root) : nullptr;
+
+    // The digests of the nodes on disk.
+    std::set<TreeHash> Nodes() const {
+        std::set<TreeHash> nodes;
+        store.Nodes().ForEachNode(
+            [&](const TreeHash &hash, std::span<const uint8_t>) {
+                nodes.insert(hash);
+            });
+        return nodes;
+    }
+};
+
+// The nodes of a tree that are in memory: those reached from the root
+// without loading anything.
+size_t NodesInMemory(const SmtNodePtr &node) {
+    if (!node || !node->IsLoaded()) {
+        return 0;
+    }
+    return node->IsLeaf() ? 1
+                          : 1 + NodesInMemory(node->child[0]) +
+                                NodesInMemory(node->child[1]);
 }
 
 void CheckSameTree(const SmtNodePtr &resident, const SmtNodePtr &lazy,
@@ -244,8 +273,7 @@ void CheckSameTree(const SmtNodePtr &resident, const SmtNodePtr &lazy,
 }
 
 // Changes one byte of a stored node's value behind the store's back, or
-// deletes the node when `offset` is empty. A node's value is a 4-byte
-// reference count followed by its record.
+// deletes the node when `offset` is empty. A node's value is its record.
 void DamageNode(const fs::path &dir, const TreeHash &digest,
                 std::optional<size_t> offset) {
     MDBX_env *env = nullptr;
@@ -267,8 +295,8 @@ void DamageNode(const fs::path &dir, const TreeHash &digest,
         std::vector<uint8_t> value(
             static_cast<const uint8_t *>(stored.iov_base),
             static_cast<const uint8_t *>(stored.iov_base) + stored.iov_len);
-        BOOST_REQUIRE_LT(4 + *offset, value.size());
-        value[4 + *offset] ^= 0x01;
+        BOOST_REQUIRE_LT(*offset, value.size());
+        value[*offset] ^= 0x01;
         MDBX_val changed{value.data(), value.size()};
         BOOST_REQUIRE_EQUAL(mdbx_put(txn, dbi, &key, &changed, MDBX_UPSERT),
                             MDBX_SUCCESS);
@@ -288,7 +316,6 @@ size_t ReadWholeTree(const SmtNodePtr &root) {
 
 struct TreeCacheSetup : BasicTestingSetup {
     ~TreeCacheSetup() {
-        lotus::v2::SmtAttachStore(nullptr);
         lotus::v2::SetSmtNodeCacheBytesForTest(lotus::v2::SMT_NODE_CACHE_BYTES);
     }
 };
@@ -298,40 +325,87 @@ struct TreeCacheSetup : BasicTestingSetup {
 BOOST_FIXTURE_TEST_SUITE(utxo_tree_cache_tests, TreeCacheSetup)
 
 // A tree kept in the store and read through a cache far smaller than
-// itself behaves as the same tree kept whole in memory.
+// itself behaves as the same tree kept whole in memory, through blocks,
+// reorganisations and flushes; and after every flush the store holds
+// exactly the nodes of the flushed tree.
 BOOST_AUTO_TEST_CASE(stored_tree_equals_resident_tree) {
     FastRandomContext rng{uint256{11}};
-    UtxoTreeStore store(m_args.GetDataDirBase() / "tree_equal", CHAIN);
-    lotus::v2::SmtAttachStore(&store);
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_equal");
     lotus::v2::SetSmtNodeCacheBytesForTest(64 << 10);
 
-    CoinMap coins;
-    SmtNodePtr resident, lazy;
-    std::optional<TreeHash> previous;
-    for (uint32_t round = 0; round < 60; ++round) {
+    // The chain so far: each block's coins and its tree, whole in memory.
+    struct Block {
+        CoinMap coins;
+        SmtNodePtr resident;
+    };
+    std::vector<Block> chain{Block{}};
+    // The same tree as the node holds it: the stored tree with the changes
+    // made since the last flush.
+    SmtNodePtr lazy;
+    size_t flushes = 0, reorgs = 0;
+    for (uint32_t round = 0; round < 120; ++round) {
+        if (round % 7 == 6 && chain.size() > 4) {
+            // A reorganisation: back to an earlier block, by undoing the
+            // difference, as the node steps a tree back.
+            const size_t depth = 1 + rng.randrange(4);
+            const CoinMap &now = chain.back().coins;
+            const CoinMap &then = chain[chain.size() - 1 - depth].coins;
+            Change undo;
+            for (const auto &[outpoint, coin] : now) {
+                if (then.count(outpoint) == 0) {
+                    undo.erased.push_back(outpoint);
+                }
+            }
+            for (const auto &[outpoint, coin] : then) {
+                if (now.count(outpoint) == 0) {
+                    undo.inserted.push_back(coin);
+                }
+            }
+            Apply(lazy, undo, 1);
+            chain.resize(chain.size() - depth);
+            ++reorgs;
+            CheckSameTree(chain.back().resident, lazy, chain.back().coins, rng);
+        }
         // Small and large changes, and some that empty most of the tree.
+        Block next = chain.back();
         const bool large = round % 4 == 3;
-        const size_t erase = round % 13 == 12 ? coins.size() * 9 / 10
-                                              : rng.randrange(large ? 200 : 12);
-        const Change change =
-            RandomChange(rng, coins, erase, rng.randrange(large ? 600 : 16));
-        const SmtNodePtr parent = lazy;
-        Apply(resident, change, round);
+        const size_t erase = round % 13 == 12
+                                 ? next.coins.size() * 9 / 10
+                                 : rng.randrange(large ? 200 : 12);
+        const Change change = RandomChange(rng, next.coins, erase,
+                                           rng.randrange(large ? 600 : 16));
+        Apply(next.resident, change, round);
         Apply(lazy, change, round);
-        CheckSameTree(resident, lazy, coins, rng);
-        const TreeHash block = BlockId(round);
-        lazy = Persist(store, block, round, previous, parent, lazy);
-        previous = block;
-        // What stays in memory of the stored tree is one unloaded node.
-        BOOST_CHECK(!lazy || !lazy->IsLoaded());
-        CheckSameTree(resident, lazy, coins, rng);
+        chain.push_back(std::move(next));
+        const Block &tip = chain.back();
+        CheckSameTree(tip.resident, lazy, tip.coins, rng);
+        if (rng.randrange(3) != 0) {
+            continue;
+        }
+        BlockStateFlushResult flushed;
+        lazy = disk.Flush(lazy, &flushed);
+        ++flushes;
+        // What stays in memory of the stored tree is one unloaded node,
+        // and the store holds its nodes and no others.
+        BOOST_CHECK(disk.Nodes() == ResidentNodes(tip.resident));
+        BOOST_CHECK_EQUAL(disk.store.NodeCount(),
+                          ResidentNodes(tip.resident).size());
+        CheckSameTree(tip.resident, lazy, tip.coins, rng);
         BOOST_CHECK_LE(lotus::v2::GetSmtNodeCacheStats().bytes, 64U << 10);
+        // Flushing the same tree again writes nothing.
+        lazy = disk.Flush(lazy, &flushed);
+        BOOST_CHECK_EQUAL(flushed.nodes_written, 0U);
+        BOOST_CHECK_EQUAL(flushed.nodes_deleted, 0U);
     }
-    BOOST_REQUIRE_GT(coins.size(), 500U);
+    BOOST_CHECK_GT(flushes, 20U);
+    BOOST_CHECK_GT(reorgs, 10U);
+    const Block &tip = chain.back();
+    BOOST_REQUIRE_GT(tip.coins.size(), 500U);
+    lazy = disk.Flush(lazy);
 
     // Every coin is found, and a walk of the whole tree returns exactly the
     // coin set.
-    for (const auto &[outpoint, coin] : coins) {
+    for (const auto &[outpoint, coin] : tip.coins) {
         const auto found = lotus::v2::SmtFind(lazy, outpoint);
         BOOST_REQUIRE(found);
         BOOST_CHECK(found->output == coin.output);
@@ -342,25 +416,114 @@ BOOST_AUTO_TEST_CASE(stored_tree_equals_resident_tree) {
             walked.emplace(node->coin->outpoint, *node->coin);
         }
     });
-    BOOST_CHECK_EQUAL(walked.size(), coins.size());
+    BOOST_CHECK_EQUAL(walked.size(), tip.coins.size());
     for (const auto &[outpoint, coin] : walked) {
-        BOOST_CHECK(coins.count(outpoint) == 1);
+        BOOST_CHECK(tip.coins.count(outpoint) == 1);
     }
-    // The store holds exactly the nodes of the versions it retains; drop all
-    // but the last and it holds exactly the last tree.
-    BOOST_CHECK_EQUAL(store.Prune(59), 59U);
-    BOOST_CHECK_EQUAL(store.NodeCount(), ResidentNodes(resident).size());
-    BOOST_CHECK_EQUAL(ReadWholeTree(lazy), ResidentNodes(resident).size());
+    BOOST_CHECK(disk.Nodes() == ResidentNodes(tip.resident));
+    BOOST_CHECK_EQUAL(ReadWholeTree(lazy), ResidentNodes(tip.resident).size());
+}
+
+// A flush writes the nodes that entered the tree and deletes those that
+// left it, no more: its size follows the change, not the tree.
+BOOST_AUTO_TEST_CASE(flush_writes_the_difference) {
+    FastRandomContext rng{uint256{16}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_flush_diff");
+    CoinMap coins;
+    SmtNodePtr resident, lazy;
+    Apply(resident, RandomChange(rng, coins, 0, 3000), 1);
+    BlockStateFlushResult flushed;
+    lazy = disk.Flush(resident, &flushed);
+    std::set<TreeHash> before = ResidentNodes(resident);
+    BOOST_CHECK_EQUAL(flushed.nodes_written, before.size());
+    BOOST_CHECK_EQUAL(flushed.nodes_deleted, 0U);
+    for (int round = 0; round < 12; ++round) {
+        // Several blocks between two flushes: nodes created by one block
+        // and replaced by a later one never reach the store.
+        for (int block = 0; block < 1 + round % 4; ++block) {
+            const Change change = RandomChange(rng, coins, 20, 25);
+            Apply(resident, change, block);
+            Apply(lazy, change, block);
+        }
+        const std::set<TreeHash> after = ResidentNodes(resident);
+        std::set<TreeHash> entered, left;
+        std::set_difference(after.begin(), after.end(), before.begin(),
+                            before.end(), std::inserter(entered, entered.end()));
+        std::set_difference(before.begin(), before.end(), after.begin(),
+                            after.end(), std::inserter(left, left.end()));
+        // What is in memory of the tree is what entered it, and the few
+        // nodes an erase read to lift them to their parent's place.
+        BOOST_CHECK_GE(NodesInMemory(lazy), entered.size());
+        BOOST_CHECK_LE(NodesInMemory(lazy), entered.size() + entered.size() / 20);
+        lazy = disk.Flush(lazy, &flushed);
+        BOOST_CHECK_EQUAL(flushed.nodes_written, entered.size());
+        BOOST_CHECK_EQUAL(flushed.nodes_deleted, left.size());
+        BOOST_CHECK_EQUAL(NodesInMemory(lazy), 0U);
+        BOOST_CHECK(disk.Nodes() == after);
+        before = after;
+    }
+}
+
+// A tree built on a copy of the stored tree that is whole in memory, as the
+// mempool overlay builds one, is given back sharing the stored tree's
+// unloaded nodes: only what the change created stays in memory.
+BOOST_AUTO_TEST_CASE(graft_shares_the_stored_tree) {
+    FastRandomContext rng{uint256{17}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_graft");
+    lotus::v2::SetSmtNodeCacheBytesForTest(32 << 10);
+    for (uint32_t round = 0; round < 40; ++round) {
+        CoinMap coins;
+        SmtNodePtr resident;
+        Apply(resident,
+              RandomChange(rng, coins, 0, rng.randrange(round % 5 ? 300 : 3)),
+              1);
+        const SmtNodePtr stored = disk.Flush(resident);
+        const std::set<TreeHash> nodes_a = ResidentNodes(resident);
+        SmtNodePtr changed = resident;
+        Apply(changed,
+              RandomChange(rng, coins, rng.randrange(8), rng.randrange(8)),
+              round);
+        const std::set<TreeHash> nodes_b = ResidentNodes(changed);
+        std::set<TreeHash> expected;
+        std::set_difference(nodes_b.begin(), nodes_b.end(), nodes_a.begin(),
+                            nodes_a.end(),
+                            std::inserter(expected, expected.end()));
+        std::set<TreeHash> created;
+        const SmtNodePtr grafted = lotus::v2::SmtGraft(
+            stored, changed, [&](const SmtNodePtr &node) {
+                BOOST_REQUIRE(node->IsLoaded());
+                BOOST_CHECK(created.insert(node->digest).second);
+            });
+        BOOST_CHECK(created == expected);
+        BOOST_CHECK(lotus::v2::SmtRoot(grafted) == lotus::v2::SmtRoot(changed));
+        BOOST_CHECK_EQUAL(NodesInMemory(grafted), expected.size());
+        BOOST_CHECK_EQUAL(ReadWholeTree(grafted), nodes_b.size());
+        CheckSameTree(changed, grafted, coins, rng);
+        // A tree derived from the stored one already shares it: nothing
+        // more is let go.
+        created.clear();
+        const SmtNodePtr again = lotus::v2::SmtGraft(
+            stored, grafted,
+            [&](const SmtNodePtr &node) { created.insert(node->digest); });
+        BOOST_CHECK(created == expected);
+        BOOST_CHECK_EQUAL(NodesInMemory(again), expected.size());
+        BOOST_CHECK(lotus::v2::SmtGraft(stored, resident,
+                                        [](const SmtNodePtr &) {
+                                            BOOST_ERROR("nothing is new");
+                                        }) == stored);
+        // The whole tree taken into memory no longer needs the store.
+        const SmtNodePtr whole = lotus::v2::SmtResident(grafted);
+        BOOST_CHECK(ResidentNodes(whole) == nodes_b);
+        BOOST_CHECK_EQUAL(NodesInMemory(whole), nodes_b.size());
+    }
 }
 
 // The node sets a commit is made of, against a brute-force set difference.
 BOOST_AUTO_TEST_CASE(diff_matches_brute_force) {
     FastRandomContext rng{uint256{12}};
-    UtxoTreeStore store(m_args.GetDataDirBase() / "tree_diff", CHAIN);
-    lotus::v2::SmtAttachStore(&store);
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_diff");
     lotus::v2::SetSmtNodeCacheBytesForTest(32 << 10);
 
-    uint32_t next_block = 0;
     for (uint32_t round = 0; round < 80; ++round) {
         CoinMap coins;
         SmtNodePtr a;
@@ -368,8 +531,7 @@ BOOST_AUTO_TEST_CASE(diff_matches_brute_force) {
               1);
         const std::set<TreeHash> nodes_a = ResidentNodes(a);
         // `a` once in memory and once as a stored tree.
-        const SmtNodePtr stored_a =
-            Persist(store, BlockId(next_block++), round, std::nullopt, nullptr, a);
+        SmtNodePtr stored_a = disk.Flush(a);
 
         // Nothing in common: another random tree.
         {
@@ -445,12 +607,16 @@ BOOST_AUTO_TEST_CASE(diff_matches_brute_force) {
             CheckDiff(stored_a, lazy_b, nodes_a, nodes_b);
             CheckDiff(lazy_b, stored_a, nodes_b, nodes_a);
             CheckDiff(b, stored_a, nodes_b, nodes_a);
-            // A commit made of this diff stores a tree that reads back whole.
-            const TreeHash block = BlockId(next_block++);
-            const SmtNodePtr stored_b =
-                Persist(store, block, round, BlockId(next_block - 2 - kind),
-                        stored_a, lazy_b);
+            // A flush made of this diff stores a tree that reads back
+            // whole, and one made of the reverse brings `a` back.
+            BlockStateFlushResult there, back;
+            const SmtNodePtr stored_b = disk.Flush(lazy_b, &there);
             BOOST_CHECK_EQUAL(ReadWholeTree(stored_b), nodes_b.size());
+            BOOST_CHECK(disk.Nodes() == nodes_b);
+            stored_a = disk.Flush(a, &back);
+            BOOST_CHECK_EQUAL(there.nodes_written, back.nodes_deleted);
+            BOOST_CHECK_EQUAL(there.nodes_deleted, back.nodes_written);
+            BOOST_CHECK(disk.Nodes() == nodes_a);
         }
     }
 }
@@ -475,8 +641,8 @@ BOOST_AUTO_TEST_CASE(damaged_or_missing_node_throws) {
 
     SmtNodePtr stored;
     {
-        UtxoTreeStore store(dir, CHAIN);
-        stored = Persist(store, BlockId(1), 1, std::nullopt, nullptr, resident);
+        TreeOnDisk disk(dir);
+        stored = disk.Flush(resident);
     }
 
     struct Damage {
@@ -498,8 +664,7 @@ BOOST_AUTO_TEST_CASE(damaged_or_missing_node_throws) {
     for (const Damage &damage : damages) {
         DamageNode(dir, damage.digest, damage.offset);
         {
-            UtxoTreeStore store(dir, CHAIN);
-            lotus::v2::SmtAttachStore(&store);
+            TreeOnDisk disk(dir);
             // Damage to a sum or a key of a child shows when that child is
             // loaded; a full read loads everything.
             BOOST_CHECK_THROW(ReadWholeTree(stored), UtxoTreeStoreError);
@@ -510,20 +675,20 @@ BOOST_AUTO_TEST_CASE(damaged_or_missing_node_throws) {
                 BOOST_CHECK_THROW(lotus::v2::SmtErase(changed, leaf_outpoint),
                                   UtxoTreeStoreError);
             }
-            lotus::v2::SmtAttachStore(nullptr);
+            // Taking the whole tree into memory does not succeed either.
+            BOOST_CHECK_THROW(lotus::v2::SmtResident(stored),
+                              UtxoTreeStoreError);
         }
         // Undo: put the node back as it was.
         if (damage.offset) {
             DamageNode(dir, damage.digest, damage.offset);
         } else {
             fs::remove_all(dir);
-            UtxoTreeStore store(dir, CHAIN);
-            Persist(store, BlockId(1), 1, std::nullopt, nullptr, resident);
+            TreeOnDisk disk(dir);
+            disk.Flush(resident);
         }
-        UtxoTreeStore store(dir, CHAIN);
-        lotus::v2::SmtAttachStore(&store);
+        TreeOnDisk disk(dir);
         BOOST_CHECK_EQUAL(ReadWholeTree(stored), ResidentNodes(resident).size());
-        lotus::v2::SmtAttachStore(nullptr);
     }
 
     // Without a store an unloaded node cannot be read at all.
@@ -535,20 +700,16 @@ BOOST_AUTO_TEST_CASE(damaged_or_missing_node_throws) {
 // within its budget, and what a reader holds is one path.
 BOOST_AUTO_TEST_CASE(memory_is_bounded_by_the_cache_not_the_coin_count) {
     FastRandomContext rng{uint256{14}};
-    UtxoTreeStore store(m_args.GetDataDirBase() / "tree_budget", CHAIN);
-    lotus::v2::SmtAttachStore(&store);
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_budget");
     const size_t budget = 512 << 10;
     lotus::v2::SetSmtNodeCacheBytesForTest(budget);
 
     CoinMap coins;
     SmtNodePtr root;
-    std::optional<TreeHash> previous;
     uint64_t peak = 0;
     for (uint32_t block = 0; block < 40; ++block) {
-        const SmtNodePtr parent = root;
         Apply(root, RandomChange(rng, coins, block ? 100 : 0, 600), 1);
-        root = Persist(store, BlockId(block), block, previous, parent, root);
-        previous = BlockId(block);
+        root = disk.Flush(root);
         peak = std::max(peak, lotus::v2::GetSmtNodeCacheStats().bytes);
     }
     BOOST_REQUIRE_GT(coins.size(), 15000U);
@@ -590,23 +751,20 @@ BOOST_AUTO_TEST_CASE(memory_is_bounded_by_the_cache_not_the_coin_count) {
 // changed, not the tree: a block's cost must not grow with the coin set.
 BOOST_AUTO_TEST_CASE(work_is_proportional_to_the_change) {
     FastRandomContext rng{uint256{15}};
-    UtxoTreeStore store(m_args.GetDataDirBase() / "tree_work", CHAIN);
-    lotus::v2::SmtAttachStore(&store);
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_work");
 
     CoinMap coins;
     SmtNodePtr root;
     Apply(root, RandomChange(rng, coins, 0, 60000), 1);
-    root = Persist(store, BlockId(0), 0, std::nullopt, nullptr, root);
+    root = disk.Flush(root);
     const uint64_t tree_nodes = 2 * coins.size() - 1;
 
     // Each coin erased or inserted is found below at most this many nodes
     // (the depth of a tree of this size, with room to spare), and an erased
     // coin's sibling is read too.
     const uint64_t nodes_per_change = 2 * 32;
-    uint32_t block = 0;
     for (const size_t changes : {size_t{1}, size_t{10}, size_t{100}}) {
         for (unsigned how = 0; how < 3; ++how) {
-            const SmtNodePtr parent = root;
             const Change change = RandomChange(rng, coins, changes, changes);
             // Start from an empty cache: every node needed is a miss.
             lotus::v2::SetSmtNodeCacheBytesForTest(
@@ -615,9 +773,7 @@ BOOST_AUTO_TEST_CASE(work_is_proportional_to_the_change) {
             Apply(root, change, how);
             const uint64_t changed =
                 lotus::v2::GetSmtNodeCacheStats().misses - before;
-            ++block;
-            root = Persist(store, BlockId(block), block, BlockId(block - 1),
-                           parent, root);
+            root = disk.Flush(root);
             const uint64_t stored =
                 lotus::v2::GetSmtNodeCacheStats().misses - before - changed;
             BOOST_TEST_MESSAGE(

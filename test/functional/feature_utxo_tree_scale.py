@@ -4,9 +4,9 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Starting a node does not get slower as its chain gets longer.
 
-A node reads the UTXO tree of its tip from its store when it starts; it does
-not go through the blocks. This test measures a start at about 2,000 blocks
-and again at about 22,000:
+A node reads the root of the UTXO tree of its tip from its store when it
+starts; it does not go through the blocks. This test measures a start at
+about 2,000 blocks and again at about 22,000:
 
 - from launching the process to its first answer over RPC (the test asks
   every quarter of a second, so this is coarse);
@@ -18,6 +18,10 @@ process holds (resident set size, which counts the pages of the store's file
 the process has touched) before a restart, right after it, and after it
 connected blocks again.
 
+Last it measures a start with a stored tree that is 1, 10 and 100 blocks
+behind the coins, as after a kill between the write of the coins and the
+write of the tree: the node brings the tree forward by applying those blocks.
+
 The numbers are logged. The test fails when a start derives the tree from
 blocks, when the longer chain makes the start several times slower, or when
 a restarted node holds as much memory as the one that made the coins: it
@@ -28,6 +32,7 @@ A long test: test_runner.py runs it only with --extended or when it is named.
 
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import time
@@ -38,12 +43,20 @@ from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
 LOADED = re.compile(
-    r"^(\S+) .*UTXO tree store: state of tip \w+ \(height (\d+)\) loaded; "
+    r"^(\S+) .*UTXO tree store: tree of tip block \w+ \(height (\d+)\) loaded; "
     r"(\d+) block states, (\d+) tree nodes stored",
     re.MULTILINE,
 )
 DONE = re.compile(r"^(\S+) .*init message: Done loading", re.MULTILINE)
-REBUILDING = "UTXO tree store: no state for tip"
+REBUILDING = "UTXO tree store: no stored tree"
+BEHIND = re.compile(
+    r"^(\S+) .*UTXO tree store: tree is at block \w+ \(height (\d+)\), the coins "
+    r"at block \w+ \(height (\d+)\)",
+    re.MULTILINE,
+)
+BROUGHT = re.compile(
+    r"^(\S+) .*UTXO tree store: tree brought to tip block", re.MULTILINE
+)
 SHORT_CHAIN = 2000
 LONG_CHAIN = 22000
 COINS = 200_000
@@ -180,6 +193,46 @@ class UtxoTreeScaleTest(BitcoinTestFramework):
             f"({to_tree:.3f} s to the tree, {to_done:.3f} s to done loading), "
             f"{after_blocks:.0f} MiB after five more blocks of 100 spends"
         )
+
+        self.log.info("Start with a stored tree that is behind the coins")
+        store = os.path.join(self.node.datadir, self.chain, "chainstate", "utxo_tree")
+        older = os.path.join(self.options.tmpdir, "older_tree")
+        for blocks in (1, 10, 100):
+            self.node.gettxoutsetinfo()
+            self.stop_node(0)
+            shutil.rmtree(older, ignore_errors=True)
+            shutil.copytree(store, older)
+            self.start_node(0)
+            spendable = self.wallet.get_utxos(
+                mark_as_spent=False, include_immature_coinbase=False
+            )
+            for _ in range(blocks):
+                for coin in spendable[:100]:
+                    self.wallet.send_self_transfer(
+                        from_node=self.node, utxo_to_spend=coin
+                    )
+                spendable = spendable[100:]
+                self.generate(self.node, 1, sync_fun=self.no_op)
+            self.stop_node(0)
+            shutil.rmtree(store)
+            shutil.copytree(older, store)
+            offset = os.path.getsize(self.node.debug_log_path)
+            self.start_node(0)
+            with open(self.node.debug_log_path, encoding="utf-8") as log:
+                log.seek(offset)
+                said = log.read()
+            behind = BEHIND.search(said)
+            brought = BROUGHT.search(said)
+            assert behind and brought, "the tree was not brought forward"
+            assert_equal(int(behind.group(3)) - int(behind.group(2)), blocks)
+            seconds = (
+                logged_at(brought.group(1)) - logged_at(behind.group(1))
+            ).total_seconds()
+            self.log.info(
+                f"  {blocks} blocks of 100 spends behind: {seconds:.3f} s to bring "
+                f"the tree to the tip (written and durable), "
+                f"{seconds / blocks * 1000:.1f} ms a block"
+            )
 
 
 if __name__ == "__main__":

@@ -88,24 +88,6 @@ BOOST_AUTO_TEST_CASE(state_index_matches_native_coins_and_rejects_corrupt_transf
     BOOST_CHECK(cs.m_chain.Tip() == tip);
     BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
 }
-BOOST_AUTO_TEST_CASE(pivot_state_is_stored_when_the_marker_names_it) {
-    LOCK(cs_main);
-    auto &cs = m_node.chainman->ActiveChainstate();
-    auto *tip = cs.m_chain.Tip();
-    const auto state = ReadState(tip);
-    const auto path = std::filesystem::path(m_args.GetDataDirNet().u8string()) / "pivot-native-state";
-    SetV2StatePersistDir(path.string());
-    std::string error;
-    BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(tip, state.coins, state.monetary, error), error);
-    BOOST_CHECK(cs.CoinsDB().GetFastSyncSnapshot().has_value());
-    // What a restart finds: the store alone gives the pivot's state, and it
-    // is the one the pivot's header commits to.
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(path.string());
-    BOOST_CHECK(cs.NativeBlockStateMatchesHeader(tip));
-    SetV2StatePersistDir("");
-    std::filesystem::remove_all(path);
-}
 BOOST_AUTO_TEST_CASE(atomic_pivot_restart_and_full_reverse_history) {
     LOCK(cs_main);
     auto &cs = m_node.chainman->ActiveChainstate();

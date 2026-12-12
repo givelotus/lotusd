@@ -4,19 +4,21 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Reorganisations across what the node has flushed keep the right UTXO tree.
 
-A node flushes its chain state, connects more blocks and is then made to
-leave its branch for another that forks off below the flushed block:
+A node stores the UTXO tree of the block its chain state was last flushed
+at. To leave that block for another branch it derives the tree of each
+parent from its child's with the undo data. A node flushes its chain state,
+connects more blocks and is then made to leave its branch for another that
+forks off below the flushed block:
 
 - by invalidateblock and reconsiderblock;
 - by a longer branch from a peer, whose transactions spend the same coins
   differently;
 - the same, with the node killed in the middle of the reorganisation;
-- by a branch that forks off deeper than the number of block states the node
-  keeps in memory;
-- by a branch that forks off below the oldest block state the node still
-  stores. The node cannot follow that one as it runs. It must say so and stay
-  on a block whose tree it has, rather than go on with a wrong tree; after a
-  restart it derives the missing states from its blocks and follows.
+- by a branch that forks off hundreds of blocks below the flushed block;
+- by a branch that forks off below the oldest block whose state record the
+  node still stores. Stepping back with undo data ends there; the node then
+  derives the tree it needs from the blocks, from the genesis block up, and
+  follows the branch without stopping.
 
 After each, the node has the best block, state root and coin set of the
 peer, mines a block the peer accepts and accepts one the peer mines.
@@ -32,12 +34,17 @@ from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
 TIP = re.compile(r"UpdateTip: new best=\w+ height=(\d+)")
-REBUILDING = re.compile(
-    r"UTXO tree store: no state for tip \w+ \(height (\d+)\); rebuilding (\d+) block states"
+NOT_RECORDED = re.compile(
+    r"UTXO tree: The monetary state of block \w+ \(height (\d+)\) is no longer "
+    r"recorded, so its UTXO tree state cannot be derived from its child's. "
+    r"Deriving the state of block \w+ \(height (\d+)\) from the blocks below "
+    r"it instead"
 )
-DROPPED = re.compile(r"UTXO tree store: dropped (\d+) block states below height (\d+)")
-# Block states a node keeps in memory, and block states it stores.
-STATES_IN_MEMORY = 64
+DROPPED = re.compile(
+    r"UTXO tree store: flushed at .* those below height ([1-9]\d*) dropped"
+)
+# A depth well beyond one flush, and the block state records a node stores.
+DEEP = 200
 STATES_STORED = 2016
 
 
@@ -161,11 +168,11 @@ class UtxoTreeReorgTest(BitcoinTestFramework):
         self.log.info(f"  {in_the_middle} of 10 kills fell inside the reorganisation")
         assert in_the_middle >= 3
 
-        self.log.info("A branch forking deeper than the block states kept in memory")
-        self.fork(ours=3 * STATES_IN_MEMORY, theirs=3 * STATES_IN_MEMORY + 10, flush_after=100)
+        self.log.info("A branch forking hundreds of blocks below the flushed block")
+        self.fork(ours=DEEP, theirs=DEEP + 10, flush_after=DEEP)
         self.connect_nodes(0, 1)
         self.agree_and_mine()
-        self.fork(ours=3 * STATES_IN_MEMORY, theirs=3 * STATES_IN_MEMORY + 10, flush_after=150)
+        self.fork(ours=DEEP, theirs=DEEP + 10, flush_after=150)
         self.connect_nodes(0, 1)
         time.sleep(0.2)
         self.victim.kill_process()
@@ -173,7 +180,7 @@ class UtxoTreeReorgTest(BitcoinTestFramework):
         self.connect_nodes(0, 1)
         self.agree_and_mine()
 
-        self.log.info("A branch forking below the oldest stored block state")
+        self.log.info("A branch forking below the oldest stored block state record")
         fork_height = self.victim.getblockcount()
         self.disconnect_nodes(0, 1)
         ours = STATES_STORED + 60
@@ -183,48 +190,26 @@ class UtxoTreeReorgTest(BitcoinTestFramework):
         offset = os.path.getsize(self.victim.debug_log_path)
         self.victim.gettxoutsetinfo()
         self.wait_until(lambda: DROPPED.search(self.log_since(offset)) is not None)
-        oldest_stored = int(DROPPED.search(self.log_since(offset)).group(2))
+        oldest_stored = int(DROPPED.search(self.log_since(offset)).group(1))
         assert oldest_stored > fork_height
         for _ in range(ours // 100 + 1):
             self.generate(self.peer, 100, sync_fun=self.no_op)
         offset = os.path.getsize(self.victim.debug_log_path)
         self.connect_nodes(0, 1)
-        self.outcome_beyond_retention(fork_height, offset)
-
-    def outcome_beyond_retention(self, fork_height, offset):
-        """The node gives up its branch, finds that it has no tree to connect
-        the peer's branch to, and stops saying so."""
-        node = self.victim
-        code = node.process.wait(timeout=120)
-        node.stderr.seek(0)
-        stderr = node.stderr.read().decode("utf-8", errors="replace")
-        node.stdout.close()
-        node.stderr.close()
-        node.running = False
-        node.process = None
-        node.rpc_connected = False
-        node.rpc = None
-        assert_equal(code, 1)
-        assert "A fatal internal error occurred" in stderr, stderr
-        said = self.log_since(offset)
-        assert re.search(
-            rf"\*\*\* The UTXO tree state of block \w+ \(height {fork_height}\) is not stored",
-            said,
-        ), "the node did not say why it stopped"
-        assert "bad-blk-stateroot" not in said
-
-        self.log.info("  the node stopped, naming the block whose state it lacks")
-        offset = os.path.getsize(node.debug_log_path)
-        self.start_node(0)
-        rebuilt = REBUILDING.search(self.log_since(offset))
-        assert rebuilt, "the restarted node did not derive the missing states"
-        assert_equal(int(rebuilt.group(1)), fork_height)
-        self.log.info(
-            f"  restarted at the fork, it derived {rebuilt.group(2)} block states again"
-        )
-        self.connect_nodes(0, 1)
         self.agree_and_mine()
-        for tip in node.getchaintips():
+        said = self.log_since(offset)
+        gave_up = NOT_RECORDED.search(said)
+        assert gave_up, "the node did not say that it left the undo data"
+        # The first record it lacks is the one just below the oldest stored.
+        assert_equal(int(gave_up.group(1)), oldest_stored - 1)
+        assert_equal(int(gave_up.group(2)), oldest_stored - 1)
+        assert "bad-blk-stateroot" not in said
+        assert "A fatal internal error occurred" not in said
+        self.log.info(
+            f"  below height {oldest_stored} the node derived the tree from the "
+            f"blocks, and followed the peer down to the fork at {fork_height}"
+        )
+        for tip in self.victim.getchaintips():
             assert tip["status"] != "invalid", tip
 
 

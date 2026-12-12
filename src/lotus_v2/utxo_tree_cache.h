@@ -16,19 +16,25 @@
 
 // Loading the nodes of the UTXO tree from a UtxoTreeStore on demand.
 //
-// A tree whose nodes are in the store is held in memory as an unloaded root:
+// A tree whose nodes are in a store is held in memory as an unloaded root:
 // its digest and sums, nothing below. Reading below a node loads it: the
 // loaded node comes from a process-wide cache keyed by node digest, which
-// reads the store on a miss. A loaded node's children are again unloaded, so
-// the memory a tree takes is what its readers hold on their stacks plus the
-// cache, whose size is bounded in bytes whatever the number of coins.
+// reads the attached stores on a miss. A loaded node's children are again
+// unloaded, so the memory a stored tree takes is what its readers hold on
+// their stacks plus the cache, whose size is bounded in bytes whatever the
+// number of coins.
+//
+// A tree that was updated since it was stored is a mix: the nodes the
+// updates created are ordinary nodes held in memory, and below them hang the
+// unloaded nodes of the stored tree that the updates did not touch.
 //
 // Nodes stay immutable: loading never changes a node, it returns another.
 //
-// A node that cannot be loaded (no record in the store, a record that does
-// not hash to its digest, sums that disagree with what the parent recorded)
-// throws UtxoTreeStoreError. That is a failure of this node's storage, never
-// a property of a block or a peer's data, and never an empty tree.
+// A node that cannot be loaded (no record in any attached store, a record
+// that does not hash to its digest, sums that disagree with what the parent
+// recorded) throws UtxoTreeStoreError. That is a failure of this node's
+// storage, never a property of a block or a peer's data, and never an empty
+// tree.
 
 namespace lotus::v2 {
 
@@ -39,9 +45,12 @@ using SmtNodePtr = std::shared_ptr<const SmtNode>;
 // Memory the cache may hold, in bytes of loaded nodes and their coins.
 constexpr size_t SMT_NODE_CACHE_BYTES = size_t{256} << 20;
 
-// The store unloaded nodes are read from; nullptr detaches. Empties the
-// cache. The store must outlive every tree that holds unloaded nodes.
+// Adds or removes a store that unloaded nodes are read from. A node is
+// looked up by its digest, so it does not matter which attached store holds
+// it. Both empty the cache. A store must stay attached while any tree holds
+// unloaded nodes of it.
 void SmtAttachStore(const UtxoTreeStore *store);
+void SmtDetachStore(const UtxoTreeStore *store);
 
 // The loaded form of an unloaded node. Throws UtxoTreeStoreError.
 SmtNodePtr SmtLoadUnloaded(const SmtNode &node);
@@ -74,8 +83,11 @@ void SmtEncodeSummary(const SmtNode &node, std::vector<uint8_t> &out);
 SmtNodePtr SmtDecodeSummary(std::span<const uint8_t> in);
 
 // Puts a loaded node in the cache, so that the next reader does not go to
-// the store for it. `record_bytes` is the size of its record.
-void SmtCacheNode(const SmtNodePtr &node, size_t record_bytes);
+// the store for it.
+void SmtCacheNode(const SmtNodePtr &node);
+
+// What a loaded node takes in memory, with its coin when it is a leaf.
+size_t SmtNodeMemory(const SmtNode &node);
 
 // The difference between two trees as sets of nodes. `only_a` gets the
 // digest of every node of `a`'s tree that `b`'s tree does not contain,
@@ -86,6 +98,13 @@ void SmtDiff(const SmtNodePtr &a, const SmtNodePtr &b,
              const std::function<void(const Hash &digest)> &only_a,
              const std::function<void(const SmtNodePtr &node)> &only_b);
 
+// The tree of `b`, rebuilt so that every subtree it has in common with the
+// tree of `a` is `a`'s own node, and not another copy of it that `b` kept
+// in memory. `only_b` gets every node, loaded, of `b`'s tree that `a`'s
+// does not contain, as in SmtDiff, and the work is the same.
+SmtNodePtr SmtGraft(const SmtNodePtr &a, const SmtNodePtr &b,
+                    const std::function<void(const SmtNodePtr &node)> &only_b);
+
 // The digest of every node of a tree, parents before children. Leaves are
 // not loaded.
 void SmtForEachDigest(const SmtNodePtr &root,
@@ -94,6 +113,10 @@ void SmtForEachDigest(const SmtNodePtr &root,
 // Every node of a tree, loaded, parents before children.
 void SmtForEachNode(const SmtNodePtr &root,
                     const std::function<void(const SmtNodePtr &node)> &fn);
+
+// The same tree with every node in memory and none left to load, so that it
+// no longer depends on any store. Reads the whole tree.
+SmtNodePtr SmtResident(const SmtNodePtr &root);
 
 struct SmtNodeCacheStats {
     uint64_t bytes{0};
