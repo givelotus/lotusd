@@ -189,7 +189,8 @@ that ends lose its unpaid work, about eight rounds' worth.
 `getpoolinfo` (and `/pool/stats`) shows `unpaid_recipients`, how many
 addresses have unpaid work; `unpaid_weight`, its total weight (a share's
 difficulty in units of 1/65536); and `payout_round`, how many of the pool's
-blocks have paid. `getpoolworker` (and `/pool/stats?worker=`) shows the
+blocks have paid. Weights are decimal strings, not JSON numbers: they can
+be too large for a client that reads numbers as doubles. `getpoolworker` (and `/pool/stats?worker=`) shows the
 worker's `unpaid_weight` and, once the pool has built a job,
 `paid_next_block`: whether a block found now would pay the worker's address;
 and `expected_payment_sats`: how much, on the terms of the last job built.

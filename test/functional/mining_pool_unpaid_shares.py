@@ -30,6 +30,14 @@ def share_weight(job):
     return min(max(1, POW_LIMIT // max(1, int(job["share_target"], 16) >> 16)), 1 << 48)
 
 
+def unpaid_weight(stats):
+    """The unpaid weight in pool statistics: a decimal string, as weights
+    can be too large for a JSON number."""
+    text = stats["unpaid_weight"]
+    assert isinstance(text, str) and text.isdecimal() and text == str(int(text)), text
+    return int(text)
+
+
 def find_nonce(job, want_block):
     """A nonce that meets the share target and, or but not, the network's."""
     header = FromHex(CBlockHeader(), job["header_hex"])
@@ -77,9 +85,9 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         """The unpaid weight of each worker, having checked the pool's
         totals against it."""
         node = self.nodes[0]
-        unpaid = {w: node.getpoolworker(w)["unpaid_weight"] for w in self.workers}
+        unpaid = {w: unpaid_weight(node.getpoolworker(w)) for w in self.workers}
         info = node.getpoolinfo()
-        assert_equal(info["unpaid_weight"], sum(unpaid.values()))
+        assert_equal(unpaid_weight(info), sum(unpaid.values()))
         assert_equal(info["unpaid_recipients"], sum(1 for u in unpaid.values() if u))
         return unpaid
 
@@ -163,7 +171,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
             assert_equal(len(job["coinbase_outputs"]), 2)
             self.root_worker[job["coinbase_outputs"][0]["branch_root"]] = worker
             stats = node.getpoolworker(worker)
-            assert_equal(stats["unpaid_weight"], 0)
+            assert_equal(stats["unpaid_weight"], "0")
             assert_equal(stats["paid_next_block"], True)
             assert_equal(stats["expected_payment_sats"], job["worker_reward_sats"])
         assert_equal(len(self.root_worker), WORKERS)
@@ -234,7 +242,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
             assert_equal(self.taken[worker], self.submitted[worker])
             assert_greater_than(self.paid[worker], 0)
         assert_equal(
-            self.taken[finder] + node.getpoolworker(finder)["unpaid_weight"],
+            self.taken[finder] + unpaid_weight(node.getpoolworker(finder)),
             self.submitted[finder],
         )
 
