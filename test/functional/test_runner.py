@@ -1221,7 +1221,7 @@ def check_script_prefixes(all_scripts):
     LEEWAY = 0
 
     good_prefixes_re = re.compile(
-        "(abc_|lotus_)?(example|feature|interface|mempool|mining|p2p|rpc|wallet|tool|chronik|v2)_"
+        "(abc_|lotus_)?(audit|example|feature|interface|mempool|mining|p2p|rpc|wallet|tool|chronik|v2)_"
     )
     bad_script_names = [
         script for script in all_scripts if good_prefixes_re.match(script) is None
