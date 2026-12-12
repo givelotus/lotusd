@@ -58,9 +58,14 @@ class NativeMiniWalletTest(BitcoinTestFramework):
         self.check_native(locked["tx"])
         assert_equal(locked["tx"].nLockTime, node.getblockcount() - 1)
         assert_equal(transfer["tx"].vin[0].nSequence, 0xFFFFFFFF)
+        # With no fee named, the wallet pays what it promises: the fee the
+        # node asks for a transaction of this size spending one of its coins,
+        # with the wallet's margin. The node accepts the transaction.
         assert_equal(
-            currency.to_atoms(transfer["fee"]), len(transfer["tx"].serialize()) * 300
+            currency.to_atoms(transfer["fee"]),
+            wallet.default_fee(len(transfer["tx"].serialize()), len(transfer["tx"].vin)),
         )
+        assert node.testmempoolaccept([transfer["hex"]])[0]["allowed"]
         wallet.sendrawtransaction(from_node=node, tx_hex=transfer["hex"])
         chain = wallet.send_self_transfer_chain(
             from_node=node, chain_length=3, utxo_to_spend=transfer["new_utxo"]
@@ -127,7 +132,6 @@ class NativeMiniWalletTest(BitcoinTestFramework):
             from_node=node,
             scriptPubKey=wallet.get_scriptPubKey(),
             amount=100000,
-            fee=10000,
         )
         wallet.rescan_utxos()
         received = wallet.get_utxo(txid=txid, vout=vout, mark_as_spent=False)

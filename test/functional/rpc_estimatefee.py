@@ -11,42 +11,29 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 class EstimateFeeTest(BitcoinTestFramework):
     legacy_xec_amounts = True
     setup_clean_chain = True
-    num_nodes = 3
+    num_nodes = 2
     extra_args = [
         [],
-        ["-minrelaytxfee=1000"],
-        ["-mintxfee=20", "-maxtxfee=25"],
+        ["-maxtxfee=25"],
     ]
 
     requires = {"wallet"}
 
     def run_test(self):
         default_node = self.nodes[0]
-        diff_relay_fee_node = self.nodes[1]
-        diff_tx_fee_node = self.nodes[2]
+        diff_tx_fee_node = self.nodes[1]
         for _ in range(5):
             self.generate(self.nodes[0], 1)
 
-            # estimatefee is 0.00001 by default, regardless of block contents
-            assert_equal(default_node.estimatefee(), Decimal("10.00"))
-
-            # estimatefee may be different for nodes that set it in their
-            # config
-            assert_equal(diff_relay_fee_node.estimatefee(), Decimal("1000.00"))
+            # estimatefee reports the rate per kilobyte a full mempool asks
+            # once it evicted transactions. This mempool evicted nothing, so
+            # it is zero regardless of block contents: what a transaction
+            # must pay is its cost at the indexed rate, which getfeerateinfo
+            # reports, and no setting changes that.
+            assert_equal(default_node.estimatefee(), Decimal("0.00"))
+            assert default_node.getfeerateinfo()["indexed_feerate_per_kcu"] > 0
 
             # Check the reasonableness of settxfee
-            assert_raises_rpc_error(
-                -8,
-                "txfee cannot be less than min relay tx fee",
-                diff_tx_fee_node.settxfee,
-                Decimal("5.00"),
-            )
-            assert_raises_rpc_error(
-                -8,
-                "txfee cannot be less than wallet min fee",
-                diff_tx_fee_node.settxfee,
-                Decimal("15.00"),
-            )
             assert_raises_rpc_error(
                 -8,
                 "txfee cannot be more than wallet max tx fee",

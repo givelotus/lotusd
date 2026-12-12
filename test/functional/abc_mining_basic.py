@@ -11,7 +11,7 @@ from test_framework.cdefs import (
     BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO,
     DEFAULT_MAX_BLOCK_SIZE,
 )
-from test_framework.messages import XEC
+from test_framework.blocktools import regtest_subsidy
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -33,8 +33,9 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         # network).
         node.add_p2p_connection(P2PInterface())
 
-        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
-        block_reward = sum(vout["value"] for vout in coinbase["vout"])
+        tip = node.getbestblockhash()
+        next_subsidy = int(node.getblockmonetarystate(tip)["next_subsidy"])
+        assert_equal(next_subsidy, regtest_subsidy(node.getblockcount() + 1))
 
         assert_equal(node.getmempoolinfo()["size"], 0)
         gbt = node.getblocktemplate()
@@ -45,9 +46,9 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         # Lotus has no miner fund: the template's coinbase is the miner's.
         assert "minerfund" not in gbt
         assert "minerfund" not in gbt["coinbasetxn"]
-        # The subsidy is flat on regtest and the mempool is empty, so the
-        # template's coinbase may claim what the last one did.
-        assert_equal(gbt["coinbasevalue"], block_reward * XEC)
+        # The mempool is empty, so the template's coinbase may claim what the
+        # next block issues and nothing more.
+        assert_equal(gbt["coinbasevalue"], next_subsidy)
 
     def test_simplified_gbt(self):
         # A staking reward is only paid once the node has a quorum.
@@ -100,13 +101,12 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         assert "stakingrewards" in gbt
         assert "stakingrewards" not in gbt["coinbasetxn"]
 
-        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
-        block_reward = sum([vout["value"] for vout in coinbase["vout"]])
+        next_subsidy = regtest_subsidy(node.getblockcount() + 1)
 
         assert_equal(gbt["stakingrewards"]["script"], SCRIPT_UNSPENDABLE_HEX)
         assert_equal(
             gbt["stakingrewards"]["amount"],
-            block_reward * STAKING_REWARD_RATIO // 100 * XEC,
+            next_subsidy * STAKING_REWARD_RATIO // 100,
         )
 
     def run_test(self):

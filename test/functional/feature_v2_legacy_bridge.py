@@ -17,6 +17,7 @@ reorg across the bridge block restores the legacy coins; a restart keeps
 the coins and the UTXO set hash.
 """
 
+from test_framework.fees import quiet_relay_fee
 from test_framework.hash import hash160
 from test_framework.key import ECKey
 from test_framework.messages import XEC, COutPoint, CTransaction, CTxIn, CTxOut
@@ -48,7 +49,11 @@ from test_framework.v7tx import (
     v7_input,
 )
 
-FEE = 10000
+# What each transaction built here pays for each coin it spends. The costliest
+# (a 2-of-3 multisig spend) costs under 1,500 cost units, bytes and signature
+# checks together; this is the relay fee of that cost on a quiet chain, with
+# a margin.
+FEE = quiet_relay_fee(1500)
 
 
 def key(n):

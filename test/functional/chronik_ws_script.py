@@ -24,7 +24,7 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, chronik_sub_script, uint256_hex
+from test_framework.util import assert_equal, chronik_sub_script, coin_atoms, uint256_hex
 
 QUORUM_NODE_COUNT = 16
 
@@ -84,8 +84,12 @@ class ChronikWsScriptTest(BitcoinTestFramework):
         )[-1]
 
         # Tx sending to 4 different scripts
-        coinvalue = 5000000000
-        send_values = [coinvalue - 10000, 1000, 1000, 1000]
+        coinvalue = coin_atoms(node, cointx)
+        # The three small outputs are each spent later as the whole fee of a
+        # transaction, so each is many times the relay fee of a small
+        # transaction (some thousands of atoms at the quiet regtest rate).
+        # This transaction pays 100,000 itself.
+        send_values = [coinvalue - 400000, 100000, 100000, 100000]
         send_redeem_scripts = [bytes([i + 0x52]) for i in range(len(send_values))]
         send_script_hashes = [hash160(script) for script in send_redeem_scripts]
         send_scripts = [

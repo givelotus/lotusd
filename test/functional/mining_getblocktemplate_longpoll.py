@@ -100,8 +100,7 @@ class GetBlockTemplateLPTest(BitcoinTestFramework):
         thr = LongpollThread(self.nodes[0])
         thr.start()
         # generate a random transaction and submit it
-        min_relay_fee = self.nodes[0].getnetworkinfo()["relayfee"]
-        fee_rate = min_relay_fee + Decimal("0.10") * random.randint(0, 20)
+        fee_rate = Decimal("0.10") * random.randint(0, 20)
         miniwallets[0].send_self_transfer(
             from_node=random.choice(self.nodes), fee_rate=fee_rate
         )

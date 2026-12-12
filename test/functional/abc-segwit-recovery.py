@@ -15,9 +15,9 @@ from test_framework.blocktools import (
     create_coinbase,
     make_conform_to_ctor,
 )
+from test_framework.fees import legacy_cost, quiet_block_fee
 from test_framework.hash import hash160
 from test_framework.messages import (
-    COIN,
     CBlock,
     COutPoint,
     CTransaction,
@@ -137,7 +137,10 @@ class SegwitRecoveryTest(BitcoinTestFramework):
             # Fund transaction to segwit addresses
             txfund = CTransaction()
             txfund.vin = [CTxIn(COutPoint(spend.tx.txid_int, spend.n))]
-            amount = (50 * COIN - 1000) // len(redeem_scripts)
+            # Each of the two transactions pays a few times what a small
+            # one owes in a quiet block.
+            fee = quiet_block_fee(legacy_cost(300, 2))
+            amount = (spend.tx.vout[spend.n].nValue - fee) // len(redeem_scripts)
             for redeem_script in redeem_scripts:
                 txfund.vout.append(
                     CTxOut(
@@ -158,7 +161,7 @@ class SegwitRecoveryTest(BitcoinTestFramework):
                 )
             txspend.vout = [
                 CTxOut(
-                    50 * COIN - 2000,
+                    amount * len(redeem_scripts) - fee,
                     CScript([OP_HASH160, hash160(CScript([OP_TRUE])), OP_EQUAL]),
                 )
             ]

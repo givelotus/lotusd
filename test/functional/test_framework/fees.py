@@ -51,6 +51,37 @@ def tx_relay_fee(node, tx, *, margin=FEE_MARGIN):
     return relay_fee(node, tx_cost(tx), margin=margin)
 
 
+# The base rate of the block fee floor at genesis, per 1,000 cost units,
+# rounded up. On regtest the subsidy only falls and the work never moves, so
+# the base rate never exceeds it.
+QUIET_FLOOR_PER_KCU = 3701
+
+
+def quiet_block_fee(cost, *, margin=FEE_MARGIN):
+    """Atoms a transaction of `cost` pays, with the margin, to be valid in a
+    regtest block that is nearly empty (a few percent of the size limit at
+    most, where the floor is its base rate). For tests that build blocks by
+    hand without a node to ask; block_floor_fee is the exact amount."""
+    return margin * -(-cost * QUIET_FLOOR_PER_KCU // 1000)
+
+
+# The relay rate when recent blocks were nearly empty: four times the floor.
+QUIET_RELAY_PER_KCU = 4 * 3700
+
+
+def quiet_relay_fee(cost, *, margin=FEE_MARGIN):
+    """Atoms a transaction of `cost` pays, with the margin, to be relayed on
+    a regtest chain whose recent blocks were nearly empty. It also covers
+    the floor of a nearly empty block. For tests that build transactions
+    without a node at hand; relay_fee asks the node."""
+    return margin * -(-cost * QUIET_RELAY_PER_KCU // 1000)
+
+
+def tx_quiet_block_fee(tx, *, margin=FEE_MARGIN):
+    """quiet_block_fee for a CTransaction in the inherited serialization."""
+    return quiet_block_fee(tx_cost(tx), margin=margin)
+
+
 def block_floor_fee(node, cost, block_cost=None):
     """Atoms a transaction of `cost` must pay in the next block when the
     block's transactions other than the coinbase cost `block_cost` together

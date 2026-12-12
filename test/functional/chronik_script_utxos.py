@@ -22,7 +22,7 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikScriptUtxosTest(BitcoinTestFramework):
@@ -79,7 +79,6 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         from test_framework.chronik.client import pb
 
         # Test Genesis pubkey UTXO
-        coinvalue = 5000000000
         genesis_utxos = pb.ScriptUtxos(
             script=bytes.fromhex(f"41{GENESIS_CB_PK}ac"),
             # Genesis is a native output; this legacy P2PK has no UTXOs.
@@ -97,6 +96,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         coinblockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_P2SH_OP_TRUE)[0]
         coinblock = node.getblock(coinblockhash)
         cointx = coinblock["tx"][0]
+        coinvalue = coin_atoms(node, cointx)
 
         assert_equal(
             chronik.script(script_type, p2sh_op_true_payload_hex).utxos().ok(),
@@ -123,7 +123,12 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         self.generatetoaddress(node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE)
 
         # Make tx creating 4 UTXOs, spending the coinbase UTXO
-        send_values = [coinvalue - 10000, 1000, 2000, 3000]
+        # The three small outputs fund later transactions that pay them, whole
+        # or in part, as their fee, so each is several times the relay fee of
+        # a small transaction (some thousands of atoms at the quiet regtest
+        # rate) without reaching the 100 times at which the node's RPC
+        # refuses a fee as a mistake. This transaction pays 80,000 itself.
+        send_values = [coinvalue - 200000, 30000, 40000, 50000]
         tx = CTransaction()
         tx.vin = [
             CTxIn(outpoint=COutPoint(int(cointx, 16), 0), scriptSig=SCRIPTSIG_OP_TRUE)
@@ -168,7 +173,8 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         tx2.vin = [
             CTxIn(outpoint=COutPoint(int(txid, 16), 3), scriptSig=SCRIPTSIG_OP_TRUE)
         ]
-        tx2.vout = [CTxOut(2500, P2SH_OP_TRUE), CTxOut(0, op_return_script)]
+        # Spends 50,000 and pays 20,000 of it as the fee.
+        tx2.vout = [CTxOut(30000, P2SH_OP_TRUE), CTxOut(0, op_return_script)]
         pad_tx(tx2)
         txid2 = node.sendrawtransaction(tx2.serialize().hex())
 
@@ -182,7 +188,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
                 ),
                 block_height=-1,
                 is_coinbase=False,
-                sats=2500,
+                sats=30000,
                 is_final=False,
             )
         )

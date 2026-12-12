@@ -33,7 +33,12 @@ from test_framework.util import assert_equal, assert_raises_rpc_error, chronik_p
 from test_framework.v7tx import regtest_native_address
 
 OP_TRUE = b"\x4e"
-FEE = 10_000
+# What each transaction here pays; the vault's script fixes it, so it is one
+# amount for all. The costliest, a spend of the vault, costs about 10,100
+# cost units (its script runs ENFORCEOUTPUT and the hashes of its state),
+# which at the quiet regtest relay rate of 14.8 atoms per cost unit is about
+# 150,000 atoms; this is twice that.
+FEE = 300_000
 
 # Opcodes (P03 registry).
 N0, N1 = b"\x00", b"\x4e"
@@ -156,6 +161,62 @@ def v7(inputs: list, outputs: list) -> str:
     return (raw + b"".join(inputs) + b"".join(outputs)).hex()
 
 
+
+def approved_opcode_costs():
+    """The approved opcode cost schedule, as (base, per operand byte, per
+    result byte, per transaction output) for each opcode byte.
+
+    Copied from ApprovedVmCostProfile in src/lotus_v2/vm.cpp (the prices of
+    signature checks and Merkle steps are the APPROVED_* constants of
+    src/lotus_v2/vm_cost.inc). An opcode the table does not name pays 1 to
+    dispatch, 1 per operand byte to release and 1 per result byte to copy."""
+    costs = {op: (1, 1, 1, 0) for op in range(256)}
+    # Numeric, additive.
+    for op in (0x98, 0x99, 0x9A, 0x9B, 0x9E, 0x9F, 0xAD, 0xAE):
+        costs[op] = (2, 20, 20, 0)
+    # Numeric, comparing.
+    for op in (0x9C, 0x9D, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAF):
+        costs[op] = (2, 25, 1, 0)
+    costs.update(
+        {
+            0xEB: (2, 0, 0, 1),  # ENFORCEOUTPUT, plus 1 per transaction output
+            0x88: (1, 0, 1, 0),  # CAT
+            0x8A: (2, 25, 4, 0),  # NUM2BIN
+            0x8B: (2, 17, 17, 0),  # BIN2NUM
+            0x94: (1, 11, 1, 0),  # RAWLEFTBITSHIFT
+            0xA0: (2, 7, 7, 0),  # MUL
+            0xA1: (2, 24, 24, 0),  # DIV
+            0xA2: (2, 24, 24, 0),  # MOD
+            0xA3: (2, 25, 25, 0),  # MULPOW2
+            0xB0: (2, 9, 9, 0),  # ADDCARRY
+            0xB1: (2, 9, 9, 0),  # SUBCARRY
+            0xB2: (2, 8, 8, 0),  # MUL128_WIDE
+            0xB3: (3, 175, 1, 0),  # LOG
+            0xB4: (4, 34, 1, 0),  # SQRT
+            0xB8: (3, 5, 0, 0),  # SHA256
+            0xB9: (4, 5, 0, 0),  # HASH256
+            0xBA: (2, 11, 0, 0),  # BLAKE3
+            0xBE: (2, 14, 0, 0),  # LEAFHASH
+            0xBF: (3, 0, 0, 0),  # NODEHASH
+            0xC2: (4, 0, 1, 0),  # SIGHASH
+            0xC3: (2, 11, 0, 0),  # STATEHASH
+            # One charge per signature check: a BIP340 check is 210.
+            0xBB: (210, 0, 0, 0),  # CHECKSIG
+            0xBC: (210, 0, 0, 0),  # CHECKSIGVERIFY
+            # CHECKDATASIG is priced by its selector; the entry holds the
+            # costliest (Ed25519, 49,400).
+            0xBD: (49400, 0, 0, 0),
+            # The two Merkle opcodes are priced by selector; the entries
+            # hold the base charge of 3.
+            0xC0: (3, 0, 0, 0),
+            0xC1: (3, 0, 0, 0),
+        }
+    )
+    return costs
+
+
+APPROVED_OPCODE_COSTS = approved_opcode_costs()
+
 class V2VmOpcodesTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
@@ -251,8 +312,25 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         assert_equal(profile["limits"]["max_inputs"], 256)
         assert_equal(profile["limits"]["max_outputs"], 256)
         assert_equal(profile["simulation_rpc"], True)
-        eb = [c for c in profile["cost_profile"]["opcodes"] if c["byte"] == "eb"]
-        assert_equal(eb[0]["per_tx_output"], 32)
+        # The node prices opcodes by the approved schedule, and reports it
+        # whole: one entry for each of the 256 opcode bytes.
+        cost_profile = profile["cost_profile"]
+        assert_equal(cost_profile["structural_byte_cost"], 1)
+        reported = {
+            int(c["byte"], 16): (
+                c["base"],
+                c["per_operand_byte"],
+                c["per_result_byte"],
+                c["per_tx_output"],
+            )
+            for c in cost_profile["opcodes"]
+        }
+        assert_equal(reported, APPROVED_OPCODE_COSTS)
+        # ENFORCEOUTPUT is the one opcode charged per transaction output.
+        assert_equal(reported[0xEB], (2, 0, 0, 1))
+        assert_equal(
+            [op for op, cost in reported.items() if cost[3] != 0], [0xEB]
+        )
         assert_equal(profile["limits"]["max_tx_claim_pairs"], 4096)
 
     def test_create_vault(self):
@@ -388,12 +466,15 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         pay_a = pay(20_000, value_mode=1, value=20_000)
         pay_b = pay(20_000)
         txid, vout, value = self.coinbase(4)
+        # Each payment coin holds 100,000 atoms and half the fee of the
+        # transaction that spends the two.
+        payment_coin = 100_000 + FEE // 2
         fund = v7(
             [spend_input(txid, vout, OP_TRUE)],
             [
-                output(100_000, lotus_v2_branch_leaf(pay_b)),
-                output(100_000, lotus_v2_branch_leaf(pay_a)),
-                output(value - 200_000 - FEE, lotus_v2_branch_leaf(OP_TRUE)),
+                output(payment_coin, lotus_v2_branch_leaf(pay_b)),
+                output(payment_coin, lotus_v2_branch_leaf(pay_a)),
+                output(value - 2 * payment_coin - FEE, lotus_v2_branch_leaf(OP_TRUE)),
             ],
         )
         fund_txid = self.node.sendrawtransaction(fund)
@@ -406,7 +487,8 @@ class V2VmOpcodesTest(BitcoinTestFramework):
                     output(20_000, root),
                     output(o1_value, root),
                     output(
-                        200_000 - 20_000 - o1_value - FEE, lotus_v2_branch_leaf(OP_TRUE)
+                        2 * payment_coin - 20_000 - o1_value - FEE,
+                        lotus_v2_branch_leaf(OP_TRUE),
                     ),
                 ],
             )
