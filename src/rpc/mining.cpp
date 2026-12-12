@@ -2574,7 +2574,7 @@ EnsureMiningPool(NodeContext &node) {
 static RPCHelpMan getminingjob() {
     return RPCHelpMan{
         "getminingjob",
-        "Returns a Lotus V2 134-byte header mining job from the built-in PPLNS "
+        "Returns a 134-byte header mining job from the built-in PPLNS "
         "mining pool.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Default{"default"},
@@ -2627,7 +2627,7 @@ static RPCHelpMan getminingjob() {
 static RPCHelpMan submitminingshare() {
     return RPCHelpMan{
         "submitminingshare",
-        "Submits a mined share to the built-in Lotus V2 PPLNS mining pool.\n",
+        "Submits a mined share to the built-in PPLNS mining pool.\n",
         {
             {"job_id", RPCArg::Type::STR, RPCArg::Optional::NO,
              "The job identifier returned by getminingjob",
@@ -2678,7 +2678,7 @@ static RPCHelpMan submitminingshare() {
 static RPCHelpMan getpoolinfo() {
     return RPCHelpMan{
         "getpoolinfo",
-        "Returns summary statistics for the built-in Lotus V2 PPLNS mining "
+        "Returns summary statistics for the built-in PPLNS mining "
         "pool.\n",
         {},
         RPCResult{RPCResult::Type::ANY, "", "Pool info JSON object"},
@@ -2697,10 +2697,14 @@ static RPCHelpMan getpoolworker() {
     return RPCHelpMan{
         "getpoolworker",
         "Returns per-worker statistics and newsletter credits from the "
-        "built-in Lotus V2 PPLNS mining pool.\n",
+        "built-in PPLNS mining pool.\n"
+        "Once the pool has built a job, in_payout_window says whether a "
+        "block found now would pay the worker's address and "
+        "expected_payment_sats how much, on the terms of the last job. "
+        "See doc/mining-pool.md.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "The worker identifier (Lotus address, script hex, or sub:<user>)"},
+             "The worker identifier (native address, symbolic label, or sub:<user>)"},
         },
         RPCResult{RPCResult::Type::ANY, "", "Worker statistics JSON object"},
         RPCExamples{HelpExampleCli("getpoolworker", "\"sub:alice\"") +
