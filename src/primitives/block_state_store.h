@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 /** The state a block commits to, as the store keeps it. */
 struct StoredBlockState {
@@ -31,6 +32,10 @@ struct StoredBlockState {
     //! The block's own difficulty bits: its child appends the block to the
     //! history tree, and the leaf carries the work of these bits.
     uint32_t bits{0};
+    //! The spendable outputs of the block's own coinbase. They are not in
+    //! its tree: they enter the tree of the block's child
+    //! (V2PendingCoinbaseCoins).
+    std::vector<lotus::v2::Coin> pending_coinbase;
 };
 
 // What a flush wrote (primitives/block.h).
