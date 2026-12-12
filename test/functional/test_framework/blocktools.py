@@ -142,6 +142,8 @@ def script_BIP34_coinbase_height(height: int) -> CScript:
     return CScript([CScriptNum(height)])
 
 
+# INHERITED-FORMAT-ONLY: create_coinbase builds an inherited-format coinbase.
+# It needs to build a version 7 coinbase with a native output.
 def create_coinbase(
     height: int,
     pubkey: Optional[bytes] = None,
@@ -180,6 +182,9 @@ def create_coinbase(
     return coinbase
 
 
+# INHERITED-FORMAT-ONLY: create_tx_with_script builds an inherited-format
+# transaction spending with a scriptSig. It needs a version 7 form that spends
+# through a witness.
 def create_tx_with_script(
     prevtx, n, script_sig=b"", *, amount, script_pub_key: Optional[CScript] = None
 ):
