@@ -708,6 +708,7 @@ add_library(server
 	node/metrics.cpp
 	node/miner.cpp
 	node/mining_pool.cpp
+	node/pool_payout.cpp
 	node/peerman_args.cpp
 	node/txadmission.cpp
 	node/psbt.cpp

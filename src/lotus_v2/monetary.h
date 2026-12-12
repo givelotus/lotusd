@@ -18,6 +18,9 @@ using MonetaryInteger = boost::multiprecision::cpp_int;
 
 struct MonetaryProfile {
     uint32_t boot_shift;
+    // The four constants of the development profile's block burn floor and
+    // of the average of block cost it reads. A launch profile has no such
+    // floor and keeps no such average: it leaves all four zero.
     uint32_t ema_shift;
     uint64_t ema_min;
     uint32_t linear_shift;
@@ -30,7 +33,7 @@ struct MonetaryProfile {
     Hash genesis_work;
     // Tail formula version 2 (P06): ref_shift = k_ref > 0 pays the tail
     // against an average of work carried over 2^k_ref blocks, and the state
-    // record is the 100-byte layout. 0 is version 1: the fixed reference
+    // record is the 92-byte layout. 0 is version 1: the fixed reference
     // genesis_work, the 56-byte record and the tail_min/tail_max clip.
     // Version 2 has no clip, so its profiles must leave both bounds zero.
     uint32_t ref_shift{0};
@@ -50,6 +53,9 @@ struct MonetaryOrdinaryTx {
     uint64_t serialized_bytes{};
     uint16_t token_outputs{}; // includes IS_BURN token outputs
     MonetaryInteger explicit_native_burn{}; // independently checked subset of outputs
+    // The transaction's cost L(tx) in cost units: 2 for each byte plus its
+    // static script charge. What the fee floor is charged on.
+    uint64_t cost{};
 };
 
 struct MonetaryTransition {
@@ -105,10 +111,11 @@ MonetaryInteger TailCeiling(const MonetaryProfile &);
 // Throws when the state's layout does not belong to the profile.
 uint64_t StateTail(const MonetaryProfile &, const MonetaryState &);
 // Initial state of a profile: the anchors, and for version 2 the carried
-// average W_g << k_ref.
+// average W_g << k_ref. ema_block_cost is the development profile's initial
+// average of block cost; a version 2 state has none and takes zero.
 MonetaryState GenesisMonetaryState(const MonetaryProfile &,
                                    const MonetaryInteger &bootstrap_reserve,
-                                   uint64_t ema_block_cost);
+                                   uint64_t ema_block_cost = 0);
 
 MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 
@@ -132,8 +139,6 @@ inline MonetaryInteger TokenOutputBurn(uint64_t dust_limit,
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
-// E_0 = E_min = 2^34 cu.
-inline constexpr uint64_t LAUNCH_INITIAL_EMA_COST = uint64_t{1} << 34;
 
 const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept;
 // Genesis record of a network: zero native issuance, the profile's anchors.
@@ -215,25 +220,120 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &,
                               const MonetaryState &parent,
                               const MonetaryInteger &amount, IndexRounding);
 
-// The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
-// S_linear = 32, factor 1) the rate is RELAY_RATE_SCALE * 4 atoms per 1,000
-// cost units: 14,800, which asks 12,284 atoms (about 0.0123 XPI) of the
-// standard 287-byte payment of 830 cost units. Relay policy, not consensus.
-// It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
-// atoms to the XPI.
-inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
-static_assert(RELAY_RATE_SCALE == 3700);
-
-// Relay and wallet fee policy of P05. It is not consensus: no block is invalid
-// for what its transactions paid. A node asks this fee before it accepts or
-// relays a transaction, and publishes the rate it is computed from.
+// Consensus. The fee floor: what each transaction of a block must pay for
+// its cost, beyond its token burn. The floor is a rate per cost unit that
+// every transaction of the block meets, and it rises with how full the
+// block is:
 //
-// Fee rate, in atoms per 1,000 cost units, for a transaction entering the
-// block built on `tip`:
-//   K    = RELAY_RATE_SCALE * max(E, E_min)
-//   rate = max(1, ceil(IndexedAmount(tip, K, Up) / 2^S_linear))
-// E is tip.ema_block_cost. At E = E_min and factor 1 the rate is 14,800.
-uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
+//   K        = 2 * block_size_limit        capacity, in cost units
+//   C        = the block's cost: the sum of L(tx) over its transactions
+//              other than the coinbase. The header, the coinbase and the
+//              framing are not counted.
+//   f        = C / K                       how full the block is
+//   rate(f)  = base + (2 * S / K) * f^9    atoms per cost unit
+//
+// S is the subsidy the block pays (SubsidyIndex of the parent's state) and
+// base is FeeFloorBaseRate of the parent's state, 3.7 atoms per cost unit
+// at launch. Summed over a block the floor is base * C + 2 * S * f^10: a
+// quiet block pays the base rate, and a block at capacity owes two
+// subsidies on top, half of which burns with every other fee.
+//
+// No fraction is ever rounded. With base_kcu the base rate in atoms per
+// 1,000 cost units, the rate is the exact ratio M / D of two integers,
+//
+//   M = base_kcu * K^10 + 2000 * S * C^9
+//   D = 1000 * K^10
+//
+// and a transaction of cost c owes ceil(c * M / D) atoms: it meets the
+// floor exactly when fee * D >= c * M. M does not decrease as C grows and D
+// does not depend on C, so adding a transaction to a block never lowers
+// what any transaction in it owes, and removing one never raises it. C may
+// exceed K when scripts are costly (the script budget is a second K), and
+// the same expression holds there.
+//
+// This is the one definition. Block validation, the block assembler and
+// the relay fee all take the floor from FeeFloorFor.
+inline constexpr unsigned FEE_FLOOR_EXPONENT = 10;
+// The base rate of the floor at the launch index, in atoms per 1,000 cost
+// units: 0.0037 XPI. It follows the index like the dust limit and rent.
+inline constexpr uint64_t FEE_FLOOR_BASE_PER_KCU = 37 * ATOMS_PER_XPI / 10'000;
+static_assert(FEE_FLOOR_BASE_PER_KCU == 3700);
+// What a node asks before it relays, as a multiple of the floor.
+inline constexpr uint64_t RELAY_FLOOR_MULTIPLE = 4;
+// Consensus. The largest coinbase transaction, in serialized bytes. A
+// coinbase pays no fee and its bytes are not part of the block's cost, so
+// without a limit a miner could fill a block with one for nothing. The
+// network code reads the same number for the coinbase a sealed header
+// carries.
+inline constexpr uint64_t MAX_COINBASE_BYTES = 10'000;
+
+// A transaction offered for a block: its cost L(tx) and its fee beyond its
+// token burn, in atoms.
+struct FeeFloorCandidate {
+    uint64_t cost{};
+    uint64_t fee{};
+};
+// Which candidates a block built on `parent` can hold together. Adding a
+// transaction raises the floor for every transaction already chosen, so the
+// choice is made on the whole set: the candidates are taken in descending
+// order of fee per cost unit (ties in the order given), and the longest run
+// from the top in which every member meets the floor at the run's total
+// cost is kept. One flag for each candidate, in the order given. Every
+// subset of the kept set also meets its own floor, which is lower, so a
+// caller may drop kept members for other reasons.
+std::vector<bool> SelectAtFeeFloor(
+    const MonetaryProfile &, const MonetaryState &parent,
+    uint64_t block_size_limit, const std::vector<FeeFloorCandidate> &);
+
+// max(1, IndexedAmount(parent, FEE_FLOOR_BASE_PER_KCU, Up)), in atoms per
+// 1,000 cost units. A profile without a moving reference to measure the
+// index against has the constant.
+uint64_t FeeFloorBaseRate(const MonetaryProfile &, const MonetaryState &parent);
+
+struct FeeFloor {
+    MonetaryInteger numerator{};   // M
+    MonetaryInteger denominator{}; // D, positive
+    // ceil(1000 * M / D): the rate in atoms per 1,000 cost units, rounded
+    // up. A fee of ceil(cost * rate_per_kcu / 1000) meets the floor.
+    MonetaryInteger rate_per_kcu{};
+    // ceil(cost * M / D): the least fee, beyond its token burn, of a
+    // transaction of this cost.
+    MonetaryInteger Fee(uint64_t cost) const;
+    // Whether `fee`, a transaction's fee beyond its token burn, is at least
+    // Fee(cost): fee * D >= cost * M.
+    bool Meets(uint64_t cost, const MonetaryInteger &fee) const;
+};
+
+// The floor of the block built on `parent` whose size limit is
+// block_size_limit bytes and whose cost is block_cost. Throws
+// std::invalid_argument for a profile without a subsidy index, a zero size
+// limit or a state the profile does not derive.
+FeeFloor FeeFloorFor(const MonetaryProfile &, const MonetaryState &parent,
+                     uint64_t block_size_limit,
+                     const MonetaryInteger &block_cost);
+
+// Relay and wallet fee policy of P05: what a node asks before it accepts or
+// relays a transaction, and publishes. It is the fee floor, asked early and
+// with a margin. Both rates are in atoms per 1,000 cost units, for a
+// transaction entering the block built on `tip`, with M / D the floor
+// FeeFloorFor(tip, block_size_limit, recent_block_cost):
+//   rate_per_kcu  = max(1, floor(RELAY_FLOOR_MULTIPLE * 1000 * M / D))
+//   floor_per_kcu = ceil(1000 * M / D)
+// block_size_limit is the size limit of that block and recent_block_cost is
+// the node's measure of how full recent blocks were, as a block cost (the
+// node uses twice the mean declared size of the last 8 blocks). The rate is
+// what a transaction is asked for its cost; the floor rate is the least it
+// pays whatever discount it earns, and is rounded up so that a fee at it
+// meets the floor of a block as full as recent ones. On a quiet chain at
+// the launch index the rate is 14,800, which asks 12,284 atoms (about
+// 0.0123 XPI) of the standard 287-byte payment of 830 cost units.
+struct RelayRates {
+    uint64_t rate_per_kcu{};
+    uint64_t floor_per_kcu{};
+};
+RelayRates IndexedRelayRates(const MonetaryProfile &, const MonetaryState &tip,
+                             uint64_t block_size_limit,
+                             const MonetaryInteger &recent_block_cost);
 
 // Consensus. The dust limit of the block built on `parent`, in atoms: the
 // least a spendable native output of that block may hold, and half of what
@@ -259,17 +359,14 @@ RentRate IndexedRentPerBlock(const MonetaryProfile &,
 // The same, for the active network's profile.
 RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
-// The least a transaction of cost C_tx owes for its cost at that rate,
-// whatever discount it earns: a quarter of the undiscounted fee, rounded up,
-//   ceil(C_tx * rate / (1000 * RELAY_FLOOR_DIVISOR)).
-// This is the one place the quarter is written. A fee floor that blocks
-// enforce is to replace it here.
-inline constexpr uint64_t RELAY_FLOOR_DIVISOR = 4;
+// The least a transaction of cost C_tx owes for its cost before a node
+// relays it, whatever discount it earns:
+//   ceil(C_tx * floor_per_kcu / 1000).
 MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
-                                uint64_t rate_per_kcu);
+                                uint64_t floor_per_kcu);
 
-// The fee a transaction of cost C_tx owes at that rate:
-//   token_burn + max(IndexedFloorFee(C_tx, rate),
+// The fee a transaction of cost C_tx owes at those rates:
+//   token_burn + max(IndexedFloorFee(C_tx, floor_per_kcu),
 //                    ceil(C_tx * rate / 1000) - dust_limit * coins_removed).
 // token_burn is TokenOutputBurn for the block the transaction is to enter.
 // coins_removed is how many more coins the transaction spends than it
@@ -279,7 +376,7 @@ MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
 // off what the transaction owes for its cost, down to the floor and no
 // further. The token burn is not discounted.
 MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
-                                uint64_t rate_per_kcu,
+                                uint64_t rate_per_kcu, uint64_t floor_per_kcu,
                                 const MonetaryInteger &token_burn,
                                 uint64_t coins_removed, uint64_t dust_limit);
 
@@ -304,15 +401,22 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
 // account_block_cost drives EMA. On a profile that uses the subsidy index (the
 // launch profiles) a block owes no burn beyond half of its fees and its
 // transactions owe no byte fee: required_underclaim is zero and
-// enforce_block_cost is only range-checked. The fixed-floor development
-// profile keeps its original byte charge and burn floor on enforce_block_cost.
+// enforce_block_cost is only range-checked. There, each transaction's fee
+// beyond its token burn is at least the fee floor at the block's cost (the
+// sum of the transactions' `cost`) and block_size_limit, the block's size
+// limit in bytes, and the coinbase is at most MAX_COINBASE_BYTES. A block
+// with no transaction but its coinbase owes nothing. The fixed-floor
+// development profile keeps its original byte charge and burn floor on
+// enforce_block_cost and reads neither `cost` nor block_size_limit. The
+// limit has no usable default: a block with transactions on an indexed
+// profile is refused ("zero block size limit") unless it is given.
 MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryState &parent, const MonetaryInteger &work,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost);
+    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit = 0);
 
 // The state a block leaves for its child. It depends only on the parent state,
 // the block's work and its accounting cost, so a node can commit it before the
@@ -338,7 +442,7 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost);
+    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit = 0);
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const MonetaryInteger &work,
@@ -346,11 +450,13 @@ inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost) {
+    const MonetaryInteger &enforce_block_cost,
+    uint64_t block_size_limit = 0) {
     return AdvanceMonetary(profile, parent, work, transactions,
                            coinbase_native_outputs, coinbase_native_burn,
                            coinbase_bytes, tx_frame_prefix_bytes,
-                           account_block_cost, enforce_block_cost);
+                           account_block_cost, enforce_block_cost,
+                           block_size_limit);
 }
 
 } // namespace lotus::v2

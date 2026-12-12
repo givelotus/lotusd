@@ -1983,6 +1983,9 @@ void MerklixOverlayManager::ReanchorExistingTxs(
         return;
     }
 
+    // A coin's expiry is bought at the rent rate of the block that creates
+    // it, which is now the block after this tip.
+    const RentRate rent = IndexedRentPerBlock(base_mon_state);
     const bool same_or_unset_tip =
         (speculative_layer_.GetParentBlockId() == tip_block_id ||
          speculative_layer_.GetParentBlockId() == Hash{});
@@ -2003,7 +2006,7 @@ void MerklixOverlayManager::ReanchorExistingTxs(
                     coin.creation_height = next_height;
                     coin.creation_parent_mtp = parent_mtp;
                     coin.expiration_height = ComputeUtxoExpirationHeight(
-                        next_height, coin.coinbase, coin.fee_per_output);
+                        next_height, coin.coinbase, coin.fee_per_output, rent);
                 }
                 batch.push_back(std::move(entry));
             }
@@ -2026,7 +2029,7 @@ void MerklixOverlayManager::ReanchorExistingTxs(
             coin.creation_height = next_height;
             coin.creation_parent_mtp = parent_mtp;
             coin.expiration_height = ComputeUtxoExpirationHeight(
-                next_height, coin.coinbase, coin.fee_per_output);
+                next_height, coin.coinbase, coin.fee_per_output, rent);
         }
         batch.push_back(std::move(entry));
     }

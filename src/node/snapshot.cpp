@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/snapshot.h>
+
+#include <node/miner.h>
 #include <node/metrics.h>
 
 #include <arith_uint256.h>
@@ -78,24 +80,6 @@ std::optional<int> ComputePruneHeight(const BlockManager &blockman,
     return first_unpruned->pprev->nHeight;
 }
 
-BlockHeaderSnapshot MakeBlockHeaderSnapshot(const CBlockIndex &blockindex)
-    EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-    AssertLockHeld(::cs_main);
-    BlockHeaderSnapshot hdr{};
-    hdr.hash = blockindex.GetBlockHash();
-    hdr.header = blockindex.GetBlockHeader();
-    hdr.height = blockindex.nHeight;
-    hdr.size = blockindex.nSize;
-    hdr.time = blockindex.GetBlockTime();
-    hdr.mediantime = blockindex.GetMedianTimePast();
-    hdr.difficulty = ComputeDifficultyFromBits(blockindex.nBits);
-    hdr.chainwork = ArithToUint256(blockindex.nChainWork);
-    hdr.nTx = blockindex.nTx;
-    hdr.data_pos = blockindex.GetBlockPos();
-    hdr.has_data = blockindex.nStatus.hasData();
-    return hdr;
-}
-
 std::shared_ptr<ChainAndMempoolSnapshot>
 CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     auto next = std::allocate_shared<ChainAndMempoolSnapshot>(
@@ -132,7 +116,6 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->consensus_params = prev->consensus_params;
     next->next_script_flags = prev->next_script_flags;
     next->prev_header_received_time = prev->prev_header_received_time;
-    next->active_chain = prev->active_chain;
     next->has_utxo_snapshot = prev->has_utxo_snapshot;
     next->tip_utxo_root = prev->tip_utxo_root;
     next->tip_mon_state = prev->tip_mon_state;
@@ -789,6 +772,51 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         }
     }
 
+    // The fee floor: keep the transactions the block can hold together, by
+    // the one selection every assembler uses.
+    {
+        std::vector<std::pair<const CTransaction *, Amount>> offered;
+        offered.reserve(tmpl.non_coinbase_txs.size());
+        for (size_t i = 0; i < tmpl.non_coinbase_txs.size(); ++i) {
+            offered.emplace_back(tmpl.non_coinbase_txs[i].get(),
+                                 tmpl.tx_fees[i]);
+        }
+        const std::vector<bool> kept =
+            node::SelectForFeeFloor(snap.tip_mon_state, tmpl.block_size_limit,
+                              snap.next_dust_limit, offered);
+        if (std::find(kept.begin(), kept.end(), false) != kept.end()) {
+            size_t out = 0;
+            tmpl.total_fees = Amount::zero();
+            tmpl.total_sigchecks = 0;
+            tmpl.non_cb_serialized_size = 0;
+            for (size_t i = 0; i < kept.size(); ++i) {
+                if (!kept[i]) {
+                    continue;
+                }
+                tmpl.total_fees += tmpl.tx_fees[i];
+                tmpl.total_sigchecks += tmpl.tx_sigchecks[i];
+                tmpl.non_cb_serialized_size += BlockFramedTxSize(
+                    tmpl.non_coinbase_txs[i]->GetTotalSize());
+                if (out != i) {
+                    tmpl.non_coinbase_txs[out] =
+                        std::move(tmpl.non_coinbase_txs[i]);
+                    tmpl.tx_fees[out] = tmpl.tx_fees[i];
+                    tmpl.tx_sigchecks[out] = tmpl.tx_sigchecks[i];
+                    tmpl.tx_hex[out] = std::move(tmpl.tx_hex[i]);
+                }
+                ++out;
+            }
+            tmpl.non_coinbase_txs.resize(out);
+            tmpl.tx_fees.resize(out);
+            tmpl.tx_sigchecks.resize(out);
+            tmpl.tx_hex.resize(out);
+            // The template is no longer the whole mempool, and roots carried
+            // from an earlier template are not its roots.
+            tmpl.mempool_ptr = nullptr;
+            tmpl.roots_ready = false;
+        }
+    }
+
     tmpl.block_reward = tmpl.total_fees + snap.next_subsidy;
     if (V2IssuanceGovernsCoinbase()) {
         // On the launch issuance rules half of the fees burn, after each
@@ -1003,7 +1031,7 @@ void MiningTemplateSnapshot::EnsureRoots() const {
 SnapshotPublisher::SnapshotPublisher() {
     auto empty = std::allocate_shared<const ChainAndMempoolSnapshot>(
         SnapshotAllocator<ChainAndMempoolSnapshot>{});
-    std::atomic_store_explicit(&m_ring[0], std::move(empty),
+    std::atomic_store_explicit(&m_latest, std::move(empty),
                                std::memory_order_release);
 }
 
@@ -1028,10 +1056,8 @@ void SnapshotPublisher::Publish(
             next->mining_template;
         ++m_template_history_pos;
     }
-    const uint64_t next_seq = m_seq.load(std::memory_order_relaxed) + 1;
-    std::atomic_store_explicit(&m_ring[next_seq % kRingSize], std::move(next),
+    std::atomic_store_explicit(&m_latest, std::move(next),
                                std::memory_order_release);
-    m_seq.store(next_seq, std::memory_order_release);
 }
 
 void SnapshotPublisher::RecordMiningTemplate(
@@ -1185,37 +1211,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
             prev_idx->GetHeaderReceivedTime();
         prev_idx = prev_idx->pprev;
     }
-
-    std::shared_ptr<ActiveChainSnapshot> active_chain_snap;
-    const int tip_height = tip->nHeight;
-    if (tip_height >= 1 && tip->pprev && prev && prev->active_chain &&
-        prev->chainman_ptr == &chainman && !next->pruned &&
-        prev->active_chain->by_height.size() ==
-            static_cast<size_t>(tip_height) &&
-        prev->active_chain->by_height.back().hash ==
-            tip->pprev->GetBlockHash()) {
-        active_chain_snap = std::allocate_shared<ActiveChainSnapshot>(
-            SnapshotAllocator<ActiveChainSnapshot>{}, *prev->active_chain);
-        BlockHeaderSnapshot tip_hdr = MakeBlockHeaderSnapshot(*tip);
-        active_chain_snap->height_by_hash.emplace(tip_hdr.hash, tip_height);
-        active_chain_snap->by_height.push_back(std::move(tip_hdr));
-    } else {
-        active_chain_snap = std::allocate_shared<ActiveChainSnapshot>(
-            SnapshotAllocator<ActiveChainSnapshot>{});
-        if (tip_height >= 0) {
-            active_chain_snap->by_height.reserve(
-                static_cast<size_t>(tip_height) + 1);
-            active_chain_snap->height_by_hash.reserve(
-                static_cast<size_t>(tip_height) + 1);
-            for (int h = 0; h <= tip_height; ++h) {
-                const CBlockIndex *pindex = active_chainstate.m_chain[h];
-                BlockHeaderSnapshot hdr = MakeBlockHeaderSnapshot(*pindex);
-                active_chain_snap->height_by_hash.emplace(hdr.hash, h);
-                active_chain_snap->by_height.push_back(std::move(hdr));
-            }
-        }
-    }
-    next->active_chain = std::move(active_chain_snap);
 
     if (tip->nHeight == 0) {
         next->tip_utxo_root.reset();

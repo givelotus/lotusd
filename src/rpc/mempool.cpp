@@ -1908,9 +1908,11 @@ static RPCHelpMan getfeerateinfo() {
                      ToString(V2_INDEXED_FEE_WINDOW) +
                      " blocks. A transaction of cost C_tx with n token "
                      "outputs that spends m more coins than it creates "
-                     "pays 2 * dust_limit * n + max(ceil(C_tx * rate / "
-                     "4000), ceil(C_tx * rate / 1000) - dust_limit * m) "
-                     "atoms. Without token outputs, a fee computed this "
+                     "pays 2 * dust_limit * n + max(ceil(C_tx * "
+                     "floor_feerate_per_kcu / 1000), ceil(C_tx * rate / "
+                     "1000) - dust_limit * m) atoms. The rate is four times "
+                     "the consensus fee floor of a block as full as recent "
+                     "blocks were. Without token outputs, a fee computed this "
                      "way is accepted for the next " +
                      ToString(V2_INDEXED_FEE_WINDOW - 1) +
                      " blocks; the token burn is a consensus amount of the "
@@ -1922,6 +1924,31 @@ static RPCHelpMan getfeerateinfo() {
                  "Lowest rate of the same blocks, which is what this node "
                  "asks of a transaction it admits or relays. For diagnosis; "
                  "pay indexed_feerate_per_kcu"},
+                {RPCResult::Type::NUM, "floor_feerate_per_kcu",
+                 /*optional=*/true,
+                 "The consensus fee floor of a block as full as recent "
+                 "blocks were, in atoms per 1,000 cost units, rounded up: "
+                 "the highest of the same blocks. It is the least a "
+                 "transaction pays for its cost whatever it earns for "
+                 "removing coins. The floor a block enforces is fixed by "
+                 "that block's own transactions and can be higher"},
+                {RPCResult::Type::NUM, "floor_feerate_accepted_per_kcu",
+                 /*optional=*/true,
+                 "Lowest floor rate of the same blocks, which is what this "
+                 "node holds a transaction to. For diagnosis; compute with "
+                 "floor_feerate_per_kcu"},
+                {RPCResult::Type::NUM, "recent_block_cost",
+                 /*optional=*/true,
+                 "How full recent blocks were, in cost units: twice the "
+                 "mean size, in bytes, of the last " +
+                     ToString(V2_RECENT_FULLNESS_BLOCKS) +
+                     " blocks ending at the tip"},
+                {RPCResult::Type::NUM, "block_cost_capacity",
+                 /*optional=*/true,
+                 "The cost a block built on the tip is full at: 2 cost "
+                 "units for each byte of its size limit. recent_block_cost "
+                 "divided by this is the recent fullness the rates are "
+                 "computed at"},
                 {RPCResult::Type::NUM, "indexed_dust_limit_accepted",
                  /*optional=*/true,
                  "Highest dust limit of the same blocks, which is what this "
@@ -1973,6 +2000,14 @@ static RPCHelpMan getfeerateinfo() {
                                indexed->atoms_per_kcu);
                     ret.pushKV("indexed_feerate_accepted_per_kcu",
                                indexed->accepted_atoms_per_kcu);
+                    ret.pushKV("floor_feerate_per_kcu",
+                               indexed->floor_atoms_per_kcu);
+                    ret.pushKV("floor_feerate_accepted_per_kcu",
+                               indexed->accepted_floor_atoms_per_kcu);
+                    ret.pushKV("recent_block_cost",
+                               indexed->recent_block_cost);
+                    ret.pushKV("block_cost_capacity",
+                               indexed->block_cost_capacity);
                     ret.pushKV("indexed_dust_limit_accepted",
                                indexed->accepted_dust_limit_atoms);
                     ret.pushKV("indexed_feerate_height", indexed->height);
