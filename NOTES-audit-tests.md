@@ -11,6 +11,7 @@ build `/Users/shammah/repos/lotusd-worktrees/audit-tests-build` (section 9 confi
    Raw coinbase data `5100`; shown: `{'getblock': '', 'getrawtransaction': '', 'decoderawtransaction': ''}`.
    `TxToUniv` still writes the (empty) scriptSig for a version 7 coinbase. The test has `extended = True`,
    so the default list stays green; it runs by name or with `--extended`. Drop `extended` once ported.
+   FIXED on `fix/audit-findings`; the test is now `rpc_coinbase_data_version7.py`, in the default list.
 2. **A token output above MAX_MONEY passes the context-free transaction check** (lost fix `bfc08225ab`,
    `src/consensus/tx_check.cpp`: the `nFlags & 1` skip comes before the `MAX_MONEY` test).
    `src/test/audit_token_money_range_tests.cpp`, case `token_amount_limit`, marked
@@ -21,6 +22,7 @@ build `/Users/shammah/repos/lotusd-worktrees/audit-tests-build` (section 9 confi
    Native outputs above MAX_MONEY are refused (case `native_amount_limit` passes). The mint-amount half of
    the lost fix (`bad-txns-mint-toolarge`) was not tested; whether a later check refuses such a token
    output in a real block was not tested either. Remove `expected_failures` once ported.
+   FIXED on `fix/audit-findings`; the test is now `src/test/money_range_tests.cpp`. See `NOTES-audit-fixes.md`.
 
 ## Sources
 
