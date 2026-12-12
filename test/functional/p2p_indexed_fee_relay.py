@@ -23,7 +23,7 @@ class IndexedFeeRelayTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.extra_args = [
             [
-                "-regtestlaunchissuance",
+                "-testdisablehighbandwidthshorttx=0",
                 "-coinbaseversion=7",
                 "-gbtwithoutpeers=1",
             ]
