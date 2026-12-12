@@ -40,7 +40,7 @@ class MinimumChainWorkTest(BitcoinTestFramework):
         for i in range(self.num_nodes - 1):
             self.connect_nodes(i + 1, i)
 
-        # Set clock of node2 2 days ahead, to keep it in IBD during this test.
+        # Set clock of node2 2 days ahead, so that its tip is old throughout this test.
         self.nodes[2].setmocktime(int(time.time()) + 48 * 60 * 60)
 
     def run_test(self):
@@ -111,9 +111,10 @@ class MinimumChainWorkTest(BitcoinTestFramework):
         peer.send_and_ping(msg)
         assert "headers" in peer.last_message
 
-        # Verify that node2 is in fact still in IBD (otherwise this test may
-        # not be exercising the logic we want!)
-        assert_equal(self.nodes[2].getblockchaininfo()["initialblockdownload"], True)
+        # node2's clock is two days ahead, so its tip is old. An old tip alone
+        # is not initial block download: node2 has the best chain it knows of
+        # and its work is above the minimum, so it has finished.
+        assert_equal(self.nodes[2].getblockchaininfo()["initialblockdownload"], False)
 
         self.log.info("Test -minimumchainwork with a non-hex value")
         self.stop_node(0)
