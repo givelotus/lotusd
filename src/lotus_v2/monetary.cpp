@@ -406,7 +406,6 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
     state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
     state.tail_subsidy = profile.genesis_tail;
     state.prev_work = profile.genesis_work;
-    state.chain_work = profile.genesis_work;
     state.ema_block_cost = ema_block_cost;
     if (profile.ref_shift != 0) {
         state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
@@ -489,10 +488,7 @@ MonetaryState StateStep(const MonetaryProfile &profile,
     // history_root stays zero: only the caller holds the block's history
     // frontier and must set it. Copying the parent's root would hide a
     // forgotten update.
-    const Int chain_work = WorkInteger(parent.chain_work) + work;
-    Range(chain_work, U256, "chain work width");
-    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc,
-            WorkBytes(chain_work)};
+    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc};
 }
 } // namespace
 

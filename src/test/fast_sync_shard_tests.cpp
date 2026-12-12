@@ -335,7 +335,7 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         BOOST_CHECK(!DecodeUtxoRootsMessage({0x01, 0x02}, rmsg, error));
         auto valid_roots_wire = EncodeUtxoRootsMessage(rmsg);
         // Set invalid cardinality_tag = 3 on shard 0
-        valid_roots_wire[40 + lotus::v2::FIXED_REFERENCE_MONETARY_BYTES] = 3;
+        valid_roots_wire[96] = 3;
         BOOST_CHECK(!DecodeUtxoRootsMessage(valid_roots_wire, rmsg, error));
 
         GetUtxoShardRequest sreq{};
@@ -710,7 +710,7 @@ BOOST_AUTO_TEST_CASE(parallel_smt_batch_import_and_circulating_supply) {
 
     ImportV2BlockStateCoinsAndMonetary(pivot_hash, utxo.Coins(), mon,
                                        lotus::v2::HeaderHistoryFrontier{},
-                                       /*is_tip=*/true);
+                                       /*nBits=*/0x207fffff, /*is_tip=*/true);
 
     std::vector<lotus::v2::Coin> exported_coins;
     MonetaryState exported_mon{};

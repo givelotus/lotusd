@@ -446,6 +446,29 @@ BOOST_AUTO_TEST_CASE(proof_wire_encoding_roundtrip_and_bounds) {
     BOOST_CHECK(!lotus::v2::DecodeHeaderInclusionProof(bad_count, decoded));
 }
 
+// StateRoot is the two steps over the monetary record, and the genesis rule
+// is the same rule: the root of the empty tree is 32 zero bytes.
+BOOST_AUTO_TEST_CASE(state_root_is_core_then_history) {
+    const lotus::v2::ChainId chain_id = MakeTestChainId(0x51);
+    lotus::v2::MonetaryState state{};
+    state.tail_subsidy = 200;
+    state.prev_work = lotus::v2::Hash{2};
+    state.ema_block_cost = 436;
+    const lotus::v2::Hash utxo_root{9};
+    const lotus::v2::Hash core = lotus::v2::StateCore(utxo_root, state);
+    const lotus::v2::Hash genesis =
+        lotus::v2::StateRoot(chain_id, 0, utxo_root, state);
+    BOOST_CHECK(genesis == lotus::v2::StateRootFromCore(chain_id, 0, core,
+                                                        lotus::v2::Hash{}));
+    state.history_root = lotus::v2::Hash{3};
+    // The history root is not part of the core.
+    BOOST_CHECK(lotus::v2::StateCore(utxo_root, state) == core);
+    BOOST_CHECK(lotus::v2::StateRoot(chain_id, 0, utxo_root, state) != genesis);
+    BOOST_CHECK(lotus::v2::VerifyHistoryOpening(
+        chain_id, 7, lotus::v2::StateRoot(chain_id, 7, utxo_root, state), core,
+        state.history_root));
+}
+
 BOOST_FIXTURE_TEST_SUITE(lotus_v2_header_history_chain_tests, TestChain100Setup)
 
 BOOST_AUTO_TEST_CASE(blocks_commit_root_of_all_ancestors_and_tree_rebuilds) {
