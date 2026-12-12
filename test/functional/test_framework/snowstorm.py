@@ -2,13 +2,24 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""Shared pieces of the Snowstorm functional tests.
 
-"""Helpers for full Snowstorm functional-test meshes."""
-
+A node takes part in Snowstorm on a tip only if it had at least SAMPLE_SIZE
+outbound Snowstorm peers when the tip arrived. A test that needs voting therefore
+runs MESH_SIZE nodes, each with an outbound link to every other, and turns
+Snowstorm on with a block once the links are up. SnowstormMesh does that for a
+BitcoinTestFramework. SnowstormPeer is a test peer that offers the feature, for a
+test that needs a node's peer count without the nodes behind it.
+"""
 import re
+import socket
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from test_framework import p2p
 from test_framework.authproxy import JSONRPCException
+from test_framework.messages import msg_sendinvshort
+from test_framework.p2p import NetworkThread, P2PInterface
 from test_framework.util import assert_equal
 
 #: The core polls this many peers a round unless -snowstormsamplesize says
@@ -16,6 +27,19 @@ from test_framework.util import assert_equal
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
+TXRELAY_SNOWSTORM = 1 << 16
+#: ssstate flags: past initial block download, and wanting no announcements.
+STATE_READY = 1 << 0
+STATE_EXCLUSIVE = 1 << 1
+#: The kind byte of a poll, after the wire version.
+FRAME_POLL = 0
+#: The kind byte of an abstention, and the header every reply echoes from its poll.
+FRAME_ABSTAIN = 4
+FRAME_HEADER_BYTES = 82
+#: Abstention reasons.
+ABSTAIN_BEHIND_EPOCH = 0
+ABSTAIN_RESOURCE_LIMITED = 2
+
 #: For each node of a mesh of MESH_SIZE nodes on one machine, which at ordinary
 #: settings needs more memory and threads than a test should take.
 MESH_ARGS = [
@@ -30,6 +54,90 @@ MESH_ARGS = [
     # Saves a proof filter of 3.8 MB per peer.
     "-avalanche=0",
 ]
+
+
+class RawFrame:
+    __slots__ = ("data",)
+    msgtype = b""
+
+    def __init__(self, data=b""):
+        self.data = data
+
+    def deserialize(self, f):
+        self.data = f.read()
+
+    def serialize(self):
+        return self.data
+
+    def __repr__(self):
+        return f"{self.msgtype.decode()}({len(self.data)} bytes)"
+
+
+class msg_snowstorm(RawFrame):
+    msgtype = b"snowstorm"
+
+
+class msg_ssgetbody(RawFrame):
+    msgtype = b"ssgetbody"
+
+
+class msg_ssbody(RawFrame):
+    msgtype = b"ssbody"
+
+
+class msg_ssstate(RawFrame):
+    msgtype = b"ssstate"
+
+
+p2p.MESSAGEMAP[b"snowstorm"] = msg_snowstorm
+p2p.MESSAGEMAP[b"ssgetbody"] = msg_ssgetbody
+p2p.MESSAGEMAP[b"ssbody"] = msg_ssbody
+p2p.MESSAGEMAP[b"ssstate"] = msg_ssstate
+
+
+class SnowstormPeer(P2PInterface):
+    """Offers the feature and counts the polls it gets
+
+    It answers nothing, or, with `abstain` set to a reason, abstains from each
+    poll for that reason, `delay` seconds after the poll arrives.
+    """
+
+    def __init__(self, abstain=None, delay=0):
+        super().__init__()
+        self.polls = 0
+        self.abstain = abstain
+        self.delay = delay
+
+    def offer(self, state=STATE_READY | STATE_EXCLUSIVE):
+        self.send_without_ping(msg_sendinvshort(version=1, flags=TXRELAY_SNOWSTORM))
+        self.send_without_ping(msg_ssstate(bytes([state])))
+        self.sync_with_ping()
+
+    def on_ssstate(self, message):
+        pass
+
+    def on_snowstorm(self, message):
+        if len(message.data) > 1 and message.data[1] == FRAME_POLL:
+            self.polls += 1
+            if self.abstain is not None:
+                header = bytearray(message.data[:FRAME_HEADER_BYTES])
+                header[1] = FRAME_ABSTAIN
+                reply = msg_snowstorm(bytes(header) + bytes([self.abstain]))
+                if self.delay:
+                    threading.Timer(self.delay, self.send_late, [reply]).start()
+                else:
+                    self.send_without_ping(reply)
+
+    def send_late(self, reply):
+        # The timer can fire after the test has ended and its network thread closed.
+        if self.is_connected and NetworkThread.network_event_loop is not None:
+            self.send_without_ping(reply)
+
+    def on_ssgetbody(self, message):
+        pass
+
+    def on_ssbody(self, message):
+        pass
 
 
 def node_index(subver):
@@ -220,3 +328,28 @@ class SnowstormMesh:
         assert_equal([self.info(self.nodes[i])["host"]["silent_peers_replaced"]
                       for i in indices], [0] * len(indices))
         return tip
+
+    def add_outbound_snowstorm_peer(self, node, peer=None, **offer):
+        """A test peer the node connects out to, as it would to one it chose
+
+        Each gets a port of its own, since a node opens one link to an address.
+        """
+        peer = peer or SnowstormPeer()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        connect = lambda address, port: node.addnode(f"{address}:{port}", "onetry")
+        # This only readies the peer. The listener goes on a port of our choosing.
+        peer.peer_accept_connection(connect_id=1, connect_cb=connect, net=node.chain,
+                                    timeout_factor=node.timeout_factor)
+        NetworkThread.listen(peer, connect, port=port)
+        peer.wait_for_connect()
+        node.p2ps.append(peer)
+        peer.wait_for_verack()
+        peer.offer(**offer)
+        return peer
+
+    def add_inbound_snowstorm_peer(self, node, peer=None, **offer):
+        peer = node.add_p2p_connection(peer or SnowstormPeer())
+        peer.offer(**offer)
+        return peer
