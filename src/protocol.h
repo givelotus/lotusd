@@ -689,10 +689,6 @@ enum GetDataMsg : uint32_t {
     MSG_MINED_HEADER = 5,
     MSG_SEALED_HEADER = MSG_MINED_HEADER,
     MSG_SEALED_BLOCK = MSG_MINED_HEADER,
-    //! A block's undo (blockundo), named by the block's hash. Only in
-    //! notfound, answering a getblockundo the node cannot answer in one
-    //! message.
-    MSG_BLOCK_UNDO = 6,
     MSG_AVA_PROOF = 0x1f000001,
     MSG_AVA_STAKE_CONTENDER = 0x1f000002,
     MSG_AVA_TREASURY_CONTENDER = MSG_TYPE_AVALANCHE_INBOUND | 0x5,
@@ -762,7 +758,6 @@ public:
         auto k = GetKind();
         return k == MSG_MINED_HEADER;
     }
-    bool IsMsgBlockUndo() const { return GetKind() == MSG_BLOCK_UNDO; }
     bool IsMsgSealedHeader() const {
         return IsMsgMinedHeader();
     }
