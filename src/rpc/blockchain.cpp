@@ -2140,6 +2140,13 @@ static RPCHelpMan getblockmonetarystate() {
                  "bytes on such a network)"},
                 {RPCResult::Type::STR_HEX, "history_root",
                  "The header history root the block commits with the record"},
+                {RPCResult::Type::STR_HEX, "utxo_root", /*optional=*/true,
+                 "The root of the coin tree the block commits in its state "
+                 "root, when this node still holds the block's record. The "
+                 "tree holds the coins of the parent's coinbase and not "
+                 "those of the block's own, which enter with the next "
+                 "block, so it is the same whatever the block's coinbase "
+                 "pays"},
                 {RPCResult::Type::STR, "bootstrap_reserve",
                  "Remaining bootstrap reserve in atoms"},
                 {RPCResult::Type::STR, "tail_subsidy",
@@ -2193,6 +2200,10 @@ static RPCHelpMan getblockmonetarystate() {
             result.pushKV("core", HexStr(Span<const uint8_t>(record.data(),
                                                              record.size())));
             result.pushKV("history_root", HexStr(monetary.history_root));
+            lotus::v2::Hash utxo_root;
+            if (GetRecordedBlockUtxoRoot(hash, utxo_root)) {
+                result.pushKV("utxo_root", HexStr(utxo_root));
+            }
             result.pushKV(
                 "bootstrap_reserve",
                 lotus::v2::MonetaryInteger(
