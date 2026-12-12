@@ -379,7 +379,15 @@ BOOST_AUTO_TEST_CASE(missing_nodes_met_by_a_batch_of_the_mempool) {
 // that the store holds and cannot read is a failure of the store, not a
 // state too far back to be held: the window does not end there quietly.
 BOOST_AUTO_TEST_CASE(damaged_state_in_the_fee_window_is_a_storage_failure) {
-    mineBlocks(12);
+    // Blocks no other test mines: what the node remembers of the fees after
+    // a block it has seen before is not read from the store again.
+    CKey key;
+    key.MakeNewKey(true);
+    const CScript script = CScript() << ToByteVector(key.GetPubKey())
+                                     << OP_CHECKSIG;
+    for (int i = 0; i < 12; ++i) {
+        CreateAndProcessBlock({}, script);
+    }
     Active().ForceFlushStateToDisk();
     const CBlockIndex *tip = Tip();
     const CBlockIndex *older = tip->GetAncestor(tip->nHeight - 3);
