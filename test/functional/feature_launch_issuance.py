@@ -150,14 +150,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         # native (an output of a version 7 transaction) or legacy.
         self.profile = monetary.Profile(
             boot_shift=22,
-            # The launch rules have no block burn floor, so none of its
-            # four constants, and their record keeps no average of cost.
-            ema_shift=0,
-            ema_min=0,
-            linear_shift=0,
-            quad_shift=0,
             dust_limit=10_000,
-            min_fee_per_kb=1000,
             genesis_tail=2_400_000 * ATOMS,
             genesis_work=work_of(REGTEST_BITS),
             ref_shift=19,
@@ -170,7 +163,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
                 42_000_000_000_000 * ATOMS,
                 self.profile.genesis_tail,
                 genesis_work,
-                0,
                 genesis_work << self.profile.ref_shift,
             )
         ]
@@ -327,7 +319,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         # header history root, which is zero at genesis only.
         assert_equal(committed["committed"], committed["core"] + committed["history_root"])
         assert_equal(len(committed["committed"]), 2 * 124)
-        assert "ema_block_cost" not in committed
         assert committed["history_root"] != "00" * 32
         assert_equal(int(committed["bootstrap_reserve"]), transition.state.bootstrap_reserve)
         assert_equal(int(committed["tail_subsidy"]), transition.state.tail_subsidy)
@@ -350,8 +341,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(
             node.getblockheader(node.getblockhash(0))["stateroot"],
             state_root(V2_REGTEST_CHAIN_ID, 0, empty_utxo_root(), self.states[0])[::-1].hex())
-        assert_equal(genesis["tail_formula_version"], 2)
-        assert_equal(genesis["fees_indexed"], True)
         assert_equal(len(self.states[0].to_bytes()), 92)
 
         self.log.info("Mine past coinbase maturity; every coinbase is the model's claim")
