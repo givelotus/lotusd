@@ -1248,12 +1248,23 @@ SnowstormHost::~SnowstormHost() {
 }
 
 void SnowstormHost::Start() {
+    // A failure of the tree store that reaches the top of one of these
+    // threads stops the node, and that thread ends.
+    const auto stopping = [this](void (SnowstormHost::*body)()) {
+        return [this, body] {
+            try {
+                (this->*body)();
+            } catch (const V2StateCacheError &failure) {
+                StopOnTreeStoreFailure(m_chainman.GetNotifications(), failure);
+            }
+        };
+    };
     m_owner_thread = std::thread(&util::TraceThread, "snowstorm",
-                                 [this] { OwnerThread(); });
+                                 stopping(&SnowstormHost::OwnerThread));
     m_admission_thread = std::thread(&util::TraceThread, "ssadmit",
-                                     [this] { AdmissionThread(); });
+                                     stopping(&SnowstormHost::AdmissionThread));
     m_job_thread = std::thread(&util::TraceThread, "ssjob",
-                               [this] { JobThread(); });
+                               stopping(&SnowstormHost::JobThread));
 }
 
 void SnowstormHost::Stop() {
