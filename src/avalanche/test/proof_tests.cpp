@@ -62,7 +62,8 @@ BOOST_AUTO_TEST_CASE(proofbuilder) {
     for (int i = 0; i < 3; i++) {
         key.MakeNewKey(true);
         BOOST_CHECK(pb.addUTXO(COutPoint(TxId(GetRandHash()), m_rng.rand32()),
-                               int64_t(m_rng.rand32()) * COIN / 100,
+                               PROOF_DUST_THRESHOLD +
+                                   int64_t(m_rng.rand32()) * COIN / 100,
                                m_rng.rand32(), m_rng.randbool(), key));
     }
 
@@ -645,8 +646,10 @@ BOOST_AUTO_TEST_CASE(deserialization) {
         BOOST_CHECK_EQUAL(p.getId(), c.proofid);
         BOOST_CHECK_EQUAL(p.getScore(), c.score);
 
+        // The vectors are fixed, and so is the smallest stake they were
+        // made against: 10,000 XPI.
         ProofValidationState state;
-        BOOST_CHECK_EQUAL(p.verify(PROOF_DUST_THRESHOLD, state),
+        BOOST_CHECK_EQUAL(p.verify(10'000 * COIN, state),
                           c.result == ProofValidationResult::NONE);
         BOOST_CHECK(state.GetResult() == c.result);
         BOOST_TEST_MESSAGE(c.proofid);
