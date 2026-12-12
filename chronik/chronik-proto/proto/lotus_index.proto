@@ -134,7 +134,9 @@ message LotusStatusResponse {
     LotusLimits limits = 10;
     // Absent when the node cannot price.
     optional LotusFeeRate fee_rate = 11;
-    // 12 and 13 are left for the coin lifespan and the block size limit.
+    // 12 is left for the coin lifespan.
+    // Absent when the node has no chain tip.
+    optional LotusBlockSizeLimit block_size_limit = 13;
     // The two consensus amounts that follow the same index as the fee rate,
     // for the block built on the tip fee_rate.height names. Present when
     // fee_rate is.
