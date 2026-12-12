@@ -137,7 +137,6 @@ class MempoolMetricsTest(BitcoinTestFramework):
         )
 
         self.log.info("Minimum fee rates")
-        info = node.getmempoolinfo()
         assert_equal(
             s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="rolling"), 0
         )
