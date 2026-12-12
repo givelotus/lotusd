@@ -18,6 +18,11 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet, getnewdestination
 
 
+def total(amount):
+    """A sum of amounts as gettxoutsetinfo reports it: a string, in XEC."""
+    return f"{Decimal(amount):.2f}"
+
+
 class CoinStatsIndexTest(BitcoinTestFramework):
     legacy_xec_amounts = True
     setup_clean_chain = True
@@ -44,10 +49,10 @@ class CoinStatsIndexTest(BitcoinTestFramework):
     def block_sanity_check(self, block_info):
         block_subsidy = 50_000_000
         assert_equal(
-            block_info["prevout_spent"] + block_subsidy,
-            block_info["new_outputs_ex_coinbase"]
-            + block_info["coinbase"]
-            + block_info["unspendable"],
+            Decimal(block_info["prevout_spent"]) + block_subsidy,
+            Decimal(block_info["new_outputs_ex_coinbase"])
+            + Decimal(block_info["coinbase"])
+            + Decimal(block_info["unspendable"]),
         )
 
     def sync_index_node(self):
@@ -137,19 +142,19 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         for hash_option in index_hash_options:
             # Genesis block is unspendable
             res4 = index_node.gettxoutsetinfo(hash_option, 0)
-            assert_equal(res4["total_unspendable_amount"], 50_000_000)
+            assert_equal(res4["total_unspendable_amount"], total(50_000_000))
             assert_equal(
                 res4["block_info"],
                 {
-                    "unspendable": 50_000_000,
-                    "prevout_spent": 0,
-                    "new_outputs_ex_coinbase": 0,
-                    "coinbase": 0,
+                    "unspendable": total(50_000_000),
+                    "prevout_spent": total(0),
+                    "new_outputs_ex_coinbase": total(0),
+                    "coinbase": total(0),
                     "unspendables": {
-                        "genesis_block": 50_000_000,
-                        "bip30": 0,
-                        "scripts": 0,
-                        "unclaimed_rewards": 0,
+                        "genesis_block": total(50_000_000),
+                        "bip30": total(0),
+                        "scripts": total(0),
+                        "unclaimed_rewards": total(0),
                     },
                 },
             )
@@ -157,19 +162,19 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
             # Test an older block height that included a normal tx
             res5 = index_node.gettxoutsetinfo(hash_option, 102)
-            assert_equal(res5["total_unspendable_amount"], 50_000_000)
+            assert_equal(res5["total_unspendable_amount"], total(50_000_000))
             assert_equal(
                 res5["block_info"],
                 {
-                    "unspendable": 0,
-                    "prevout_spent": funding["value"],
-                    "new_outputs_ex_coinbase": normal_outputs,
-                    "coinbase": 50_000_000 + normal_fee,
+                    "unspendable": total(0),
+                    "prevout_spent": total(funding["value"]),
+                    "new_outputs_ex_coinbase": total(normal_outputs),
+                    "coinbase": total(50_000_000 + normal_fee),
                     "unspendables": {
-                        "genesis_block": 0,
-                        "bip30": 0,
-                        "scripts": 0,
-                        "unclaimed_rewards": 0,
+                        "genesis_block": total(0),
+                        "bip30": total(0),
+                        "scripts": total(0),
+                        "unclaimed_rewards": total(0),
                     },
                 },
             )
@@ -206,19 +211,19 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         for hash_option in index_hash_options:
             # Check all amounts were registered correctly
             res6 = index_node.gettxoutsetinfo(hash_option, 108)
-            assert_equal(res6["total_unspendable_amount"], Decimal("70990000.00"))
+            assert_equal(res6["total_unspendable_amount"], total(Decimal("70990000.00")))
             assert_equal(
                 res6["block_info"],
                 {
-                    "unspendable": Decimal("20990000.00"),
-                    "prevout_spent": 71_000_000,
-                    "new_outputs_ex_coinbase": Decimal("49999990.00"),
-                    "coinbase": Decimal("50010010.00"),
+                    "unspendable": total(Decimal("20990000.00")),
+                    "prevout_spent": total(71_000_000),
+                    "new_outputs_ex_coinbase": total(Decimal("49999990.00")),
+                    "coinbase": total(Decimal("50010010.00")),
                     "unspendables": {
-                        "genesis_block": 0,
-                        "bip30": 0,
-                        "scripts": Decimal("20990000.00"),
-                        "unclaimed_rewards": 0,
+                        "genesis_block": total(0),
+                        "bip30": total(0),
+                        "scripts": total(Decimal("20990000.00")),
+                        "unclaimed_rewards": total(0),
                     },
                 },
             )
@@ -239,19 +244,19 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
         for hash_option in index_hash_options:
             res7 = index_node.gettxoutsetinfo(hash_option, 109)
-            assert_equal(res7["total_unspendable_amount"], Decimal("80990000.00"))
+            assert_equal(res7["total_unspendable_amount"], total(Decimal("80990000.00")))
             assert_equal(
                 res7["block_info"],
                 {
-                    "unspendable": 10_000_000,
-                    "prevout_spent": 0,
-                    "new_outputs_ex_coinbase": 0,
-                    "coinbase": 40_000_000,
+                    "unspendable": total(10_000_000),
+                    "prevout_spent": total(0),
+                    "new_outputs_ex_coinbase": total(0),
+                    "coinbase": total(40_000_000),
                     "unspendables": {
-                        "genesis_block": 0,
-                        "bip30": 0,
-                        "scripts": 0,
-                        "unclaimed_rewards": 10_000_000,
+                        "genesis_block": total(0),
+                        "bip30": total(0),
+                        "scripts": total(0),
+                        "unclaimed_rewards": total(10_000_000),
                     },
                 },
             )
