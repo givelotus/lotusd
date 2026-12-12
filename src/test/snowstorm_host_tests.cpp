@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/common.h>
 #include <crypto/sha256.h>
 #include <lotus_v2/tx_merklix.h>
 #include <net.h>
@@ -393,6 +394,28 @@ BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
     uint64_t context_k0;
     std::memcpy(&context_k0, keys.context.data(), 8);
     BOOST_CHECK(context_k0 != keys.k0);
+}
+
+BOOST_AUTO_TEST_CASE(tip_keys_are_derived_under_the_lotus_domain_tags) {
+    // The context and the short-ID key are SHA-256 over a tag, the tip and the
+    // height as eight little-endian bytes. The tags name this network.
+    const BlockHash tip{uint256S("11")};
+    const int height{258};
+    const auto tagged{[&](const std::string &tag) {
+        uint8_t height_le[8] = {0x02, 0x01, 0, 0, 0, 0, 0, 0};
+        std::array<uint8_t, 32> digest;
+        CSHA256()
+            .Write(reinterpret_cast<const uint8_t *>(tag.data()), tag.size())
+            .Write(tip.begin(), 32)
+            .Write(height_le, sizeof(height_le))
+            .Finalize(digest.data());
+        return digest;
+    }};
+    const auto keys{node::snowstorm_policy::DeriveTipKeys(tip, height)};
+    BOOST_CHECK(keys.context == tagged("Lotus/snowstorm/context"));
+    const auto short_id_key{tagged("Lotus/snowstorm/short-id-key")};
+    BOOST_CHECK_EQUAL(keys.k0, ReadLE64(short_id_key.data()));
+    BOOST_CHECK_EQUAL(keys.k1, ReadLE64(short_id_key.data() + 8));
 }
 
 BOOST_AUTO_TEST_CASE(body_messages_round_trip_and_reject_bad_frames) {
