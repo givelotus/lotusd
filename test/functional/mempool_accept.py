@@ -328,7 +328,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
                 {
                     "txid": tx.txid_hex,
                     "allowed": False,
-                    "reject-reason": "bad-txns-v2-too-many-inputs",
+                    "reject-reason": "bad-txns-too-many-inputs",
                 }
             ],
             rawtxs=[ToHex(tx)],

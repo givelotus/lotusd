@@ -7,7 +7,7 @@
 A transaction whose witness program fails is refused with the reason
 "Witness program failed", not the legacy interpreter's false-stack text, and
 the details (sendrawtransaction's message, testmempoolaccept's
-reject-details) carry the VM's own error, the one testv2transaction
+reject-details) carry the VM's own error, the one testvmtransaction
 reports.
 """
 
@@ -69,7 +69,7 @@ class RejectReasonsTest(BitcoinTestFramework):
         node = self.nodes[0]
         txid, value = self.coinbase(1)
         tx = v7([spend_input(txid, 0, FAILING)], [output(value - FEE, self.root)])
-        result = node.testv2transaction(tx)
+        result = node.testvmtransaction(tx)
         assert_equal(result["valid"], False)
         vm_error = result["invocations"][0]["error"]
         assert vm_error

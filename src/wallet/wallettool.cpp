@@ -39,7 +39,7 @@ static void WalletCreate(CWallet *wallet_instance) {
 static std::shared_ptr<CWallet> MakeWallet(const std::string &name,
                                            const fs::path &path, bool create) {
     DatabaseOptions options;
-    options.wallet_profile = "lotus-v2-wallet-storage-development";
+    options.wallet_profile = "lotus-wallet-storage-development";
     DatabaseStatus status;
     if (create) {
         options.require_create = true;

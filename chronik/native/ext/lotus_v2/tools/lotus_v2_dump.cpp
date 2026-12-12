@@ -2,14 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// chronik-native-lotus-v2-dump: the V2-tier counterpart of
+// chronik-native-lotus-dump: the V2-tier counterpart of
 // chronik-native-dump for contrib/chronik-parity. Prints the legacy Chronik
 // env of a Lotus V2 node (eCash tables plus the six V2 group tables) as
 // sorted "table<TAB>key_hex<TAB>value_hex" lines. Run it on the index of a
 // stopped node (<datadir>/<net>/indexes/chronik).
 //
 // If the V2 service's env exists (<dir>/v2_index), its subdatabases follow
-// as "v2_index:<table>" lines (raw MDBX keys and values, as both
+// as "branch_index:<table>" lines (raw MDBX keys and values, as both
 // implementations share the layout). The V2 index keeps no transaction
 // files of its own: its records point into the node's block files.
 
@@ -43,7 +43,7 @@ void DumpV2Index(const std::filesystem::path &dir, std::ostream &out) {
     db::DumpStore(env.Store(), lotus_v2::V2Env::Tables(), tables);
     std::istringstream lines(tables.str());
     for (std::string line; std::getline(lines, line);) {
-        out << "v2_index:" << line << "\n";
+        out << "branch_index:" << line << "\n";
     }
 }
 
@@ -52,7 +52,7 @@ void DumpV2Index(const std::filesystem::path &dir, std::ostream &out) {
 int main(int argc, char **argv) {
     if (argc != 2 || std::string(argv[1]) == "-h" ||
         std::string(argv[1]) == "--help") {
-        std::cerr << "usage: chronik-native-lotus-v2-dump <indexes/chronik "
+        std::cerr << "usage: chronik-native-lotus-dump <indexes/chronik "
                      "dir>\n";
         return argc == 2 ? 0 : 2;
     }
@@ -75,9 +75,9 @@ int main(int argc, char **argv) {
             OpenMdbxStore(dir, schema.Tables(), opts, ChronikIndexProfile());
         db::DumpStore(*store, schema.Tables(), std::cout);
         store.reset();
-        DumpV2Index(dir / "v2_index", std::cout);
+        DumpV2Index(dir / "branch_index", std::cout);
     } catch (const std::exception &e) {
-        std::cerr << "chronik-native-lotus-v2-dump: " << e.what() << "\n";
+        std::cerr << "chronik-native-lotus-dump: " << e.what() << "\n";
         return 1;
     }
     return 0;

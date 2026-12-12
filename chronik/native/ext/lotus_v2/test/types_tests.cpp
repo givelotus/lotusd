@@ -203,7 +203,7 @@ BOOST_AUTO_TEST_CASE(validation_rejects_non_native_models) {
     tx.lock = UINT64_MAX;
     BOOST_CHECK_EQUAL(tx.lock, UINT64_MAX);
     BOOST_CHECK_EQUAL(OutputError{"flags"}.Message(),
-                      "invalid Lotus V2 output: flags");
+                      "invalid Lotus output: flags");
 }
 
 BOOST_AUTO_TEST_CASE(malformed_native_frames) {

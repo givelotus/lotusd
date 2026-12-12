@@ -36,15 +36,15 @@ int main() {
     const std::array<uint8_t, 1> script_b{0x52};
     const Hash a = BranchLeaf(script_a);
     const Hash b = BranchLeaf(script_b);
-    Check(Hex(a) == "112bec3cbe47c045afc47092808c25f75028eab2992558d036dcce16170f68ad",
+    Check(Hex(a) == "106f23ac5ac1916f3f28e37eed7453a79ef5732e244eb145296d4777f8223181",
           "branch leaf domain and Bytes prefix");
-    Check(Hex(b) == "3fa652740616a55f4b2916d429b1a714784776415a7f50ab43713b149e344f01",
+    Check(Hex(b) == "97db3db7ccafa59ba4e4bc32c43a2b64bba550ee4b2a5901973e80e6452db09b",
           "second branch leaf");
     Check(Hex(BranchLeaf(std::vector<uint8_t>(253, 0x51))) ==
-              "47c9f907c4db2fd08781b286fc43d000c36ce657479ed0f7a4f3c1edfc004972",
+              "73452992e81037ddce13aa6c9f3ced3ea3f58fb17c8796b2690e8360b7c42a0c",
           "CompactSize 253 boundary");
     Check(Hex(BranchNode(a, b)) ==
-              "fcaeff7068646f8fa9d94cbf75b2ed6903aa0b5861696687556a42621ec7fd5c",
+              "b7d845066370b63bf91b72bab6e9f5d55fecbfedfe6772fbe1634e91cfa31e11",
           "branch node little-endian sorted children");
     Check(BranchNode(a, b) == BranchNode(b, a), "branch pair commutes");
     Check(BranchProofRoot(a, {}) == a, "zero-sibling branch proof");
@@ -54,34 +54,34 @@ int main() {
     const std::array<uint8_t, 1> one{1};
     const std::array<uint8_t, 3> output{1, 2, 3};
     Check(Hex(InputCoreLeaf(one)) ==
-              "a21f839febf04a7c01cfb92da2b64139fef2f3a0b4fd95aee20d68aaaab564e3",
+              "202e97647f48e82f46b5b94ea952a84246ec8116e0c483cd0fde563dc39a21ad",
           "core input leaf");
     Check(Hex(InputFullLeaf(one)) ==
-              "f6b2491ca3eddd54b2e507bf743e41a17ae5ccf3839c65a03aed150195cb82fb",
+              "677cd54d98d867d6414a9213403409b3641d4533f4e395dbe692beda5ecebe93",
           "full input leaf domain separation");
     Check(Hex(OutputLeaf(output)) ==
-              "2a1a059e0bba7e8f104b20c957f0f513dc3e858c4e393fe9cf1bca13e5ca5481",
+              "31c09ec89dbd69c5e44f94e32c378d5c81e1e2772e168e5334a52d0584cc0d95",
           "output leaf Bytes prefix");
     Check(Hex(CoinEntryLeaf({})) ==
-              "e52dcda03b190fbbf9aa3f01500b77571b4b20692ad12bef4f62bb4f65f85a01",
+              "d6728e97b9fca975692db93946e9e5a77a625ff7b4ab0414d1748d2c2a57264a",
           "mint coin entry is Bytes(empty)");
     Check(OutputLeaf(output) != CoinEntryLeaf(output), "output and coin domains differ");
     const Hash own_input = TaggedHash(HashDomain::OwnInput, one);
     const Hash sighash = TaggedHash(HashDomain::Sighash, one);
-    Check(Hex(own_input) == "b2658f901ab19e72f66bedb13ed74ac4a13fbc0f8b7d1af17b695cbca53287e5",
+    Check(Hex(own_input) == "ac15fff013c1fd904d743c6bc67f640665ea65a286c248ba8fa718f9b5a15b13",
           "independent own-input tag vector");
-    Check(Hex(sighash) == "152e69663b11475f32adbe5b718e3fa817076b9017dfe8478c04d8d066afb76b",
+    Check(Hex(sighash) == "abf71cbe3f6a4fcb2e71dd0e1c2cf33b3ee61988fc45a0be778e2bccee77a705",
           "independent sighash tag vector");
     Check(own_input != sighash && own_input != InputCoreLeaf(one),
           "signing domains remain separated from each other and input core");
 
     const char *indexed_expected[] = {
-        "42717c875691058000ff7d89bae835b2d60733fd2082c120aa813124f68cf638",
-        "a21f839febf04a7c01cfb92da2b64139fef2f3a0b4fd95aee20d68aaaab564e3",
-        "6f5aabd435d78ab6907939b84ba1918f0132ac19f92682ac2860724941bbb6b2",
-        "2441dcdcb316227c6f323b933dc3126b509f34cb09bf013e992f74e6b5f3ff75",
-        "7d5dcfaedc0466bc9e14eec742941d1df6cc345be9bf246450a1da0acccc7bec",
-        "0cf95145c656b9452d42b34672fae162fc4fde764175902397a2b06fc2390ea2",
+        "4fa4129afeea4e81b7bde07d14c2cf2b440ef522dcc4149100e4de94b3cfa7a7",
+        "202e97647f48e82f46b5b94ea952a84246ec8116e0c483cd0fde563dc39a21ad",
+        "cedf5a40d44d82312145b791c7ef04ec192bbdc3a3f7bb0ff3f2845c838dba94",
+        "adc057483efc326ef3514ecd63a3ecb6a0572ae181081443130f70947bc36340",
+        "8154dd08767b76d731b50fcded0bd002f8932ed326483a9968b6a74893442615",
+        "785b655381c7cc8b043f0bdeb5cc7d543e901d6c86746ecf263d435eea076e43",
     };
     std::vector<Hash> leaves;
     for (unsigned i = 1; i <= 5; ++i) {
@@ -137,18 +137,18 @@ int main() {
     const Hash inputs = IndexedTreeRoot(std::span(leaves).first(3));
     const Hash outputs = IndexedTreeRoot(std::array<Hash, 1>{OutputLeaf(output)});
     Check(Hex(TransactionId(chain, header, inputs, outputs)) ==
-              "6f624e542cc6dd97e8bd6ca4e6f62334eaa2bb215de3cca4ef32a53705ad610b",
+              "cd9db90d18669806ffa069c192be455f347931a577f8aeee90c7b01f6df25ee5",
           "112-byte TxID preimage");
     Check(Hex(TransactionHash(chain, header, inputs, outputs)) ==
-              "b8a0ac4394cafdbf04368907385d071014a4cefc4265bc1bc2dac9750ed2aab7",
+              "0811be4aafefc5ffee8a4244ee67611fa001298e87dbfb9e115f094af7e920f4",
           "112-byte TxHash preimage and domain separation");
     const char *tx_expected[] = {
-        "24518f458e1e543b742619b81b0f24839a1753a447ff5322ca80fcfa705b0856",
-        "79ef432f88e47dc9ee21acfd5262e3b464974ceee7298a46a34c5bb6db16fa7a",
-        "f7c9fcf8c4e900a32619ff2ef62dcf49c2f48c5bb0d92e3765249aefbd55ebc1",
-        "c189e9f413ac1b2b7042af4d88f1bc1953144f472ceb62d3858693d33f146285",
-        "79745a49217a50d5b14f40d5f2773157254a239fb843cf82fd53b08236f986ce",
-        "1949ad5d15ae127397638bcf31321189819a47b9dd96d86c7e1e8f1146777a8b",
+        "c701d968ee534e12d9b8c9101bd98198f034aa0cca451d78d9d8e7886d893303",
+        "3c05bc6469a02824390c6db775b272a0b87d3f184fb074898693b3e97f2339d8",
+        "63bae99ac9f17e0ddd4cde736d4375820a6ba6ad0bd61d2620908a799c7d59f7",
+        "a3c4e662f7d13d613237656fb7900ae3ac801ce73086c7d68b595a4ec7a591ea",
+        "e957fe7e423ce9eb640b598767ef01e9565857c101011f5cc7218d8888813142",
+        "5c32b1de3808955f07b0c3a33ca63d7104db46a0ca198bf45e7f7230e5f2402a",
     };
     std::vector<TxIdentityPair> txs;
     for (uint8_t i = 1; i <= 5; ++i) {

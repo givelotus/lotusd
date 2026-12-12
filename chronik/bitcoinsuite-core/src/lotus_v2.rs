@@ -62,7 +62,7 @@ pub const MAX_OUTPUT_PATHS: usize = 6;
 
 /// A stable native output framing/structural error category.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("invalid Lotus V2 output: {0}")]
+#[error("invalid Lotus output: {0}")]
 pub struct OutputError(pub &'static str);
 
 type Result<T> = std::result::Result<T, OutputError>;

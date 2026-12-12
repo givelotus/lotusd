@@ -3287,7 +3287,7 @@ BOOST_AUTO_TEST_CASE(message_length_is_64_bit) {
     BOOST_CHECK(!v1_accepts(false, FOUR_GIB + 1));
     BOOST_CHECK(v1_accepts(false, 1));
 
-    // The p2p-v2 prefix between the connection manager and the WebSocket
+    // The p2p-lotus prefix between the connection manager and the WebSocket
     // socket: the same, with the message id counted in the length.
     const auto v2_accepts = [&](bool granted, uint64_t size) {
         SolicitedReplies replies;

@@ -3,9 +3,9 @@
 `getchainconfig` is the authoritative one-call discovery RPC. Schema version 1
 returns these objects together, using the selected node parameters:
 
-- `chain`: `family` (`bitcoin`), `kind` (`ecash` or `lotus-v2`), `network`,
+- `chain`: `family` (`bitcoin`), `kind` (`ecash` or `lotus`), `network`,
   `genesis` (normal RPC hash hex), and stable `identifier` (`kind-network:genesis`).
-  Lotus V2 also has its raw 32-byte `chainid`.
+  Lotus also has its raw 32-byte `chainid`.
 - `currency`: `ticker`, decimal-string `atomsperunit`, `rpcdecimals`, and
   `displaydecimals` (2). The RPC denomination comes from the same builder as
   `getcurrencyinfo`; amounts on the wire and consensus integer units do not change.
@@ -50,16 +50,16 @@ The descriptor is separate from `getcurrencyinfo`: currency symbols and display
 precision do not identify a proof-of-work algorithm. Network identity remains
 `getmininginfo.chain`. This interface changes no chain parameters or consensus.
 
-## Lotus V2 adapter
+## Lotus adapter
 
-`lotus-v2-blockid` uses a 134-byte header, an eight-byte little-endian nonce
+`lotus-blockid` uses a 134-byte header, an eight-byte little-endian nonce
 at byte 42, and the selected network's raw 32-byte `chainid` (hex without reversal).
 Do not hash the flat header with BLAKE3. For raw header bytes `H`, compute:
 
 ```
-Body = BLAKE3("Lotus/v2/header/body" || 0x00 || chainid || H[50:134])
-Work = BLAKE3("Lotus/v2/header/work" || 0x00 || H[32:50] || Body)
-ID   = BLAKE3("Lotus/v2/blockid"     || 0x00 || H[0:32] || Work)
+Body = BLAKE3("Lotus/header/body" || 0x00 || chainid || H[50:134])
+Work = BLAKE3("Lotus/header/work" || 0x00 || H[32:50] || Body)
+ID   = BLAKE3("Lotus/blockid"     || 0x00 || H[0:32] || Work)
 ```
 
 Tags are ASCII; BLAKE3 is the unkeyed 32-byte output. Interpret raw `ID` as a

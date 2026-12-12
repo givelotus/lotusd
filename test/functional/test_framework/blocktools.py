@@ -49,8 +49,8 @@ GENESIS_CB_PK = (
 # The genesis coinbase's one output, an empty burn, as getblock and Chronik
 # report it: OP_RETURN followed by the output's encoding.
 GENESIS_CB_SCRIPT_PUBKEY = bytes.fromhex(
-    "6a02000000000000000001d54c5d36b342da75202bbbe0c8f3af40040dde1b02a6c1ec8bd4f2e329"
-    "db69ba00"
+    "6a02000000000000000001b6c9c967fdfe908583b7121f2cd6b4c5741abf3eab551fa8e3f01cfb19"
+    "9ff8b200"
 )
 # The genesis coinbase's data.
 GENESIS_CB_SCRIPT_SIG = b"Lotus regtest"

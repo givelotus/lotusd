@@ -3088,7 +3088,7 @@ BOOST_AUTO_TEST_CASE(lotus_message_signing) {
     // Independent hashlib SHA256D oracle over the specified serialization.
     BOOST_CHECK_EQUAL(
         HexStr(LotusMessageHash(*params, message)),
-        "7564181309ced3fbd11303d70a957bb62984da700bfd4c6078e16303f66503f7");
+        "1180861576413a4c43b9722323aa65ada5c77c4ec307ba4e3bc94f0cff84f583");
     BOOST_CHECK(LotusMessageHash(*params, message) != MessageHash(message));
     BOOST_CHECK(LotusMessageHash(*params, message) !=
                 LotusMessageHash(*other_chain, message));
@@ -3096,8 +3096,7 @@ BOOST_AUTO_TEST_CASE(lotus_message_signing) {
     BOOST_REQUIRE(LotusMessageSign(*params, key, message, signature));
     BOOST_CHECK_EQUAL(
         signature,
-        "IP7/Qe4Hwq9jlGfz3Gm0ADQN7fPip/"
-        "HUDoSvozREAZ4bP2qZWMaD8HPLXthcQS5SPn9j59HTAEBdSsFTX3186ZM=");
+        "H0ucTgHG3yWQQgBcx3/IZbHdVojDWSUaZdRCW0wGJbZaENsGdUPs4fBQ1iQ/17FWEh4LmrVRAAqTDwTp4vPmtcg=");
     BOOST_CHECK(LotusMessageVerify(*params, address, signature, message) ==
                 MessageVerificationResult::OK);
     BOOST_CHECK(

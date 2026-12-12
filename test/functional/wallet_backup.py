@@ -135,7 +135,7 @@ class WalletBackupTest(BitcoinTestFramework):
         not_created_wallet_file = os.path.join(
             node.datadir, self.chain, "wallets", wallet_name
         )
-        error_message = "Wallet file verification failed. Wallet database is not a Lotus V2 SQLite wallet."
+        error_message = "Wallet file verification failed. Wallet database is not a Lotus SQLite wallet."
         assert_raises_rpc_error(
             -18, error_message, node.restorewallet, wallet_name, invalid_wallet_file
         )

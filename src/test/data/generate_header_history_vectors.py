@@ -15,7 +15,7 @@ lotus_v2_header_history_tests/reference_vectors requires the two to agree.
 
 FORMAT. Integers are little-endian. H(tag, x) is BLAKE3(tag || 0x00 || x).
 
-  HH(x) = H("Lotus/v2/header/history", x)
+  HH(x) = H("Lotus/header/history", x)
   A node is (hash: 32 bytes, w: u256, mtp: u64) and is written in a
   preimage as hash || w:32 bytes || mtp:8 bytes (72 bytes).
 
@@ -33,8 +33,8 @@ FORMAT. Integers are little-endian. H(tag, x) is BLAKE3(tag || 0x00 || x).
                 HH(chain_id || 0x02 || count:u64 || top)
   root, count 0 32 zero bytes
 
-  core       = H("Lotus/v2/state", 0x01 || utxo_root || len:u8 || record)
-  state_root = H("Lotus/v2/state",
+  core       = H("Lotus/state", 0x01 || utxo_root || len:u8 || record)
+  state_root = H("Lotus/state",
                  0x00 || chain_id || height:u64 || core || history_root)
 
 PROOFS (the "proofs" object, over a chain of 37 blocks).
@@ -71,8 +71,8 @@ sys.path.insert(
                  "..", "..", "..", "test", "functional"))
 from test_framework.messages import lotus_v2_tagged_hash  # noqa: E402
 
-HISTORY = "Lotus/v2/header/history"
-STATE = "Lotus/v2/state"
+HISTORY = "Lotus/header/history"
+STATE = "Lotus/state"
 EMPTY = (bytes(32), 0, 0)
 COUNTS = [0, 1, 2, 3, 4, 5, 8]
 
