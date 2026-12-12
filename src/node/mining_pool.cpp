@@ -684,9 +684,10 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const uint256 hashMerkleRoot =
         ComputeV2TxRootFromSubtreeA(*coinbaseRef, tmpl.subtree_a_root);
 
-    // O(1) State root from cached V2 base state (~27 BLAKE3 hashes)
-    const uint256 hashStateRoot = ComputeV2StateRootFromTemplate(
-        tmpl.v2_base_state, *coinbaseRef, nBits);
+    // The state root does not depend on the coinbase: its coins enter the
+    // UTXO tree with the next block. It is the template's, whoever is paid.
+    const uint256 hashStateRoot =
+        ComputeV2StateRootFromTemplate(tmpl.v2_base_state, nBits);
 
     uint64_t non_cb_size = tmpl.non_cb_serialized_size;
     if (non_cb_size == 0 && !tmpl.non_coinbase_txs.empty()) {

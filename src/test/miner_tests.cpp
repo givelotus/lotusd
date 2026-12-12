@@ -121,8 +121,16 @@ struct MinerTestingSetup : public AvalancheTestingSetup {
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
             tip->nHeight, frontier));
+        // The tip's own coinbase coins stay beside its tree. They were
+        // created at the height the tip had when it was connected.
+        std::vector<lotus::v2::Coin> pending;
+        BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), pending));
+        for (lotus::v2::Coin &coin : pending) {
+            coin.creation_height = uint64_t(tip->nHeight);
+        }
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-            tip->GetBlockHash(), coins, monetary, frontier, tip->nBits));
+            tip->GetBlockHash(), coins, monetary, frontier, pending,
+            tip->nBits));
     }
 
     void AddUnchecked(CTxMemPoolEntryRef entry)
@@ -404,7 +412,8 @@ void MinerTestingSetup::TestBasicMining(
     const auto install_fake_tip_state = [&] {
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
             m_node.chainman->ActiveTip()->GetBlockHash(), {}, fake_monetary,
-            fake_frontier, m_node.chainman->GetParams().GenesisBlock().nBits));
+            fake_frontier, {},
+            m_node.chainman->GetParams().GenesisBlock().nBits));
     };
     // Create an actual 209999-long block chain (without valid blocks).
     while (m_node.chainman->ActiveHeight() < 209999) {
@@ -1348,8 +1357,8 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
     const auto t_ov0 = SteadyClock::now();
     const uint256 ov_merkle =
         ComputeV2TxRootFromSubtreeA(*block.vtx[0], spec.GetSubtreeARoot());
-    const uint256 ov_state = ComputeV2StateRootFromOverlay(
-        *block.vtx[0], spec, block.nBits);
+    const uint256 ov_state =
+        ComputeV2StateRootFromOverlay(spec, block.nBits);
     const auto t_ov1 = SteadyClock::now();
     const double overlay_roots_ms = Ticks<MillisecondsDouble>(t_ov1 - t_ov0);
 
