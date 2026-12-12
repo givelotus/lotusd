@@ -18,7 +18,6 @@
 #include <crypto/sha256.h>
 #include <feerate.h>
 #include <logging.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/blockstorage.h>
 #include <node/coin.h>
 #include <node/context.h>
