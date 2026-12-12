@@ -24,6 +24,9 @@ SETTLE = 15
 
 
 class SnowstormConflictSlowJoinTest(SnowstormConflictTest):
+    # A mesh of 38 or more nodes: too heavy to run beside the default list.
+    extended = True
+
     def add_options(self, parser):
         super().add_options(parser)
         parser.add_argument("--attempts", type=int, default=4)
