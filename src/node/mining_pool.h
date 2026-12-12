@@ -7,6 +7,7 @@
 
 #include <consensus/amount.h>
 #include <lotus_v2/header.h>
+#include <node/pool_payout.h>
 #include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
@@ -46,6 +47,8 @@ static constexpr const char *DEFAULT_POOL_FEE_PERCENT = "5";
 static constexpr size_t DEFAULT_POOL_PPLNS_WINDOW = 1000;
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
 static constexpr size_t POOL_JOB_RING_SIZE = 64;
+/** A share's PPLNS weight is its difficulty in units of 1/65536. */
+static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
 
 /**
  * Active mining job cached in the pool's bounded ring buffer.
@@ -97,7 +100,8 @@ struct PoolWorker {
 struct PPLNSShare {
     std::string worker_id;
     CTxOut payout;
-    double weight{1.0};
+    //! The share's difficulty in POOL_SHARE_WEIGHT_UNITs.
+    uint64_t weight{POOL_SHARE_WEIGHT_UNIT};
     bool is_newsletter_subscriber{false};
 };
 
@@ -210,6 +214,19 @@ private:
     size_t m_pplns_window_size{DEFAULT_POOL_PPLNS_WINDOW};
     int64_t m_target_spacing_sec{DEFAULT_POOL_TARGET_SPACING_SEC};
 
+    const Config *m_config{nullptr};
+    //! The terms of the last job built: its worker reward, how many worker
+    //! outputs its coinbase had room for and its dust limit. Statistics
+    //! use them to say what the next block would pay.
+    struct JobTerms {
+        Amount worker_reward;
+        size_t max_worker_outputs;
+        Amount dust;
+    };
+    std::optional<JobTerms> m_last_job_terms;
+    //! The PPLNS window as ComputePoolPayments takes it.
+    std::vector<PoolShare> PayoutWindowLocked() const;
+
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
     std::array<PoolJob, POOL_JOB_RING_SIZE> m_jobs;
@@ -228,8 +245,8 @@ private:
                                             bool &is_newsletter_out) const;
     CTxOut GetFallbackPayoutLocked() const;
     static uint256 GetInitialShareTarget(const Consensus::Params &params);
-    static double ComputeShareDifficulty(const uint256 &share_target,
-                                         const uint256 &pow_limit);
+    static uint64_t ShareWeight(const uint256 &share_target,
+                                const uint256 &pow_limit);
     void UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
                              const Consensus::Params &params);
     double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
