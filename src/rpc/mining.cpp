@@ -203,7 +203,7 @@ static bool GenerateBlock(ChainstateManager &chainman,
 }
 
 static constexpr const char *COINBASE_VERSION_ARG_DOC =
-    "Version of the coinbase transaction: 7 (V2 coinbase), or 1 or 2 "
+    "Version of the coinbase transaction: 7 (the current format), or 1 or 2 "
     "(legacy coinbase, regtest only).";
 
 /**
@@ -1082,7 +1082,7 @@ static RPCHelpMan getblocktemplate() {
                      "The block state root for the template coinbase"},
                     {RPCResult::Type::STR_HEX, "headerhex",
                      /* optional */ true,
-                     "The 134-byte serialized V2 candidate block header "
+                     "The 134-byte serialized candidate block header "
                      "(nonce=0)"},
                     {RPCResult::Type::STR_HEX, "coinbasetxhex",
                      /* optional */ true,
@@ -1090,7 +1090,7 @@ static RPCHelpMan getblocktemplate() {
                      "headerhex"},
                     {RPCResult::Type::STR_HEX, "chainid",
                      /* optional */ true,
-                     "The 32-byte Lotus V2 ChainId in consensus byte order"},
+                     "The 32-byte chain id in consensus byte order"},
                     {RPCResult::Type::STR_HEX, "v2target",
                      /* optional */ true,
                      "The 32-byte difficulty target in consensus little-endian "
@@ -2574,7 +2574,7 @@ EnsureMiningPool(NodeContext &node) {
 static RPCHelpMan getminingjob() {
     return RPCHelpMan{
         "getminingjob",
-        "Returns a Lotus V2 134-byte header mining job from the built-in PPLNS "
+        "Returns a 134-byte header mining job from the built-in PPLNS "
         "mining pool.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Default{"default"},
@@ -2627,7 +2627,7 @@ static RPCHelpMan getminingjob() {
 static RPCHelpMan submitminingshare() {
     return RPCHelpMan{
         "submitminingshare",
-        "Submits a mined share to the built-in Lotus V2 PPLNS mining pool.\n",
+        "Submits a mined share to the built-in PPLNS mining pool.\n",
         {
             {"job_id", RPCArg::Type::STR, RPCArg::Optional::NO,
              "The job identifier returned by getminingjob",
@@ -2678,7 +2678,7 @@ static RPCHelpMan submitminingshare() {
 static RPCHelpMan getpoolinfo() {
     return RPCHelpMan{
         "getpoolinfo",
-        "Returns summary statistics for the built-in Lotus V2 PPLNS mining "
+        "Returns summary statistics for the built-in PPLNS mining "
         "pool.\n",
         {},
         RPCResult{RPCResult::Type::ANY, "", "Pool info JSON object"},
@@ -2697,10 +2697,14 @@ static RPCHelpMan getpoolworker() {
     return RPCHelpMan{
         "getpoolworker",
         "Returns per-worker statistics and newsletter credits from the "
-        "built-in Lotus V2 PPLNS mining pool.\n",
+        "built-in PPLNS mining pool.\n"
+        "Once the pool has built a job, in_payout_window says whether a "
+        "block found now would pay the worker's address and "
+        "expected_payment_sats how much, on the terms of the last job. "
+        "See doc/mining-pool.md.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "The worker identifier (Lotus address, script hex, or sub:<user>)"},
+             "The worker identifier (native address, symbolic label, or sub:<user>)"},
         },
         RPCResult{RPCResult::Type::ANY, "", "Worker statistics JSON object"},
         RPCExamples{HelpExampleCli("getpoolworker", "\"sub:alice\"") +
