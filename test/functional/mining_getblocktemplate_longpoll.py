@@ -5,7 +5,6 @@
 
 import random
 import threading
-from decimal import Decimal
 
 from test_framework.avatools import (
     AvalancheVoteError,
@@ -99,12 +98,9 @@ class GetBlockTemplateLPTest(BitcoinTestFramework):
         )
         thr = LongpollThread(self.nodes[0])
         thr.start()
-        # generate a random transaction and submit it
-        min_relay_fee = self.nodes[0].getnetworkinfo()["relayfee"]
-        fee_rate = min_relay_fee + Decimal("0.10") * random.randint(0, 20)
-        miniwallets[0].send_self_transfer(
-            from_node=random.choice(self.nodes), fee_rate=fee_rate
-        )
+        # Submit a transaction that pays what the node asks. A random rate,
+        # as this test used, is refused whenever it falls below that.
+        miniwallets[0].send_self_transfer(from_node=random.choice(self.nodes))
         # after 5 seconds (1 minute on mainnet and testnet), every second (10s
         # on mainnet and testnet) the mempool is probed, so in 7 seconds it
         # should have returned

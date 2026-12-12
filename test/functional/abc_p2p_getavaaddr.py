@@ -398,11 +398,16 @@ class AvaAddrTest(BitcoinTestFramework):
         )
         node = self.nodes[0]
 
+        # Each peer stakes one coinbase. The quorum needs more stake than the
+        # 16 peers connected first have and less than the 20 connected in the
+        # end; a block issues a little less than the one before it.
+        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
+        quorum_stake = 18 * coinbase["vout"][0]["value"]
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
             + [
-                "-avaminquorumstake=50000",
+                f"-avaminquorumstake={quorum_stake}",
                 "-avaminquorumconnectedstakeratio=0.8",
             ],
         )

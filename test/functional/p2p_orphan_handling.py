@@ -4,6 +4,8 @@
 
 import time
 
+from test_framework.currency import RpcCurrency
+from test_framework.fees import legacy_cost, quiet_block_fee, relay_fee
 from test_framework.messages import (
     MSG_TX,
     CInv,
@@ -228,8 +230,19 @@ class OrphanHandlingTest(BitcoinTestFramework):
         self.log.info(
             "Test orphan parent requests with a mixture of confirmed, in-mempool and missing parents"
         )
+        # Each of the four parents spends a confirmed coin of its own, set
+        # aside now. The wallet would otherwise spend its largest coin, which
+        # is the output of the parent made before, and the parents would form
+        # a chain.
+        confirmed_coins = [self.wallet.get_utxo(confirmed_only=True) for _ in range(4)]
+
+        def confirmed_coin():
+            return confirmed_coins.pop()
+
         # This UTXO confirmed a long time ago.
-        utxo_conf_old = self.wallet.send_self_transfer(from_node=node)["new_utxo"]
+        utxo_conf_old = self.wallet.send_self_transfer(
+            from_node=node, utxo_to_spend=confirmed_coin()
+        )["new_utxo"]
         txid_conf_old = utxo_conf_old["txid"]
         self.generate(self.wallet, 10)
 
@@ -242,16 +255,20 @@ class OrphanHandlingTest(BitcoinTestFramework):
         node.syncwithvalidationinterfacequeue()
 
         # This UTXO confirmed recently.
-        utxo_conf_recent = self.wallet.send_self_transfer(from_node=node)["new_utxo"]
+        utxo_conf_recent = self.wallet.send_self_transfer(
+            from_node=node, utxo_to_spend=confirmed_coin()
+        )["new_utxo"]
         self.generate(node, 1)
 
         # This UTXO is unconfirmed and in the mempool.
         assert_equal(len(node.getrawmempool()), 0)
-        mempool_tx = self.wallet.send_self_transfer(from_node=node)
+        mempool_tx = self.wallet.send_self_transfer(
+            from_node=node, utxo_to_spend=confirmed_coin()
+        )
         utxo_unconf_mempool = mempool_tx["new_utxo"]
 
         # This UTXO is unconfirmed and missing.
-        missing_tx = self.wallet.create_self_transfer()
+        missing_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_coin())
         utxo_unconf_missing = missing_tx["new_utxo"]
         assert missing_tx["txid"] not in node.getrawmempool()
 
@@ -588,7 +605,14 @@ class OrphanHandlingTest(BitcoinTestFramework):
         node = self.nodes[0]
         peer = node.add_p2p_connection(PeerTxRelayer())
 
-        parent = self.wallet.create_self_transfer(fee_rate=0)
+        # The parent pays enough to be valid in a nearly empty block and too
+        # little to be relayed (the wallet's transactions are 100 bytes and
+        # spend one coin): it can only reach the node in a block.
+        parent_fee = quiet_block_fee(legacy_cost(100))
+        assert parent_fee < relay_fee(node, legacy_cost(100), margin=1)
+        parent = self.wallet.create_self_transfer(
+            fee=RpcCurrency.from_node(node).from_atoms(parent_fee)
+        )
         child = self.wallet.create_self_transfer(utxo_to_spend=parent["new_utxo"])
 
         self.log.info(
