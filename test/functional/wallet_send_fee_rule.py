@@ -19,9 +19,13 @@ set. The wallet reads that fee from the transaction it is building, so:
 
 from decimal import Decimal
 
-from test_framework.fees import BYTE_COST, SIGNATURE_CHECK_COST
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+
+# Cost units of each byte a transaction travels in, and of each coin an
+# inherited-format transaction spends (one signature check).
+BYTE_COST = 2
+SIGNATURE_CHECK_COST = 210
 
 ATOMS = 10**6  # atoms per XPI
 
@@ -35,7 +39,7 @@ class WalletSendFeeRuleTest(BitcoinTestFramework):
         self.num_nodes = 1
         self.setup_clean_chain = True
         # Standardness is required, as on a public network.
-        self.extra_args = [["-acceptnonstdtxn=0"]]
+        self.extra_args = [["-regtestlaunchissuance", "-acceptnonstdtxn=0"]]
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
