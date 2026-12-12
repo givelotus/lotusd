@@ -312,13 +312,10 @@ static RPCHelpMan testmempoolaccept() {
                     ? DEFAULT_MAX_RAW_TX_FEE_RATE
                     : CFeeRate(AmountFromValue(request.params[1]));
 
-            // No maximum named on a network whose fee is indexed: each
-            // transaction, alone or in a package, is capped inside admission
-            // at a multiple of the fee the node requires.
-            const bool indexed_fee_cap =
-                request.params[1].isNull() &&
-                lotus::v2::UsesSubsidyIndex(
-                    lotus::v2::GetDefaultV2MonetaryProfile());
+            // No maximum named: each transaction, alone or in a package, is
+            // capped inside admission at a multiple of the fee the node
+            // requires.
+            const bool indexed_fee_cap = request.params[1].isNull();
 
             std::vector<CTransactionRef> txns;
             txns.reserve(raw_transactions.size());
@@ -860,9 +857,7 @@ UniValue MempoolInfoToJSON(const CTxMemPool &pool) {
                 pow(2.0, (time - snap.last_rolling_fee_update) / halflife);
         }
     }
-    const CFeeRate decayed_min_fee =
-        std::max(CFeeRate(int64_t(ceill(rolling_fee)) * SATOSHI),
-                 CFeeRate(snap.min_relay_fee_sats_per_k * SATOSHI));
+    const CFeeRate decayed_min_fee{int64_t(ceill(rolling_fee)) * SATOSHI};
     UniValue ret(UniValue::VOBJ);
     ret.pushKV("loaded", snap.mempool_loaded);
     ret.pushKV("size", (int64_t)snap.mempool_size);
@@ -875,7 +870,6 @@ UniValue MempoolInfoToJSON(const CTxMemPool &pool) {
     ret.pushKV("total_fee", snap.total_fee_sats * SATOSHI);
     ret.pushKV("maxmempool", snap.max_mempool);
     ret.pushKV("mempoolminfee", decayed_min_fee.GetFeePerK());
-    ret.pushKV("minrelaytxfee", CFeeRate(snap.min_relay_fee_sats_per_k * SATOSHI).GetFeePerK());
     ret.pushKV("unbroadcastcount", uint64_t{snap.unbroadcast_count});
     return ret;
 }
@@ -911,10 +905,9 @@ static RPCHelpMan getmempoolinfo() {
                      ", ignoring modified fees through prioritisetransaction"},
                 {RPCResult::Type::STR_AMOUNT, "mempoolminfee",
                  "Minimum fee rate in " + ticker +
-                     "/kB for tx to be accepted. Is the maximum of "
-                     "minrelaytxfee and minimum mempool fee"},
-                {RPCResult::Type::STR_AMOUNT, "minrelaytxfee",
-                 "Current minimum relay fee for transactions"},
+                     "/kB a transaction pays, on top of the indexed relay "
+                     "fee, to enter a mempool that has evicted "
+                     "transactions for lack of room. Zero otherwise"},
                 {RPCResult::Type::NUM, "unbroadcastcount",
                  "Current number of transactions that haven't passed initial "
                  "broadcast yet"},
@@ -1992,26 +1985,22 @@ static RPCHelpMan getfeerateinfo() {
             const ChainstateManager &chainman =
                 EnsureAnyChainman(request.context);
             try {
-                const std::optional<V2IndexedFeeRate> indexed = WITH_LOCK(
+                const V2IndexedFeeRate indexed = WITH_LOCK(
                     ::cs_main,
                     return GetV2IndexedFeeRate(chainman.ActiveTip()));
-                if (indexed) {
-                    ret.pushKV("indexed_feerate_per_kcu",
-                               indexed->atoms_per_kcu);
-                    ret.pushKV("indexed_feerate_accepted_per_kcu",
-                               indexed->accepted_atoms_per_kcu);
-                    ret.pushKV("floor_feerate_per_kcu",
-                               indexed->floor_atoms_per_kcu);
-                    ret.pushKV("floor_feerate_accepted_per_kcu",
-                               indexed->accepted_floor_atoms_per_kcu);
-                    ret.pushKV("recent_block_cost",
-                               indexed->recent_block_cost);
-                    ret.pushKV("block_cost_capacity",
-                               indexed->block_cost_capacity);
-                    ret.pushKV("indexed_dust_limit_accepted",
-                               indexed->accepted_dust_limit_atoms);
-                    ret.pushKV("indexed_feerate_height", indexed->height);
-                }
+                ret.pushKV("indexed_feerate_per_kcu", indexed.atoms_per_kcu);
+                ret.pushKV("indexed_feerate_accepted_per_kcu",
+                           indexed.accepted_atoms_per_kcu);
+                ret.pushKV("floor_feerate_per_kcu",
+                           indexed.floor_atoms_per_kcu);
+                ret.pushKV("floor_feerate_accepted_per_kcu",
+                           indexed.accepted_floor_atoms_per_kcu);
+                ret.pushKV("recent_block_cost", indexed.recent_block_cost);
+                ret.pushKV("block_cost_capacity",
+                           indexed.block_cost_capacity);
+                ret.pushKV("indexed_dust_limit_accepted",
+                           indexed.accepted_dust_limit_atoms);
+                ret.pushKV("indexed_feerate_height", indexed.height);
             } catch (const std::runtime_error &) {
                 // The tip cannot be priced: publish no rate.
             }

@@ -2380,8 +2380,7 @@ void MerklixOverlayManager::ReanchorExistingTxs(
         cur_mon.bootstrap_reserve == base_mon_state.bootstrap_reserve &&
         cur_mon.ref_work_acc == base_mon_state.ref_work_acc &&
         cur_mon.tail_subsidy == base_mon_state.tail_subsidy &&
-        cur_mon.prev_work == base_mon_state.prev_work &&
-        cur_mon.ema_block_cost == base_mon_state.ema_block_cost) {
+        cur_mon.prev_work == base_mon_state.prev_work) {
         return;
     }
 
