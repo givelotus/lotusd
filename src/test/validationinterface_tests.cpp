@@ -1380,7 +1380,7 @@ BOOST_FIXTURE_TEST_CASE(broadcast_wait_fences_secondary_queue,
     const auto spend = MakeTransactionRef(CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey,
         GetScriptForRawPubKey(coinbaseKey.GetPubKey()),
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI,
+        m_coinbase_txns[0]->vout[0].nValue - 20000 * SATOSHI,
         /*submit=*/false));
     auto broadcast = std::async(std::launch::async, [&] {
         std::string err;
@@ -1409,7 +1409,7 @@ BOOST_FIXTURE_TEST_CASE(rpc_one_worker_serves_reads_while_notification_pending,
     const auto spend = MakeTransactionRef(CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey,
         GetScriptForRawPubKey(coinbaseKey.GetPubKey()),
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI, false));
+        m_coinbase_txns[0]->vout[0].nValue - 20000 * SATOSHI, false));
     if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     JSONRPCRequest write;
     write.context = &m_node;
@@ -1675,11 +1675,11 @@ BOOST_FIXTURE_TEST_CASE(async_notifications_preserve_order_across_reorg,
     // A mempool transaction, then a block that confirms it.
     const auto mtx = CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey, spk,
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI);
+        m_coinbase_txns[0]->vout[0].nValue - 20000 * SATOSHI);
     // Its child stays in the mempool after the block.
     const auto child = CreateValidMempoolTransaction(
         MakeTransactionRef(mtx), 0, 101, coinbaseKey, spk,
-        m_coinbase_txns[0]->vout[0].nValue - 4000 * SATOSHI);
+        m_coinbase_txns[0]->vout[0].nValue - 40000 * SATOSHI);
     CreateAndProcessBlock({mtx}, spk);
     mineBlocks(1);
     // Reorg: disconnect both blocks, then mine a longer empty branch.
