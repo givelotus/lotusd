@@ -93,7 +93,9 @@ class NativePsbtTest(BitcoinTestFramework):
             txin.nFlags, txin.nPathIndex = 1, 0
             txin.vWitnesses = [(program, [], [])]
             tx.vin.append(txin)
-        tx.vout = [CTxOut(amount - 10000, b"\x4e") for _ in range(2)]
+        # Each input leaves this much for the fee.
+        fee_share = 100_000
+        tx.vout = [CTxOut(amount - fee_share, b"\x4e") for _ in range(2)]
         raw_template = tx.serialize().hex()
         converted = node.converttopsbt(raw_template)
         document = node.decodepsbt(converted)
