@@ -14,38 +14,44 @@ This file is working state for whoever continues; delete it before merging.
   the existing build of that commit.
 - Done: gap table below (code read plus probes on a testnet-parameter node and
   a regtest node of the base build).
-- In progress (2026-12-12): groups 1 to 4 are committed as one WIP commit
-  ("WIP wallet: native change addresses, key backup, ..."). It has NOT been
-  compiled yet: the first build
-  (`/Users/shammah/repos/lotusd-worktrees/wallet-native-default-build`,
-  `build1.log`, `ninja -j2 lotusd lotus-cli lotus-wallet test_bitcoin
-  test/functional/test_runner.py`) had not reached the wallet files when it was
-  committed. No unit or functional test has run on it. Only `uvx ruff` ran, on
-  the three Python files, and passes.
-  - Group 1, change addresses: written. `getrawchangeaddress` follows the
-    `getnewaddress` rule; `CWallet::GetNewNativeChangeDestination` is used by
-    the RPC and by the version 7 funder.
-  - Group 2, key backup and import labels: written (`dumpprivkey`,
-    `dumpwallet`, `importprivkey`, `importpubkey`, `importwallet`,
-    `importdescriptors`, through `CWallet::GetKeyAddresses`).
-  - Group 3, `getaddressinfo` and `listunspent` fields: written.
-    `AvailableCoins` marks native coins spendable; `CreateTransactionInternal`
-    drops native coins by form.
-  - Group 4, `dumpcoins` and address reuse: written.
-  - Group 5, tests: `wallet_native_default.py` and
-    `wallet_native_key_backup.py` written, never run.
-    `wallet_v2_native_receive.py` (five assertions) and one unit test in
-    `wallet_tests.cpp` asserted native coins are not spendable; they now
-    assert they are, as the lost series' tests did. No inherited wallet test
-    converted. The lost `wallet_keypool.py` conversion funds native coins
-    through `walletcreatefundedpsbt`, which the release line refuses under
-    version 7, so it cannot be ported as written; the others are unchecked.
+- Done (2026-12-12): groups 1 to 4, in commit `ff17dc9088` (pushed as WIP
+  before it compiled; kept as one commit, not split, to avoid rewriting pushed
+  history) plus test fixes on top.
+  - 1 change addresses: `getrawchangeaddress` follows the `getnewaddress`
+    rule; `CWallet::GetNewNativeChangeDestination` serves the RPC and the
+    version 7 funder.
+  - 2 key backup and labels: `dumpprivkey`, `dumpwallet`, `importprivkey`,
+    `importpubkey`, `importwallet`, `importdescriptors`, through
+    `CWallet::GetKeyAddresses`.
+  - 3 `getaddressinfo` (`spendable`, `solvable`, `ischange`, HD origin) and
+    `listunspent`; `AvailableCoins` marks native coins spendable and
+    `CreateTransactionInternal` drops native coins by form.
+  - 4 `dumpcoins` and address reuse.
+- Tests run on the tip: it builds; full `test_bitcoin` passes; 58 functional
+  tests pass one at a time (list and logs in the build folder, `ft/`),
+  including the two new ones, wallet_basic, wallet_send_version7,
+  wallet_multisig_version7, rpc_inherited_format_refused,
+  wallet_address_types, wallet_backup, wallet_dump, wallet_labels,
+  wallet_keypool, wallet_keypool_topup, rpc_help; `uvx ruff check` passes on
+  the Python touched.
+- Assertions changed on purpose, each as the lost series changed it:
+  `wallet_v2_native_receive.py` (native coins and addresses now spendable,
+  five assertions), `wallet_tests.cpp` (same, one test), `tool_wallet.py`
+  (address book 2, not 1: an imported key is labelled at both its regtest
+  addresses).
 - Design choice to confirm: a regtest wallet hands out native addresses by
   default unless `-wallettxversion=2` (one predicate,
   `WalletBuildsInheritedFormat`, moved to `wallet.cpp`). No new switch.
-- Next: finish the build, fix compile errors, run test_bitcoin and the
-  functional tests named in the task, split the WIP into the group commits
-  (new commits on top, no history rewrite), then group 5.
+- Not done, group 5 remainder: none of the ~22 inherited wallet tests the lost
+  series converted runs on native coins. The lost conversions relied on the
+  generic funder spending native coins (`walletcreatefundedpsbt`, `send`,
+  `fundrawtransaction`), which the release line refuses under version 7, so
+  they are rewrites, not ports. Only `wallet_keypool.py` was examined.
+- Not done, noted: `importaddress`/`importmulti` still take a legacy address
+  on a real network; `createmultisig` (no wallet) still defaults to legacy on
+  regtest; an uncompressed imported key gets no label on a real network;
+  descriptor wallets cannot fund version 7 payments; decoded native outputs
+  still print as nonstandard.
 
 ## Answer to "it was already in"
 
