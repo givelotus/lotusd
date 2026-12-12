@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, after item 6. Items 1 to 6 are finished on this branch. The worktree holds STAGED relay changes that belong to `port/relay-fixes` (see item 7): do not commit them here.
+Last updated: 12 December, after ten relay commits (see item 7). Items 1 to 6 are finished on this branch. The worktree holds STAGED relay changes that belong to `port/relay-fixes` (see item 7): do not commit them here.
 this branch.
 
 | # | Item | State |
@@ -178,22 +178,34 @@ after each, whole-list testing on TeamCity by pushing to `staging/relay-fixes`
 relay changes are compiled and tested in THIS worktree's build folder (applied
 uncommitted on top of this branch), then committed in the relay worktree.
 
-`2d3d636bcb` (entry sequence number): applied here, staged, NOT to be committed on
-this branch. Saved as `port-lost-work-build/relay-01-entry-sequence.patch`. Beyond
-the source commit it needed `src/bench/metrics_overhead.cpp` and
-`src/test/fuzz/util.cpp` (new construction sites on staging) and the one entry
-construction in `MemPoolAccept::FinalizeDeferredPreChecks`. The mempool sequence
-advances in `MemPoolAccept::Finalize` and `removeUnchecked`. Built (`lotusd`,
-`test_bitcoin`, benches); `mempool_tests,txvalidation_tests,miner_tests` pass.
-Committed on `port/relay-fixes` as `c4afb63b6e`, pushed. The `bench-bitcoin` run
-target aborts in `AssembleBlock` (block_assemble.cpp:56); not checked whether
-staging does too.
+State on 12 December (second update): `port/relay-fixes` is at `2fc33f2b36`,
+pushed. TeamCity run 7653 is queued on `staging/relay-fixes`, which is current
+staging (`f643c7adb9`) merged with the branch (commit `80264022c6`, a disposable
+test branch; the merge is clean).
 
-`68dcd55200` next: the code it changes still exists under the same names
-(`FindTxForGetData`, `m_recently_announced_invs`, `m_last_mempool_req`), but the
-send loop in `SendMessages` is reworked (chunked selection, short ids) and
-`CTxMemPool::info` is lock-free (`m_tx_tree.withLeaf`). Write `info_for_relay` the
-lock-free way from the start (that is what `bb7f39253e` does later).
+The staged changes in THIS worktree are the same relay changes (to build and
+test here); never commit them on this branch. Patches and commit messages are in
+`port-lost-work-build/relay-0*.patch` and `msg-relay*.txt`; `trees.txt` lists the
+tree after each step.
+
+| Source | On `port/relay-fixes` | How | Tests run here |
+|---|---|---|---|
+| `2d3d636bcb` | `c4afb63b6e` | applied, plus staging's extra entry construction sites | `mempool_tests,txvalidation_tests,miner_tests` |
+| `f482240dc9` | `eed0deec88` | re-implemented: extra argument at the end of `AcceptToMemoryPool`, `m_entry_sequence_override` in `ATMPArgs`, sequence saved in `DisconnectedBlockTransactions::TxInfo` next to the unbroadcast mark. Committed BEFORE the filter drop, as upstream orders it | `p2p_leak_tx.py` fails with the filter drop alone and passes with this |
+| `68dcd55200` | `f3f09522f6` | re-implemented in `FindTxForGetData` and `SendMessages`; `info_for_relay` reads the lock-free tree. Removes a 350000-entry filter per peer (about 3.7 MiB) | `p2p_leak_tx p2p_invalid_tx p2p_permissions mempool_packages mempool_reorg p2p_1p1c_network p2p_orphan_handling`, unit `mempool_tests,txvalidation_tests,validation_block_tests` |
+| `8f4b1e6cdd` | not ported | superseded by the relay tick (`RelayTickNow`, `NextRelayTick`, `-txrelaytick`, 10 ms, at most 1 s, monotonic clock that `setmocktime` does not stop): the test holds the node between queueing and announcing for 30 s of mocktime, which cannot be done. Tried: both "too recent" requests are served before the reorg. The reorg behaviour is covered by the parkblock step of `p2p_leak_tx.py` | — |
+| `003129748e` | `e135e00985` | re-implemented (small) | `rpc_net.py` |
+| `1c81faf1c3` | `aaebdab278` | re-implemented (small) | `rpc_net.py` |
+| `c7bd53ca69` | `44fa012625` | adapted: no frozen moment; checks the sequence is never ahead of the mempool's, reaches it once announced, queue then empty | `p2p_leak_tx.py` |
+| `faa8497323` | `893f4aa18a` | applied; also removes `INVENTORY_MAX_RECENT_RELAY` (350000, no user left) and its assertion. The proof filter was 3.7 MiB per peer | `abc_p2p_proof_inventory abc_p2p_avalanche_peer_discovery abc_p2p_compactproofs`, unit `v2_protocol_handler_tests` |
+| `ee69743100` | not ported | not applicable: staging has no `m_local_inventory_to_send` and no per-peer fast trickle; `RelayTransaction` queues local and relayed transactions for the same tick | — |
+| `bb7f39253e` | `615182aec0` (test only) | the code was written lock-free in `f3f09522f6`; the unit test addition applied | `mempool_tests` |
+| `35605d92c1` | `cf0fa19a3f` (+ `2fc33f2b36` formatting) | re-implemented with `m_txdownloadman.MempoolAcceptedTx` after the locks are released; test needs `-avalanchepreconsensus=1` (default is off on staging) | `abc_p2p_avalanche_conflicting_orphans.py` fails without the fix, passes with it |
+| `2979afbe36` | not ported | `ReplaceVariant` has no caller anywhere on staging (`grep -rn ReplaceVariant src` is empty): dead code | — |
+| `31ec073b1e` | OPEN | applies in principle: `getshorttx` (`ResolveRelayShortIds` in net_processing.cpp, `GetScopedTransactions` in `src/net/v2_protocol_handler.cpp`) serves any mempool transaction, `getdata` no longer does. 20 conflicts on a straight apply: re-implement. Effect is small on staging (current tick only, and peers we do not relay to) | — |
+
+Found on the way: `getpeerinfo` had no queue or sequence fields; the default of
+`-avalanchepreconsensus` is off on staging (it was on in November).
 
 What each commit is (from the commit messages):
 
