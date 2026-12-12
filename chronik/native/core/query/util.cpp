@@ -458,6 +458,7 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
             p->set_is_legacy(input.coin->is_legacy);
         }
         p->set_sequence_no(input.sequence);
+        p->set_expired_spend(input.expired_spend);
         if (params.token) {
             if (auto token = params.token->InputTokenProto(input_idx)) {
                 *p->mutable_token() = std::move(*token);
