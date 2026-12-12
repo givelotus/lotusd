@@ -152,8 +152,12 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
     lotus::v2::HeaderHistoryFrontier tip_frontier{};
     BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
         tip->nHeight, tip_frontier));
-    ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary,
-                                       tip_frontier, tip->nBits);
+    // The tip's own coinbase coins stay beside its tree, as they were.
+    std::vector<lotus::v2::Coin> tip_pending;
+    BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), tip_pending));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        tip->GetBlockHash(), state_coins, monetary, tip_frontier, tip_pending,
+        tip->nBits));
     if (auto *pool = chainman.ActiveChainstate().GetMempool()) {
         LOCK(pool->cs);
         pool->ConnectBlockReset(tip->GetBlockHash(), tip->nHeight + 1,
