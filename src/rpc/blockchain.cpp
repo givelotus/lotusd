@@ -2147,8 +2147,9 @@ static RPCHelpMan getblockmonetarystate() {
                  "beyond its token burn, at least ceil(c * (base * K^10 + "
                  "2000 * S * C^9) / (1000 * K^10)) atoms. Present on a "
                  "network with the fee floor"},
-                {RPCResult::Type::STR, "ema_block_cost",
-                 "Rolling average of block cost"},
+                {RPCResult::Type::STR, "ema_block_cost", /*optional=*/true,
+                 "Rolling average of block cost. Present on the development "
+                 "profile only: the launch record holds no such field"},
                 {RPCResult::Type::NUM, "tail_formula_version",
                  "1 for the fixed reference, 2 for the moving reference"},
                 {RPCResult::Type::BOOL, "fees_indexed",
@@ -2209,8 +2210,10 @@ static RPCHelpMan getblockmonetarystate() {
                 result.pushKV("next_fee_floor_base_per_kcu",
                               lotus::v2::FeeFloorBaseRate(profile, monetary));
             }
-            result.pushKV("ema_block_cost",
-                          strprintf("%u", monetary.ema_block_cost));
+            if (profile.ref_shift == 0) {
+                result.pushKV("ema_block_cost",
+                              strprintf("%u", monetary.ema_block_cost));
+            }
             result.pushKV("tail_formula_version",
                           lotus::v2::TailFormulaVersion(profile));
             result.pushKV("fees_indexed",

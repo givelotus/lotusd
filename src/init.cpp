@@ -591,7 +591,7 @@ void SetupServerArgs(NodeContext &node) {
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-regtestlaunchissuance",
                    "Regtest only: pay the coinbase and charge fees by the "
-                   "launch issuance rules (moving-reference tail, 100-byte "
+                   "launch issuance rules (moving-reference tail, 92-byte "
                    "monetary state, subsidy-indexed fee floors) instead of the "
                    "development profile. The chain has its own genesis block.",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
