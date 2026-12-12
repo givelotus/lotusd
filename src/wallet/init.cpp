@@ -80,6 +80,15 @@ void WalletInit::AddWalletOptions(ArgsManager &argsman) const {
                   ticker, FormatMoney(DEFAULT_TRANSACTION_MAXFEE)),
         ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
+        "-wallettxversion=<n>",
+        strprintf("Regtest only: version of the transactions sendtoaddress "
+                  "and sendmany build, 7, or 2 for the inherited format, "
+                  "which also enables the calls that fund a transaction in "
+                  "that format (default: %d)",
+                  DEFAULT_WALLET_TX_VERSION),
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+        OptionsCategory::WALLET_DEBUG_TEST);
+    argsman.AddArg(
         "-paytxfee=<amt>",
         strprintf(
             "Fee rate (in %s/kB) to pay on transactions you send when it "

@@ -574,6 +574,10 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
             # legacy transactions. A V2 test passes -coinbaseversion=7 on the
             # command line, which takes precedence over the config file.
             f.write("coinbaseversion=2\n")
+            # The same for the wallet's send RPCs: the inherited tests send
+            # in the inherited format. A test of the wallet as it runs on a
+            # public network passes -wallettxversion=7.
+            f.write("wallettxversion=2\n")
         # Chronik by default is tuned for initial sync, tune it down for regtest
         f.write("chroniktxnumcachebucketsize=100\n")
         # FIXME fix the doc issues and turn this flag on to prevent new doc bugs
