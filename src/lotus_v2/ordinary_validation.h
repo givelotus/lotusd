@@ -24,6 +24,9 @@ struct OrdinaryCandidateProfile {
     uint64_t candidate_height;
     uint64_t parent_mtp;
     uint64_t coinbase_maturity;
+    // The dust limit of the block this is a candidate for
+    // (IndexedDustLimit of that block's parent): the unit of the token
+    // burn, and the least a wallet puts in an output.
     uint64_t dust_limit;
     VmCostUnits max_total_invocation_cost;
     // What a fee buys the coins this candidate creates: the rent rate of the
