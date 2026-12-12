@@ -129,3 +129,16 @@ Lotus V2:
 - Regtest only: `-regtestblocksizefloor` and `-regtestblocksizewindow` set
   the floor and the window of the block size rule for tests. Every node of a
   test network needs the same values.
+- Sums of amounts are reported exactly past 64 bits. One amount is at most
+  2^62 atoms, but the coins of the chain together, or the outputs of one
+  block, can hold more than 2^63. The node keeps these sums in 128 bits and
+  reports each as a JSON string holding a decimal number, in the same unit
+  and with the same decimals as an amount, instead of a JSON number:
+  `gettxoutsetinfo` (`total_amount`, `total_unspendable_amount` and every
+  amount under `block_info`), `getblockstats` (`total_out`, `totalfee`) and
+  `scantxoutset` (`total_amount`). `gettxoutsetinfo` and `getblockstats` no
+  longer fail when a sum passes the range of an amount. Chronik's `BlockInfo`
+  reports `sum_input_sats`, `sum_coinbase_output_sats`,
+  `sum_normal_output_sats` and `sum_burned_sats` as decimal strings in atoms,
+  in fields 15 to 18; fields 10 to 13, the 64-bit forms, are gone. An
+  existing `-coinstatsindex` database is rebuilt with `-reindex`.
