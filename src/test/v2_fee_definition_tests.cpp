@@ -102,8 +102,8 @@ BOOST_AUTO_TEST_CASE(burned_value_is_not_fee_anywhere) {
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 2U);
     BOOST_CHECK(!block.hashStateRoot.IsNull());
 
-    // The whole block, and a template completed by its coinbase, commit the
-    // root the header carries.
+    // The whole block, and a template of its transactions other than the
+    // coinbase, commit the root the header carries.
     const uint64_t parent_mtp = uint64_t(parent->GetMedianTimePast());
     BOOST_CHECK_EQUAL(ComputeV2BlockStateRoot(block, parent->GetBlockHash(),
                                               height, parent_mtp, false),
@@ -113,7 +113,7 @@ BOOST_AUTO_TEST_CASE(burned_value_is_not_fee_anywhere) {
             BuildV2TemplateBaseState(
                 std::span<const CTransactionRef>{block.vtx}.subspan(1),
                 parent->GetBlockHash(), height, parent_mtp),
-            *block.vtx[0], block.nBits),
+            block.nBits),
         block.hashStateRoot);
 
     // The coins database and the committed tree hold the same records.
