@@ -394,6 +394,7 @@ namespace {
             });
             account_linear.push_back(costs.account_linear);
             enforce_linear.push_back(costs.enforce_linear);
+            accounted.back().cost = costs.enforce_linear;
             for (const auto &key : effects.consumed)
                 if (!StorageCall([&] { return state.Erase(key, error); }))
                     return Result::StorageError;
@@ -732,6 +733,7 @@ namespace {
                     });
                     account_linear.push_back(costs.account_linear);
                     enforce_linear.push_back(costs.enforce_linear);
+                    accounted.back().cost = costs.enforce_linear;
                     for (const auto &key : item.effects.consumed)
                         if (!StorageCall(
                                 [&] { return state.Erase(key, error); }))
@@ -754,7 +756,8 @@ namespace {
             staged.monetary =
                 AdvanceMonetary(mp, parent.monetary, child_work, accounted,
                                 cb_outputs, cb_burn, coinbase_bytes, frames,
-                                staged.account_cost, staged.enforce_cost);
+                                staged.account_cost, staged.enforce_cost,
+                                STANDALONE_BLOCK_SIZE_LIMIT);
         } catch (const std::invalid_argument &exception) {
             error = exception.what();
             return Result::Invalid;
