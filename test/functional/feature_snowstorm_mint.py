@@ -130,7 +130,8 @@ class SnowstormMintTest(SnowstormMesh, BitcoinTestFramework):
         self.log.info("One block takes both")
         tip = self.generatetoaddress(self.nodes[2], 1, address, sync_fun=self.no_op)[0]
         assert set(txids) <= set(self.nodes[2].getblock(tip, 1)["tx"])
-        self.wait_on_tip()
+        # The block is still on its way to the other nodes.
+        self.wait_on_tip(tip=tip)
         for node in self.nodes:
             for txid in txids:
                 assert node.gettxout(txid, 1) is not None
