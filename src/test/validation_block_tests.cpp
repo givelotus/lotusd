@@ -281,12 +281,11 @@ BOOST_AUTO_TEST_CASE(processnewblock_signals_ordering) {
             *block, block->hashPrevBlock, height, parent_mtp, false);
         std::shared_ptr<const lotus::v2::SmtNode> root;
         lotus::v2::MonetaryState monetary;
-        BOOST_REQUIRE(GetV2BlockStateSnapshot(block->hashPrevBlock, root, monetary));
+        BOOST_REQUIRE(GetV2ChildBaseState(block->hashPrevBlock, root, monetary));
         lotus::v2::Hash parent_id{};
         std::copy_n(block->hashPrevBlock.begin(), 32, parent_id.begin());
         lotus::v2::MempoolOverlayLayer overlay(parent_id, root, monetary, height, parent_mtp);
-        const auto fast = ComputeV2StateRootFromOverlay(
-        *block->vtx[0], overlay, block->nBits);
+        const auto fast = ComputeV2StateRootFromOverlay(overlay, block->nBits);
         BOOST_REQUIRE_MESSAGE(
             full == block->hashStateRoot && fast == full,
             "block=" << block->GetHash().GetHex() << " height=" << height

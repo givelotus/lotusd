@@ -102,6 +102,12 @@ on the chain, and not before. A block that is reorganised out gives its work
 back; jobs that found no block, and blocks found by others, change nothing.
 After 100 blocks (when its coinbase matures) a pool block is final.
 
+Every job on one parent with the same transactions carries the same state
+root, whatever its coinbase pays: a coinbase's coins enter the committed
+coin tree with the next block. Jobs differ in the transaction root and, when
+the coinbase's size differs, in the header's block size. See "Changing the
+coinbase" in `doc/mining/pow-descriptor.md`.
+
 ### What to expect
 
 These figures are from simulations with fixed seeds in the unit tests
