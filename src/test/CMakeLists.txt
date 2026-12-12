@@ -262,6 +262,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		monolith_opcodes_tests.cpp
 		multisig_tests.cpp
 		net_peer_eviction_tests.cpp
+		native_multisig_tests.cpp
 		net_tests.cpp
 		net_websocket_tests.cpp
 		net_webtransport_tests.cpp
