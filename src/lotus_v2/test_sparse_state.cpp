@@ -51,8 +51,9 @@ int main() {
     const Coin c1 = MakeCoin(1); // Opposite key bit 224 from c0.
     const Coin c2 = MakeCoin(2); // Shares bit 224 with c0 and c47, not bit 225.
     {
-        // Shared with tools/lotus-v2-reference/tests/test_coin_record.py: a
-        // coin carrying nonzero lifespan provenance, byte for byte.
+        // A coin carrying nonzero lifespan provenance, byte for byte. Its
+        // expiry is its creation height 7, the least lifespan of 262,980
+        // blocks and one block for each of the 250,000 atoms of fee share.
         Coin paid = MakeCoin(5);
         paid.coinbase = false;
         paid.fee_per_output = 250000;
@@ -60,16 +61,16 @@ int main() {
         Check(EncodeCoin(paid, bytes) && Hex(bytes.data(), bytes.size()) ==
                   "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f05000000"
                   "2d00e803000000000000011111111111111111111111111111111111111111111111111111111111111111010100"
-                  "0700000000000000d20400000000000000" "02" "90d0030000000000" "dfd1050000000000",
+                  "0700000000000000d20400000000000000" "02" "90d0030000000000" "dbd3070000000000",
               "canonical coin with fee provenance");
-        Check(ComputeUtxoExpirationHeight(paid) == 381407, "provenance expiry");
+        Check(ComputeUtxoExpirationHeight(paid) == 512987, "provenance expiry");
         Coin decoded;
         Check(DecodeCoinBytes(bytes, decoded) && decoded.fee_per_output == 250000 &&
-                  decoded.expiration_height == 381407,
+                  decoded.expiration_height == 512987,
               "provenance decodes");
         Hash leaf;
         Check(UtxoLeaf(paid, leaf) &&
-                  Hex(leaf) == "2fd68aeaeea74d4a0be91d2efc702dcf69e0a008e358c04a635ca19115f144b3",
+                  Hex(leaf) == "14c7b92c5a5bb3eae9ee028e107f19eb87ae3b48f686f19452dc8a13d276047d",
               "provenance coin leaf");
         std::vector<uint8_t> v1 = bytes;
         v1[v1.size() - 17] = 1;
