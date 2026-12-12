@@ -5,7 +5,6 @@
 #include <optional>
 #include <vector>
 namespace lotus::v2 {
-class DeterministicBlockFailure;
 class DiskStateStore;
 // Defined only by the trusted canonical recovery journal codec. Unknown or
 // malformed persisted evidence must never be promoted to a failure fact.
@@ -18,7 +17,6 @@ public:
     const Hash &ParentId() const { return parent_; }
     const Hash &ProfileDigest() const { return profile_; }
     const Hash &ParentRoot() const { return parent_root_; }
-    static bool FromValidation(const DeterministicBlockFailure &, CandidateFailureFact &);
 private:
     CandidateFailureFact(const Hash &block, const Hash &parent, const Hash &profile, const Hash &root)
         : block_(block), parent_(parent), profile_(profile), parent_root_(root), valid_(true) {}
