@@ -150,7 +150,9 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
     txCoinbase.vout[0].scriptPubKey = unique_script;
     txCoinbase.vout[1].scriptPubKey = P2SH_OP_TRUE;
     txCoinbase.vout[1].nValue =
-        GetBlockSubsidy(height, config.GetChainParams().GetConsensus());
+        GetBlockSubsidy(WITH_LOCK(cs_main, return m_node.chainman->m_blockman
+                                               .LookupBlockIndex(prev_hash)),
+                        config.GetChainParams().GetConsensus());
     txCoinbase.vout[0].nValue = Amount::zero();
     node::PadCoinbaseToMinSize(txCoinbase);
     assert(::GetSerializeSize(txCoinbase) >= MIN_TX_SIZE);

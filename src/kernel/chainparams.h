@@ -214,7 +214,7 @@ protected:
     CCheckpointData checkpointData;
     lotus::v2::ChainId m_v2_chain_id{};
     lotus::v2::MonetaryNetwork m_monetary_network{
-        lotus::v2::MonetaryNetwork::Development};
+        lotus::v2::MonetaryNetwork::Regtest};
     std::vector<std::string> m_unset_launch_constants;
     std::vector<AssumeutxoData> m_assumeutxo_data;
     ChainTxData chainTxData;
