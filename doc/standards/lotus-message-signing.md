@@ -1,4 +1,4 @@
-# Lotus V2 application message signing
+# Lotus application message signing
 
 ## Scope and status
 
@@ -9,7 +9,7 @@ funds, or proof of control of arbitrary MAST policies. It changes no consensus
 rules. Native transactions continue to use BIP340 Schnorr.
 
 The eCash tier keeps exactly its existing Qt/daemon `signmessage`,
-`verifymessage`, message magic and compact signature behavior. Lotus V2
+`verifymessage`, message magic and compact signature behavior. Lotus
 uses the same RPC names and familiar three-field verification workflow,
 with a distinct chain-bound message digest and native type-1 address check.
 The PWA calls these existing RPCs through its ChainAdapter/wallet provider;
@@ -77,7 +77,7 @@ address preimage. The verifier need not execute a VM or possess a wallet.
 Explicit root/type-0 addresses and unsupported templates are not accepted
 by this single-key message API.
 
-Legacy P2PKH addresses on the V2 daemon use the Lotus digest above and the
+Legacy P2PKH addresses on the Lotus daemon use the Lotus digest above and the
 legacy address's actual public-key hash/SEC encoding. Their existing compact
 compression headers 27–34 remain meaningful. Legacy P2SH is not a single-key
 message target. The eCash daemon retains its original eCash digest unchanged;
@@ -97,7 +97,7 @@ on the address's text.
 
 ## Discovery integration
 
-After both this feature and `getchainconfig` are integrated, the V2 discovery
+After both this feature and `getchainconfig` are integrated, the Lotus discovery
 adapter reports `features.message_signing` as
 `lotus-chain-bound-compact-ecdsa-v1`, and
 `features.native_keyhash_message_signing` as true. Its `message_address`

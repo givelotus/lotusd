@@ -98,7 +98,7 @@ historically tested browsers, but strict draft-16 clients requiring that
 transport parameter remain unsupported. Safari is unverified. Public draft
 negotiation is distinct from obsolete private application version support.
 
-The eCash tier has no V2 compress-once cache. Independent frames use one-shot
+The eCash tier has no Lotus compress-once cache. Independent frames use one-shot
 dictionary compression. Nucleation sends `sendinvshort` after verack and it
 must share TX_ANNOUNCE ordering with `invshort`; the final merged message table
 still needs its W11 audit.
