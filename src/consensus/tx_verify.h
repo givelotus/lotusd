@@ -82,6 +82,15 @@ bool FinishTxConservation(const CTransaction &tx,
 Amount TokenOutputBurn(const CTransaction &tx, uint64_t dust_limit);
 
 /**
+ * How many more coins a transaction takes out of the coin set than it puts
+ * in, zero if it puts in as many or more. It takes out one for each input
+ * that spends a coin (a coinbase input and a mint input spend none) and puts
+ * in one for each output the state transition stores: every output but a
+ * burn output and an output with an unspendable script.
+ */
+size_t CoinsRemoved(const CTransaction &tx);
+
+/**
  * Context dependent validity checks for non coinbase transactions. This
  * doesn't check the validity of the transaction against the UTXO set, but
  * simply characteristic that are suceptible to change over time such as feature
