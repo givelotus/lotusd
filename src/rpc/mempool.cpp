@@ -1900,24 +1900,6 @@ static RPCHelpMan getfeerateinfo() {
             "",
             "",
             {
-                {RPCResult::Type::BOOL, "adaptive_history_available",
-                 "Whether the sizes of enough earlier blocks are known for "
-                 "the fee controller's block size average"},
-                {RPCResult::Type::NUM, "ema_block_size_bytes",
-                 "Exponential moving average of connected block size in bytes"},
-                {RPCResult::Type::NUM, "adaptive_target_block_size",
-                 "Adaptive target block size in bytes"},
-                {RPCResult::Type::NUM, "adaptive_max_block_size",
-                 "Fee controller: its target with headroom, in bytes. "
-                 "Reported only. Not a limit on blocks: the limit is "
-                 "block_size_limit in getblockchaininfo"},
-                {RPCResult::Type::NUM, "adaptive_max_generated_block_size",
-                 "Fee controller: its target widened by recent block sizes "
-                 "and the mempool backlog, in bytes. Reported only. Not a "
-                 "limit on what the miner builds: that is block_size_limit, "
-                 "or -blockmaxsize if lower"},
-                {RPCResult::Type::NUM, "mempool_backlog_bytes",
-                 "Current mempool backlog in bytes"},
                 {RPCResult::Type::NUM, "indexed_feerate_per_kcu",
                  /*optional=*/true,
                  "Relay fee rate to pay, in atoms per 1,000 cost units, on a "
