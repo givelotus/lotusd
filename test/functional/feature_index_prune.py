@@ -48,6 +48,35 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
                 b = node_from.getblock(blockhash=node_from.getblockhash(i), verbosity=0)
                 list(rpc_threads.map(lambda n: n.submitblock(b), self.nodes))
 
+    def expected_prune_height(self, target):
+        """Where pruneblockchain(target) stops on a node at the tip.
+
+        A node prunes whole block files, and only files whose blocks are all
+        at or below both the target and the last 288 blocks, which it keeps.
+        With -fastprune a file closes when the next block, with its 12-byte
+        record header, would bring it to 64 kiB. Every node here receives
+        the blocks in height order, so the files follow from the sizes of
+        the blocks, which this reads from the node that mined them."""
+        node = self.nodes[0]
+        tip = node.getblockcount()
+        # Sizes are kept from call to call: the blocks read before are
+        # pruned by now.
+        for height in range(len(self.block_sizes), tip + 1):
+            self.block_sizes.append(node.getblock(node.getblockhash(height))["size"])
+        limit = min(target, tip - 288)
+        file_size = 0
+        last_whole_file_end = None
+        for height, size in enumerate(self.block_sizes):
+            if file_size + size + 12 >= 0x10000:
+                # This block opens a new file, so the one before is whole.
+                if height - 1 > limit:
+                    break
+                last_whole_file_end = height - 1
+                file_size = 0
+            file_size += size + 12
+        assert last_whole_file_end is not None
+        return last_whole_file_end
+
     def generate(self, node, num_blocks, sync_fun=None):
         return super().generate(
             node, num_blocks, sync_fun=sync_fun or (lambda: self.linear_sync(node))
@@ -74,6 +103,7 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
             self.restart_node(i, extra_args=["-fastprune", "-prune=1"])
 
     def run_test(self):
+        self.block_sizes = []
         filter_nodes = [self.nodes[0], self.nodes[2]]
         stats_nodes = [self.nodes[1], self.nodes[2]]
 
@@ -95,13 +125,11 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         self.log.info("prune some blocks")
         for node in self.nodes[:2]:
             with node.assert_debug_log(["limited pruning to height 689"]):
+                # The prune heights here and below are where block files
+                # end, which depends on how large the blocks are on disk.
+                expected = self.expected_prune_height(400)
                 pruneheight_new = node.pruneblockchain(400)
-                # the prune heights used here and below are magic numbers that are determined by the
-                # thresholds at which block files wrap, so they depend on disk serialization and default block file size.
-                # The difference in number of blocks per block file between
-                # Bitcoin ABC and Bitcoin Core is caused by additional witness
-                # data in coinbase transactions for core.
-                assert_equal(pruneheight_new, 268)
+                assert_equal(pruneheight_new, expected)
 
         self.log.info(
             "check if we can access the tips blockfilter and coinstats when we have pruned some blocks"
@@ -148,10 +176,10 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         self.log.info(
             "prune exactly up to the indices best blocks while the indices are disabled"
         )
+        expected = self.expected_prune_height(1000)
         for i in range(3):
             pruneheight_2 = self.nodes[i].pruneblockchain(1000)
-            # 3 * 269 - 1 = 806 blocks
-            assert_equal(pruneheight_2, 806)
+            assert_equal(pruneheight_2, expected)
             # Restart the nodes again with the indices activated
             self.restart_node(i, extra_args=self.extra_args[i])
 
@@ -194,11 +222,12 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
 
         for node in self.nodes[:2]:
             with node.assert_debug_log(["limited pruning to height 2489"]):
+                # The tip is 2500, so blocks above 2500 - 288 = 2212 are
+                # kept and so is the file that holds block 2212: pruning
+                # ends at the end of the file before it.
+                expected = self.expected_prune_height(2500)
                 pruneheight_new = node.pruneblockchain(2500)
-                # 269 blocks per file. The tip is 2500, so blocks above
-                # 2500 - 288 = 2212 are kept and the file holding 2152..2420
-                # stays: pruning ends at the end of the eighth file.
-                assert_equal(pruneheight_new, 8 * 269 - 1)
+                assert_equal(pruneheight_new, expected)
 
         self.log.info(
             "ensure that prune locks don't prevent indices from failing in a reorg scenario"
