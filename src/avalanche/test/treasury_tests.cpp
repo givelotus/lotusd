@@ -597,7 +597,7 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
     const BlockHash parent{uint256S(
         "00000000000000000000000000000000000000000000000000000000000000a7")};
     BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-        parent, {}, state, lotus::v2::HeaderHistoryFrontier{},
+        parent, {}, state, lotus::v2::HeaderHistoryFrontier{}, {},
         /*nBits=*/0x207fffff, /*is_tip=*/false));
     const Amount subsidy =
         int64_t(lotus::v2::SubsidyIndex(lotus::v2::GetDefaultV2MonetaryProfile(),
