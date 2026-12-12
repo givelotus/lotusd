@@ -2133,10 +2133,10 @@ static RPCHelpMan getblockmonetarystate() {
                 {RPCResult::Type::STR_HEX, "committed",
                  "The bytes the block's state root commits for its monetary "
                  "state: the core record followed by the header history root "
-                 "(132 bytes on a network that pays the moving-reference "
+                 "(124 bytes on a network that pays the moving-reference "
                  "tail)"},
                 {RPCResult::Type::STR_HEX, "core",
-                 "The core record alone, without the header history root (100 "
+                 "The core record alone, without the header history root (92 "
                  "bytes on such a network)"},
                 {RPCResult::Type::STR_HEX, "history_root",
                  "The header history root the block commits with the record"},
