@@ -54,7 +54,7 @@ DeriveEpochSipHashKey(const Hash &prev_block_id, uint64_t epoch_number,
         payload[32 + i] = static_cast<uint8_t>((epoch_number >> (8 * i)) & 0xff);
     }
     std::memcpy(payload.data() + 40, parent_overlay_id.data(), 32);
-    const Hash digest = TaggedHash(HashDomain::Branch, payload);
+    const Hash digest = TaggedHash(HashDomain::ReconSipKey, payload);
     const uint64_t k0 = ReadLE64(digest.data());
     const uint64_t k1 = ReadLE64(digest.data() + 8);
     return {k0, k1};

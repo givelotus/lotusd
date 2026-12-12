@@ -4,6 +4,7 @@
 #define LOTUS_V2_MONETARY_H
 
 #include "ordinary_validation.h"
+#include "unit.h"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
@@ -75,8 +76,6 @@ struct CoinbaseAllowance {
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
 inline constexpr uint64_t MOVING_TAIL_FORMULA_VERSION = 2;
 inline constexpr uint32_t MAX_REF_SHIFT = 32;
-// C16a: no single native amount, a block subsidy included, exceeds 2^62 atoms.
-inline constexpr uint64_t MAX_MONEY_ATOMS = uint64_t{1} << 62;
 
 constexpr uint64_t TailFormulaVersion(const MonetaryProfile &profile) noexcept {
     return profile.ref_shift == 0 ? ABSOLUTE_TAIL_FORMULA_VERSION
@@ -131,7 +130,6 @@ inline MonetaryInteger TokenOutputBurn(const MonetaryProfile &profile,
 
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
-inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
 // E_0 = E_min = 2^34 cu.
 inline constexpr uint64_t LAUNCH_INITIAL_EMA_COST = uint64_t{1} << 34;

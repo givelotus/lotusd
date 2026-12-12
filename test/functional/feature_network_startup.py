@@ -5,8 +5,8 @@
 """Which networks a node starts on.
 
 Testnet starts and serves its genesis block on the launch issuance rules.
-Mainnet has not launched: its genesis block and fund address are not set, so
-the node refuses to start there and names what is missing.
+Mainnet has not launched: its genesis block is not set, so the node refuses to
+start there and names what is missing.
 """
 
 import json
@@ -18,18 +18,18 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, rpc_port
 
-TESTNET_GENESIS = "000000004e70735f8446e6795fca8ca8806d3ee5cdcf55698fc0e50bdd671991"
+TESTNET_GENESIS = "0000000470f1efea2946da6a36003773fa307c0662a550725dc40a1feb36b4dc"
 # R_0 = 42,000,000,000,000 XPI and T_g = 2,400,000 XPI in atoms, the work of
-# target 0x1d00ffff, its 19-bit shifted average, E_0 = 2^34 cu, and the
+# target 0x1d050000, its 19-bit shifted average, E_0 = 2^34 cu, and the
 # cumulative chain work.
 TESTNET_GENESIS_STATE = (
     "0000687679f9dd460200000000000000"
     "00c025cb2e020000"
-    "0100010001000000000000000000000000000000000000000000000000000000"
-    "000008000800080000000000000000000000000000000000000000000000000000000000"
+    "3333333300000000000000000000000000000000000000000000000000000000"
+    "000098999999010000000000000000000000000000000000000000000000000000000000"
     "0000000004000000"
     # The chain work through genesis: the genesis block's own work.
-    "0100010001000000000000000000000000000000000000000000000000000000"
+    "3333333300000000000000000000000000000000000000000000000000000000"
 )
 
 
@@ -44,19 +44,24 @@ class NetworkStartupTest(BitcoinTestFramework):
 
         self.log.info("Mainnet refuses to start")
         node.assert_start_raises_init_error(
-            ["-regtest=0", "-coinbaseversion=7"],
+            ["-regtest=0"],
             # One refusal names every launch constant that is still unset.
             "Error: Lotus mainnet has not launched, so this node does not "
-            "start on it. Not yet set: the fund address \\(the default "
-            "destination of the treasury and of the mining pool fee\\); the "
-            "genesis block's time and nonce.",
+            "start on it. Not yet set: the genesis block's nonce and id.",
             match=ErrorMatch.PARTIAL_REGEX,
         )
 
         self.log.info("The launch rule switch is for regtest only")
         node.assert_start_raises_init_error(
-            ["-regtest=0", "-testnet", "-coinbaseversion=7", "-regtestlaunchissuance"],
+            ["-regtest=0", "-testnet", "-regtestlaunchissuance"],
             "Error: -regtestlaunchissuance applies to regtest only.",
+            match=ErrorMatch.PARTIAL_REGEX,
+        )
+
+        self.log.info("The coinbase version setting is for regtest only")
+        node.assert_start_raises_init_error(
+            ["-regtest=0", "-testnet", "-coinbaseversion=7"],
+            "Error: -coinbaseversion applies to regtest only.",
             match=ErrorMatch.PARTIAL_REGEX,
         )
 

@@ -149,6 +149,8 @@ struct MiningTemplateSnapshot {
     int64_t parent_mtp{0};
     Amount total_fees{Amount::zero()};
     Amount block_reward{Amount::zero()};
+    // The bytes the non-coinbase transactions take in the block, each with
+    // its frame length.
     uint64_t non_cb_serialized_size{0};
     //! The block size limit of the block this template builds.
     uint64_t block_size_limit{0};

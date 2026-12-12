@@ -8,6 +8,7 @@
 #include <avalanche/proof.h>
 #include <avalanche/proofbuilder.h>
 #include <key.h>
+#include <primitives/transaction.h>
 #include <script/script.h>
 
 #include <cstdint>
@@ -17,7 +18,8 @@ class Chainstate;
 
 namespace avalanche {
 
-constexpr uint32_t MIN_VALID_PROOF_SCORE = 100 * PROOF_DUST_THRESHOLD / COIN;
+constexpr uint32_t MIN_VALID_PROOF_SCORE =
+    PROOF_DUST_THRESHOLD / PROOF_SCORE_UNIT;
 
 const CScript UNSPENDABLE_ECREG_PAYOUT_SCRIPT =
     CScript() << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20, 0)
@@ -28,6 +30,12 @@ ProofRef buildRandomProof(Chainstate &active_chainstate, uint32_t score,
                           const CKey &masterKey = CKey::MakeCompressedKey());
 
 bool hasDustStake(const ProofRef &proof);
+
+/**
+ * A native output locked to the keyhash leaf of pubkey, the only lock a stake
+ * signed by pubkey can name.
+ */
+CTxOut NativeStakeOutput(const Amount &amount, const CPubKey &pubkey);
 
 struct TestProofBuilder {
     static LimitedProofId getReverseOrderLimitedProofId(ProofBuilder &pb);

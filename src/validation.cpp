@@ -113,6 +113,19 @@ namespace {
 Coin MintInputCoin() {
     return Coin(CTxOut(Amount::zero(), CScript()), 1, false);
 }
+
+/**
+ * The details of a failed witness program: which witness of the input, and
+ * the VM's own error, as testv2transaction reports it.
+ */
+std::string WitnessFailure(size_t witness,
+                           const lotus::v2::VmChargedResult &result) {
+    const std::string &error = result.invocation.error;
+    return strprintf(", witness %u: %s", witness,
+                     !error.empty() ? error
+                     : !result.charged ? "invocation cost unavailable"
+                                       : "failed");
+}
 } // namespace
 
 /**
@@ -4463,7 +4476,10 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
         return Amount::zero();
     }
 
-    Amount nSubsidy = 50 * COIN;
+    // The starting subsidy of the development profile, which only regtest
+    // uses (the launch networks issue by the monetary rule instead):
+    // 5,000 XPI.
+    Amount nSubsidy = 5000 * COIN;
     // Subsidy is cut in half every 210,000 blocks which will occur
     // approximately every 4 years.
     return ((nSubsidy / SATOSHI) >> halvings) * SATOSHI;
@@ -6092,8 +6108,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                      vm_res.invocation.status !=
                          lotus::v2::VmStatus::AutomaticSuccess) ||
                     !vm_res.charged) {
-                    return std::make_pair(ScriptError::EVAL_FALSE,
-                                          make_debug_str());
+                    return std::make_pair(ScriptError::WITNESS_FAILED,
+                                          make_debug_str() +
+                                              WitnessFailure(j, vm_res));
                 }
             }
             return std::nullopt;
@@ -6137,7 +6154,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
              vm_res.invocation.status !=
                  lotus::v2::VmStatus::AutomaticSuccess) ||
             !vm_res.charged) {
-            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+            return std::make_pair(ScriptError::WITNESS_FAILED,
+                                  make_debug_str() +
+                                      WitnessFailure(0, vm_res));
         }
         return std::nullopt;
     }

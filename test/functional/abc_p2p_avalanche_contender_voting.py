@@ -15,6 +15,7 @@ from test_framework.avatools import (
     can_find_inv_in_poll,
     create_coinbase_stakes,
     gen_proof,
+    generate_stake_blocks,
     get_ava_p2p_interface,
     get_proof_ids,
 )
@@ -563,9 +564,8 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
         self.log.info("Check votes after node restart")
 
         # Build the proofs for the quorum so we don't mine any block after the
-        # restart, and make them mature. Note that the proof staked amount is
-        # only 45M XEC each because of the staking rewards in the blocks
-        # coinbase.
+        # restart, and make them mature. Their stakes are smaller than the
+        # first quorum's because the blocks' coinbases now pay staking rewards.
         proof_data = []
         for _ in range(QUORUM_NODE_COUNT):
             payout_address = node.getnewaddress()
@@ -583,21 +583,28 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
         tip_before_restart = node.getbestblockhash()
 
         # From there the check_stake_winners function won't work as it assumes
-        # the staked amount is 50M XEC per proof
+        # the first quorum's staked amount per proof
         del check_stake_winners
+
+        def staked(proofs):
+            return sum(s.stake.amount for proof in proofs for s in proof.stakes)
+
+        old_stake = staked([peer.proof for peer in quorum])
+        new_stake = staked([data["proof"] for data in proof_data])
 
         # Restart the node. Persisted ava peers should be re-added to the cache.
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
             + [
-                # After restart we will have a new quorum worth 16 * 45M XEC,
-                # but also dangling proofs worth 16 * 50M XEC due to avapeeers
-                # persistency. Set the ratio so the quorum is established only
-                # after the last peer (out of 16) has connected, otherwise the
-                # test will use a subset of the peers to determine the
-                # contenders until a block is mined.
-                "-avaminquorumconnectedstakeratio=0.47",
+                # After restart we will have the new quorum, but also the
+                # first quorum's proofs dangling due to avapeers persistency.
+                # Set the ratio so the quorum is established only after the
+                # last peer (out of 16) has connected, otherwise the test will
+                # use a subset of the peers to determine the contenders until
+                # a block is mined.
+                "-avaminquorumconnectedstakeratio="
+                f"{0.99 * new_stake / (new_stake + old_stake):.4f}",
                 "-avaproofstakeutxoconfirmations=3",
                 "-avastalevotethreshold=4096",
                 "-avastalevotefactor=64",
@@ -755,8 +762,8 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
             tip, get_all_contender_ids(tip, [p.proof for p in old_quorum[:-1]])
         )
 
-        # Trigger contenders promotion
-        tip = self.generate(node, 1)[0]
+        # Trigger contenders promotion, mining a coinbase to stake below
+        tip = generate_stake_blocks(self, node, 1)[0]
         finalize_tip(tip)
 
         # Finalize contenders so we don't need to keep track which are invalidated (all of them are)

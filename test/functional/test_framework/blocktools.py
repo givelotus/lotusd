@@ -37,18 +37,23 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "1614b2e172660ccd9ecf8860a4a45ab34d94daed2b7d44c78ea7862dc45a83e2"
-GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000000000000000000002000000fa000000000000000000000000000000bb2c7d65536c661601a856ebb69e974a3f3654596238377a14d654823174fbfa6605b00f317b575be0eaea52ed43fac3eb9fa163dd927244b2ff3c687a1c1796"
+GENESIS_BLOCK_HASH = "2f6c415e6b9e9730622beb64c716f58b3fa3c371f754f805c743ca0a9116e4c6"
+GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000000000000000000002000000fe000000000000000000000000000000bb2c7d65536c661601a856ebb69e974a3f3654596238377a14d654823174fbfa6605b00f317b575be0eaea52ed43fac3eb9fa163dd927244b2ff3c687a1c1796"
 GENESIS_CB_TXID = "525372ae91ad43d527bc23f263e4cda2decbee5600461a53fd4550bb5e88affd"
+# The key of the legacy genesis coinbase. The Lotus genesis coinbase pays no
+# key; Chronik tests use this one as a script that the genesis does not pay.
 GENESIS_CB_PK = (
     "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38"
     "c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"
 )
-GENESIS_CB_SCRIPT_PUBKEY = CScript.fromhex(f"41{GENESIS_CB_PK}ac")
-GENESIS_CB_SCRIPT_SIG = CScript(
-    b"\x04\xff\xff\x00\x1d\x01\x04EThe Times 03/Jan/2009 Chancellor on brink of "
-    b"second bailout for banks"
+# The genesis coinbase's one output, an empty burn, as getblock and Chronik
+# report it: OP_RETURN followed by the output's encoding.
+GENESIS_CB_SCRIPT_PUBKEY = bytes.fromhex(
+    "6a02000000000000000001d54c5d36b342da75202bbbe0c8f3af40040dde1b02a6c1ec8bd4f2e329"
+    "db69ba00"
 )
+# The genesis coinbase's data.
+GENESIS_CB_SCRIPT_SIG = b"Lotus regtest"
 
 MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60
 

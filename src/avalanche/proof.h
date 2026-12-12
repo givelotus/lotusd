@@ -26,16 +26,16 @@ struct bilingual_str;
  */
 static constexpr int AVALANCHE_MAX_PROOF_STAKES = 1000;
 
-/**
- * Minimum number of confirmations before a stake utxo is mature enough to be
- * included into a proof.
- */
-static constexpr int AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS = 2016;
-
 namespace avalanche {
 
-/** Minimum amount per utxo */
-static constexpr Amount PROOF_DUST_THRESHOLD = 100 * COIN;
+/**
+ * A stake amount for tests: 10,000 XPI. The smallest stake a node accepts is
+ * its network's (Consensus::Params::avalancheStakeDust).
+ */
+static constexpr Amount PROOF_DUST_THRESHOLD = 10'000 * COIN;
+
+/** The stake amount worth one point of proof score: one XPI. */
+static constexpr Amount PROOF_SCORE_UNIT = COIN;
 
 class ProofValidationState;
 
@@ -109,7 +109,7 @@ class Proof {
     ProofId proofid;
     void computeProofId();
 
-    uint32_t score;
+    uint64_t score;
     void computeScore();
 
     IMPLEMENT_RCU_REFCOUNT(uint64_t);
@@ -155,7 +155,7 @@ public:
                         bilingual_str &errorOut);
     std::string ToHex() const;
 
-    static uint32_t amountToScore(Amount amount);
+    static uint64_t amountToScore(Amount amount);
 
     uint64_t getSequence() const { return sequence; }
     int64_t getExpirationTime() const { return expirationTime; }
@@ -169,7 +169,7 @@ public:
     StakeCommitment getStakeCommitment() const {
         return StakeCommitment(expirationTime, master);
     };
-    uint32_t getScore() const { return score; }
+    uint64_t getScore() const { return score; }
     Amount getStakedAmount() const;
 
     bool verify(const Amount &stakeUtxoDustThreshold,

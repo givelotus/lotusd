@@ -31,19 +31,12 @@ uint32_t GetNextWorkRequired(const CBlockIndex *pindexPrev,
         return pindexPrev->nBits;
     }
 
-    // The test network's one exception: a block more than two target
-    // spacings after its parent may be mined at the minimum difficulty.
-    // Mainnet has no exception.
-    if (params.fPowAllowMinDifficultyBlocks &&
-        pblock->GetBlockTime() >
-            pindexPrev->GetBlockTime() + 2 * params.nPowTargetSpacing) {
-        return UintToArith256(params.powLimit).GetCompact();
-    }
-
     // Every block after genesis follows ASERT anchored on the genesis block:
     // its target T0 and time t0, with
     // drift = parent.time - t0 - spacing * parent.height.
-    // Block one is not special: on schedule it keeps T0.
+    // Block one is not special: on schedule it keeps T0. The rule has no
+    // exception on mainnet or testnet, so a header's target follows from its
+    // height, its parent's time and the genesis block alone.
     const CBlockIndex *genesis = pindexPrev->GetAncestor(0);
     assert(genesis != nullptr);
     const lotus::v2::AsertInteger pow_limit{"0x" + params.powLimit.GetHex()};

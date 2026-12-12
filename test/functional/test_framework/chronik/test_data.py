@@ -9,17 +9,10 @@ from test_framework.blocktools import (
     GENESIS_CB_TXID,
     TIME_GENESIS_BLOCK,
 )
-from test_framework.messages import _lotus_v2_encode_output, lotus_v2_branch_leaf
 
-GENESIS_NATIVE_OUTPUT = _lotus_v2_encode_output(
-    (
-        0,
-        5000000000,
-        bytes(32),
-        [lotus_v2_branch_leaf(bytes(GENESIS_CB_SCRIPT_PUBKEY))],
-        [[0]],
-    )
-)
+# The regtest genesis coinbase pays nothing: its one output is an empty burn,
+# which Chronik reports as OP_RETURN followed by the output's encoding.
+GENESIS_NATIVE_OUTPUT = GENESIS_CB_SCRIPT_PUBKEY
 
 
 def genesis_cb_tx():
@@ -31,14 +24,14 @@ def genesis_cb_tx():
         version=7,
         inputs=[
             pb.TxInput(
-                prev_out=pb.OutPoint(txid=bytes(32), out_idx=0xFFFFFFFF),
+                prev_out=pb.OutPoint(txid=bytes(32), out_idx=0),
                 input_script=bytes(GENESIS_CB_SCRIPT_SIG),
                 sequence_no=0xFFFFFFFF,
             )
         ],
         outputs=[
             pb.TxOutput(
-                sats=5000000000,
+                sats=0,
                 output_script=GENESIS_NATIVE_OUTPUT,
             )
         ],
@@ -49,6 +42,6 @@ def genesis_cb_tx():
             timestamp=TIME_GENESIS_BLOCK,
         ),
         time_first_seen=0,
-        size=182,
+        size=117,
         is_coinbase=True,
     )

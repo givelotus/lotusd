@@ -28,6 +28,7 @@ from test_framework.messages import (
     FromHex,
     msg_inv,
     msg_tx,
+    ser_compact_size,
 )
 from test_framework.p2p import P2PDataStore, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
@@ -56,6 +57,13 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avastalevotethreshold=256",
+            # Off by default
+            "-avalanchepreconsensus=1",
+            # Announce each transaction to every peer: the test waits for
+            # the whole quorum to hear of one, and by default only a subset
+            # of the peers is told.
+            "-txrelayfanoutmin=64",
+            "-txrelayfanoutmax=64",
         ]
     ]
 
@@ -216,7 +224,9 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
 
         assert_equal(len(node.getrawmempool()), 1)
         assert mempool_tx["txid"] in node.getrawmempool()
-        mempool_tx_size = node.getmempoolinfo()["bytes"]
+        # Finalized bytes count the transaction as a block does: after its length.
+        mempool_tx_bytes = node.getmempoolinfo()["bytes"]
+        mempool_tx_size = len(ser_compact_size(mempool_tx_bytes)) + mempool_tx_bytes
         mempool_tx_sigchecks = node.getblocktemplate()["transactions"][0]["sigchecks"]
         assert_equal(node.getmempoolinfo()["finalized_txs_bytes"], 0)
         assert_equal(node.getmempoolinfo()["finalized_txs_sigchecks"], 0)
@@ -404,6 +414,22 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
 
         conflicting_block.vtx.append(conflicting_tx)
         make_conform_to_ctor(conflicting_block)
+        conflicting_block.hashMerkleRoot = conflicting_block.calc_merkle_root()
+        conflicting_block.solve()
+
+        peer.send_blocks_and_test(
+            [conflicting_block],
+            node,
+            success=False,
+            reject_reason="finalized-tx-conflict",
+        )
+
+        # The tx is still finalized as the block is rejected
+        assert node.isfinaltransaction(txid)
+        assert txid in node.getrawmempool()
+
+        # The block is accepted if we remove the offending transaction
+        conflicting_block.vtx.remove(conflicting_tx)
         conflicting_block.hashMerkleRoot = conflicting_block.calc_merkle_root()
         conflicting_block.solve()
 

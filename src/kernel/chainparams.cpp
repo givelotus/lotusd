@@ -31,15 +31,28 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
 }
 
 /**
- * The nonces that give the testnet and regtest genesis blocks their proof of
- * work. They are the only genesis constants: each block and its id follow
- * from CreateGenesisBlock and the network's parameters, and everything that
- * names a genesis block reads it from the chain parameters. A change to
- * anything a genesis block commits to needs new nonces; the unit test
- * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
- * it fail until they are set.
+ * The nonces that give the genesis blocks their proof of work. They are the
+ * only genesis constants: each block and its id follow from
+ * CreateGenesisBlock and the network's parameters, and everything that names
+ * a genesis block reads it from the chain parameters. A change to anything a
+ * genesis block commits to needs new nonces; the unit test
+ * lotus_v2_genesis_tests/find_genesis_nonces finds testnet's and regtest's,
+ * and the tests beside it fail until they are set.
+ *
+ * Mainnet's genesis block is named by its id, set here with its nonce. The
+ * nonce is the best one found by the launch deadline, the one that gives the
+ * lowest id, and the id need not meet the block's own target: nothing checks
+ * a genesis block's proof of work. Its target still sets block 1's difficulty
+ * and the work anchor.
+ *
+ * UNSET: mainnet's nonce and id, chosen last, once everything else the block
+ * commits to is final. lotus_v2_genesis_tests/mainnet_genesis_work prints
+ * what a grinder needs and the id a nonce gives. Mainnet does not start until
+ * the block built with the nonce has the id.
  */
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 3502133429;
+static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
+static constexpr const char *MAINNET_GENESIS_ID = "";
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 872125839;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
 /**
@@ -125,33 +138,41 @@ const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
 
 } // namespace
 
-/** The native key-hash script of an x-only public key. */
-static CScript KeyPayee(const char *xonly_key_hex) {
-    const std::vector<uint8_t> xonly_key = ParseHex(xonly_key_hex);
-    assert(xonly_key.size() == 32);
-    const std::vector<uint8_t> program =
-        lotus::v2::KeyHashProgram(lotus::v2::NativeKeyHash(
-            std::span<const uint8_t, 32>(xonly_key.data(), 32)));
+/** The native key-hash script that pays a key hash. */
+static CScript KeyHashPayee(const lotus::v2::Hash32 &key_hash) {
+    const std::vector<uint8_t> program = lotus::v2::KeyHashProgram(key_hash);
     return CScript(program.begin(), program.end());
 }
 
 /**
  * Each network's fund address: the default destination of both the treasury
- * and the built-in pool's fee.
+ * and the built-in pool's fee. An operator may still point either one
+ * elsewhere.
  *
- * Mainnet has none yet. The node refuses to start on mainnet until one is
- * set (UnsetLaunchConstants).
- *
- * PLACEHOLDER, to be replaced before the testnet reset by a key the testnet
- * treasury wallet holds: testnet uses the regtest test key for now.
- *
+ * Mainnet and testnet pay one key, held by the fund. This is its key hash,
+ * the payload of xpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vqacwkmxke
+ * on mainnet and of
+ * txpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vq7nrs8jmj on
+ * testnet.
+ */
+static const char *const FUND_KEY_HASH =
+    "df19a6d0f98cf579c49c1c12b6861b79abddfcb3ed844a326b1b01c3a927a958";
+
+/**
  * TEST ONLY: regtest pays the key the test framework owns and anyone can
  * derive, the secp256k1 secret key 0x00...01. Coins paid to it have no value
  * and anyone may spend them.
  */
 static const char *const REGTEST_FUND_KEY =
     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-static const char *const TESTNET_FUND_KEY = REGTEST_FUND_KEY;
+
+static lotus::v2::Hash32 Hash32FromHex(const char *hex) {
+    const std::vector<uint8_t> bytes = ParseHex(hex);
+    assert(bytes.size() == 32);
+    lotus::v2::Hash32 hash;
+    std::copy(bytes.begin(), bytes.end(), hash.begin());
+    return hash;
+}
 
 /** Point a network's two fund defaults, treasury and pool fee, at one payee. */
 static void SetDefaultFundPayee(Consensus::Params &consensus,
@@ -189,11 +210,15 @@ public:
         // quarter to the treasury.
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
-        // UNSET: mainnet's fund address (SetDefaultFundPayee), the default
-        // destination of the treasury and of the pool fee.
-        m_unset_launch_constants.push_back(
-            "the fund address (the default destination of the treasury and "
-            "of the mining pool fee)");
+        // Staking must not need a fortune: 100,000 XPI a stake, held for
+        // a week of blocks. A quorum needs 62,500,000,000 XPI staked, about
+        // 5,040 blocks of issuance at launch, and 1% of the issued supply.
+        consensus.avalancheStakeDust = 100'000 * COIN;
+        consensus.avalancheStakeMaturity = 5040;
+        consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 10;
+        SetDefaultFundPayee(consensus,
+                            KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -230,15 +255,17 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            // UNSET: mainnet's genesis is not final. Its target is the one
-            // the issuance constants are calibrated for, but its time and
-            // nonce are not chosen and it has no proof of work.
-            m_unset_launch_constants.push_back(
-                "the genesis block's time and nonce");
+            // 2026-12-21T20:50:00Z, the December solstice.
             genesis = CreateGenesisBlock("In the beginning was the Logos",
-                                         /*nTime=*/1797886200, /*nNonce=*/0,
+                                         /*nTime=*/1797886200,
+                                         MAINNET_GENESIS_NONCE,
                                          /*nBits=*/0x1a280830);
             consensus.hashGenesisBlock = genesis.GetHash();
+            if (consensus.hashGenesisBlock !=
+                BlockHash(uint256S(MAINNET_GENESIS_ID))) {
+                m_unset_launch_constants.push_back(
+                    "the genesis block's nonce and id");
+            }
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
@@ -289,9 +316,8 @@ public:
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
-        // Testnet's one exception to the difficulty rule: see
-        // GetNextWorkRequired.
-        consensus.fPowAllowMinDifficultyBlocks = true;
+        // No exception to the difficulty rule, as on mainnet.
+        consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.fPowNoRetargeting = false;
 
         // two days
@@ -301,7 +327,15 @@ public:
         // winner and a quarter to the treasury.
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
-        SetDefaultFundPayee(consensus, KeyPayee(TESTNET_FUND_KEY));
+        // Staking must not need a fortune: 100,000 XPI a stake, held for
+        // a week of blocks. A quorum needs 62,500,000,000 XPI staked, about
+        // 5,040 blocks of issuance at launch, and 1% of the issued supply.
+        consensus.avalancheStakeDust = 100'000 * COIN;
+        consensus.avalancheStakeMaturity = 5040;
+        consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 10;
+        SetDefaultFundPayee(consensus,
+                            KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -337,7 +371,7 @@ public:
             genesis = CreateGenesisBlock(
                 "11/Dec/2026 Lotus testnet: one rule in one place",
                 /*nTime=*/1796947200, TESTNET_GENESIS_NONCE,
-                /*nBits=*/0x1d00ffff);
+                /*nBits=*/0x1d050000);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
@@ -400,7 +434,16 @@ public:
         // one-output coinbases. Tests of the split turn both on.
         consensus.enableStakingRewards = false;
         consensus.enableTreasury = false;
-        SetDefaultFundPayee(consensus, KeyPayee(REGTEST_FUND_KEY));
+        // Sized for the 5,000 XPI coinbase that halves every 150 blocks,
+        // so that a test can stake what it mines.
+        consensus.avalancheStakeDust = 100 * COIN;
+        consensus.avalancheStakeMaturity = 2016;
+        consensus.avalancheMinQuorumStake = 10'000 * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 1;
+        SetDefaultFundPayee(
+            consensus,
+            KeyHashPayee(lotus::v2::NativeKeyHash(std::span<const uint8_t, 32>(
+                Hash32FromHex(REGTEST_FUND_KEY)))));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");
@@ -469,10 +512,10 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xc21d69bd8324879dc91cc13372fd028b52e1d84cb5b0b27f214a542141752d24")},
+                 AssumeutxoHash{uint256S("0xfde0f4e7e60492ecdd4b9420169734328175a95d8e671f4761c2d3ce13e51dcf")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x7afff9a9cad67aeb3e7d30c637fb6f86d201b78263b7e46c5d327f41a2c11875")},
+                 BlockHash{uint256S("0x2b1dbeaab3babe29fc522307d5dbe046567b997d67b55ff5732a74b7d2b3ae39")},
              // The last field is the chain work through the block: 111 blocks
              // of work 2.
              .native_monetary_state = lotus::v2::MonetaryState{
@@ -480,12 +523,12 @@ public:
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x12db8fb7eb8c4128143fdd209b681b9401f6"
-                                         "13120c50729aa37c8376beef50fc")},
+                 AssumeutxoHash{uint256S("0x46ed86db39e98467d92d67d12e5363f36ec0"
+                                         "a1e14361e9aa873cc10691f82a4d")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x3d9f359affc37e740eb3fde9d29d2384c710"
-                                    "97d73df09960919a7bd18d1ac527")},
+                 BlockHash{uint256S("0x47c2423824fc548f14008781932f76280352"
+                                    "7a91401b24b2b9018e690f66ae7c")},
              // 300 blocks of work 2: 600 = 0x0258.
              .native_monetary_state = lotus::v2::MonetaryState{
                  0, 200, lotus::v2::Hash{2}, 583, {}, {},

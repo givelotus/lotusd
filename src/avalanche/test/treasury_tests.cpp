@@ -8,6 +8,7 @@
 #include <avalanche/peermanager.h>
 #include <avalanche/processor.h>
 #include <avalanche/test/util.h>
+#include <cashaddrenc.h>
 #include <chainparams.h>
 #include <common/args.h>
 #include <config.h>
@@ -448,13 +449,14 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
         TreasuryContenderCache cache;
         const BlockHash tipHash = chaintip->GetBlockHash();
 
-        // When -avalancheusedefaulttreasury=1 is active, getWinner synthesizes
-        // the proportional default outputs even before a contender is seeded.
-        gArgs.ForceSetArg("-avalancheusedefaulttreasury", "1");
+        // A cache with no default slate and no contender has no winner.
         std::vector<CTxOut> synthesizedWinner;
+        BOOST_CHECK(!cache.getWinner(tipHash, synthesizedWinner));
+        // Given a default slate, getWinner pays it in proportion even
+        // before a contender is seeded.
+        cache.setDefaultTreasuryOutputs(consensusParams.defaultTreasuryOutputs);
         BOOST_CHECK(cache.getWinner(tipHash, synthesizedWinner));
         BOOST_CHECK(synthesizedWinner == expectedDefaultOutputs);
-        gArgs.ClearForcedArg("-avalancheusedefaulttreasury");
 
         // Seeding via registerDefaultTreasuryContender on Processor registers
         // the contender as TREASURY_ACCEPTED (vote status 0) and polls it.
@@ -477,11 +479,25 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
     }
 
     // 3. Overriding built-in default with -avalanchetreasuryaddress (single
-    // address and multi-output weighted split, both CashAddr and hex script).
+    // address and multi-output weighted split, both address and hex script).
     {
-        // Single CashAddr override (default weight 100)
+        // Only an address of this network names a payee: another chain's
+        // prefix is refused.
+        const CashAddrContent payee{SCRIPT_TYPE,
+                                    std::vector<uint8_t>(20, 0x5a)};
+        std::vector<std::pair<CScript, uint32_t>> foreign;
+        for (const char *prefix : {"ecash", "bitcoincash", "ectest"}) {
+            const std::string other = EncodeCashAddr(prefix, payee);
+            BOOST_CHECK(!ParseTreasuryAddressArgs({other}, foreign));
+            BOOST_CHECK(foreign.empty());
+            // Nor does the bare payload of such an address.
+            BOOST_CHECK(!ParseTreasuryAddressArgs(
+                {other.substr(other.find(':') + 1)}, foreign));
+        }
+
+        // Single address override (default weight 100)
         const std::string cashAddr1 =
-            "ecash:prfhcnyqnl5cgrnmlfmms675w93ld7mvvqd0y8lz07";
+            EncodeCashAddr(Params().CashAddrPrefix(), payee);
         gArgs.ForceSetArg("-avalanchetreasuryaddress", cashAddr1);
 
         const auto singleTemplate = GetDefaultTreasuryTemplate(consensusParams);
@@ -595,8 +611,8 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
     BOOST_REQUIRE(subsidy > Amount::zero());
     BOOST_REQUIRE(subsidy != GetBlockSubsidy(1, consensusParams));
 
-    gArgs.ForceSetArg("-avalancheusedefaulttreasury", "1");
     TreasuryContenderCache cache;
+    cache.setDefaultTreasuryOutputs(consensusParams.defaultTreasuryOutputs);
     std::vector<CTxOut> winner;
     BOOST_CHECK(cache.getWinner(parent, winner));
     BOOST_CHECK(winner == ComputeProportionalTreasuryOutputs(
@@ -607,7 +623,6 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
         "00000000000000000000000000000000000000000000000000000000000000a8")};
     BOOST_CHECK(!cache.getWinner(unknown, winner));
     BOOST_CHECK(winner.empty());
-    gArgs.ClearForcedArg("-avalancheusedefaulttreasury");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
