@@ -83,7 +83,6 @@ if(BUILD_WALLET)
 		../wallet/test/wallet_tests.cpp
 		../wallet/test/walletdb_tests.cpp
 		../wallet/test/wallet_crypto_tests.cpp
-		../wallet/test/v2_wallet_tests.cpp
 	)
 endif()
 

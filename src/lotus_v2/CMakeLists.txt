@@ -199,8 +199,8 @@ add_library(lotus_v2_validation STATIC
     monetary.cpp block.cpp block_wire.cpp block_cost.cpp header_context.cpp
     asert_candidate.cpp block_transition.cpp
     chronik_explorer.cpp disk_state.cpp candidate_store.cpp
-    disk_block.cpp development_chain.cpp disk_body.cpp chain_index.cpp
-    header_admission.cpp fast_sync.cpp)
+    disk_block.cpp chain_index.cpp
+    fast_sync.cpp)
 target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
 target_link_libraries(lotus_v2_validation PUBLIC
@@ -241,12 +241,6 @@ target_link_libraries(test_lotus_v2_chain_index PRIVATE lotus_v2_validation)
 add_custom_target(check-lotus-v2-chain-index
     COMMAND $<TARGET_FILE:test_lotus_v2_chain_index>
     DEPENDS test_lotus_v2_chain_index)
-
-add_executable(test_lotus_v2_development_chain test_development_chain.cpp)
-target_link_libraries(test_lotus_v2_development_chain PRIVATE lotus_v2_validation)
-add_custom_target(check-lotus-v2-development-chain
-    COMMAND $<TARGET_FILE:test_lotus_v2_development_chain>
-    DEPENDS test_lotus_v2_development_chain)
 
 add_executable(test_lotus_v2_reorg_storage test_reorg_storage.cpp)
 target_link_libraries(test_lotus_v2_reorg_storage PRIVATE lotus_v2_validation)
@@ -325,7 +319,6 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_disk_block
     test_lotus_v2_disk_state
     test_lotus_v2_chain_index
-    test_lotus_v2_development_chain
     test_lotus_v2_reorg_storage
     test_lotus_v2_candidate_store
     test_lotus_v2_asert_candidate
