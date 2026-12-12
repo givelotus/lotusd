@@ -1195,7 +1195,7 @@ BOOST_FIXTURE_TEST_CASE(v2_staged_native_deferred_results_are_not_reused,
     options.expected_mempool = m_node.mempool.get();
     StagedAdmissionStats stats;
     const auto tx = MakeTransactionRef(NativeBenchmarkSpend(*funding, 0,
-        {funding->vout[0].nValue - 10000 * SATOSHI}, 0, claims));
+        {funding->vout[0].nValue - 20'000 * SATOSHI}, 0, claims));
     RequireNativeScriptsUncached(*m_node.chainman, tx);
     const auto result = AcceptToMemoryPoolStaged(*m_node.chainman, {tx}, options, &stats);
     BOOST_REQUIRE(result[0]);

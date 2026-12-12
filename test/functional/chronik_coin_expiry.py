@@ -71,7 +71,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         self.rpc_timeout = 600
         self.extra_args = [
             [
-                "-regtestlaunchissuance",
+                "-testdisablehighbandwidthshorttx=0",
                 "-acceptnonstdtxn=1",
                 "-coinbaseversion=7",
                 "-chronik",

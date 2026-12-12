@@ -407,11 +407,16 @@ class LegacyMiniWallet:
             return self._utxos.pop(index)
         return self._utxos[index]
 
-    def create_self_transfer(self, *, fee=1000, utxo_to_spend=None):
-        """A version 2 transaction paying utxo_to_spend back to the wallet."""
+    def create_self_transfer(self, *, fee=None, utxo_to_spend=None):
+        """A version 2 transaction paying utxo_to_spend back to the wallet.
+        The fee is in atoms; by default it is what the node asks for the
+        transaction, with a margin."""
         from .address import SCRIPTSIG_OP_TRUE
+        from .fees import legacy_cost, relay_fee
         from .txtools import pad_tx
 
+        if fee is None:
+            fee = relay_fee(self._test_node, legacy_cost(100, 1))
         utxo = utxo_to_spend or self.get_utxo()
         tx = CTransaction()
         tx.nVersion = 2
@@ -449,9 +454,14 @@ class LegacyMiniWallet:
         self.sendrawtransaction(from_node=from_node, tx_hex=tx["hex"])
         return tx
 
-    def send_to(self, *, from_node, scriptPubKey, amount, fee=1000):
+    def send_to(self, *, from_node, scriptPubKey, amount, fee=None):
         """Send amount to scriptPubKey, change to the wallet; returns (txid, n)."""
+        from .fees import legacy_cost, relay_fee
+
         tx = self.create_self_transfer(fee=0)["tx"]
+        if fee is None:
+            size = len(tx.serialize()) + len(CTxOut(amount, scriptPubKey).serialize())
+            fee = relay_fee(self._test_node, legacy_cost(size, 1))
         assert tx.vout[0].nValue >= amount + fee
         tx.vout[0].nValue -= amount + fee
         tx.vout.append(CTxOut(amount, scriptPubKey))

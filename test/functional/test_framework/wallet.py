@@ -43,6 +43,12 @@ from test_framework.script import (
     OP_HASH160,
     CScript,
 )
+from test_framework.fees import (
+    BYTE_COST,
+    SIGNATURE_CHECK_COST,
+    legacy_cost,
+    relay_fee,
+)
 from test_framework.txtools import pad_tx, sign_input
 from test_framework.util import (
     assert_equal,
@@ -265,23 +271,34 @@ class MiniWallet:
             self._utxos = []
         return utxos
 
+    def default_fee(self, size, inputs=1):
+        """Atoms the wallet pays, unless told otherwise, for a transaction of
+        `size` bytes spending `inputs` of its coins: what the node asks at
+        its indexed rate, with a margin."""
+        return relay_fee(self._test_node, legacy_cost(size, inputs))
+
     def send_self_transfer(self, *, from_node, **kwargs):
         """Call create_self_transfer and send the transaction."""
         tx = self.create_self_transfer(**kwargs)
         self.sendrawtransaction(from_node=from_node, tx_hex=tx["hex"])
         return tx
 
-    def send_to(self, *, from_node, scriptPubKey, amount, fee=1000):
+    def send_to(self, *, from_node, scriptPubKey, amount, fee=None):
         """
         Create and send a tx with an output to a given scriptPubKey/amount,
-        plus a change output to our internal address. To keep things simple, a
-        fixed fee given in Satoshi is used.
+        plus a change output to our internal address. The fee is in atoms; by
+        default it is what the node asks for the transaction, with a margin.
         Note that this method fails if there is no single internal utxo
         available that can cover the cost for the amount and the fixed fee
         (the utxo with the largest value is taken).
         Returns a tuple (txid, n) referring to the created external utxo outpoint.
         """
         tx = self.create_self_transfer(fee_rate=0)["tx"]
+        if fee is None:
+            fee = self.default_fee(
+                len(tx.serialize()) + len(CTxOut(amount, scriptPubKey).serialize()),
+                len(tx.vin),
+            )
         assert_greater_than_or_equal(tx.vout[0].nValue, amount + fee)
         # change output -> MiniWallet
         tx.vout[0].nValue -= amount + fee
@@ -304,18 +321,35 @@ class MiniWallet:
         amount_per_output=0,
         locktime=0,
         sequence=0,
-        fee_per_output=1000,
+        fee_per_output=None,
         target_size=0,
         confirmed_only=False,
     ):
         """
         Create and return a transaction that spends the given UTXOs and creates a
         certain number of outputs with equal amounts. The output amounts can be
-        set by amount_per_output or automatically calculated with a fee_per_output.
+        set by amount_per_output or automatically calculated with a fee_per_output
+        in atoms; by default the transaction pays what the node asks for it,
+        with a margin.
         """
         utxos_to_spend = utxos_to_spend or [
             self.get_utxo(confirmed_only=confirmed_only)
         ]
+        if fee_per_output is None:
+            if amount_per_output:
+                fee_per_output = 0
+            else:
+                # Measure the transaction first: amounts do not change its size.
+                trial = self.create_self_transfer_multi(
+                    utxos_to_spend=utxos_to_spend,
+                    num_outputs=num_outputs,
+                    locktime=locktime,
+                    sequence=sequence,
+                    fee_per_output=0,
+                    target_size=target_size,
+                )["tx"]
+                total = self.default_fee(len(trial.serialize()), len(trial.vin))
+                fee_per_output = -(-total // num_outputs)
         sequence = (
             [sequence] * len(utxos_to_spend) if type(sequence) is int else sequence
         )
@@ -390,9 +424,7 @@ class MiniWallet:
     ):
         """Create and return a tx with the specified fee. If fee is 0, use fee_rate, where the resulting fee may be exact or at most one satoshi higher than needed."""
         utxo_to_spend = utxo_to_spend or self.get_utxo(confirmed_only=confirmed_only)
-        if fee_rate is None:
-            fee_rate = self._currency.from_atoms(300000)
-        assert fee_rate >= 0
+        assert fee_rate is None or fee_rate >= 0
         assert fee >= 0
 
         if self._mode == MiniWalletMode.ADDRESS_OP_TRUE:
@@ -405,6 +437,10 @@ class MiniWallet:
             assert False
 
         size = target_size or size
+        if fee_rate is None:
+            # What the node asks for a transaction of this size, with a margin.
+            fee = fee or self._currency.from_atoms(self.default_fee(size, 1))
+            fee_rate = 0
 
         send_value = self._currency.round_down(
             utxo_to_spend["value"] - (fee or (fee_rate * (Decimal(size) / 1000)))
@@ -750,23 +786,36 @@ class NativeMiniWallet:
             self._utxos = []
         return utxos
 
+    def default_fee(self, size, inputs=1):
+        """Atoms the wallet pays, unless told otherwise, for a transaction of
+        `size` bytes spending `inputs` of its coins: what the node asks at
+        its indexed rate, with a margin. Each of the wallet's scripts costs
+        no more than a signature check and a few cheap opcodes."""
+        cost = BYTE_COST * size + (SIGNATURE_CHECK_COST + 40) * inputs
+        return relay_fee(self._test_node, cost)
+
     def send_self_transfer(self, *, from_node, **kwargs):
         """Call create_self_transfer and send the transaction."""
         tx = self.create_self_transfer(**kwargs)
         self.sendrawtransaction(from_node=from_node, tx_hex=tx["hex"])
         return tx
 
-    def send_to(self, *, from_node, scriptPubKey, amount, fee=1000):
+    def send_to(self, *, from_node, scriptPubKey, amount, fee=None):
         """
         Create and send a tx with an output to a given scriptPubKey/amount,
-        plus a change output to our internal address. To keep things simple, a
-        fixed fee given in Satoshi is used.
+        plus a change output to our internal address. The fee is in atoms; by
+        default it is what the node asks for the transaction, with a margin.
         Note that this method fails if there is no single internal utxo
         available that can cover the cost for the amount and the fixed fee
         (the utxo with the largest value is taken).
         Returns a tuple (txid, n) referring to the created external utxo outpoint.
         """
         tx = self.create_self_transfer(fee_rate=0)["tx"]
+        if fee is None:
+            fee = self.default_fee(
+                len(tx.serialize()) + len(CTxOut(amount, scriptPubKey).serialize()),
+                len(tx.vin),
+            )
         assert_greater_than_or_equal(tx.vout[0].nValue, amount + fee)
         # change output -> MiniWallet
         tx.vout[0].nValue -= amount + fee
@@ -790,18 +839,35 @@ class NativeMiniWallet:
         amount_per_output=0,
         locktime=0,
         sequence=0,
-        fee_per_output=1000,
+        fee_per_output=None,
         target_size=0,
         confirmed_only=False,
     ):
         """
         Create and return a transaction that spends the given UTXOs and creates a
         certain number of outputs with equal amounts. The output amounts can be
-        set by amount_per_output or automatically calculated with a fee_per_output.
+        set by amount_per_output or automatically calculated with a fee_per_output
+        in atoms; by default the transaction pays what the node asks for it,
+        with a margin.
         """
         utxos_to_spend = utxos_to_spend or [
             self.get_utxo(confirmed_only=confirmed_only)
         ]
+        if fee_per_output is None:
+            if amount_per_output:
+                fee_per_output = 0
+            else:
+                # Measure the transaction first: amounts do not change its size.
+                trial = self.create_self_transfer_multi(
+                    utxos_to_spend=utxos_to_spend,
+                    num_outputs=num_outputs,
+                    locktime=locktime,
+                    sequence=sequence,
+                    fee_per_output=0,
+                    target_size=target_size,
+                )["tx"]
+                total = self.default_fee(len(trial.serialize()), len(trial.vin))
+                fee_per_output = -(-total // num_outputs)
         sequence = (
             [sequence] * len(utxos_to_spend) if type(sequence) is int else sequence
         )
@@ -894,9 +960,7 @@ class NativeMiniWallet:
     ):
         """Create and return a tx with the specified fee. If fee is 0, use fee_rate, where the resulting fee may be exact or at most one satoshi higher than needed."""
         utxo_to_spend = utxo_to_spend or self.get_utxo(confirmed_only=confirmed_only)
-        if fee_rate is None:
-            fee_rate = self._currency.from_atoms(300000)
-        assert fee_rate >= 0
+        assert fee_rate is None or fee_rate >= 0
         assert fee >= 0
 
         # Native witnesses have fixed lengths, so an unsigned-value trial
@@ -909,6 +973,10 @@ class NativeMiniWallet:
             target_size=target_size,
         )
         size = len(trial["tx"].serialize())
+        if fee_rate is None:
+            # What the node asks for a transaction of this size, with a margin.
+            fee = fee or self._currency.from_atoms(self.default_fee(size, 1))
+            fee_rate = 0
 
         send_value = self._currency.round_down(
             utxo_to_spend["value"] - (fee or (fee_rate * (Decimal(size) / 1000)))

@@ -1100,7 +1100,7 @@ namespace {
 // index.
 struct LaunchChain100Setup : public TestChain100Setup {
     LaunchChain100Setup()
-        : TestChain100Setup(ChainType::REGTEST, {"-regtestlaunchissuance"}) {}
+        : TestChain100Setup(ChainType::REGTEST) {}
 };
 } // namespace
 

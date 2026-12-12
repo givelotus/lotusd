@@ -37,7 +37,7 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "0ebb67231977f23bfedb223f36090d29734c6a11824ec14c11e3128d253deb60"
+GENESIS_BLOCK_HASH = "43e1c389eca17072a45b755a1430bbd40f6df18c4a0a870619b0efbe22bf23d5"
 GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000000000000000000002000000fe000000000000000000000000000000bb2c7d65536c661601a856ebb69e974a3f3654596238377a14d654823174fbfa14f6d4749615f86aa91897f355310e3cf9c18504b981bb2cd9a718e8599236b5"
 GENESIS_CB_TXID = "525372ae91ad43d527bc23f263e4cda2decbee5600461a53fd4550bb5e88affd"
 # The key of the legacy genesis coinbase. The Lotus genesis coinbase pays no
@@ -60,8 +60,25 @@ MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60
 # Coinbase transaction outputs can only be spent after this number of new blocks
 # (network rule)
 COINBASE_MATURITY = 100
-# 5000 XPI, whatever unit the test states its RPC amounts in
-REGTEST_INITIAL_SUBSIDY_ATOMS = 5_000_000_000
+# Issuance on regtest. Every block has the same work, so the reference work
+# never moves and the tail stays at its genesis value; the bootstrap pays
+# 2^-22 of what is left of its reserve. The subsidy therefore depends on the
+# height alone.
+REGTEST_BOOTSTRAP_RESERVE_ATOMS = 42_000_000_000_000 * 1_000_000
+REGTEST_BOOTSTRAP_SHIFT = 22
+REGTEST_TAIL_ATOMS = 2_400_000 * 1_000_000
+_regtest_reserves = [REGTEST_BOOTSTRAP_RESERVE_ATOMS]
+
+
+def regtest_subsidy(height: int) -> int:
+    """Atoms the block at `height` issues on regtest, fees aside."""
+    assert height >= 1
+    while len(_regtest_reserves) < height:
+        reserve = _regtest_reserves[-1]
+        _regtest_reserves.append(reserve - (reserve >> REGTEST_BOOTSTRAP_SHIFT))
+    return (
+        _regtest_reserves[height - 1] >> REGTEST_BOOTSTRAP_SHIFT
+    ) + REGTEST_TAIL_ATOMS
 
 MIN_BLOCKS_TO_KEEP = 288
 
@@ -146,8 +163,7 @@ def create_coinbase(
     )
     coinbaseoutput = CTxOut()
     if nValue is None:
-        halvings = int(height / 150)  # regtest
-        coinbaseoutput.nValue = REGTEST_INITIAL_SUBSIDY_ATOMS >> halvings
+        coinbaseoutput.nValue = regtest_subsidy(height)
     else:
         coinbaseoutput.nValue = nValue * XEC
     if pubkey is not None:
