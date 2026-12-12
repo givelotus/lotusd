@@ -106,9 +106,9 @@ BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependenci
         node::PublishChainTipSnapshot(*m_node.chainman, &pool);
         CTxMemPool::ScopedSnapshotDefer defer(pool);
         pool.addUnchecked(TestMemPoolEntryHelper().Fee(Amount::zero()).FromTx(a));
-        pool.addUnchecked(TestMemPoolEntryHelper().Fee(2000 * SATOSHI).FromTx(b));
+        pool.addUnchecked(TestMemPoolEntryHelper().Fee(20'000 * SATOSHI).FromTx(b));
         pool.addUnchecked(TestMemPoolEntryHelper().Fee(10000 * SATOSHI).FromTx(join));
-        pool.addUnchecked(TestMemPoolEntryHelper().Fee(2000 * SATOSHI).FromTx(other));
+        pool.addUnchecked(TestMemPoolEntryHelper().Fee(20'000 * SATOSHI).FromTx(other));
     }
     const auto pinned = node::GetGlobalSnapshotPublisher().Load();
     BOOST_REQUIRE(pinned);
@@ -158,8 +158,8 @@ BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependenci
     std::vector<TxId> selected;
     for (const auto &tx : tmpl.non_coinbase_txs) selected.push_back(tx->GetId());
     BOOST_CHECK(selected == expected);
-    BOOST_CHECK(tmpl.total_fees == 4000 * SATOSHI);
-    BOOST_CHECK(tmpl.tx_fees == std::vector<Amount>({2000 * SATOSHI, 2000 * SATOSHI}));
+    BOOST_CHECK(tmpl.total_fees == 40'000 * SATOSHI);
+    BOOST_CHECK(tmpl.tx_fees == std::vector<Amount>({20'000 * SATOSHI, 20'000 * SATOSHI}));
     BOOST_CHECK(tmpl.tx_sigchecks == std::vector<int64_t>({1, 1}));
 }
 
@@ -202,7 +202,7 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
     };
 
     const auto mempool_mtx = CreateNativeMempoolTransaction(
-        m_coinbase_txns[0], 0, m_coinbase_txns[0]->vout[0].nValue - 1000 * SATOSHI);
+        m_coinbase_txns[0], 0, m_coinbase_txns[0]->vout[0].nValue - 10'000 * SATOSHI);
     const std::string mempool_txid = mempool_mtx.GetId().GetHex();
     const std::string confirmed_txid = m_coinbase_txns[1]->GetId().GetHex();
     const std::string spent_cb_txid = m_coinbase_txns[0]->GetId().GetHex();
@@ -358,7 +358,7 @@ BOOST_FIXTURE_TEST_CASE(mempool_info_preserves_deferred_overlay_for_root_readers
     CTransactionRef previous = m_coinbase_txns[0];
     for (size_t i = 0; i < 3; ++i) {
         const auto tx = CreateNativeMempoolTransaction(
-            previous, 0, previous->vout[0].nValue - 1000 * SATOSHI);
+            previous, 0, previous->vout[0].nValue - 10'000 * SATOSHI);
         previous = MakeTransactionRef(tx);
         lotus::v2::TxIdentityPair identity;
         std::memcpy(identity.tx_id.data(), previous->GetId().begin(), 32);
