@@ -380,7 +380,7 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
     BOOST_REQUIRE(chaintip != nullptr);
 
     const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
+        GetBlockSubsidy(chaintip, consensusParams);
     const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
 
     const CScript scriptA = CScript() << OP_DUP << OP_HASH160
@@ -585,14 +585,10 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
 }
 
 // Where issuance follows the committed monetary state, the default treasury
-// fallback is a share of the subsidy the parent's state pays, not of the
-// inherited height schedule. Without the parent's state there is no subsidy
+// fallback is a share of the subsidy the parent's state pays. Without the parent's state there is no subsidy
 // to share, so no winner is made up.
 BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
                         RegTestingSetup) {
-    const lotus::v2::ScopedMonetaryNetwork launch(
-        lotus::v2::MonetaryNetwork::RegtestLaunch);
-    BOOST_REQUIRE(V2IssuanceGovernsCoinbase());
     const Consensus::Params &consensusParams = Params().GetConsensus();
     BOOST_REQUIRE(!consensusParams.defaultTreasuryOutputs.empty());
 
@@ -609,7 +605,6 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
                     .subsidy) *
         SATOSHI;
     BOOST_REQUIRE(subsidy > Amount::zero());
-    BOOST_REQUIRE(subsidy != GetBlockSubsidy(1, consensusParams));
 
     TreasuryContenderCache cache;
     cache.setDefaultTreasuryOutputs(consensusParams.defaultTreasuryOutputs);

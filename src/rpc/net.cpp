@@ -1070,8 +1070,6 @@ static RPCHelpMan getnetworkinfo() {
                            "Whether randomized credentials are used"},
                       }},
                  }},
-                {RPCResult::Type::NUM, "relayfee",
-                 "minimum relay fee for transactions in " + ticker + "/kB"},
                 {RPCResult::Type::ARR,
                  "localaddresses",
                  "list of local addresses",
@@ -1129,12 +1127,6 @@ static RPCHelpMan getnetworkinfo() {
                                                   ConnectionDirection::Out));
             }
             obj.pushKV("networks", GetNetworksInfo());
-            if (node.mempool) {
-                // This field can be deprecated, to be replaced by the
-                // getmempoolinfo fields
-                obj.pushKV("relayfee",
-                           node.mempool->m_opts.min_relay_feerate.GetFeePerK());
-            }
             UniValue localAddresses(UniValue::VARR);
             {
                 LOCK(g_maplocalhost_mutex);

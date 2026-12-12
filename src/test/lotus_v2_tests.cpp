@@ -2462,7 +2462,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
     const auto lifespan_blocks = [](bool coinbase, uint64_t fee_per_output) {
         return lotus::v2::ComputeUtxoLifespanBlocks(
             kWorked, coinbase, fee_per_output,
-            lotus::v2::FlatRentRate(kWorked));
+            lotus::v2::LaunchRentRate(kWorked));
     };
     BOOST_CHECK_EQUAL(lifespan_blocks(false, 0),
                       131400ULL);

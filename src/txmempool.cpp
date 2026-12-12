@@ -1095,7 +1095,7 @@ CFeeRate CTxMemPool::estimateFee() const {
     // may disagree with the rollingMinimumFeerate under certain scenarios
     // where the mempool  increases rapidly, or blocks are being mined which
     // do not contain propagated transactions.
-    return std::max(m_opts.min_relay_feerate, GetMinFee());
+    return GetMinFee();
 }
 
 void CTxMemPool::PrioritiseTransaction(const TxId &txid,

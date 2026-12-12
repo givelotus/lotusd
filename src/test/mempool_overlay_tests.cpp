@@ -712,10 +712,7 @@ BOOST_FIXTURE_TEST_CASE(txmempool_speculative_merklix_overlay, TestingSetup) {
 
     // Exercise arena Reserve, UtxoOverlayArena(root) constructor,
     // GetDefaultV2MonetaryProfile, and MerklixOverlayManager::RemoveTransaction
-    // This fixture selects the main chain, whose issuance profile is the
-    // launch one (the subsidy index, moving reference for work).
-    BOOST_CHECK(lotus::v2::UsesSubsidyIndex(
-        lotus::v2::GetDefaultV2MonetaryProfile()));
+    // This fixture selects the main chain.
     BOOST_CHECK_EQUAL(lotus::v2::GetDefaultV2MonetaryProfile().ref_shift, 19U);
     lotus::v2::TxOverlayArena tx_arena;
     tx_arena.Reserve(64);

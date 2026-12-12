@@ -581,7 +581,6 @@ public:
             result.pushKV("balance",
                           batch[ID_BALANCES]["result"]["mine"]["trusted"]);
         }
-        result.pushKV("relayfee", batch[ID_NETWORKINFO]["result"]["relayfee"]);
         result.pushKV("warnings", batch[ID_NETWORKINFO]["result"]["warnings"]);
         return JSONRPCReplyObj(result, NullUniValue, 1);
     }

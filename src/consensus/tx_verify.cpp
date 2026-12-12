@@ -136,15 +136,11 @@ bool ContextualCheckTransactionForCurrentBlock(
     const CTransaction &tx, TxValidationState &state) {
     AssertLockHeld(cs_main);
 
-    // The next block's dust limit comes from the tip's committed state. A
-    // network without an index has one limit whatever the tip.
-    const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
-    uint64_t dust_limit = profile.dust_limit;
+    // The next block's dust limit comes from the tip's committed state.
+    uint64_t dust_limit = 0;
     try {
-        if (lotus::v2::UsesSubsidyIndex(profile)) {
-            dust_limit = V2DustLimitAfter(active_chain_tip.GetBlockHash(),
-                                          uint64_t(active_chain_tip.nHeight));
-        }
+        dust_limit = V2DustLimitAfter(active_chain_tip.GetBlockHash(),
+                                      uint64_t(active_chain_tip.nHeight));
     } catch (const std::runtime_error &failure) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "dust-limit-unavailable", failure.what());

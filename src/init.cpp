@@ -1706,15 +1706,6 @@ void SetupServerArgs(NodeContext &node) {
                   MAX_OP_RETURN_RELAY),
         ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg(
-        "-minrelaytxfee=<amt>",
-        strprintf("Development chain only (regtest without the launch "
-                  "rules): fees (in %s/kB) smaller than this are rejected "
-                  "for relaying, mining and transaction creation (default: "
-                  "%s). Every other network asks the indexed relay fee and "
-                  "refuses this option",
-                  ticker, FormatMoney(DEFAULT_MIN_RELAY_TX_FEE_PER_KB)),
-        ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
-    argsman.AddArg(
         "-whitelistrelay",
         strprintf("Add 'relay' permission to whitelisted peers "
                   "with default permissions. This will accept relayed "

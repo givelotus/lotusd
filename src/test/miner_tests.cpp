@@ -263,11 +263,14 @@ void MinerTestingSetup::TestBasicMining(
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
     BOOST_CHECK(pblocktemplate);
 
-    // What the fixture's coinbases claim: the subsidy less the required
-    // underclaim. The declared fees below must match the real ones, since a
-    // coin's expiry follows its transaction's fee.
-    const Amount BLOCKSUBSIDY = txFirst[0]->vout[0].nValue;
-    BOOST_REQUIRE(txFirst[1]->vout[0].nValue == BLOCKSUBSIDY);
+    // What the fixture's coinbases claim. Each block issues a little less
+    // than the one before, so each coinbase has its own value. The declared
+    // fees below must match the real ones, since a coin's expiry follows its
+    // transaction's fee.
+    const auto coinbase_value = [&](size_t i) {
+        return txFirst[i]->vout[0].nValue;
+    };
+    const Amount BLOCKSUBSIDY = coinbase_value(0);
     const Amount LOWFEE = CENT;
     const Amount HIGHFEE = COIN;
     const Amount HIGHERFEE = 4 * COIN;
@@ -304,7 +307,7 @@ void MinerTestingSetup::TestBasicMining(
     // Child with higher priority than parent.
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
-    tx.vout[0].nValue = BLOCKSUBSIDY - HIGHFEE;
+    tx.vout[0].nValue = coinbase_value(1) - HIGHFEE;
     TxId txid = tx.GetId();
     AddUnchecked(entry.Fee(HIGHFEE).Time(GetTime()).FromTx(tx));
     tx.vin[0].prevout = COutPoint(txid, 0);
@@ -492,6 +495,7 @@ void MinerTestingSetup::TestBasicMining(
 
     // Relative time locked.
     tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
+    tx.vout[0].nValue = coinbase_value(1) - HIGHFEE;
     // txFirst[1] is the 3rd block.
     tx.vin[0].nSequence =
         CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG |
@@ -538,6 +542,7 @@ void MinerTestingSetup::TestBasicMining(
 
     // Absolute height locked.
     tx.vin[0].prevout = COutPoint(txFirst[2]->GetId(), 0);
+    tx.vout[0].nValue = coinbase_value(2) - HIGHFEE;
     tx.vin[0].nSequence = CTxIn::SEQUENCE_FINAL - 1;
     prevheights[0] = baseheight + 3;
     tx.nLockTime = m_node.chainman->ActiveHeight() + 1;
@@ -569,6 +574,7 @@ void MinerTestingSetup::TestBasicMining(
 
     // Absolute time locked.
     tx.vin[0].prevout = COutPoint(txFirst[3]->GetId(), 0);
+    tx.vout[0].nValue = coinbase_value(3) - HIGHFEE;
     tx.nLockTime = m_node.chainman->ActiveTip()->GetMedianTimePast();
     prevheights.resize(1);
     prevheights[0] = baseheight + 4;
@@ -1162,13 +1168,13 @@ BOOST_FIXTURE_TEST_CASE(finalized_template_after_deferred_remove_readd_matches_o
         tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
         while (::GetSerializeSize(tx) < MIN_TX_SIZE) tx.vout[0].scriptPubKey << OP_NOP;
         txs.push_back(MakeTransactionRef(tx));
-        pool.addUnchecked(helper.Fee(1000 * SATOSHI).FromTx(txs.back()));
+        pool.addUnchecked(helper.Fee(10'000 * SATOSHI).FromTx(txs.back()));
     }
     (void)pool.GetMerklixOverlay();
     {
         CTxMemPool::ScopedSnapshotDefer defer(pool);
         pool.removeRecursive(*txs[0], MemPoolRemovalReason::MANUAL);
-        pool.addUnchecked(helper.Fee(1000 * SATOSHI).FromTx(txs[0]));
+        pool.addUnchecked(helper.Fee(10'000 * SATOSHI).FromTx(txs[0]));
     }
     for (size_t i = 0; i < 2; ++i) {
         std::vector<TxId> finalized;

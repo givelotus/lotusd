@@ -132,7 +132,6 @@ public:
     virtual int64_t CalcMaxFee(size_t tx_size) const = 0;
     virtual std::optional<FeeRateInfo> MempoolFeeRate(const TxId &) const = 0;
     virtual int64_t EstimateFeeRateSatsPerKb() const = 0;
-    virtual int64_t MinRelayFeeRateSatsPerKb() const = 0;
     /**
      * The rate the node's mempool asks: a transaction of cost C_tx with n
      * token outputs that spends m coins owes

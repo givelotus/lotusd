@@ -2924,7 +2924,7 @@ BOOST_AUTO_TEST_CASE(undo_bound_counts_inputs) {
     BOOST_CHECK_EQUAL(min_input, 41U);
     const uint64_t coin{9 + lotus::v2::MAX_COIN_BYTES};
     // The bound allows the larger of the two monetary records.
-    const uint64_t fixed{32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9};
+    const uint64_t fixed{32 + lotus::v2::MONETARY_RECORD_BYTES + 9};
     BOOST_CHECK_EQUAL(MaxBlockUndoReplyBytes(min_input * 1000),
                       fixed + 1000 * coin);
 }
@@ -3000,7 +3000,7 @@ BOOST_AUTO_TEST_CASE(fast_sync_grants_follow_the_commitment) {
     // A 1 MB block spends at most 1e6 / 41 coins (the smallest input).
     const uint256 id{uint256S("0x0e")};
     const uint64_t size{1'000'000};
-    const uint64_t undo{32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9 +
+    const uint64_t undo{32 + lotus::v2::MONETARY_RECORD_BYTES + 9 +
                         (size / 41) * coin};
     replies.SetBlockSize(id, size);
     replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(id, 32));
@@ -3428,7 +3428,7 @@ BOOST_AUTO_TEST_CASE(reply_bounds_match_the_encoders) {
     BOOST_CHECK_EQUAL(out.size(), 32U + undo.parent_monetary_state.size() + 1);
     // The bound allows the larger of the two monetary records.
     BOOST_CHECK_EQUAL(MaxBlockUndoReplyBytesForCoins(0),
-                      32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9);
+                      32 + lotus::v2::MONETARY_RECORD_BYTES + 9);
 }
 
 // Final pass F5: a transport's in-transit count follows the messages the
