@@ -3,8 +3,6 @@
 #ifndef LOTUS_V2_FAST_SYNC_H
 #define LOTUS_V2_FAST_SYNC_H
 
-#include "block_transition.h"
-#include "disk_state.h"
 #include "header.h"
 #include "monetary.h"
 #include "sparse_state.h"
@@ -160,16 +158,6 @@ bool AssembleAndVerifyFastSyncPivot(
     const std::vector<UtxoShardMessage> &shards, UtxoSet &out_utxo,
     MonetaryState &out_monetary, std::string &error);
 
-// DiskStateStore helpers for exporting and importing fast-sync pivot state.
-bool ExportDiskUtxoRoots(const DiskStateStore &store, const ChainId &chain_id,
-                         UtxoRootsMessage &out, std::string &error);
-
-bool ImportVerifiedFastSyncPivotToDisk(
-    const Header &pivot_header, const ChainId &chain_id,
-    const std::vector<Header> &history, const UtxoRootsMessage &roots_msg,
-    const std::vector<UtxoShardMessage> &shards, DiskStateStore &store,
-    std::string &error);
-
 // ============================================================================
 // Bijective Reverse Block Peeling (Patch 040 & Hole 12 Defense)
 // ============================================================================
@@ -202,69 +190,6 @@ bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
                             BlockUndoMessage &out,
                             std::string &error,
                             size_t monetary_bytes = FIXED_REFERENCE_MONETARY_BYTES);
-
-// Constructs a canonical BlockUndoMessage for block B_h from its pre-block
-// UtxoSet and parent MonetaryState, partitioning I_h = I_h^prior |_| I_h^intra
-// and omitting intra-block spends from prior_spent_coins (Hole 12 defense).
-bool BuildBlockUndoMessage(const std::vector<uint8_t> &block_wire,
-                           const ChainId &chain_id,
-                           const TxProfile &tx_profile,
-                           const MonetaryState &parent_monetary,
-                           const UtxoSet &pre_block_utxo,
-                           BlockUndoMessage &out,
-                           std::string &error);
-
-// Cryptographically peels block B_h backwards from authenticated post-block
-// state (state_at_h, monetary_at_h) to authenticated parent state at height h - 1:
-// 1. Partitions outputs O_h^net = O_h^all \ I_h^intra and inputs I_h = I_h^prior |_| I_h^intra.
-// 2. Verifies O_h^net exists in state_at_h with identical canonical bytes and I_h^prior is absent.
-// 3. Peels Merklix tree backwards (erase O_h^net, insert I_h^prior) and verifies
-//    StateRoot(chain_id, h - 1, UtxoRoot'_{h-1}, parent_monetary) == parent_header.state_root.
-// 4. Executes full forward transaction, signature, VM script, and P05/P06 monetary
-//    validation of B_h against the peeled parent state via StageCompleteBlock.
-bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
-                      const BlockUndoMessage &undo_msg,
-                      const Header &parent_header,
-                      const std::vector<Header> &history,
-                      const HeaderChainProfile &header_profile,
-                      OrdinaryCandidateProfile ordinary_profile,
-                      const MonetaryProfile &monetary_profile,
-                      const BlockCostProfile &cost_profile,
-                      UtxoSet &state_at_h,
-                      MonetaryState &monetary_at_h,
-                      std::string &error);
-
-// Peels DiskStateStore backwards from height h to height h - 1 after full
-// cryptographic verification via PeelBlockReverse.
-bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
-                          const BlockUndoMessage &undo_msg,
-                          const Header &parent_header,
-                          const std::vector<Header> &history,
-                          const HeaderChainProfile &header_profile,
-                          OrdinaryCandidateProfile ordinary_profile,
-                          const MonetaryProfile &monetary_profile,
-                          const BlockCostProfile &cost_profile,
-                          DiskStateStore &store,
-                          std::string &error);
-
-struct ReversePeelBlockStep {
-    std::vector<uint8_t> block_wire;
-    BlockUndoMessage undo_msg;
-    Header parent_header{};
-    std::vector<Header> history;
-};
-
-// Peels a contiguous window of K blocks [h, h - 1, ..., h - K + 1] backwards in
-// RAM with full cryptographic verification at every intermediate height,
-// cancelling cross-block ephemeral UTXOs in memory and committing the net delta
-// to DiskStateStore in a single batch.
-bool PeelDiskBlockWindowReverse(const std::vector<ReversePeelBlockStep> &steps,
-                                const HeaderChainProfile &header_profile,
-                                OrdinaryCandidateProfile ordinary_profile,
-                                const MonetaryProfile &monetary_profile,
-                                const BlockCostProfile &cost_profile,
-                                DiskStateStore &store,
-                                std::string &error);
 
 } // namespace lotus::v2
 

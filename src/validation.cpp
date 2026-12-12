@@ -48,6 +48,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <lotus_v2/node_profile.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
