@@ -2927,6 +2927,19 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         }
     }
 
+    if (args.IsArgSet("-wallettxversion")) {
+        // Only regtest accepts transactions of more than one version.
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(
+                Untranslated("-wallettxversion applies to regtest only."));
+        }
+        const int64_t v = args.GetIntArg("-wallettxversion", 7);
+        if (v != 2 && v != 7) {
+            return InitError(
+                Untranslated("-wallettxversion must be 2 or 7."));
+        }
+    }
+
     nBytesPerSigCheck =
         args.IsArgSet("-bytespersigcheck")
             ? args.GetIntArg("-bytespersigcheck", nBytesPerSigCheck)
