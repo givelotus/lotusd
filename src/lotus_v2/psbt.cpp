@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see COPYING.
 #include "psbt.h"
 
+#include "multisig.h"
+
 #include <crypto/ripemd160.h>
 #include <crypto/sha256.h>
 
@@ -253,9 +255,38 @@ namespace {
         }
         for (const auto &[slot, request] : parsed.requests) {
             auto args = parsed.arguments.find(slot.witness);
-            if (args == parsed.arguments.end() ||
-                slot.argument >= args->second.size() ||
-                !args->second[slot.argument].empty()) {
+            if (const auto multisig = ParseMultisigProgram(
+                    input.witnesses[slot.witness].script)) {
+                // A multisig witness asks each key of its script: the slot
+                // names the key, not an argument. Which m of them sign is
+                // settled when the PSBT is finalized, so the arguments, a
+                // bitfield and m signatures, are all still empty.
+                if (args == parsed.arguments.end() ||
+                    args->second !=
+                        PsbtArguments(1 + multisig->required)) {
+                    return Fail(error, "PSBT multisig request requires an "
+                                       "empty bitfield and signatures");
+                }
+                if (request.scheme != 0 ||
+                    slot.argument >= multisig->keys.size() ||
+                    !std::equal(request.public_key.begin(),
+                                request.public_key.end(),
+                                multisig->keys[slot.argument].begin(),
+                                multisig->keys[slot.argument].end())) {
+                    return Fail(error, "PSBT multisig request does not name "
+                                       "a key of the script");
+                }
+                // One signature size for the witness, so that it can be
+                // priced before anyone signs.
+                const auto first = parsed.requests.lower_bound(
+                    PsbtSlot{slot.witness, 0});
+                if (first->second.mode != request.mode) {
+                    return Fail(error,
+                                "PSBT multisig requests differ in mode");
+                }
+            } else if (args == parsed.arguments.end() ||
+                       slot.argument >= args->second.size() ||
+                       !args->second[slot.argument].empty()) {
                 return Fail(error,
                             "PSBT request requires an empty argument slot");
             }
