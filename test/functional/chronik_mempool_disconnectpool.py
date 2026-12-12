@@ -16,7 +16,7 @@ from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikMempoolDisconnectPool(BitcoinTestFramework):
@@ -42,7 +42,7 @@ class ChronikMempoolDisconnectPool(BitcoinTestFramework):
             node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE
         )
 
-        coinvalue = 5000000000
+        coinvalue = coin_atoms(node, cointx)
 
         # Create tx1, which will be mined and stay mined during reorg
         tx1 = CTransaction()
