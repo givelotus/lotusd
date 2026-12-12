@@ -5380,9 +5380,7 @@ bool Chainstate::PeelFastSyncBlock(
             prevheights.resize(tx.vin.size());
             for (size_t j = 0; j < tx.vin.size(); ++j) {
                 prevheights[j] =
-                    (tx.vin[j].nFlags == 3 ||
-                     (tx.vin[j].nSequence &
-                      CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG))
+                    InputHasNoRelativeLock(tx, tx.vin[j])
                         ? 0
                         : parent_view.AccessCoin(tx.vin[j].prevout).GetHeight();
             }
@@ -7216,10 +7214,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 inputs_ok = false;
                 break;
             }
-            prevheights[j] =
-                (tx.vin[j].nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG)
-                    ? 0
-                    : txundo.vprevout[j].GetHeight();
+            prevheights[j] = InputHasNoRelativeLock(tx, tx.vin[j])
+                                 ? 0
+                                 : txundo.vprevout[j].GetHeight();
         }
         if (!inputs_ok) {
             break;

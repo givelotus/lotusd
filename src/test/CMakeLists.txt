@@ -278,6 +278,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		rest_tests.cpp
 		walletpwa_tests.cpp
 		rcu_tests.cpp
+		relative_lock_tests.cpp
 		result_tests.cpp
 		reverselock_tests.cpp
 		rpc_tests.cpp
