@@ -19,6 +19,12 @@ from test_framework.address import (
 )
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.currency import XPI_RPC_CURRENCY, RpcCurrency
+from test_framework.fees import (
+    BYTE_COST,
+    SIGNATURE_CHECK_COST,
+    legacy_cost,
+    relay_fee,
+)
 from test_framework.hash import hash160
 from test_framework.key import SECP256K1, SECP256K1_G, SECP256K1_ORDER, ECKey
 from test_framework.messages import (
@@ -43,12 +49,6 @@ from test_framework.script import (
     OP_EQUALVERIFY,
     OP_HASH160,
     CScript,
-)
-from test_framework.fees import (
-    BYTE_COST,
-    SIGNATURE_CHECK_COST,
-    legacy_cost,
-    relay_fee,
 )
 from test_framework.txtools import pad_tx, sign_input
 from test_framework.util import (
