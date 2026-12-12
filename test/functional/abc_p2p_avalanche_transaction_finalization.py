@@ -260,7 +260,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["bytes"], 14600)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs + 4)
         assert_equal(
-            node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000] + 4 * [200])
+            node.getmempoolinfo()["finalized_txs_bytes"],
+            framed(13 * [1000] + 4 * [200]),
         )
 
         # Add another tx to the chain. This tx size is 100 bytes, so it gets
@@ -292,7 +293,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["bytes"], 14700)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs + 4)
         assert_equal(
-            node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000] + 4 * [200])
+            node.getmempoolinfo()["finalized_txs_bytes"],
+            framed(13 * [1000] + 4 * [200]),
         )
 
         # Add a transaction that will not get polled because it doesn't fit
@@ -305,7 +307,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["bytes"], 16700)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], num_txs + 4)
         assert_equal(
-            node.getmempoolinfo()["finalized_txs_bytes"], framed(13 * [1000] + 4 * [200])
+            node.getmempoolinfo()["finalized_txs_bytes"],
+            framed(13 * [1000] + 4 * [200]),
         )
 
         # This tx will not be polled. We can check this by looking at the vote
@@ -358,7 +361,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["bytes"], 4 * 200 + 100 + 2000)
         assert_equal(node.getmempoolinfo()["finalized_txs_size"], 6)
         assert_equal(
-            node.getmempoolinfo()["finalized_txs_bytes"], framed(4 * [200] + [100, 2000])
+            node.getmempoolinfo()["finalized_txs_bytes"],
+            framed(4 * [200] + [100, 2000]),
         )
 
     def test_blockmintxfee(self):
@@ -366,8 +370,15 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "Check the finalization of tx when the fee is below blockmintxfee"
         )
 
-        # Fee rate in XEC/kB
-        blockmintxfee = 20
+        # Fee rate in XEC/kB. It is set well above the fee rate the node asks
+        # for relay (about 607 XEC/kB for a 100 bytes tx), so that every tx
+        # below can enter the mempool while the first 5 are still under
+        # blockmintxfee.
+        blockmintxfee = 2000
+        # The txs left in the mempool by the previous test pay the node's
+        # relay fee, which is below blockmintxfee, so mine them first: they
+        # must not be left behind by the blocks mined under blockmintxfee.
+        self.generate(self.wallet, 1)
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
@@ -566,9 +577,13 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         self.generate(self.wallet, 2)
         self.finalize_tip()
 
-        parent = self.wallet.send_self_transfer(from_node=node)
+        # The previous test filled the mempool and evicted txs, which raised the
+        # mempool minimum fee above the node's default relay fee. Pay a fee rate
+        # (in XEC/kB) above the fee rate of the evicted txs, which set it.
+        feerate = 5000
+        parent = self.wallet.send_self_transfer(from_node=node, fee_rate=feerate)
         child = self.wallet.send_self_transfer(
-            from_node=node, utxo_to_spend=parent["new_utxo"]
+            from_node=node, utxo_to_spend=parent["new_utxo"], fee_rate=feerate
         )
         assert parent["txid"] in node.getrawmempool()
         assert child["txid"] in node.getrawmempool()
