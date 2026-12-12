@@ -142,3 +142,19 @@ Lotus V2:
   `sum_normal_output_sats` and `sum_burned_sats` as decimal strings in atoms,
   in fields 15 to 18; fields 10 to 13, the 64-bit forms, are gone. An
   existing `-coinstatsindex` database is rebuilt with `-reindex`.
+- `gettxout`, `scantxoutset` and `listunspent` report `expiryheight` for a
+  confirmed coin: the height from which the coin is no longer protected by its
+  script. It is read from the node's record of the coin.
+- Chronik reports the same height as `expiry_height` wherever it returns an
+  unspent confirmed coin (`/script/:type/:payload/utxos`, `/branches/utxos`,
+  `/branches/outputs`, `/outputs/:txid/:index` and the explorer output lists),
+  and `GET /status` publishes `coin_lifespan`: the tip height, the target block
+  interval and the minimum and maximum lifespan in blocks. The rent that buys
+  blocks beyond the minimum is `rent_atoms_per_block_q32` of the same reply.
+- Chronik reports an expired spend as such. From a coin's expiry height
+  anyone may spend it with an input that names the coin and carries no
+  witness. The coin's record names the transaction and input that took it and
+  sets `spend.expired`; the taking transaction's input list gives the input
+  the kind `expired_spend` (`flags` 6) with the coin it took; and `TxInput`
+  on the transaction routes sets `expired_spend`. A spend by the coin's own
+  script is reported as before.

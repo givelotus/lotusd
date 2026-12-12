@@ -68,6 +68,9 @@ public:
     int64_t MinRelayFeeRateSatsPerKb() const override;
     std::optional<IndexedFeeRate> GetIndexedFeeRate() const override;
     std::optional<NextBlockSizeLimit> GetNextBlockSizeLimit() const override;
+    std::optional<CoinLifespan> GetCoinLifespan() const override;
+    std::vector<std::optional<uint64_t>>
+    CoinExpiryHeights(std::span<const OutPoint> outpoints) const override;
     std::optional<bool> IsFinalizedPreConsensus(const TxId &) const override;
     void SyncWithIndexer() const override;
 
