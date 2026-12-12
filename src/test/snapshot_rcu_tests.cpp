@@ -146,7 +146,7 @@ BOOST_AUTO_TEST_CASE(snapshot_publisher_concurrent_rcu_stress) {
                 const auto info = publisher.LoadMempoolInfo();
                 if (info.mempool_valid &&
                     (info.mempool_bytes != 3 * info.mempool_size ||
-                     info.total_fee_sats != 1000 * int64_t(info.mempool_size) ||
+                     info.total_fee_sats != 10'000 * int64_t(info.mempool_size) ||
                      info.mempool_loaded != bool(info.mempool_size & 1))) {
                     reader_failed.store(true, std::memory_order_relaxed);
                     break;
@@ -168,7 +168,7 @@ BOOST_AUTO_TEST_CASE(snapshot_publisher_concurrent_rcu_stress) {
         next->mempool_valid = true;
         next->mempool_size = static_cast<size_t>(i % 17);
         next->mempool_bytes = 3 * next->mempool_size;
-        next->total_fee = 1000 * int64_t(next->mempool_size) * SATOSHI;
+        next->total_fee = 10'000 * int64_t(next->mempool_size) * SATOSHI;
         next->mempool_loaded = bool(next->mempool_size & 1);
         next->mining_template.template_valid = true;
         next->mining_template.template_id = publisher.AllocateTemplateId();
@@ -210,7 +210,7 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
 
     CMutableTransaction mempool_mtx = CreateNativeMempoolTransaction(
         m_coinbase_txns[0], 0,
-        m_coinbase_txns[0]->vout[0].nValue - 1000 * SATOSHI);
+        m_coinbase_txns[0]->vout[0].nValue - 10'000 * SATOSHI);
     const std::string mempool_txid = mempool_mtx.GetId().GetHex();
     const std::string confirmed_txid = m_coinbase_txns[1]->GetId().GetHex();
     const std::string spent_cb_txid = m_coinbase_txns[0]->GetId().GetHex();
@@ -445,7 +445,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     // Add 1 valid transaction to the mempool and refresh snapshot.
     CMutableTransaction mempool_mtx = CreateNativeMempoolTransaction(
         m_coinbase_txns[0], 0,
-        m_coinbase_txns[0]->vout[0].nValue - 1000 * SATOSHI);
+        m_coinbase_txns[0]->vout[0].nValue - 10'000 * SATOSHI);
     {
         LOCK2(::cs_main, m_node.mempool->cs);
         node::PublishMempoolSnapshot(*m_node.mempool);
@@ -647,7 +647,7 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
     const lotus::v2::Hash v2_op_true_leaf = lotus::v2::BranchLeaf(v2_op_true_script);
     const Amount cb_val = m_coinbase_txns[0]->vout[0].nValue;
     const CMutableTransaction funding_mtx = CreateNativeMempoolTransaction(
-        m_coinbase_txns[0], 0, cb_val - 2000 * SATOSHI);
+        m_coinbase_txns[0], 0, cb_val - 20'000 * SATOSHI);
     const CTransactionRef funding_tx = MakeTransactionRef(funding_mtx);
     const CBlock funding_block = MineNativeBlock();
     BOOST_REQUIRE_EQUAL(funding_block.vtx.size(), 2U);
@@ -677,7 +677,7 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
 
     // Create a pure version=7 parent transaction and child transaction spending the parent.
     CMutableTransaction parent_mtx =
-        make_v7_tx(COutPoint(funding_tx->GetId(), 0), cb_val - 4000 * SATOSHI);
+        make_v7_tx(COutPoint(funding_tx->GetId(), 0), cb_val - 40'000 * SATOSHI);
     CTransactionRef parent_tx = MakeTransactionRef(parent_mtx);
 
     CMutableTransaction child_mtx =
@@ -876,7 +876,7 @@ BOOST_AUTO_TEST_CASE(
     CTransactionRef prev_tx = m_coinbase_txns[0];
     Amount cur_val = prev_tx->vout[0].nValue;
     for (size_t i = 0; i < kNumTxs; ++i) {
-        cur_val -= 2000 * SATOSHI;
+        cur_val -= 20'000 * SATOSHI;
         CMutableTransaction mtx = CreateNativeMempoolTransaction(prev_tx, 0, cur_val);
         prev_tx = MakeTransactionRef(mtx);
         block_txs.push_back(prev_tx);
@@ -923,7 +923,7 @@ BOOST_AUTO_TEST_CASE(
     // 2. Prioritising and then clearing prioritisation on a transaction MUST
     // publish a snapshot when a delta actually existed.
     m_node.mempool->PrioritiseTransaction(block_txs[0]->GetId(),
-                                          1000 * SATOSHI);
+                                          10'000 * SATOSHI);
     {
         LOCK(m_node.mempool->cs);
         const auto snap_before = publisher.Load();
@@ -966,7 +966,7 @@ BOOST_AUTO_TEST_CASE(
         CTransactionRef chain_prev = m_coinbase_txns[0];
         Amount chain_val = chain_prev->vout[0].nValue;
         for (size_t i = 0; i < 24; ++i) {
-            chain_val -= 2000 * SATOSHI;
+            chain_val -= 20'000 * SATOSHI;
             CMutableTransaction mtx = CreateNativeMempoolTransaction(chain_prev, 0, chain_val);
             chain_prev = MakeTransactionRef(mtx);
             chain_txs.push_back(chain_prev);
@@ -1032,7 +1032,7 @@ BOOST_AUTO_TEST_CASE(lazy_native_snapshot_pins_old_generation_after_live_pool_cl
     CTransactionRef previous = m_coinbase_txns[0];
     for (size_t i = 0; i < 65; ++i) {
         auto tx = CreateNativeMempoolTransaction(previous, 0,
-            previous->vout[0].nValue - 2000 * SATOSHI);
+            previous->vout[0].nValue - 20'000 * SATOSHI);
         previous = MakeTransactionRef(tx);
     }
     const auto old = node::GetGlobalSnapshotPublisher().Load();
