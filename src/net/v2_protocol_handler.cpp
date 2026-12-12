@@ -1884,8 +1884,6 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
     return false;
 }
 
-}
-
 void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
     NodeId peer_id, std::optional<ShardKey> failed_shard) {
     AssertLockHeld(m_mutex);
