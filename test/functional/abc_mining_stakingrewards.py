@@ -114,9 +114,7 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
             its percentage of that, rounded down to a whole atom."""
             state = node.getblockmonetarystate(tmpl["previousblockhash"])
             assert_equal(tmpl["coinbasevalue"], int(state["next_subsidy"]))
-            return (
-                tmpl["coinbasevalue"] * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100
-            )
+            return tmpl["coinbasevalue"] * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100
 
         tiphash = node.getbestblockhash()
 
