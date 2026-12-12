@@ -8,6 +8,8 @@ Every job pays the most recent shares, as many recipients as fit. Its blocks
 are valid, and as shares come in the payments go round the workers.
 """
 
+import time
+
 from mining_pool_native_payouts import native_identity
 from test_framework.messages import CBlockHeader, CTransaction, FromHex
 from test_framework.test_framework import BitcoinTestFramework
@@ -41,9 +43,20 @@ class MiningPoolRecentSharesTest(BitcoinTestFramework):
             ["-miningpool=0"],
         ]
 
+    def let_time_pass(self):
+        """Move the nodes' clocks a minute on. The pool raises a worker's
+        share difficulty, and so the weight of its next share, when its
+        shares come faster than the pool's target spacing. With a minute
+        between a worker's shares every share keeps the starting weight,
+        whatever the speed of the machine running the test."""
+        self.mocktime += 60
+        for node in self.nodes:
+            node.setmocktime(self.mocktime)
+
     def submit_shares(self, workers):
         """Each worker submits a share that is not a block."""
         node = self.nodes[0]
+        self.let_time_pass()
         for worker in workers:
             job = node.getminingjob(worker)
             result = node.submitminingshare(
@@ -74,6 +87,7 @@ class MiningPoolRecentSharesTest(BitcoinTestFramework):
         """The pool finds a block on a job of `worker`, and the other node
         takes it. Returns what its coinbase paid, by worker."""
         node = self.nodes[0]
+        self.let_time_pass()
         job = node.getminingjob(worker)
         paid = self.payments(job)
         # What the pool tells each worker is what the block pays it. (With
@@ -97,6 +111,7 @@ class MiningPoolRecentSharesTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
+        self.mocktime = int(time.time())
 
         self.log.info("Before any share a job pays the worker asking for it")
         assert "in_payout_window" not in node.getpoolworker(self.workers[0])
