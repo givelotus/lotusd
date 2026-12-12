@@ -1674,6 +1674,8 @@ const HeldEntry *CTxMemPool::Hold(CTransactionRef tx, Amount fee,
     std::sort(parents.begin(), parents.end());
     parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
     for (const CTxIn &in : tx->vin) {
+        // A mint input spends no output.
+        if (in.nFlags == 3) continue;
         m_held_next[in.prevout].push_back(key);
     }
     for (const PoolKey &parent : parents) {
@@ -1695,6 +1697,8 @@ std::optional<HeldEntry> CTxMemPool::EvictHeld(const PoolKey &key) {
     HeldEntry entry{std::move(it->second)};
     m_held.erase(it);
     for (const CTxIn &in : entry.tx->vin) {
+        // A mint input spends no output.
+        if (in.nFlags == 3) continue;
         auto spenders{m_held_next.find(in.prevout)};
         if (spenders == m_held_next.end()) continue;
         auto &keys{spenders->second};
@@ -1813,6 +1817,8 @@ bool CTxMemPool::HeldConsistent() const {
     for (const auto &[key, entry] : m_held) {
         if (!(PoolKey::Of(*entry.tx) == key)) return false;
         for (const CTxIn &in : entry.tx->vin) {
+            // A mint input spends no output.
+            if (in.nFlags == 3) continue;
             const auto spenders{HeldSpendersOf(in.prevout)};
             if (std::count(spenders.begin(), spenders.end(), key) != 1) return false;
             ++spends;
