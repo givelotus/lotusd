@@ -231,9 +231,7 @@ class PrioritiseTransactionTest(BitcoinTestFramework):
 
         self.txouts = gen_return_txouts()
         # What the node asks of a 1,000-byte transaction that spends one coin.
-        self.relayfee = (
-            Decimal(relay_fee(self.nodes[0], legacy_cost(1000))) / XEC
-        )
+        self.relayfee = Decimal(relay_fee(self.nodes[0], legacy_cost(1000))) / XEC
 
         utxo_count = 90
         utxos = self.wallet.send_self_transfer_multi(

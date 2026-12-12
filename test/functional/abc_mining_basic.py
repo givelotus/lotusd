@@ -7,11 +7,11 @@ Tests for Bitcoin ABC mining RPCs
 
 from test_framework.address import SCRIPT_UNSPENDABLE_HEX
 from test_framework.avatools import get_ava_p2p_interface
+from test_framework.blocktools import regtest_subsidy
 from test_framework.cdefs import (
     BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO,
     DEFAULT_MAX_BLOCK_SIZE,
 )
-from test_framework.blocktools import regtest_subsidy
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal

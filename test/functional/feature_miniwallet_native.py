@@ -63,7 +63,9 @@ class NativeMiniWalletTest(BitcoinTestFramework):
         # with the wallet's margin. The node accepts the transaction.
         assert_equal(
             currency.to_atoms(transfer["fee"]),
-            wallet.default_fee(len(transfer["tx"].serialize()), len(transfer["tx"].vin)),
+            wallet.default_fee(
+                len(transfer["tx"].serialize()), len(transfer["tx"].vin)
+            ),
         )
         assert node.testmempoolaccept([transfer["hex"]])[0]["allowed"]
         wallet.sendrawtransaction(from_node=node, tx_hex=transfer["hex"])

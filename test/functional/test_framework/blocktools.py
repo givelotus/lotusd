@@ -6,6 +6,7 @@
 import struct
 import time
 import unittest
+from decimal import Decimal
 from typing import Optional, Union
 
 from .currency import RpcCurrency, default_rpc_currency
@@ -86,6 +87,7 @@ def regtest_subsidy_amount(first: int, last: Optional[int] = None) -> Decimal:
     one block) issue together, in the unit the test states RPC amounts in."""
     atoms = sum(regtest_subsidy(h) for h in range(first, (last or first) + 1))
     return default_rpc_currency().from_atoms(atoms)
+
 
 MIN_BLOCKS_TO_KEEP = 288
 

@@ -136,7 +136,9 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
             reward = coinbase_value(node0, blockhash)
             if h > height - COINBASE_MATURITY:
                 reward = 0
-            total += reward - decimal.Decimal(node0.getblockstats(blockhash)["totalfee"])
+            total += reward - decimal.Decimal(
+                node0.getblockstats(blockhash)["totalfee"]
+            )
         assert bal1 == 0
         assert bal2 == self.moved
         assert bal0 + bal1 + bal2 == total

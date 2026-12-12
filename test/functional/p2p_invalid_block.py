@@ -75,9 +75,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         # Each spend pays the fee a small transaction owes in a quiet block.
         fee = quiet_block_fee(legacy_cost(100))
         coin = block1.vtx[0].vout[0].nValue
-        tx1 = create_tx_with_script(
-            block1.vtx[0], 0, script_sig=b"", amount=coin - fee
-        )
+        tx1 = create_tx_with_script(block1.vtx[0], 0, script_sig=b"", amount=coin - fee)
         tx2 = create_tx_with_script(
             tx1, 0, script_sig=bytes([OP_TRUE]), amount=coin - 2 * fee
         )
