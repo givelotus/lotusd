@@ -8,7 +8,6 @@
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <feerate.h>
-#include <flatfile.h>
 #include <lotus_v2/block_size_limit.h>
 #include <lotus_v2/header.h>
 #include <primitives/block.h>
@@ -30,7 +29,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 class ChainstateManager;
@@ -56,8 +54,6 @@ struct MempoolEntrySnapshot {
     std::vector<TxId> depends;
     std::vector<TxId> spentby;
     bool unbroadcast{false};
-};
-
 };
 
 // Use 1024-slot chunks rather than the transaction allocator's larger default.
