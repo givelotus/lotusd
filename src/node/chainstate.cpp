@@ -120,11 +120,21 @@ static ChainstateLoadResult CompleteChainstateInitialization(
             .Field(BCLog::LogField::ChainstateDescription,
                    chainstate->ToString());
 
-        chainstate->InitCoinsDB(
-            /* cache_size_bytes */ chainman.m_total_coinsdb_cache *
-                init_cache_fraction,
-            /* in_memory */ options.coins_db_in_memory,
-            /* should_wipe */ options.wipe_chainstate_db);
+        try {
+            chainstate->InitCoinsDB(
+                /* cache_size_bytes */ chainman.m_total_coinsdb_cache *
+                    init_cache_fraction,
+                /* in_memory */ options.coins_db_in_memory,
+                /* should_wipe */ options.wipe_chainstate_db);
+        } catch (const V2StateCacheError &failure) {
+            return {ChainstateLoadStatus::FAILURE,
+                    Untranslated(strprintf(
+                        "The UTXO tree store cannot be used: %s. Restart with "
+                        "-reindex to rebuild the chain state from the blocks "
+                        "on disk, or remove the data directory and "
+                        "synchronise again.",
+                        failure.what()))};
+        }
 
         if (options.coins_error_cb) {
             chainstate->CoinsErrorCatcher().AddReadErrCallback(
@@ -162,6 +172,11 @@ static ChainstateLoadResult CompleteChainstateInitialization(
                         _("Error initializing block database")};
             }
             assert(chainstate->m_chain.Tip() != nullptr);
+            std::string state_error;
+            if (!chainstate->LoadNativeBlockStates(state_error)) {
+                return {ChainstateLoadStatus::FAILURE,
+                        Untranslated(state_error)};
+            }
         }
     }
 
