@@ -27,6 +27,49 @@
 
 #include <univalue.h>
 
+/**
+ * Sign every slot of `psbt` this wallet holds the key of. Returns how many
+ * it signed. Throws JSONRPCError when the wallet is locked, has no key store
+ * or the signer refuses.
+ */
+static size_t SignNativePsbtWithWallet(const CWallet &wallet,
+                                       lotus::v2::NativePsbt &psbt,
+                                       const lotus::v2::NativePsbtContext &context) {
+    using namespace lotus::v2;
+    EnsureWalletIsUnlocked(&wallet);
+    LOCK(wallet.cs_wallet);
+    auto manager = wallet.GetLegacyScriptPubKeyMan();
+    if (!manager) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "native PSBT key lookup currently requires a "
+                           "legacy key-store wallet");
+    }
+    NativePsbtKeyLookup keys = [manager](std::span<const uint8_t> xonly,
+                                         std::array<uint8_t, 32> &secret) {
+        // Try both SEC parities. The x-only policy and BIP340 helper
+        // verify the key relation and apply scalar normalization.
+        for (uint8_t parity : {2, 3}) {
+            std::vector<uint8_t> encoded{parity};
+            encoded.insert(encoded.end(), xonly.begin(), xonly.end());
+            const CPubKey public_key(encoded);
+            CKey key;
+            if (manager->GetKey(public_key.GetID(), key)) {
+                std::copy(key.begin(), key.end(), secret.begin());
+                return true;
+            }
+        }
+        return false;
+    };
+    std::array<uint8_t, 32> aux;
+    GetStrongRandBytes(aux);
+    size_t slots = 0;
+    std::string error;
+    if (!SignNativePsbt(psbt, context, keys, aux, slots, error)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    }
+    return slots;
+}
+
 UniValue WalletProcessNativePsbtRPC(const JSONRPCRequest &request,
                                     const CWallet &wallet) {
     using namespace lotus::v2;
@@ -82,35 +125,7 @@ UniValue WalletProcessNativePsbtRPC(const JSONRPCRequest &request,
     size_t slots = 0;
     if (!sign && request.params[2].isNull()) context.allow_partial_modes = true;
     if (sign) {
-        EnsureWalletIsUnlocked(&wallet);
-        LOCK(wallet.cs_wallet);
-        auto manager = wallet.GetLegacyScriptPubKeyMan();
-        if (!manager) {
-            throw JSONRPCError(RPC_WALLET_ERROR,
-                               "native PSBT key lookup currently requires a "
-                               "legacy key-store wallet");
-        }
-        NativePsbtKeyLookup keys = [manager](std::span<const uint8_t> xonly,
-                                             std::array<uint8_t, 32> &secret) {
-            // Try both SEC parities. The x-only policy and BIP340 helper
-            // verify the key relation and apply scalar normalization.
-            for (uint8_t parity : {2, 3}) {
-                std::vector<uint8_t> encoded{parity};
-                encoded.insert(encoded.end(), xonly.begin(), xonly.end());
-                const CPubKey public_key(encoded);
-                CKey key;
-                if (manager->GetKey(public_key.GetID(), key)) {
-                    std::copy(key.begin(), key.end(), secret.begin());
-                    return true;
-                }
-            }
-            return false;
-        };
-        std::array<uint8_t, 32> aux;
-        GetStrongRandBytes(aux);
-        if (!SignNativePsbt(psbt, context, keys, aux, slots, error)) {
-            throw JSONRPCError(RPC_WALLET_ERROR, error);
-        }
+        slots = SignNativePsbtWithWallet(wallet, psbt, context);
     }
     Transaction extracted;
     // Check completeness even when cleanup/final marker insertion is not
@@ -189,17 +204,35 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
     }
     return required;
 }
-} // namespace
+// A funded, unsigned native payment.
+struct FundedNativePayment {
+    NativePsbt psbt;
+    NativePsbtContext context;
+    uint64_t fee{0};
+    //! Index of the change output, or -1.
+    int change_position{-1};
+    //! What each recipient receives, in request order, after any fee taken
+    //! from it.
+    std::vector<uint64_t> recipient_atoms;
+};
 
-UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
-                                         CWallet &wallet) {
-    using namespace lotus::v2;
+/**
+ * The one builder of the wallet's version 7 payments: pay each address its
+ * amount from confirmed native key-hash coins this wallet owns, at the fee
+ * the node asks of the signed transaction, with native change. `subtract`
+ * holds the indices of the payments the fee is taken from. Signs nothing and
+ * reserves nothing. Throws JSONRPCError.
+ */
+FundedNativePayment
+FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
+                  const std::vector<std::pair<std::string, Amount>> &payments,
+                  const std::set<size_t> &subtract) {
     auto *node = wallet.chain().context();
     if (!node) {
         throw JSONRPCError(RPC_WALLET_ERROR,
                            "native funding requires an in-process node chain");
     }
-    if (!request.params[0].isArray() || request.params[0].empty()) {
+    if (payments.empty()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
                            "native outputs must be a nonempty array");
     }
@@ -218,24 +251,19 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
                            "native funding requires a legacy key-store wallet with private keys");
     }
 
+    using namespace lotus::v2;
     Transaction tx;
     uint64_t total = 0;
     const uint64_t max_money = MAX_MONEY / SATOSHI;
     const uint64_t dust = context.profile.dust_limit;
     std::set<lotus::v2::Hash> destinations;
-    for (const auto &entry : request.params[0].get_array().getValues()) {
-        if (!entry.isObject() || entry.size() != 1) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER,
-                               "each native output must contain one address and amount");
-        }
-        const auto &address = entry.getKeys().front();
+    for (const auto &[address, amount] : payments) {
         const auto dest = DecodeDestination(address, wallet.GetChainParams());
         const auto *native = std::get_if<NativeDestination>(&dest);
         if (!native) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
                                "native funding requires a native address on this network");
         }
-        const Amount amount = AmountFromValue(entry[address]);
         const auto atoms = static_cast<uint64_t>(amount / SATOSHI);
         if (amount <= Amount::zero() || atoms < dust ||
             atoms > max_money - total) {
@@ -253,15 +281,10 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
         throw JSONRPCError(RPC_INVALID_PARAMETER, "too many native outputs");
     }
 
-    std::set<size_t> subtract;
-    if (!request.params[1].isNull()) {
-        for (const auto &entry : request.params[1].get_array().getValues()) {
-            const auto index = entry.getInt<int64_t>();
-            if (index < 0 || uint64_t(index) >= tx.outputs.size() ||
-                !subtract.insert(index).second) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                   "invalid subtractFeeFromOutputs index");
-            }
+    for (const size_t index : subtract) {
+        if (index >= tx.outputs.size()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "invalid subtractFeeFromOutputs index");
         }
     }
     const auto recipients = tx.outputs;
@@ -435,14 +458,94 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
         throw JSONRPCError(RPC_WALLET_ERROR,
                            error.empty() ? "native funding review mismatch" : error);
     }
-    UniValue result(UniValue::VOBJ);
-    result.pushKV("psbt", rpc::EncodeNativePsbtBase64(psbt));
-    result.pushKV("fee", int64_t(fee) * SATOSHI);
-    result.pushKV("changepos", change ? int(tx.outputs.size() - 1) : -1);
-    UniValue recipient_amounts(UniValue::VARR);
+    FundedNativePayment result;
+    result.psbt = std::move(psbt);
+    result.context = context;
+    result.fee = fee;
+    result.change_position = change ? int(tx.outputs.size() - 1) : -1;
     for (size_t i = 0; i < recipients.size(); ++i) {
-        recipient_amounts.push_back(UniValue(int64_t(tx.outputs[i].value) * SATOSHI));
+        result.recipient_atoms.push_back(tx.outputs[i].value);
+    }
+    return result;
+}
+} // namespace
+
+UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
+                                         CWallet &wallet) {
+    if (!request.params[0].isArray() || request.params[0].empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "native outputs must be a nonempty array");
+    }
+    std::vector<std::pair<std::string, Amount>> payments;
+    for (const auto &entry : request.params[0].get_array().getValues()) {
+        if (!entry.isObject() || entry.size() != 1) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "each native output must contain one address and amount");
+        }
+        const auto &address = entry.getKeys().front();
+        payments.emplace_back(address, AmountFromValue(entry[address]));
+    }
+    std::set<size_t> subtract;
+    if (!request.params[1].isNull()) {
+        for (const auto &entry : request.params[1].get_array().getValues()) {
+            const auto index = entry.getInt<int64_t>();
+            if (index < 0 || !subtract.insert(size_t(index)).second) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "invalid subtractFeeFromOutputs index");
+            }
+        }
+    }
+    const FundedNativePayment funded =
+        FundNativePayment(request, wallet, payments, subtract);
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("psbt", rpc::EncodeNativePsbtBase64(funded.psbt));
+    result.pushKV("fee", int64_t(funded.fee) * SATOSHI);
+    result.pushKV("changepos", funded.change_position);
+    UniValue recipient_amounts(UniValue::VARR);
+    for (const uint64_t atoms : funded.recipient_atoms) {
+        recipient_amounts.push_back(UniValue(int64_t(atoms) * SATOSHI));
     }
     result.pushKV("recipient_amounts", std::move(recipient_amounts));
     return result;
+}
+
+CTransactionRef
+SendNativePayment(const JSONRPCRequest &request, CWallet &wallet,
+                  const std::vector<std::pair<std::string, Amount>> &payments,
+                  const std::set<size_t> &subtract, mapValue_t map_value) {
+    using namespace lotus::v2;
+    // A version 7 output is a native output. An address of the inherited
+    // form names a script that no version 7 transaction can carry.
+    for (const auto &[address, amount] : payments) {
+        const CTxDestination dest =
+            DecodeDestination(address, wallet.GetChainParams());
+        if (!IsValidDestination(dest)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                               "Invalid address: " + address);
+        }
+        if (!std::holds_alternative<NativeDestination>(dest)) {
+            throw JSONRPCError(
+                RPC_INVALID_ADDRESS_OR_KEY,
+                address + " is an address of the inherited form. "
+                          "Transactions pay native addresses only.");
+        }
+    }
+    FundedNativePayment funded =
+        FundNativePayment(request, wallet, payments, subtract);
+    SignNativePsbtWithWallet(wallet, funded.psbt, funded.context);
+    Transaction signed_tx;
+    std::string error;
+    if (!FinalizeNativePsbt(funded.psbt, funded.context, signed_tx, error)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    }
+    const CTransactionRef tx{
+        MakeTransactionRef(CMutableTransaction::FromV2Transaction(signed_tx))};
+    const auto committed = WITH_LOCK(
+        wallet.cs_wallet,
+        return wallet.CommitTransaction(tx, std::move(map_value), {}));
+    if (!committed) {
+        throw JSONRPCError(RPC_TRANSACTION_REJECTED,
+                           util::ErrorString(committed).original);
+    }
+    return tx;
 }
