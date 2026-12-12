@@ -23,13 +23,20 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 SATOSHI = Decimal("0.01")
+# Smallest output the tests fund with, in atoms.
+DUST = 10000
 
 
 class WalletStandardnessTest(BitcoinTestFramework):
     legacy_xec_amounts = True
     setup_clean_chain = True
     num_nodes = 2
-    extra_args = [["-acceptnonstdtxn=0"], ["-acceptnonstdtxn=1"]]
+    # The standard node counts an output as dust below about 9,600 atoms for a
+    # P2PK output, so that a dust coin can still pay the fee to spend it.
+    extra_args = [
+        ["-acceptnonstdtxn=0", "-dustrelayfee=500"],
+        ["-acceptnonstdtxn=1"],
+    ]
 
     requires = {"wallet"}
 
@@ -45,8 +52,8 @@ class WalletStandardnessTest(BitcoinTestFramework):
             scriptPubKey,
             is_standard,
             expected_in_std_wallet,
-            amount=10000,
-            spendfee=500,
+            amount=100000,
+            spendfee=20000,
             nonstd_error="scriptpubkey",
             sign_error=None,
         ):
@@ -61,14 +68,14 @@ class WalletStandardnessTest(BitcoinTestFramework):
 
             # get nonstandard node to fund the script
             tx = CTransaction()
-            tx.vout.append(CTxOut(max(amount, 10000), scriptPubKey))
+            tx.vout.append(CTxOut(max(amount, DUST), scriptPubKey))
             rawtx = nonstd_node.fundrawtransaction(
                 ToHex(tx), {"lockUnspents": True, "changePosition": 1}
             )["hex"]
             # fundrawtransaction doesn't like to fund dust outputs, so we
             # have to manually override the amount.
             FromHex(tx, rawtx)
-            tx.vout[0].nValue = min(amount, 10000)
+            tx.vout[0].nValue = amount
             rawtx = nonstd_node.signrawtransactionwithwallet(ToHex(tx))["hex"]
 
             # ensure signing process did not disturb scriptPubKey
@@ -110,7 +117,7 @@ class WalletStandardnessTest(BitcoinTestFramework):
 
             # try spending the funds using the wallet.
             outamount = (amount - spendfee) * SATOSHI
-            if outamount < 546 * SATOSHI:
+            if outamount < DUST * SATOSHI:
                 # If the final amount would be too small, then just donate
                 # to miner fees.
                 outputs = [{"data": b"to miner, with love".hex()}]
@@ -229,7 +236,12 @@ class WalletStandardnessTest(BitcoinTestFramework):
 
         # Dust also is nonstandard to fund but standard to spend.
         fund_and_test_wallet(
-            CScript([pubkey, OP_CHECKSIG]), False, True, amount=200, nonstd_error="dust"
+            CScript([pubkey, OP_CHECKSIG]),
+            False,
+            True,
+            amount=9000,
+            spendfee=9000,
+            nonstd_error="dust",
         )
 
         # and we end with an empty wallet
