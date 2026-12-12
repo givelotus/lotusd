@@ -127,16 +127,15 @@ def lotus_v2_tagged_hash(tag, payload):
     return _blake3_single_chunk(tag.encode("ascii") + b"\x00" + payload)
 
 
-def calc_hdr_hash(blk_hdr):
+def calc_hdr_hash(blk_hdr, chain_id):
     if len(blk_hdr) == 134:
-        chain_id = b"\x00" * 32
         body_hash = lotus_v2_tagged_hash(
-            "Lotus/v2/header/body", chain_id + blk_hdr[50:134]
+            "Lotus/header/body", chain_id + blk_hdr[50:134]
         )
         work_hash = lotus_v2_tagged_hash(
-            "Lotus/v2/header/work", blk_hdr[32:50] + body_hash
+            "Lotus/header/work", blk_hdr[32:50] + body_hash
         )
-        return lotus_v2_tagged_hash("Lotus/v2/blockid", blk_hdr[0:32] + work_hash)
+        return lotus_v2_tagged_hash("Lotus/blockid", blk_hdr[0:32] + work_hash)
 
     hash1 = hashlib.sha256()
     hash1.update(blk_hdr)
@@ -149,8 +148,8 @@ def calc_hdr_hash(blk_hdr):
     return hash2_o
 
 
-def calc_hash_str(blk_hdr):
-    blockhash = calc_hdr_hash(blk_hdr)
+def calc_hash_str(blk_hdr, chain_id):
+    blockhash = calc_hdr_hash(blk_hdr, chain_id)
     blockhash = bufreverse(blockhash)
     blockhash = wordreverse(blockhash)
     hash_str = blockhash.hex()
@@ -330,7 +329,7 @@ class BlockDataCopier:
             blk_hdr = self.inF.read(134)
             inExtent = BlockExtent(self.inFn, self.inF.tell(), inhdr, blk_hdr, inLen)
 
-            self.hash_str = calc_hash_str(blk_hdr)
+            self.hash_str = calc_hash_str(blk_hdr, self.settings["chainid"])
             if self.hash_str not in blkmap:
                 # Because blocks can be written to files out-of-order as of 0.10, the script
                 # may encounter blocks it doesn't know about. Treat as debug
@@ -416,6 +415,14 @@ if __name__ == "__main__":
     settings["split_timestamp"] = int(settings["split_timestamp"])
     settings["file_timestamp"] = int(settings["file_timestamp"])
     settings["netmagic"] = unhexlify(settings["netmagic"].encode("utf-8"))
+    # A block id commits to its network's chain id, so there is no default.
+    if "chainid" not in settings:
+        print("Missing chainid setting (the network's chain id, 64 hex digits)")
+        sys.exit(1)
+    settings["chainid"] = unhexlify(settings["chainid"].encode("utf-8"))
+    if len(settings["chainid"]) != 32:
+        print("The chainid setting must be 32 bytes (64 hex digits)")
+        sys.exit(1)
     settings["out_of_order_cache_sz"] = int(settings["out_of_order_cache_sz"])
     settings["debug_output"] = settings["debug_output"].lower()
 

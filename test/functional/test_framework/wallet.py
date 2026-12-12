@@ -22,6 +22,7 @@ from test_framework.currency import XPI_RPC_CURRENCY, RpcCurrency
 from test_framework.hash import hash160
 from test_framework.key import SECP256K1, SECP256K1_G, SECP256K1_ORDER, ECKey
 from test_framework.messages import (
+    V2_REGTEST_CHAIN_ID,
     COutPoint,
     CTransaction,
     CTxIn,
@@ -612,7 +613,7 @@ class NativeMiniWallet:
             )
         output_root = lotus_v2_indexed_tree_root(
             [
-                lotus_v2_tagged_hash("Lotus/v2/output", ser_string(out.scriptPubKey))
+                lotus_v2_tagged_hash("Lotus/output", ser_string(out.scriptPubKey))
                 for out in tx.vout
             ]
         )
@@ -648,11 +649,11 @@ class NativeMiniWallet:
                     + ser_string(self._scriptPubKey)
                     + b"\x00"
                 )
-                own = lotus_v2_tagged_hash("Lotus/v2/owninput", core + ser_string(coin))
+                own = lotus_v2_tagged_hash("Lotus/owninput", core + ser_string(coin))
                 selector = b"\x01" + index.to_bytes(4, "little") + b"\x00" * 4 + leaf
                 digest = lotus_v2_tagged_hash(
-                    "Lotus/v2/sighash",
-                    b"\x00" * 32
+                    "Lotus/sighash",
+                    V2_REGTEST_CHAIN_ID
                     + b"\x01"
                     + (7).to_bytes(4, "little")
                     + lock.to_bytes(8, "little")

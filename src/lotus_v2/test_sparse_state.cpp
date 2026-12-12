@@ -70,7 +70,7 @@ int main() {
               "provenance decodes");
         Hash leaf;
         Check(UtxoLeaf(paid, leaf) &&
-                  Hex(leaf) == "14c7b92c5a5bb3eae9ee028e107f19eb87ae3b48f686f19452dc8a13d276047d",
+                  Hex(leaf) == "0177d60b9e43277d940bb11732767fccbc75878f096ccd2d9119a9641b1ffa47",
               "provenance coin leaf");
         std::vector<uint8_t> v1 = bytes;
         v1[v1.size() - 17] = 1;
@@ -127,10 +127,10 @@ int main() {
     }
     Hash leaf;
     Check(UtxoLeaf(c0, leaf) && Hex(leaf) ==
-              "927c546dbc432596769cd2ff7261757a5536c17560c60f5ba4dd9ac5bb5d1ab6",
+              "4e3fda06ff6910baf51d507ca6b76afea90353ee1dbcf940131ecc575f42a02c",
           "keyed leaf and Bytes(Coin) vector");
     Check(Hex(EmptyUtxoRoot()) ==
-              "8006a077938a575c157a0d537fea697a65538c100ce5c6a8ad750e7226418e7c",
+              "3763010e14d6c5ed4943d1046982fc73ad0bdc317eff69999efc1dca78dfc90d",
           "empty UTXO root domain");
     Hash bounded;
     bounded.fill(0xa5);
@@ -165,7 +165,7 @@ int main() {
           "absence mode 2 at single leaf");
 
     Check(set.Insert(c47) && Hex(set.Root()) ==
-              "76355be594a6e23bc54c209092d9c0cad35e7f2d60dc9c8721500e4488cc9538",
+              "6e5e91a1cf357ff3b4f5f49dd60c789383d8fdb7a757a37534af74493d52a953",
           "outputs of one transaction: one node at their split, bit 228");
     {
         Hash leaf47, pair;
@@ -181,7 +181,7 @@ int main() {
               VerifyCoinProof(c1.outpoint, divergent_top, set.Root()),
           "absence mode 3 at a top node the query leaves at bit 224");
     Check(set.Insert(c1) && Hex(set.Root()) ==
-              "10cacfc00bcc3e3e3fce5f6cfac823b2a2aac5c5100907fd10d050ae49038fe2",
+              "4ff594f5ebf57dbd3ef9933455bf957f05d2de9adbaef54fb93f51826320e866",
           "three-coin root with branch directions");
     const CoinProof divergent = set.Prove(c2.outpoint);
     Check(divergent.presence == ProofPresence::Divergent && divergent.node &&
@@ -275,10 +275,10 @@ int main() {
     metadata.creation_height++;
     UtxoSet changed;
     Check(changed.Insert(metadata) && changed.Insert(c47) && changed.Insert(c1) &&
-              Hex(changed.Root()) == "e34019d8b0b64d55078b469a35ae4d202c55f1d758fc5d7a82ca692a8def7e61",
+              Hex(changed.Root()) == "9a9c8c9a78b9fa5f627cc555b43eba8f8987b5f4e2672147b870dbe0ec3566f6",
           "coin metadata changes authenticated root");
     Check(set.Erase(c1.outpoint) && Hex(set.Root()) ==
-              "76355be594a6e23bc54c209092d9c0cad35e7f2d60dc9c8721500e4488cc9538",
+              "6e5e91a1cf357ff3b4f5f49dd60c789383d8fdb7a757a37534af74493d52a953",
           "delete promotes the remaining node unchanged");
     Check(set.Erase(c47.outpoint) && set.Root() == leaf, "delete collapses to single leaf");
     Check(set.Erase(c0.outpoint) && set.Root() == empty, "delete restores initial empty root");
@@ -312,7 +312,7 @@ int main() {
             c.output.value = 1000 + i;
             Check(forty.Insert(c), "forty-coin fixture");
         }
-        Check(Hex(forty.Root()) == "ae0b64b01c51be326ab018f8f8c86d7713c6e4b554a4917d3b13ef1e88354f22",
+        Check(Hex(forty.Root()) == "5c1d760f8104a0511c147d634fa5597a9e87ebcf842fc59ca7750263ae5b8fdb",
               "forty-coin root");
         Outpoint q{};
         q.tx_id[1] = 0x5a;
@@ -324,10 +324,10 @@ int main() {
         CoinProof forged;
         forged.presence = ProofPresence::Divergent;
         forged.node = UtxoProofNode{1, Hash{},
-                                    FromHex("eb744290b6e453c36c518e3810612b6cbbcbdde014663a3f7ebdcd07e78db6b1"),
-                                    FromHex("6b95a2196abd2f69fd90e35615201d38529777f19fa0e4e3705ee567dc68d7a2")};
+                                    FromHex("e96098f96eb64a442a3ee4588773c7f4d8057b5ddf7077fb9af5274960530dd3"),
+                                    FromHex("81353257948897786c07e1aa4cb8c6ff5e49b9bcf9e0c0591be88dc708fa56fb")};
         forged.bitmap[0] = 1;
-        forged.siblings = {FromHex("33f8742dfff8c703cc99f46688849edc2838e07c0e64b77525a22f0db15dc4ae")};
+        forged.siblings = {FromHex("27108ec01b23d4c94ea0d6c3822242bd42291ccc7de2d57c63b416d5dee51bf2")};
         const CoinProof honest = forty.Prove(q);
         Check(honest.presence == ProofPresence::Present && VerifyCoinProof(q, honest, forty.Root()),
               "forty-coin member proof");
@@ -339,9 +339,9 @@ int main() {
     // Both values agree with the reference model's two hashes on the same
     // inputs: the root of the three coins above and the record above.
     Check(Hex(StateCore(original, money)) ==
-              "4b7bfd10387eba5b9fd3139d03f0444fc87875b03c8891d628ced668fecec355",
+              "8ee17228e9332158dc890398eda8e2338d68fad3951a673cc34e204a3814afae",
           "state core vector");
-    Check(Hex(state) == "3dadb00ac74f79ad3a3faa745ab77122289d298608de216a3a59ce9c89c87891",
+    Check(Hex(state) == "c5e8e81c976642a70bd6fe0057cfea13cbe8351f777345491d930214c53e9f6d",
           "state root vector");
     money.ref_work_acc[0]++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");

@@ -698,7 +698,7 @@ bool VerifyBatchSlice(std::span<const BatchSigItem> slice) {
             slice[i].parsed_pubkey.data());
     }
     const auto rand32 = GenerateBatchRandomizers(
-        n, "Lotus/v2/schnorr-batch-randomizer");
+        n, "Lotus/schnorr-batch-randomizer");
 
     return secp256k1_schnorrsig_verify_batch(
                secp256k1_context_static, sigs.data(), msgs.data(),
@@ -726,7 +726,7 @@ bool VerifyLegacyBatchSlice(std::span<const LegacyBatchSigItem> slice) {
             slice[i].parsed_pubkey.data());
     }
     const auto rand32 = GenerateBatchRandomizers(
-        n, "Lotus/v2/legacy-schnorr-batch-randomizer");
+        n, "Lotus/legacy-schnorr-batch-randomizer");
 
     return secp256k1_schnorr_verify_batch(
                secp256k1_context_static, sigs.data(), msgs.data(),
