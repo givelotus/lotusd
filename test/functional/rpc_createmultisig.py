@@ -13,7 +13,7 @@ from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.descriptors import descsum_create, drop_origins
 from test_framework.key import ECKey, ECPubKey
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_raises_rpc_error, coinbase_value
 from test_framework.wallet_util import bytes_to_wif
 
 
@@ -127,7 +127,16 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
 
         height = node0.getblockchaininfo()["blocks"]
         assert 150 < height < 350
-        total = 149 * 50000000 + (height - 149 - 100) * 25000000
+        # The coins in existence are every coinbase, less what transactions
+        # paid in fees (half of which came back in a coinbase), less the
+        # coinbases that are still immature.
+        total = 0
+        for h in range(1, height + 1):
+            blockhash = node0.getblockhash(h)
+            reward = coinbase_value(node0, blockhash)
+            if h > height - COINBASE_MATURITY:
+                reward = 0
+            total += reward - decimal.Decimal(node0.getblockstats(blockhash)["totalfee"])
         assert bal1 == 0
         assert bal2 == self.moved
         assert bal0 + bal1 + bal2 == total
@@ -188,7 +197,7 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
 
         self.generate(node0, 1)
 
-        outval = value - decimal.Decimal("10.00")
+        outval = value - decimal.Decimal("500.00")
         rawtx = node2.createrawtransaction(
             [{"txid": txid, "vout": vout}], [{self.final: outval}]
         )
