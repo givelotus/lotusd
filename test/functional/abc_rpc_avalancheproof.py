@@ -4,7 +4,6 @@
 """Test building avalanche proofs and using them to add avalanche peers."""
 
 import base64
-from decimal import Decimal
 
 from test_framework import xpiaddr
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE, base58_to_byte
@@ -17,6 +16,7 @@ from test_framework.avatools import (
     wait_for_proof,
 )
 from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.currency import RpcCurrency
 from test_framework.key import ECKey
 from test_framework.messages import (
     AvalancheDelegation,
@@ -33,6 +33,7 @@ from test_framework.util import (
     append_config,
     assert_equal,
     assert_raises_rpc_error,
+    coin_atoms,
     uint256_hex,
 )
 from test_framework.wallet_util import bytes_to_wif
@@ -160,8 +161,12 @@ class AvalancheProofTest(BitcoinTestFramework):
         )
         assert_equal(decoded_proof["proofid"], uint256_hex(proofobj.proofid))
         assert_equal(decoded_proof["limitedid"], uint256_hex(proofobj.limited_proofid))
-        assert_equal(decoded_proof["staked_amount"], Decimal("50000000.00"))
-        assert_equal(decoded_proof["score"], 5000)
+        # The proof stakes one coinbase output; the score is one point for
+        # each whole XPI (1,000,000 atoms) staked.
+        assert_equal(decoded_proof["staked_amount"], stakes[0]["amount"])
+        staked_atoms = RpcCurrency.from_node(node).to_atoms(stakes[0]["amount"])
+        assert_equal(staked_atoms, coin_atoms(node, stakes[0]["txid"], 0))
+        assert_equal(decoded_proof["score"], staked_atoms // 1_000_000)
         assert_equal(decoded_proof["stakes"][0]["txid"], stakes[0]["txid"])
         assert_equal(decoded_proof["stakes"][0]["vout"], stakes[0]["vout"])
         assert_equal(decoded_proof["stakes"][0]["height"], stakes[0]["height"])
