@@ -581,7 +581,9 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
         FlushPendingOverlayAdds();
     }
     // The next block is built on the tip's tree with the tip's coinbase
-    // coins, which enter the tree with it.
+    // coins, which enter the tree with it. Putting them there reads the
+    // tree store; a store that fails is the caller's to report, as for
+    // every other read of the store.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
     GetV2ChildBaseState(tip_hash, utxo_root, mon_state);
