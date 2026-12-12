@@ -29,7 +29,8 @@ sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
 from lotus_v2_reference.block import empty_utxo_root, state_root, tagged  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
     FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, moving_tail, next_reference,
-    indexed_dust_limit, indexed_fee_rate, indexed_rent_per_block, relay_fee, subsidy_index)
+    indexed_dust_limit, indexed_fee_rate, indexed_rent_per_block, relay_fee, subsidy_index,
+    token_output_burn)
 
 U256 = (1 << 256) - 1
 XPI = 10**6
@@ -41,8 +42,8 @@ E_MIN = 1 << 34
 
 
 def profile(tail=T_G, ref_shift=K_REF, work=W_G, boot_shift=22):
-    return Profile(boot_shift=boot_shift, tx_knee_shift=18, ema_shift=10, ema_min=E_MIN,
-                   linear_shift=32, quad_shift=32, dust_limit=546, min_fee_per_kb=1000,
+    return Profile(boot_shift=boot_shift, ema_shift=10, ema_min=E_MIN,
+                   linear_shift=32, quad_shift=32, dust_limit=10_000, min_fee_per_kb=1000,
                    genesis_tail=tail, genesis_work=work, ref_shift=ref_shift)
 
 
@@ -239,9 +240,9 @@ print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} ac
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
-assert shared["schema"] == "lotus/fee-vectors/6", shared["schema"]
+assert shared["schema"] == "lotus/fee-vectors/7", shared["schema"]
 vp = shared["profile"]
-VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=18, ema_shift=vp["ema_shift"],
+VP = Profile(boot_shift=vp["boot_shift"], ema_shift=vp["ema_shift"],
              ema_min=int(vp["ema_min"]), linear_shift=vp["linear_shift"], quad_shift=vp["quad_shift"],
              dust_limit=vp["dust_limit"], min_fee_per_kb=vp["min_fee_per_kb"],
              genesis_tail=int(vp["genesis_tail"]), genesis_work=int(vp["genesis_work"]),
@@ -250,24 +251,25 @@ VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=18, ema_shift=vp["ema_sh
 PROFILES = {row["network"]: replace(VP, genesis_work=int(row["genesis_work"]))
             for row in shared["rate_vectors"]}
 assert PROFILES["mainnet"] == VP, "the vector profile is the mainnet profile"
-assert (VP.tx_knee_shift, VP.ema_shift, VP.ema_min, VP.linear_shift, VP.quad_shift, VP.dust_limit,
-        VP.min_fee_per_kb) == (18, 10, E_MIN, 32, 32, 546, 1000), "native test profile differs"
+assert (VP.ema_shift, VP.ema_min, VP.linear_shift, VP.quad_shift, VP.dust_limit,
+        VP.min_fee_per_kb) == (10, E_MIN, 32, 32, 10_000, 1000), "native test profile differs"
 
 
 def args(p):
     return (p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, p.fee_index_tail)
 
 
-def quote_line(p, tip, cost, tokens, coins):
-    """The relay fee of one transaction: the rate at `tip` and the fee owed,
-    then the dust limit and the rent per block read from the same state."""
+def quote_line(p, tip, cost, tokens, removed):
+    """The relay fee of one transaction with this many token outputs that
+    removes this many coins: the rate at `tip` and the fee owed, then the
+    dust limit and the rent per block read from the same state."""
     def run():
         rate = indexed_fee_rate(p, tip)
         dust = indexed_dust_limit(p, tip)
-        return (f"{rate} {relay_fee(p, cost, rate, tokens, coins, dust)} "
+        return (f"{rate} {relay_fee(cost, rate, token_output_burn(dust, tokens), removed, dust)} "
                 f"{dust} {indexed_rent_per_block(p, tip)}")
     want = attempt(run)
-    add(("quote", *args(p), node_parent_record(tip), cost, tokens, coins), want)
+    add(("quote", *args(p), node_parent_record(tip), cost, tokens, removed), want)
     return want
 
 
@@ -304,7 +306,7 @@ for vector in shared["vectors"]:
     # Relay policy: the committed vector, the reference function and the node agree.
     profile = PROFILES[vector["network"]]
     quoted = quote_line(profile, cu_state, cost["transaction_cost_cu"], vector["token_outputs"],
-                        vector["coins_spent"])
+                        vector["coins_removed"])
     assert quoted.split()[:2] == [vector["rate_per_kcu"], vector["relay_fee_atoms"]], vector["name"]
     assert quoted.split()[2:] == [inputs["dust_limit_atoms"], inputs["rent_per_block_q32"]], vector["name"]
     if profile != VP:  # the block rows below are on the mainnet constants
@@ -361,12 +363,15 @@ assert named[:4] == [True] * 4 and named[5:9] == [True] * 4, named
 named_rows = len(rows) - shared_rows
 
 rng = random.Random(0x05F33)
-for _ in range(1500):
+# Every block needs its dust limit, and more than half of these random states
+# have none that fits 64 bits, so about one block in five is accepted. The
+# rounds are enough for 300 of them.
+for _ in range(3000):
     k = rng.choice((1, 5, 19, 19, 32))
     wg = rng.randrange(1, 1 << rng.choice((8, 51, 100, 128)))
     tail = rng.randrange(1, 1 << rng.choice((8, 41, 44)))
-    p = Profile(boot_shift=rng.choice((1, 20, 22)), tx_knee_shift=18, ema_shift=10, ema_min=E_MIN,
-                linear_shift=32, quad_shift=32, dust_limit=546, min_fee_per_kb=1000,
+    p = Profile(boot_shift=rng.choice((1, 20, 22)), ema_shift=10, ema_min=E_MIN,
+                linear_shift=32, quad_shift=32, dust_limit=10_000, min_fee_per_kb=1000,
                 genesis_tail=tail, genesis_work=wg, ref_shift=k,
                 index_tail=rng.randrange(1, 1 << rng.choice((4, 33, 44))))
 
@@ -386,11 +391,18 @@ for _ in range(1500):
     if parent is None or other is None:
         continue
     txs = []
+    # The token burn of a block on this parent: twice its dust limit for each
+    # token output. Where the limit cannot be computed the block is refused
+    # whatever its transactions pay.
+    try:
+        unit = token_output_burn(indexed_dust_limit(p, parent), 1)
+    except (ValueError, OverflowError):
+        unit = 0
     for _ in range(rng.randrange(0, 4)):
         size = rng.randrange(60, 5000)
         tokens = rng.choice((0, 0, 0, 1, 2))
         # Nothing, exactly the token burn, one atom less, or any amount.
-        fee = rng.choice((0, 1092 * tokens, max(0, 1092 * tokens - 1),
+        fee = rng.choice((0, unit * tokens, max(0, unit * tokens - 1),
                           rng.randrange(0, 1 << rng.choice((8, 16, 30, 50)))))
         out = rng.randrange(0, 1 << 40)
         txs.append(OrdinaryTx(out + fee, out, size, tokens, rng.randrange(0, out + 1)))
