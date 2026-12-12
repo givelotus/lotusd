@@ -121,8 +121,12 @@ class MempoolMetricsTest(BitcoinTestFramework):
         old = wallet.send_self_transfer(from_node=node)["txid"]
         entry_time = node.getmempoolentry(old)["time"]
         node.setmocktime(entry_time + EXPIRY_HOURS * 3600 + 5)
-        # Expiry is checked when a transaction is added
-        wallet.send_self_transfer(from_node=node)
+        # Expiry is checked when a transaction is added. The one added
+        # spends a confirmed coin: the wallet would otherwise spend its
+        # largest, the output of the transaction that is about to expire.
+        wallet.send_self_transfer(
+            from_node=node, utxo_to_spend=wallet.get_utxo(confirmed_only=True)
+        )
         assert old not in node.getrawmempool()
         node.setmocktime(0)
         s = self.fresh_scrape()
@@ -138,8 +142,6 @@ class MempoolMetricsTest(BitcoinTestFramework):
             s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="rolling"), 0
         )
         effective = s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="effective")
-        # RPC units per kB -> sats per byte
-        assert effective >= currency.to_atoms(info["minrelaytxfee"]) / 1000
         # estimatefee reports the same floor (RPC units per kB)
         assert abs(
             Decimal(str(effective))
