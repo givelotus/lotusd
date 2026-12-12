@@ -93,8 +93,7 @@ HttpResponse JsonResponse(int status, std::string body, bool no_store) {
 
 V2HttpState MakeV2HttpState(
     const V2Service &service, query_branches::Sha256Fn sha256,
-    std::function<std::optional<RelayFeeRate>()> fee_rate,
-    std::function<std::optional<BlockSizeLimit>()> block_size_limit) {
+    NodeSources node) {
     V2HttpState state;
     state.index_error = service.IndexError();
     state.service_epoch = service.ServiceEpoch();
@@ -102,8 +101,7 @@ V2HttpState MakeV2HttpState(
     std::shared_ptr<Authority> authority = service.GetAuthority();
     state.node_anchor = [authority] { return authority->Observe(); };
     state.sha256 = std::move(sha256);
-    state.fee_rate = std::move(fee_rate);
-    state.block_size_limit = std::move(block_size_limit);
+    state.node = std::move(node);
     return state;
 }
 
