@@ -125,3 +125,15 @@ void createCoinbaseAndMerkleRoot(CBlock *pblock,
         uint64_t(pindexPrev->GetMedianTimePast()), false);
     pblock->SetSize(::GetSerializeSize(*pblock));
 }
+
+Amount SubsidyOnRecordedParent(const BlockHash &parent_hash,
+                               uint64_t parent_height) {
+    lotus::v2::MonetaryState parent;
+    const bool held =
+        GetV2CommittedMonetaryState(parent_hash, parent_height, parent);
+    assert(held);
+    return int64_t(lotus::v2::SubsidyIndex(
+                       lotus::v2::GetDefaultV2MonetaryProfile(), parent)
+                       .subsidy) *
+           SATOSHI;
+}
