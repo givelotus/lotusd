@@ -42,7 +42,11 @@ rules; port a core.
    short-ID key. No other occurrence in the tree; no stored vector or golden value held either. New unit case
    `tip_keys_are_derived_under_the_lotus_domain_tags` failed before (context, k0, k1) and passes after. Nodes before
    and after this change do not share a context, so they do not run rounds with each other.
-4. `-snowstormtestadmitdelayms` registration + `p2p_snowstorm_absent_parent.py` — not started
+4. `-snowstormtestadmitdelayms` — DONE. Before: `p2p_snowstorm_absent_parent.py` (38 nodes) stopped at startup,
+   node 32: "Invalid parameter -snowstormtestadmitdelayms=3000". Registered hidden in `src/init.cpp` and refused off
+   regtest or outside 0..60000; the test passes in about 35 s locally and covers -1 and 60001. Off regtest was
+   checked by hand (`lotusd -testnet -snowstormtestadmitdelayms=10` stops with the same message), not by a test.
+   The test's `-txreconfull=0` and `-txreconinterval=0` were removed: staging has no such options.
 5. Missing host tests (unit, 13 functional, bench tools) — not started
 6. Acceptance test lane a8fd475c21 under `src/snowstorm/test/v2` — not started
 
@@ -53,10 +57,11 @@ rules; port a core.
 - Item 1.
 - Item 2.
 - Item 3.
+- Item 4.
 
 ## In progress
 
-- Item 4 (the admit-delay test option).
+- Item 5 (missing host tests).
 
 ## Next
 
@@ -73,6 +78,7 @@ rules; port a core.
 - `src/txmempool.cpp`, `src/txmempool.h` (coinbase lane): item 2, new `ReplaceVariant` and `RelinkHeldChildren`, and
   an optional `reuse_entry_id` last argument on `addUnchecked` (two lines changed inside it). The coinbase lane will
   meet these when it rebases.
+- `src/init.cpp`: item 4, the hidden option's name and its startup check (8 lines).
 - `src/test/CMakeLists.txt`: `snowstorm_host_order_tests.cpp` added to the Snowstorm test sources.
 
 ## Surprises
