@@ -42,6 +42,32 @@ template <typename P> void FinishUtxosImpl(const Host &host, UtxoPlan<P> &plan) 
         }
     }
     plan.preconsensus.clear();
+
+    // A confirmed coin's expiry height comes from the node's record of it.
+    std::vector<size_t> confirmed;
+    std::vector<OutPoint> outpoints;
+    for (size_t idx = 0; idx < plan.utxos.size(); ++idx) {
+        const P &utxo = plan.utxos[idx];
+        if (utxo.block_height() < 0) {
+            continue;
+        }
+        OutPoint outpoint;
+        const std::string &txid = utxo.outpoint().txid();
+        if (txid.size() != outpoint.txid.b.size()) {
+            continue;
+        }
+        std::copy(txid.begin(), txid.end(), outpoint.txid.b.begin());
+        outpoint.out_idx = utxo.outpoint().out_idx();
+        confirmed.push_back(idx);
+        outpoints.push_back(outpoint);
+    }
+    const std::vector<std::optional<uint64_t>> expiries =
+        host.CoinExpiryHeights(outpoints);
+    for (size_t i = 0; i < confirmed.size() && i < expiries.size(); ++i) {
+        if (expiries[i]) {
+            plan.utxos[confirmed[i]].set_expiry_height(*expiries[i]);
+        }
+    }
 }
 
 } // namespace
