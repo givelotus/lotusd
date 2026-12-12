@@ -714,7 +714,7 @@ Bytes EncodeUndo(const Bytes &before, const Bytes &after, const Changes &changes
 }
 Hash UndoFingerprint(BytesView bytes) {
     blake3_hasher hasher; blake3_hasher_init(&hasher);
-    constexpr char domain[] = "Lotus/v2/storage/undo";
+    constexpr char domain[] = "Lotus/storage/undo";
     blake3_hasher_update(&hasher, domain, sizeof(domain)); // Includes separating NUL.
     blake3_hasher_update(&hasher, bytes.data(), bytes.size());
     Hash digest; blake3_hasher_finalize(&hasher, digest.data(), digest.size()); return digest;
@@ -1388,12 +1388,12 @@ struct DiskStateStore::Impl {
         Require(receipt.identity == options.identity && receipt.profile_digest == options.profile_digest &&
                 receipt.attempt != Hash{} && receipt.source != Hash{} && receipt.target != Hash{} && receipt.source != receipt.target &&
                 receipt.stable_tip == head.metadata.tip && receipt.stable_root == head.root.digest &&
-                receipt.metadata_digest == LocalDigest("Lotus/v2/storage/head", EncodeHead(head, options)), "receipt checkpoint binding");
+                receipt.metadata_digest == LocalDigest("Lotus/storage/head", EncodeHead(head, options)), "receipt checkpoint binding");
         Require((receipt.outcome == CandidateTerminalOutcome::CompletedTarget ? receipt.target : receipt.source) == receipt.stable_tip,
                 "receipt terminal identity");
         Require(receipt.failure.has_value() == (receipt.outcome == CandidateTerminalOutcome::RestoredSourceDeterministic),
                 "receipt deterministic evidence required");
-        receipt.id = LocalDigest("Lotus/v2/storage/receipt", bytes); return receipt;
+        receipt.id = LocalDigest("Lotus/storage/receipt", bytes); return receipt;
     }
     std::optional<CandidateTerminalReceipt> Receipt() const {
         const auto bytes = Read("R"); if (!bytes) return std::nullopt; return ParseReceipt(*bytes);
@@ -2617,7 +2617,7 @@ bool DiskStateStore::FinishCandidateRecovery(const DiskRecoveryUpdate &update, c
         CandidateTerminalReceipt receipt; receipt.identity = impl_->options.identity; receipt.profile_digest = impl_->options.profile_digest;
         receipt.attempt = claim.attempt; receipt.source = claim.source; receipt.target = claim.target; receipt.revision = claim.revision;
         receipt.outcome = claim.outcome; receipt.failure = claim.failure; receipt.stable_tip = impl_->head.metadata.tip; receipt.stable_root = impl_->head.root.digest;
-        receipt.metadata_digest = LocalDigest("Lotus/v2/storage/head", EncodeHead(impl_->head, impl_->options));
+        receipt.metadata_digest = LocalDigest("Lotus/storage/head", EncodeHead(impl_->head, impl_->options));
         const auto encoded = ReceiptBytes(receipt); (void)impl_->ParseReceipt(encoded);
         auto counters = impl_->Counters();
         if (claim.failure && counters.roots >= impl_->options.candidates->max_invalid_roots)
@@ -2641,7 +2641,7 @@ bool DiskStateStore::AcknowledgeCandidateReceipt(const Hash &expected_id, const 
         impl_->Candidates(); if (impl_->active) Fail(DiskStateErrorCode::TransactionAborted, "active transaction");
         impl_->CheckCachedHead(); Require(!impl_->Journal(impl_->options.recovery->max_journal_bytes), "receipt acknowledgement during recovery");
         const auto receipt = impl_->Receipt();
-        const Hash metadata = LocalDigest("Lotus/v2/storage/head", EncodeHead(impl_->head, impl_->options));
+        const Hash metadata = LocalDigest("Lotus/storage/head", EncodeHead(impl_->head, impl_->options));
         Bytes ack; Put(ack, 1, 1); PutHash(ack, expected_id); PutHash(ack, expected_tip); PutHash(ack, impl_->head.root.digest); PutHash(ack, metadata);
         if (!receipt) {
             const auto acknowledged = impl_->Read("T");

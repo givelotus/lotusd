@@ -36,9 +36,9 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         }
 
     def digest(self, header, chainid=bytes(32)):
-        body = lotus_v2_tagged_hash("Lotus/v2/header/body", chainid + header[50:134])
-        work = lotus_v2_tagged_hash("Lotus/v2/header/work", header[32:50] + body)
-        return lotus_v2_tagged_hash("Lotus/v2/blockid", header[:32] + work)
+        body = lotus_v2_tagged_hash("Lotus/header/body", chainid + header[50:134])
+        work = lotus_v2_tagged_hash("Lotus/header/work", header[32:50] + body)
+        return lotus_v2_tagged_hash("Lotus/blockid", header[:32] + work)
 
     def bits_offset(self):
         return 32

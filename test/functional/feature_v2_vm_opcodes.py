@@ -59,7 +59,7 @@ def statehash(items: list) -> bytes:
     payload = ser_compact_size(len(items))
     for item in items:
         payload += ser_compact_size(len(item)) + item
-    return lotus_v2_tagged_hash("Lotus/v2/contractstate", payload)
+    return lotus_v2_tagged_hash("Lotus/contractstate", payload)
 
 
 def template(

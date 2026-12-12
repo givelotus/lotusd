@@ -396,7 +396,7 @@ BOOST_FIXTURE_TEST_CASE(mempool_batch_serialization_and_id, BasicTestingSetup) {
     BOOST_CHECK(!idOrig.IsNull());
     // Independent Python blake3 vector over domain || NUL || 168-byte LE serialization.
     BOOST_CHECK_EQUAL(idOrig.GetHex(),
-        "cf456a4b7889237c3adace3e092fa4186c2c8c00642735c13eb8d80c7d977d46");
+        "3c830c264b8d88c36a1951c7090a62a04f8fd9fbaaf1afa6491a13e42a9cccd3");
 
     MempoolBatchAnnouncement modifiedEpoch = batch;
     modifiedEpoch.epoch_seq = 43;

@@ -246,9 +246,9 @@ Hash InjectReceipt(const std::string &path, const Fixture &f, const Header &targ
     const auto head = Raw(path, "S"); Check(head.has_value(), "persisted head for fixture");
     std::string bytes(1, 1); PutHash(bytes, f.options.identity); PutHash(bytes, f.options.profile_digest);
     PutHash(bytes, Tag(444)); PutHash(bytes, f.Id(f.genesis)); PutHash(bytes, f.Id(target)); PutHash(bytes, f.Id(f.genesis));
-    PutHash(bytes, root); PutHash(bytes, Digest("Lotus/v2/storage/head", *head)); Put64(bytes, 7); bytes.push_back(3); bytes.push_back(1);
+    PutHash(bytes, root); PutHash(bytes, Digest("Lotus/storage/head", *head)); Put64(bytes, 7); bytes.push_back(3); bytes.push_back(1);
     PutHash(bytes, f.Id(target)); PutHash(bytes, target.prev_id); PutHash(bytes, f.options.profile_digest); PutHash(bytes, parent_root);
-    Raw(path, "R", true, bytes); return Digest("Lotus/v2/storage/receipt", bytes);
+    Raw(path, "R", true, bytes); return Digest("Lotus/storage/receipt", bytes);
 }
 void Propagation(const std::string &path) {
     Fixture f; f.options.candidates->max_invalid_roots = 1; DiskStateStore store; f.Open(path, store); f.Commit(store, f.genesis);

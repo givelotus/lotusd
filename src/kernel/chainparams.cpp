@@ -52,8 +52,8 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  */
 static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
 static constexpr const char *MAINNET_GENESIS_ID = "";
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 711929802;
-static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 901469460;
+static constexpr uint64_t REGTEST_GENESIS_NONCE = 2;
 
 /**
  * A network's genesis block. It has no previous block and one transaction, a
@@ -116,25 +116,17 @@ static void CheckGenesisTargetIsTheWorkAnchor(
 
 namespace {
 /**
- * Lotus V2 chain ids. Block ids, state roots and proof of work all commit to
- * the chain id, so blocks, headers and work from one network are never valid
- * on another. Each id is SHA256 of the network's name ("Lotus V2 mainnet",
- * "Lotus V2 testnet"). Regtest keeps the all-zero id that its fixtures were
- * generated with.
+ * Chain ids. Block ids, state roots and proof of work all commit to the
+ * chain id, so blocks, headers and work from one network are never valid on
+ * another. Each id is computed from the network's name alone
+ * (lotus::v2::ChainIdFromName); chainparams_tests pins the results.
  */
-lotus::v2::ChainId ChainIdFromHex(const char *hex) {
-    lotus::v2::ChainId id{};
-    const std::vector<uint8_t> bytes = ParseHex(hex);
-    assert(bytes.size() == id.size());
-    std::copy(bytes.begin(), bytes.end(), id.begin());
-    return id;
-}
-
-const lotus::v2::ChainId V2_MAINNET_CHAIN_ID = ChainIdFromHex(
-    "960da6d7e4c6f4fe0b639f08e7c344a2c654610aed4b3377149666406a0d1597");
-const lotus::v2::ChainId V2_TESTNET_CHAIN_ID = ChainIdFromHex(
-    "5f5e904cc5dfab62a8b62ee22551bca02e47a6d92d0de1f73c150e906bc3851b");
-const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
+const lotus::v2::ChainId V2_MAINNET_CHAIN_ID =
+    lotus::v2::ChainIdFromName("Lotus mainnet");
+const lotus::v2::ChainId V2_TESTNET_CHAIN_ID =
+    lotus::v2::ChainIdFromName("Lotus testnet");
+const lotus::v2::ChainId V2_REGTEST_CHAIN_ID =
+    lotus::v2::ChainIdFromName("Lotus regtest");
 
 } // namespace
 
@@ -512,10 +504,10 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x6034796dc87bc1679cb55f25b33c8d6c8a232efe948e633674b636e1f6de2fa5")},
+                 AssumeutxoHash{uint256S("0x26aab61e95c5149432fa3422d3b5128d77f4973b1e6d89db378439fa68172110")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x1e0b34869b559c3b02148297b71cdb1fc2d6f82437fd641a15f237ee22e1ad33")},
+                 BlockHash{uint256S("0x30b8a125d359cdeccb5b798e8430e97effe19d5c8c03569759fc6bea0054a61b")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,

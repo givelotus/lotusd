@@ -57,9 +57,9 @@ at byte 42, and the selected network's raw 32-byte `chainid` (hex without revers
 Do not hash the flat header with BLAKE3. For raw header bytes `H`, compute:
 
 ```
-Body = BLAKE3("Lotus/v2/header/body" || 0x00 || chainid || H[50:134])
-Work = BLAKE3("Lotus/v2/header/work" || 0x00 || H[32:50] || Body)
-ID   = BLAKE3("Lotus/v2/blockid"     || 0x00 || H[0:32] || Work)
+Body = BLAKE3("Lotus/header/body" || 0x00 || chainid || H[50:134])
+Work = BLAKE3("Lotus/header/work" || 0x00 || H[32:50] || Body)
+ID   = BLAKE3("Lotus/blockid"     || 0x00 || H[0:32] || Work)
 ```
 
 Tags are ASCII; BLAKE3 is the unkeyed 32-byte output. Interpret raw `ID` as a

@@ -787,7 +787,7 @@ def lotus_v2_branch_leaf(script: bytes) -> bytes:
     if cached is not None:
         return cached
     res = lotus_v2_tagged_hash(
-        "Lotus/v2/branch", b"\x00" + ser_compact_size(len(script)) + script
+        "Lotus/branch", b"\x00" + ser_compact_size(len(script)) + script
     )
     if len(_BRANCH_LEAF_CACHE) > 512:
         _BRANCH_LEAF_CACHE.clear()
@@ -797,7 +797,7 @@ def lotus_v2_branch_leaf(script: bytes) -> bytes:
 
 def lotus_v2_indexed_tree_root(leaves: list) -> bytes:
     if not leaves:
-        return lotus_v2_tagged_hash("Lotus/v2/merkleidx", b"\x02")
+        return lotus_v2_tagged_hash("Lotus/merkleidx", b"\x02")
     if len(leaves) == 1:
         return leaves[0]
     cur = list(leaves)
@@ -809,7 +809,7 @@ def lotus_v2_indexed_tree_root(leaves: list) -> bytes:
         for i in range(0, len(cur), 2):
             nxt.append(
                 lotus_v2_tagged_hash(
-                    "Lotus/v2/merkleidx",
+                    "Lotus/merkleidx",
                     b"\x01" + layer.to_bytes(2, "little") + cur[i] + cur[i + 1],
                 )
             )
@@ -820,18 +820,18 @@ def lotus_v2_indexed_tree_root(leaves: list) -> bytes:
 
 def _lotus_v2_tx_leaf(pair: tuple) -> bytes:
     txid, txhash = pair
-    return lotus_v2_tagged_hash("Lotus/v2/txroot", b"\x00" + txid + txhash)
+    return lotus_v2_tagged_hash("Lotus/txroot", b"\x00" + txid + txhash)
 
 
 def _lotus_v2_tx_subtree_a(pairs: list, depth: int = 0) -> bytes:
     if not pairs:
-        return lotus_v2_tagged_hash("Lotus/v2/txroot", b"\x02")
+        return lotus_v2_tagged_hash("Lotus/txroot", b"\x02")
     if len(pairs) == 1:
         return _lotus_v2_tx_leaf(pairs[0])
     left = [p for p in pairs if ((p[0][depth // 8] >> (depth % 8)) & 1) == 0]
     right = [p for p in pairs if ((p[0][depth // 8] >> (depth % 8)) & 1) == 1]
     return lotus_v2_tagged_hash(
-        "Lotus/v2/txroot",
+        "Lotus/txroot",
         b"\x01"
         + depth.to_bytes(2, "little")
         + _lotus_v2_tx_subtree_a(left, depth + 1)
@@ -841,13 +841,13 @@ def _lotus_v2_tx_subtree_a(pairs: list, depth: int = 0) -> bytes:
 
 def lotus_v2_transaction_root(pairs: list) -> bytes:
     if not pairs:
-        return lotus_v2_tagged_hash("Lotus/v2/txroot", b"\x02")
+        return lotus_v2_tagged_hash("Lotus/txroot", b"\x02")
     txids = [p[0] for p in pairs]
     if len(set(txids)) != len(txids):
         return b"\x00" * 32
     coinbase_leaf = _lotus_v2_tx_leaf(pairs[0])
     sub_a = _lotus_v2_tx_subtree_a(pairs[1:], 0)
-    return lotus_v2_tagged_hash("Lotus/v2/txroot", b"\x03" + coinbase_leaf + sub_a)
+    return lotus_v2_tagged_hash("Lotus/txroot", b"\x03" + coinbase_leaf + sub_a)
 
 
 def _lotus_v2_decode_output_bytes(raw: bytes):
@@ -1144,13 +1144,13 @@ def lotus_v2_compute_tx_identities(tx) -> tuple:
                     + ser_compact_size(len(args))
                     + b"".join(ser_string(a) for a in args)
                 )
-            core_leaves.append(lotus_v2_tagged_hash("Lotus/v2/inputcore", core_wire))
-            full_leaves.append(lotus_v2_tagged_hash("Lotus/v2/inputfull", full_wire))
+            core_leaves.append(lotus_v2_tagged_hash("Lotus/inputcore", core_wire))
+            full_leaves.append(lotus_v2_tagged_hash("Lotus/inputfull", full_wire))
         out_leaves = []
         for o in v2_outputs:
             ow = _lotus_v2_encode_output(o)
             out_leaves.append(
-                lotus_v2_tagged_hash("Lotus/v2/output", ser_compact_size(len(ow)) + ow)
+                lotus_v2_tagged_hash("Lotus/output", ser_compact_size(len(ow)) + ow)
             )
         in_root = lotus_v2_indexed_tree_root(core_leaves)
         full_in_root = lotus_v2_indexed_tree_root(full_leaves)
@@ -1163,12 +1163,12 @@ def lotus_v2_compute_tx_identities(tx) -> tuple:
         )
         txid_b = bytearray(
             lotus_v2_tagged_hash(
-                "Lotus/v2/txid", b"\x00" * 32 + hdr_core + in_root + out_root
+                "Lotus/txid", b"\x00" * 32 + hdr_core + in_root + out_root
             )
         )
         txhash_b = bytearray(
             lotus_v2_tagged_hash(
-                "Lotus/v2/txhash", b"\x00" * 32 + hdr_core + full_in_root + out_root
+                "Lotus/txhash", b"\x00" * 32 + hdr_core + full_in_root + out_root
             )
         )
         return (bytes(txid_b), bytes(txhash_b))
@@ -1177,17 +1177,19 @@ def lotus_v2_compute_tx_identities(tx) -> tuple:
     # does not decode), so this name exists only on the Python side, for tests
     # that build one to send.
     fallback = lotus_v2_tagged_hash(
-        "Lotus/v2/txid/nonstructural", b"\x00" * 32 + tx.serialize()
+        "Lotus/txid/nonstructural", b"\x00" * 32 + tx.serialize()
     )
     return (fallback, fallback)
 
 
-# The block id commits to the network's chain id (raw bytes, as in
-# chainparams). Regtest uses all zeros, which the framework assumes.
-V2_REGTEST_CHAIN_ID = b"\x00" * 32
-V2_TESTNET_CHAIN_ID = bytes.fromhex(
-    "5f5e904cc5dfab62a8b62ee22551bca02e47a6d92d0de1f73c150e906bc3851b"
-)
+# The block id commits to the network's chain id, which is computed from the
+# network's name (ChainIdFromName in the node).
+def chain_id_from_name(name: str) -> bytes:
+    return lotus_v2_tagged_hash("Lotus/chain", name.encode("ascii"))
+
+
+V2_REGTEST_CHAIN_ID = chain_id_from_name("Lotus regtest")
+V2_TESTNET_CHAIN_ID = chain_id_from_name("Lotus testnet")
 
 
 class CBlockHeader:
@@ -1275,9 +1277,9 @@ class CBlockHeader:
 
     def _hash_bytes(self, chain_id: bytes = V2_REGTEST_CHAIN_ID) -> bytes:
         hdr = self._serialize_header()
-        body_hash = lotus_v2_tagged_hash("Lotus/v2/header/body", chain_id + hdr[50:134])
-        work_hash = lotus_v2_tagged_hash("Lotus/v2/header/work", hdr[32:50] + body_hash)
-        return lotus_v2_tagged_hash("Lotus/v2/blockid", hdr[0:32] + work_hash)
+        body_hash = lotus_v2_tagged_hash("Lotus/header/body", chain_id + hdr[50:134])
+        work_hash = lotus_v2_tagged_hash("Lotus/header/work", hdr[32:50] + body_hash)
+        return lotus_v2_tagged_hash("Lotus/blockid", hdr[0:32] + work_hash)
 
     @property
     def hash_hex(self) -> str:
@@ -3132,7 +3134,7 @@ class msg_avatreasury:
         )
 
     def contender_id(self) -> int:
-        key = b"lotus.v2.ava.treasury_contender".ljust(32, b"\x00")
+        key = b"lotus.ava.treasury_contender".ljust(32, b"\x00")
         payload = ser_uint256(self.prevblockhash) + ser_vector(self.outputs)
         return uint256_from_str(blake3_keyed_single_chunk(key, payload))
 
@@ -3195,7 +3197,7 @@ class msg_avabatch:
 
     def batch_id(self) -> int:
         return uint256_from_str(
-            lotus_v2_tagged_hash("lotus.v2.preconsensus.batch", self.serialize())
+            lotus_v2_tagged_hash("lotus.preconsensus.batch", self.serialize())
         )
 
     def __repr__(self):

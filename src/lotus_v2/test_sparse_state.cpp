@@ -91,10 +91,10 @@ int main() {
     }
     Hash leaf;
     Check(UtxoLeaf(c0, leaf) && Hex(leaf) ==
-              "927c546dbc432596769cd2ff7261757a5536c17560c60f5ba4dd9ac5bb5d1ab6",
+              "4e3fda06ff6910baf51d507ca6b76afea90353ee1dbcf940131ecc575f42a02c",
           "keyed leaf and Bytes(Coin) vector");
     Check(Hex(EmptyUtxoRoot()) ==
-              "8006a077938a575c157a0d537fea697a65538c100ce5c6a8ad750e7226418e7c",
+              "3763010e14d6c5ed4943d1046982fc73ad0bdc317eff69999efc1dca78dfc90d",
           "empty UTXO root domain");
     Hash bounded;
     bounded.fill(0xa5);
@@ -125,14 +125,14 @@ int main() {
           "absence mode 2 at single leaf");
 
     Check(set.Insert(c47) && Hex(set.Root()) ==
-              "453cf262fd2a3413cdcfea213da93b7a0e27b8e6006f01e0e15a83d0f8a604e2",
+              "54cd0758f685588441f8ba656954d5112337cb4df000a6d1122dbbb749263252",
           "shared-prefix two-coin root");
     const CoinProof empty_branch = set.Prove(c1.outpoint);
     Check(empty_branch.presence == ProofPresence::Empty &&
               VerifyCoinProof(c1.outpoint, empty_branch, set.Root()),
           "absence mode 0 with nonempty interior sibling");
     Check(set.Insert(c1) && Hex(set.Root()) ==
-              "9bc534d62c1d1ee4b5ac61c56f835ad5d0abff4d09b33e8afdef3b4e9000f114",
+              "84d1f0a169efb5d6d9b8e329a43387c482358ecdafedc5822226b5616710beac",
           "three-coin root with branch directions");
     const Hash original = set.Root();
     UtxoSet reverse;
@@ -191,10 +191,10 @@ int main() {
     metadata.creation_height++;
     UtxoSet changed;
     Check(changed.Insert(metadata) && changed.Insert(c47) && changed.Insert(c1) &&
-              Hex(changed.Root()) == "34a40d071ab9f7177a2cb441058a950234d7ce93428568755f917f853cf63c9d",
+              Hex(changed.Root()) == "07e503b680a0da6ff4c5089b8b715e64dcd71c583f0197283b4d745ecd7ec7c3",
           "coin metadata changes authenticated root");
     Check(set.Erase(c1.outpoint) && Hex(set.Root()) ==
-              "453cf262fd2a3413cdcfea213da93b7a0e27b8e6006f01e0e15a83d0f8a604e2",
+              "54cd0758f685588441f8ba656954d5112337cb4df000a6d1122dbbb749263252",
           "delete restores shared-prefix two-coin root");
     Check(set.Erase(c47.outpoint) && set.Root() == leaf, "delete collapses to single leaf");
     Check(set.Erase(c0.outpoint) && set.Root() == empty, "delete restores initial empty root");
@@ -218,9 +218,9 @@ int main() {
     // Both values are from the reference model (state_core and
     // state_root_from_core) on the same inputs.
     Check(Hex(StateCore(original, money)) ==
-              "67ba99dd822af06f1cfd0f9c4acf1148ca13ad9de34b85b8464847757c5e9853",
+              "c886720bd1f9ced7605e4a010c1bd8a16cb945837ff86a5e1e253a25217b02a9",
           "state core vector");
-    Check(Hex(state) == "8d0ac8e6e80c93b854541392b5fb2f3967c61978382082a64e2c10936ade63d9",
+    Check(Hex(state) == "e90ce0568a462659db23eca759f04c2323fe4705869d06afaba8afffa1999440",
           "state root vector");
     money.ema_block_cost++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
