@@ -12,7 +12,9 @@
 #include <timedata.h>
 #include <txdb.h>
 #include <primitives/block.h>
+#include <test/data/header_history_vectors.json.h>
 #include <test/util/setup_common.h>
+#include <univalue.h>
 #include <util/strencodings.h>
 #include <validation.h>
 
@@ -25,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -127,6 +130,19 @@ RootFromScratch(const lotus::v2::ChainId &chain_id,
     return lotus::v2::TaggedHash(lotus::v2::HashDomain::HeaderHistory, payload);
 }
 
+lotus::v2::Hash256 HashFromHex(const std::string &hex) {
+    const std::vector<uint8_t> bytes = ParseHex(hex);
+    BOOST_REQUIRE_EQUAL(bytes.size(), 32U);
+    lotus::v2::Hash256 out{};
+    std::copy(bytes.begin(), bytes.end(), out.begin());
+    return out;
+}
+
+HistoryNode NodeFromJson(const UniValue &node) {
+    return {HashFromHex(node["hash"].get_str()),
+            HashFromHex(node["w"].get_str()), node["mtp"].getInt<uint64_t>()};
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(lotus_v2_header_history_tests)
@@ -173,6 +189,114 @@ BOOST_AUTO_TEST_CASE(every_prefix_root_equals_a_from_scratch_build) {
         BOOST_CHECK(tree.GetRootAt(chain_id, count) == historical_roots[count]);
     }
     BOOST_CHECK(tree.GetRootAt(chain_id, 601) == lotus::v2::Hash256{});
+}
+
+// The vectors of src/test/data/generate_header_history_vectors.py, an
+// independent implementation: every node of the trees of 0, 1, 2, 3, 4, 5
+// and 8 leaves, and the two-step state root.
+BOOST_AUTO_TEST_CASE(reference_vectors) {
+    UniValue vectors;
+    BOOST_REQUIRE(vectors.read(json_tests::header_history_vectors));
+    const lotus::v2::ChainId chain_id =
+        HashFromHex(vectors["chain_id"].get_str());
+    const UniValue &leaves = vectors["leaves"];
+
+    HeaderHistoryTree tree;
+    for (size_t j = 0; j < leaves.size(); ++j) {
+        const UniValue &leaf = leaves[j];
+        const HistoryNode expected = NodeFromJson(leaf);
+        const uint32_t bits = leaf["bits"].getInt<uint32_t>();
+        // The leaf's work is the work chain selection gives the bits.
+        BOOST_CHECK(V2HistoryWorkOfBits(bits) == expected.w);
+        const lotus::v2::Hash256 block_id =
+            HashFromHex(leaf["block_id"].get_str());
+        BOOST_CHECK(lotus::v2::HeaderLeafNode(chain_id, j, block_id, expected.w,
+                                              expected.mtp) == expected);
+        BOOST_REQUIRE(tree.Append(chain_id, block_id, expected.w, expected.mtp));
+    }
+
+    const UniValue &trees = vectors["trees"];
+    std::set<uint64_t> counts;
+    for (size_t t = 0; t < trees.size(); ++t) {
+        const UniValue &want = trees[t];
+        const uint64_t count = want["count"].getInt<uint64_t>();
+        counts.insert(count);
+        HeaderHistoryFrontier frontier;
+        BOOST_REQUIRE(tree.GetFrontierAt(count, frontier));
+        const auto root = lotus::v2::HeaderHistoryRoot(chain_id, frontier);
+        BOOST_REQUIRE(root);
+        BOOST_CHECK_EQUAL(HexStr(*root), want["root"].get_str());
+        if (count == 0) {
+            continue;
+        }
+        const auto top = lotus::v2::HeaderHistoryTop(chain_id, frontier);
+        BOOST_REQUIRE(top);
+        BOOST_CHECK_EQUAL(HexStr(top->w), want["total_work"].get_str());
+        const UniValue &levels = want["levels"];
+        BOOST_CHECK(*top == NodeFromJson(levels[levels.size() - 1][0]));
+        // Every complete node of every level is the one the node holds, and
+        // every node, padded or not, is rebuilt from the level below.
+        for (size_t k = 0; k < levels.size(); ++k) {
+            for (size_t i = 0; i < levels[k].size(); ++i) {
+                const HistoryNode node = NodeFromJson(levels[k][i]);
+                if (((i + 1) << k) <= count) {
+                    HeaderNodeProof proof;
+                    BOOST_REQUIRE(tree.BuildNodeProofAt(
+                        chain_id, static_cast<uint8_t>(k), i, count, proof));
+                    BOOST_CHECK(proof.node == node);
+                    BOOST_CHECK(
+                        lotus::v2::VerifyHeaderNodeProof(chain_id, proof, *root));
+                }
+                if (k == 0) {
+                    continue;
+                }
+                const HistoryNode left = NodeFromJson(levels[k - 1][2 * i]);
+                std::optional<HistoryNode> right;
+                if (2 * i + 1 < levels[k - 1].size()) {
+                    right = NodeFromJson(levels[k - 1][2 * i + 1]);
+                }
+                const auto built = lotus::v2::HeaderInternalNode(
+                    chain_id, static_cast<uint8_t>(k - 1), left,
+                    right ? &*right : nullptr);
+                BOOST_REQUIRE(built);
+                BOOST_CHECK(*built == node);
+            }
+        }
+    }
+    BOOST_CHECK(counts == (std::set<uint64_t>{0, 1, 2, 3, 4, 5, 8}));
+
+    // The state root, in two steps.
+    const UniValue &state = vectors["state"];
+    const lotus::v2::Hash utxo_root = HashFromHex(state["utxo_root"].get_str());
+    const std::vector<uint8_t> record = ParseHex(state["record"].get_str());
+    std::vector<uint8_t> core_preimage{0x01};
+    core_preimage.insert(core_preimage.end(), utxo_root.begin(), utxo_root.end());
+    core_preimage.push_back(static_cast<uint8_t>(record.size()));
+    core_preimage.insert(core_preimage.end(), record.begin(), record.end());
+    BOOST_CHECK_EQUAL(HexStr(core_preimage), state["core_preimage"].get_str());
+    const lotus::v2::Hash core = HashFromHex(state["core"].get_str());
+    BOOST_CHECK(lotus::v2::TaggedHash(lotus::v2::HashDomain::State,
+                                      core_preimage) == core);
+    for (size_t i = 0; i < state["roots"].size(); ++i) {
+        const UniValue &want = state["roots"][i];
+        const lotus::v2::Hash history_root =
+            HashFromHex(want["history_root"].get_str());
+        const lotus::v2::Hash state_root =
+            HashFromHex(want["state_root"].get_str());
+        const uint64_t height = want["height"].getInt<uint64_t>();
+        BOOST_CHECK(lotus::v2::StateRootFromCore(chain_id, height, core,
+                                                 history_root) == state_root);
+        BOOST_CHECK(lotus::v2::VerifyHistoryOpening(chain_id, height,
+                                                    state_root, core,
+                                                    history_root));
+        lotus::v2::Hash other = history_root;
+        other[5] ^= 1;
+        BOOST_CHECK(!lotus::v2::VerifyHistoryOpening(chain_id, height,
+                                                     state_root, core, other));
+        BOOST_CHECK(!lotus::v2::VerifyHistoryOpening(chain_id, height + 1,
+                                                     state_root, core,
+                                                     history_root));
+    }
 }
 
 // StateRoot is the two steps over the monetary record, and the genesis rule

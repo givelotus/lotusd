@@ -32,6 +32,7 @@ gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
 	data/blockfilters.json
 	data/fee_vectors.json
+	data/header_history_vectors.json
 	data/key_io_valid.json
 	data/key_io_invalid.json
 	data/lotus_v2_address.json
