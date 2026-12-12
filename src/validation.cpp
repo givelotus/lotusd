@@ -4655,18 +4655,18 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
 }
 
 /**
- * Fee of a transaction of this cost at this rate and dust limit, capped at
- * MAX_MONEY.
+ * Fee of a transaction of this cost at this rate, with the token burn at one
+ * dust limit and the discount at another, capped at MAX_MONEY.
  */
 static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
                                  size_t coins_spent, uint64_t atoms_per_kcu,
-                                 uint64_t dust_limit_atoms) {
-    const lotus::v2::MonetaryProfile &profile =
-        lotus::v2::GetDefaultV2MonetaryProfile();
+                                 uint64_t burn_dust_limit,
+                                 uint64_t discount_dust_limit) {
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
-            profile, linear_cost,
-            atoms_per_kcu, token_outputs, coins_spent, dust_limit_atoms);
+            linear_cost, atoms_per_kcu,
+            lotus::v2::TokenOutputBurn(burn_dust_limit, token_outputs),
+            coins_spent, discount_dust_limit);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }
@@ -4686,6 +4686,7 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
     }
     return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
                               rate->accepted_atoms_per_kcu,
+                              rate->dust_limit_atoms,
                               rate->accepted_dust_limit_atoms);
 }
 
@@ -4698,7 +4699,8 @@ std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
         return std::nullopt;
     }
     return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
-                              rate->atoms_per_kcu, rate->dust_limit_atoms);
+                              rate->atoms_per_kcu, rate->dust_limit_atoms,
+                              rate->dust_limit_atoms);
 }
 
 std::optional<Amount>
