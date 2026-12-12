@@ -30,10 +30,16 @@ class LaunchPushedTransactionsTest(BitcoinTestFramework):
         self.generate(wallet, 100 + BURST)
 
         self.log.info("A burst is pushed as bodies and admitted by the receiver")
+        # A node pushes bodies when 16 or more transactions leave for a peer
+        # on one relay tick, and a tick is 10 ms. The sender takes the whole
+        # burst while it has no peer, so every transaction is waiting when
+        # the receiver connects and all of them leave on the first tick.
+        self.disconnect_nodes(0, 1)
         txids = []
         for _ in range(BURST):
             tx = wallet.create_self_transfer()
             txids.append(sender.sendrawtransaction(tx.serialize().hex()))
+        self.connect_nodes(0, 1)
         self.sync_mempools()
         assert_equal(sorted(far.getrawmempool()), sorted(txids))
 
@@ -48,7 +54,8 @@ class LaunchPushedTransactionsTest(BitcoinTestFramework):
         taken = 0
         with open(receiver.debug_log_path, encoding="utf-8") as log:
             for line in log:
-                taken += "AcceptToMemoryPool: peer=0: accepted" in line
+                # Only the sender has transactions to give the receiver.
+                taken += "AcceptToMemoryPool: peer=" in line and ": accepted" in line
         assert_equal(taken, BURST)
         assert_equal(len(receiver.getpeerinfo()), 2)
 
