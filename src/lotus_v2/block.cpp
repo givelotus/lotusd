@@ -498,6 +498,9 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
             accounted.push_back(AccountValidatedOrdinary(
                 tx, effects, profile.transaction, monetary_profile,
                 &effects.serialized_bytes));
+            if (complete != nullptr) {
+                accounted.back().cost = enforce_linear.back();
+            }
         } catch (const std::invalid_argument &failure) {
             error = failure.what();
             rollback(error);
@@ -522,7 +525,7 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
             complete == nullptr ? WorkOf(monetary.prev_work) : complete->work,
             accounted, coinbase_native_outputs, coinbase_native_burn,
             coinbase_bytes, complete == nullptr ? 0 : complete->frames,
-            account_cost, enforce_cost);
+            account_cost, enforce_cost, STANDALONE_BLOCK_SIZE_LIMIT);
     } catch (const std::invalid_argument &failure) {
         error = failure.what();
         rollback(error);

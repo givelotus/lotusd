@@ -450,6 +450,21 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                                     BlockFitter::ScriptCost(*tx),
                                     oentry.fee_sats * SATOSHI);
             }
+            // The overlay's state root is over all of its transactions, so
+            // it is used only if the block can hold them all at the fee
+            // floor.
+            std::vector<std::pair<const CTransaction *, Amount>> offered;
+            offered.reserve(layer.GetTxCount());
+            for (const auto &[_, oentry] : layer.GetOrderedTxs()) {
+                offered.emplace_back(
+                    static_cast<const CTransaction *>(oentry.tx_ref.get()),
+                    oentry.fee_sats * SATOSHI);
+            }
+            const std::vector<bool> held =
+                SelectAtFeeFloor(pindexPrev, offered);
+            if (std::find(held.begin(), held.end(), false) != held.end()) {
+                return false;
+            }
             selected_overlay.emplace(layer);
             use_speculative_overlay = true;
             pblocktemplate->entries.reserve(layer.GetTxCount() + 1);
@@ -516,6 +531,15 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                       -> bool { return a.tx->GetId() < b.tx->GetId(); });
     }
 
+    // The fee floor: every transaction of the block pays for its cost at a
+    // rate that the block's whole cost fixes. A speculative overlay was
+    // taken only if all of it meets the floor together. This runs on the
+    // ordered template, so that among transactions paying the same rate
+    // every assembler keeps the same ones.
+    if (!use_speculative_overlay) {
+        TrimToFeeFloor(pindexPrev);
+    }
+
     // Copy all the transactions refs into the block
     pblock->vtx.reserve(pblocktemplate->entries.size());
     for (const CBlockTemplateEntry &entry : pblocktemplate->entries) {
@@ -559,6 +583,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         for (size_t i = 1; i < pblocktemplate->entries.size(); ++i) {
             const CBlockTemplateEntry &entry = pblocktemplate->entries[i];
             accounting.push_back(V2OrdinaryAccounting(*entry.tx, entry.fees));
+            accounting.back().cost =
+                V2TransactionLinearCost(*entry.tx).value_or(0);
         }
         const lotus::v2::MonetaryProfile &profile =
             lotus::v2::GetDefaultV2MonetaryProfile();
@@ -569,22 +595,24 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             throw std::runtime_error(strprintf(
                 "%s: parent monetary state is unavailable", __func__));
         }
-        // The claim is the subsidy plus the unburned half of the fees. It
-        // does not depend on what the transactions cost or on which fee each
-        // of them pays, so no selection of transactions, from an overlay or
-        // from the mempool, can leave the template without a valid coinbase.
-        // The block's cost is therefore not computed here.
+        // The claim is the subsidy plus the unburned half of the fees. The
+        // transactions were chosen to meet the fee floor together
+        // (SelectAtFeeFloor), which this checks again.
         lotus::v2::MonetaryInteger max_claim = 0;
         try {
             max_claim = lotus::v2::CoinbaseAllowanceFor(
                             profile, parent_state, accounting,
                             GetSerializeSize(coinbaseTx),
                             /*tx_frame_prefix_bytes=*/0,
-                            /*enforce_block_cost=*/0)
+                            /*enforce_block_cost=*/0,
+                            m_chainstate.m_blockman
+                                .NextBlockSizeLimit(pindexPrev)
+                                .limit)
                             .max_claim;
         } catch (const std::invalid_argument &failure) {
-            // Only a transaction that is itself invalid in a block (a fee
-            // below its token burn) or a sum out of range reaches this.
+            // Only a transaction that is invalid in this block (a fee below
+            // its token burn or the fee floor) or a sum out of range reaches
+            // this.
             throw std::runtime_error(strprintf(
                 "%s: template holds an invalid transaction: %s", __func__,
                 failure.what()));
@@ -596,6 +624,15 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         coinbaseClaim = max_claim.convert_to<int64_t>() * SATOSHI;
         PayCoinbaseShares(coinbaseTx, payout, payees,
                           SplitCoinbaseClaim(payees, coinbaseClaim));
+    }
+
+    if (V2IssuanceGovernsCoinbase() &&
+        GetSerializeSize(coinbaseTx) > lotus::v2::MAX_COINBASE_BYTES) {
+        throw std::runtime_error(strprintf(
+            "%s: coinbase of %d bytes with %d outputs is over the maximum "
+            "coinbase size of %d bytes",
+            __func__, GetSerializeSize(coinbaseTx), coinbaseTx.vout.size(),
+            lotus::v2::MAX_COINBASE_BYTES));
     }
 
     pblocktemplate->entries[0].tx = MakeTransactionRef(coinbaseTx);
@@ -683,6 +720,111 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
                    CFeeRate(entry->GetModifiedFee(), entry->GetTxSize()))
             .Field(BCLog::LogField::TxId, entry->GetTx().GetId());
     }
+}
+
+std::vector<bool> SelectForFeeFloor(
+    const lotus::v2::MonetaryState &parent, uint64_t block_size_limit,
+    uint64_t dust_limit,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::GetDefaultV2MonetaryProfile();
+    if (!V2IssuanceGovernsCoinbase() || !lotus::v2::UsesSubsidyIndex(profile)) {
+        return std::vector<bool>(txs.size(), true);
+    }
+    std::vector<lotus::v2::FeeFloorCandidate> candidates;
+    candidates.reserve(txs.size());
+    for (const auto &[tx, fee] : txs) {
+        // A transaction that cannot be priced, or whose fee does not cover
+        // its token burn, is in no valid block: it is offered at a cost no
+        // fee meets.
+        const std::optional<uint64_t> cost = V2TransactionLinearCost(*tx);
+        const Amount beyond_burn = fee - TokenOutputBurn(*tx, dust_limit);
+        if (!cost || beyond_burn < Amount::zero()) {
+            candidates.push_back({std::numeric_limits<uint64_t>::max(), 0});
+            continue;
+        }
+        candidates.push_back({*cost, uint64_t(beyond_burn / SATOSHI)});
+    }
+    std::vector<bool> kept;
+    try {
+        kept = lotus::v2::SelectAtFeeFloor(profile, parent, block_size_limit,
+                                           candidates);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(
+            strprintf("%s: %s", __func__, failure.what()));
+    }
+    // A transaction that spends an output of a dropped one cannot stay.
+    // Dropping more only lowers the floor for the rest.
+    std::unordered_set<TxId, SaltedTxIdHasher> dropped;
+    for (size_t i = 0; i < kept.size(); ++i) {
+        if (!kept[i]) {
+            dropped.insert(txs[i].first->GetId());
+        }
+    }
+    for (bool changed = !dropped.empty(); changed;) {
+        changed = false;
+        for (size_t i = 0; i < kept.size(); ++i) {
+            if (!kept[i]) {
+                continue;
+            }
+            for (const CTxIn &in : txs[i].first->vin) {
+                if (dropped.count(in.prevout.GetTxId())) {
+                    kept[i] = false;
+                    dropped.insert(txs[i].first->GetId());
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    return kept;
+}
+
+std::vector<bool> BlockAssembler::SelectAtFeeFloor(
+    const CBlockIndex *pindexPrev,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs) const {
+    if (!V2IssuanceGovernsCoinbase() ||
+        !lotus::v2::UsesSubsidyIndex(lotus::v2::GetDefaultV2MonetaryProfile())) {
+        return std::vector<bool>(txs.size(), true);
+    }
+    lotus::v2::MonetaryState parent;
+    if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
+                                     uint64_t(pindexPrev->nHeight), parent)) {
+        throw std::runtime_error(strprintf(
+            "%s: parent monetary state is unavailable", __func__));
+    }
+    return SelectForFeeFloor(
+        parent, m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit,
+        V2DustLimitAfter(pindexPrev->GetBlockHash(),
+                         uint64_t(pindexPrev->nHeight)),
+        txs);
+}
+
+void BlockAssembler::TrimToFeeFloor(const CBlockIndex *pindexPrev) {
+    auto &entries = pblocktemplate->entries;
+    std::vector<std::pair<const CTransaction *, Amount>> offered;
+    offered.reserve(entries.size() - 1);
+    for (size_t i = 1; i < entries.size(); ++i) {
+        offered.emplace_back(entries[i].tx.get(), entries[i].fees);
+    }
+    const std::vector<bool> kept = SelectAtFeeFloor(pindexPrev, offered);
+    if (std::find(kept.begin(), kept.end(), false) == kept.end()) {
+        return;
+    }
+    std::vector<CBlockTemplateEntry> remaining;
+    remaining.reserve(entries.size());
+    remaining.push_back(entries[0]);
+    for (size_t i = 1; i < entries.size(); ++i) {
+        const CBlockTemplateEntry &entry = entries[i];
+        if (kept[i - 1]) {
+            remaining.push_back(entry);
+            continue;
+        }
+        blockFitter.removeTxUnchecked(entry.tx->GetTotalSize(), entry.sigChecks,
+                                      BlockFitter::ScriptCost(*entry.tx),
+                                      entry.fees);
+    }
+    entries = std::move(remaining);
 }
 
 bool BlockAssembler::CheckTx(const CTransaction &tx) const {

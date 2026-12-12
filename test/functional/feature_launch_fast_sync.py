@@ -5,22 +5,26 @@
 """A node that joins from a UTXO snapshot needs no fee history to check blocks.
 
 On the launch issuance rules a block is checked against its parent's monetary
-state alone: the coinbase claims at most the subsidy plus half of the fees the
-block's transactions paid. What a transaction pays is relay policy, priced by
-the monetary state of the chain tip; no block is invalid for holding a
-transaction that pays less, or nothing.
+state and its own size limit alone: every transaction pays the block's fee
+floor for its cost, and the coinbase claims at most the subsidy plus half of
+the fees the block's transactions paid. The relay fee, four times that floor
+on a quiet chain, is policy, priced from the chain tip; no block is invalid
+for holding a transaction that pays less than it, down to the floor.
 
 So a node that starts from a snapshot at a pivot block, and does not hold
 those older states, checks every block in full: the blocks it connects above
 the pivot and the blocks it verifies backwards below it.
 
 This test builds a chain holding, below the pivot and above it, a transaction
-that paid the relay fee, one that paid a single atom per byte (far below the
-relay fee) and one that paid nothing. A second node joins from the snapshot,
-follows the chain above the pivot and verifies it back to genesis. The relay
-fee is priced by the state of the tip alone, so the joined node publishes the
-same rate and asks the same fee as soon as it follows the chain.
+that paid the relay fee, one that paid exactly the fee floor of its block (a
+quarter of the relay fee) and one that paid half the relay fee. A second node
+joins from the snapshot, follows the chain above the pivot and verifies it
+back to genesis. The relay fee is priced by the state of the tip and the
+sizes the last headers declare, so the joined node publishes the same rate
+and asks the same fee as soon as it follows the chain.
 """
+
+import re
 
 from p2p_v2_fast_sync_and_reverse_peel import (
     V2_OP_TRUE_ADDRESS,
@@ -69,10 +73,35 @@ class LaunchFastSyncTest(BitcoinTestFramework):
         tx = self.spend_coinbase(height, lambda value, size: value // 10)
         return self.nodes[0].sendrawtransaction(tx.serialize().hex(), 0)
 
-    def mine_unpaid(self, height, fee_of):
-        """Put a transaction the mempool refuses into a block of its own."""
+    def mine_unpaid(self, height, share):
+        """Put a transaction the mempool refuses into a block of its own. It
+        pays the fee floor of that block when `share` is 0, or `share` of
+        the relay fee."""
         node = self.nodes[0]
-        tx = self.spend_coinbase(height, fee_of)
+        refused = node.testmempoolaccept(
+            [self.spend_coinbase(height, lambda value, size: 0).serialize().hex()], 0
+        )[0]
+        details = refused.get("reject-details", refused["reject-reason"])
+        relay = int(re.search(r"required=(\d+)", details).group(1))
+        rate = int(re.search(r"rate=(\d+)", details).group(1))
+        # The relay fee is ceil(cost * rate / 1000).
+        cost = relay * 1000 // rate
+        assert_equal(-(-cost * rate // 1000), relay)
+        parent = node.getblockmonetarystate(node.getbestblockhash())
+        # The floor of a block holding this transaction alone:
+        # ceil(c * (base * K^10 + 2000 * S * c^9) / (1000 * K^10)).
+        capacity = node.getfeerateinfo()["block_cost_capacity"]
+        floor = -(
+            -cost
+            * (
+                parent["next_fee_floor_base_per_kcu"] * capacity**10
+                + 2000 * int(parent["next_subsidy"]) * cost**9
+            )
+            // (1000 * capacity**10)
+        )
+        fee = max(floor, int(relay * share))
+        assert floor <= fee < relay
+        tx = self.spend_coinbase(height, lambda value, size: fee)
         assert_raises_rpc_error(
             -26,
             "indexed-fee-too-low",
@@ -80,9 +109,20 @@ class LaunchFastSyncTest(BitcoinTestFramework):
             tx.serialize().hex(),
             0,
         )
+        # One atom below the floor no block can hold.
+        short = self.spend_coinbase(height, lambda value, size: floor - 1)
+        assert_raises_rpc_error(
+            -25,
+            "bad-txns-fee-below-floor",
+            self.generateblock,
+            node,
+            V2_OP_TRUE_ADDRESS,
+            [short.serialize().hex()],
+            coinbase_version=7,
+            sync_fun=self.no_op,
+        )
         # The miner takes it when told to; the block carries the real state
         # root, which the backwards verification below compares against.
-        parent = node.getblockmonetarystate(node.getbestblockhash())
         mined = self.generateblock(
             node,
             V2_OP_TRUE_ADDRESS,
@@ -94,8 +134,8 @@ class LaunchFastSyncTest(BitcoinTestFramework):
         assert tx.txid_hex in node.getblock(mined)["tx"]
         # generateblock adds the transaction to an empty template, so its
         # coinbase claims the subsidy alone: what left the bootstrap reserve
-        # plus the parent's tail. No fee the transaction pays or omits can
-        # make that claim invalid.
+        # plus the parent's tail. A coinbase may claim less than its share of
+        # the fees.
         state = node.getblockmonetarystate(mined)
         subsidy = (
             int(parent["bootstrap_reserve"])
@@ -119,16 +159,15 @@ class LaunchFastSyncTest(BitcoinTestFramework):
     def run_test(self):
         source, joiner = self.nodes
 
-        self.log.info("Build a chain with paid, underpaid and unpaid transactions below the pivot")
+        self.log.info("Build a chain with transactions at and below the relay fee below the pivot")
         self.mine(160)
         below = self.pay(1)
         self.mine(1)
         paid_below = source.getblockcount()
         assert below in source.getblock(source.getbestblockhash())["tx"]
-        # One atom per byte was the fixed floor; the relay fee is far higher.
         unpaid_heights = [
-            self.mine_unpaid(3, lambda value, size: size),
-            self.mine_unpaid(4, lambda value, size: 0),
+            self.mine_unpaid(3, 0),
+            self.mine_unpaid(4, 0.5),
         ]
         self.mine(PIVOT - source.getblockcount())
         assert_equal(source.getblockcount(), PIVOT)
@@ -154,8 +193,8 @@ class LaunchFastSyncTest(BitcoinTestFramework):
         self.mine(1)
         assert above in source.getblock(source.getbestblockhash())["tx"]
         unpaid_heights += [
-            self.mine_unpaid(5, lambda value, size: size),
-            self.mine_unpaid(6, lambda value, size: 0),
+            self.mine_unpaid(5, 0),
+            self.mine_unpaid(6, 0.5),
         ]
         assert unpaid_heights[1] < PIVOT < unpaid_heights[2]
         self.mine(TIP - source.getblockcount())
@@ -202,7 +241,7 @@ class LaunchFastSyncTest(BitcoinTestFramework):
                 undo = peer.blockundos[block_id]
             return block_hash, undo.raw_payload.hex(), source.getblock(block_hash, 0)
 
-        self.log.info("Verify backwards to genesis, across the underpaid and unpaid transactions")
+        self.log.info("Verify backwards to genesis, across the transactions below the relay fee")
         for height in range(PIVOT, 0, -1):
             result = joiner.peelfastsyncblock(*history(height))
             assert_equal(result["earliest_verified_height"], height - 1)

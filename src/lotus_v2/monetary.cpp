@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cassert>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -222,16 +223,113 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &profile,
                                          : Isqrt(radicand);
 }
 
-uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
-                              const MonetaryState &tip) {
-    ValidateProfile(profile);
-    Require(profile.linear_shift < 128, "linear shift range");
-    const Int scale = Int(RELAY_RATE_SCALE) *
-                      std::max(tip.ema_block_cost, profile.ema_min);
-    const Int rate =
-        CeilDiv(IndexedAmount(profile, tip, scale, IndexRounding::Up),
-                Int(1) << profile.linear_shift);
-    return std::max<uint64_t>(1, AsU64(rate, "indexed fee rate width"));
+RelayRates IndexedRelayRates(const MonetaryProfile &profile,
+                             const MonetaryState &tip,
+                             uint64_t block_size_limit,
+                             const MonetaryInteger &recent_block_cost) {
+    const FeeFloor floor =
+        FeeFloorFor(profile, tip, block_size_limit, recent_block_cost);
+    const Int rate = Int(RELAY_FLOOR_MULTIPLE) * 1000 * floor.numerator /
+                     floor.denominator;
+    return {std::max<uint64_t>(1, AsU64(rate, "indexed fee rate width")),
+            AsU64(floor.rate_per_kcu, "relay floor rate width")};
+}
+
+uint64_t FeeFloorBaseRate(const MonetaryProfile &profile,
+                          const MonetaryState &parent) {
+    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
+    if (profile.ref_shift == 0) {
+        return FEE_FLOOR_BASE_PER_KCU;
+    }
+    return std::max<uint64_t>(
+        1, AsU64(IndexedAmount(profile, parent, FEE_FLOOR_BASE_PER_KCU,
+                               IndexRounding::Up),
+                 "fee floor base rate width"));
+}
+
+MonetaryInteger FeeFloor::Fee(uint64_t cost) const {
+    return CeilDiv(Int(cost) * numerator, denominator);
+}
+
+bool FeeFloor::Meets(uint64_t cost, const MonetaryInteger &fee) const {
+    // The rounded-up rate decides most transactions in narrow integers: a
+    // fee that covers it covers the exact floor.
+    if (fee * 1000 >= Int(cost) * rate_per_kcu) {
+        return true;
+    }
+    return fee * denominator >= Int(cost) * numerator;
+}
+
+FeeFloor FeeFloorFor(const MonetaryProfile &profile,
+                     const MonetaryState &parent, uint64_t block_size_limit,
+                     const MonetaryInteger &block_cost) {
+    Require(block_size_limit != 0, "zero block size limit");
+    Range(block_cost, U128, "block cost width");
+    const uint64_t base = FeeFloorBaseRate(profile, parent);
+    const uint64_t subsidy = SubsidyIndex(profile, parent).subsidy;
+    const Int capacity = Int(2) * block_size_limit;
+    Int capacity_power = 1, cost_power = 1;
+    for (unsigned i = 0; i < FEE_FLOOR_EXPONENT; ++i) {
+        capacity_power *= capacity;
+    }
+    for (unsigned i = 0; i + 1 < FEE_FLOOR_EXPONENT; ++i) {
+        cost_power *= block_cost;
+    }
+    FeeFloor floor;
+    floor.numerator =
+        Int(base) * capacity_power + Int(2000) * subsidy * cost_power;
+    floor.denominator = Int(1000) * capacity_power;
+    floor.rate_per_kcu = CeilDiv(Int(1000) * floor.numerator, floor.denominator);
+    return floor;
+}
+
+std::vector<bool> SelectAtFeeFloor(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    uint64_t block_size_limit,
+    const std::vector<FeeFloorCandidate> &candidates) {
+    std::vector<size_t> order(candidates.size());
+    for (size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    // Descending fee per cost unit, compared exactly: fee_a / cost_a >
+    // fee_b / cost_b when fee_a * cost_b > fee_b * cost_a.
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        using Wide = unsigned __int128;
+        return Wide(candidates[a].fee) * candidates[b].cost >
+               Wide(candidates[b].fee) * candidates[a].cost;
+    });
+    // Total cost of the first k in that order.
+    std::vector<Int> total(order.size() + 1);
+    for (size_t k = 0; k < order.size(); ++k) {
+        total[k + 1] = total[k] + candidates[order[k]].cost;
+    }
+    // The first k can form a block when the k-th, which pays the least per
+    // cost unit, meets the floor at their total cost; the others pay a rate
+    // at least as high. That holds up to some k and for no larger one,
+    // because the floor only rises with the total and the k-th rate only
+    // falls: find it by bisection.
+    const auto fits = [&](size_t k) {
+        if (k == 0) {
+            return true;
+        }
+        const FeeFloorCandidate &last = candidates[order[k - 1]];
+        return FeeFloorFor(profile, parent, block_size_limit, total[k])
+            .Meets(last.cost, last.fee);
+    };
+    size_t low = 0, high = order.size();
+    while (low < high) {
+        const size_t middle = low + (high - low + 1) / 2;
+        if (fits(middle)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    std::vector<bool> kept(candidates.size(), false);
+    for (size_t k = 0; k < low; ++k) {
+        kept[order[k]] = true;
+    }
+    return kept;
 }
 
 uint64_t IndexedDustLimit(const MonetaryProfile &profile,
@@ -266,17 +364,17 @@ RentRate IndexedRentPerBlock(const MonetaryState &parent) {
 }
 
 MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
-                                uint64_t rate_per_kcu) {
-    Require(rate_per_kcu != 0, "zero indexed fee rate");
-    return CeilDiv(Int(transaction_cost) * rate_per_kcu,
-                   Int(1000) * RELAY_FLOOR_DIVISOR);
+                                uint64_t floor_per_kcu) {
+    Require(floor_per_kcu != 0, "zero relay floor rate");
+    return CeilDiv(Int(transaction_cost) * floor_per_kcu, 1000);
 }
 
 MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
-                                uint64_t rate_per_kcu,
+                                uint64_t rate_per_kcu, uint64_t floor_per_kcu,
                                 const MonetaryInteger &token_burn,
                                 uint64_t coins_removed, uint64_t dust_limit) {
-    const Int floor = IndexedFloorFee(transaction_cost, rate_per_kcu);
+    Require(rate_per_kcu != 0, "zero indexed fee rate");
+    const Int floor = IndexedFloorFee(transaction_cost, floor_per_kcu);
     const Int cost_fee = CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
     const Int discount = Int(dust_limit) * coins_removed;
     return token_burn +
@@ -571,13 +669,14 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost) {
+    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit) {
     // A block that claims nothing passes every claim check, so its transition
     // carries the entitlement and the required underclaim of any coinbase of
     // this size. Work does not enter either.
     const MonetaryTransition t = AdvanceMonetary(
         profile, parent, 1, transactions, 0, 0, coinbase_bytes,
-        tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost);
+        tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost,
+        block_size_limit);
     return {t.subsidy, t.actual_underclaim, t.required_underclaim,
             t.actual_underclaim - t.required_underclaim};
 }
@@ -588,7 +687,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost) {
+    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit) {
     ValidateProfile(profile);
     ValidateState(profile, parent);
     const bool indexed = UsesSubsidyIndex(profile);
@@ -604,6 +703,17 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
     // The dust limit of this block, the unit of its token burns.
     const uint64_t dust_limit = IndexedDustLimit(profile, parent);
+    // The fee floor of this block: one rate, fixed by the cost of all of its
+    // transactions, that each of them meets. A block of the coinbase alone
+    // has no transaction to ask it of.
+    std::optional<FeeFloor> fee_floor;
+    if (indexed && !transactions.empty()) {
+        Int block_cost = 0;
+        for (const auto &tx : transactions) {
+            block_cost += tx.cost;
+        }
+        fee_floor = FeeFloorFor(profile, parent, block_size_limit, block_cost);
+    }
     std::vector<Int> fees, token_burns, explicit_burns;
     fees.reserve(transactions.size());
     token_burns.reserve(transactions.size());
@@ -625,6 +735,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             indexed ? 0 : ByteFee(tx.serialized_bytes, profile);
         Require(tx_fee >= byte_floor && tx_fee >= token_burn,
                 "ordinary fee floor");
+        Require(!fee_floor || fee_floor->Meets(tx.cost, tx_fee - token_burn),
+                "transaction fee below the floor");
         fees.push_back(tx_fee);
         token_burns.push_back(token_burn);
         explicit_burns.push_back(tx.explicit_native_burn);
@@ -647,6 +759,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     // that follows the block's cost. A block is never invalid for what its
     // transactions cost or paid. The fixed-floor development profile is
     // frozen with its original charge K and its floor.
+    Require(!indexed || coinbase_bytes <= MAX_COINBASE_BYTES,
+            "coinbase size");
     Int k = indexed ? Int(0) : Int(ByteFee(charged_bytes, profile));
     Int floor = indexed
         ? Int(0)
