@@ -78,8 +78,9 @@ std::optional<FrameHeader> ParseHeader(Span<const uint8_t> in) {
 }
 } // namespace
 
-WebSocketCodec::WebSocketCodec(Role role, P2PWebSocketCompression compression)
-    : m_role{role}, m_compression{compression},
+WebSocketCodec::WebSocketCodec(Role role, P2PWebSocketCompression compression,
+                               std::shared_ptr<const P2PReceiveBudget> budget)
+    : m_budget{std::move(budget)}, m_role{role}, m_compression{compression},
       m_independent{compression == P2PWebSocketCompression::ZSTD ||
                     compression == P2PWebSocketCompression::ZSTD_DICT} {
     if (compression == P2PWebSocketCompression::ZSTD ||
@@ -93,8 +94,13 @@ WebSocketCodec::WebSocketCodec(Role role, P2PWebSocketCompression compression)
     }
 }
 
+uint64_t WebSocketCodec::PlainMessageLimit() const {
+    return m_budget ? m_budget->MessageLimit()
+                    : MAX_PROTOCOL_MESSAGE_LENGTH + CMessageHeader::HEADER_SIZE;
+}
+
 uint64_t WebSocketCodec::MaxWireMessageSize() const {
-    const uint64_t plain_limit{GetP2PWebSocketMessageSizeLimit()};
+    const uint64_t plain_limit{PlainMessageLimit()};
     return m_zstd ? P2PZstdMaxWireSize(plain_limit) : plain_limit;
 }
 
@@ -182,50 +188,40 @@ bool WebSocketCodec::HasCompleteFrame(Span<const uint8_t> in) {
 
 std::optional<std::string>
 WebSocketCodec::FinishMessage(std::vector<uint8_t> &plain) {
-    const uint64_t plain_limit{GetP2PWebSocketMessageSizeLimit()};
+    const uint64_t plain_limit{PlainMessageLimit()};
     if (m_compression == P2PWebSocketCompression::P2P_V2) {
         // Length prefix, filled in once the message size is known.
         const size_t start{plain.size()};
         plain.resize(start + V2_LENGTH_SIZE);
-        // The limit follows the message type, which the first bytes name.
         if (m_message_independent) {
             try {
-                DecompressP2PIndependent(
-                    m_message, plain, [](Span<const uint8_t> prefix) {
-                        return GetP2PWebSocketMessageSizeLimit(prefix);
-                    });
+                DecompressP2PIndependent(m_message, plain, plain_limit);
                 ++m_independent_recv;
             } catch (const std::exception &e) {
                 return strprintf("independent zstd: %s", e.what());
             }
         } else if (m_message_compressed) {
-            const size_t body{start + V2_LENGTH_SIZE};
+            size_t produced{0};
             try {
                 m_zstd->DecompressFrame(
                     m_message, [&](Span<const uint8_t> chunk) {
-                        plain.insert(plain.end(), chunk.begin(), chunk.end());
-                        if (plain.size() - body >
-                            GetP2PWebSocketMessageSizeLimit(
-                                Span<const uint8_t>{plain}.subspan(body).first(
-                                    std::min<size_t>(plain.size() - body,
-                                                     P2P_INDEPENDENT_PREFIX)))) {
+                        if (chunk.size() > plain_limit - produced) {
                             throw std::runtime_error(
                                 "decompressed message too large");
                         }
+                        produced += chunk.size();
+                        plain.insert(plain.end(), chunk.begin(), chunk.end());
                     });
             } catch (const std::exception &e) {
                 return strprintf("zstd: %s", e.what());
             }
         } else {
-            if (m_message.size() >
-                GetP2PWebSocketMessageSizeLimit(
-                    Span<const uint8_t>{m_message}.first(std::min<size_t>(
-                        m_message.size(), P2P_INDEPENDENT_PREFIX)))) {
+            if (m_message.size() > plain_limit) {
                 return std::string{"message too large"};
             }
             plain.insert(plain.end(), m_message.begin(), m_message.end());
         }
-        const uint32_t size{uint32_t(plain.size() - start - V2_LENGTH_SIZE)};
+        const uint64_t size{plain.size() - start - V2_LENGTH_SIZE};
         if (size == 0) {
             return std::string{"empty message"};
         }
@@ -304,7 +300,7 @@ WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                                      : (m_message_compressed || m_message_independent))
             : bool(m_zstd);
         const uint64_t wire_limit = compressed
-            ? MaxWireMessageSize() : GetP2PWebSocketMessageSizeLimit();
+            ? MaxWireMessageSize() : PlainMessageLimit();
         if (h->length > wire_limit ||
             (!control && (m_message.size() > wire_limit ||
                           h->length > wire_limit - m_message.size()))) {
@@ -352,7 +348,7 @@ WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                         result.error = err;
                         return result;
                     }
-                    m_message.clear();
+                    ClearReceiveBuffer(m_message);
                 }
                 break;
             }

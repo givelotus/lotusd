@@ -19,6 +19,10 @@ import struct
 import unittest
 
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+# A P2P message header: magic (4), message type (12), payload length (8,
+# 64-bit so that it frames a block of any size), checksum (4).
+MESSAGE_HEADER_SIZE = 4 + 12 + 8 + 4
 P2P_WS_PATH = "/p2p/ws"
 
 # Lotus v2 framing ("p2p-v2", see src/net_websocket.h): one P2P message per
@@ -121,15 +125,15 @@ class P2PV2Converter:
         """Complete v1 messages in `v1_bytes` (buffered) as p2p-v2 bodies."""
         self.pending += v1_bytes
         bodies = []
-        while len(self.pending) >= 24:
+        while len(self.pending) >= MESSAGE_HEADER_SIZE:
             if self.pending[:4] != self.magic:
                 raise ValueError("p2p-v2: framework sent a message with bad magic")
-            length = struct.unpack("<I", self.pending[16:20])[0]
-            if len(self.pending) < 24 + length:
+            length = struct.unpack("<Q", self.pending[16:24])[0]
+            if len(self.pending) < MESSAGE_HEADER_SIZE + length:
                 break
             name = self.pending[4:16].rstrip(b"\x00")
-            payload = self.pending[24 : 24 + length]
-            self.pending = self.pending[24 + length :]
+            payload = self.pending[MESSAGE_HEADER_SIZE : MESSAGE_HEADER_SIZE + length]
+            self.pending = self.pending[MESSAGE_HEADER_SIZE + length :]
             msg_id = P2P_V2_IDS.get(name)
             prefix = bytes([msg_id]) if msg_id else b"\x00" + bytes([len(name)]) + name
             bodies.append(prefix + payload)
@@ -181,7 +185,7 @@ class P2PV2Converter:
         return (
             self.magic
             + name.ljust(12, b"\x00")
-            + struct.pack("<I", len(payload))
+            + struct.pack("<Q", len(payload))
             + checksum
             + payload
         )

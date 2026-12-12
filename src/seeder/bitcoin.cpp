@@ -216,7 +216,7 @@ bool CSeederNode::ProcessMessages() {
             return true;
         }
         std::string strCommand = hdr.GetMessageType();
-        unsigned int nMessageSize = hdr.nMessageSize;
+        const uint64_t nMessageSize = hdr.nMessageSize;
         if (nMessageSize > MAX_SIZE) {
             // tfm::format(std::cout, "%s: BAD (message too large)\n",
             // ToString(you));

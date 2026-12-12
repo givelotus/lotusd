@@ -163,6 +163,33 @@ using HTTPReadinessCheck = std::function<std::string()>;
  */
 void SetHTTPReadinessCheck(HTTPReadinessCheck check);
 
+/**
+ * The RPC user whose valid credentials a request's Authorization header
+ * value carries, if any. Only such a request may send a body above
+ * MIN_SUPPORTED_BODY_SIZE (see HTTPBodyLimit).
+ */
+using HTTPBodyAuthorizer =
+    std::function<std::optional<std::string>(const std::string &)>;
+
+/** Set (or clear, with nullptr) the body authorizer. Thread-safe. */
+void SetHTTPBodyAuthorizer(HTTPBodyAuthorizer authorizer);
+
+/**
+ * Check an Authorization header value with the body authorizer: the RPC
+ * user, if the credentials are valid. A request's credentials are checked
+ * once (HTTPRequest::AuthorizedUser reuses this result).
+ */
+std::optional<std::string> HTTPAuthorize(const std::string &authorization);
+
+/**
+ * The largest request body accepted from a request with (authorized) or
+ * without valid RPC credentials: MIN_SUPPORTED_BODY_SIZE (32 MiB) without,
+ * and no limit with them, so submitblock takes the hex of any block (a
+ * block's size has no ceiling). No block size setting moves it. Either way
+ * the body is reserved as it arrives, not by its declared length.
+ */
+uint64_t HTTPBodyLimit(bool authorized);
+
 /** Unregister handler for prefix */
 void UnregisterHTTPHandler(const std::string &prefix, bool exactMatch);
 
@@ -195,6 +222,11 @@ struct event_base *EventBase();
  * connected to any client: replies are discarded. Used by tests and fuzzers.
  */
 std::unique_ptr<HTTPRequest> ParseHTTPRequestForTesting(const std::string &raw);
+/**
+ * The body capacity the HTTP/1 request parser holds after reading `raw` (a
+ * request, possibly incomplete), for tests.
+ */
+uint64_t HTTPBodyCapacityForTesting(const std::string &raw);
 
 namespace http2 {
 class ServerSession;
@@ -274,6 +306,13 @@ public:
      * Return a pair (isPresent,string).
      */
     std::pair<bool, std::string> GetHeader(const std::string &hdr) const;
+
+    /**
+     * The RPC user whose valid credentials the Authorization header
+     * carries, if any. Checked once per request: the server may have
+     * checked them already, to bound the body.
+     */
+    std::optional<std::string> AuthorizedUser();
 
     /**
      * Read request body. A "Content-Encoding: zstd" body is decompressed.

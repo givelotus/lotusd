@@ -99,6 +99,11 @@ struct ServerSession::Stream {
     size_t header_list_size{0};
     bool headers_too_large{false};
     bool body_too_large{false};
+    //! This request's body limit, decided at its first DATA frame, when its
+    //! headers (and credentials) are complete
+    std::optional<uint64_t> body_limit;
+    //! The credentials checked then
+    std::optional<std::optional<std::string>> credentials;
 
     // Response (or tunnel output) being sent
     std::unique_ptr<std::string> body;
@@ -406,8 +411,25 @@ struct Callbacks {
         if (s->kind == K::DISCARD || s->body_too_large) {
             return 0;
         }
-        if (s->req.body().size() + len > self.m_limits.max_body_size) {
+        if (!s->body_limit) {
+            s->credentials = self.m_limits.body_credentials
+                                 ? self.m_limits.body_credentials(s->path, s->req)
+                                 : std::nullopt;
+            s->body_limit = s->credentials && s->credentials->has_value()
+                                ? self.m_limits.authorized_max_body_size
+                                : self.m_limits.max_body_size;
+        }
+        if (s->req.body().size() + len > *s->body_limit) {
             s->body_too_large = true;
+            if (s->credentials) {
+                // Its handler answers, after the delay credentials need.
+                s->kind = K::DISCARD;
+                s->req.body().clear();
+                s->req.body().shrink_to_fit();
+                s->reset_after_response = !s->remote_closed;
+                self.CompleteRequest(stream_id, *s);
+                return 0;
+            }
             s->kind = K::DISCARD;
             s->complete = true;
             s->req.body().clear();
@@ -503,6 +525,17 @@ ServerSession::ServerSession(const Limits &limits, Handlers handlers)
 
 ServerSession::~ServerSession() {
     nghttp2_session_del(m_session);
+}
+
+std::optional<std::optional<std::string>>
+ServerSession::Credentials(int32_t stream_id) const {
+    const Stream *s{Find(stream_id)};
+    return s ? s->credentials : std::nullopt;
+}
+
+bool ServerSession::BodyTooLarge(int32_t stream_id) const {
+    const Stream *s{Find(stream_id)};
+    return s && s->body_too_large;
 }
 
 ServerSession::Stream *ServerSession::Find(int32_t stream_id) {

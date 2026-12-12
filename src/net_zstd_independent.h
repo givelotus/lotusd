@@ -15,7 +15,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <future>
 #include <list>
 #include <map>
@@ -55,11 +54,20 @@ inline std::atomic<size_t> g_p2p_compress_once_threshold{
     size_t(DEFAULT_P2P_COMPRESS_ONCE_THRESHOLD)};
 
 /**
- * Compress one complete P2P message (24-byte header, then payload) as an
+ * Compress one complete P2P message (28-byte header, then payload) as an
  * independent frame. Throws std::runtime_error or std::bad_alloc.
  */
 std::vector<uint8_t> CompressP2PIndependent(Span<const uint8_t> header,
                                             Span<const uint8_t> payload);
+
+/**
+ * Whether a zstd frame (magic first) declares a window of at most
+ * 2^P2P_ZSTD_MAX_WINDOW_LOG. libzstd may skip its window allocation for a
+ * complete single-segment frame, so decoders check the declared window
+ * before allocating any output, as well as limiting the decoder
+ * (ZSTD_d_windowLogMax). False for a frame too short for its header.
+ */
+bool P2PZstdFrameWindowWithinLimit(Span<const uint8_t> zstd_frame);
 
 /**
  * Decode an independent frame, appending the P2P bytes to `out`. Rejects
@@ -71,22 +79,11 @@ std::vector<uint8_t> CompressP2PIndependent(Span<const uint8_t> header,
  */
 void DecompressP2PIndependent(Span<const uint8_t> frame,
                               std::vector<uint8_t> &out, size_t maximum);
-/**
- * The same, with the limit decided from the content itself: `maximum_for` is
- * given the first decoded bytes (up to P2P_INDEPENDENT_PREFIX of them) and
- * returns the most the whole content may be. No more than those bytes are
- * decoded or allocated before the declared content size is checked against
- * the answer.
- */
-static constexpr size_t P2P_INDEPENDENT_PREFIX{32};
-void DecompressP2PIndependent(
-    Span<const uint8_t> frame, std::vector<uint8_t> &out,
-    const std::function<uint64_t(Span<const uint8_t>)> &maximum_for);
 
 /**
  * Shared LRU cache of independent frames of block messages, bounded by the
  * allocated bytes of its frames and by an entry count. Keys are the block
- * hash plus a full double-SHA256 payload digest, the exact 24-byte P2P
+ * hash plus a full double-SHA256 payload digest, the exact 28-byte P2P
  * header and the dictionary version. The short P2P checksum alone is not
  * sufficient to identify arbitrary supplied payloads. Peers
  * asking for a block that is being compressed wait for that compression
@@ -114,7 +111,7 @@ public:
 
     /**
      * The independent frame of a P2P message: from the cache for a block
-     * message, else freshly compressed. `header` is the 24-byte P2P header.
+     * message, else freshly compressed. `header` is the 28-byte P2P header.
      */
     Frame Encode(Span<const uint8_t> header, Span<const uint8_t> payload)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);

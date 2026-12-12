@@ -88,12 +88,12 @@ BOOST_AUTO_TEST_CASE(authenticated_coin_preserves_fee_backed_lifetime) {
     BOOST_CHECK_EQUAL(decoded.coins[0].expiration_height, different_expiry.expiration_height);
     BlockUndoMessage undo;
     undo.prior_spent_coins = {paid};
-    BOOST_REQUIRE(EncodeBlockUndoMessage(undo, wire, error));
+    BOOST_REQUIRE(EncodeBlockUndoMessage(undo, undo.prior_spent_coins.size(), wire, error));
     BlockUndoMessage decoded_undo;
-    BOOST_REQUIRE(DecodeBlockUndoMessage(wire, decoded_undo, error));
+    BOOST_REQUIRE(DecodeBlockUndoMessage(wire, UINT64_MAX, decoded_undo, error));
     BOOST_CHECK_EQUAL(decoded_undo.prior_spent_coins[0].expiration_height, paid.expiration_height);
     wire.push_back(0); // Nothing follows the spent coins.
-    BOOST_CHECK(!DecodeBlockUndoMessage(wire, decoded_undo, error));
+    BOOST_CHECK(!DecodeBlockUndoMessage(wire, UINT64_MAX, decoded_undo, error));
     DevelopmentUtxoView snapshot_view;
     snapshot_view.emplace(different_expiry.outpoint, different_expiry);
     MonetaryState monetary{};
