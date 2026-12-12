@@ -96,9 +96,14 @@ struct NativeTxPackageTest : TestChain100Setup {
 
 };
 
-// A fee amount that is above 1sat/B but below 5sat/B for most transactions
-// created within these unit tests.
-static const Amount low_fee_amt{200 * SATOSHI};
+// The mempool minimum these tests mock: 1,000 satoshis a byte. It is well
+// above the indexed relay fee, which every transaction pays for itself and
+// which no package feerate and no fee delta stands in for.
+static const CFeeRate mock_mempool_min_fee{1000000 * SATOSHI};
+
+// A fee amount that is above the indexed relay fee but below the mocked
+// mempool minimum for the transactions created within these unit tests.
+static const Amount low_fee_amt{40000 * SATOSHI};
 
 // What a coinbase pays.
 static Amount CoinbaseValue(const CTransactionRef &coinbase) {
@@ -675,7 +680,7 @@ BOOST_AUTO_TEST_CASE(package_submission_tests) {
 BOOST_AUTO_TEST_CASE(package_mix) {
     // Mine blocks to mature coinbases.
     mineBlocks(5);
-    MockMempoolMinFee(CFeeRate(5000 * SATOSHI));
+    MockMempoolMinFee(mock_mempool_min_fee);
     LOCK(::cs_main);
 
     // A package Package{parent1, parent2, child} where the parents are a
@@ -774,7 +779,7 @@ BOOST_AUTO_TEST_CASE(package_mix) {
 
 BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
     mineBlocks(5);
-    MockMempoolMinFee(CFeeRate(5000 * SATOSHI));
+    MockMempoolMinFee(mock_mempool_min_fee);
     LOCK(::cs_main);
     size_t expected_pool_size = m_node.mempool->size();
     CKey child_key;
@@ -810,7 +815,8 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
     // Package feerate is calculated using modified fees, and
     // prioritisetransaction accepts negative fee deltas. This should be taken
     // into account. De-prioritise the parent transaction to bring the package
-    // feerate to 0.
+    // feerate to 0. A fee delta does not count toward the indexed relay fee,
+    // which the parent pays, so it is the package feerate that refuses both.
     m_node.mempool->PrioritiseTransaction(tx_parent->GetId(),
                                           child_value - coinbase_value);
     {
@@ -828,15 +834,19 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
             BOOST_CHECK_EQUAL(
                 submit_cpfp_deprio.m_tx_results.find(tx_parent->GetId())
                     ->second.m_state.GetResult(),
-                TxValidationResult::TX_MEMPOOL_POLICY);
+                TxValidationResult::TX_PACKAGE_RECONSIDERABLE);
             BOOST_CHECK_EQUAL(
                 submit_cpfp_deprio.m_tx_results.find(tx_child->GetId())
                     ->second.m_state.GetResult(),
-                TxValidationResult::TX_MISSING_INPUTS);
-            BOOST_CHECK(
+                TxValidationResult::TX_PACKAGE_RECONSIDERABLE);
+            BOOST_CHECK_EQUAL(
                 submit_cpfp_deprio.m_tx_results.find(tx_parent->GetId())
-                    ->second.m_state.GetRejectReason() ==
-                "min relay fee not met");
+                    ->second.m_state.GetRejectReason(),
+                "mempool min fee not met");
+            BOOST_CHECK_EQUAL(
+                submit_cpfp_deprio.m_tx_results.find(tx_child->GetId())
+                    ->second.m_state.GetRejectReason(),
+                "mempool min fee not met");
             BOOST_CHECK_EQUAL(m_node.mempool->size(), expected_pool_size);
         }
     }
@@ -889,17 +899,19 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
     }
 
     // Just because we allow low-fee parents doesn't mean we allow low-feerate
-    // packages. The mempool minimum feerate is 5sat/vB, but this package just
-    // pays 1400 satoshis total. The child fees would be able to pay for itself,
+    // packages. The mempool minimum feerate is 1000sat/vB, but this package
+    // just pays 280000 satoshis total. The child fees would be able to pay for itself,
     // but isn't enough for the entire package.
     Package package_still_too_low;
-    const Amount parent_fee{200 * SATOSHI};
-    const Amount child_fee{1200 * SATOSHI};
+    const Amount parent_fee{40000 * SATOSHI};
+    const Amount child_fee{240000 * SATOSHI};
+    // Each coinbase claims its own block's subsidy.
+    const Amount cheap_value{CoinbaseValue(m_coinbase_txns[1])};
     auto mtx_parent_cheap = CreateValidMempoolTransaction(
         /*input_transaction=*/m_coinbase_txns[1], /*input_vout=*/0,
         /*input_height=*/0, /*input_signing_key=*/coinbaseKey,
         /*output_destination=*/parent_spk,
-        /*output_amount=*/coinbase_value - parent_fee, /*submit=*/false);
+        /*output_amount=*/cheap_value - parent_fee, /*submit=*/false);
     CTransactionRef tx_parent_cheap = MakeTransactionRef(mtx_parent_cheap);
     package_still_too_low.push_back(tx_parent_cheap);
     BOOST_CHECK(m_node.mempool->GetMinFee().GetFee(
@@ -909,7 +921,7 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
         /*input_transaction=*/tx_parent_cheap, /*input_vout=*/0,
         /*input_height=*/101, /* input_signing_key */ child_key,
         /*output_destination=*/child_spk,
-        /*output_amount=*/coinbase_value - parent_fee - child_fee,
+        /*output_amount=*/cheap_value - parent_fee - child_fee,
         /*submit=*/false);
     CTransactionRef tx_child_cheap = MakeTransactionRef(mtx_child_cheap);
     package_still_too_low.push_back(tx_child_cheap);
@@ -1014,11 +1026,12 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
     // doesn't prevent the parent from being accepted.
     Package package_rich_parent;
     const Amount high_parent_fee{1 * COIN};
+    const Amount rich_value{CoinbaseValue(m_coinbase_txns[2])};
     auto mtx_parent_rich = CreateValidMempoolTransaction(
         /*input_transaction=*/m_coinbase_txns[2], /*input_vout=*/0,
         /*input_height=*/0, /*input_signing_key=*/coinbaseKey,
         /*output_destination=*/parent_spk,
-        /*output_amount=*/coinbase_value - high_parent_fee, /*submit=*/false);
+        /*output_amount=*/rich_value - high_parent_fee, /*submit=*/false);
     CTransactionRef tx_parent_rich = MakeTransactionRef(mtx_parent_rich);
     package_rich_parent.push_back(tx_parent_rich);
 
@@ -1026,7 +1039,7 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
         /*input_transaction=*/tx_parent_rich, /*input_vout=*/0,
         /*input_height=*/101, /*input_signing_key=*/child_key,
         /*output_destination=*/child_spk,
-        /*output_amount=*/coinbase_value - high_parent_fee, /*submit=*/false);
+        /*output_amount=*/rich_value - high_parent_fee, /*submit=*/false);
     CTransactionRef tx_child_poor = MakeTransactionRef(mtx_child_poor);
     package_rich_parent.push_back(tx_child_poor);
 
@@ -1069,8 +1082,8 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
                               MempoolAcceptResult::ResultType::INVALID);
             BOOST_CHECK_EQUAL(it_child->second.m_state.GetResult(),
                               TxValidationResult::TX_MEMPOOL_POLICY);
-            BOOST_CHECK(it_child->second.m_state.GetRejectReason() ==
-                        "min relay fee not met");
+            BOOST_CHECK_EQUAL(it_child->second.m_state.GetRejectReason(),
+                              "indexed-fee-too-low");
         }
         expected_pool_size += 1;
         BOOST_CHECK_EQUAL(m_node.mempool->size(), expected_pool_size);
