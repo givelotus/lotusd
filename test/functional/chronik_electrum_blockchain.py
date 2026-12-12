@@ -2000,25 +2000,28 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             },
         )
 
-        # Default min relay fee is 10 XEC/kB
+        # The relay fee is not set by an option: it is what the node asks,
+        # at its indexed rate, of 1,000 bytes that run no script (2 cost
+        # units a byte), in the display unit of 100 atoms.
+        def node_relay_fee():
+            rate = self.node.getfeerateinfo()["indexed_feerate_per_kcu"]
+            return 2 * rate / 100
+
+        assert node_relay_fee() > 0
         assert_equal(
             self.client.blockchain.relayfee().result,
-            10,
+            node_relay_fee(),
         )
 
-        self.restart_node(0, extra_args=self.extra_args[0] + ["-minrelaytxfee=42"])
-        self.client = self.node.get_chronik_electrum_client(name="client")
-        self.wallet.rescan_utxos()
-
-        assert_equal(
-            self.client.blockchain.relayfee().result,
-            42,
-        )
-
-        # Restart to restore the default min relay fee
+        # It is the same after a restart.
         self.restart_node(0)
         self.client = self.node.get_chronik_electrum_client(name="client")
         self.wallet.rescan_utxos()
+
+        assert_equal(
+            self.client.blockchain.relayfee().result,
+            node_relay_fee(),
+        )
 
     def test_transaction_subscribe(self):
         self.log.info(
