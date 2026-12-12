@@ -171,14 +171,25 @@ public:
     /** Format a job JSON string as an SSE `event: job\ndata: ...\n\n` frame. */
     static std::string FormatSSEJobEvent(const UniValue &job_json);
 
-    /** Validate a submitted share, record it unpaid, update vardiff, and
-     * seal blocks. */
+    /**
+     * Validate a submitted share, record it unpaid and update vardiff. A
+     * share that is a block is submitted at once if the real time target
+     * (GetRTTWorkRequiredForBlock) allows it, and held if not: see
+     * ReleaseHeldBlock, which every share submission also runs.
+     */
     ShareSubmissionResult SubmitShare(const Config &config,
                                       ::node::NodeContext &node,
                                       uint64_t job_id,
                                       const std::string &worker_id,
                                       std::optional<uint64_t> nTime,
                                       uint64_t nNonce);
+
+    /**
+     * Submit the held block once the real time target has grown to its
+     * hash, and drop it if the chain's tip is no longer its parent. The
+     * node calls this once a second; a held block waits for nothing else.
+     */
+    void ReleaseHeldBlock(::node::NodeContext &node);
 
     /** Return overall pool statistics as a UniValue JSON object. */
     UniValue GetPoolInfoJSON() const;
@@ -262,6 +273,40 @@ private:
     mutable bool m_unpaid_dirty{false};
     mutable int64_t m_unpaid_saved_ms{0};
     void SaveUnpaidLocked() const;
+
+    /**
+     * A block the pool has found that the real time target does not allow
+     * yet. Nodes park a block whose hash is above that target when they
+     * receive it, and the target only grows as time passes since the
+     * parent, so the block is kept until the target reaches its hash.
+     * Its shares are unpaid work like any others; it has no record among
+     * the pool's blocks until it is submitted.
+     */
+    struct HeldBlock {
+        std::shared_ptr<CBlock> block;
+        BlockHash hash;
+        //! PoolJob::work of the job it was found on, and that job.
+        std::vector<PoolWork> work;
+        uint64_t job_id{0};
+        std::string worker_key;
+    };
+    //! The one held block: the lowest hash found on the newest tip.
+    std::optional<HeldBlock> m_held;
+    //! A thread has taken the held block and is deciding or submitting it.
+    bool m_releasing{false};
+    /** Keep `block` if it is a better block to hold than the one held: of
+     * two on the same parent the lower hash, which the target reaches
+     * first; otherwise the one of the later job, built on the later tip. */
+    void HoldBlockLocked(HeldBlock &&block);
+    /**
+     * What ReleaseHeldBlock does, for a caller that is already an
+     * Operation.
+     * @param sync_queue wait for the validation queue after a block is
+     *        submitted; never from the scheduler's thread, which serves it
+     * @return the block submitted that is now on the active chain
+     */
+    std::optional<BlockHash> ReleaseHeld(::node::NodeContext &node,
+                                         bool sync_queue);
 
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
