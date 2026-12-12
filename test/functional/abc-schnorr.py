@@ -15,6 +15,7 @@ from test_framework.blocktools import (
     create_coinbase,
     create_tx_with_script,
 )
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.key import ECKey
 from test_framework.messages import (
     CBlock,
@@ -156,7 +157,9 @@ class SchnorrTest(BitcoinTestFramework):
             else:
                 script = CScript([public_key, OP_CHECKSIG])
 
-            value = spendfrom.vout[0].nValue
+            # The funding and the spend each pay a fee.
+            fee = quiet_relay_fee(legacy_cost(250))
+            value = spendfrom.vout[0].nValue - fee
 
             # Fund transaction
             txfund = create_tx_with_script(
@@ -166,7 +169,7 @@ class SchnorrTest(BitcoinTestFramework):
 
             # Spend transaction
             txspend = CTransaction()
-            txspend.vout.append(CTxOut(value - 1000, CScript([OP_TRUE])))
+            txspend.vout.append(CTxOut(value - fee, CScript([OP_TRUE])))
             txspend.vin.append(CTxIn(COutPoint(txfund.txid_int, 0), b""))
 
             # Sign the transaction
