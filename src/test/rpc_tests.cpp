@@ -7,6 +7,8 @@
 #include <rpc/server.h>
 #include <rpc/util.h>
 
+#include <chainparams.h>
+#include <common/args.h>
 #include <config.h>
 #include <interfaces/chain.h>
 #include <logging.h>
@@ -938,6 +940,33 @@ BOOST_AUTO_TEST_CASE(rpc_parse_descriptor_range) {
         BOOST_CHECK_EXCEPTION(
             ParseDescriptorRange(range(low, high)), UniValue,
             HasJSON(R"({"code":-8,"message":")" + error + R"("})"));
+    }
+}
+
+// getchainconfig tells a client whether the network takes transactions in the
+// inherited format. Only regtest does.
+BOOST_AUTO_TEST_CASE(getchainconfig_reports_legacy_transactions_per_network) {
+    if (RPCIsInWarmup(nullptr)) {
+        SetRPCWarmupFinished();
+    }
+    for (const ChainType type :
+         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
+        const auto params = CreateChainParams(ArgsManager{}, type);
+        GlobalConfig config;
+        config.SetChainParams(*params);
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = "getchainconfig";
+        request.params = UniValue(UniValue::VARR);
+        const UniValue result = tableRPC.execute(config, request);
+        BOOST_CHECK_EQUAL(result["chain"]["network"].get_str(),
+                          params->GetChainTypeString());
+        const UniValue &features = result["features"];
+        BOOST_CHECK_EQUAL(features["legacytransactions"].get_bool(),
+                          type == ChainType::REGTEST);
+        BOOST_CHECK_EQUAL(features["legacytransactions"].get_bool(),
+                          params->GetConsensus().allowLegacyTransactions);
+        BOOST_CHECK(features["nativetransactions"].get_bool());
     }
 }
 
