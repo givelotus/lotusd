@@ -268,19 +268,16 @@ struct MempoolInfoSnapshot {
 
 /**
  * Lock-free RCU publisher for ChainAndMempoolSnapshot.
- * Readers call Load() which performs an atomic acquire load on the ring index
- * and copies a std::shared_ptr<const ChainAndMempoolSnapshot> without taking
- * any mutex or spinlock.
+ * Readers call Load(), which copies the std::shared_ptr of the latest
+ * snapshot without taking m_publish_mutex. Only the latest snapshot is kept:
+ * a reader that holds an older one keeps it alive for itself.
  */
 class SnapshotPublisher {
 private:
-    static constexpr size_t kRingSize = 1024;
     static constexpr size_t kTemplateHistorySize = 32;
 
     mutable std::mutex m_publish_mutex;
-    std::array<std::shared_ptr<const ChainAndMempoolSnapshot>, kRingSize>
-        m_ring;
-    std::atomic<uint64_t> m_seq{0};
+    std::shared_ptr<const ChainAndMempoolSnapshot> m_latest;
     util::AtomicSnapshot<decltype(MempoolInfoSnapshot{}.Values())> m_info;
     std::atomic<uint64_t> m_next_template_id{1};
 
@@ -295,8 +292,7 @@ public:
      * Never blocks and never acquires cs_main, mempool.cs, or m_publish_mutex.
      */
     std::shared_ptr<const ChainAndMempoolSnapshot> Load() const noexcept {
-        const uint64_t seq = m_seq.load(std::memory_order_acquire);
-        return std::atomic_load_explicit(&m_ring[seq % kRingSize],
+        return std::atomic_load_explicit(&m_latest,
                                          std::memory_order_acquire);
     }
 
