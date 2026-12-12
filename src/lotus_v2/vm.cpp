@@ -56,7 +56,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus-v2/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 226 assigned bytes, 30 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 227 assigned bytes, 29 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -65,7 +65,7 @@ namespace {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
                (op >= 0x88 && op <= 0x94) || (op >= 0x98 && op <= 0xb4) ||
-               (op >= 0xb8 && op <= 0xc3) || (op >= 0xc8 && op <= 0xdf) ||
+               (op >= 0xb8 && op <= 0xc4) || (op >= 0xc8 && op <= 0xdf) ||
                (op >= 0xe0 && op <= 0xef) || (op >= 0xf0 && op <= 0xf6) ||
                op == 0xff;
     }
@@ -617,6 +617,9 @@ namespace {
         return NumericBig(bytes).ToClampedInt128();
     }
     constexpr size_t VM_STATEHASH_MAX_ITEMS = 64;
+    // CHECKMULTISIG (c4): the most public keys one instruction names. The
+    // bitfield is then at most 8 bytes.
+    constexpr size_t VM_CHECKMULTISIG_MAX_KEYS = 64;
     size_t CompactSizeBytes(uint64_t value) {
         return value < 253 ? 1 : value <= 0xffff ? 3 : value <= 0xffffffff ? 5 : 9;
     }
@@ -1297,6 +1300,64 @@ namespace {
                 if (!found) return false;
             }
             return true;
+        }
+        // The one transaction-signature rule (P01), shared by CHECKSIG,
+        // CHECKSIGVERIFY and CHECKMULTISIG. The operand is exactly 64 bytes
+        // (mode 00) or 65 bytes ending in mode 01 or 02, which only a spend
+        // may use, and mode 02 needs the paired output. Every other
+        // operand, the empty one included, is a script error, as is a key
+        // that is not a 32-byte x-only point. A correctly formed signature
+        // that does not verify is False, which a script may observe.
+        // `false_rejects` says the caller rejects the script on False, so
+        // the check may be left to the batch collector (Deferred).
+        enum class SigCheck { Valid, False, Deferred, Assumed };
+        SigCheck CheckTransactionSignature(const VmBytes &key,
+                                           const VmBytes &signature,
+                                           bool false_rejects) {
+            if (!context)
+                throw VmFailure("CHECKSIG needs authenticated context", true);
+            const uint8_t mode =
+                signature.size() == 65 ? signature.back() : 0;
+            const bool mint =
+                context->tx.inputs[context->input_index].flags == 3;
+            if ((signature.size() != 64 && signature.size() != 65) ||
+                (signature.size() == 65 && (mode == 0 || mode > 2)) ||
+                (mode && mint) ||
+                (mode == 2 &&
+                 context->input_index >= context->tx.outputs.size()))
+                throw VmFailure("CHECKSIG wire encoding");
+            secp256k1_xonly_pubkey parsed;
+            if (key.size() != 32 ||
+                !secp256k1_xonly_pubkey_parse(secp256k1_context_static,
+                                              &parsed, key.data()))
+                throw VmFailure("CHECKSIG wire encoding");
+            Hash message;
+            std::string error;
+            if (!SigningMessage(*prepared_signing, context->input_index,
+                                context->witness_index, mode,
+                                context->positive_delta, message, error))
+                throw VmFailure("CHECKSIG message unavailable",
+                                VmStatus::OperationalError);
+            if (simulation && simulation->AssumeSignatures()) {
+                simulation->SigningRequest(false, mode, key, message);
+                return SigCheck::Assumed;
+            }
+            if (batch_sigs && false_rejects) {
+                if (!batch_sigs->Add(key, signature, message))
+                    throw VmFailure("CHECKSIG wire encoding");
+                return SigCheck::Deferred;
+            }
+            const auto *verifier = context->signature_verifier;
+            const auto verified =
+                verifier && verifier->verify_bip340
+                    ? verifier->verify_bip340(verifier->opaque, key, signature,
+                                              message, mint)
+                    : VerifyBip340Signature(key, signature, message, mint);
+            if (verified == SignatureStatus::InvalidEncoding ||
+                verified == SignatureStatus::InvalidPublicKey)
+                throw VmFailure("CHECKSIG wire encoding");
+            return verified == SignatureStatus::Valid ? SigCheck::Valid
+                                                      : SigCheck::False;
         }
         // 0=continue; positive value exits that many active loops.
         unsigned Execute(size_t begin, size_t end, unsigned active_loops) {
@@ -1992,75 +2053,78 @@ namespace {
                     case 0xbb:
                     case 0xbc: {
                         auto key = Pop(), signature = Pop();
-                        if (!context)
-                            throw VmFailure(
-                                "CHECKSIG needs authenticated context", true);
-                        // P01: the operand is exactly 64 bytes (mode 00) or
-                        // 65 bytes ending in mode 01 or 02, which only a
-                        // spend may use, and mode 02 needs the paired
-                        // output. Every other operand, the empty one
-                        // included, is a script error, as is a key that is
-                        // not a 32-byte x-only point.
-                        const uint8_t mode =
-                            signature.size() == 65 ? signature.back() : 0;
-                        const bool mint =
-                            context->tx.inputs[context->input_index].flags == 3;
-                        if ((signature.size() != 64 &&
-                             signature.size() != 65) ||
-                            (signature.size() == 65 &&
-                             (mode == 0 || mode > 2)) ||
-                            (mode && mint) ||
-                            (mode == 2 && context->input_index >=
-                                              context->tx.outputs.size()))
-                            throw VmFailure("CHECKSIG wire encoding");
-                        secp256k1_xonly_pubkey parsed;
-                        if (key.size() != 32 ||
-                            !secp256k1_xonly_pubkey_parse(
-                                secp256k1_context_static, &parsed, key.data()))
-                            throw VmFailure("CHECKSIG wire encoding");
-                        Hash message;
-                        std::string error;
-                        if (!SigningMessage(*prepared_signing,
-                                            context->input_index,
-                                            context->witness_index, mode,
-                                            context->positive_delta, message,
-                                            error))
-                            throw VmFailure("CHECKSIG message unavailable",
-                                            VmStatus::OperationalError);
-                        if (simulation && simulation->AssumeSignatures()) {
-                            simulation->SigningRequest(false, mode, key,
-                                                       message);
-                            if (op == 0xbb) Push(Number(1));
-                            break;
-                        }
-                        // A failing signature pushes false, which a script
-                        // may observe. Deferring the check to the batch is
-                        // exact only where false rejects anyway: in
-                        // CHECKSIGVERIFY, and in a CHECKSIG that is the
-                        // script's last instruction, whose result is the
-                        // final stack.
-                        if (batch_sigs &&
-                            (op == 0xbc || i + 1 == code.size())) {
-                            if (!batch_sigs->Add(key, signature, message))
-                                throw VmFailure("CHECKSIG wire encoding");
-                            if (op == 0xbb) Push(Number(1));
-                            break;
-                        }
-                        const auto *verifier = context->signature_verifier;
-                        const auto verified = verifier && verifier->verify_bip340
-                            ? verifier->verify_bip340(verifier->opaque, key,
-                                                     signature, message, mint)
-                            : VerifyBip340Signature(key, signature, message,
-                                                    mint);
-                        if (verified == SignatureStatus::InvalidEncoding ||
-                            verified == SignatureStatus::InvalidPublicKey)
-                            throw VmFailure("CHECKSIG wire encoding");
-                        const bool valid = verified == SignatureStatus::Valid;
+                        // Deferring the check to the batch is exact only
+                        // where false rejects anyway: in CHECKSIGVERIFY,
+                        // and in a CHECKSIG that is the script's last
+                        // instruction, whose result is the final stack.
+                        const SigCheck checked = CheckTransactionSignature(
+                            key, signature,
+                            op == 0xbc || i + 1 == code.size());
                         if (op == 0xbc) {
-                            if (!valid) throw VmFailure("CHECKSIGVERIFY false");
+                            if (checked == SigCheck::False)
+                                throw VmFailure("CHECKSIGVERIFY false");
                         } else {
-                            Push(Number(valid ? 1 : 0));
+                            Push(Number(checked == SigCheck::False ? 0 : 1));
                         }
+                        break;
+                    }
+                    case 0xc4: {
+                        // bitfield sig_1..sig_m key_1..key_n N(m) N(n)
+                        // -> Boolean. Bit i of the bitfield (byte i/8, bit
+                        // i%8) selects key_(i+1); the signatures answer the
+                        // selected keys in ascending key order. Each pair
+                        // goes through CHECKSIG's own check.
+                        const Int n = Numeric(Pop());
+                        const Int m = Numeric(Pop());
+                        if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
+                            m < 1 || m > n)
+                            throw VmFailure("CHECKMULTISIG counts");
+                        step_selector = m;
+                        Require(size_t(n) + size_t(m) + 1);
+                        std::vector<VmBytes> keys(static_cast<size_t>(n));
+                        for (size_t k = keys.size(); k-- > 0;) keys[k] = Pop();
+                        std::vector<VmBytes> signatures(static_cast<size_t>(m));
+                        for (size_t k = signatures.size(); k-- > 0;)
+                            signatures[k] = Pop();
+                        const VmBytes bitfield = Pop();
+                        for (const auto &key : keys)
+                            if (key.size() != 32)
+                                throw VmFailure("CHECKMULTISIG key width");
+                        if (bitfield.size() != (keys.size() + 7) / 8)
+                            throw VmFailure("CHECKMULTISIG bitfield width");
+                        size_t selected = 0;
+                        for (size_t bit = 0; bit < 8 * bitfield.size(); ++bit) {
+                            if (!((bitfield[bit / 8] >> (bit % 8)) & 1))
+                                continue;
+                            if (bit >= keys.size())
+                                throw VmFailure("CHECKMULTISIG bitfield range");
+                            ++selected;
+                        }
+                        if (selected != signatures.size())
+                            throw VmFailure("CHECKMULTISIG bitfield count");
+                        // Sixty-four zero bytes is the abstain value. If
+                        // every signature is that, the result is false;
+                        // otherwise every signature must verify, so each
+                        // check may be deferred to the batch.
+                        bool all_abstain = true;
+                        for (const auto &signature : signatures)
+                            all_abstain &=
+                                signature.size() == 64 &&
+                                std::all_of(signature.begin(), signature.end(),
+                                            [](uint8_t b) { return b == 0; });
+                        bool result = true;
+                        size_t next = 0;
+                        for (size_t k = 0; k < keys.size(); ++k) {
+                            if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
+                            if (CheckTransactionSignature(
+                                    keys[k], signatures[next++],
+                                    !all_abstain) != SigCheck::False)
+                                continue;
+                            if (!all_abstain)
+                                throw VmFailure("CHECKMULTISIG signature");
+                            result = false;
+                        }
+                        Push(Number(result ? 1 : 0));
                         break;
                     }
                     case 0xc3: { // STATEHASH: item_1..item_k N(k) -> Hash32
@@ -3160,6 +3224,8 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // One charge per signature check, key parsing and preimage included.
     c.opcode[0xbb] = {uint64_t(APPROVED_SIG_BIP340), 0, 0}; // CHECKSIG
     c.opcode[0xbc] = {uint64_t(APPROVED_SIG_BIP340), 0, 0}; // CHECKSIGVERIFY
+    // CHECKMULTISIG: this price for each of its m signatures.
+    c.opcode[0xc4] = {uint64_t(APPROVED_SIG_BIP340), 0, 0};
     // CHECKDATASIG and the Merkle opcodes are priced by selector; these
     // entries only mark the opcodes as priced.
     c.opcode[0xbd] = {uint64_t(APPROVED_SIG_ED25519), 0, 0};
