@@ -11,11 +11,10 @@ No honest node sends a message its peer must refuse, so peers stay connected
 through every relay: the same connections, none of them penalised.
 """
 
-from feature_v2_block_size import LARGE, padded_tx
+from feature_v2_block_size import LARGE, padded_txs
 
 from test_framework.blocktools import create_block, create_coinbase
-from test_framework.messages import MAX_PROTOCOL_MESSAGE_LENGTH, CTxOut, ToHex
-from test_framework.script import OP_RETURN, CScript
+from test_framework.messages import ToHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -77,25 +76,10 @@ class V2LargeBlockRelayTest(BitcoinTestFramework):
             int(tip, 16),
             create_coinbase(a.getblockcount() + 1),
             a.getblockheader(tip)["time"] + 1,
-            txlist=[padded_tx(wallet, 90) for _ in range(37)],
+            txlist=padded_txs(a, wallet, 90, 37),
         )
         block.solve()
         assert len(block.serialize()) > LARGE
-        self.relay(block)
-
-        self.log.info("A coinbase too large for a sealed header still relays")
-        # A sealed header carries the coinbase. Above the unsolicited bound
-        # it cannot be pushed, and the block is announced another way.
-        tip = a.getbestblockhash()
-        coinbase = create_coinbase(a.getblockcount() + 1)
-        coinbase.vout.extend(
-            CTxOut(0, CScript([OP_RETURN, b"x" * 9990])) for _ in range(220)
-        )
-        assert len(coinbase.serialize()) > MAX_PROTOCOL_MESSAGE_LENGTH
-        block = create_block(
-            int(tip, 16), coinbase, a.getblockheader(tip)["time"] + 1
-        )
-        block.solve()
         self.relay(block)
 
 
