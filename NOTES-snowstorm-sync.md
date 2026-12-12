@@ -86,7 +86,29 @@ rules; port a core.
       protected.
    b. `src/protocol.cpp`: the Snowstorm message names are not in the list of known message types, so getpeerinfo
       counts their bytes under "*other*".
-6. Acceptance test lane a8fd475c21 under `src/snowstorm/test/v2` — not started
+6. Acceptance lane — DONE. `src/snowstorm/test/v2` is now the lane's tree at a8fd475c21, keeping staging's one
+   line in `check_determinism.cmake` (the spec path). Nothing else of the lane taken (no `include/`, `CONTRACT.md`,
+   `docs/`). No source change was needed: it builds against staging's core as is.
+   Results (build folder, `-DSNOWSTORM_SPEC_ROOT=<build>/spec-root`):
+   - `test-snowstorm-v2`: 463 cases, no errors. `snowstorm-v2-oracle-self-tests`: 96960470 checks, 0 failures.
+   - `snowstorm-v2-guards`: "v2 suite covers the retirement map: 463 cases, 104 rows read" (the audit's 104 vs 115
+     mismatch is gone with the lane's tree).
+   - `snowstorm-impl-tests` 193 cases, `snowstorm-math-tests` 54 cases, `snowstorm-voting-early-tests`: pass.
+   SURPRISE: the whole Snowstorm contract test folder is skipped at configure time everywhere. The gate in
+   `src/snowstorm/test/CMakeLists.txt` wants `<spec root>/docs/lotus/snowstorm-core.md`; the parent repository has
+   `docs/lotus/snowstorm.md`, and no checkout on this machine has the wanted name. So `test-snowstorm-v2` is not a
+   target in an ordinary build, here or on TeamCity. I built it by making a spec root inside the build folder with
+   the parent's `docs/lotus/snowstorm.md` copied to the wanted name. Not changed in the repo: the path is staging's
+   own decision (52c999accb).
+   `ACCEPTANCE.sha256` (not regenerated): 46 rows. Mismatching: `file:src/snowstorm/CONTRACT.md`,
+   `file:src/snowstorm/test/CMakeLists.txt`, `file:src/snowstorm/test/check_determinism.cmake`,
+   `file:src/snowstorm/test/check_frozen.cmake` (all four edited by 52c999accb, the spec path move),
+   `file:src/snowstorm/include/snowstorm/node.h` (cc61484c3d, the core import), and the row
+   `normative:docs/lotus-v2/snowstorm.md`, whose key `check_frozen.cmake` now expects to be
+   `normative:docs/lotus/snowstorm-core.md`. The three `span:` rows were not checked one by one: the check script
+   stops at the first mismatch. The manifest is for the first contract (the v1 files), not for this suite.
+   No Snowstorm fuzz target and no `test_snowstorm` target exist in this build; `test-snowstorm` (the first
+   contract's runner) cannot link by design.
 
 ## Done
 
@@ -97,11 +119,11 @@ rules; port a core.
 - Item 3.
 - Item 4.
 - Item 5.
+- Item 6.
 
 ## In progress
 
-- Item 6: the lane's `src/snowstorm/test/v2` tree is checked out and staged in the index (one line kept in
-  `check_determinism.cmake`); nothing built yet.
+- Whole-list run on TeamCity, then the final report.
 
 ## Next
 
