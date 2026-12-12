@@ -73,6 +73,9 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
 
     // A transaction is version 7. Regtest also accepts the inherited
     // versions 1 and 2 (allowLegacyTransactions).
+    // INHERITED-FORMAT-ONLY: the consensus version rule admits versions 1 and
+    // 2 where allowLegacyTransactions is set. The rule becomes "version 7"
+    // with no exception.
     if (tx.nVersion != 7 &&
         !(params.allowLegacyTransactions &&
           (tx.nVersion == 1 || tx.nVersion == 2))) {
