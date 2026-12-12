@@ -758,7 +758,7 @@ BOOST_AUTO_TEST_CASE(block_script_cost_budget) {
                    GetMaxBlockScriptCost(DEFAULT_MAX_BLOCK_SIZE));
 
     ::node::BlockFitter::Options options;
-    options.nExcessiveBlockSize = DEFAULT_MAX_BLOCK_SIZE;
+    options.nBlockSizeLimit = DEFAULT_MAX_BLOCK_SIZE;
     options.nMaxGeneratedBlockSize = 2'000'000;
     ::node::BlockFitter fitter(options);
     const uint64_t budget = GetMaxBlockScriptCost(2'000'000);
