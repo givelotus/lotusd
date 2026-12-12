@@ -333,7 +333,9 @@ class MiningTest(BitcoinTestFramework):
         assert_raises_rpc_error(-9, "is not connected", node.getblocktemplate)
         self.restart_node(0, extra_args=["-gbtwithoutpeers=1"])
         assert_equal(node.getconnectioncount(), 0)
-        assert_equal(node.getblocktemplate()["previousblockhash"], node.getbestblockhash())
+        assert_equal(
+            node.getblocktemplate()["previousblockhash"], node.getbestblockhash()
+        )
 
 
 if __name__ == "__main__":
