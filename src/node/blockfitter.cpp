@@ -95,7 +95,7 @@ uint64_t BlockFitter::ScriptCost(const CTransaction &tx) {
 
 void BlockFitter::addTx(size_t txSize, int64_t txSigChecks,
                         uint64_t txScriptCost, Amount txFee) {
-    nBlockSize += txSize;
+    nBlockSize += BlockFramedTxSize(txSize);
     ++nBlockTx;
     nBlockSigChecks += txSigChecks;
     nBlockScriptCost += txScriptCost;
@@ -104,7 +104,7 @@ void BlockFitter::addTx(size_t txSize, int64_t txSigChecks,
 
 void BlockFitter::removeTxUnchecked(size_t txSize, int64_t txSigChecks,
                                     uint64_t txScriptCost, Amount txFee) {
-    nBlockSize -= txSize;
+    nBlockSize -= BlockFramedTxSize(txSize);
     nBlockSigChecks -= txSigChecks;
     nBlockScriptCost -= txScriptCost;
     nFees -= txFee;
@@ -113,7 +113,7 @@ void BlockFitter::removeTxUnchecked(size_t txSize, int64_t txSigChecks,
 
 bool BlockFitter::testTxFits(uint64_t txSize, int64_t txSigChecks,
                              uint64_t txScriptCost) const {
-    if (nBlockSize + txSize >= nMaxGeneratedBlockSize) {
+    if (nBlockSize + BlockFramedTxSize(txSize) >= nMaxGeneratedBlockSize) {
         return false;
     }
 
