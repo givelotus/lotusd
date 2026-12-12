@@ -149,20 +149,17 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         # Confirmation that the tx is finalized.
         assert_equal(chronik.tx(txid).ok().is_final, True)
 
-        # Restarting "wipes" the finalization status of blocks...
+        # The node keeps the finalized block across a restart and tells the
+        # indexer, even one rebuilt from nothing, before any new vote.
         self.restart_node(
             0, self.extra_args[0] + ["-chronikreindex", f"-mocktime={now}"]
         )
-        assert_equal(chronik.block(tip).ok().block_info.is_final, False)
-        assert_equal(chronik.tx(txid).ok().block.is_final, False)
-        assert_equal(chronik.tx(txid).ok().is_final, False)
-
-        # ...so we establish a new quorum and poll again
-        quorum = get_quorum()
-        self.wait_until(lambda: has_finalized_tip(tip))
+        assert_equal(node.getblockchaininfo()["finalized_blockhash"], tip)
         chronik_wait_for_block_final(tip)
         chronik_wait_for_tx_block_final(txid)
         assert_equal(chronik.tx(txid).ok().is_final, True)
+
+        quorum = get_quorum()
 
         # Generate 10 blocks to invalidate, wait for Avalanche
         new_block_hashes = self.generate(node, 10, sync_fun=self.no_op)
