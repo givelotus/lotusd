@@ -16,6 +16,9 @@
 #include <util/time.h>
 #include <validation.h>
 
+#include <cmath>
+#include <limits>
+
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
@@ -380,6 +383,227 @@ BOOST_AUTO_TEST_CASE(rtt_policy) {
         checkRTTPolicy(blocks[0], false);
     }
 
+    gArgs.ClearForcedArg("-enablertt");
+}
+
+namespace {
+/**
+ * The formula getblocktemplate used to keep for itself, as it was written in
+ * rpc/mining.cpp (ComputeNextRTTWorkRequiredFromSnapshot) before the template
+ * took its target from the policy's own function. Kept here as an independent
+ * statement of the rule: the test below holds the shared function to it.
+ */
+std::optional<uint32_t>
+ReferenceRTTWorkRequired(int height, uint32_t nBits,
+                         const std::array<int64_t, 18> &prev_header_received_time,
+                         int64_t now, const Consensus::Params &consensusParams) {
+    if (now == 0 || height < 16) {
+        return std::nullopt;
+    }
+    for (size_t i = 1; i < 18; ++i) {
+        if (prev_header_received_time[i] == 0) {
+            return std::nullopt;
+        }
+    }
+    arith_uint256 prevTarget;
+    if (!NBitsToTarget(consensusParams, nBits, prevTarget)) {
+        return std::nullopt;
+    }
+    static constexpr double kRttK{6.};
+    static const double kFactor1 =
+        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
+        std::pow(30., kRttK - 1.);
+    static const double kFactor2 =
+        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
+        std::pow(120., kRttK - 1.);
+    static const double kFactor5 =
+        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
+        std::pow(480., kRttK - 1.);
+    static const double kFactor11 =
+        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
+        std::pow(1200., kRttK - 1.);
+    static const double kFactor17 =
+        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
+        std::pow(1920., kRttK - 1.);
+    static const double kFactors[18] = {0.,       kFactor1, kFactor2, 0., 0.,
+                                        kFactor5, 0.,       0.,       0., 0.,
+                                        0.,       kFactor11, 0.,      0., 0.,
+                                        0.,       0.,       kFactor17};
+
+    const double prevTargetDouble = prevTarget.getdouble();
+    const double powLimitDouble =
+        UintToArith256(consensusParams.powLimit).getdouble();
+    double minTarget = std::numeric_limits<double>::infinity();
+    for (size_t i : {1, 2, 5, 11, 17}) {
+        const int64_t diffTime =
+            std::max<int64_t>(1, now - prev_header_received_time[i]);
+        const double target =
+            prevTargetDouble * kFactors[i] * std::pow(double(diffTime), kRttK - 1.);
+        minTarget = std::min(minTarget, target);
+    }
+    arith_uint256 nextTarget = arith_uint256::fromDouble(minTarget);
+    if (minTarget < 1. || minTarget > powLimitDouble ||
+        nextTarget > UintToArith256(consensusParams.powLimit)) {
+        return std::nullopt;
+    }
+    return nextTarget.GetCompact();
+}
+} // namespace
+
+// One formula: what the block index gives, what a snapshot of it gives and
+// what getblocktemplate's own copy gave are the same target for the same
+// parent, receive times and clock.
+BOOST_AUTO_TEST_CASE(rtt_one_formula) {
+    const Consensus::Params &consensusParams = Params().GetConsensus();
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const int64_t base = 1'800'000'000;
+
+    size_t with_value = 0, without_value = 0;
+    for (int round = 0; round < 20000; ++round) {
+        // A chain of 1 to 30 blocks, the parent first.
+        const size_t length = 1 + rng.randrange(30);
+        std::vector<CBlockIndex> blocks(length);
+        // Receive times go back from the parent's by gaps from a second to
+        // an hour; one in eight rounds has a block read from disk.
+        int64_t received = base - rng.randrange(600);
+        for (size_t i = 0; i < length; ++i) {
+            blocks[i].nHeight = int(length - 1 - i);
+            blocks[i].pprev = i + 1 < length ? &blocks[i + 1] : nullptr;
+            blocks[i].nTimeReceived = received;
+            received -= rng.randrange(8) == 0 ? rng.randrange(3600)
+                                              : rng.randrange(240);
+        }
+        if (rng.randrange(8) == 0) {
+            blocks[rng.randrange(length)].nTimeReceived = 0;
+        }
+        const arith_uint256 prevTarget =
+            UintToArith256(consensusParams.powLimit) >> rng.randrange(200);
+        blocks[0].nBits = prevTarget.GetCompact();
+        const int64_t now = rng.randrange(64) == 0
+                                ? 0
+                                : base - 10 + int64_t(rng.randrange(2000));
+
+        const RTTHeaderReceivedTimes times =
+            GetRTTHeaderReceivedTimes(&blocks[0]);
+        // The times are those of the chain, zero where it has no block.
+        const CBlockIndex *index = &blocks[0];
+        for (size_t i = 1; i < 18; ++i) {
+            BOOST_REQUIRE_EQUAL(times[i], index ? index->nTimeReceived : 0);
+            index = index ? index->pprev : nullptr;
+        }
+
+        const auto from_index =
+            GetNextRTTWorkRequired(&blocks[0], now, consensusParams);
+        const auto from_times = GetNextRTTWorkRequired(blocks[0].nBits, times,
+                                                       now, consensusParams);
+        const auto reference = ReferenceRTTWorkRequired(
+            blocks[0].nHeight, blocks[0].nBits, times, now, consensusParams);
+        BOOST_REQUIRE(from_index == from_times);
+        BOOST_REQUIRE(from_index == reference);
+        ++(from_index ? with_value : without_value);
+    }
+    // Both outcomes were exercised.
+    BOOST_CHECK_GT(with_value, 1000U);
+    BOOST_CHECK_GT(without_value, 1000U);
+}
+
+// The policy enforces exactly GetRTTWorkRequiredForBlock: a block passes when
+// that gives no target or its hash meets the target, and fails otherwise.
+// Whoever asks that function before submitting a block is never parked for
+// its real time target.
+//
+// And the node's decision is what it was when the minimum difficulty
+// exemption was a condition in ConnectTip around the policy, on every
+// network's parameters, for exempt blocks and for the rest.
+BOOST_AUTO_TEST_CASE(rtt_policy_is_the_shared_rule) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const int64_t base = 1'800'000'000;
+    gArgs.ForceSetArg("-enablertt", "1");
+
+    for (const auto chain_type :
+         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
+        const auto chainParams = CreateChainParams(*m_node.args, chain_type);
+        const Consensus::Params &consensusParams = chainParams->GetConsensus();
+        const bool min_difficulty =
+            consensusParams.fPowAllowMinDifficultyBlocks;
+        size_t passed = 0, failed = 0, exempt = 0, exempt_saved = 0;
+        for (int round = 0; round < 20000; ++round) {
+            // blocks[0] is the block, blocks[1] its parent.
+            std::vector<CBlockIndex> blocks(19);
+            int64_t received = base;
+            for (size_t i = 1; i < blocks.size(); ++i) {
+                blocks[i - 1].pprev = &blocks[i];
+                blocks[i].nTimeReceived = received;
+                blocks[i].nTime = base;
+                received -= rng.randrange(240);
+            }
+            const arith_uint256 prevTarget =
+                UintToArith256(consensusParams.powLimit) >> rng.randrange(64);
+            blocks[1].nBits = prevTarget.GetCompact();
+            // The block: found some seconds after its parent, its header
+            // time sometimes late enough for the minimum difficulty rule,
+            // its hash somewhere up to its parent's target.
+            blocks[0].nTimeReceived = base + rng.randrange(100);
+            blocks[0].nTime = base + rng.randrange(480);
+            const BlockHash hash{
+                ArithToUint256(prevTarget >> rng.randrange(6))};
+            blocks[0].phashBlock = &hash;
+            const bool enabled = rng.randrange(16) != 0;
+            gArgs.ForceSetArg("-enablertt", enabled ? "1" : "0");
+
+            // The decision as ConnectTip and the policy used to make it
+            // between them, written out.
+            const bool late = blocks[0].GetBlockTime() >
+                              blocks[1].GetBlockTime() +
+                                  2 * consensusParams.nPowTargetSpacing;
+            const bool was_exempt = min_difficulty && late;
+            bool was_allowed = true;
+            if (!was_exempt && enabled) {
+                const auto formula = GetNextRTTWorkRequired(
+                    &blocks[1], blocks[0].GetHeaderReceivedTime(),
+                    consensusParams);
+                was_allowed = !formula ||
+                              CheckProofOfWork(hash, *formula, consensusParams);
+            }
+
+            BlockPolicyValidationState state;
+            BOOST_REQUIRE_EQUAL(RTTPolicy(consensusParams, blocks[0])(state),
+                                was_allowed);
+
+            // The shared function says the same.
+            const auto target = GetRTTWorkRequiredForBlock(
+                consensusParams, &blocks[1], blocks[0].GetBlockTime(),
+                blocks[0].GetHeaderReceivedTime());
+            BOOST_REQUIRE_EQUAL(
+                !target || CheckProofOfWork(hash, *target, consensusParams),
+                was_allowed);
+            BOOST_REQUIRE_EQUAL(
+                RTTAppliesAtBlockTime(consensusParams,
+                                      blocks[0].GetBlockTime(),
+                                      blocks[1].GetBlockTime()),
+                !was_exempt);
+
+            ++(was_allowed ? passed : failed);
+            if (was_exempt) {
+                BOOST_REQUIRE(!target);
+                ++exempt;
+                // An exempt block the formula alone would have failed.
+                const auto formula = GetNextRTTWorkRequired(
+                    &blocks[1], blocks[0].GetHeaderReceivedTime(),
+                    consensusParams);
+                if (enabled && formula &&
+                    !CheckProofOfWork(hash, *formula, consensusParams)) {
+                    ++exempt_saved;
+                }
+            }
+        }
+        // Each case came up: blocks the policy passes, blocks it fails,
+        // and, where there is an exemption, blocks only it lets through.
+        BOOST_CHECK_GT(passed, 500U);
+        BOOST_CHECK_GT(failed, 500U);
+        BOOST_CHECK_EQUAL(exempt > 500, min_difficulty);
+        BOOST_CHECK_EQUAL(exempt_saved > 100, min_difficulty);
+    }
     gArgs.ClearForcedArg("-enablertt");
 }
 
