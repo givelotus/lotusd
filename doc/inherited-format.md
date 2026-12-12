@@ -31,6 +31,19 @@ The calls that already work with version 7 are `sendtoaddress` and `sendmany`
 (the only kind outside regtest), and `walletcreatefundednativepsbt` spends its
 coins when given the address as `from`.
 
+Where the chain does not accept the inherited format, a call that can only
+build, fund, sign or combine a transaction in it refuses, through one function
+(`EnsureInheritedFormat` in `src/rpc/util.cpp`), with one error that names the
+version 7 call to use: `createrawtransaction`, `createpsbt`,
+`signrawtransactionwithkey`, `signrawtransactionwithwallet`,
+`combinerawtransaction`, `joinpsbts`, `analyzepsbt`, and `converttopsbt`,
+`combinepsbt`, `finalizepsbt`, `utxoupdatepsbt` and `walletprocesspsbt` when
+given an inherited-format transaction or PSBT. `fundrawtransaction`, `send`,
+`walletcreatefundedpsbt` and `createwallettransaction` refuse the same way
+wherever the wallet is not set to build the inherited format, which only a
+regtest wallet can be. `decoderawtransaction`, `decodepsbt` and `decodescript`
+decode either format on every network.
+
 ## Marked sites
 
 | File | What it does | What version 7 needs |
