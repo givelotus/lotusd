@@ -1937,7 +1937,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                               cur_pindex->nSize);
         }
 
-        // A peer that cannot frame an undo answers notfound for it: an
+        // A peer may answer notfound for an undo: an
         // ordinary miss, not a fault. The request moves to the next peer at
         // once, without waiting out the request deadline.
         if (step == 0) {

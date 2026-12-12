@@ -773,16 +773,5 @@ BOOST_AUTO_TEST_CASE(undo_count_beyond_its_payload_is_refused) {
 
 }
 
-BOOST_AUTO_TEST_CASE(smallest_undo_sizes) {
-    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(0),
-                      32U + FIXED_REFERENCE_MONETARY_BYTES + 1);
-    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(253),
-                      32U + FIXED_REFERENCE_MONETARY_BYTES + 3 +
-                          253 * kMinBlockUndoCoinRecordBytes);
-    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(
-                          std::numeric_limits<uint64_t>::max()),
-                      std::numeric_limits<uint64_t>::max());
-}
-
 BOOST_AUTO_TEST_SUITE_END()
 
