@@ -6484,6 +6484,11 @@ bool FatalError(Notifications &notifications, BlockValidationState &state,
     return state.Error(strMessage);
 }
 
+void StopOnTreeStoreFailure(Notifications &notifications,
+                            const V2StateCacheError &failure) {
+    notifications.fatalError(failure.what());
+}
+
 /** Restore the UTXO in a Coin at a given COutPoint. */
 DisconnectResult UndoCoinSpend(Coin &&undo, CCoinsViewCache &view,
                                const COutPoint &out) {
