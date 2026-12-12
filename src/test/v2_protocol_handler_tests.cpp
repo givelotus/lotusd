@@ -1784,7 +1784,8 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     }};
     const auto peer_extra{make_peer(963, 0xa0b0c063)};
     const auto peer_short{make_peer(964, 0xa0b0c064)};
-    // A third swarm peer lets peeling continue after a rejected reply.
+    // A third swarm peer, so that one may miss an undo (notfound) and the
+    // peel still has two others.
     const auto peer_spare{make_peer(965, 0xa0b0c065)};
 
     BOOST_REQUIRE(v2_handler->StartReversePeelSwarm(
