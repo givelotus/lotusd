@@ -105,8 +105,6 @@ namespace metric_labels {
     const std::vector<std::string> &SnapshotKinds();
     //! Index = lotus::v2::net::FastSyncSwarmState
     const std::vector<std::string> &SnapshotSyncStates();
-    //! Index = AdaptiveLimit
-    const std::vector<std::string> &AdaptiveLimits();
     //! Index = MisbehaviorReason
     const std::vector<std::string> &MisbehaviorReasons();
     //! Index = DiscourageOutcome
@@ -290,9 +288,6 @@ struct NodeMetrics {
     metrics::Gauge &snapshot_sync_peers;
     //! By stage: 0 = select, 1 = validity, 2 = total
     metrics::EventHistogram &block_template_seconds;
-    //! By AdaptiveLimit
-    metrics::Gauge &adaptive_block_size;
-    metrics::Gauge &adaptive_block_size_history_complete;
 
     // P2P health
     //! By direction x transport: connection to verack
@@ -509,7 +504,6 @@ enum class SealedHeaderOutcome : size_t {
     NOT_REQUESTED,
 };
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
-enum class AdaptiveLimit : size_t { MAX, TARGET, MAX_GENERATED, EMA };
 
 inline void CountSealedHeader(SealedHeaderOutcome outcome) noexcept {
     if (auto *m{GetNodeMetrics()}) {
