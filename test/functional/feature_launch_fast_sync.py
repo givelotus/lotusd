@@ -46,7 +46,7 @@ class LaunchFastSyncTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 2
-        self.extra_args = [["-regtestlaunchissuance", "-acceptnonstdtxn=1"]] * 2
+        self.extra_args = [["-testdisablehighbandwidthshorttx=0", "-acceptnonstdtxn=1"]] * 2
 
     def setup_network(self):
         # The other node joins from headers and a snapshot, not from blocks.
