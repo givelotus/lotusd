@@ -571,20 +571,13 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         tx.outputs.back() =
             NativePaymentOutput(source->address, tx.outputs.back().value);
     } else if (change) {
-        const auto legacy = wallet.GetNewChangeDestination(OutputType::LEGACY);
-        if (!legacy) {
+        const auto native = wallet.GetNewNativeChangeDestination();
+        if (!native) {
             throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT,
-                               util::ErrorString(legacy).original);
-        }
-        const auto *keyhash = std::get_if<PKHash>(&*legacy);
-        CPubKey pubkey;
-        if (!keyhash || !manager->GetPubKey(ToKeyID(*keyhash), pubkey) ||
-            !pubkey.IsFullyValid() || !pubkey.IsCompressed()) {
-            throw JSONRPCError(RPC_WALLET_ERROR,
-                               "native change requires a known compressed public key");
+                               util::ErrorString(native).original);
         }
         tx.outputs.back() = NativePaymentOutput(
-            NativeKeyHashDestination(pubkey), tx.outputs.back().value);
+            std::get<NativeDestination>(*native), tx.outputs.back().value);
     }
 
     NativePsbt psbt;
