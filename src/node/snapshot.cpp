@@ -1222,7 +1222,9 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         next->has_utxo_snapshot = true;
     } else {
         next->tip_mon_state = lotus::v2::GetInitialV2MonetaryState();
-        next->has_utxo_snapshot = GetV2BlockStateSnapshot(
+        // Every coin that exists after the tip: its tree and the coins of
+        // its coinbase, which enter the tree with the next block.
+        next->has_utxo_snapshot = GetV2ChildBaseState(
             tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
     }
 
