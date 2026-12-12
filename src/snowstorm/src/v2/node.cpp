@@ -30,13 +30,15 @@ Config validated(Config config) {
     if (!config.commitment) bad("commitment is required");
     // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
     if (config.evidence_gate) bad("evidence_gate isn't built");
+    // §8.1: odd, so that no round can be a tie, and at least MIN_SAMPLE_SIZE.
+    if (!valid_sample_size(config.sample_size)) bad("sample_size must be odd and in [7,128]");
     Limits limits;
-    if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
+    if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits, config.sample_size) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
         config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024 ||
         detail::calibration_column(config.sizing.fallback_quantile) == detail::CALIBRATION_COLUMNS) bad("invalid sizing configuration");
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
-    if (config.run_table->max_k() < SAMPLE_SIZE || !same_rational(config.run_table->beta(), config.beta_max) ||
+    if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
     // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
     // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
@@ -53,7 +55,7 @@ Config validated(Config config) {
 }
 Limits limits_of(const Config &config) {
     Limits limits;
-    (void)derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits);
+    (void)derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits, config.sample_size);
     return limits;
 }
 PeelerCapacity peeler_limits(const Limits &limits) {
