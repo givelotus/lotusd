@@ -282,7 +282,12 @@ BOOST_AUTO_TEST_CASE(operator_commission_preserves_multi_worker_remainder) {
     BOOST_CHECK(paid_operator == final_job.operator_commission);
     BOOST_CHECK(paid_a + paid_b == final_job.worker_reward);
     BOOST_CHECK(paid_a + paid_b + paid_operator == final_job.block_reward);
-    BOOST_CHECK_LE(std::abs((paid_a - 3 * paid_b) / SATOSHI), 2);
+    // Three shares to one: the lesser worker gets a quarter of the reward,
+    // rounded down, and the atoms the division leaves go to the worker with
+    // the most work paid. The reward follows the subsidy and is not a
+    // multiple of four.
+    BOOST_CHECK(paid_b == final_job.worker_reward / 4);
+    BOOST_CHECK(paid_a == final_job.worker_reward - paid_b);
 }
 
 BOOST_AUTO_TEST_CASE(native_payout_configuration_failclosed) {
@@ -676,7 +681,10 @@ BOOST_AUTO_TEST_CASE(multi_worker_coinbase_splitting_and_block_discovery) {
     }
     BOOST_CHECK_GT(satsA, 0);
     BOOST_CHECK_GT(satsB, 0);
-    BOOST_CHECK_EQUAL(satsA, 3 * satsB);
+    // A quarter of what the workers get, rounded down, to the lesser
+    // worker; the atoms the division leaves go to the other. The reward
+    // follows the subsidy and is not a multiple of four.
+    BOOST_CHECK_EQUAL(satsB, (satsA + satsB) / 4);
     // The rest is the pool's default fee.
     const int64_t fee = node::MiningPoolManager::OperatorCommission(
                             totalPayout * SATOSHI, 500) /
