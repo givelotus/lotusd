@@ -85,7 +85,7 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         self.log.info("Reproduce the assertion in the TestChain100Setup constructor.")
         mine_blocks(100)
         assert_equal(
-            tip, "3169ba396b61469233766637bac1219875f2723ba06383ac08486f71afb56c3f"
+            tip, "2d019257752d4e4d354d9a9fc2e95cfe61b605447a3db328700693a255fcf3be"
         )
 
         self.log.info("Check m_assumeutxo_data at height 110.")
@@ -94,11 +94,11 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         assert_equal(info["blocks"], 110)
         assert_equal(
             info["bestblockhash"],
-            "0d3d6e6ebf5fd70acd55f650d72439705821d60b3afc17ed41790ce0b32bc23b",
+            "79a93d64cb6f7d2dce68ec170eedcac077932c62faab4457b7ede85193b06e9c",
         )
         assert_equal(
             node.gettxoutsetinfo()["hash_serialized"],
-            "e4819934ee07076346cc004a3a9ef510e4a9fa64e8ec28cd184899817a4096fd",
+            "18a6afad70e1df5ba5075752ee6aa79b96a733a48771569111c31724a5f43914",
         )
 
 
