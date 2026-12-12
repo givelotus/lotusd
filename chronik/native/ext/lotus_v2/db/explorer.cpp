@@ -43,7 +43,7 @@ void AddSize(size_t &total, size_t amount) {
 
 /** Owner-side input checks before entries are planned. */
 void ValidateInput(const InputFact &input, uint64_t size) {
-    if (input.flags < 1 || input.flags > 5) {
+    if (input.flags < 1 || input.flags > 6) {
         ThrowInvalid("input flags");
     }
     input.coinbase_data.Validate(size);
@@ -130,11 +130,16 @@ void ValidateInputMeta(const InputMeta &input, uint64_t wire_size) {
     bool valid = false;
     switch (input.flags) {
         case 1:
-        case 4: {
+        case 4:
+        case INPUT_EXPIRED_SPEND: {
             const auto &coin = input.resolved_creation;
             valid =
                 !input.has_coinbase_data &&
-                (input.flags == 4
+                // An expired spend is an outpoint and nothing else.
+                (input.flags == INPUT_EXPIRED_SPEND
+                     ? (input.path_index == 0 && input.witness_count == 0 &&
+                        input.sequence == UINT32_MAX)
+                     : input.flags == 4
                      ? (input.path_index == 0 && input.witness_count == 0)
                      : (input.path_index < MAX_OUTPUT_PATHS &&
                         input.witness_count >= 1 &&
@@ -249,12 +254,13 @@ PlanExplorerBlock(const CommittedBlock &block) {
                    loc.txhash.hash.b.end());
         entries.emplace_back(BlockTxKey(loc.block_id, loc.tx_index),
                              std::move(ids));
-        // The spends must be exactly the flags==1 inputs, in order.
+        // The spends must be exactly the inputs that consume a coin, in
+        // order.
         size_t n_spends = 0;
         bool subset_ok = true;
         for (size_t i = 0; i < facts.inputs.size(); ++i) {
             const InputFact &input = facts.inputs[i];
-            if (input.flags != 1 && input.flags != 4) {
+            if (!SpendsCoin(input.flags)) {
                 continue;
             }
             if (n_spends >= tx.spends.size() ||
@@ -416,7 +422,7 @@ std::optional<InputMeta> ReadSnapshot::ExplorerInput(const TxId &id,
     }
     const auto stored = DecodeRecord<StoredInputMeta>(*bytes);
     std::optional<ResolvedCreation> creation;
-    if (stored.flags == 1 || stored.flags == 4) {
+    if (SpendsCoin(stored.flags)) {
         const OutPoint outpoint{TxId{H(stored.prev_txid)}, stored.prev_index};
         auto record = GetOutput(outpoint);
         if (!record) {
