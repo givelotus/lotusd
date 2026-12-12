@@ -6,6 +6,46 @@ Working notes for branch `feat/coinbase-pipeline` (base `staging/testnet-reset`
 Build folder: `/Users/shammah/repos/lotusd-worktrees/coinbase-pipeline-build`
 (Ninja, RelWithDebInfo, Chronik native, Snowstorm, wallet).
 
+## Rebase onto staging cf6f42ebe4 (branch `feat/coinbase-pipeline-2`)
+
+The ten commits of `feat/coinbase-pipeline` (tip 1258c42512, base
+3e223c2ccf) were rebased onto `origin/staging/testnet-reset` cf6f42ebe4 as
+a new branch, `feat/coinbase-pipeline-2`; the old branch is untouched.
+Everything under "Status" below this section describes the old branch.
+
+Conflicts and what was chosen:
+
+- `src/lotus_v2/utxo_tree_store.cpp` (the only textual conflict): staging
+  took schema 4 for the check at the end of every value. This change's
+  record format is now schema 5; the comment lists 4 and 5. Schema 3 and 4
+  are both refused with this change's message (restart with -reindex, or
+  remove the data directory and synchronise again); staging's shorter
+  "unknown schema" wording is gone, no test or document quotes it.
+  `utxo_tree_store_tests/open_checks_chain_and_schema` now takes 6 as the
+  unknown schema, 3 and 4 as the older ones, 5 as the one that opens.
+- The check and the new field: staging's check is taken by the store over
+  table, key and the whole value, and the record of a block's state is that
+  value, so the coinbase coins in it are covered with no code of their own.
+  New unit test
+  `v2_coinbase_pipeline_tests/no_damaged_byte_of_a_stored_block_state_is_read`
+  inverts each byte of a stored record that holds two such coins and
+  requires a store error every time.
+- Store failures (merged without a textual conflict, changed by hand):
+  `PublishChainTipSnapshot` reads the tree store now (the tip's tree plus
+  its coinbase coins). Its catch calls staging's `StopOnTreeStoreFailure`
+  and no longer `fatalError` itself. The catch stays where it is, and the
+  failure is not left to travel to the thread's top, because the tip must
+  still be published (without a tree) so that no reader keeps the last
+  tip's tree, and because publication runs in the middle of chain
+  activation. `ConnectBlock`'s new reads report through `FatalError` with
+  the validation state, as every other store read in `ConnectBlock` does on
+  staging. The two mempool overlay resets still anchor on no tree and leave
+  the report to publication, which reads the same state next.
+- `src/primitives/block.cpp`: staging's range executor in
+  `AddTransactionsToOverlayBatch` kept as it is (merged cleanly).
+- `feature_utxo_tree_damage.py`, `feature_utxo_tree_crash.py`: staging's
+  versions, untouched by this change.
+
 ## Status
 
 Steps are those of ticket N6 (section 11 of
