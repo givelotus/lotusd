@@ -55,7 +55,7 @@ This release includes the following features and fixes:
   `-p2prawlisten=0` the node closes raw P2P connections, advertises no raw
   P2P address and refuses `-externalip`, `-listenonion`, onion binds and
   `-i2pacceptincoming`. See doc/p2p-websocket.md for a WebSocket-only node.
-- Lotus v2 accepts only WebSocket P2P: `-p2prawlisten` defaults to 0 and
+- Lotus accepts only WebSocket P2P: `-p2prawlisten` defaults to 0 and
   cannot be enabled. `-p2pwslisten` must remain enabled when listening;
   public Chronik and P2P can share the HTTP listener.
 - New `-p2prequiretls` (default 0) refuses WebSocket peers that did not use
@@ -85,7 +85,7 @@ network at, and a node's own transactions go to all of its peers at once.
 Wallets that care should submit each transaction to several independent
 nodes (`sendrawtransaction` on each).
 
-Lotus V2:
+Lotus:
 - ZeroMQ support has been removed. The `-zmqpub*` options are no longer
   recognized and make the node fail at startup, the `getzmqnotifications` RPC
   and the `zmq` log category are gone, and `-DBUILD_ZMQ=ON` is rejected at

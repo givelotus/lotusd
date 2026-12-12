@@ -1,6 +1,6 @@
 # Native wallet receiving
 
-`getnewaddress "label" "native"` explicitly creates a Lotus V2 type1
+`getnewaddress "label" "native"` explicitly creates a Lotus type1
 receiving address from a compressed public key in the selected wallet. Its
 payload is BLAKE3 of the x-only public key, and its committed program is the
 canonical native keyhash template. This is a separate address policy; it
