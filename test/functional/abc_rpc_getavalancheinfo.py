@@ -17,6 +17,8 @@ from test_framework.avatools import (
     get_ava_p2p_interface_no_handshake,
     wait_for_proof,
 )
+from test_framework.blocktools import regtest_subsidy
+from test_framework.currency import RpcCurrency
 from test_framework.key import ECKey
 from test_framework.messages import AvalancheProofVoteResponse, AvalancheVote
 from test_framework.p2p import P2PInterface
@@ -31,6 +33,12 @@ from test_framework.util import (
 from test_framework.wallet_util import bytes_to_wif
 
 QUORUM_NODE_COUNT = 16
+
+# The stake a quorum needs: more than nine proofs, each staking one coinbase,
+# and no more than ten. A block issues nearly what the first one did (a few
+# thousandths of a percent less), so nine and a half times the first block's
+# issue separates the two. This test states amounts in XEC, 100 atoms each.
+QUORUM_STAKE_XEC = regtest_subsidy(1) * 19 // 2 // 100
 
 # Interval between 2 proof cleanups
 AVALANCHE_CLEANUP_INTERVAL = 5 * 60
@@ -47,7 +55,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         [
             f"-avalancheconflictingproofcooldown={conflicting_proof_cooldown}",
             "-avacooldown=0",
-            "-avaminquorumstake=250000000",
+            f"-avaminquorumstake={QUORUM_STAKE_XEC}",
             "-avaminquorumconnectedstakeratio=0.9",
             "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
@@ -73,7 +81,21 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         def assert_avalancheinfo(expected):
             assert_equal(node.getavalancheinfo(), expected)
 
-        coinbase_amount = Decimal("25000000.00")
+        currency = RpcCurrency.from_node(node)
+
+        def staked(*staked_proofs):
+            """What the proofs stake together, as the RPC states amounts.
+
+            Each proof stakes one coinbase, and a block issues a little less
+            than the one before it, so no two proofs stake the same amount:
+            the amounts are read from the proofs themselves."""
+            return currency.from_atoms(
+                sum(
+                    signed_stake.stake.amount
+                    for staked_proof in staked_proofs
+                    for signed_stake in staked_proof.stakes
+                )
+            )
 
         self.log.info("The test node has no proof")
 
@@ -121,7 +143,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -154,7 +176,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -192,7 +214,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -224,7 +246,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -234,8 +256,8 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "finalized_proof_count": 0,
                     "conflicting_proof_count": 0,
                     "immature_proof_count": 0,
-                    "total_stake_amount": coinbase_amount,
-                    "connected_stake_amount": coinbase_amount,
+                    "total_stake_amount": staked(proof),
+                    "connected_stake_amount": staked(proof),
                     "dangling_stake_amount": Decimal("0.00"),
                     "immature_stake_amount": Decimal("0.00"),
                     "node_count": 1,
@@ -260,7 +282,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -270,9 +292,9 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": 0,
                         "conflicting_proof_count": 1,
                         "immature_proof_count": 0,
-                        "total_stake_amount": coinbase_amount,
+                        "total_stake_amount": staked(better_conflicting_proof),
                         "connected_stake_amount": Decimal("0.00"),
-                        "dangling_stake_amount": coinbase_amount,
+                        "dangling_stake_amount": staked(better_conflicting_proof),
                         "immature_stake_amount": Decimal("0.00"),
                         "node_count": 0,
                         "connected_node_count": 0,
@@ -301,7 +323,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -338,7 +360,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -351,7 +373,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "total_stake_amount": Decimal("0.00"),
                         "connected_stake_amount": Decimal("0.00"),
                         "dangling_stake_amount": Decimal("0.00"),
-                        "immature_stake_amount": coinbase_amount,
+                        "immature_stake_amount": staked(proof),
                         "node_count": 0,
                         "connected_node_count": 0,
                         "pending_node_count": 0,
@@ -375,7 +397,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -388,7 +410,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "total_stake_amount": Decimal("0.00"),
                         "connected_stake_amount": Decimal("0.00"),
                         "dangling_stake_amount": Decimal("0.00"),
-                        "immature_stake_amount": coinbase_amount,
+                        "immature_stake_amount": staked(proof),
                         "node_count": 0,
                         "connected_node_count": 0,
                         "pending_node_count": 0,
@@ -409,7 +431,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -419,8 +441,8 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": 0,
                         "conflicting_proof_count": 0,
                         "immature_proof_count": 0,
-                        "total_stake_amount": coinbase_amount,
-                        "connected_stake_amount": coinbase_amount,
+                        "total_stake_amount": staked(proof),
+                        "connected_stake_amount": staked(proof),
                         "dangling_stake_amount": Decimal("0.00"),
                         "immature_stake_amount": Decimal("0.00"),
                         "node_count": 1,
@@ -486,7 +508,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -496,10 +518,10 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": 0,
                         "conflicting_proof_count": N,
                         "immature_proof_count": 1,
-                        "total_stake_amount": coinbase_amount * (N + 1),
-                        "connected_stake_amount": coinbase_amount * (N + 1),
+                        "total_stake_amount": staked(*proofs),
+                        "connected_stake_amount": staked(*proofs),
                         "dangling_stake_amount": Decimal("0.00"),
-                        "immature_stake_amount": coinbase_amount,
+                        "immature_stake_amount": staked(immature_proof),
                         "node_count": N + 1,
                         "connected_node_count": N + 1,
                         "pending_node_count": 0,
@@ -511,6 +533,11 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         self.log.info("Disconnect some nodes")
 
         D = 3
+        # The local proof and the proofs of the N peers; the peers
+        # disconnected are the last D to have connected.
+        quorum_proofs = list(proofs)
+        connected_proofs = quorum_proofs[:-D]
+        dangling_proofs = quorum_proofs[-D:]
         for _ in range(D):
             n = node.p2ps.pop()
             n.peer_disconnect()
@@ -526,7 +553,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -536,10 +563,10 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": 0,
                         "conflicting_proof_count": N,
                         "immature_proof_count": 1,
-                        "total_stake_amount": coinbase_amount * (N + 1),
-                        "connected_stake_amount": coinbase_amount * (N + 1 - D),
-                        "dangling_stake_amount": coinbase_amount * D,
-                        "immature_stake_amount": coinbase_amount,
+                        "total_stake_amount": staked(*quorum_proofs),
+                        "connected_stake_amount": staked(*connected_proofs),
+                        "dangling_stake_amount": staked(*dangling_proofs),
+                        "immature_stake_amount": staked(immature_proof),
                         "node_count": N + 1 - D,
                         "connected_node_count": N + 1 - D,
                         "pending_node_count": 0,
@@ -588,7 +615,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -598,9 +625,9 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "finalized_proof_count": 0,
                     "conflicting_proof_count": N,
                     "immature_proof_count": 0,
-                    "total_stake_amount": coinbase_amount * (N + 2),
-                    "connected_stake_amount": coinbase_amount * (N + 1 - D),
-                    "dangling_stake_amount": coinbase_amount * (D + 1),
+                    "total_stake_amount": staked(*proofs),
+                    "connected_stake_amount": staked(*connected_proofs),
+                    "dangling_stake_amount": staked(*dangling_proofs, immature_proof),
                     "immature_stake_amount": Decimal("0.00"),
                     "node_count": N + 1 - D + P,
                     "connected_node_count": N + 1 - D,
@@ -675,7 +702,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -685,9 +712,9 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": N + 2,
                         "conflicting_proof_count": 0,
                         "immature_proof_count": 0,
-                        "total_stake_amount": coinbase_amount * (N + 2),
-                        "connected_stake_amount": coinbase_amount,
-                        "dangling_stake_amount": coinbase_amount * (N + 1),
+                        "total_stake_amount": staked(*proofs),
+                        "connected_stake_amount": staked(proof),
+                        "dangling_stake_amount": staked(*proofs[1:]),
                         "immature_stake_amount": Decimal("0.00"),
                         "node_count": 1,
                         "connected_node_count": 1,
@@ -712,7 +739,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -722,8 +749,8 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": 1,
                         "conflicting_proof_count": 0,
                         "immature_proof_count": 0,
-                        "total_stake_amount": coinbase_amount,
-                        "connected_stake_amount": coinbase_amount,
+                        "total_stake_amount": staked(proof),
+                        "connected_stake_amount": staked(proof),
                         "dangling_stake_amount": Decimal("0.00"),
                         "immature_stake_amount": Decimal("0.00"),
                         "node_count": 1,
@@ -755,7 +782,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -765,8 +792,8 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "finalized_proof_count": N + 1,
                     "conflicting_proof_count": 0,
                     "immature_proof_count": 0,
-                    "total_stake_amount": coinbase_amount * (N + 1),
-                    "connected_stake_amount": coinbase_amount * (N + 1),
+                    "total_stake_amount": staked(*quorum_proofs),
+                    "connected_stake_amount": staked(*quorum_proofs),
                     "dangling_stake_amount": Decimal("0.00"),
                     "immature_stake_amount": Decimal("0.00"),
                     "node_count": N + 1,
@@ -844,7 +871,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "proofid": uint256_hex(proof.proofid),
                         "limited_proofid": uint256_hex(proof.limited_proofid),
                         "master": privkey.get_pubkey().get_bytes().hex(),
-                        "stake_amount": coinbase_amount,
+                        "stake_amount": staked(proof),
                         "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                     },
                     "network": {
@@ -854,9 +881,10 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                         "finalized_proof_count": 0,
                         "conflicting_proof_count": 0,
                         "immature_proof_count": 0,
-                        "total_stake_amount": (QUORUM_NODE_COUNT + 1) * coinbase_amount,
-                        "connected_stake_amount": (QUORUM_NODE_COUNT + 1)
-                        * coinbase_amount,
+                        "total_stake_amount": staked(proof, *[q.proof for q in quorum]),
+                        "connected_stake_amount": staked(
+                            proof, *[q.proof for q in quorum]
+                        ),
                         "dangling_stake_amount": Decimal("0.00"),
                         "immature_stake_amount": Decimal("0.00"),
                         "node_count": QUORUM_NODE_COUNT + 1,
@@ -905,7 +933,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "proofid": uint256_hex(proof.proofid),
                     "limited_proofid": uint256_hex(proof.limited_proofid),
                     "master": privkey.get_pubkey().get_bytes().hex(),
-                    "stake_amount": coinbase_amount,
+                    "stake_amount": staked(proof),
                     "payout_address": ADDRESS_ECREG_UNSPENDABLE,
                 },
                 "network": {
@@ -914,8 +942,8 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
                     "dangling_proof_count": 0,
                     "conflicting_proof_count": 0,
                     "immature_proof_count": 0,
-                    "total_stake_amount": QUORUM_NODE_COUNT * coinbase_amount,
-                    "connected_stake_amount": QUORUM_NODE_COUNT * coinbase_amount,
+                    "total_stake_amount": staked(*[q.proof for q in quorum]),
+                    "connected_stake_amount": staked(*[q.proof for q in quorum]),
                     "dangling_stake_amount": Decimal("0.00"),
                     "immature_stake_amount": Decimal("0.00"),
                     "node_count": QUORUM_NODE_COUNT,
