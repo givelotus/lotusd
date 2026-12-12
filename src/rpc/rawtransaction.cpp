@@ -350,6 +350,9 @@ static RPCHelpMan getrawtransaction() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC createrawtransaction builds an unsigned
+// inherited-format (version 2) transaction. It needs to build version 7 with
+// native outputs, or leave building to the native PSBT calls.
 static RPCHelpMan createrawtransaction() {
     return RPCHelpMan{
         "createrawtransaction",
@@ -542,6 +545,10 @@ static RPCHelpMan decodescript() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC combinerawtransaction merges inherited scriptSig
+// signatures of partially signed inherited-format transactions. Version 7
+// signatures are combined as native PSBTs (combinepsbt); this call needs to
+// refuse version 7 clearly or be removed.
 static RPCHelpMan combinerawtransaction() {
     return RPCHelpMan{
         "combinerawtransaction",
@@ -648,6 +655,9 @@ static RPCHelpMan combinerawtransaction() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC signrawtransactionwithkey signs inherited-format
+// inputs with the inherited signer. It needs a native signing path for version
+// 7 inputs, or removal.
 static RPCHelpMan signrawtransactionwithkey() {
     return RPCHelpMan{
         "signrawtransactionwithkey",
@@ -1260,6 +1270,9 @@ static RPCHelpMan finalizepsbt() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC createpsbt builds a PSBT of an inherited-format
+// (version 2) transaction. It needs to create a native PSBT of a version 7
+// transaction.
 static RPCHelpMan createpsbt() {
     return RPCHelpMan{
         "createpsbt",
@@ -1493,6 +1506,8 @@ RPCHelpMan utxoupdatepsbt() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC joinpsbts joins inherited-format PSBTs and has no
+// native PSBT branch. It needs a native PSBT branch or removal.
 RPCHelpMan joinpsbts() {
     return RPCHelpMan{
         "joinpsbts",
@@ -1603,6 +1618,8 @@ RPCHelpMan joinpsbts() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC analyzepsbt analyses inherited-format PSBTs and
+// has no native PSBT branch. It needs a native PSBT branch or removal.
 RPCHelpMan analyzepsbt() {
     return RPCHelpMan{
         "analyzepsbt",
