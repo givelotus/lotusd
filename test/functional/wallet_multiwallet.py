@@ -21,6 +21,7 @@ from test_framework.test_node import ErrorMatch
 from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
+    coinbase_value,
     ensure_for,
     get_rpc_proxy,
 )
@@ -257,9 +258,11 @@ class MultiWalletTest(BitcoinTestFramework):
         self.nodes[0].createwallet("w5")
         assert_equal(set(node.listwallets()), {"w4", "w5"})
         w5 = wallet("w5")
-        self.generatetoaddress(
+        [w5_block] = self.generatetoaddress(
             node, nblocks=1, address=w5.getnewaddress(), sync_fun=self.no_op
         )
+        w5_reward = coinbase_value(node, w5_block)
+        assert w5_reward > 0
 
         # now if wallets/ exists again, but the rootdir is specified as the
         # walletdir, w4 and w5 should still be loaded
@@ -270,7 +273,7 @@ class MultiWalletTest(BitcoinTestFramework):
         assert_equal(set(node.listwallets()), {"w4", "w5"})
         w5 = wallet("w5")
         w5_info = w5.getwalletinfo()
-        assert_equal(w5_info["immature_balance"], 50000000)
+        assert_equal(w5_info["immature_balance"], w5_reward)
 
         competing_wallet_dir = os.path.join(self.options.tmpdir, "competing_walletdir")
         os.mkdir(competing_wallet_dir)
@@ -310,13 +313,15 @@ class MultiWalletTest(BitcoinTestFramework):
         wallet_bad = wallet("bad")
 
         # check wallet names and balances
-        self.generatetoaddress(
+        [reward_block] = self.generatetoaddress(
             node, nblocks=1, address=wallets[0].getnewaddress(), sync_fun=self.no_op
         )
+        reward = coinbase_value(node, reward_block)
+        assert reward > 0
         for wallet_name, wallet in zip(wallet_names, wallets):
             info = wallet.getwalletinfo()
             assert_equal(
-                info["immature_balance"], 50000000 if wallet is wallets[0] else 0
+                info["immature_balance"], reward if wallet is wallets[0] else 0
             )
             assert_equal(info["walletname"], wallet_name)
 
@@ -336,13 +341,15 @@ class MultiWalletTest(BitcoinTestFramework):
         )
 
         w1, w2, w3, w4, *_ = wallets
-        self.generatetoaddress(
+        w1_blocks = self.generatetoaddress(
             node,
             nblocks=COINBASE_MATURITY + 1,
             address=w1.getnewaddress(),
             sync_fun=self.no_op,
         )
-        assert_equal(w1.getbalance(), 100000000)
+        # Two of w1's coinbases have matured: the one above and the first of
+        # these.
+        assert_equal(w1.getbalance(), reward + coinbase_value(node, w1_blocks[0]))
         assert_equal(w2.getbalance(), 0)
         assert_equal(w3.getbalance(), 0)
         assert_equal(w4.getbalance(), 0)

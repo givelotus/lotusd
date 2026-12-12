@@ -42,6 +42,20 @@ def assert_approx(v, vexp, vspan=10):
         raise AssertionError(f"{v} > [{vexp - vspan}..{vexp + vspan}]")
 
 
+def coinbase_value(node, block_hash):
+    """What the coinbase of a block claims, in the node's display unit.
+
+    A block's subsidy follows from its parent's monetary state and half of
+    its fees burn, so no two blocks pay the same and tests read the amount
+    from the chain."""
+    coinbase = node.getblock(block_hash, 2)["tx"][0]
+    return sum(out["value"] for out in coinbase["vout"])
+
+
+def matured_coinbase_value(node):
+    """coinbase_value of the block whose coinbase the tip just matured."""
+    return coinbase_value(node, node.getblockhash(node.getblockcount() - 100))
+
 def assert_fee_amount(fee, tx_size, fee_per_kB, wiggleroom=2):
     """
     Assert the fee was in range
