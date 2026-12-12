@@ -13,7 +13,6 @@
 #include <config.h>
 #include <lotus_v2/chronik_explorer.h>
 #include <lotus_v2/chronik_legacy.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/tagged_hash.h>

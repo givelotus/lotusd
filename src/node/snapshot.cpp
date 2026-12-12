@@ -14,7 +14,6 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <lotus_v2/commitment.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/blockfitter.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
@@ -242,16 +241,6 @@ void PopulateMempoolScalarsLocked(ChainAndMempoolSnapshot &snap,
     snap.last_mempool_entry_id =
         id_idx.empty() ? 0 : (*std::prev(id_idx.end()))->GetEntryId();
 
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    if (mempool.fee_policy_worker) {
-        mempool.fee_policy_worker->RecordBacklog(snap.mempool_bytes, now_ms);
-    } else {
-        // Standalone/test pools without a node-owned worker retain synchronous
-        // policy semantics.
-        lotus::v2::GetGlobalFeeHysteresisController().RecordMempoolBacklog(
-            snap.mempool_bytes, now_ms);
-    }
 }
 
 // Entries copied from the previous snapshot keep their old unbroadcast flag;

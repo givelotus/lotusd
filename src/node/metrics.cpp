@@ -141,11 +141,6 @@ namespace metric_labels {
                                                      "failed"};
         return labels;
     }
-    const std::vector<std::string> &AdaptiveLimits() {
-        static const std::vector<std::string> labels{"max", "target",
-                                                     "max_generated", "ema"};
-        return labels;
-    }
     const std::vector<std::string> &MisbehaviorReasons() {
         static const std::vector<std::string> labels{"handshake",
                                                      "oversized_message",
@@ -915,16 +910,6 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           "(choosing transactions), validity (TestBlockValidity), total.",
           FAST_BUCKETS, /*divisor=*/1e9,
           std::vector<LabelDim>{{"stage", {"select", "validity", "total"}}})},
-      adaptive_block_size{Add<Gauge>(
-          registry, MetricName("adaptive_block_size_bytes"),
-          "Figures of the fee controller, none of which limits a block: "
-          "max, target, max_generated, ema (moving average of block sizes). "
-          "The consensus limit is block_size_limit_bytes.",
-          std::vector<LabelDim>{{"figure", L::AdaptiveLimits()}})},
-      adaptive_block_size_history_complete{Add<Gauge>(
-          registry, MetricName("adaptive_block_size_history_complete"),
-          "1 once the adaptive block capacity has a complete history of "
-          "blocks, else 0.")},
       p2p_handshake_seconds{Add<EventHistogram>(
           registry, MetricName("p2p_handshake_seconds"),
           "Time from a P2P connection's creation to its verack (version "

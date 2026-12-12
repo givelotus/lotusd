@@ -11,7 +11,6 @@
 #include <core_io.h>
 #include <httpserver.h>
 #include <lotus_v2/node_profile.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <net.h>
 #include <net/v2_protocol_handler.h>
@@ -1894,33 +1893,13 @@ static RPCHelpMan getfeerateinfo() {
     return RPCHelpMan{
         "getfeerateinfo",
         "Returns the relay fee rate this node asks of every transaction, "
-        "however it is submitted, and the node's adaptive block size "
-        "state.\n",
+        "however it is submitted.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ,
             "",
             "",
             {
-                {RPCResult::Type::BOOL, "adaptive_history_available",
-                 "Whether the sizes of enough earlier blocks are known for "
-                 "the fee controller's block size average"},
-                {RPCResult::Type::NUM, "ema_block_size_bytes",
-                 "Exponential moving average of connected block size in bytes"},
-                {RPCResult::Type::NUM, "adaptive_target_block_size",
-                 "Fee controller: the block size above which fee pressure "
-                 "rises. Not a limit on blocks"},
-                {RPCResult::Type::NUM, "adaptive_max_block_size",
-                 "Fee controller: its target with headroom, in bytes. "
-                 "Reported only. Not a limit on blocks: the limit is "
-                 "block_size_limit in getblockchaininfo"},
-                {RPCResult::Type::NUM, "adaptive_max_generated_block_size",
-                 "Fee controller: its target widened by recent block sizes "
-                 "and the mempool backlog, in bytes. Reported only. Not a "
-                 "limit on what the miner builds: that is block_size_limit, "
-                 "or -blockmaxsize if lower"},
-                {RPCResult::Type::NUM, "mempool_backlog_bytes",
-                 "Current mempool backlog in bytes"},
                 {RPCResult::Type::NUM, "indexed_feerate_per_kcu",
                  /*optional=*/true,
                  "Relay fee rate to pay, in atoms per 1,000 cost units, on a "
@@ -1976,20 +1955,7 @@ static RPCHelpMan getfeerateinfo() {
                     HelpExampleRpc("getfeerateinfo", "")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const lotus::v2::FeeRateInfo info =
-                lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(
-                    now_ms);
             UniValue ret(UniValue::VOBJ);
-            ret.pushKV("adaptive_history_available", info.adaptive_history_available);
-            ret.pushKV("ema_block_size_bytes", info.ema_block_size_bytes);
-            ret.pushKV("adaptive_target_block_size",
-                       info.adaptive_target_block_size);
-            ret.pushKV("adaptive_max_block_size", info.adaptive_max_block_size);
-            ret.pushKV("adaptive_max_generated_block_size",
-                       info.adaptive_max_generated_block_size);
-            ret.pushKV("mempool_backlog_bytes", info.mempool_backlog_bytes);
             // The one fee rule: the rate every submission path is held to.
             const ChainstateManager &chainman =
                 EnsureAnyChainman(request.context);

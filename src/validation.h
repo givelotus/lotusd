@@ -1755,8 +1755,7 @@ private:
     /**
      * Check warning conditions and do some notifications on new chain tip set.
      */
-    void UpdateTip(const CBlockIndex *pindexNew,
-                   bool sync_fee_hysteresis = true)
+    void UpdateTip(const CBlockIndex *pindexNew)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     NodeClock::time_point m_next_write{NodeClock::time_point::max()};
