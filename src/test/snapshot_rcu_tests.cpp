@@ -540,7 +540,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     BOOST_CHECK_EQUAL(tableRPC.execute(config, count_req).getInt<int>(), 101);
 
     // Also test getblocktemplate with mineraddress + ready-to-hash headerhex /
-    // coinbasetxhex / v2target / chainid + submitsealedblock directly.
+    // coinbasetxhex / chainid + submitsealedblock directly.
     CKey address_key;
     address_key.MakeNewKey(true);
     const auto address_pubkey = address_key.GetPubKey();
@@ -561,12 +561,10 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     BOOST_CHECK(tmpl_v2.exists("headerhex"));
     BOOST_CHECK(tmpl_v2.exists("coinbasetxhex"));
     BOOST_CHECK(tmpl_v2.exists("chainid"));
-    BOOST_CHECK(tmpl_v2.exists("v2target"));
     BOOST_CHECK(tmpl_v2.exists("blocksize"));
     BOOST_CHECK_EQUAL(tmpl_v2.find_value("headerhex").get_str().size(),
                       lotus::v2::HEADER_SIZE * 2);
     BOOST_CHECK_EQUAL(tmpl_v2.find_value("chainid").get_str().size(), 64U);
-    BOOST_CHECK_EQUAL(tmpl_v2.find_value("v2target").get_str().size(), 64U);
 
     CBlockHeader v2_hdr;
     BOOST_REQUIRE(

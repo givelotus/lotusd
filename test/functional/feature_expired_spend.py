@@ -100,7 +100,9 @@ class ExpiredSpendTest(BitcoinTestFramework):
         self.rpc_timeout = 240
 
     def setup_network(self):
-        args = ["-acceptnonstdtxn=1", "-coinbaseversion=7"]
+        # Standard transactions are required, as on the launch networks: an
+        # expired spend must relay there.
+        args = ["-acceptnonstdtxn=0", "-coinbaseversion=7"]
         self.extra_args = [args, args]
         super().setup_network()
 
@@ -390,6 +392,23 @@ class ExpiredSpendTest(BitcoinTestFramework):
             assert_equal(n.getbestblockhash(), n0.getbestblockhash())
             for vout in (3, 4, 5, 9, 10, 11):
                 assert n.gettxout(fan_txid, vout) is not None
+
+        self.log.info("One relayed transaction sweeps many expired coins")
+        # Every input is an expired spend, so the transaction carries no
+        # witness at all. The nodes require standard transactions, as the
+        # launch networks do, and relay it like any other.
+        many = (3, 4, 5, 10, 11)
+        many_raw = v7(
+            [expired_input(fan_txid, vout) for vout in many],
+            [output(len(many) * (COIN - sweep_fee), stranger_root)],
+        )
+        many_txid = n1.sendrawtransaction(many_raw, 0)
+        self.sync_mempools()
+        [many_block] = self.mine()
+        for n in self.nodes:
+            assert many_txid in n.getblock(many_block)["tx"]
+            for vout in many:
+                assert n.gettxout(fan_txid, vout) is None
         assert_equal(n0.verifychain(4, 20), True)
         info = [n.gettxoutsetinfo("muhash") for n in self.nodes]
         for key in ("height", "bestblock", "txouts", "muhash", "total_amount"):

@@ -21,6 +21,7 @@ namespace lotus::v2 {
 // Versioned coin provenance includes the fee share and effective expiry.
 constexpr uint8_t COIN_ENCODING_VERSION = 2;
 constexpr size_t COIN_METADATA_BYTES = 34;
+// The bound over all coins, including those holding a legacy output.
 constexpr size_t MAX_COIN_BYTES = 10085;
 // A coin's outpoint: its transaction id and u32 output index.
 constexpr size_t OUTPOINT_BYTES = sizeof(Hash) + sizeof(uint32_t);
@@ -28,6 +29,18 @@ constexpr size_t OUTPOINT_BYTES = sizeof(Hash) + sizeof(uint32_t);
 constexpr size_t CompactSizeLength(uint64_t n) {
     return n < 253 ? 1 : n <= 0xffff ? 3 : n <= 0xffffffff ? 5 : 9;
 }
+// The bound over native coins: outpoint, the largest output with its
+// CompactSize length, and the metadata suffix. A bound that covers native
+// coins alone uses it; one that may include a legacy coin (any spent or
+// stored coin: legacy transaction versions are accepted) uses MAX_COIN_BYTES.
+constexpr size_t MAX_NATIVE_COIN_BYTES = OUTPOINT_BYTES +
+                                         CompactSizeLength(MAX_OUTPUT_BYTES) +
+                                         MAX_OUTPUT_BYTES + COIN_METADATA_BYTES;
+// The same without a state root.
+constexpr size_t MAX_NATIVE_STATELESS_COIN_BYTES =
+    MAX_NATIVE_COIN_BYTES - sizeof(Hash);
+static_assert(MAX_NATIVE_COIN_BYTES == 298);
+static_assert(MAX_NATIVE_COIN_BYTES <= MAX_COIN_BYTES);
 
 // A coin's lifespan, per network. An ordinary coin lives min_blocks plus one
 // block for every rent_atoms_per_block atoms of its creating transaction's
@@ -198,15 +211,63 @@ bool DecodeCoinBytes(std::span<const uint8_t> encoded, Coin &coin);
 Hash OutpointKey(const Outpoint &outpoint);
 Hash EmptyUtxoRoot();
 bool UtxoLeaf(const Coin &coin, Hash &out);
-bool UtxoNode(uint16_t depth, const Hash &left, const Hash &right, Hash &out);
+// The node splitting at `depth` whose keys share `prefix` (their bits below
+// `depth`; every bit at or above `depth` must be zero). Rejects depth >= 256
+// or a noncanonical prefix without changing `out`.
+bool UtxoNode(uint16_t depth, const Hash &prefix, const Hash &left, const Hash &right,
+              Hash &out);
 
-enum class ProofPresence : uint8_t { Empty = 0, Present = 1, OtherLeaf = 2 };
+
+// Empty: the tree is empty. Present: the queried coin. OtherLeaf: another
+// coin ends the query's walk. Divergent: a node whose prefix the query's key
+// leaves ends the walk.
+enum class ProofPresence : uint8_t { Empty = 0, Present = 1, OtherLeaf = 2, Divergent = 3 };
+struct UtxoProofNode {
+    uint16_t depth{};
+    Hash prefix{};
+    Hash left{};
+    Hash right{};
+    bool operator==(const UtxoProofNode &) const = default;
+};
 struct CoinProof {
     ProofPresence presence{};
-    std::optional<Coin> coin;
-    Hash bitmap{}; // Bit d marks a nonempty sibling at depth d.
+    std::optional<Coin> coin;          // Present and OtherLeaf.
+    std::optional<UtxoProofNode> node; // Divergent.
+    Hash bitmap{}; // Bit d marks a node splitting at depth d on the walk.
     std::vector<Hash> siblings; // Deepest sibling first.
 };
+
+// Interior nodes of the UTXO tree exist only where two non-empty subtrees
+// split. A subtree is described to its parent by its digest, its split depth
+// (UTXO_LEAF_DEPTH for a single coin) and the key of any coin in it; the keys
+// of a subtree agree on every bit below its split depth.
+constexpr uint16_t UTXO_LEAF_DEPTH = 256;
+struct UtxoSubtree {
+    Hash digest{};
+    Hash key{};
+    uint16_t depth{UTXO_LEAF_DEPTH};
+};
+// Bits of `key` below `depth`; bits depth .. 255 are zero.
+Hash KeyPrefix(const Hash &key, unsigned depth);
+// Lowest bit index at which a and b differ, or 256 when they are equal.
+unsigned FirstDifferentBit(const Hash &a, const Hash &b);
+// Digest of the node splitting at `depth` (< 256) into two non-empty
+// subtrees, `left` holding the keys whose bit `depth` is 0. `node_key` is any
+// key in the node's subtree (only its bits below `depth` are used).
+Hash UtxoJoin(unsigned depth, const Hash &node_key, const UtxoSubtree &left,
+              const UtxoSubtree &right);
+// The hash standing for `subtree` as the root of the keys sharing its bits
+// below `depth` (<= subtree.depth): the tree root for depth 0, a proof
+// sibling at split d for depth d + 1, a shard root for the shard's depth.
+Hash UtxoSubtreeRoot(unsigned depth, const UtxoSubtree &subtree);
+// The tree root given its top subtree; nullptr for the empty tree.
+Hash UtxoTopRoot(const UtxoSubtree *top);
+// Terminal of an absence proof whose query key leaves `node`'s prefix at
+// bit `bit` (< node.depth). `left` and `right` are node's children. Sets
+// presence, clears the coin and fills the terminal node (its depth, prefix
+// and both child digests); the bitmap and siblings are the caller's.
+void UtxoDivergence(CoinProof &proof, unsigned bit, const UtxoSubtree &node,
+                    const UtxoSubtree &left, const UtxoSubtree &right);
 
 // Typed proof verifier. Wire framing and consensus context are separate.
 bool VerifyCoinProof(const Outpoint &query, const CoinProof &proof,
