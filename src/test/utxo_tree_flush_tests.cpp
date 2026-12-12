@@ -304,6 +304,43 @@ BOOST_AUTO_TEST_CASE(missing_nodes_are_a_storage_failure) {
     BOOST_CHECK_THROW(Active().EnsureBlockState(tip, error), V2StateCacheError);
 }
 
+// The mempool prices many transactions at once on several threads, reading
+// the coins they spend from the tree. A node that is missing from the store
+// is the same storage failure there: it reaches the caller, whichever
+// thread met it, and does not end the process.
+BOOST_AUTO_TEST_CASE(missing_nodes_met_by_a_batch_of_the_mempool) {
+    mineBlocks(12);
+    MineSpends();
+    Active().ForceFlushStateToDisk();
+    const CBlockIndex *tip = Tip();
+    ForgetTreesInMemory();
+    std::shared_ptr<const lotus::v2::SmtNode> stored;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(
+        GetV2BlockStateSnapshot(tip->GetBlockHash(), stored, monetary));
+    // The top of the tree is read; what is below it is not, and is gone.
+    const lotus::v2::SmtNodePtr root = lotus::v2::SmtLoadUnloaded(*stored);
+    BOOST_REQUIRE(!root->IsLeaf());
+    BOOST_REQUIRE(!root->child[0]->IsLoaded() && !root->child[1]->IsLoaded());
+    DeleteStoredNodes();
+
+    lotus::v2::Hash tip_id{};
+    std::memcpy(tip_id.data(), tip->GetBlockHash().begin(), 32);
+    lotus::v2::MempoolOverlayLayer overlay(
+        tip_id, root, monetary, uint64_t(tip->nHeight) + 1,
+        uint64_t(tip->GetMedianTimePast()));
+    std::vector<std::tuple<CTransactionRef, int64_t, int64_t>> batch;
+    for (size_t i = 0; i < 64; ++i) {
+        CMutableTransaction spend;
+        spend.nVersion = 2;
+        spend.vin.emplace_back(COutPoint(m_coinbase_txns[i]->GetId(), 0));
+        spend.vout.emplace_back(1 * COIN, m_script);
+        batch.emplace_back(MakeTransactionRef(spend), 1000, 1);
+    }
+    BOOST_CHECK_THROW(AddTransactionsToOverlayBatch(overlay, batch),
+                      V2StateCacheError);
+}
+
 // The pivot of a fast sync is on disk, tree and all, before the marker in
 // the coins database names it.
 BOOST_AUTO_TEST_CASE(fast_sync_pivot_tree_is_flushed_before_its_marker) {
