@@ -589,13 +589,6 @@ void SetupServerArgs(NodeContext &node) {
                    "Specify directory to hold blocks subdirectory for *.dat "
                    "files (default: <datadir>)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-regtestlaunchissuance",
-                   "Regtest only: pay the coinbase and charge fees by the "
-                   "launch issuance rules (moving-reference tail, 92-byte "
-                   "monetary state, subsidy-indexed fee floors) instead of the "
-                   "development profile. The chain has its own genesis block.",
-                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
-                   OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-regtestblocksizefloor=<n>",
                    "Regtest only: the floor of the block size limit, in "
                    "bytes, in place of 32000000. Every node of a test network "
@@ -2698,11 +2691,6 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
             "it. Not yet set: %s. Use -testnet for the public test network "
             "or -regtest for local testing.",
             chainparams.GetChainTypeString(), Join(unset, "; "))));
-    }
-    if (args.GetBoolArg("-regtestlaunchissuance", false) &&
-        chainparams.GetChainType() != ChainType::REGTEST) {
-        return InitError(
-            Untranslated("-regtestlaunchissuance applies to regtest only."));
     }
     for (const char *arg :
          {"-regtestblocksizefloor", "-regtestblocksizewindow"}) {
