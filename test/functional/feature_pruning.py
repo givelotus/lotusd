@@ -11,6 +11,7 @@ This test takes 30 mins or more (up to 2 hours)
 import os
 
 from test_framework.blocktools import MIN_BLOCKS_TO_KEEP, create_block, create_coinbase
+from test_framework.fees import block_floor_fee, tx_cost
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, ToHex
 from test_framework.script import OP_NOP, OP_RETURN, OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -83,6 +84,11 @@ def mine_large_blocks(node, n):
         tx.vin.append(CTxIn(COutPoint(prev_txid, prev_n), b"", 0xFFFFFFFF))
         tx.vout.append(CTxOut(amount, CScript([OP_TRUE])))
         tx.vout.append(CTxOut(0, big_script))
+        # The transaction is alone in its block and must pay that block's fee
+        # floor, which depends on the chain it extends, so the node is asked
+        # for it for each block. The filler output shrinks by that fee.
+        amount -= block_floor_fee(node, tx_cost(tx))
+        tx.vout[0].nValue = amount
         block = create_block(
             hashprev=previousblockhash,
             ntime=mine_large_blocks.nTime,
