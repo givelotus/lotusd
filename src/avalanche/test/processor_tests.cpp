@@ -731,7 +731,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(item_reconcile_twice, P, VoteItemProviders) {
                 break;
             }
         }
-        BOOST_CHECK_EQUAL(updates.size(), 1);
+        BOOST_REQUIRE_EQUAL(updates.size(), 1);
         BOOST_CHECK(updates[0].getStatus() == VoteStatus::Finalized);
         m_node.avalanche->setRecentlyFinalized(finalizeItemId);
     };
@@ -2608,8 +2608,9 @@ BOOST_AUTO_TEST_CASE(compute_staking_rewards) {
 
     // Now we successfully inserted a winner in our map
     BOOST_CHECK(m_node.avalanche->computeStakingReward(&prevBlock));
-    BOOST_CHECK(
+    BOOST_REQUIRE(
         m_node.avalanche->getStakingRewardWinners(prevBlockHash, winners));
+    BOOST_REQUIRE(!winners.empty());
     BOOST_CHECK(winnerExists(winners[0]));
 
     // Subsequent calls are a no-op
