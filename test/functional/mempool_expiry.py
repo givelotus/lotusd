@@ -122,6 +122,8 @@ class MempoolExpiryTest(BitcoinTestFramework):
             f"Test custom mempool expiry timeout of {CUSTOM_MEMPOOL_EXPIRY} hours."
         )
         self.restart_node(0, [f"-mempoolexpiry={CUSTOM_MEMPOOL_EXPIRY}"])
+        # The outputs of the transactions that expired are gone.
+        self.wallet.rescan_utxos()
         self.test_transaction_expiry(CUSTOM_MEMPOOL_EXPIRY)
 
 
