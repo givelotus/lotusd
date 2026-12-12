@@ -20,6 +20,7 @@ from test_framework.blocktools import (
     make_conform_to_ctor,
 )
 from test_framework.cdefs import ONE_MEGABYTE
+from test_framework.fees import block_floor_fee, legacy_cost
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -32,6 +33,14 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+
+# Empty blocks mined after the first one, so that coinbases beyond the ones
+# the blocks spend one each are mature to pay the fee floor of the largest
+# blocks (see fund_block).
+EXTRA_MATURITY_BLOCKS = 100
+# The coinbases that pay the fee floor of a block of 100 MB, which owes about
+# twice a block's issue. Each coinbase holds one block's issue.
+LARGE_BLOCK_COINS = 4
 
 
 class PreviousSpendableOutput:
@@ -61,7 +70,50 @@ class FullBlockTest(BitcoinTestFramework):
     def add_transactions_to_block(self, block, tx_list):
         block.vtx.extend(tx_list)
 
-    def next_block(self, number, spend=None, script=None, block_size=0):
+    def fund_block(self, txs, parents, coins):
+        """Make every transaction of a block pay the block's fee floor.
+
+        Every transaction in a block owes its cost at one rate, which rises
+        steeply with the total cost of the block's transactions. The
+        transactions form a tree (`parents[i]` is None for the first, the
+        root, which spends `coins`, otherwise the index of the parent and the
+        output it spends). Each output that is spent carries what the
+        transactions below it owe together with its own floor; the other
+        outputs carry nothing. Sizes do not depend on amounts, so the floors
+        are exact."""
+        node = self.nodes[0]
+        costs = [legacy_cost(len(tx.serialize()), len(tx.vin)) for tx in txs]
+        block_cost = sum(costs)
+        floors = {}
+        children = [[] for _ in txs]
+        for index, parent in enumerate(parents):
+            if parent is not None:
+                children[parent[0]].append((index, parent[1]))
+        needs = [0] * len(txs)
+        # A child comes after its parent, so going backwards visits children
+        # first.
+        for index in reversed(range(len(txs))):
+            if costs[index] not in floors:
+                floors[costs[index]] = block_floor_fee(node, costs[index], block_cost)
+            needs[index] = (
+                floors[costs[index]]
+                + sum(out.nValue for out in txs[index].vout)
+                + sum(needs[child] for child, _ in children[index])
+            )
+        funds = sum(coin.tx.vout[coin.n].nValue for coin in coins)
+        assert funds >= needs[0], (funds, needs[0])
+        for index, parent in enumerate(parents):
+            if parent is not None:
+                txs[parent[0]].vout[parent[1]].nValue = needs[index]
+        # An output's amount is part of its transaction's id, so each spend
+        # points at the final id of its parent.
+        for index, parent in enumerate(parents):
+            if parent is not None:
+                txs[index].vin[0].prevout = COutPoint(
+                    txs[parent[0]].txid_int, parent[1]
+                )
+
+    def next_block(self, number, spend=None, script=None, block_size=0, fee_coins=()):
         script = script or CScript([OP_TRUE])
         if self.tip is None:
             base_block_hash = self.genesis_hash
@@ -77,12 +129,17 @@ class FullBlockTest(BitcoinTestFramework):
             assert_equal(block_size, 0)
             block = create_block(base_block_hash, coinbase, block_time)
         else:
-            # all but one satoshi to fees
-            coinbase.vout[0].nValue += spend.tx.vout[spend.n].nValue - 1
+            # The coinbase claims the subsidy only. What the transactions pay
+            # is paid by the coins they spend (see fund_block).
             block = create_block(base_block_hash, coinbase, block_time)
 
             # Make sure we have plenty engough to spend going forward.
             spendable_outputs = deque([spend])
+            # The block's transactions, and for each the transaction and
+            # output it spends (None for the first, which spends coins).
+            txs = []
+            parents = []
+            index_of = {}
 
             def get_base_transaction():
                 # Create the new transaction
@@ -90,6 +147,10 @@ class FullBlockTest(BitcoinTestFramework):
                 # Spend from one of the spendable outputs
                 spend = spendable_outputs.popleft()
                 tx.vin.append(CTxIn(COutPoint(spend.tx.txid_int, spend.n)))
+                parent = index_of.get(id(spend.tx))
+                parents.append(None if parent is None else (parent, spend.n))
+                index_of[id(tx)] = len(txs)
+                txs.append(tx)
                 # Add spendable outputs
                 for i in range(4):
                     tx.vout.append(CTxOut(0, CScript([OP_TRUE])))
@@ -97,11 +158,15 @@ class FullBlockTest(BitcoinTestFramework):
                 return tx
 
             tx = get_base_transaction()
-
             # Make it the same format as transaction added for padding and save the size.
             # It's missing the padding output, so we add a constant to account
             # for it.
             base_tx_size = len(tx.serialize()) + 18
+
+            # The first transaction also spends the coins that pay the fees.
+            tx.vin.extend(
+                CTxIn(COutPoint(coin.tx.txid_int, coin.n)) for coin in fee_coins
+            )
 
             # If a specific script is required, add it.
             if script is not None:
@@ -146,6 +211,8 @@ class FullBlockTest(BitcoinTestFramework):
                 raw_size = len(tx.serialize())
                 current_block_size += len(ser_compact_size(raw_size)) + raw_size
 
+            self.fund_block(txs, parents, [spend, *fee_coins])
+
             # Now that we added a bunch of transaction, we need to recompute
             # the merkle root.
             make_conform_to_ctor(block)
@@ -189,7 +256,7 @@ class FullBlockTest(BitcoinTestFramework):
 
         # Now we need that block to mature so we can spend the coinbase.
         maturity_blocks = []
-        for i in range(99):
+        for i in range(99 + EXTRA_MATURITY_BLOCKS):
             block(5000 + i)
             maturity_blocks.append(self.tip)
             save_spendable_output()
@@ -197,7 +264,7 @@ class FullBlockTest(BitcoinTestFramework):
 
         # collect spendable outputs now to avoid cluttering the code later on
         out = []
-        for _ in range(100):
+        while spendable_outputs:
             out.append(get_spendable_output())
 
         # Let's build some blocks and test them.
@@ -207,18 +274,41 @@ class FullBlockTest(BitcoinTestFramework):
             peer.send_blocks_and_test([self.tip], node)
 
         # A block of 100 MB
-        block(17, spend=out[16], block_size=self.excessive_block_size)
+        # The coins that pay the fees of the blocks of 100 MB are ones the
+        # earlier blocks do not spend.
+        coins = iter(out[19:])
+
+        def fee_coins():
+            return [next(coins) for _ in range(LARGE_BLOCK_COINS)]
+
+        block(
+            17,
+            spend=out[16],
+            fee_coins=fee_coins(),
+            block_size=self.excessive_block_size,
+        )
         peer.send_blocks_and_test([self.tip], node)
 
         # A block of exactly the block size limit is valid.
-        block(18, spend=out[17], block_size=self.excessive_block_size + 1)
+        block(
+            18,
+            spend=out[17],
+            fee_coins=fee_coins(),
+            block_size=self.excessive_block_size + 1,
+        )
         peer.send_blocks_and_test([self.tip], node, timeout=360)
 
         # A block message above the unsolicited bound (2 MiB) that the node
         # did not ask for disconnects the peer before the block is read. That
         # is a transport bound, not a validity rule; a WebSocket transport may
         # refuse it before the P2P header.
-        block(19, spend=out[18], block_size=self.excessive_block_size)
+        rejected_fee_coins = fee_coins()
+        block(
+            19,
+            spend=out[18],
+            fee_coins=rejected_fee_coins,
+            block_size=self.excessive_block_size,
+        )
         peer.send_blocks_and_test(
             [self.tip],
             node,
@@ -236,7 +326,12 @@ class FullBlockTest(BitcoinTestFramework):
         self.tip = self.blocks[18]
 
         # Submit a very large block via RPC
-        large_block = block(33, spend=out[18], block_size=self.excessive_block_size)
+        large_block = block(
+            33,
+            spend=out[18],
+            fee_coins=rejected_fee_coins,
+            block_size=self.excessive_block_size,
+        )
         assert_equal(node.submitblock(ToHex(large_block)), None)
 
 
