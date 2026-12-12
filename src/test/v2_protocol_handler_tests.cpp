@@ -1936,8 +1936,6 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                               cur_pindex->nSize);
         }
 
-        }
-
         // Build the authentic BlockUndoMessage for cur_pindex using HandleGetBlockUndo
         // on peer_honest.
         lotus::v2::GetBlockUndoRequest ureq{};
