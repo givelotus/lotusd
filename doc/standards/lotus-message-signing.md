@@ -34,8 +34,11 @@ in the chain's defined raw digest order, not a displayed/reversed hex string.
 The application version byte is 1; another interpretation requires another
 version. The distinct prefix prevents transaction-signature reuse, and the
 chain ID prevents cross-network/replay between chains with distinct IDs.
-Regtest uses its explicitly defined all-zero chain ID. Nothing here silently
-changes an actual chain ID or genesis.
+Every network has its own nonzero chain ID, regtest included:
+`BLAKE3(ASCII("Lotus/chain") || 0x00 || ASCII(name))` for the names
+`Lotus mainnet`, `Lotus testnet` and `Lotus regtest`. `getchainconfig`
+reports the node's as `chain.chainid`. Nothing here silently changes an
+actual chain ID or genesis.
 
 ## Signature envelope
 
@@ -108,15 +111,15 @@ integration point, so it never mislabels a Lotus proof as eCash-compatible.
 ## Independent digest vector and validation gates
 
 ```
-network = regtest; ChainID = 32 zero bytes
+network = regtest; ChainID = 244898178ea06f0573852df89bc01ad80a65953abe6450d9bdf860ec5b2a5d7a
 message (escaped) = "  Lotus message\nwith whitespace\t"
-digest (raw order) = 7564181309ced3fbd11303d70a957bb62984da700bfd4c6078e16303f66503f7
+digest (raw order) = 1180861576413a4c43b9722323aa65ada5c77c4ec307ba4e3bc94f0cff84f583
 secret scalar = 1 (public test vector only)
-compact signature = IP7/Qe4Hwq9jlGfz3Gm0ADQN7fPip/HUDoSvozREAZ4bP2qZWMaD8HPLXthcQS5SPn9j59HTAEBdSsFTX3186ZM=
+compact signature = H0ucTgHG3yWQQgBcx3/IZbHdVojDWSUaZdRCW0wGJbZaENsGdUPs4fBQ1iQ/17FWEh4LmrVRAAqTDwTp4vPmtcg=
 ```
 
 This digest is independently generated with Python `hashlib.sha256` over the
-specified bytes. The matching keyhash/address vector is in addresses.md.
+specified bytes, with the chain ID from Python `blake3`. The matching keyhash/address vector is in addresses.md.
 Candidate tests must include independent ECDSA verification of the compact
 r,s against this digest, both key-manager types, encrypted/watch-only cases,
 restart, wrong message/key/network/type, malformed Base64/header/scalars,
