@@ -72,7 +72,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         self.extra_args = [
             [
                 "-regtestlaunchissuance",
-                "-acceptnonstdtxn=1",
+                "-acceptnonstdtxn=0",
                 "-coinbaseversion=7",
                 "-chronik",
             ]

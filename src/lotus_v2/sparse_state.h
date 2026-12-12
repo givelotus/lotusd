@@ -359,12 +359,12 @@ inline bool IsMonetaryRecordSize(size_t size) noexcept {
 MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
 // The monetary state with its header history root, as it is stored and
 // sent: the core record followed by the 32-byte root. A moving-reference
-// state always carries the root (zero at genesis), 132 bytes. A
+// state always carries the root (zero at genesis), 124 bytes. A
 // fixed-reference state carries it only once it is non-zero (56 or 88
 // bytes). StateRoot does not hash these bytes: it hashes the record and the
 // root in two steps.
 std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
-// Accepts the committed form, and the core record (56 or 100 bytes) alone,
+// Accepts the committed form, and the core record (56 or 92 bytes) alone,
 // which decodes with a zero history root. DecodeMonetaryState inverts
 // EncodeCommittedMonetaryState.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
@@ -376,7 +376,7 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
 //   core       = H(0x01 || utxo_root || len || record)
 //   state_root = H(0x00 || chain_id || height:u64 LE || core || history_root)
 //
-// record is the monetary record (EncodeMonetaryState: 56 or 100 bytes) and
+// record is the monetary record (EncodeMonetaryState: 56 or 92 bytes) and
 // len its length as one byte. history_root is the root of the header
 // history tree over the block's ancestors (header_history.h). The rule has
 // no exception: the genesis block has no ancestors and commits the root of
