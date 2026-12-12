@@ -814,8 +814,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                 }
                 tmpl.total_fees += tmpl.tx_fees[i];
                 tmpl.total_sigchecks += tmpl.tx_sigchecks[i];
-                tmpl.non_cb_serialized_size +=
-                    tmpl.non_coinbase_txs[i]->GetTotalSize();
+                tmpl.non_cb_serialized_size += BlockFramedTxSize(
+                    tmpl.non_coinbase_txs[i]->GetTotalSize());
                 if (out != i) {
                     tmpl.non_coinbase_txs[out] =
                         std::move(tmpl.non_coinbase_txs[i]);
