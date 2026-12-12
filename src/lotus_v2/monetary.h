@@ -16,9 +16,6 @@ using MonetaryInteger = boost::multiprecision::cpp_int;
 
 struct MonetaryProfile {
     uint32_t boot_shift;
-    // Unused: once the shift of a surcharge on large transactions, which no
-    // longer exists. Kept because the profile digest still encodes it.
-    uint32_t tx_knee_shift;
     uint32_t ema_shift;
     uint64_t ema_min;
     uint32_t linear_shift;
@@ -115,22 +112,23 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &,
 
 MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 
+// There is one dust limit: profile.dust_limit moved by the chain's index
+// (IndexedDustLimit below), read from the state of a block's parent. Two
+// rules use it.
+// C14c: a spendable native output of a block holds at least that block's
+// dust limit.
+// C14a: a transaction burns TokenOutputBurn for the token outputs it creates,
+// twice that block's dust limit for each.
+inline MonetaryInteger TokenOutputBurn(uint64_t dust_limit,
+                                       const MonetaryInteger &token_outputs) {
+    return MonetaryInteger(2) * dust_limit * token_outputs;
+}
+
 // Which issuance rules a chain follows. Regtest and the unit tests use the
 // development profile; testnet and mainnet use the launch constants.
 // RegtestLaunch is the launch rule set at regtest's trivial genesis target. It
 // exists so tests can mine a chain that pays and charges as the launch
 // networks do; no public network uses it.
-// The dust limit constant (profile.dust_limit) is behind two rules.
-// C14c: a spendable native output of a block holds at least the dust limit
-// of that block, which follows the chain's index from this constant
-// (IndexedDustLimit below).
-// C14a: a transaction burns TokenOutputBurn for the token outputs it creates,
-// twice the constant for each. The burn does not follow the index.
-inline MonetaryInteger TokenOutputBurn(const MonetaryProfile &profile,
-                                       const MonetaryInteger &token_outputs) {
-    return MonetaryInteger(2) * profile.dust_limit * token_outputs;
-}
-
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
@@ -238,11 +236,13 @@ static_assert(RELAY_RATE_SCALE == 3700);
 // E is tip.ema_block_cost. At E = E_min and factor 1 the rate is 14,800.
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
 
-// Consensus. The dust limit for outputs of the block built on `parent`, in
-// atoms: the least a spendable native output of that block may hold.
+// Consensus. The dust limit of the block built on `parent`, in atoms: the
+// least a spendable native output of that block may hold, and half of what
+// a transaction in it burns for each token output.
 //   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
-// Rounded up, never zero. 546 atoms at launch. A profile without a subsidy
-// index has nothing to follow: its limit is profile.dust_limit.
+// Rounded up, never zero. 10,000 atoms at launch. A profile without a
+// subsidy index, or without a moving reference to measure the index
+// against, has nothing to follow: its limit is profile.dust_limit.
 uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
 
 // Consensus. Rent: what one coin pays for each block of lifespan beyond the
@@ -261,18 +261,15 @@ RentRate IndexedRentPerBlock(const MonetaryProfile &,
 RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
 // The fee a transaction of cost C_tx owes at that rate:
-//   2 * DUST_LIMIT * token_outputs
-//     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
+//   token_burn + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
+// token_burn is TokenOutputBurn for the block the transaction is to enter.
 // coins_spent is the number of inputs that spend a coin; a coinbase input and
 // a mint input spend none. Each coin spent takes dust_limit off what the
-// transaction owes for its cost, never below zero, so a transaction that
-// removes coins from the set pays less. dust_limit is IndexedDustLimit of
-// the state the rate was read from; this is the only place it enters the
-// fee. The token burn is a consensus rule on the profile's fixed DUST_LIMIT
-// and is not discounted.
-MonetaryInteger IndexedRelayFee(const MonetaryProfile &,
-                                uint64_t transaction_cost,
-                                uint64_t rate_per_kcu, uint64_t token_outputs,
+// transaction owes for its cost, never below zero. The token burn is not
+// discounted.
+MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu,
+                                const MonetaryInteger &token_burn,
                                 uint64_t coins_spent, uint64_t dust_limit);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
