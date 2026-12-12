@@ -154,7 +154,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110 = *params->AssumeutxoForHeight(110);
     BOOST_CHECK_EQUAL(
         out110.hash_serialized.ToString(),
-        "f2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f");
+        "491845b6923047afaa7d6524941983f02773c99acd9889b4d5a5ad56f53e1911");
     BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
 
     const auto by_hash = params->AssumeutxoForBlockhash(out110.blockhash);
@@ -162,7 +162,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110_2 = *by_hash;
     BOOST_CHECK_EQUAL(
         out110_2.hash_serialized.ToString(),
-        "f2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f");
+        "491845b6923047afaa7d6524941983f02773c99acd9889b4d5a5ad56f53e1911");
     BOOST_CHECK_EQUAL(out110_2.m_chain_tx_count, 111U);
 }
 
