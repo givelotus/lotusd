@@ -517,8 +517,14 @@ Node ParseNode(BytesView bytes, const Path &path, const Summary &expected) {
     return node;
 }
 struct Head { Summary root; DiskStateMetadata metadata; };
+// The format's version is the byte after the name. It changes whenever a
+// stored record changes: a database written under another version is
+// refused when it is opened ("database identity/profile/schema mismatch"),
+// never read as if it had this layout. 9: node records of the
+// prefix-compressed tree, whose root summary is 67 bytes; 10 to 12 below
+// are the same with a header index.
 Bytes Schema(const DiskStateOptions &options) {
-    Bytes bytes("LotusV2State\5", 13);
+    Bytes bytes("LotusV2State\x09", 13);
     PutHash(bytes, options.identity); PutHash(bytes, options.profile_digest); return bytes;
 }
 void CheckMetadata(const DiskStateMetadata &metadata, size_t cap) {
@@ -636,7 +642,7 @@ Bytes ExpandCompactHeadBytes(BytesView stored, ReadFlatFn &&read_flat) {
 Bytes StorageSchema(const DiskStateOptions &options) {
     Bytes bytes = Schema(options);
     if (!options.header_index) return bytes;
-    bytes[12] = options.candidates ? 8 : options.recovery ? 7 : 6; // Explicit development format, never migrated implicitly.
+    bytes[12] = options.candidates ? 12 : options.recovery ? 11 : 10; // Explicit development format, never migrated implicitly.
     const auto &p = *options.header_index;
     PutHash(bytes, p.chain_id); PutHash(bytes, p.genesis_id); Put(bytes, p.version, 4);
     Put(bytes, p.genesis_time); Put(bytes, p.genesis_bits, 4); PutHash(bytes, p.pow_limit);
