@@ -54,29 +54,32 @@ class CTORMiningTest(BitcoinTestFramework):
         # Spend all our coinbases
         while len(unspent):
             inputs = []
+            amounts = []
             # Grab a random number of inputs
             for _ in range(random.randrange(1, 5)):
                 txin = unspent.pop()
                 inputs.append({"txid": txin["txid"], "vout": 0})  # This is a coinbase
+                amounts.append(txin["amount"])
                 if len(unspent) == 0:
                     break
 
             outputs = {}
-            # Calculate a unique fee for this transaction
-            fee = decimal.Decimal(random.randint(1000, 2000)) / decimal.Decimal(1e2)
+            # Calculate a unique fee for this transaction: 1,000 to 2,000 XEC
+            # (100,000 to 200,000 atoms). A transaction here spends up to four
+            # coins and owes under 10,000 atoms per coin to be relayed, so the
+            # fee is enough for the largest and under the 100 times the
+            # required fee at which the node's RPC refuses the smallest.
+            fee = decimal.Decimal(random.randint(1000, 2000))
 
             # NOTE: There will be 1 sigCheck per output (which equals the number
             # of inputs now).  We need this randomization to ensure the
             # numbers are properly following the transactions in the block
             # template metadata
             addr = ""
-            for _ in range(len(inputs)):
+            for amount in amounts:
                 addr = mining_node.getnewaddress()
-                output = {
-                    # 50,000,000 XEC per coinbase
-                    addr: decimal.Decimal(50000000)
-                }
-                outputs.update(output)
+                # Each output is worth one of the coinbases spent.
+                outputs.update({addr: amount})
 
             # Take the fee off the last output to avoid rounding errors we
             # need the exact fee later for assertions
