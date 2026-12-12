@@ -22,7 +22,6 @@
 #include <node/miner.h>
 #include <consensus/merkle.h>
 #include <lotus_v2/block_cost.h>
-#include <lotus_v2/block_transition.h>
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/transaction.h>
@@ -46,28 +45,6 @@
 using namespace lotus::v2;
 
 namespace {
-std::string ProfileDigestHex(MonetaryNetwork network) {
-    const MonetaryProfile &monetary = MonetaryProfileFor(network);
-    const OrdinaryCandidateProfile ordinary{
-        DefaultTxProfile,     NodeV2VmProfile(),
-        NodeV2VmCost(),       0,
-        0,                    COINBASE_MATURITY,
-        monetary.dust_limit,  std::numeric_limits<VmCostUnits>::max()};
-    const lotus::v2::Hash digest = BlockValidationProfileDigest(
-        HeaderChainProfile{}, ordinary, monetary, BlockCostProfile{1, 1, 1, 1});
-    return HexStr(digest);
-}
-// TODO: regenerate the shared vectors in the monorepo with
-// tools/lotus-v2-reference/vectors/gen_fee_vectors.py after the reference
-// takes testnet's new genesis target (0x1d050000, work 858993459) and its
-// relay anchor (the same work, no longer 131072), then copy the file here and
-// delete this function. Until then the testnet rows describe the old testnet:
-// relay_index_anchors.testnet, every rate_vectors[] row and every vectors[]
-// row whose network is "testnet".
-bool StaleTestnetVector(const UniValue &row) {
-    return row["network"].get_str() == "testnet";
-}
-
 MonetaryNetwork NetworkNamed(const std::string &name) {
     if (name == "mainnet") return MonetaryNetwork::Mainnet;
     if (name == "testnet") return MonetaryNetwork::Testnet;
@@ -79,8 +56,6 @@ MonetaryInteger Integer(const UniValue &value) {
     return MonetaryInteger(value.get_str());
 }
 
-// The shared vectors predate the record's last field, the cumulative chain
-// work, which no fee rule reads: it is added here as zero.
 uint64_t U64(const UniValue &value) {
     return Integer(value).convert_to<uint64_t>();
 }
@@ -95,9 +70,7 @@ uint64_t QuietRate(const MonetaryProfile &profile,
 }
 
 MonetaryState StateOf(const UniValue &hex) {
-    std::vector<uint8_t> record = ParseHex(hex.get_str());
-    record.resize(record.size() + 32);
-    return DecodeMonetaryState(record);
+    return DecodeMonetaryState(ParseHex(hex.get_str()));
 }
 
 // floor(2^256 / (target + 1)), the work of one block at a compact target.
@@ -128,17 +101,8 @@ MonetaryInteger RentPerBlock(const MonetaryProfile &profile,
 
 BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 
-// The validation profile digests of the public networks. They cover every
-// profile field, so they last changed when the unused surcharge shift left
-// the profile and the dust limit became 10,000 atoms.
-BOOST_AUTO_TEST_CASE(profile_digests) {
-    BOOST_CHECK_EQUAL(
-        ProfileDigestHex(MonetaryNetwork::Testnet),
-        "510f240c6d82f54be9f2a3b3d09e0721dd226dcc45dc8fb2fa4117ed93be2e52");
-    BOOST_CHECK_EQUAL(
-        ProfileDigestHex(MonetaryNetwork::Mainnet),
-        "40605db402573fe663a2d68459ebaac9e07683745fb57ab85cf2e309d358c20c");
-    // The issuance anchors the digest binds are the ones it always bound.
+// The issuance anchors of the public networks are the ones they always had.
+BOOST_AUTO_TEST_CASE(profile_anchors_unchanged) {
     const auto work = [](MonetaryNetwork network) {
         const lotus::v2::Hash &bytes =
             MonetaryProfileFor(network).genesis_work;
@@ -375,10 +339,6 @@ BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
                       DEFAULT_MAX_INDEXED_FEE_MULTIPLE);
     for (size_t i = 0; i < rows.size(); ++i) {
         const UniValue &row = rows[i];
-        networks.insert(row["network"].get_str());
-        if (StaleTestnetVector(row)) {
-            continue;
-        }
         BOOST_TEST_CONTEXT(row["name"].get_str()) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());
@@ -479,10 +439,6 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
     size_t testnet = 0, tokens_seen = 0, loaded = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
         const UniValue &row = rows[i];
-        if (StaleTestnetVector(row)) {
-            ++testnet;
-            continue;
-        }
         BOOST_TEST_CONTEXT(row["name"].get_str()) {
             const MonetaryNetwork network =
                 NetworkNamed(row["network"].get_str());

@@ -4,7 +4,6 @@
 
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/incremental_utxo.h>
-#include <lotus_v2/ordinary_validation.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/output_template.h>
 #include <lotus_v2/sparse_state.h>
@@ -241,7 +240,7 @@ FUZZ_TARGET(v2_vm_and_tx) {
             Assert(!charged.invocation.final_stack.empty());
         }
 
-        // Also exercise EvaluateVmWithContext & CheckOrdinaryCandidate on a
+        // Also exercise EvaluateVmWithContext on a
         // synthesized single-input spend transaction.
         if (!script.empty() && script.size() <= vm_profile.max_script_bytes &&
             args.size() <= vm_profile.max_arguments) {
@@ -318,16 +317,6 @@ FUZZ_TARGET(v2_vm_and_tx) {
                 }
             }
 
-            lotus::v2::OrdinaryCandidateProfile ord_profile{
-                tx_profile, vm_profile, cost_profile,
-                100,        50000,      2,
-                100,        5'000'000};
-            lotus::v2::DevelopmentUtxoView utxo_view;
-            utxo_view.emplace(spent_coin.outpoint, spent_coin);
-            lotus::v2::OrdinaryCandidateEffects effects{};
-            std::string ord_err;
-            (void)lotus::v2::CheckOrdinaryCandidate(
-                tx, ord_profile, chain_id, utxo_view, effects, ord_err);
         }
     }
 

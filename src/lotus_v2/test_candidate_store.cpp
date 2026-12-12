@@ -1,7 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
 // Storage mechanics fixtures: contextual consensus/body validity is caller-owned.
 #include "disk_state.h"
-#include "block_transition.h"
 #include "vendor/blake3/blake3.h"
 #include <algorithm>
 #include <leveldb/db.h>
@@ -226,8 +225,8 @@ void Receipts(const std::string &path) {
           "new outstanding receipt takes precedence over old T");
     Ok(store.AcknowledgeCandidateReceipt(second.id, f.Id(f.genesis), error), error, "ack deferred receipt");
     Check(store.Root() == root && View(store).invalid_root_count == 0, "deferred leaves state and invalidity unchanged");
-    CandidateFailureFact fact; DeterministicBlockFailure unproved;
-    Check(!CandidateFailureFact::FromValidation(unproved, fact) && !fact.Valid(), "default/unknown validator result cannot mint fact");
+    CandidateFailureFact fact;
+    Check(!fact.Valid(), "a default fact is not a proof");
     const Payload j{1}; Ok(store.WriteRecoveryJournal(Update(store, {}, j), error), error, "unproved claim fixture J");
     CandidateTerminalClaim claim{Tag(101), f.Id(f.genesis), f.Id(target), 1, CandidateTerminalOutcome::RestoredSourceDeterministic, fact};
     Check(!store.FinishCandidateRecovery(Update(store, j, {}), claim, error) && View(store).pending_journal,
