@@ -157,6 +157,11 @@ struct TxLocation {
 struct SpendLocation {
     TxLocation transaction;
     uint32_t input_index = 0;
+    /**
+     * The spending input took the coin under the expiry rule, without its
+     * script (an expired spend), not as its owner.
+     */
+    bool expired = false;
     bool operator==(const SpendLocation &) const = default;
 };
 
