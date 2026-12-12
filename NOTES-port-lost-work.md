@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, final: items 1 to 7 are finished (see item 7 for the relay branch). Items 1 to 6 are finished on this branch. The worktree holds STAGED relay changes that belong to `port/relay-fixes` (see item 7): do not commit them here.
+Last updated: 12 December, final: items 1 to 7 are finished (see item 7 for the relay branch). Items 1 to 6 are on this branch; the relay work is on `port/relay-fixes-2`.
 this branch.
 
 | # | Item | State |
@@ -26,7 +26,7 @@ this branch.
 | 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | Done: re-implemented (`7276123c9d`, `7361089e8f`), tests pass |
 | 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | Done: two ported (`f528db8eb2`, `b42ca69113`), third not needed. Tests pass |
 | 6 | `chronik_native.py` (`db07a01105`) | Done: adapted (`ab414f124f`), passes |
-| 7 | Relay backports (13 commits) | MOVED to branch `port/relay-fixes`, worktree `/Users/shammah/repos/lotusd-worktrees/relay-fixes` (ticket N3). First change in progress, see item 7 |
+| 7 | Relay backports (13 commits) | Done on `port/relay-fixes-2` `44db7b3b5e` (worktree `/Users/shammah/repos/lotusd-worktrees/relay-fixes`): 9 ported in 11 commits, 4 not ported with reasons, see item 7 |
 
 ## Item 1: not ported
 
@@ -192,6 +192,17 @@ TeamCity, on the disposable branch `staging/relay-fixes`:
 - 7658 (all eleven plus the test fix, merge `31b30b5ca4`): queued when this was
   written. Query it with the command in section 8b of the plan file.
 
+- 7658 finished GREEN (eleven plus the test fix on staging `d8b47589b7`).
+- The branch to merge is `port/relay-fixes-2` `44db7b3b5e` (also pushed as
+  `staging/relay-fixes-2`): the eleven relay commits cherry-picked, without
+  conflict, onto staging `a949a9cbec`; the test fix is already in staging as
+  `5a7c238998`. Local on it: builds, whole `test_bitcoin` passes, 19 relay,
+  short-id, avalanche and stalled-chain functional tests pass. TeamCity 7661
+  runs on it. `port/relay-fixes` (`eca9a6ae62`) is the older copy of the same
+  commits and is no longer needed once `-2` is merged.
+- This worktree no longer holds staged relay changes (discarded; the tree is
+  recorded in `port-lost-work-build/last-staged-tree.txt`).
+
 `feature_launch_stalled_chain.py` was a race in the test, present without the
 relay commits: under load (12 copies at once, 4 rounds; script
 `port-lost-work-build/load-run.sh`) the original test failed 3 of 48 on a binary
@@ -203,8 +214,7 @@ again. `eca9a6ae62` moves the clock 1 s per poll and waits 2 s of real time: 48
 of 48 on both binaries. Product note, not changed: a reply slower than 2 s is
 dropped and the transaction is not asked for again when there is one announcer.
 
-The staged changes in THIS worktree are the same relay changes (to build and
-test here); never commit them on this branch. Patches and commit messages are in
+Patches and commit messages are in
 `port-lost-work-build/relay-0*.patch` and `msg-relay*.txt`; `trees.txt` lists the
 tree after each step.
 
