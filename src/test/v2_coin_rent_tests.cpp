@@ -74,17 +74,16 @@ BOOST_AUTO_TEST_CASE(a_fee_share_buys_whole_blocks_rounded_down) {
     BOOST_CHECK_EQUAL(ComputeUtxoLifespanBlocks(main, true, 0, ten),
                       21024000U);
     // A network's flat rate is its rent_atoms_per_block.
-    BOOST_CHECK(FlatRentRate({1000, 2000, 1}) == one);
-    BOOST_CHECK(FlatRentRate({1000, 2000, 2}) == two);
+    BOOST_CHECK(LaunchRentRate({1000, 2000, 1}) == one);
+    BOOST_CHECK(LaunchRentRate({1000, 2000, 2}) == two);
 }
 
 // The rate comes from one call on (profile, parent state). At every
-// network's launch state it is 1 atom per block, and the development
-// profile, which has no index, keeps that rate.
+// network's launch state it is 1 atom per block.
 BOOST_AUTO_TEST_CASE(the_rate_is_one_atom_per_block_at_launch) {
     for (const MonetaryNetwork network :
          {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
-          MonetaryNetwork::RegtestLaunch, MonetaryNetwork::Development}) {
+          MonetaryNetwork::Regtest}) {
         BOOST_CHECK(IndexedRentPerBlock(MonetaryProfileFor(network),
                                         InitialMonetaryStateFor(network)) ==
                     (RentRate{ONE_ATOM}));
