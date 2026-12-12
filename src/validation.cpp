@@ -7696,6 +7696,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // The block's state is built once: here, unless the overlay had it. Its
     // root is checked against the header and the same state is committed
     // below.
+    LogDebug(BCLog::BENCH, "    - State root from %s\n",
+             prepared_state ? "the mempool overlay"
+                            : "the block's transactions");
     if (!prepared_state) {
         try {
             prepared_state = PrepareV2BlockState(
@@ -11706,7 +11709,8 @@ bool Chainstate::EnsureBlockState(const CBlockIndex *target,
     // When the node starts with a tree far behind its coins, what is
     // derived on the way is written out as it fills the cache.
     const bool to_coins_tip =
-        !dir.empty() && target->GetBlockHash() == CoinsTip().GetBestBlock();
+        !dir.empty() && CanFlushToDisk() &&
+        target->GetBlockHash() == CoinsTip().GetBestBlock();
     const auto follow = [&](const CBlockIndex *source) {
         if (source) {
             // Back to the fork, one block at a time.
@@ -12343,6 +12347,20 @@ bool Chainstate::ReplayBlocks() {
             (int)((nHeight - nForkHeight) * 100.0 /
                   (pindexNew->nHeight - nForkHeight)),
             false);
+        // The block's rules read its parent's state (the rent rate). The
+        // UTXO tree was last written with the coins that are being
+        // replayed from, so the states of the blocks after them are not
+        // stored: each is derived here from the one before it.
+        try {
+            std::string state_error;
+            if (!EnsureBlockState(pindex.pprev, state_error)) {
+                LogPrintf("ReplayBlocks(): %s\n", state_error);
+                return false;
+            }
+        } catch (const std::exception &failure) {
+            LogPrintf("ReplayBlocks(): %s\n", failure.what());
+            return false;
+        }
         if (!RollforwardBlock(&pindex, cache)) {
             return false;
         }
