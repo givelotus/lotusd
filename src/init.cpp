@@ -937,7 +937,7 @@ void SetupServerArgs(NodeContext &node) {
                              DEFAULT_TXINDEX),
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-strictstateroot",
-                   "Require a non-null V2 block state root on regtest too "
+                   "Require a non-null block state root on regtest too "
                    "(default: 0; the root is always required on mainnet and "
                    "testnet, and always checked when it is non-null)",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
@@ -981,7 +981,7 @@ void SetupServerArgs(NodeContext &node) {
 #endif
     argsman.AddArg("-chroniktokenindex",
                    "Enable SLP/ALP token indexing in Chronik (default: 1; "
-                   "not supported on Lotus V2 nodes, default 0)",
+                   "not supported on Lotus nodes, default 0)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
     argsman.AddArg("-chroniklokadidindex",
                    "Enable LOKAD ID indexing in Chronik (default: 1)",
@@ -1659,8 +1659,8 @@ void SetupServerArgs(NodeContext &node) {
 
     SetupChainParamsBaseOptions(argsman);
 
-    argsman.AddArg("-v2simulationrpc",
-                   "Enable the non-consensus simulatev2transaction RPC "
+    argsman.AddArg("-vmsimulationrpc",
+                   "Enable the non-consensus simulatevmtransaction RPC "
                    "(default: 1 on regtest, 0 otherwise)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
     argsman.AddArg(
