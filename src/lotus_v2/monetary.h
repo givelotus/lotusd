@@ -18,6 +18,9 @@ using MonetaryInteger = boost::multiprecision::cpp_int;
 
 struct MonetaryProfile {
     uint32_t boot_shift;
+    // The four constants of the development profile's block burn floor and
+    // of the average of block cost it reads. A launch profile has no such
+    // floor and keeps no such average: it leaves all four zero.
     uint32_t ema_shift;
     uint64_t ema_min;
     uint32_t linear_shift;
@@ -30,7 +33,7 @@ struct MonetaryProfile {
     Hash genesis_work;
     // Tail formula version 2 (P06): ref_shift = k_ref > 0 pays the tail
     // against an average of work carried over 2^k_ref blocks, and the state
-    // record is the 100-byte layout. 0 is version 1: the fixed reference
+    // record is the 92-byte layout. 0 is version 1: the fixed reference
     // genesis_work, the 56-byte record and the tail_min/tail_max clip.
     // Version 2 has no clip, so its profiles must leave both bounds zero.
     uint32_t ref_shift{0};
@@ -108,10 +111,11 @@ MonetaryInteger TailCeiling(const MonetaryProfile &);
 // Throws when the state's layout does not belong to the profile.
 uint64_t StateTail(const MonetaryProfile &, const MonetaryState &);
 // Initial state of a profile: the anchors, and for version 2 the carried
-// average W_g << k_ref.
+// average W_g << k_ref. ema_block_cost is the development profile's initial
+// average of block cost; a version 2 state has none and takes zero.
 MonetaryState GenesisMonetaryState(const MonetaryProfile &,
                                    const MonetaryInteger &bootstrap_reserve,
-                                   uint64_t ema_block_cost);
+                                   uint64_t ema_block_cost = 0);
 
 MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 
@@ -135,8 +139,6 @@ inline MonetaryInteger TokenOutputBurn(uint64_t dust_limit,
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
-// E_0 = E_min = 2^34 cu.
-inline constexpr uint64_t LAUNCH_INITIAL_EMA_COST = uint64_t{1} << 34;
 
 const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept;
 // Genesis record of a network: zero native issuance, the profile's anchors.
