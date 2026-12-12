@@ -23,7 +23,7 @@ from test_framework.blocktools import (
     create_tx_with_script,
     make_conform_to_ctor,
 )
-from test_framework.messages import COIN
+from test_framework.fees import legacy_cost, quiet_block_fee
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_TRUE
 from test_framework.test_framework import BitcoinTestFramework
@@ -72,9 +72,14 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         # src/consensus/merkle.cpp.
         self.log.info("Test merkle root malleability.")
 
-        tx1 = create_tx_with_script(block1.vtx[0], 0, script_sig=b"", amount=50 * COIN)
+        # Each spend pays the fee a small transaction owes in a quiet block.
+        fee = quiet_block_fee(legacy_cost(100))
+        coin = block1.vtx[0].vout[0].nValue
+        tx1 = create_tx_with_script(
+            block1.vtx[0], 0, script_sig=b"", amount=coin - fee
+        )
         tx2 = create_tx_with_script(
-            tx1, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN
+            tx1, 0, script_sig=bytes([OP_TRUE]), amount=coin - 2 * fee
         )
         block2 = create_block(
             tip, create_coinbase(height), block_time, txlist=[tx1, tx2]
@@ -108,9 +113,10 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
 
         self.log.info("Test very broken block.")
 
-        block3 = create_block(
-            tip, create_coinbase(height, nValue=100_000_000), block_time
-        )
+        # One atom more than the block issues.
+        overclaim = create_coinbase(height)
+        overclaim.vout[0].nValue += 1
+        block3 = create_block(tip, overclaim, block_time)
         block_time += 1
         block3.solve()
 
@@ -135,7 +141,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         # Complete testing of CVE-2018-17144, by checking for the inflation bug.
         # Create a block that spends the output of a tx in a previous block.
         tx3 = create_tx_with_script(
-            tx2, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN
+            tx2, 0, script_sig=bytes([OP_TRUE]), amount=coin - 3 * fee
         )
         # Duplicates input
         tx3.vin.append(tx3.vin[0])

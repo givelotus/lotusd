@@ -1062,22 +1062,19 @@ BOOST_FIXTURE_TEST_CASE(remove_for_finalized_block, RegTestingSetup) {
 }
 
 // On regtest: the transactions are legacy ones.
-BOOST_FIXTURE_TEST_CASE(setAvalancheFinalized_ContextualCheckTransactionFailures, RegTestingSetup) {
+BOOST_FIXTURE_TEST_CASE(setAvalancheFinalized_ContextualCheckTransactionFailures, TestChain100Setup) {
     CTxMemPool &mempool = *Assert(m_node.mempool);
     const Consensus::Params &params = Assert(m_node.chainman)->GetConsensus();
     TestMemPoolEntryHelper entry;
 
-    // Fake chain tip
-    CBlockIndex active_chain_tip;
-    active_chain_tip.nHeight = 100;
-
-    std::array<CBlockIndex, 12> blocks;
-    for (size_t i = 0; i < blocks.size(); ++i) {
-        blocks[i].nHeight = active_chain_tip.nHeight - i - 1;
-        blocks[i].nTime = LOCKTIME_THRESHOLD + i;
-        blocks[i].pprev = (i == 0) ? nullptr : &blocks[i - 1];
-    }
-    active_chain_tip.pprev = &blocks.back();
+    // The tip of the fixture's chain. The check reads the next block's dust
+    // limit from the state the tip committed, so the tip has to be a block
+    // the node holds; an invented block index has no state to read.
+    const CBlockIndex *const tip =
+        WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    BOOST_REQUIRE(tip != nullptr);
+    const CBlockIndex &active_chain_tip = *tip;
+    BOOST_CHECK_EQUAL(active_chain_tip.nHeight, 100);
     BOOST_CHECK_GE(active_chain_tip.GetMedianTimePast(), LOCKTIME_THRESHOLD);
 
     // Create a base transaction

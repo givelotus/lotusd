@@ -11,6 +11,7 @@ from test_framework.address import (
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.avatools import AvaP2PInterface, can_find_inv_in_poll
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_CHECKSIG, CScript
@@ -54,7 +55,10 @@ class ChronikWsOrdering(BitcoinTestFramework):
 
         def send_to_script(script) -> str:
             nonlocal balance, current_txid
-            balance -= 2000
+            # 1,000 atoms go to the script; the rest of what leaves the
+            # balance is the fee, the relay fee of a small transaction that
+            # spends one coin, with a margin.
+            balance -= 1000 + quiet_relay_fee(legacy_cost(120))
             tx = CTransaction()
             tx.vin = [
                 CTxIn(

@@ -13,9 +13,10 @@ from test_framework.address import (
 from test_framework.blocktools import GENESIS_CB_PK, create_block, create_coinbase
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, iter_chunks
+from test_framework.util import assert_equal, coin_atoms, iter_chunks
 
 
 class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
@@ -190,7 +191,8 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
         for page_size in page_sizes:
             check_confirmed_txs(txs, page_size=page_size)
 
-        coinvalue = 5000000000
+        # A few times what the node asks to relay one of these spends.
+        fee = relay_fee(node, legacy_cost(200))
         cointxids = []
         for coinblockhash in blockhashes[:10]:
             coinblock = node.getblock(coinblockhash)
@@ -198,6 +200,7 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
 
         mempool_txids = []
         for cointxid in cointxids:
+            coinvalue = coin_atoms(node, cointxid)
             tx = CTransaction()
             tx.nVersion = 1
             tx.vin = [
@@ -206,7 +209,7 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
                     scriptSig=SCRIPTSIG_OP_TRUE,
                 )
             ]
-            tx.vout = [CTxOut(coinvalue - 1000, P2SH_OP_TRUE)]
+            tx.vout = [CTxOut(coinvalue - fee, P2SH_OP_TRUE)]
             pad_tx(tx)
             txid = node.sendrawtransaction(tx.serialize().hex())
             mempool_txids.append(txid)

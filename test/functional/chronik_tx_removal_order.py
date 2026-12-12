@@ -22,10 +22,11 @@ from test_framework.address import (
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikTxRemovalOrder(BitcoinTestFramework):
@@ -48,13 +49,17 @@ class ChronikTxRemovalOrder(BitcoinTestFramework):
 
         self.generate(node, COINBASE_MATURITY)
 
-        coinvalue = 5000000000
+        coinvalue = coin_atoms(node, cointx)
+
+        # Each transaction is padded to 100 bytes and spends one coin; it pays
+        # the relay fee of that cost, with a margin.
+        fee = quiet_relay_fee(legacy_cost(100))
 
         # Add chain of 10 txs all dependent on each other to the mempool
         next_value = coinvalue
         next_txid = cointx
         for _ in range(10):
-            next_value -= 1000
+            next_value -= fee
             tx = CTransaction()
             tx.vin = [
                 CTxIn(
@@ -71,7 +76,7 @@ class ChronikTxRemovalOrder(BitcoinTestFramework):
 
         # Add a chain of 10 txs dependent on the mined txs
         for _ in range(10):
-            next_value -= 1000
+            next_value -= fee
             tx = CTransaction()
             tx.vin = [
                 CTxIn(

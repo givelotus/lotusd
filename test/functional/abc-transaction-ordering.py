@@ -16,6 +16,7 @@ from test_framework.blocktools import (
     create_coinbase,
     make_conform_to_ctor,
 )
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -60,9 +61,15 @@ class TransactionOrderingTest(BitcoinTestFramework):
             # We need to have something to spend to fill the block.
             block = create_block(base_block_hash, coinbase, block_time)
         else:
-            # all but one satoshi to fees
-            coinbase.vout[0].nValue += spend.tx.vout[spend.n].nValue - 1
+            # The coinbase claims the subsidy alone and leaves the fees
+            # unclaimed, which is valid.
             block = create_block(base_block_hash, coinbase, block_time)
+
+            # Every transaction in a block must pay the block's fee floor.
+            # Each one here is under 200 bytes and spends one coin; it pays
+            # the relay fee of that cost, which covers the floor of a nearly
+            # empty block, and splits the rest over its four outputs.
+            fee = quiet_relay_fee(legacy_cost(200))
 
             # Make sure we have plenty enough to spend going forward.
             spendable_outputs = deque([spend])
@@ -74,8 +81,9 @@ class TransactionOrderingTest(BitcoinTestFramework):
                 spend = spendable_outputs.popleft()
                 tx.vin.append(CTxIn(COutPoint(spend.tx.txid_int, spend.n)))
                 # Add spendable outputs
+                value = (spend.tx.vout[spend.n].nValue - fee) // 4
                 for i in range(4):
-                    tx.vout.append(CTxOut(0, CScript([OP_TRUE])))
+                    tx.vout.append(CTxOut(value, CScript([OP_TRUE])))
                     spendable_outputs.append(PreviousSpendableOutput(tx, i))
                 # Put some random data into the transaction in order to randomize ids.
                 # This also ensures that transaction are larger than 100 bytes.

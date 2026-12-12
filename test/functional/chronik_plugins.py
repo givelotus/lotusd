@@ -21,7 +21,7 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, chronik_sub_plugin
+from test_framework.util import assert_equal, chronik_sub_plugin, coin_atoms
 
 
 class ChronikPlugins(BitcoinTestFramework):
@@ -152,7 +152,7 @@ class AlpPluginPlugin(Plugin):
 
         plugin = chronik.plugin("my_plugin")
 
-        coinvalue = 5000000000
+        coinvalue = coin_atoms(node, cointx)
         tx1 = CTransaction()
         tx1.vin = [CTxIn(COutPoint(int(cointx, 16), 0), SCRIPTSIG_OP_TRUE)]
         tx1.vout = [

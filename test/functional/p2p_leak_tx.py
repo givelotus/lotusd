@@ -140,6 +140,11 @@ class P2PLeakTxTest(BitcoinTestFramework):
         # An "attacking" inbound peer
         inbound_peer = self.gen_node.add_p2p_connection(P2PNode())
 
+        # The transaction that Avalanche invalidated is gone, and the wallet
+        # does not know: forget its output, which is the wallet's largest coin
+        # and the one it would spend next.
+        self.miniwallet.rescan_utxos()
+
         MAX_REPEATS = 100
         self.log.info(f"Running test up to {MAX_REPEATS} times.")
         for i in range(MAX_REPEATS):

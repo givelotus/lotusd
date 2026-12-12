@@ -28,16 +28,15 @@ from test_framework.p2p import (
 from test_framework.test_framework import BitcoinTestFramework
 
 MAX_FEE_FILTER = Decimal(9170997) / XEC
-NORMAL_FEE_FILTER = Decimal(100) / XEC
+# A node that is synced and whose mempool evicted nothing has no fee rate per
+# kilobyte to ask of its peers (it prices transactions by their cost, at the
+# rate getfeerateinfo reports): it withdraws the filter it sent while syncing.
+NORMAL_FEE_FILTER = Decimal(0)
 
 
 class P2PIBDTxRelayTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 2
-    extra_args = [
-        [f"-minrelaytxfee={NORMAL_FEE_FILTER}"],
-        [f"-minrelaytxfee={NORMAL_FEE_FILTER}"],
-    ]
 
     def run_test(self):
         self.log.info("Check that nodes set minfilter to MAX_MONEY while still in IBD")

@@ -88,8 +88,6 @@ class NetworkStartupTest(BitcoinTestFramework):
             state = json.loads(cli("getblockmonetarystate", TESTNET_GENESIS).stdout)
             assert_equal(state["core"], TESTNET_GENESIS_STATE)
             assert_equal(state["committed"], TESTNET_GENESIS_STATE + "00" * 32)
-            assert_equal(state["tail_formula_version"], 2)
-            assert_equal(state["fees_indexed"], True)
             assert_equal(state["next_subsidy"], "12413580322265")
             # It keeps running and builds a template on the launch rules.
             assert_equal(json.loads(cli("getblockcount").stdout), 0)

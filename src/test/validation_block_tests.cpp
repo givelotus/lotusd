@@ -17,6 +17,7 @@
 #include <pow/pow.h>
 #include <primitives/blockhash.h>
 #include <random.h>
+#include <test/util/mining.h>
 #include <test/util/random.h>
 #include <test/util/script.h>
 #include <test/util/setup_common.h>
@@ -139,8 +140,9 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
     // coinbase reward in a P2SH with OP_TRUE as scriptPubKey to make it easy to
     // spend
     // These branches are built before submission, so the assembler's active
-    // tip may differ from this block's parent. Commit the actual branch height
-    // and claim its subsidy, including across regtest halving boundaries.
+    // tip may differ from this block's parent, and the node may not have
+    // processed the parent yet. Commit the actual branch height and claim the
+    // subsidy the parent's recorded state fixes.
     // The coinbase is a legacy (version 2) coinbase, so that the legacy
     // transactions of these tests can spend its P2SH OP_TRUE output.
     const int height = m_block_heights.at(prev_hash) + 1;
@@ -150,9 +152,7 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
     txCoinbase.vout[0].scriptPubKey = unique_script;
     txCoinbase.vout[1].scriptPubKey = P2SH_OP_TRUE;
     txCoinbase.vout[1].nValue =
-        GetBlockSubsidy(WITH_LOCK(cs_main, return m_node.chainman->m_blockman
-                                               .LookupBlockIndex(prev_hash)),
-                        config.GetChainParams().GetConsensus());
+        SubsidyOnRecordedParent(prev_hash, uint64_t(height - 1));
     txCoinbase.vout[0].nValue = Amount::zero();
     node::PadCoinbaseToMinSize(txCoinbase);
     assert(::GetSerializeSize(txCoinbase) >= MIN_TX_SIZE);

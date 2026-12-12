@@ -470,7 +470,7 @@ BOOST_AUTO_TEST_CASE(large_batches_notify_subscribers_that_decline_spent_coins) 
         for (size_t i = start; i < start + count; ++i) {
             const auto &coin{wallet.outputs.at(i)};
             txs.push_back(BuildSpend(wallet, {coin},
-                                     {coin.amount - 1000 * SATOSHI},
+                                     {coin.amount - 20000 * SATOSHI},
                                      /*schnorr=*/true));
         }
         const auto results{AcceptToMemoryPoolStaged(*m_node.chainman, txs,
@@ -507,7 +507,7 @@ BOOST_AUTO_TEST_CASE(batch_prechecks_hold_up_against_a_nonempty_pool) {
     // Both batch entry points look up the mempool in phases that don't hold an
     // RCU read section of their own. An unauthenticated transaction reaches the
     // first of them, so these lookups must never require one.
-    const auto spend = [&](size_t i, Amount fee = 1000 * SATOSHI) {
+    const auto spend = [&](size_t i, Amount fee = 20000 * SATOSHI) {
         const auto &coin{wallet.outputs.at(i)};
         return BuildSpend(wallet, {coin}, {coin.amount - fee},
                           /*schnorr=*/true);
@@ -518,7 +518,7 @@ BOOST_AUTO_TEST_CASE(batch_prechecks_hold_up_against_a_nonempty_pool) {
 
     // A legacy transaction through staged admission, with the pool non-empty.
     const auto fresh{spend(1)};
-    const auto conflict{spend(0, 2000 * SATOSHI)};
+    const auto conflict{spend(0, 40000 * SATOSHI)};
     auto staged{AcceptToMemoryPoolStaged(*m_node.chainman,
                                          {already_in_pool, fresh, conflict},
                                          StagedAdmissionOptions{})};
@@ -529,7 +529,7 @@ BOOST_AUTO_TEST_CASE(batch_prechecks_hold_up_against_a_nonempty_pool) {
                 MempoolAcceptResult::ResultType::VALID);
 
     // The raw batch path, whose conflict check is a nested lookup.
-    for (const auto &tx : {already_in_pool, spend(0, 3000 * SATOSHI)}) {
+    for (const auto &tx : {already_in_pool, spend(0, 60000 * SATOSHI)}) {
         LOCK(cs_main);
         const auto result{ProcessRawTxBatch(Active(), *m_node.mempool, {tx},
                                             /*test_accept=*/false)};

@@ -16,8 +16,9 @@ from test_framework.blocktools import create_block, create_coinbase
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
@@ -46,7 +47,8 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
         # Generate 110 blocks to some address
         blockhashes = self.generatetoaddress(node, 110, ADDRESS_ECREG_P2SH_OP_TRUE)
 
-        coinvalue = 5000000000
+        # A few times what the node asks to relay one of these spends.
+        fee = relay_fee(node, legacy_cost(200))
         cointxids = []
         for coinblockhash in blockhashes[:10]:
             coinblock = node.getblock(coinblockhash)
@@ -58,6 +60,7 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
         mocktime_offsets = [0, 10, 10, 5, 0, 0, 12, 12, 10, 5]
         for mocktime_offset in mocktime_offsets:
             cointxid = cointxids.pop(0)
+            coinvalue = coin_atoms(node, cointxid)
             time_first_seen = mocktime + mocktime_offset
             pad_script = CScript([OP_RETURN, bytes(100)])
 
@@ -71,7 +74,7 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
                 )
             ]
             tx.vout = [
-                CTxOut(coinvalue - 1000, P2SH_OP_TRUE),
+                CTxOut(coinvalue - fee, P2SH_OP_TRUE),
                 CTxOut(0, pad_script),
             ]
             tx.nLockTime = 1
@@ -99,7 +102,7 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
                     outputs=[
                         pb.TxOutput(
                             is_legacy=True,
-                            sats=coinvalue - 1000,
+                            sats=coinvalue - fee,
                             output_script=bytes(P2SH_OP_TRUE),
                         ),
                         pb.TxOutput(

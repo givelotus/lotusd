@@ -689,21 +689,35 @@ def check_node_connections(*, node, num_in, num_out):
     assert_equal(info["connections_out"], num_out)
 
 
+def coin_atoms(node, txid, n=0):
+    """Atoms of an unspent output, as the node has it. Tests ask for the
+    value of a coinbase they spend: what a block issues is not a constant."""
+    out = node.gettxout(txid, n)
+    assert out is not None, f"{txid}:{n} is not an unspent output"
+    return RpcCurrency.from_node(node).to_atoms(out["value"])
+
+
 def fill_mempool(test_framework, node, miniwallet):
     """Fill mempool until eviction.
-    Allows for simpler testing of scenarios with floating mempoolminfee > minrelay
+    Allows for simpler testing of scenarios with a floating mempoolminfee:
+    a rate per kilobyte the mempool asks, on top of the indexed fee, once it
+    has evicted transactions.
     Requires -acceptnonstdtxn=1 and -maxmempool=5.
-    It will not ensure mempools become synced as it is based on a single node
-    and assumes -minrelaytxfee is 1 sat/vbyte.
+    It will not ensure mempools become synced as it is based on a single node.
     """
     test_framework.log.info(
         "Fill the mempool until eviction is triggered and the mempoolminfee rises"
     )
-    txouts = gen_return_txouts()
-    relayfee = node.getnetworkinfo()["relayfee"]
+    from .fees import legacy_cost, relay_fee
 
+    txouts = gen_return_txouts()
     currency = RpcCurrency.from_node(node)
-    assert_equal(relayfee, currency.from_atoms(1000))
+    # A mempool that evicted nothing asks no rate per kilobyte.
+    assert_equal(node.getmempoolinfo()["mempoolminfee"], 0)
+    # What the node asks to relay one flooding transaction: a 100-byte spend
+    # of one coin with the padding outputs added.
+    flood_size = 100 + sum(len(txout.serialize()) for txout in txouts)
+    flood_fee = relay_fee(node, legacy_cost(flood_size), margin=1)
 
     tx_batch_size = 1
     num_of_batches = 75
@@ -717,22 +731,40 @@ def fill_mempool(test_framework, node, miniwallet):
     test_framework.generate(node, 100 - 1)
 
     test_framework.log.debug("Create a mempool tx that will be evicted")
+    # It pays exactly what the node asks of it and no more. Per byte that is
+    # about twice what a flooding transaction is asked (the charge for the
+    # coin spent weighs on 100 bytes instead of 65,000).
     tx_to_be_evicted_id = miniwallet.send_self_transfer(
-        from_node=node, fee_rate=relayfee
+        from_node=node,
+        fee=currency.from_atoms(relay_fee(node, legacy_cost(100), margin=1)),
     )["txid"]
 
     # Increase the tx fee rate to give the subsequent transactions a higher
-    # priority in the mempool. The tx has an approx. vsize of 65k, i.e.
-    # multiplying the previous fee rate (in sats/kvB) by 130 should result
-    # in a fee that corresponds to 2x of that fee rate
-    base_fee = relayfee * 130
+    # priority in the mempool: the first pays two and a half times what the
+    # node asks of it, which is more per byte than the transaction to be
+    # evicted pays, and each one after it half a time more. The last pays 40
+    # times, which stays under the 100 times at which the node's RPC refuses
+    # a fee as a mistake, also for the half-size transaction below.
+    def flood_fee_of(batch):
+        return currency.from_atoms(flood_fee * (4 + batch) // 2)
 
     test_framework.log.debug("Fill up the mempool with txs with higher fee rate")
     with node.assert_debug_log(["rolling minimum fee bumped"]):
         for batch_of_txid in range(num_of_batches):
-            fee = (batch_of_txid + 1) * base_fee
+            fee = flood_fee_of(batch_of_txid + 1)
+            # Each spends a confirmed coin: the wallet's largest coin is the
+            # output of the transaction to be evicted, which must stay
+            # childless.
             create_lots_of_big_transactions(
-                miniwallet, node, fee, tx_batch_size, txouts
+                miniwallet,
+                node,
+                fee,
+                tx_batch_size,
+                txouts,
+                utxos=[
+                    miniwallet.get_utxo(confirmed_only=True)
+                    for _ in range(tx_batch_size)
+                ],
             )
 
     # The flooding transactions are all the same size, so each one evicts
@@ -748,9 +780,10 @@ def fill_mempool(test_framework, node, miniwallet):
         create_lots_of_big_transactions(
             miniwallet,
             node,
-            (num_of_batches + 1) * base_fee,
+            flood_fee_of(num_of_batches + 1),
             1,
             txouts[: len(txouts) // 2],
+            utxos=[miniwallet.get_utxo(confirmed_only=True)],
         )
         info = node.getmempoolinfo()
         assert_greater_than(info["maxmempool"] - info["usage"], min_room)
@@ -763,10 +796,12 @@ def fill_mempool(test_framework, node, miniwallet):
     # had a lower fee rate
     assert tx_to_be_evicted_id not in node.getrawmempool()
 
-    test_framework.log.debug("Check that mempoolminfee is larger than minrelaytxfee")
-    assert_equal(node.getmempoolinfo()["minrelaytxfee"], currency.from_atoms(1000))
+    test_framework.log.debug(
+        "Check that mempoolminfee is now more than the transaction evicted paid"
+    )
+    evicted_rate = 10 * relay_fee(node, legacy_cost(100), margin=1)
     assert_greater_than(
-        node.getmempoolinfo()["mempoolminfee"], currency.from_atoms(1000)
+        node.getmempoolinfo()["mempoolminfee"], currency.from_atoms(evicted_rate)
     )
 
 

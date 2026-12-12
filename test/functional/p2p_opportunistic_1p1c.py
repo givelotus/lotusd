@@ -7,8 +7,18 @@ Test opportunistic 1p1c package submission logic.
 
 import time
 from decimal import Decimal
+from math import ceil
 
-from test_framework.messages import MSG_TX, CInv, CTransaction, FromHex, msg_inv, msg_tx
+from test_framework.fees import legacy_cost, relay_fee, tx_cost
+from test_framework.messages import (
+    MSG_TX,
+    XEC,
+    CInv,
+    CTransaction,
+    FromHex,
+    msg_inv,
+    msg_tx,
+)
 from test_framework.p2p import P2PInterface
 from test_framework.script import CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -16,8 +26,12 @@ from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, assert_greater_than, fill_mempool
 from test_framework.wallet import MiniWallet, MiniWalletMode
 
-# 1sat/vB feerate denominated in XEC/KvB
-FEERATE_1SAT_VB = Decimal("10")
+# A node asks every transaction, in a package or not, for its cost at the
+# indexed rate (getfeerateinfo). A full mempool asks more: once it evicted
+# transactions it wants a rate per kilobyte above what the evicted ones paid
+# (mempoolminfee), and that is what a child can pay for its parent. A "low
+# fee" parent here pays exactly the indexed fee, which is less than the
+# mempool's rate; a "high fee" child pays ten times the mempool's rate.
 # Number of seconds to wait to ensure no getdata is received
 GETDATA_WAIT = 60
 
@@ -28,13 +42,10 @@ def cleanup(func):
             func(self, *args, **kwargs)
         finally:
             self.nodes[0].disconnect_p2ps()
-            # Do not clear the node's mempool, as each test requires mempool
-            # min feerate > min relay feerate. However, do check that this is
-            # the case.
-            assert (
-                self.nodes[0].getmempoolinfo()["mempoolminfee"]
-                > self.nodes[0].getnetworkinfo()["relayfee"]
-            )
+            # Do not clear the node's mempool, as each test requires the
+            # mempool min feerate to be above what a low fee parent pays.
+            # However, do check that this is the case.
+            assert self.nodes[0].getmempoolinfo()["mempoolminfee"] > self.low_rate
             # Ensure we do not try to spend the same UTXOs in subsequent tests
             self.wallet.rescan_utxos(include_mempool=True)
 
@@ -57,18 +68,31 @@ class PackageRelayTest(BitcoinTestFramework):
     supports_cli = False
 
     def create_tx_below_mempoolminfee(self, wallet):
-        """Create a 1-input 1sat/vB transaction using a confirmed UTXO.
+        """Create a 1-input transaction using a confirmed UTXO that pays
+        exactly the indexed fee, which is less than the mempool asks.
         Decrement and use self.sequence so that subsequent calls to this
         function result in unique transactions.
         """
 
         self.sequence -= 1
-        assert_greater_than(
-            self.nodes[0].getmempoolinfo()["mempoolminfee"], FEERATE_1SAT_VB
+        coin = wallet.get_utxo(confirmed_only=True)
+        # Measure the wallet's transaction, then pay what the node asks of it.
+        tester = wallet.create_self_transfer(utxo_to_spend=coin)["tx"]
+        fee = Decimal(relay_fee(self.nodes[0], tx_cost(tester), margin=1)) / XEC
+        tx = wallet.create_self_transfer(
+            utxo_to_spend=coin, fee=fee, sequence=self.sequence
         )
+        assert_greater_than(
+            self.nodes[0].getmempoolinfo()["mempoolminfee"],
+            fee * 1000 / tx["tx"].billable_size(),
+        )
+        return tx
 
-        return wallet.create_self_transfer(
-            fee_rate=FEERATE_1SAT_VB, sequence=self.sequence, confirmed_only=True
+    def high_fee_per_output(self, parent):
+        """Atoms that make a child of up to three times the parent's size pay
+        ten times the mempool's rate."""
+        return ceil(
+            30 * self.mempool_min_fee * XEC * parent["tx"].billable_size() / 1000
         )
 
     @cleanup
@@ -166,7 +190,7 @@ class PackageRelayTest(BitcoinTestFramework):
             utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=feerate_just_above
         )
         high_fee_child = wallet.create_self_transfer(
-            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=999 * FEERATE_1SAT_VB
+            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=10 * self.mempool_min_fee
         )
 
         peer_sender = node.add_outbound_p2p_connection(
@@ -306,7 +330,7 @@ class PackageRelayTest(BitcoinTestFramework):
         low_fee_parent["new_utxo"]["txid"] = tx_parent_bad_sig.txid_hex
 
         high_fee_child = self.wallet.create_self_transfer(
-            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=999 * FEERATE_1SAT_VB
+            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=10 * self.mempool_min_fee
         )
 
         package_sender = node.add_p2p_connection(P2PInterface())
@@ -367,7 +391,7 @@ class PackageRelayTest(BitcoinTestFramework):
         node = self.nodes[0]
         low_fee_parent = self.create_tx_below_mempoolminfee(self.wallet)
         high_fee_child = self.wallet.create_self_transfer(
-            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=999 * FEERATE_1SAT_VB
+            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=10 * self.mempool_min_fee
         )
 
         package_sender = node.add_p2p_connection(P2PInterface())
@@ -419,7 +443,7 @@ class PackageRelayTest(BitcoinTestFramework):
         parent_low_2 = self.create_tx_below_mempoolminfee(self.wallet_p2pk)
         child_bumping = self.wallet_p2pk.create_self_transfer_multi(
             utxos_to_spend=[parent_low_1["new_utxo"], parent_low_2["new_utxo"]],
-            fee_per_output=999 * parent_low_1["tx"].billable_size(),
+            fee_per_output=self.high_fee_per_output(parent_low_1),
         )
 
         peer_sender = node.add_outbound_p2p_connection(
@@ -462,7 +486,7 @@ class PackageRelayTest(BitcoinTestFramework):
         )
         child = self.wallet.create_self_transfer_multi(
             utxos_to_spend=[parent_high["new_utxo"], parent_low["new_utxo"]],
-            fee_per_output=999 * parent_low["tx"].billable_size(),
+            fee_per_output=self.high_fee_per_output(parent_low),
         )
 
         peer_sender = node.add_outbound_p2p_connection(
@@ -512,6 +536,13 @@ class PackageRelayTest(BitcoinTestFramework):
         fill_mempool(self, node, filler_wallet)
 
         self.mempool_min_fee = node.getmempoolinfo()["mempoolminfee"]
+        # The rate per kilobyte at which a 100-byte transaction spending one
+        # coin pays exactly the indexed fee: the most, per byte, that a low
+        # fee parent of this test pays.
+        self.low_rate = (
+            Decimal(relay_fee(node, legacy_cost(100), margin=1)) * 10 / XEC
+        )
+        assert_greater_than(self.mempool_min_fee, self.low_rate)
 
         self.log.info(
             "Check opportunistic 1p1c logic when parent (anyone-can-pay) is received before child"

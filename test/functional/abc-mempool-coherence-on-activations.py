@@ -19,8 +19,9 @@ We test the mempool coherence in 3 cases:
 """
 
 from test_framework.blocktools import BlockTestMixin, create_tx_with_script
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.key import ECKey
-from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, ToHex
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, ToHex
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_CHECKSIG, OP_TRUE, CScript
 from test_framework.signature_hash import (
@@ -65,13 +66,17 @@ def create_fund_and_activation_specific_spending_tx(spend, pre_fork_only):
 
     # Fund transaction
     script = CScript([public_key, OP_CHECKSIG])
+    # Each of the two transactions pays a few times what a small one owes
+    # to be relayed on a quiet chain, which also covers a quiet block.
+    fee = quiet_relay_fee(legacy_cost(200))
+    value = spend.tx.vout[spend.n].nValue - fee
     txfund = create_tx_with_script(
-        spend.tx, spend.n, b"", amount=50 * COIN, script_pub_key=script
+        spend.tx, spend.n, b"", amount=value, script_pub_key=script
     )
 
     # Activation specific spending tx
     txspend = CTransaction()
-    txspend.vout.append(CTxOut(50 * COIN - 1000, CScript([OP_TRUE])))
+    txspend.vout.append(CTxOut(value - fee, CScript([OP_TRUE])))
     txspend.vin.append(CTxIn(COutPoint(txfund.txid_int, 0), b""))
 
     # Sign the transaction
@@ -79,7 +84,7 @@ def create_fund_and_activation_specific_spending_tx(spend, pre_fork_only):
     # transactions.
     forkvalue = 0 if pre_fork_only else 0xFFDEAD
     sighashtype = (forkvalue << 8) | SIGHASH_ALL | SIGHASH_FORKID
-    sighash = SignatureHashForkId(script, txspend, 0, sighashtype, 50 * COIN)
+    sighash = SignatureHashForkId(script, txspend, 0, sighashtype, value)
     sig = private_key.sign_ecdsa(sighash) + bytes(
         bytearray([SIGHASH_ALL | SIGHASH_FORKID])
     )
@@ -148,7 +153,7 @@ class MempoolCoherenceOnActivationsTest(BitcoinTestFramework, BlockTestMixin):
                 spend.tx,
                 spend.n,
                 b"",
-                amount=spend.tx.vout[0].nValue - 1000,
+                amount=spend.tx.vout[0].nValue - quiet_relay_fee(legacy_cost(200)),
                 script_pub_key=CScript([OP_TRUE]),
             )
             return tx, PreviousSpendableOutput(tx, 0)

@@ -21,7 +21,7 @@ from test_framework.messages import (
 )
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 QUORUM_NODE_COUNT = 16
 
@@ -87,7 +87,7 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         self.wait_until(lambda: has_finalized_tip(tip))
 
         # Build tx to finalize in a block
-        coinvalue = 5000000000
+        coinvalue = coin_atoms(node, cointx)
         tx = CTransaction()
         tx.nVersion = 2
         tx.vin = [

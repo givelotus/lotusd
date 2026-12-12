@@ -430,7 +430,9 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .coin = cn::Coin{}, // null coin
     }};
     expectedTestTx0.outputs = {{
-        .sats = 2500000000,
+        // What the block's coinbase claims: its subsidy and the unburned
+        // half of the fees.
+        .sats = testBlock.vtx[0]->vout[0].nValue / SATOSHI,
         .script = kV2Outputs
                       ? ToBytes(storedTestBlock.vtx[0]->vout[0].scriptPubKey)
                       : cn::Bytes{0x52},
@@ -446,7 +448,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .prev_out = {.txid = ToHash(coinsBlock.vtx[0]->GetId()), .out_idx = 0},
         .script = {},
         .sequence = 0xffff'ffff,
-        .coin = cn::Coin{.output = {5000000000,
+        .coin = cn::Coin{.output = {coins_sats,
                                     kV2Outputs
                                         ? ExpectedScript(testBlockUndo
                                                              ->vtxundo[0]
@@ -457,7 +459,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                          .is_coinbase = true},
     }};
     expectedTestTx1.outputs = {
-        {4999990000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
+        {coins_sats - 10000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
     expectedTestTx1.locktime = 123;
     expectedTestTx1.wire_size = ExpectedWireSize(CTransaction(tx1), expectedTestTx1);
 
@@ -469,7 +471,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
             .prev_out = {.txid = ToHash(tx1.GetId()), .out_idx = 0},
             .script = {},
             .sequence = 0xffff'ffff,
-            .coin = cn::Coin{.output = {4999990000, {0x53}},
+            .coin = cn::Coin{.output = {coins_sats - 10000, {0x53}},
                              .height = 202,
                              .is_coinbase = false},
         },
@@ -482,7 +484,8 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                              .is_coinbase = false},
         },
     };
-    expectedTestTx2.outputs = {{4999970000, {0x55}}, {0, ToBytes(scriptPad)}};
+    expectedTestTx2.outputs = {{coins_sats - 30000, {0x55}},
+                               {0, ToBytes(scriptPad)}};
     expectedTestTx2.locktime = tx2.nLockTime;
     expectedTestTx2.wire_size = ExpectedWireSize(CTransaction(tx2), expectedTestTx2);
 
@@ -659,7 +662,10 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_big, TestChain100Setup) {
             CMutableTransaction tx;
             tx.nVersion = 1;
             tx.vin = {CTxIn(coinTxId, 0)};
-            available -= 10000 * SATOSHI;
+            // The fee floor rises with how full the block is. The block of
+            // 65,536 transactions is about half full, where each of them
+            // owes some 500,000 atoms.
+            available -= 4 * COIN;
             tx.vout = {
                 CTxOut(available, CScript() << OP_2),
                 CTxOut(Amount::zero(), scriptPad),
@@ -1491,9 +1497,17 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_tx, TestChain100Setup) {
         CScript() << std::vector(anyoneScript.begin(), anyoneScript.end());
 
     {
-        // Failed broadcast from excessive fee (10000 > 9999).
+        // Failed broadcast from excessive fee. The fee the node requires
+        // follows the subsidy, so the node allows a hundred times that fee
+        // and no fixed maximum of the caller's stands in for it.
+        const Amount required = WITH_LOCK(
+            cs_main,
+            return V2IndexedRelayFee(CTransaction(tx), chainman.ActiveTip()));
+        CMutableTransaction dear{tx};
+        dear.vout[0].nValue =
+            coinTx->vout[0].nValue - (100 * required + SATOSHI);
         const cn::BroadcastResult result =
-            host.Broadcast(Serialized(CTransaction(tx)), 9999);
+            host.Broadcast(Serialized(CTransaction(dear)), 9999);
         BOOST_CHECK(!result.ok);
         BOOST_CHECK_EQUAL(result.error,
                           "Fee exceeds maximum configured by user "
