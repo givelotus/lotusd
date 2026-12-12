@@ -5,7 +5,8 @@
 from decimal import Decimal
 
 from test_framework.descriptors import descsum_create
-from test_framework.messages import CTransaction, FromHex
+from test_framework.fees import legacy_cost, relay_fee
+from test_framework.messages import XEC, CTransaction, FromHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -48,7 +49,10 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def run_test(self):
         self.log.info("Connect nodes, set fees, generate blocks, and sync")
-        self.min_relay_tx_fee = self.nodes[0].getnetworkinfo()["relayfee"]
+        # What the node asks of a 1,000-byte transaction that spends one coin.
+        self.min_relay_tx_fee = (
+            Decimal(relay_fee(self.nodes[0], legacy_cost(1000))) / XEC
+        )
         # This test is not meant to test fee estimation and we'd like
         # to be sure all txs are sent at a consistent desired feerate
         for node in self.nodes:
