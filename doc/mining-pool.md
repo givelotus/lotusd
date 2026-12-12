@@ -13,12 +13,12 @@ job/share work, cancels RPC waits, drains handlers and active pool operations,
 then releases chainstate. A manager cannot be restarted after interruption;
 node startup creates a new one.
 
-The default PPLNS window is **1000 shares**, configurable with
-`-poolpplnswindow`. Pool jobs, workers, accepted-share history, and counters are
-in memory and reset on restart. The pool keeps nothing on disk.
+Pool jobs, workers and counters are in memory and reset on restart. The
+shares the pool has not paid are kept on disk, in `pool_unpaid_shares.dat` in
+the node's data directory (see "Who is paid").
 
 Pool state and configuration are protected by the manager mutex. Share nonce
-deduplication, PPLNS accounting and the block-submission claim happen under that
+deduplication, the unpaid shares and the block-submission claim happen under that
 mutex. Block validation runs after releasing it; shutdown waits for validation
 to finish before releasing node dependencies. Statistics return copies rather
 than references to mutable worker/job state. Startup and final shutdown are
@@ -54,56 +54,143 @@ and jobs already issued keep their outputs and fee terms.
 ## Who is paid
 
 The pool pays workers directly in the coinbase of each block it finds, and
-that is all it does with money. Nothing is owed and nothing is held: the pool
-keeps no balances, and a block's whole worker reward goes to workers in that
-block.
+that is all it does with money. It holds no funds and owes none: a block's
+whole worker reward goes to workers in that block.
+
+What the pool keeps is work, not money: the shares it has not paid. A share
+is kept until a block pays for it, and it is paid once. Every payment is for
+work already done; nobody is paid ahead.
 
 A coinbase is limited to 10,000 bytes and 256 outputs, which leaves room for
 about 217 worker outputs beside the fee, the staking reward and the treasury.
-The pool therefore pays the most recent shares, as many recipients as fit. A
-recipient is a payout address; all workers of one address are one recipient.
+So each block pays as many recipients as fit. A recipient is a payout
+address; all workers of one address are one recipient. A share's weight is
+its difficulty. A round is the work between two blocks of the pool.
 
 For a job with worker reward `R` and room for `N` worker outputs:
 
-1. **Recipients.** The window is walked from its newest share backwards, and
-   the walk stops before the share that would add recipient `N + 1`. The
-   shares walked are the payout window. When the whole window has no more than
-   `N` recipients, it is the whole window. Before the first share the window
-   is the worker asking for the job.
-2. **Credit.** Each recipient gets `floor(R * weight / total weight)`, by the
-   weight of its shares in the payout window. A share's weight is its
-   difficulty.
-3. **Remainder.** A credit below the dust limit gets no output. Those atoms,
-   and the few the division leaves over, go to the recipient with the
-   greatest weight (of equal weights, the lowest address root).
+1. **Target.** The block pays for one eighth of all the unpaid weight, the
+   oldest first. A share is therefore paid some seven pool blocks after it
+   is found, at a price set by how much work is unpaid then, not by the luck
+   of the round it was found in.
+2. **Candidates.** A recipient is a candidate if all its unpaid work, at `R`
+   for the target weight, is worth the dust limit. The others keep their
+   work and wait for more.
+3. **Recipients.** The candidates with the most unpaid weight, until they
+   have the target weight unpaid between them; then, in every output that is
+   left, the candidates whose unpaid work is oldest. At least an eighth of
+   the outputs go to the longest waiting, however much the heaviest have.
+4. **Work paid.** The recipients' unpaid work, oldest round first, up to the
+   target weight. The round that would pass the target is paid in part,
+   every recipient the same part of its work in that round (all of it when
+   the rest would be worth less than the dust limit).
+5. **Payment.** Each recipient gets `floor(R * weight / total)` by the
+   weight of its work paid. A recipient that would get less than the dust
+   limit is left out, keeps its work, and the others' payments are worked
+   out without it.
+6. **Remainder.** The few atoms the division leaves go to the recipient
+   with the most work paid (of equals, the lowest address root).
 
 The worker outputs sum to exactly `R`, each is at least the dust limit, and
 the coinbase is never over its size or output limit. A job is always created,
-however many workers there are. When `R` itself is below the dust limit no
-worker is paid and the coinbase does not claim it.
+however many workers there are. When the pool has no unpaid work that can be
+paid, the job pays the worker asking for it. When `R` itself is below the
+dust limit no worker is paid and the coinbase does not claim it.
 
-### With more miners than fit
+The work a block pays for is taken from the unpaid shares when the block is
+on the chain, and not before. A block that is reorganised out gives its work
+back; jobs that found no block, and blocks found by others, change nothing.
+After 100 blocks (when its coinbase matures) a pool block is final.
 
-A pool with more recipients than outputs pays each of them in some blocks and
-not in others. A miner is paid by a block if one of its shares is among the
-newest when the block is found, and then it is paid a larger part of that
-block than its part of the pool's work. Over time the two even out, and a
-miner is paid in proportion to its work.
+### What to expect
 
-With 1,000 miners of equal work and 217 outputs, a miner is paid in about one
-block in five (21.7%) and gets about 4.6 times a thousandth of the reward
-when it is. Simulated over 10,000 pool blocks, every miner's total was within
-9% of its exact share. A miner doing nine tenths of the work among 999 small
-ones got 90.0% of the rewards over 20,000 blocks, and each small miner's total
-was within 14% of its share: the small ones are paid rarely, so their totals
-take longer to even out.
+These figures are from simulations with fixed seeds in the unit tests
+(`pool_payout_tests`); "paid 1.00" means paid exactly in proportion to work.
 
-Which blocks pay a miner is chance, as finding the block is. A miner that
-stops is paid by the blocks found while its last shares are still among the
-newest, and by none after that. A share that is never among the newest
-`N` recipients' when a block is found is not paid.
+| Pool | Paid per unit of work | Wait for a share, pool blocks |
+| --- | --- | --- |
+| 1,000 equal miners | each 0.982 to 1.016 over 2,000 blocks | mean 7, longest 15 |
+| One miner with 90%, 999 small | the large one 0.999; the small ones 1.012 together, each 0.984 to 1.041 | mean 7, longest 20 |
+| 300 miners, sizes spanning 1,000 times | by tenth of size 1.000 to 1.016, each 0.981 to 1.058 | mean 7, longest 14 |
+| 5,000 equal miners | each 0.950 to 1.071 over 800 blocks | mean 11, longest 31 |
+| 200 miners, 20,000 shares a block | each 0.993 to 1.006 | mean 7, longest 11 |
+| 200 miners, 20 shares a block | each 0.995 to 1.006 | mean 7, longest 13 |
 
-`getpoolworker` (and `/pool/stats?worker=`) shows, once the pool has built a
-job, `in_payout_window`: whether a block found now would pay the worker's
-address; and `expected_payment_sats`: how much, on the terms of the last job
-built. Both change with every share the pool accepts.
+The unpaid work stays at about eight rounds' worth (at most 15 to 22 in these
+runs), and at about twelve with 5,000 miners, where a block's outputs cannot
+reach an eighth of it.
+
+**A miner that stops** is paid for all it did. When half of 400 miners
+stopped, each was paid in full within 8 pool blocks. When all but one
+stopped, everything was paid within 45.
+
+**Many addresses.** A miner with 5% of the pool was paid the same for the
+same work under one address (1.001), 20 addresses (1.002), 400 addresses
+(0.998) or a new address for every block (1.001).
+
+**Small and large.** When there are more recipients than outputs, small
+recipients are paid about 1% to 1.5% more per unit of work than a dominant
+one. The dominant miner is paid in every block; a small one is paid for all
+its old work in the block that reaches it, and a unit of work is worth a
+little more in the blocks where little is unpaid. A miner with 90% of the
+pool would gain that 1.4% by mining under a thousand addresses.
+
+**Timing.** Paying every share exactly once has a cost: a block's luck shows
+in what a share is paid, and part of that can be foreseen. The pool's unpaid
+weight is public, and a share found while it is low is paid more. A miner
+that mines here only at chosen times, and elsewhere otherwise, is paid more
+per unit of work than one that mines steadily:
+
+| Mines only | Paid per unit of work | Share of the time |
+| --- | --- | --- |
+| in the first 43.5% of a usual round | 1.04 | 34% |
+| late in a round | 0.975 | 65% |
+| while the unpaid work is below 80% of usual | 1.13 | 22% |
+| both: early, and while it is below 80% | 1.14 | 12% |
+| while the unpaid work is below 60% of usual | 1.22 | 3% |
+
+The choosier the miner, the better its rate and the less it mines at it: its
+gain over mining steadily is at most about 3% of what its hash rate earns
+(13% more for 22% of the time). What it gains, the steady miners lose
+between them. Joining just before a block cannot be done on purpose, and
+leaving just after one gains nothing: the shares already found stay and are
+paid.
+
+When a pool starts, its first blocks pay their whole reward for the little
+work there is, so the first shares are paid more than later ones.
+
+### What is kept, and what can be lost
+
+Unpaid shares are kept by recipient and round, as weights. They are written
+to `pool_unpaid_shares.dat` when the pool finds a block, when the chain
+changes under one of its blocks, on shutdown, and otherwise at most every 30
+seconds; a crash can lose the shares of the last 30 seconds. The file has a
+version and a checksum and is replaced whole. A node does not start its pool
+on a file it cannot read: restore the file, or move it away to start with no
+unpaid shares.
+
+What is kept is bounded:
+
+- A recipient's work is kept by round for 16 rounds; later shares join its
+  newest round.
+- At most 16,384 recipients have unpaid work. When they do, a share of a new
+  recipient takes the place of the recipient with the least unpaid work if
+  it weighs more than that work, and is not recorded if it does not.
+- Work older than 128 pool blocks is dropped if all its recipient has unpaid
+  is still worth less than the dust limit. No work was dropped in any of the
+  runs above, including one where a tenth of the shares went to 28,000
+  addresses used once each.
+
+Unpaid shares are a claim on blocks the pool has yet to find. If the pool
+stops finding blocks, they are never paid: there is nothing to pay them
+from. A miner that leaves a pool that goes on is paid; the miners of a pool
+that ends lose its unpaid work, about eight rounds' worth.
+
+`getpoolinfo` (and `/pool/stats`) shows `unpaid_recipients`, how many
+addresses have unpaid work; `unpaid_weight`, its total weight (a share's
+difficulty in units of 1/65536); and `payout_round`, how many of the pool's
+blocks have paid. `getpoolworker` (and `/pool/stats?worker=`) shows the
+worker's `unpaid_weight` and, once the pool has built a job,
+`paid_next_block`: whether a block found now would pay the worker's address;
+and `expected_payment_sats`: how much, on the terms of the last job built.
+These change with every share the pool accepts.

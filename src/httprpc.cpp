@@ -959,6 +959,9 @@ static boost::asio::awaitable<bool> HandlePoolStatsHTTPAsync(
         }
 
         req->WriteHeader("Content-Type", "application/json");
+        if (node.chainman) {
+            pool->SyncUnpaid(*node.chainman);
+        }
         if (!worker_id.empty()) {
             const UniValue stats = pool->GetWorkerStatsJSON(worker_id);
             req->WriteReply(HTTP_OK, stats.write() + "\n");

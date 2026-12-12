@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <set>
 
 namespace lotus::v2::node {
 
@@ -133,7 +134,8 @@ uint16_t MiningPoolManager::ParseOperatorFeePercent(const std::string &percent) 
 }
 
 void MiningPoolManager::Configure(const ArgsManager &args,
-                                  const Config &config) {
+                                  const Config &config,
+                                  const fs::path &unpaid_path) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_stopping) {
         throw std::runtime_error("Built-in mining pool is stopping");
@@ -147,10 +149,6 @@ void MiningPoolManager::Configure(const ArgsManager &args,
         GetInitialShareTarget(config.GetChainParams().GetConsensus());
     m_enabled = args.GetBoolArg("-miningpool", DEFAULT_MINING_POOL_ENABLED);
     m_pool_address_arg = args.GetArg("-pooladdress", "");
-    const int64_t window = args.GetIntArg(
-        "-poolpplnswindow", static_cast<int64_t>(DEFAULT_POOL_PPLNS_WINDOW));
-    m_pplns_window_size =
-        static_cast<size_t>(std::max<int64_t>(1, window));
     const int64_t spacing = args.GetIntArg(
         "-pooltargetspacing", DEFAULT_POOL_TARGET_SPACING_SEC);
     m_target_spacing_sec = std::max<int64_t>(1, spacing);
@@ -195,6 +193,17 @@ void MiningPoolManager::Configure(const ArgsManager &args,
         m_fallback_payout.reset();
         m_payout_error = "The pool fee needs a native -poolfeeaddress for this network";
     }
+    // Unpaid shares outlive the process. A file that cannot be used stops
+    // the pool from starting.
+    m_unpaid = PoolUnpaidState{};
+    m_unpaid_path = unpaid_path;
+    m_unpaid_dirty = false;
+    if (!m_unpaid_path.empty()) {
+        if (auto state = ReadPoolUnpaid(
+                m_unpaid_path, config.GetChainParams().DiskMagic())) {
+            m_unpaid = std::move(*state);
+        }
+    }
     m_configured = true;
 }
 
@@ -210,7 +219,9 @@ void MiningPoolManager::Reset() {
         job = PoolJob{};
     }
     m_workers.clear();
-    m_pplns_window.clear();
+    m_unpaid = PoolUnpaidState{};
+    m_unpaid_dirty = true;
+    SaveUnpaidLocked();
     m_last_job_terms.reset();
     m_total_accepted_shares = 0;
     m_total_rejected_shares = 0;
@@ -246,19 +257,12 @@ void MiningPoolManager::Stop() {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_stopping = true;
     m_drained.wait(lock, [this] { return m_active_operations == 0; });
+    SaveUnpaidLocked();
 }
 
 void MiningPoolManager::SetTargetSpacingSec(int64_t spacing_sec) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_target_spacing_sec = std::max<int64_t>(1, spacing_sec);
-}
-
-void MiningPoolManager::SetPPLNSWindowSize(size_t window_size) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_pplns_window_size = std::max<size_t>(1, window_size);
-    while (m_pplns_window.size() > m_pplns_window_size) {
-        m_pplns_window.pop_front();
-    }
 }
 
 void MiningPoolManager::SetWorkerShareTarget(const std::string &worker_id,
@@ -351,17 +355,82 @@ uint64_t MiningPoolManager::ShareWeight(const uint256 &share_target,
     return std::max<uint64_t>(1, weight.GetLow64());
 }
 
-std::vector<PoolShare> MiningPoolManager::PayoutWindowLocked() const {
-    std::vector<PoolShare> window;
-    window.reserve(m_pplns_window.size());
-    for (const PPLNSShare &share : m_pplns_window) {
-        // A newsletter subscriber's shares pay the pool's address.
-        window.push_back({PayeeOf(share.is_newsletter_subscriber
-                                      ? GetFallbackPayoutLocked()
-                                      : share.payout),
-                          share.weight});
+void MiningPoolManager::SaveUnpaidLocked() const {
+    if (!m_unpaid_dirty || m_unpaid_path.empty() || !m_config) {
+        return;
     }
-    return window;
+    if (WritePoolUnpaid(m_unpaid_path, m_config->GetChainParams().DiskMagic(),
+                        m_unpaid)) {
+        m_unpaid_dirty = false;
+    }
+    m_unpaid_saved_ms =
+        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
+}
+
+BlockHash MiningPoolManager::SyncUnpaid(ChainstateManager &chainman) {
+    std::lock_guard<std::mutex> sync(m_unpaid_sync_mutex);
+    std::vector<BlockHash> blocks;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto *records : {&m_unpaid.applied, &m_unpaid.pending}) {
+            for (const PoolBlockRecord &record : *records) {
+                blocks.push_back(record.hash);
+            }
+        }
+    }
+    std::set<BlockHash> on_chain;
+    int tip_height;
+    BlockHash tip;
+    {
+        LOCK(cs_main);
+        const CChain &chain = chainman.ActiveChain();
+        tip_height = chain.Height();
+        tip = chain.Tip() ? chain.Tip()->GetBlockHash() : BlockHash();
+        for (const BlockHash &hash : blocks) {
+            const CBlockIndex *index =
+                chainman.m_blockman.LookupBlockIndex(hash);
+            if (index && chain.Contains(index)) {
+                on_chain.insert(hash);
+            }
+        }
+    }
+    // A block found since `blocks` was read is not in on_chain and stays
+    // pending until the next call.
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (ReconcilePoolUnpaid(
+            m_unpaid,
+            [&](const BlockHash &hash) { return on_chain.count(hash) > 0; },
+            tip_height)) {
+        m_unpaid_dirty = true;
+        SaveUnpaidLocked();
+    }
+    return tip;
+}
+
+PoolUnpaidState MiningPoolManager::GetUnpaid() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_unpaid;
+}
+
+std::vector<PoolPayment>
+MiningPoolManager::NextPaymentsLocked(const JobTerms &terms,
+                                      const PoolPayee &asking,
+                                      std::vector<PoolWork> *work) const {
+    PoolSettlement settlement =
+        ComputePoolSettlement(m_unpaid.unpaid, m_unpaid.round,
+                              terms.worker_reward, terms.max_worker_outputs,
+                              terms.dust);
+    if (settlement.payments.empty() &&
+        terms.worker_reward > Amount::zero() &&
+        terms.worker_reward >= terms.dust && terms.max_worker_outputs > 0) {
+        settlement.payments.push_back({asking, terms.worker_reward});
+    }
+    if (work) {
+        *work = std::move(settlement.paid);
+        work->insert(work->end(), settlement.dropped.begin(),
+                     settlement.dropped.end());
+    }
+    return std::move(settlement.payments);
 }
 
 PoolWorker &MiningPoolManager::GetOrCreateWorkerLocked(
@@ -472,17 +541,6 @@ double MiningPoolManager::EstimateWorkerHashrateLocked(
     return (expected_hashes_per_share * 1000.0) / static_cast<double>(avg_ms);
 }
 
-double MiningPoolManager::ComputeWorkerPPLNSWeightLocked(
-    const std::string &worker_id) const {
-    uint64_t weight = 0;
-    for (const auto &share : m_pplns_window) {
-        if (share.worker_id == worker_id) {
-            weight += share.weight;
-        }
-    }
-    return double(weight) / POOL_SHARE_WEIGHT_UNIT;
-}
-
 UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
                                              ::node::NodeContext &node,
                                              const std::string &worker_id,
@@ -535,6 +593,13 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         std::max<int64_t>(tmpl.min_time, adjustedTime);
     const uint32_t nBits = tmpl.nBits;
 
+    // The job's payments are worked out from the unpaid shares as the chain
+    // has them at the block the job builds on. A block that arrived since
+    // the template was taken makes the job one for a chain that has moved.
+    if (SyncUnpaid(chainman) != tmpl.prev_block_hash) {
+        throw std::runtime_error("Mining template snapshot unavailable");
+    }
+
     std::lock_guard<std::mutex> lock(m_mutex);
     const CTxOut fallback = GetFallbackPayoutLocked();
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
@@ -554,16 +619,6 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         OperatorCommission(minerSlice, m_operator_fee_bps);
     if (operatorCommission < dust) {
         operatorCommission = Amount::zero();
-    }
-
-    // The PPLNS window. Before the first share it is the worker asking for
-    // the job.
-    std::vector<PoolShare> window = PayoutWindowLocked();
-    if (window.empty()) {
-        window.push_back({PayeeOf(worker.is_newsletter_subscriber
-                                      ? fallback
-                                      : worker.payout),
-                          POOL_SHARE_WEIGHT_UNIT});
     }
 
     // A pool is a mainnet feature: its coinbase is always a V2 coinbase.
@@ -597,16 +652,17 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         dust};
 
     // The workers' outputs come first. A worker reward that cannot be paid
-    // (ComputePoolPayments) is not claimed.
+    // (ComputePoolSettlement) is not claimed.
     std::vector<CTxOut> payouts;
+    std::vector<PoolWork> work;
     Amount workerReward = Amount::zero();
-    for (const PoolPayment &payment : ComputePoolPayments(
-             window, m_last_job_terms->worker_reward,
-             m_last_job_terms->max_worker_outputs, dust)) {
-        if (payment.amount > Amount::zero()) {
-            payouts.push_back(PayeeOutput(payment.payee, payment.amount));
-            workerReward += payment.amount;
-        }
+    for (const PoolPayment &payment : NextPaymentsLocked(
+             *m_last_job_terms,
+             PayeeOf(worker.is_newsletter_subscriber ? fallback
+                                                     : worker.payout),
+             &work)) {
+        payouts.push_back(PayeeOutput(payment.payee, payment.amount));
+        workerReward += payment.amount;
     }
     payouts.insert(payouts.end(), required.begin(), required.end());
     if (payouts.empty()) {
@@ -681,6 +737,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.operator_address = m_operator_fee_bps ? m_fee_address : "";
     job_slot.operator_commission = operatorCommission;
     job_slot.worker_reward = workerReward;
+    job_slot.work = std::move(work);
     job_slot.block_sealed = false;
 
     if (out_job) {
@@ -746,6 +803,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
 
     std::shared_ptr<CBlock> candidate_block;
     BlockHash candidate_pow_hash;
+    std::vector<PoolWork> candidate_work;
     std::string resolved_worker_key;
 
     {
@@ -823,22 +881,22 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             return result;
         }
 
-        // Valid share! Record nonce and update PPLNS + vardiff + newsletter credits
+        // Valid share! Record nonce and update unpaid shares + vardiff + newsletter credits
         job.submitted_nonces.insert(nNonce);
 
         const uint64_t share_weight =
             ShareWeight(worker.share_target, consensusParams.powLimit);
         const double share_diff = double(share_weight) / POOL_SHARE_WEIGHT_UNIT;
 
-        PPLNSShare pplns_entry;
-        pplns_entry.worker_id = worker.worker_id;
-        pplns_entry.payout = worker.payout;
-        pplns_entry.weight = share_weight;
-        pplns_entry.is_newsletter_subscriber = worker.is_newsletter_subscriber;
-        m_pplns_window.push_back(std::move(pplns_entry));
-        while (m_pplns_window.size() > m_pplns_window_size) {
-            m_pplns_window.pop_front();
-        }
+        // The share is unpaid work of its payee until a block pays for it.
+        // A newsletter subscriber's shares pay the pool's address.
+        AddPoolShare(m_unpaid.unpaid, m_unpaid.round,
+                     PayeeOf(worker.is_newsletter_subscriber &&
+                                     m_fallback_payout
+                                 ? *m_fallback_payout
+                                 : worker.payout),
+                     share_weight);
+        m_unpaid_dirty = true;
 
         ++worker.accepted_shares;
         ++m_total_accepted_shares;
@@ -852,6 +910,9 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         const int64_t now_ms =
             TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
         UpdateVarDiffLocked(worker, now_ms, consensusParams);
+        if (now_ms - m_unpaid_saved_ms >= POOL_UNPAID_SAVE_INTERVAL_MS) {
+            SaveUnpaidLocked();
+        }
 
         result.accepted = true;
         result.reason = "accepted";
@@ -876,6 +937,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
                                         job.template_txs.end());
             candidate_block->m_checked_merkle_root = true;
             candidate_pow_hash = pow_hash;
+            candidate_work = job.work;
             job.block_sealed = true;
         }
     }
@@ -893,6 +955,16 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             }
         }
         if (should_submit) {
+            {
+                // Saved before the block is: the pool then knows the block
+                // as its own whenever the chain has it.
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_unpaid.pending.push_back(
+                    {candidate_pow_hash, int32_t(candidate_block->nHeight),
+                     std::move(candidate_work), {}});
+                m_unpaid_dirty = true;
+                SaveUnpaidLocked();
+            }
             bool new_block = false;
             const bool processed = chainman.ProcessNewBlock(
                 candidate_block, /*force_processing=*/true,
@@ -919,7 +991,17 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
                 }
                 result.block_found = true;
                 result.block_hash = candidate_pow_hash;
+            } else {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (std::erase_if(m_unpaid.pending,
+                                  [&](const PoolBlockRecord &record) {
+                                      return record.hash == candidate_pow_hash;
+                                  }) > 0) {
+                    m_unpaid_dirty = true;
+                    SaveUnpaidLocked();
+                }
             }
+            SyncUnpaid(chainman);
         }
     }
 
@@ -948,10 +1030,9 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
     obj.pushKV("total_accepted_shares", m_total_accepted_shares);
     obj.pushKV("total_rejected_shares", m_total_rejected_shares);
     obj.pushKV("total_work", m_total_work);
-    obj.pushKV("pplns_window_shares",
-               static_cast<uint64_t>(m_pplns_window.size()));
-    obj.pushKV("pplns_window_max",
-               static_cast<uint64_t>(m_pplns_window_size));
+    obj.pushKV("unpaid_recipients", uint64_t(m_unpaid.unpaid.work.size()));
+    obj.pushKV("unpaid_weight", m_unpaid.unpaid.weight);
+    obj.pushKV("payout_round", uint64_t(m_unpaid.round));
     obj.pushKV("target_spacing_sec", m_target_spacing_sec);
     return obj;
 }
@@ -965,30 +1046,31 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         pool_hashrate += EstimateWorkerHashrateLocked(w);
     }
 
-    // Whether a block found now would pay the payee, and how much: the
-    // payout rule on the window as it is, on the terms of the last job.
-    const auto push_next_payment = [&](UniValue &obj, const PoolPayee &payee) {
+    // The payee's unpaid work, whether a block found now would pay it, and
+    // how much: the payout rule on the unpaid shares as they are, on the
+    // terms of the last job.
+    const auto push_unpaid = [&](UniValue &obj, const PoolPayee &payee) {
+        uint64_t weight = 0;
+        if (const auto it = m_unpaid.unpaid.work.find(payee);
+            it != m_unpaid.unpaid.work.end()) {
+            for (const auto &[round, round_weight] : it->second) {
+                weight += round_weight;
+            }
+        }
+        obj.pushKV("unpaid_weight", weight);
         if (!m_last_job_terms || !m_fallback_payout) {
             return;
         }
-        std::vector<PoolShare> window = PayoutWindowLocked();
-        if (window.empty()) {
-            // As in a job: before the first share the worker asking is
-            // the window.
-            window.push_back({payee, POOL_SHARE_WEIGHT_UNIT});
-        }
-        bool in_window = false;
+        bool paid = false;
         Amount expected = Amount::zero();
-        for (const PoolPayment &payment : ComputePoolPayments(
-                 window, m_last_job_terms->worker_reward,
-                 m_last_job_terms->max_worker_outputs,
-                 m_last_job_terms->dust)) {
+        for (const PoolPayment &payment :
+             NextPaymentsLocked(*m_last_job_terms, payee)) {
             if (payment.payee == payee) {
-                in_window = true;
+                paid = true;
                 expected = payment.amount;
             }
         }
-        obj.pushKV("in_payout_window", in_window);
+        obj.pushKV("paid_next_block", paid);
         obj.pushKV("expected_payment_sats", int64_t(expected / SATOSHI));
     };
 
@@ -996,8 +1078,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
     obj.pushKV("active_workers", static_cast<uint64_t>(m_workers.size()));
     obj.pushKV("pool_hashrate", pool_hashrate);
     obj.pushKV("blocks_found", m_blocks_found);
-    obj.pushKV("pplns_window_shares",
-               static_cast<uint64_t>(m_pplns_window.size()));
+    obj.pushKV("unpaid_recipients", uint64_t(m_unpaid.unpaid.work.size()));
 
     const std::string key = worker_id.empty() ? "default" : worker_id;
     auto it = m_workers.find(key);
@@ -1011,13 +1092,12 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         obj.pushKV("worker_blocks_found", uint64_t(0));
         obj.pushKV("cumulative_work", 0.0);
         obj.pushKV("estimated_hashrate", 0.0);
-        obj.pushKV("pplns_weight", 0.0);
         obj.pushKV("is_newsletter_subscriber", is_sub);
         obj.pushKV("newsletter_credits_usd_cents", 0.0);
         obj.pushKV("subscription_unlocked", false);
         if (m_config) try {
             bool newsletter;
-            push_next_payment(obj, PayeeOf(ResolveWorkerPayoutLocked(
+            push_unpaid(obj, PayeeOf(ResolveWorkerPayoutLocked(
                                        key, *m_config, newsletter)));
         } catch (const std::exception &) {
             // The worker id names no payee.
@@ -1027,7 +1107,6 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
 
     const PoolWorker &w = it->second;
     const double est_hashrate = EstimateWorkerHashrateLocked(w);
-    const double pplns_weight = ComputeWorkerPPLNSWeightLocked(w.worker_id);
     const bool unlocked =
         w.is_newsletter_subscriber &&
         (w.newsletter_credits_usd_cents >= 25.0 || w.accepted_shares > 0);
@@ -1041,12 +1120,11 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
     obj.pushKV("worker_blocks_found", w.blocks_found);
     obj.pushKV("cumulative_work", w.cumulative_work);
     obj.pushKV("estimated_hashrate", est_hashrate);
-    obj.pushKV("pplns_weight", pplns_weight);
     obj.pushKV("is_newsletter_subscriber", w.is_newsletter_subscriber);
     obj.pushKV("newsletter_credits_usd_cents", w.newsletter_credits_usd_cents);
     obj.pushKV("subscription_unlocked", unlocked);
     if (!w.is_newsletter_subscriber || m_fallback_payout) {
-        push_next_payment(obj, PayeeOf(w.is_newsletter_subscriber
+        push_unpaid(obj, PayeeOf(w.is_newsletter_subscriber
                                            ? *m_fallback_payout
                                            : w.payout));
     }
@@ -1060,6 +1138,10 @@ std::shared_ptr<MiningPoolManager> GetMiningPool(const NodeContext &node) {
     return std::atomic_load(&node.mining_pool);
 }
 
+fs::path PoolUnpaidPath(const ArgsManager &args) {
+    return args.GetDataDirNet() / "pool_unpaid_shares.dat";
+}
+
 void StartMiningPool(NodeContext &node, const Config &config) {
     // GUI/P2P-only nodes do not run the pool. RPC warmup prevents requests
     // reaching the service until startup has completed.
@@ -1070,7 +1152,7 @@ void StartMiningPool(NodeContext &node, const Config &config) {
     if (node::GetMiningPool(node))
         throw std::logic_error("Mining pool already started");
     auto pool = std::make_shared<MiningPoolManager>();
-    pool->Configure(*node.args, config);
+    pool->Configure(*node.args, config, PoolUnpaidPath(*node.args));
     std::atomic_store(&node.mining_pool, std::move(pool));
 }
 

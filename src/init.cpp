@@ -1794,12 +1794,6 @@ void SetupServerArgs(NodeContext &node) {
         "destination; a treasury vote does not change it)",
         ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
-        "-poolpplnswindow=<n>",
-        strprintf("Number of shares in the built-in mining pool sliding PPLNS "
-                  "window (default: %u)",
-                  lotus::v2::node::DEFAULT_POOL_PPLNS_WINDOW),
-        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
-    argsman.AddArg(
         "-pooltargetspacing=<sec>",
         strprintf("Target seconds between worker shares for automatic vardiff "
                   "in the built-in mining pool (default: %d)",
