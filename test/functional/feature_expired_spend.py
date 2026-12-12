@@ -202,9 +202,9 @@ class ExpiredSpendTest(BitcoinTestFramework):
         # block is held to it as the mempool is.
         dust = n0.getfeerateinfo()["dust_limit"]
         assert_equal(n1.getfeerateinfo()["dust_limit"], dust)
-        # 546 atoms at a launch network's first block, following the index
-        # from there; the development rules have a small fixed limit.
-        assert 1 < dust <= 546
+        # 10,000 atoms at a network's first block, following the index from
+        # there; on regtest the index only falls.
+        assert 1 < dust <= 10_000
         spend_fee = fee // 4
         for low in (0, dust - 1):
             self.refused_everywhere(
