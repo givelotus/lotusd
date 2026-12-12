@@ -151,7 +151,10 @@ static RPCHelpMan sendrawtransaction() {
             -> boost::asio::awaitable<UniValue> {
             // parse hex string from parameter
             CMutableTransaction mtx;
-            if (!DecodeHexTx(mtx, request.params[0].get_str())) {
+            std::string decode_error;
+            if (!DecodeHexTx(mtx, request.params[0].get_str(),
+                             decode_error)) {
+                ThrowIfAmountOutOfRange(decode_error);
                 throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
                                    "TX decode failed");
             }
@@ -333,7 +336,9 @@ static RPCHelpMan testmempoolaccept() {
             txns.reserve(raw_transactions.size());
             for (const auto &rawtx : raw_transactions.getValues()) {
                 CMutableTransaction mtx;
-                if (!DecodeHexTx(mtx, rawtx.get_str())) {
+                std::string decode_error;
+                if (!DecodeHexTx(mtx, rawtx.get_str(), decode_error)) {
+                    ThrowIfAmountOutOfRange(decode_error);
                     throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
                                        "TX decode failed: " + rawtx.get_str());
                 }
