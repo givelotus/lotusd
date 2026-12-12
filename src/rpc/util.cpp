@@ -324,6 +324,16 @@ CTxDestination AddAndGetMultisigDestination(const int required,
     return dest;
 }
 
+void EnsureInheritedFormat(bool available, const std::string &native_calls) {
+    if (!available) {
+        throw JSONRPCError(
+            RPC_MISC_ERROR,
+            "This call works only with transactions in the inherited format, "
+            "which this network does not accept. Use " +
+                native_calls + ".");
+    }
+}
+
 bool IsNativeAddressType(const UniValue &address_type,
                          const CChainParams &chainparams) {
     // INHERITED-FORMAT-ONLY: an address of the inherited form can be asked
