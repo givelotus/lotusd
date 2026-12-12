@@ -185,7 +185,7 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
         !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
              .has_fee_rate());
     // A rate: its fields, on the wire as field 11 and in Proto3 JSON.
-    f.state->fee_rate = []() -> std::optional<RelayFeeRate> {
+    f.state->node.fee_rate = []() -> std::optional<RelayFeeRate> {
         return RelayFeeRate{7190, 115, 1798, 531, "4176193536"};
     };
     const HttpResponse resp = Call(r, "GET", "/status");
