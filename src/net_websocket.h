@@ -81,6 +81,7 @@ std::string P2PWebSocketCompressionName(P2PWebSocketCompression c);
  */
 uint64_t GetP2PMessageFramingLimit();
 
+
 /**
  * Shared between a CNode and the WebSocket bridge feeding it. The bridge
  * updates the counters; RPC reads them.
