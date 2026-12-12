@@ -24,9 +24,10 @@ It checks that
 """
 
 import copy
-from decimal import Decimal
 
 from test_framework.blocktools import create_block, create_coinbase
+from test_framework.currency import RpcCurrency
+from test_framework.fees import block_floor_fee, legacy_cost, tx_cost
 from test_framework.messages import CBlockHeader, CTxOut, ToHex, msg_headers
 from test_framework.p2p import P2PInterface
 from test_framework.script import OP_RETURN, CScript
@@ -35,6 +36,8 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet
 
 FLOOR = 20_000
+# The most coins one of this test's block-filling transactions spends.
+MAX_COINS = 8
 MULTIPLIER = 4
 WINDOW = 5
 
@@ -92,7 +95,23 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         tip = node.getbestblockhash()
         height = node.getblockcount() + 1
         ntime = node.getblockheader(tip)["time"] + 1
-        tx = self.wallet.create_self_transfer(fee_rate=0)["tx"]
+        # The block's one transaction must pay the block's fee floor, which
+        # rises steeply as the block fills: a block at the size limit owes
+        # about twice the block's issue in fees. The transaction therefore
+        # spends as many matured coinbases as an upper bound of that fee
+        # takes (the bound is the floor for a transaction that fills `size`
+        # and spends MAX_COINS coins), and one XPI more to leave an output.
+        cost_bound = legacy_cost(size, MAX_COINS)
+        fee_bound = block_floor_fee(node, cost_bound)
+        coins, funds = [], 0
+        while funds < fee_bound + 1_000_000:
+            coins.append(self.wallet.get_utxo(confirmed_only=True))
+            funds += self.currency.to_atoms(coins[-1]["value"])
+        assert len(coins) <= MAX_COINS
+        tx = self.wallet.create_self_transfer_multi(
+            utxos_to_spend=coins, fee_per_output=0
+        )["tx"]
+        assert_equal(tx.vout[0].nValue, funds)
 
         def build(padding):
             padded = copy.deepcopy(tx)
@@ -103,6 +122,8 @@ class BlockSizeLimitTest(BitcoinTestFramework):
                 take = left if left <= 9_990 else min(9_990, left - 300)
                 padded.vout.append(CTxOut(0, CScript([OP_RETURN, b"x" * take])))
                 left -= take
+            # Exactly the floor of the block this transaction is alone in.
+            padded.vout[0].nValue = funds - block_floor_fee(node, tx_cost(padded))
             block = create_block(
                 int(tip, 16), create_coinbase(height), ntime, txlist=[padded]
             )
@@ -129,6 +150,7 @@ class BlockSizeLimitTest(BitcoinTestFramework):
     def run_test(self):
         a, b = self.nodes
         self.wallet = MiniWallet(a)
+        self.currency = RpcCurrency.from_node(a)
 
         self.log.info("A new chain: the slots before the genesis block are size 0")
         info = a.getblockchaininfo()
@@ -245,7 +267,18 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         block_hash = self.generate(a, 1, sync_fun=self.no_op)[0]
         size = a.getblockheader(block_hash)["size"]
         assert size <= limit, (size, limit)
-        assert size > limit - 2_000 - 5_100, (size, limit)
+        # The block is full: not one more of the pending transactions fits.
+        # What bounds it is its cost capacity, twice the size limit in cost
+        # units. A transaction costs 2 units per byte and 210 for the coin it
+        # spends, so the transactions exhaust the capacity a little before
+        # their bytes reach the size limit. What is left is less than one
+        # more transaction and the 2,000 bytes kept for the coinbase.
+        capacity = 2 * limit
+        mined = len(a.getblock(block_hash)["tx"]) - 1
+        assert mined > 0
+        left = capacity - mined * self.padded_cost
+        assert 0 <= left < self.padded_cost + 2 * 2_000, (mined, left, limit)
+        assert size > limit - 2_000 - 5_100 - mined * 210 // 2, (size, limit)
 
         self.restart_node(
             0,
@@ -260,9 +293,21 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         assert 30_000 < size <= 40_000, size
 
     def send_padded(self, node):
-        """A transaction of about 5,000 bytes into the node's mempool."""
-        tx = self.wallet.create_self_transfer(fee=Decimal("1"))["tx"]
+        """A transaction of about 5,000 bytes into the node's mempool.
+
+        It pays what its cost owes in a block filled to its cost capacity,
+        so that the node can fill a block with such transactions: a block's
+        fee floor rises with how full the block is, and a transaction that
+        paid less would only fit a block that stays partly empty."""
+        coin = self.wallet.get_utxo(confirmed_only=True)
+        tx = self.wallet.create_self_transfer_multi(
+            utxos_to_spend=[coin], fee_per_output=0
+        )["tx"]
         tx.vout.append(CTxOut(0, CScript([OP_RETURN, b"x" * 4_900])))
+        capacity = node.getfeerateinfo()["block_cost_capacity"]
+        self.padded_cost = tx_cost(tx)
+        tx.vout[0].nValue -= block_floor_fee(node, self.padded_cost, capacity)
+        # No fee rate limit: the fee is far above what relay asks.
         node.sendrawtransaction(ToHex(tx), 0)
 
     def refill(self, node):
