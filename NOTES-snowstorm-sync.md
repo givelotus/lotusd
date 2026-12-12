@@ -28,7 +28,16 @@ rules; port a core.
    failed; `feature_snowstorm_mint.py` (8 nodes, sample size 7) timed out with both mints in every mempool and only
    one frozen at every node. After the change all pass. Host commit, then a separate commit for the three skips in
    the held index of `src/txmempool.cpp` (the coinbase lane's file).
-2. Variants (same transaction id, different hash) — not started
+2. Variants (same transaction id, different hash) — DONE. Proven on the host before the change (item 1 tip, same
+   variant code as staging): `snowstorm_host_order_tests` cases `a_frozen_variant_keeps_the_losers_children` (the
+   frozen winner never reached the mempool in 60 s), `a_replaced_losers_moved_room_stays_in_use_by_its_winner` and
+   `a_variant_swap_keeps_the_mempool_to_its_limit` (`variants_relinked` never 1) failed. What staging did: the variant
+   was held (it is found as a conflict through `PoolConflictsOf`), froze, and then stayed held while the voted-out
+   body stayed in the mempool, exempt from the drop. The audit's "policy refuses the variant" matters only for a
+   race in ordinary admission; restored too. A fourth case, `a_voted_out_variant_isnt_exempt_for_its_frozen_held_child`,
+   failed for a stale fee (300 atoms, below staging's relay fee); its held child now pays `V2IndexedRelayFee`. It
+   passes after; whether it would have passed before with the right fee was not run.
+   Two commits: the mempool one (`ReplaceVariant`, `RelinkHeldChildren`, `reuse_entry_id`) and the host one.
 3. Domain tags `eCash/snowstorm/` -> `Lotus/snowstorm/` — not started
 4. `-snowstormtestadmitdelayms` registration + `p2p_snowstorm_absent_parent.py` — not started
 5. Missing host tests (unit, 13 functional, bench tools) — not started
@@ -39,20 +48,14 @@ rules; port a core.
 - Worktree and branch created; acceptance-lane refs fetched; this file pushed.
 - Baseline build of staging in the build folder (`build-base.log`), 798 steps, no error.
 - Item 1.
+- Item 2.
 
 ## In progress
 
-- Item 2 (variants).
+- Item 3 (domain tags).
 
 ## Next
 
-- Item 2 plan: bring `src/test/snowstorm_host_order_tests.cpp` from 6fefddbe16 with its harness and only the five
-  variant cases (`a_voted_out_variant_isnt_exempt_for_its_frozen_held_child` .. `a_variant_swap_keeps_the_mempool_to_its_limit`),
-  renaming `lotus::v2::MakeSnowstormCommitment`/`SnowstormTxBody` to `node::`; add it to `src/test/CMakeLists.txt`;
-  watch them fail on staging (the policy answers REFUSED_CONTEXT for a variant of a mempool body, so it is never held);
-  then restore `ReplaceVariantLocked`, `m_relinking`, the two counters and the HOLD_CANDIDATE answer in the host, and
-  in its own commit `CTxMemPool::ReplaceVariant`, `RelinkHeldChildren` and the `reuse_entry_id` argument.
-  Staging's mempool entry has no entry sequence, so the branch's `sequence` argument is dropped.
 - Item 5 brings the rest of that file and `snowstorm_holding_tests.cpp`.
 - Item 6: staging's `src/snowstorm/test/v2` is exactly the test lane at c78719cb5a (2026-11-08) plus one line in
   `check_determinism.cmake`; c78719cb5a is an ancestor of a8fd475c21, so the lane's tree for that folder can replace
@@ -63,6 +66,10 @@ rules; port a core.
 ## Edits outside the lane's own files
 
 - `src/txmempool.cpp` (coinbase lane): item 1, three `nFlags == 3` skips in `Hold`, `EvictHeld`, `HeldConsistent`.
+- `src/txmempool.cpp`, `src/txmempool.h` (coinbase lane): item 2, new `ReplaceVariant` and `RelinkHeldChildren`, and
+  an optional `reuse_entry_id` last argument on `addUnchecked` (two lines changed inside it). The coinbase lane will
+  meet these when it rebases.
+- `src/test/CMakeLists.txt`: `snowstorm_host_order_tests.cpp` added to the Snowstorm test sources.
 
 ## Surprises
 
