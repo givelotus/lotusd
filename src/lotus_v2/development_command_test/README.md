@@ -44,8 +44,7 @@ as serialized, not display-reversed Bitcoin hashes.
   result_byte]`; assigned opcode bases must be positive.
 - `field_sizes`: array of `[opcode, [sizes...]]` entries, without duplicate
   opcodes; the execution engine validates allowed hints and bounds.
-- `monetary`: twelve values in MonetaryProfile order: boot shift, transaction knee
-  shift, EMA shift, EMA minimum, linear shift, quadratic shift, tail minimum,
+- `monetary`: eleven values in MonetaryProfile order: boot shift, EMA shift, EMA minimum, linear shift, quadratic shift, tail minimum,
   tail maximum, dust, minimum fee per kB, genesis tail, genesis work (32-byte little-endian hex).
 - `outer_costs`: hash base, hash byte, resolved byte, asset comparison.
 - `initial_monetary`: canonical 56-byte hex. `genesis`: full block hex.
