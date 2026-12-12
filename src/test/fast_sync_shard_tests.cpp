@@ -334,8 +334,9 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         UtxoRootsMessage rmsg{};
         BOOST_CHECK(!DecodeUtxoRootsMessage({0x01, 0x02}, rmsg, error));
         auto valid_roots_wire = EncodeUtxoRootsMessage(rmsg);
-        // Set invalid cardinality_tag = 3 on shard 0
-        valid_roots_wire[96] = 3;
+        // Set invalid cardinality_tag = 3 on shard 0, which follows the
+        // block id, the height and the monetary record.
+        valid_roots_wire[32 + 8 + lotus::v2::MONETARY_RECORD_BYTES] = 3;
         BOOST_CHECK(!DecodeUtxoRootsMessage(valid_roots_wire, rmsg, error));
 
         GetUtxoShardRequest sreq{};
