@@ -184,8 +184,12 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     }
     if (!context.indexed_fee) {
-        throw JSONRPCError(RPC_WALLET_ERROR,
-                           "the node cannot price the native fee");
+        // The development chain (regtest without the launch rules) has no
+        // indexed fee: one atom per byte, or its relay fee rate if higher.
+        const Amount relay =
+            wallet.chain().relayFeeRatePerKB().GetFee(wire.size());
+        return {std::max<uint64_t>(wire.size(), relay / SATOSHI),
+                std::nullopt};
     }
     RequiredFee required{0, std::nullopt};
     {

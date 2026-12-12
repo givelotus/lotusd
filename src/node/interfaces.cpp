@@ -805,24 +805,47 @@ namespace {
             return err == TransactionError::OK;
         }
         std::optional<Amount> relayFeeToPay(const CTransaction &tx) override {
+            // A chain interface without a node behind it prices nothing.
+            if (!m_node.chainman) {
+                return std::nullopt;
+            }
             LOCK(::cs_main);
             try {
-                return V2IndexedFeeToPay(tx, chainman().ActiveTip());
+                if (const std::optional<Amount> indexed =
+                        V2IndexedFeeToPay(tx, chainman().ActiveTip())) {
+                    return indexed;
+                }
             } catch (const std::runtime_error &) {
                 return std::nullopt;
             }
+            // The development chain (regtest without the launch rules) has
+            // no indexed fee: its mempool asks the relay fee rate per
+            // kilobyte and nothing else.
+            if (!m_node.mempool) {
+                return std::nullopt;
+            }
+            return m_node.mempool->m_opts.min_relay_feerate.GetFee(
+                tx.GetTotalSize());
         }
         CFeeRate relayFeeRatePerKB() override {
+            if (!m_node.chainman) {
+                return CFeeRate{Amount::zero()};
+            }
             LOCK(::cs_main);
             try {
                 // 1,000 bytes cost 2,000 units.
                 const auto fee = V2IndexedFeeToPay(
                     /*linear_cost=*/2000, /*token_outputs=*/0,
                     /*coins_removed=*/0, chainman().ActiveTip());
-                return CFeeRate{fee.value_or(Amount::zero())};
+                if (fee) {
+                    return CFeeRate{*fee};
+                }
             } catch (const std::runtime_error &) {
                 return CFeeRate{Amount::zero()};
             }
+            // The development chain's one rule, as in relayFeeToPay.
+            return m_node.mempool ? m_node.mempool->m_opts.min_relay_feerate
+                                  : CFeeRate{Amount::zero()};
         }
         CFeeRate relayDustFee() override {
             if (!m_node.mempool) {

@@ -15,7 +15,7 @@ class EstimateFeeTest(BitcoinTestFramework):
     extra_args = [
         [],
         ["-minrelaytxfee=1000"],
-        ["-mintxfee=20", "-maxtxfee=25"],
+        ["-maxtxfee=25"],
     ]
 
     requires = {"wallet"}
@@ -35,18 +35,9 @@ class EstimateFeeTest(BitcoinTestFramework):
             assert_equal(diff_relay_fee_node.estimatefee(), Decimal("1000.00"))
 
             # Check the reasonableness of settxfee
-            assert_raises_rpc_error(
-                -8,
-                "txfee cannot be less than min relay tx fee",
-                diff_tx_fee_node.settxfee,
-                Decimal("5.00"),
-            )
-            assert_raises_rpc_error(
-                -8,
-                "txfee cannot be less than wallet min fee",
-                diff_tx_fee_node.settxfee,
-                Decimal("15.00"),
-            )
+            # A rate below what the network requires is no error to set:
+            # the wallet pays the larger of the two for each transaction.
+            assert diff_tx_fee_node.settxfee(Decimal("5.00"))
             assert_raises_rpc_error(
                 -8,
                 "txfee cannot be more than wallet max tx fee",

@@ -33,6 +33,7 @@ class WalletSendVersion7Test(BitcoinTestFramework):
             [
                 # The values a public network has; the framework's regtest
                 # config selects the inherited ones.
+                "-regtestlaunchissuance",
                 "-coinbaseversion=7",
                 "-wallettxversion=7",
                 "-acceptnonstdtxn=0",

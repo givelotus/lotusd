@@ -751,7 +751,9 @@ BOOST_AUTO_TEST_CASE(WatchOnlyPubKeys) {
 
 class ListCoinsTestingSetup : public TestChain100Setup {
 public:
-    ListCoinsTestingSetup() {
+    explicit ListCoinsTestingSetup(
+        const std::vector<const char *> &extra_args = {})
+        : TestChain100Setup(ChainType::REGTEST, extra_args) {
         ChainstateManager &chainman = *Assert(m_node.chainman);
         CreateAndProcessBlock({},
                               GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
@@ -823,8 +825,12 @@ public:
 // and no other: IndexedRelayFee, the function the shared fee vectors pin
 // (indexed_fee_tests), over the transaction's cost, at the rate the node
 // publishes. The mempool takes the transaction as it stands.
+struct LaunchListCoinsTestingSetup : public ListCoinsTestingSetup {
+    LaunchListCoinsTestingSetup()
+        : ListCoinsTestingSetup({"-regtestlaunchissuance"}) {}
+};
 BOOST_FIXTURE_TEST_CASE(wallet_pays_the_indexed_relay_fee,
-                        ListCoinsTestingSetup) {
+                        LaunchListCoinsTestingSetup) {
     wallet->SetBroadcastTransactions(true);
     CCoinControl control;
     const auto created = CreateTransaction(
