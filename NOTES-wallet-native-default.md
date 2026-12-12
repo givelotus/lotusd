@@ -14,8 +14,17 @@ This file is working state for whoever continues; delete it before merging.
   the existing build of that commit.
 - Done: gap table below (code read plus probes on a testnet-parameter node and
   a regtest node of the base build).
-- In progress: nothing ported yet.
-- Next: port groups 1 to 5 below, one commit each, build, test.
+- In progress (2026-12-12): groups 1 to 4 are written in the worktree,
+  uncommitted, first build running in
+  `/Users/shammah/repos/lotusd-worktrees/wallet-native-default-build`
+  (`build1.log`). New tests `wallet_native_default.py` and
+  `wallet_native_key_backup.py` are written, not yet run.
+  `wallet_v2_native_receive.py` and one unit test in `wallet_tests.cpp`
+  asserted that native coins are not spendable; they now assert that they are,
+  as the lost series' tests did.
+- Next: build, run test_bitcoin and the functional tests named in the task,
+  split the worktree changes into the group commits, then convert the
+  inherited wallet tests (group 5).
 
 ## Answer to "it was already in"
 
