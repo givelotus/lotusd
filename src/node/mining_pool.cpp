@@ -367,7 +367,7 @@ void MiningPoolManager::SaveUnpaidLocked() const {
         TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
 }
 
-void MiningPoolManager::SyncUnpaid(ChainstateManager &chainman) {
+BlockHash MiningPoolManager::SyncUnpaid(ChainstateManager &chainman) {
     std::lock_guard<std::mutex> sync(m_unpaid_sync_mutex);
     std::vector<BlockHash> blocks;
     {
@@ -378,15 +378,14 @@ void MiningPoolManager::SyncUnpaid(ChainstateManager &chainman) {
             }
         }
     }
-    if (blocks.empty()) {
-        return;
-    }
     std::set<BlockHash> on_chain;
     int tip_height;
+    BlockHash tip;
     {
         LOCK(cs_main);
         const CChain &chain = chainman.ActiveChain();
         tip_height = chain.Height();
+        tip = chain.Tip() ? chain.Tip()->GetBlockHash() : BlockHash();
         for (const BlockHash &hash : blocks) {
             const CBlockIndex *index =
                 chainman.m_blockman.LookupBlockIndex(hash);
@@ -405,6 +404,7 @@ void MiningPoolManager::SyncUnpaid(ChainstateManager &chainman) {
         m_unpaid_dirty = true;
         SaveUnpaidLocked();
     }
+    return tip;
 }
 
 PoolUnpaidState MiningPoolManager::GetUnpaid() const {
@@ -555,10 +555,6 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const CChainParams &chainparams = config.GetChainParams();
     const Consensus::Params &consensusParams = chainparams.GetConsensus();
 
-    // The job's payments are worked out from the unpaid shares as the chain
-    // has them.
-    SyncUnpaid(chainman);
-
     ::node::SnapshotPublisher &publisher =
         node.snapshot_publisher ? *node.snapshot_publisher
                                 : ::node::GetGlobalSnapshotPublisher();
@@ -596,6 +592,13 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const int64_t curtime =
         std::max<int64_t>(tmpl.min_time, adjustedTime);
     const uint32_t nBits = tmpl.nBits;
+
+    // The job's payments are worked out from the unpaid shares as the chain
+    // has them at the block the job builds on. A block that arrived since
+    // the template was taken makes the job one for a chain that has moved.
+    if (SyncUnpaid(chainman) != tmpl.prev_block_hash) {
+        throw std::runtime_error("Mining template snapshot unavailable");
+    }
 
     std::lock_guard<std::mutex> lock(m_mutex);
     const CTxOut fallback = GetFallbackPayoutLocked();

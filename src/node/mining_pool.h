@@ -187,8 +187,9 @@ public:
      * Bring the unpaid shares in line with the active chain
      * (ReconcilePoolUnpaid). Jobs, found blocks and the statistics RPCs
      * call it; shares are taken and put back nowhere else.
+     * @return the tip of the chain they were brought in line with
      */
-    void SyncUnpaid(ChainstateManager &chainman);
+    BlockHash SyncUnpaid(ChainstateManager &chainman);
 
     /** A copy of the unpaid shares and the pool's recent blocks. */
     PoolUnpaidState GetUnpaid() const;
