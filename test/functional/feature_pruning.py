@@ -10,9 +10,13 @@ This test takes 30 mins or more (up to 2 hours)
 
 import os
 
-from test_framework.blocktools import MIN_BLOCKS_TO_KEEP, create_block, create_coinbase
+from test_framework.blocktools import (
+    MIN_BLOCKS_TO_KEEP,
+    create_block,
+    create_coinbase,
+    large_block_fillers,
+)
 from test_framework.messages import ToHex
-from test_framework.script import OP_NOP, OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -31,9 +35,9 @@ TIMESTAMP_WINDOW = 2 * 60 * 60
 # https://github.com/bitcoin/bitcoin/pull/24839/commits/b167e536d0f5ae4c86d0c3da4a63337f9f0448ba#diff-e20e1f68486e5c096fdc11bca1cda063aacef524411f011d9c3497eb650c5eaf
 # need to be included
 def mine_large_blocks(node, n):
-    # Make a large scriptPubKey for the coinbase transaction. This is OP_RETURN
-    # followed by 950k of OP_NOP. This would be non-standard in a non-coinbase
-    # transaction but is consensus valid.
+    # Each block holds one transaction with a large output script: OP_RETURN
+    # followed by 950k of OP_NOP. This is non-standard but consensus valid.
+    # A coinbase cannot carry it: a coinbase is at most 10,000 bytes.
 
     # Set the nTime if this is the first time this function has been called.
     # A static variable ensures that time is monotonicly increasing and is therefore
@@ -42,18 +46,18 @@ def mine_large_blocks(node, n):
         mine_large_blocks.nTime = 0
 
     # Get the block parameters for the first block
-    big_script = CScript([OP_RETURN] + [OP_NOP] * 950000)
     best_block = node.getblock(node.getbestblockhash())
     height = int(best_block["height"]) + 1
     mine_large_blocks.nTime = max(mine_large_blocks.nTime, int(best_block["time"])) + 1
     previousblockhash = int(best_block["hash"], 16)
 
-    for _ in range(n):
+    for filler in large_block_fillers(node, n):
         block = create_block(
             hashprev=previousblockhash,
             ntime=mine_large_blocks.nTime,
-            coinbase=create_coinbase(height, script_pubkey=big_script),
+            coinbase=create_coinbase(height),
             version=best_block["version"],
+            txlist=[filler],
         )
         block.solve()
 
