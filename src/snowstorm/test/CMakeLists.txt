@@ -6,7 +6,7 @@ include(TestSuite)
 create_test_suite(snowstorm)
 add_dependencies(check check-snowstorm)
 
-set(SNOWSTORM_SPEC_ROOT "" CACHE PATH "Parent repository containing docs/lotus-v2/snowstorm.md")
+set(SNOWSTORM_SPEC_ROOT "" CACHE PATH "Parent repository containing docs/lotus/snowstorm-core.md")
 if(NOT SNOWSTORM_SPEC_ROOT)
     execute_process(COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --show-superproject-working-tree
         OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -18,8 +18,8 @@ if(NOT SNOWSTORM_SPEC_ROOT)
     endif()
 endif()
 get_filename_component(SNOWSTORM_SPEC_ROOT "${SNOWSTORM_SPEC_ROOT}" REALPATH)
-if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus-v2/snowstorm.md")
-    message(STATUS "Skipping Snowstorm contract tests: docs/lotus-v2/snowstorm.md not found (set SNOWSTORM_SPEC_ROOT to enable)")
+if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus/snowstorm-core.md")
+    message(STATUS "Skipping Snowstorm contract tests: docs/lotus/snowstorm-core.md not found (set SNOWSTORM_SPEC_ROOT to enable)")
     return()
 endif()
 
