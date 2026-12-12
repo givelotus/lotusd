@@ -11,7 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from test_framework.authproxy import JSONRPCException
 from test_framework.util import assert_equal
 
-#: The core polls this many peers a round, and needs that many outbound ones.
+#: The core polls this many peers a round unless -snowstormsamplesize says
+#: otherwise, and needs that many outbound ones.
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
@@ -134,13 +135,14 @@ class SnowstormMesh:
             for i in indices), timeout=timeout)
         return tip
 
-    def turn_snowstorm_on(self, indices=None, *, miner=None, timeout=120):
-        """Once each node has its outbound peers, mine the tip that turns Snowstorm on
+    def turn_snowstorm_on(self, indices=None, *, miner=None, timeout=120,
+                          count=SAMPLE_SIZE):
+        """Once each node has its `count` outbound peers, mine the tip that turns Snowstorm on
 
         Returns that tip.
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
-        self.wait_for_pollable(indices, timeout=timeout)
+        self.wait_for_pollable(indices, count, timeout=timeout)
         miner = self.nodes[indices[0] if miner is None else miner]
         tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: all(
