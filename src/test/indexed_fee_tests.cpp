@@ -305,6 +305,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     // A hundred keyhash coins into one cost 61,922 units: 916,446 atoms
     // undiscounted, a quarter of which is 229,112. The 99 coins removed are
     // worth more than the other three quarters.
+    BOOST_CHECK(IndexedFloorFee(61922, 14800) == 229112);
     BOOST_CHECK(IndexedRelayFee(61922, 14800, 0, 68, 10000) ==
                 916446 - 680000);
     BOOST_CHECK(IndexedRelayFee(61922, 14800, 0, 69, 10000) == 229112);
@@ -386,6 +387,8 @@ BOOST_AUTO_TEST_CASE(shared_fee_rule_vectors) {
             Integer(row["dust_limit_atoms"]).convert_to<uint64_t>();
         BOOST_CHECK(TokenOutputBurn(dust, tokens) ==
                     Integer(row["token_burn_atoms"]));
+        BOOST_CHECK(IndexedFloorFee(cost, rate) ==
+                    Integer(row["floor_fee_atoms"]));
         BOOST_CHECK_MESSAGE(
             IndexedRelayFee(cost, rate, TokenOutputBurn(dust, tokens),
                             removed, dust) == Integer(row["fee_atoms"]),
@@ -740,6 +743,7 @@ BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     const CBlockIndex *tip = Active().m_chain.Tip();
     const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
     const int64_t dust = int64_t(GetV2IndexedFeeRate(tip)->dust_limit_atoms);
+    BOOST_CHECK_EQUAL(CoinsRemoved(*draft), 0U);
     const Amount fee = *V2IndexedRelayFee(*draft, tip);
     BOOST_CHECK_EQUAL(fee / SATOSHI, int64_t((cost * rate + 999) / 1000));
     BOOST_CHECK(V2IndexedRelayFee(*linear, 0, 0, tip) == fee);
@@ -803,6 +807,7 @@ BOOST_AUTO_TEST_CASE(coins_removed_are_spends_beyond_new_coins) {
     for (const auto &[tx, removed] :
          {std::pair{&owner, 0}, {&expired, 0}, {&split, 0}, {&both, 1},
           {&burned, 1}, {&sweep, 99}}) {
+        BOOST_CHECK_EQUAL(CoinsRemoved(*tx), size_t(removed));
         const uint64_t linear = *Assert(V2TransactionLinearCost(*tx));
         BOOST_CHECK(*V2IndexedRelayFee(*tx, tip) ==
                     *V2IndexedRelayFee(linear, 0, removed, tip));
