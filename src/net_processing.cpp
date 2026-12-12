@@ -3429,7 +3429,7 @@ PeerManagerImpl::PeerManagerImpl(CConnman &connman, AddrMan &addrman,
                                  Options opts)
     : m_tx_admission_retained_budget{opts.tx_admission_retained_bytes},
       m_rng{opts.deterministic_rng},
-      m_fee_filter_rounder{CFeeRate{DEFAULT_MIN_RELAY_TX_FEE_PER_KB}, m_rng},
+      m_fee_filter_rounder{CFeeRate{FEE_FILTER_SCALE_MIN_PER_KB}, m_rng},
       m_chainparams(chainman.GetParams()), m_connman(connman),
       m_addrman(addrman), m_banman(banman), m_chainman(chainman),
       m_mempool(pool), m_avalanche(avalanche),
@@ -11183,9 +11183,6 @@ void PeerManagerImpl::MaybeSendFeefilter(
     }
     if (current_time > peer.m_next_send_feefilter) {
         Amount filterToSend = m_fee_filter_rounder.round(currentFilter);
-        // We always have a fee filter of at least the min relay fee
-        filterToSend = std::max(
-            filterToSend, m_mempool.m_opts.min_relay_feerate.GetFeePerK());
         if (filterToSend != peer.m_fee_filter_sent) {
             MakeAndPushMessage(pto, NetMsgType::FEEFILTER, filterToSend);
             peer.m_fee_filter_sent = filterToSend;
