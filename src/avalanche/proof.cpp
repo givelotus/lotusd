@@ -124,6 +124,9 @@ static bool IsStandardPayoutScript(const CScript &scriptPubKey) {
     }
     // Only regtest, whose inherited tests mine legacy coinbases, also takes
     // the inherited standard scripts.
+    // INHERITED-FORMAT-ONLY: a stake proof payout accepts the inherited
+    // standard scripts where allowLegacyTransactions is set. It accepts native
+    // payout scripts only.
     if (!Params().GetConsensus().allowLegacyTransactions) {
         return false;
     }
