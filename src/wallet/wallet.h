@@ -712,13 +712,17 @@ public:
      * Should be called after CreateTransaction. The broadcast flag can be set
      * to false if you want to abort broadcasting the transaction.
      *
+     * When the transaction is to be broadcast it is offered to the mempool
+     * first. If the mempool refuses it, nothing is recorded in the wallet and
+     * the refusal is returned.
+     *
      * @param[in] tx The transaction to be broadcast.
      * @param[in] mapValue key-values to be set on the transaction.
      * @param[in] orderForm BIP 70 / BIP 21 order form details to be set on the
      * transaction.
      * @param[in] broadcast Whether to broadcast this transaction.
      */
-    void CommitTransaction(
+    [[nodiscard]] util::Result<void> CommitTransaction(
         CTransactionRef tx, mapValue_t mapValue,
         std::vector<std::pair<std::string, std::string>> orderForm,
         bool broadcast = true);

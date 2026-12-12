@@ -326,8 +326,12 @@ UniValue SendMoney(CWallet *const pwallet, const CCoinControl &coin_control,
                            util::ErrorString(res).original);
     }
     const CTransactionRef &tx = res->tx;
-    pwallet->CommitTransaction(tx, std::move(map_value), /*orderForm=*/{},
-                               broadcast);
+    const auto committed = pwallet->CommitTransaction(
+        tx, std::move(map_value), /*orderForm=*/{}, broadcast);
+    if (!committed) {
+        throw JSONRPCError(RPC_TRANSACTION_REJECTED,
+                           util::ErrorString(committed).original);
+    }
     return tx->GetId().GetHex();
 }
 
@@ -4547,10 +4551,17 @@ static RPCHelpMan send() {
                 std::string err_string;
                 std::string hex = EncodeHexTx(CTransaction(mtx));
                 CTransactionRef tx(MakeTransactionRef(std::move(mtx)));
-                result.pushKV("txid", tx->GetId().GetHex());
                 if (add_to_wallet && !psbt_opt_in) {
-                    pwallet->CommitTransaction(tx, {}, {} /* orderForm */);
+                    const auto committed =
+                        pwallet->CommitTransaction(tx, {}, {} /* orderForm */);
+                    if (!committed) {
+                        throw JSONRPCError(
+                            RPC_TRANSACTION_REJECTED,
+                            util::ErrorString(committed).original);
+                    }
+                    result.pushKV("txid", tx->GetId().GetHex());
                 } else {
+                    result.pushKV("txid", tx->GetId().GetHex());
                     result.pushKV("hex", hex);
                 }
             }
