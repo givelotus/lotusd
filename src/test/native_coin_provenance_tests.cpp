@@ -6,7 +6,6 @@
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/disk_state.h>
 #include <lotus_v2/fast_sync.h>
-#include <lotus_v2/block.h>
 #include <test/util/setup_common.h>
 #include <txdb.h>
 #include <undo.h>
@@ -94,20 +93,8 @@ BOOST_AUTO_TEST_CASE(authenticated_coin_preserves_fee_backed_lifetime) {
     BOOST_CHECK_EQUAL(decoded_undo.prior_spent_coins[0].expiration_height, paid.expiration_height);
     wire.push_back(0); // Nothing follows the spent coins.
     BOOST_CHECK(!DecodeBlockUndoMessage(wire, decoded_undo, error));
-    DevelopmentUtxoView snapshot_view;
-    snapshot_view.emplace(different_expiry.outpoint, different_expiry);
-    MonetaryState monetary{};
-    monetary.tail_subsidy = 94;
-    monetary.prev_work[0] = 2;
-    monetary.ema_block_cost = 4000;
-    BOOST_REQUIRE(WriteInMemorySnapshot(snapshot_view, monetary, wire, error));
-    DevelopmentUtxoView loaded_view;
-    IncrementalUtxoSet loaded_utxo;
-    BOOST_REQUIRE_MESSAGE(LoadInMemorySnapshot(wire, loaded_view, loaded_utxo, monetary, error), error);
-    BOOST_CHECK_EQUAL(loaded_view.at(paid.outpoint).fee_per_output, paid.fee_per_output);
-    BOOST_CHECK_EQUAL(loaded_view.at(paid.outpoint).expiration_height, different_expiry.expiration_height);
 
-    // The third parser is the durable store: verify after closing/reopening.
+    // The other parser is the durable store: verify after closing/reopening.
     const auto directory = (m_path_root / "paid-coin-store").string();
     DiskStateOptions options;
     DiskStateMetadata initial;

@@ -15,7 +15,6 @@
 #include <script/script.h>
 #include <txmempool.h>
 #include <lotus_v2/block_cost.h>
-#include <lotus_v2/block_transition.h>
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/transaction.h>
@@ -38,17 +37,6 @@
 using namespace lotus::v2;
 
 namespace {
-std::string ProfileDigestHex(MonetaryNetwork network) {
-    const MonetaryProfile &monetary = MonetaryProfileFor(network);
-    const OrdinaryCandidateProfile ordinary{
-        DefaultTxProfile,     NodeV2VmProfile(),
-        NodeV2VmCost(),       0,
-        0,                    COINBASE_MATURITY,
-        monetary.dust_limit,  std::numeric_limits<VmCostUnits>::max()};
-    const lotus::v2::Hash digest = BlockValidationProfileDigest(
-        HeaderChainProfile{}, ordinary, monetary, BlockCostProfile{1, 1, 1, 1});
-    return HexStr(digest);
-}
 MonetaryNetwork NetworkNamed(const std::string &name) {
     if (name == "mainnet") return MonetaryNetwork::Mainnet;
     if (name == "testnet") return MonetaryNetwork::Testnet;
@@ -96,16 +84,8 @@ MonetaryInteger RentPerBlock(const MonetaryProfile &profile,
 
 BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 
-// The index reads only fields the profile already had, so the validation
-// profile digests of the public networks are unchanged.
-BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
-    BOOST_CHECK_EQUAL(
-        ProfileDigestHex(MonetaryNetwork::Testnet),
-        "60dd53d5556819037a1382f8d6bdd30dd49f5a9edd1b8d104d96b49c1323843b");
-    BOOST_CHECK_EQUAL(
-        ProfileDigestHex(MonetaryNetwork::Mainnet),
-        "afab38378909fcd7fcea8f6746e7a6723db011a150f78a90b8cb4f4e3ffb0091");
-    // The issuance anchors the digest binds are the ones it always bound.
+// The issuance anchors of the public networks are the ones they always had.
+BOOST_AUTO_TEST_CASE(profile_anchors_unchanged) {
     const auto work = [](MonetaryNetwork network) {
         const lotus::v2::Hash &bytes =
             MonetaryProfileFor(network).genesis_work;

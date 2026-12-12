@@ -162,32 +162,6 @@ add_custom_target(check-lotus-v2-incremental-utxo
     DEPENDS test_lotus_v2_incremental_utxo
 )
 
-add_library(lotus_v2_block_template STATIC block_template.cpp)
-target_link_libraries(lotus_v2_block_template PUBLIC lotus_v2_header)
-add_executable(test_lotus_v2_block_template test_block_template.cpp)
-target_link_libraries(test_lotus_v2_block_template lotus_v2_block_template)
-add_custom_target(check-lotus-v2-block-template
-    COMMAND $<TARGET_FILE:test_lotus_v2_block_template>
-    DEPENDS test_lotus_v2_block_template
-)
-
-# Development-chain genesis fixture. Not linked from lotusd.
-if(NOT TARGET Boost::headers)
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
-        cmake_policy(SET CMP0167 OLD)
-    endif()
-    find_package(Boost 1.64 REQUIRED)
-endif()
-
-add_executable(test_lotus_v2_dev_genesis
-    test_dev_genesis.cpp dev_genesis.cpp monetary.cpp transaction.cpp)
-target_link_libraries(test_lotus_v2_dev_genesis
-    PRIVATE lotus_v2_sparse_state Boost::headers)
-add_custom_target(check-lotus-v2-dev-genesis
-    COMMAND $<TARGET_FILE:test_lotus_v2_dev_genesis>
-    DEPENDS test_lotus_v2_dev_genesis
-)
-
 # Complete development validation boundary, available to the daemon integration.
 # Linking/building this target alone does not enable a chain or network profile.
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -196,15 +170,15 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
     ordinary_validation.cpp
-    monetary.cpp block.cpp block_wire.cpp block_cost.cpp header_context.cpp
-    asert_candidate.cpp block_transition.cpp
-    chronik_explorer.cpp disk_state.cpp candidate_store.cpp
-    disk_block.cpp chain_index.cpp
+    monetary.cpp block_wire.cpp block_cost.cpp
+    asert_candidate.cpp
+    chronik_explorer.cpp disk_state.cpp
+    chain_index.cpp
     fast_sync.cpp)
 target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
 target_link_libraries(lotus_v2_validation PUBLIC
-    lotus_v2_block_template lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto)
+    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto)
 
 # Wallet interchange only: no transaction or block consensus changes.
 add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)
@@ -220,20 +194,12 @@ add_test(NAME lotus_v2_psbt_vectors
         ${CMAKE_CURRENT_SOURCE_DIR}/psbt_test/check_vectors.py
         $<TARGET_FILE:test_lotus_v2_psbt>)
 
-# Compare the disk path against the retained in-memory connector oracle using
-# the same dependencies selected by the full daemon build.
-add_executable(test_lotus_v2_disk_block
-    test_block_complete.cpp)
-target_compile_definitions(test_lotus_v2_disk_block PRIVATE LOTUS_V2_TEST_DISK=1)
-target_link_libraries(test_lotus_v2_disk_block PRIVATE
-    lotus_v2_validation)
 add_executable(test_lotus_v2_disk_state test_disk_state.cpp)
 target_link_libraries(test_lotus_v2_disk_state PRIVATE
     lotus_v2_validation lotus_v2_incremental_utxo)
 add_custom_target(check-lotus-v2-disk
-    COMMAND $<TARGET_FILE:test_lotus_v2_disk_block>
     COMMAND $<TARGET_FILE:test_lotus_v2_disk_state>
-    DEPENDS test_lotus_v2_disk_block test_lotus_v2_disk_state)
+    DEPENDS test_lotus_v2_disk_state)
 
 # Bounded header queries and atomic active-index storage; no fork activation.
 add_executable(test_lotus_v2_chain_index test_chain_index.cpp)
@@ -259,21 +225,6 @@ add_custom_target(check-lotus-v2-candidate-store
 # main build and registered as CTest targets.
 add_executable(test_lotus_v2_asert_candidate test_asert_candidate.cpp)
 target_link_libraries(test_lotus_v2_asert_candidate PRIVATE lotus_v2_validation)
-
-add_executable(test_lotus_v2_block test_block.cpp)
-target_link_libraries(test_lotus_v2_block PRIVATE lotus_v2_validation)
-
-add_executable(test_lotus_v2_block_checksig test_block_checksig.cpp)
-target_link_libraries(test_lotus_v2_block_checksig PRIVATE lotus_v2_validation)
-
-add_executable(test_lotus_v2_block_dev_coinbase test_block_dev_coinbase.cpp dev_genesis.cpp)
-target_link_libraries(test_lotus_v2_block_dev_coinbase PRIVATE lotus_v2_validation)
-
-add_executable(test_lotus_v2_block_script_rollback test_block_script_rollback.cpp)
-target_link_libraries(test_lotus_v2_block_script_rollback PRIVATE lotus_v2_validation)
-
-add_executable(test_lotus_v2_header_context test_header_context.cpp)
-target_link_libraries(test_lotus_v2_header_context PRIVATE lotus_v2_validation)
 
 add_executable(test_lotus_v2_monetary test_monetary.cpp)
 target_link_libraries(test_lotus_v2_monetary PRIVATE lotus_v2_validation)
@@ -314,19 +265,11 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_commitment
     test_lotus_v2_sparse_state
     test_lotus_v2_incremental_utxo
-    test_lotus_v2_block_template
-    test_lotus_v2_dev_genesis
-    test_lotus_v2_disk_block
     test_lotus_v2_disk_state
     test_lotus_v2_chain_index
     test_lotus_v2_reorg_storage
     test_lotus_v2_candidate_store
     test_lotus_v2_asert_candidate
-    test_lotus_v2_block
-    test_lotus_v2_block_checksig
-    test_lotus_v2_block_dev_coinbase
-    test_lotus_v2_block_script_rollback
-    test_lotus_v2_header_context
     test_lotus_v2_monetary
     test_lotus_v2_ordinary_validation
     test_lotus_v2_output

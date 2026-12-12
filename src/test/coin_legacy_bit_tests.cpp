@@ -250,49 +250,4 @@ BOOST_AUTO_TEST_CASE(legacy_coin_wire_is_canonical) {
     BOOST_CHECK(!lotus::v2::DecodeCoinOutput(bad, out, error));
 }
 
-BOOST_AUTO_TEST_CASE(resolved_legacy_coin_cost_uses_coin_wire) {
-    const auto tx = V7Tx().ToV2Transaction();
-    lotus::v2::Coin resolved;
-    resolved.outpoint = {tx.inputs[0].prev_txid, tx.inputs[0].prev_index};
-    resolved.output = LegacyTx().vout[0].ToV2Output();
-    BOOST_REQUIRE(resolved.output.legacy_script.has_value());
-    resolved.creation_height = 7;
-    resolved.creation_parent_mtp = 10;
-    std::vector<uint8_t> wire;
-    std::string error;
-    BOOST_REQUIRE(lotus::v2::EncodeTransaction(
-        tx, lotus::v2::DefaultTxProfile, wire, error));
-
-    // Compare positive schedules differing only in resolution-byte charge. The
-    // legacy P2PKH Coin is independently 36-byte outpoint + 1-byte frame
-    // length + (discriminator + LE8 value + CS(script) + 25-byte script)
-    // + 34-byte versioned provenance = 106 bytes.
-    const lotus::v2::BlockCostProfile cost{1, 1, 1, 1};
-    const lotus::v2::BlockCostProfile doubled_resolution{1, 1, 2, 1};
-    const auto legacy = lotus::v2::AuthenticatedTransactionCostsResolved(
-        tx, lotus::v2::DefaultTxProfile, {resolved}, 8, 11, 0, cost);
-    const auto legacy_doubled = lotus::v2::AuthenticatedTransactionCostsResolved(
-        tx, lotus::v2::DefaultTxProfile, {resolved}, 8, 11, 0,
-        doubled_resolution);
-    BOOST_CHECK_EQUAL(legacy_doubled.account_linear - legacy.account_linear, 106);
-    BOOST_CHECK_EQUAL(legacy_doubled.enforce_linear - legacy.enforce_linear, 106);
-    const uint64_t wire_bytes = wire.size();
-    const auto cached = lotus::v2::AuthenticatedTransactionCostsResolved(
-        tx, lotus::v2::DefaultTxProfile, {resolved}, 8, 11, 0, cost,
-        &wire_bytes);
-    BOOST_CHECK_EQUAL(cached.account_linear, legacy.account_linear);
-    BOOST_CHECK_EQUAL(cached.enforce_linear, legacy.enforce_linear);
-
-    // A native OP_TRUE Coin has a 45-byte output, so its corresponding
-    // resolution charge is 36 + 1 + 45 + 34 = 116 bytes.
-    resolved.output = OpTrueOutput(1000 * SATOSHI).ToV2Output();
-    const auto native = lotus::v2::AuthenticatedTransactionCostsResolved(
-        tx, lotus::v2::DefaultTxProfile, {resolved}, 8, 11, 0, cost);
-    const auto native_doubled = lotus::v2::AuthenticatedTransactionCostsResolved(
-        tx, lotus::v2::DefaultTxProfile, {resolved}, 8, 11, 0,
-        doubled_resolution);
-    BOOST_CHECK_EQUAL(native_doubled.account_linear - native.account_linear, 116);
-    BOOST_CHECK_EQUAL(native_doubled.enforce_linear - native.enforce_linear, 116);
-}
-
 BOOST_AUTO_TEST_SUITE_END()
