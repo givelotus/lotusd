@@ -4,7 +4,6 @@
 
 #include <node/snowstorm.h>
 #include <node/context.h>
-#include <lotus_v2/fee_hysteresis.h>
 
 #include <addrman.h>
 #include <avalanche/processor.h>

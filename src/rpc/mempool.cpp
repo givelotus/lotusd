@@ -11,7 +11,6 @@
 #include <core_io.h>
 #include <httpserver.h>
 #include <lotus_v2/node_profile.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <net.h>
 #include <net/v2_protocol_handler.h>
@@ -1894,8 +1893,7 @@ static RPCHelpMan getfeerateinfo() {
     return RPCHelpMan{
         "getfeerateinfo",
         "Returns the relay fee rate this node asks of every transaction, "
-        "however it is submitted, and the node's adaptive block size "
-        "state.\n",
+        "however it is submitted.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ,
@@ -1980,20 +1978,7 @@ static RPCHelpMan getfeerateinfo() {
                     HelpExampleRpc("getfeerateinfo", "")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const lotus::v2::FeeRateInfo info =
-                lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(
-                    now_ms);
             UniValue ret(UniValue::VOBJ);
-            ret.pushKV("adaptive_history_available", info.adaptive_history_available);
-            ret.pushKV("ema_block_size_bytes", info.ema_block_size_bytes);
-            ret.pushKV("adaptive_target_block_size",
-                       info.adaptive_target_block_size);
-            ret.pushKV("adaptive_max_block_size", info.adaptive_max_block_size);
-            ret.pushKV("adaptive_max_generated_block_size",
-                       info.adaptive_max_generated_block_size);
-            ret.pushKV("mempool_backlog_bytes", info.mempool_backlog_bytes);
             // The one fee rule: the rate every submission path is held to.
             const ChainstateManager &chainman =
                 EnsureAnyChainman(request.context);
