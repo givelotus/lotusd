@@ -92,8 +92,14 @@ BOOST_AUTO_TEST_CASE(child_of_reloaded_parent_is_persisted_on_eviction) {
     parent.nHeight = 1;
     parent.nNonce = 0x5501;
     // A child's history root commits its parent's, so the parent needs a real
-    // place in a chain: here, directly on an unrecorded genesis.
+    // place in a chain: here, directly on a genesis whose state is recorded,
+    // because the parent's history leaf carries the work of the genesis bits.
     const BlockHash genesis_hash{uint256::ONE};
+    CBlock genesis;
+    genesis.nBits = 0x207fffff;
+    genesis.hashStateRoot =
+        ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
+    RecordV2BlockState(genesis, genesis_hash, BlockHash(), 0, 0);
     parent.hashPrevBlock = genesis_hash;
     parent.hashStateRoot = ComputeV2BlockStateRoot(parent, genesis_hash, 1, 0, false);
     const auto parent_hash = parent.GetHash();
@@ -150,12 +156,12 @@ BOOST_AUTO_TEST_CASE(failed_import_is_not_published_and_can_retry) {
     lotus::v2::MonetaryState monetary;
     std::shared_ptr<const lotus::v2::SmtNode> root;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(BlockHash{}, root, monetary));
-    BOOST_CHECK(!AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true); }));
+    BOOST_CHECK(!AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true); }));
     BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
     BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 777);
     std::filesystem::remove(dir);
     std::filesystem::create_directory(dir);
-    BOOST_REQUIRE(AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true); }));
+    BOOST_REQUIRE(AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true); }));
     BOOST_CHECK(std::filesystem::exists(dir / (hash.GetHex() + ".bin")));
     SetV2StatePersistDir("");
     SetV2StatePersistDir(dir.string());
