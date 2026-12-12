@@ -47,7 +47,20 @@ ApplyArgsManOptions(const ArgsManager &argsman, const CChainParams &chainparams,
         mempool_opts.expiry = std::chrono::hours{*hours};
     }
 
-    if (argsman.IsArgSet("-minrelaytxfee")) {
+    // A network whose relay fee follows the subsidy index has one fee rule,
+    // the indexed relay fee (V2IndexedRelayFee). The fee rate per kilobyte
+    // is the rule of the development chain only, so everywhere else it is
+    // zero and cannot be set.
+    if (lotus::v2::UsesSubsidyIndex(lotus::v2::MonetaryProfileFor(
+            chainparams.GetMonetaryNetwork()))) {
+        if (argsman.IsArgSet("-minrelaytxfee")) {
+            return Untranslated(
+                "-minrelaytxfee applies only to the development chain "
+                "(regtest without the launch rules). On this network the "
+                "relay fee is the indexed fee, which getfeerateinfo reports.");
+        }
+        mempool_opts.min_relay_feerate = CFeeRate(Amount::zero());
+    } else if (argsman.IsArgSet("-minrelaytxfee")) {
         Amount n = Amount::zero();
         auto parsed = ParseMoney(argsman.GetArg("-minrelaytxfee", ""), n);
         if (!parsed || n == Amount::zero()) {
