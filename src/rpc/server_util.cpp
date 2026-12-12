@@ -8,6 +8,7 @@
 #include <common/args.h>
 #include <net_processing.h>
 #include <node/context.h>
+#include <node/kernel_notifications.h>
 #include <rpc/protocol.h>
 #include <rpc/request.h>
 #include <txmempool.h>
@@ -84,4 +85,13 @@ avalanche::Processor &EnsureAvalanche(const NodeContext &node) {
                            "Error: Avalanche processor missing or disabled");
     }
     return *node.avalanche;
+}
+
+void StopOnTreeStoreFailure(const std::any &context,
+                            const lotus::v2::UtxoTreeStoreError &failure) {
+    // A request of a wallet carries no node context.
+    if (auto *const node = util::AnyPtr<NodeContext>(context);
+        node && node->notifications) {
+        StopOnTreeStoreFailure(*node->notifications, failure);
+    }
 }
