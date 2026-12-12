@@ -13,8 +13,10 @@ from test_framework.util import assert_equal, uint256_hex
 from test_framework.wallet import MiniWallet
 
 QUORUM_NODE_COUNT = 16
-# Keep in sync with chronik-http MAX_REQUEST_BODY_SIZE (2 * MAX_TX_SIZE).
-MAX_REQUEST_BODY_SIZE = 2_000_000
+# Keep in sync with chronik-http: MAX_RELAY_TX_SIZE is the largest transaction
+# peers relay (one peer message), and a body may be that plus an envelope.
+MAX_RELAY_TX_SIZE = 2 * 1024 * 1024
+MAX_REQUEST_BODY_SIZE = MAX_RELAY_TX_SIZE + 64
 
 
 class ChronikBroadcastTx(BitcoinTestFramework):
@@ -50,6 +52,11 @@ class ChronikBroadcastTx(BitcoinTestFramework):
         assert_equal(
             chronik.broadcast_tx(bytes(MAX_REQUEST_BODY_SIZE + 1)).err(413).msg,
             f"413: Request body exceeds maximum size of {MAX_REQUEST_BODY_SIZE} bytes",
+        )
+        # A body that carries the largest transaction peers relay is not
+        # refused for its size: it is read, and refused as a transaction.
+        assert not chronik.broadcast_tx(bytes(MAX_RELAY_TX_SIZE)).err(400).msg.startswith(
+            "413"
         )
 
         now = int(time.time())
