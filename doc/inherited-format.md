@@ -27,6 +27,9 @@ The calls that already work with version 7 are `sendtoaddress` and `sendmany`
 `decodepsbt`, `combinepsbt`, `finalizepsbt`, `utxoupdatepsbt` and
 `converttopsbt` (each on a native PSBT or a version 7 template),
 `decoderawtransaction`, `getrawtransaction` and `sendrawtransaction`.
+`createmultisig` and `addmultisigaddress` make a native multisig address
+(the only kind outside regtest), and `walletcreatefundednativepsbt` spends its
+coins when given the address as `from`.
 
 ## Marked sites
 
@@ -37,8 +40,7 @@ The calls that already work with version 7 are `sendtoaddress` and `sendmany`
 | `src/wallet/rpcwallet.cpp` | RPC walletcreatefundedpsbt builds and funds a PSBT of an inherited-format transaction. | walletcreatefundednativepsbt is the version 7 call; this one needs to become it or be removed. |
 | `src/wallet/rpcwallet.cpp` | RPC createwallettransaction builds an inherited-format payment without broadcasting it. | It needs to build through FundNativePayment and sign, without the commit. |
 | `src/wallet/rpcwallet.cpp` | RPC signrawtransactionwithwallet signs inherited-format inputs with the inherited signer. | A version 7 transaction is signed through a native PSBT (walletprocesspsbt); this call needs to do that or refuse version 7 clearly. |
-| `src/wallet/rpcwallet.cpp` | RPC addmultisigaddress makes an inherited pay-to-script-hash multisig address, which only an inherited-format transaction can pay. | It needs a native multisig policy and address. |
-| `src/wallet/rpcwallet.cpp` | Getnewaddress hands out inherited-form addresses on regtest, by default there. | With the inherited format gone the address_type argument and this branch go, and every address is native. |
+| `src/rpc/util.cpp` | IsNativeAddressType, behind the address_type argument of getnewaddress, createmultisig and addmultisigaddress: an address of the inherited form can be asked for on regtest, and is the default there. | With the inherited format gone every address_type argument and inherited branch goes, and every address is native. |
 | `src/wallet/rpcwallet.cpp` | The switch that sends sendtoaddress and sendmany to the inherited builder when -wallettxversion=2. | When the inherited tests are converted this switch, the setting and the inherited branch of both RPCs are deleted. |
 | `src/rpc/rawtransaction.cpp` | RPC createrawtransaction builds an unsigned inherited-format (version 2) transaction. | It needs to build version 7 with native outputs, or leave building to the native PSBT calls. |
 | `src/rpc/rawtransaction.cpp` | RPC combinerawtransaction merges inherited scriptSig signatures of partially signed inherited-format transactions. | Version 7 signatures are combined as native PSBTs (combinepsbt); this call needs to refuse version 7 clearly or be removed. |
@@ -47,7 +49,6 @@ The calls that already work with version 7 are `sendtoaddress` and `sendmany`
 | `src/rpc/rawtransaction.cpp` | RPC joinpsbts joins inherited-format PSBTs and has no native PSBT branch. | It needs a native PSBT branch or removal. |
 | `src/rpc/rawtransaction.cpp` | RPC analyzepsbt analyses inherited-format PSBTs and has no native PSBT branch. | It needs a native PSBT branch or removal. |
 | `src/rpc/rawtransaction_util.cpp` | ConstructTransaction, behind createrawtransaction, createpsbt, send and walletcreatefundedpsbt, builds a transaction of the default version, 2, with inherited scripts. | It needs to build version 7 inputs and native outputs. |
-| `src/rpc/misc.cpp` | RPC createmultisig makes an inherited pay-to-script-hash multisig address and redeem script. | It needs a native multisig policy and address. |
 | `src/rpc/mining.cpp` | The coinbase_version field of the generate RPCs accepts 1 and 2 on regtest. | With the inherited format gone the field is deleted and every coinbase is version 7. |
 | `src/primitives/transaction.h` | The default version of a transaction built in code is 2, the inherited format. | It needs to be 7, after every builder that relies on the default sets its version or is converted. |
 | `src/wallet/spend.cpp` | CreateTransactionInternal, the wallet builder behind every send RPC but the native ones, builds a version 2 transaction with inherited scripts and inherited signatures. | FundNativePayment is the version 7 builder; this one is deleted once nothing selects it. |
