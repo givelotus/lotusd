@@ -11,14 +11,14 @@ from test_framework.util import (
     assert_equal,
     assert_raises_process_error,
     assert_raises_rpc_error,
+    coinbase_value,
     get_auth_cookie,
 )
 
-# The block reward of coinbaseoutput.nValue (50) MegXEC/block matures after
-# COINBASE_MATURITY (100) blocks. Therefore, after mining 101 blocks we expect
-# node 0 to have a balance of (BLOCKS - COINBASE_MATURITY) * 50 MegXEC/block.
+# A block reward matures after COINBASE_MATURITY (100) blocks. Therefore, after
+# mining 101 blocks we expect node 0 to have a balance of the reward of the
+# first block.
 BLOCKS = COINBASE_MATURITY + 1
-BALANCE = (BLOCKS - 100) * 50000000
 
 JSON_PARSING_ERROR = "error: Error parsing JSON: foo"
 BLOCKS_VALUE_OF_ZERO = (
@@ -39,7 +39,8 @@ class TestBitcoinCli(BitcoinTestFramework):
 
     def run_test(self):
         """Main test logic"""
-        self.generate(self.nodes[0], BLOCKS)
+        mined_blocks = self.generate(self.nodes[0], BLOCKS)
+        BALANCE = coinbase_value(self.nodes[0], mined_blocks[0])
 
         self.log.info(
             "Compare responses from getblockchaininfo RPC and `bitcoin-cli"
@@ -190,7 +191,7 @@ class TestBitcoinCli(BitcoinTestFramework):
             # wallets.
             wallets = [self.default_wallet_name, "Encrypted", "secret"]
             amounts = [
-                BALANCE + Decimal("9999995.50"),
+                None,
                 Decimal(9000000),
                 Decimal(31000000),
             ]
@@ -203,12 +204,23 @@ class TestBitcoinCli(BitcoinTestFramework):
             rpcwallet3 = f"-rpcwallet={wallets[2]}"
             w1.walletpassphrase(password, self.rpc_timeout)
             w2.encryptwallet(password)
-            w1.sendtoaddress(w2.getnewaddress(), amounts[1])
-            w1.sendtoaddress(w3.getnewaddress(), amounts[2])
+            sent_txids = [
+                w1.sendtoaddress(w2.getnewaddress(), amounts[1]),
+                w1.sendtoaddress(w3.getnewaddress(), amounts[2]),
+            ]
+            # gettransaction reports a fee paid as a negative amount.
+            fees_paid = -sum(w1.gettransaction(txid)["fee"] for txid in sent_txids)
 
-            # Mine a block to confirm; adds a block reward (50 BTC) to the
-            # default wallet.
+            # Mine a block to confirm; matures the reward of the second block
+            # for the default wallet.
             self.generate(self.nodes[0], 1)
+            amounts[0] = (
+                BALANCE
+                + coinbase_value(self.nodes[0], mined_blocks[1])
+                - amounts[1]
+                - amounts[2]
+                - fees_paid
+            )
 
             self.log.info(
                 "Test -getinfo with multiple wallets and -rpcwallet returns specified"
