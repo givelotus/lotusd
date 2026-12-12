@@ -581,17 +581,12 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
         FlushPendingOverlayAdds();
     }
     // The next block is built on the tip's tree with the tip's coinbase
-    // coins, which enter the tree with it.
+    // coins, which enter the tree with it. Putting them there reads the
+    // tree store; a store that fails is the caller's to report, as for
+    // every other read of the store.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
-    try {
-        GetV2ChildBaseState(tip_hash, utxo_root, mon_state);
-    } catch (const V2StateCacheError &) {
-        // The tree store failed. The overlay is then anchored on no tree,
-        // which no block's state is taken from; whoever publishes the tip
-        // or connects a block reports the failure and stops the node.
-        utxo_root.reset();
-    }
+    GetV2ChildBaseState(tip_hash, utxo_root, mon_state);
     if (m_merklix_overlay.GetSpeculativeOverlay().GetTxCount() == 0) {
         m_merklix_overlay.ResetToTip(tip_id, std::move(utxo_root), mon_state,
                                      next_height, next_mtp);
@@ -638,12 +633,7 @@ void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
     // coins, which enter the tree with it.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
-    try {
-        GetV2ChildBaseState(new_tip_hash, utxo_root, mon_state);
-    } catch (const V2StateCacheError &) {
-        // As in SyncMerklixOverlayToTip.
-        utxo_root.reset();
-    }
+    GetV2ChildBaseState(new_tip_hash, utxo_root, mon_state);
     // The pool holds what the next block may include, and the next block's
     // dust limit comes from the new tip's state.
     try {
