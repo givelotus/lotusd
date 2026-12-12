@@ -126,6 +126,23 @@ CTxDestination AddAndGetMultisigDestination(const int required,
                                             FillableSigningProvider &keystore,
                                             CScript &script_out);
 
+/**
+ * Whether an address_type argument asks for a native address. Unset, it is
+ * native wherever the chain accepts no inherited-format transaction, which
+ * could not pay an address of the inherited form. Throws for a type the chain
+ * does not have.
+ */
+bool IsNativeAddressType(const UniValue &address_type,
+                         const CChainParams &chainparams);
+/**
+ * The native address of `required` signatures of the given keys, and the
+ * script it commits to: <key_1> ... <key_n> <m> <n> CHECKMULTISIG over the
+ * keys' x coordinates, in the order given.
+ */
+CTxDestination NativeMultisigDestination(int required,
+                                         const std::vector<CPubKey> &pubkeys,
+                                         std::vector<uint8_t> &script_out);
+
 UniValue DescribeAddress(const CTxDestination &dest);
 std::string GetAllOutputTypes();
 

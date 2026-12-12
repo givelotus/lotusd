@@ -11,6 +11,7 @@
 #include <lotus_v2/address.h>
 #include <pubkey.h>
 
+#include <span>
 #include <string>
 
 class Config;
@@ -19,6 +20,12 @@ class CChainParams;
 lotus::v2::AddressNetwork NativeAddressNetwork(const CChainParams &params);
 lotus::v2::Hash32 NativeDestinationRoot(const NativeDestination &dest);
 NativeDestination NativeKeyHashDestination(const CPubKey &pubkey);
+/**
+ * The address that commits to one native script: a root address of the
+ * script's branch leaf. A coin paid to it is spent by a witness that reveals
+ * the script.
+ */
+NativeDestination NativeScriptDestination(std::span<const uint8_t> script);
 /**
  * The native script a payee named by script is paid through: the key-hash
  * program of a native key-hash address. Proofs and treasury slates name their
