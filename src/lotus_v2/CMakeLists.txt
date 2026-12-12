@@ -330,29 +330,9 @@ add_custom_target(check-lotus-v2-transactions
     COMMAND $<TARGET_FILE:test_lotus_v2_pool_coordinator>
     DEPENDS test_lotus_v2_transaction_pool test_lotus_v2_pool_coordinator)
 
-# Reuse the pinned ABC proof, delegation and vote implementations. These
-# adapters do not enable polling or select a development quorum by themselves.
-add_library(lotus_v2_avalanche STATIC
-    avalanche_proof.cpp avalanche_protocol.cpp avalanche_quorum.cpp
-    avalanche_poll.cpp avalanche_chain.cpp avalanche_peer_store.cpp)
-target_include_directories(lotus_v2_avalanche PUBLIC
-    .. "${CMAKE_CURRENT_BINARY_DIR}/..")
-target_link_libraries(lotus_v2_avalanche PUBLIC lotus_v2_validation)
-add_executable(test_lotus_v2_avalanche test_avalanche_v2.cpp)
-target_link_libraries(test_lotus_v2_avalanche PRIVATE lotus_v2_avalanche
-    server common bitcoinconsensus script util crypto univalue secp256k1)
 add_executable(test_lotus_v2_avalanche_runtime test_avalanche_runtime.cpp)
 target_link_libraries(test_lotus_v2_avalanche_runtime PRIVATE
     lotus_v2_development_runtime)
-add_executable(test_lotus_v2_avalanche_peer_store test_avalanche_peer_store.cpp)
-target_link_libraries(test_lotus_v2_avalanche_peer_store PRIVATE lotus_v2_avalanche
-    server common bitcoinconsensus script util crypto univalue secp256k1)
-add_custom_target(check-lotus-v2-avalanche
-    COMMAND $<TARGET_FILE:test_lotus_v2_avalanche>
-    COMMAND $<TARGET_FILE:test_lotus_v2_avalanche_runtime>
-    COMMAND $<TARGET_FILE:test_lotus_v2_avalanche_peer_store>
-    DEPENDS test_lotus_v2_avalanche test_lotus_v2_avalanche_runtime
-        test_lotus_v2_avalanche_peer_store)
 
 # Standalone lotus_v2 component and integration test executables wired into the
 # main build and registered as CTest targets.
@@ -443,9 +423,7 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_block_assembler
     test_lotus_v2_transaction_pool
     test_lotus_v2_pool_coordinator
-    test_lotus_v2_avalanche
     test_lotus_v2_avalanche_runtime
-    test_lotus_v2_avalanche_peer_store
     test_lotus_v2_asert_candidate
     test_lotus_v2_block
     test_lotus_v2_block_checksig
