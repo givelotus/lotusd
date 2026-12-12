@@ -125,6 +125,8 @@ class ToolWalletTest(BitcoinTestFramework):
         # os.chmod(self.wallet_path, stat.S_IRUSR)
         # assert self.wallet_permissions() in ['400', '666'] # Sanity check. 666 because Appveyor.
         # shasum_before = self.wallet_shasum()
+        # The address book holds the labelled legacy and native addresses of
+        # the imported deterministic key.
         timestamp_before = self.wallet_timestamp()
         self.log.debug(f"Wallet file timestamp before calling info: {timestamp_before}")
         out = textwrap.dedent(
@@ -135,7 +137,7 @@ class ToolWalletTest(BitcoinTestFramework):
             HD (hd seed available): yes
             Keypool Size: 2
             Transactions: 0
-            Address Book: 1
+            Address Book: 2
         """
         )
         self.assert_tool_output(out, f"-wallet={self.default_wallet_name}", "info")
@@ -179,7 +181,7 @@ class ToolWalletTest(BitcoinTestFramework):
             HD (hd seed available): yes
             Keypool Size: 2
             Transactions: 1
-            Address Book: 1
+            Address Book: 2
         """
         )
         self.assert_tool_output(out, f"-wallet={self.default_wallet_name}", "info")
