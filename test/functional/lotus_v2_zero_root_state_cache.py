@@ -15,6 +15,7 @@ from test_framework.blocktools import (
     create_coinbase,
     create_tx_with_script,
 )
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.key import ECKey
 from test_framework.messages import (
     CBlock,
@@ -79,14 +80,16 @@ class NativeZeroRootStateCacheTest(BitcoinTestFramework):
         fundings, spends = [], []
         for use_schnorr in (False, True):
             parent = parents.pop()
-            value = parent.vout[0].nValue
+            # The funding and the spend each pay a fee.
+            fee = quiet_relay_fee(legacy_cost(250))
+            value = parent.vout[0].nValue - fee
             funding = create_tx_with_script(
                 parent, 0, b"", amount=value, script_pub_key=script
             )
             fundings.append(funding)
             spend = CTransaction()
             spend.vin.append(CTxIn(COutPoint(funding.txid_int, 0), b""))
-            spend.vout.append(CTxOut(value - 1000, CScript([OP_TRUE])))
+            spend.vout.append(CTxOut(value - fee, CScript([OP_TRUE])))
             hash_type = SIGHASH_ALL | SIGHASH_FORKID
             digest = SignatureHashForkId(script, spend, 0, hash_type, value)
             signature = (
