@@ -94,9 +94,18 @@ class UtxoTreeScaleTest(BitcoinTestFramework):
         self.node.start()
         self.node.wait_for_rpc_connection()
         to_rpc = time.monotonic() - launched
-        with open(self.node.debug_log_path, encoding="utf-8") as log:
-            log.seek(offset)
-            said = log.read()
+        # The node writes its log from a thread of its own, so the lines of
+        # its start can reach the file after it answers.
+        deadline = time.monotonic() + 60
+        while True:
+            with open(self.node.debug_log_path, encoding="utf-8") as log:
+                log.seek(offset)
+                said = log.read()
+            if (LOADED.search(said) and DONE.search(said)) or (
+                time.monotonic() > deadline
+            ):
+                break
+            time.sleep(0.05)
         assert REBUILDING not in said, "the start went through blocks"
         loaded = LOADED.search(said)
         assert loaded, "the start did not load the tree of the tip"
