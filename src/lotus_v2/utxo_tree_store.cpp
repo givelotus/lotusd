@@ -6,17 +6,27 @@
 
 #include "vendor/libmdbx/mdbx.h"
 
+#include <crypto/siphash.h>
+#include <span.h>
+
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
 // On-disk layout. Integers are little-endian.
 //
-//   nodes         hash[32]   -> record
-//   block_states  block[32]  -> u64 height || state
+//   nodes         hash[32]   -> record || check[8]
+//   block_states  block[32]  -> u64 height || state || check[8]
 //   meta          "store"    -> magic[8] || u32 schema || chain id[32]
-//                 "flushed"  -> block[32]   (absent in a new store)
+//                 "flushed"  -> block[32] || check[8]  (absent in a new store)
+//
+// `check` is SipHash-2-4 of the table's name, the key and everything before
+// it in the value. Every value is checked when it is read, before any of it
+// is used: a record the tree's own hashes do not cover (the depths, keys and
+// sums an interior node keeps of its children, which are used before the
+// child is read) is covered by this. The "store" record is compared whole.
 
 namespace lotus::v2 {
 
@@ -29,7 +39,8 @@ constexpr char META_KEY[] = "store";
 constexpr uint8_t META_MAGIC[8] = {'U', 'T', 'X', 'O', 'T', 'R', 'E', 'E'};
 constexpr char FLUSHED_KEY[] = "flushed";
 // 3: a block's state ends with the block's difficulty bits.
-constexpr uint32_t SCHEMA_VERSION = 3;
+// 4: every value but the "store" record ends with its check.
+constexpr uint32_t SCHEMA_VERSION = 4;
 constexpr size_t META_SIZE = sizeof(META_MAGIC) + 4 + HASH_SIZE;
 
 constexpr size_t MAX_POOLED_READ_TXNS = 64;
@@ -152,6 +163,68 @@ struct Cursor {
         return true;
     }
 };
+
+// What a value is checked against. Not a secret: it finds damage, it does
+// not stop anyone who can write the file.
+constexpr size_t CHECK_SIZE = 8;
+constexpr uint64_t CHECK_K0 = 0x6c6f7475732d7574; // "lotus-ut"
+constexpr uint64_t CHECK_K1 = 0x786f2d747265652e; // "xo-tree."
+
+uint64_t CheckOf(std::string_view table, std::span<const uint8_t> key,
+                 std::span<const uint8_t> body) {
+    // Whole words first: CSipHasher takes them only before any bytes.
+    return CSipHasher(CHECK_K0, CHECK_K1)
+        .Write(uint64_t{table.size()})
+        .Write(uint64_t{key.size()})
+        .Write(MakeUCharSpan(table))
+        .Write(key)
+        .Write(body)
+        .Finalize();
+}
+
+std::span<const uint8_t> SpanOf(const MDBX_val &val) {
+    return {Bytes(val), val.iov_len};
+}
+
+// The value to store: `body` followed by its check.
+std::vector<uint8_t> Sealed(std::string_view table,
+                            std::span<const uint8_t> key,
+                            std::span<const uint8_t> body) {
+    std::vector<uint8_t> value(body.size() + CHECK_SIZE);
+    std::copy(body.begin(), body.end(), value.begin());
+    PutLE64(value.data() + body.size(), CheckOf(table, key, body));
+    return value;
+}
+
+constexpr char NODES[] = "nodes";
+constexpr char BLOCK_STATES[] = "block_states";
+constexpr char META[] = "meta";
+
+// The record an error names.
+std::string RecordName(std::string_view table, const MDBX_val &key) {
+    if (key.iov_len == HASH_SIZE) {
+        const std::string hash = HexStr(HashAt(Bytes(key)));
+        return table == NODES ? "node " + hash : "the state of block " + hash;
+    }
+    return "the " + std::string(static_cast<const char *>(key.iov_base),
+                                key.iov_len) +
+           " record";
+}
+
+// The body of a stored value, once its check holds.
+std::span<const uint8_t> Opened(std::string_view table, const MDBX_val &key,
+                                const MDBX_val &value) {
+    if (value.iov_len < CHECK_SIZE) {
+        ThrowCorrupt(RecordName(table, key) + " is truncated");
+    }
+    const std::span<const uint8_t> body(Bytes(value),
+                                        value.iov_len - CHECK_SIZE);
+    if (GetLE64(Bytes(value) + body.size()) !=
+        CheckOf(table, SpanOf(key), body)) {
+        ThrowCorrupt(RecordName(table, key) + " does not match its check");
+    }
+    return body;
+}
 
 MDBX_dbi OpenTable(MDBX_txn *txn, const char *name, bool create, bool &found) {
     MDBX_dbi dbi = 0;
@@ -286,9 +359,9 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
         uint32_t *dbi;
     };
     const Table tables[] = {
-        {"nodes", &m_nodes},
-        {"block_states", &m_block_states},
-        {"meta", &m_meta},
+        {NODES, &m_nodes},
+        {BLOCK_STATES, &m_block_states},
+        {META, &m_meta},
     };
 
     MDBX_txn *txn = nullptr;
@@ -409,18 +482,23 @@ void UtxoTreeStore::ReleaseReadTxn(MDBX_txn *txn) const noexcept {
 std::optional<std::vector<uint8_t>>
 UtxoTreeStore::ReadNode(const Hash &hash) const {
     MDBX_val value;
+    const auto record = [&] {
+        const auto body =
+            Opened(NODES, Val(hash), value);
+        return std::vector<uint8_t>(body.begin(), body.end());
+    };
     {
         ReadTxn read(*this);
         if (Get(read.get(), m_nodes, Val(hash), value, "read node")) {
-            return std::vector<uint8_t>(Bytes(value),
-                                        Bytes(value) + value.iov_len);
+            return record();
         }
     }
-    // Older trees can still name nodes deleted by a flush.
+    // A tree from before the last flush may name a node that flush deleted,
+    // and a held tree one that an earlier flush deleted. Newest view first.
     std::lock_guard<std::mutex> lock(m_views->mutex);
     for (auto it = m_views->ended.rbegin(); it != m_views->ended.rend(); ++it) {
         if (Get((*it)->txn, m_nodes, Val(hash), value, "read node")) {
-            return std::vector<uint8_t>(Bytes(value), Bytes(value) + value.iov_len);
+            return record();
         }
     }
     return std::nullopt;
@@ -450,10 +528,11 @@ std::optional<Hash> UtxoTreeStore::FlushedBlock() const {
              "read flushed block")) {
         return std::nullopt;
     }
-    if (value.iov_len != HASH_SIZE) {
+    const auto body = Opened(META, KeyVal(FLUSHED_KEY), value);
+    if (body.size() != HASH_SIZE) {
         ThrowCorrupt("the flushed block record has a bad size");
     }
-    return HashAt(Bytes(value));
+    return HashAt(body.data());
 }
 
 std::optional<UtxoTreeBlockState>
@@ -464,12 +543,13 @@ UtxoTreeStore::ReadBlockState(const Hash &block) const {
              "read block state")) {
         return std::nullopt;
     }
-    if (value.iov_len < HEIGHT_SIZE) {
+    const auto body = Opened(BLOCK_STATES, Val(block), value);
+    if (body.size() < HEIGHT_SIZE) {
         ThrowCorrupt("the state of block " + HexStr(block) + " is truncated");
     }
     UtxoTreeBlockState out;
-    out.height = GetLE64(Bytes(value));
-    out.state.assign(Bytes(value) + HEIGHT_SIZE, Bytes(value) + value.iov_len);
+    out.height = GetLE64(body.data());
+    out.state.assign(body.begin() + HEIGHT_SIZE, body.end());
     return out;
 }
 
@@ -508,11 +588,12 @@ void UtxoTreeStore::Flush::NextNodeKey(const Hash &hash) {
 void UtxoTreeStore::Flush::PutNode(const Hash &hash,
                                    std::span<const uint8_t> record) {
     NextNodeKey(hash);
+    const std::vector<uint8_t> sealed = Sealed(NODES, hash, record);
     MDBX_val key = Val(hash);
-    MDBX_val value = Val(record);
+    MDBX_val value = Val(sealed);
     Check(mdbx_cursor_put(m_nodes, &key, &value, MDBX_UPSERT), "write node");
     ++m_puts;
-    m_bytes += HASH_SIZE + record.size();
+    m_bytes += HASH_SIZE + sealed.size();
 }
 
 void UtxoTreeStore::Flush::DeleteNode(const Hash &hash) {
@@ -534,11 +615,11 @@ void UtxoTreeStore::Flush::PutBlockState(const Hash &block, uint64_t height,
     if (!m_txn) {
         throw UtxoTreeStoreError("utxo tree store: the flush has ended");
     }
-    std::vector<uint8_t> value(HEIGHT_SIZE + state.size());
-    PutLE64(value.data(), height);
-    std::copy(state.begin(), state.end(), value.begin() + HEIGHT_SIZE);
-    Put(m_txn, m_store.m_block_states, Val(block), Val(value),
-        "write block state");
+    std::vector<uint8_t> body(HEIGHT_SIZE + state.size());
+    PutLE64(body.data(), height);
+    std::copy(state.begin(), state.end(), body.begin() + HEIGHT_SIZE);
+    Put(m_txn, m_store.m_block_states, Val(block),
+        Val(Sealed(BLOCK_STATES, block, body)), "write block state");
 }
 
 void UtxoTreeStore::Flush::PruneBlockStates(uint64_t below_height) {
@@ -552,10 +633,14 @@ void UtxoTreeStore::Flush::PruneBlockStates(uint64_t below_height) {
     MDBX_val value;
     bool more = cursor.Get(key, value, MDBX_FIRST, "read block states");
     while (more) {
-        if (key.iov_len != HASH_SIZE || value.iov_len < HEIGHT_SIZE) {
+        if (key.iov_len != HASH_SIZE) {
             ThrowCorrupt("a block state record has a bad size");
         }
-        if (GetLE64(Bytes(value)) < below_height) {
+        const auto body = Opened(BLOCK_STATES, key, value);
+        if (body.size() < HEIGHT_SIZE) {
+            ThrowCorrupt("a block state record has a bad size");
+        }
+        if (GetLE64(body.data()) < below_height) {
             Check(mdbx_cursor_del(cursor.cursor, MDBX_CURRENT),
                   "delete block state");
         }
@@ -573,7 +658,8 @@ void UtxoTreeStore::Flush::Commit(const Hash &block) {
         throw UtxoTreeStoreError("utxo tree store: block " + HexStr(block) +
                                  " is flushed without its state");
     }
-    Put(m_txn, m_store.m_meta, KeyVal(FLUSHED_KEY), Val(block),
+    Put(m_txn, m_store.m_meta, KeyVal(FLUSHED_KEY),
+        Val(Sealed(META, SpanOf(KeyVal(FLUSHED_KEY)), block)),
         "write flushed block");
     mdbx_cursor_close(m_nodes);
     m_nodes = nullptr;
@@ -660,8 +746,8 @@ void UtxoTreeStore::ForEachNode(
         if (key.iov_len != HASH_SIZE) {
             ThrowCorrupt("node key has a bad size");
         }
-        fn(HashAt(Bytes(key)),
-           std::span<const uint8_t>(Bytes(value), value.iov_len));
+        const Hash hash = HashAt(Bytes(key));
+        fn(hash, Opened(NODES, key, value));
         more = cursor.Get(key, value, MDBX_NEXT, "read nodes");
     }
 }
