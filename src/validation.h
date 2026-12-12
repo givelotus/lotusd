@@ -202,7 +202,29 @@ struct V2IndexedFeeRate {
     //! What each coin removed takes off the fee this node accepts: the
     //! highest dust limit of the same blocks as the rates.
     uint64_t accepted_dust_limit_atoms{0};
+    //! The least a transaction pays for its cost whatever discount it
+    //! earns, as a rate: the fee floor at recent fullness. Published and
+    //! accepted over the same blocks and the same way round as the rate.
+    uint64_t floor_atoms_per_kcu{0};
+    uint64_t accepted_floor_atoms_per_kcu{0};
+    //! What the tip's rate was computed from: how full recent blocks were,
+    //! as a block cost (V2RecentBlockCost), and the capacity of the next
+    //! block, 2 cost units for each byte of its size limit.
+    uint64_t recent_block_cost{0};
+    uint64_t block_cost_capacity{0};
 };
+
+//! How many blocks, ending at the tip, the relay fee reads fullness from.
+static constexpr int V2_RECENT_FULLNESS_BLOCKS = 8;
+/**
+ * How full recent blocks were, as a block cost in cost units: twice the mean
+ * size the last V2_RECENT_FULLNESS_BLOCKS blocks ending at `index` declare
+ * in their headers, the slots before the genesis block counting as empty.
+ * Every node holds the headers, so every node computes the same number. It
+ * is relay policy: the fee floor of a block is fixed by that block's own
+ * transactions.
+ */
+uint64_t V2RecentBlockCost(const CBlockIndex &index);
 /**
  * The relay fee rates at `tip`, each block's rate being
  * lotus::v2::IndexedFeeRatePerKcu of the state that block committed. This is
@@ -227,10 +249,11 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
  * with rate and dust_limit the accepted ones of GetV2IndexedFeeRate(tip),
  * C_tx the transaction's cost, coins_removed as CoinsRemoved counts them,
  * the token burn that of the next block (TokenOutputBurn at the tip's dust
- * limit) and floor a quarter of the undiscounted cost fee (see
- * lotus::v2::IndexedRelayFee). Apart from the token burn it is relay policy
- * only: a block may hold a transaction that pays less.
- * This is the only fee rule a node applies on such a profile.
+ * limit) and floor the transaction's cost at the accepted floor rate (see
+ * lotus::v2::IndexedRelayFee). It is relay policy: what a block requires of
+ * the transaction is its token burn and that block's fee floor, which this
+ * fee is a multiple of on a chain whose blocks are as full as recent ones.
+ * This is the only fee rule a node's mempool applies on such a profile.
  * The fee is read from the transaction alone, so it is known before any coin
  * the transaction spends is looked up. nullopt on a profile with fixed
  * floors, where the relay fee rate alone applies. Throws std::runtime_error
@@ -274,16 +297,22 @@ struct V2IssuanceResult {
 };
 /**
  * Issuance rules of a profile that pays by the committed monetary state:
- * every ordinary transaction pays at least its token-output burn, half of the
- * remaining fees burn, and the coinbase claims no more than the subsidy of
- * the parent state plus the unburned half of the fees. No rule
- * here depends on what the block's transactions cost or on a fee rate: a
- * block may hold a transaction that pays nothing.
+ * every ordinary transaction pays at least its token-output burn and, beyond
+ * it, the block's fee floor for its cost; half of the fees left after the
+ * token burns burn, and the coinbase claims no more than the subsidy of the
+ * parent state plus the unburned half.
  *
  * tx_linear_costs is V2TransactionLinearCost of every transaction of the
  * block in block order, the coinbase first; their sum feeds the average block
  * cost the state carries. A transaction that cannot be priced makes the
  * block invalid.
+ *
+ * block_size_limit is the block's size limit in bytes
+ * (BlockManager::NextBlockSizeLimit of its parent). With the transactions'
+ * costs it fixes the block's fee floor (lotus::v2::FeeFloorFor): a
+ * transaction whose fee beyond its token burn is below the floor makes the
+ * block invalid (bad-txns-fee-below-floor), as does a coinbase larger than
+ * lotus::v2::MAX_COINBASE_BYTES (bad-cb-size).
  *
  * known_parent supplies the parent state when the caller already holds it.
  */
@@ -291,7 +320,8 @@ V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs);
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs,
+    uint64_t block_size_limit);
 
 bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
