@@ -220,7 +220,6 @@ Hash BlockValidationProfileDigest(const HeaderChainProfile &hp,
             put(value);
     }
     put(mp.boot_shift);
-    put(mp.tx_knee_shift);
     put(mp.ema_shift);
     put(mp.ema_min);
     put(mp.linear_shift);
@@ -262,11 +261,20 @@ namespace {
     CandidateCheckResult EvaluateBoundTransactions(
         const FramedBlock &block, const OrdinaryParentContext &parent,
         const Hash &parent_id, const MonetaryInteger &child_work,
-        const OrdinaryCandidateProfile &op, const MonetaryProfile &mp,
+        const OrdinaryCandidateProfile &configured, const MonetaryProfile &mp,
         const BlockCostProfile &cp, BlockStateTransaction &state,
         StagedBlockTransition &staged, uint64_t &coinbase_bytes,
         uint64_t &frames, std::string &error) {
         using Result = CandidateCheckResult;
+        // The block's transactions are checked at the block's dust limit,
+        // which its parent's state fixes.
+        OrdinaryCandidateProfile op = configured;
+        try {
+            op.dust_limit = IndexedDustLimit(mp, parent.monetary);
+        } catch (const std::invalid_argument &failure) {
+            error = failure.what();
+            return Result::StorageError;
+        }
         const Header &claimed = block.header;
         frames = 0;
         coinbase_bytes = 0;
