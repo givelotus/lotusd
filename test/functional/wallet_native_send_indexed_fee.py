@@ -60,12 +60,14 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
             signed = wallet.walletprocesspsbt(prepared["psbt"], True, "DEFAULT")
             assert_equal(signed["complete"], True)
             raw = node.finalizepsbt(signed["psbt"])["hex"]
-            # The fee is the transaction's cost at the published rate less
-            # the dust limit for each coin it spends: some whole cost C with
-            # fee = ceil(C * rate / 1000) - 546 * inputs.
-            inputs = len(node.decodepsbt(prepared["psbt"])["tx"]["vin"])
-            cost = (fee + 546 * inputs) * 1000 // rate
-            assert_equal(fee, -(-cost * rate // 1000) - 546 * inputs)
+            # The fee is the transaction's cost at the published rate: some
+            # whole cost C with fee = ceil(C * rate / 1000). Each of these
+            # payments spends no more coins than it creates, so none earns
+            # the discount for removing coins.
+            decoded = node.decodepsbt(prepared["psbt"])["tx"]
+            assert len(decoded["vin"]) <= len(decoded["vout"])
+            cost = fee * 1000 // rate
+            assert_equal(fee, -(-cost * rate // 1000))
             assert_equal(node.testmempoolaccept([raw])[0]["allowed"], True)
             txid = node.sendrawtransaction(raw)
             assert_equal(node.getrawmempool(), [txid])
@@ -83,7 +85,7 @@ class NativeSendIndexedFeeTest(BitcoinTestFramework):
         # rate, rounded up once.
         assert prepared["fee"] > Decimal("0.001")
         assert_equal(cost, 830)
-        assert_equal(int(prepared["fee"] * ATOMS), -(-830 * rate // 1000) - 546)
+        assert_equal(int(prepared["fee"] * ATOMS), -(-830 * rate // 1000))
 
         self.log.info("The fee can be taken from the recipient's amount")
         dest2 = recipient.getnewaddress("subtract", "native")
