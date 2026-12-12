@@ -1429,7 +1429,7 @@ public:
 
 // A transaction has at most MAX_V2_TX_OUTPUTS outputs (C06), whatever its
 // size, so AccessByTxid probes exactly that many outpoints. It used to probe
-// MAX_TX_SIZE / 9 = 111,111, a bound from the removed transaction size limit.
+// 111,111, a bound derived from the old 1 MB transaction size limit.
 BOOST_AUTO_TEST_CASE(access_by_txid_probes_the_output_cap) {
     CountingCoinsView base;
     CCoinsViewCache cache{&base};
