@@ -171,6 +171,16 @@ bool ContextualCheckTransactionForCurrentBlock(
                                       nMedianTimePast);
 }
 
+bool InputHasNoRelativeLock(const CTransaction &tx, const CTxIn &txin) {
+    if (txin.nFlags == 3) {
+        return true;
+    }
+    if (tx.nVersion == 7) {
+        return txin.nSequence == CTxIn::SEQUENCE_FINAL;
+    }
+    return txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG;
+}
+
 /**
  * Calculates the block height and previous block's median time past at
  * which the transaction will be considered final in the context of BIP 68.
@@ -191,7 +201,12 @@ std::pair<int, int64_t> CalculateSequenceLocks(const CTransaction &tx,
     int nMinHeight = -1;
     int64_t nMinTime = -1;
 
-    bool fEnforceBIP68 = tx.nVersion >= 2 && flags & LOCKTIME_VERIFY_SEQUENCE;
+    // A version 7 transaction's relative locks always apply. Only the
+    // legacy versions have a version from which sequence numbers are locks
+    // and a deployment that turns the rule on.
+    const bool fEnforceBIP68 =
+        tx.nVersion == 7 ||
+        (tx.nVersion >= 2 && flags & LOCKTIME_VERIFY_SEQUENCE);
 
     // Do not enforce sequence numbers as a relative lock time
     // unless we have been instructed to
@@ -201,15 +216,7 @@ std::pair<int, int64_t> CalculateSequenceLocks(const CTransaction &tx,
 
     for (size_t txinIndex = 0; txinIndex < tx.vin.size(); txinIndex++) {
         const CTxIn &txin = tx.vin[txinIndex];
-        if (txin.nFlags == 3) {
-            prevHeights[txinIndex] = 0;
-            continue;
-        }
-
-        // Sequence numbers with the most significant bit set are not
-        // treated as relative lock-times, nor are they given any
-        // consensus-enforced meaning at this point.
-        if (txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) {
+        if (InputHasNoRelativeLock(tx, txin)) {
             // The height of this input is not relevant for sequence locks
             prevHeights[txinIndex] = 0;
             continue;
