@@ -7,6 +7,7 @@
 
 #include <hosts/abc/abc_host.h>
 
+#include <chronik/native/http.h>
 #include <chronik/native/tx/legacy_tx.h>
 #include <ext/lotus_v2/types.h>
 
@@ -19,6 +20,7 @@
 #include <feerate.h>
 #include <logging.h>
 #include <node/blockstorage.h>
+#include <protocol.h>
 #include <node/coin.h>
 #include <node/context.h>
 #include <node/transaction.h>
@@ -44,6 +46,11 @@
 
 using common::TransactionErrorString;
 using node::TransactionError;
+
+// Every transaction the node's peers relay can be broadcast through Chronik:
+// Chronik's own copy of the relay limit must be the node's.
+static_assert(chronik::native::MAX_RELAY_TX_SIZE == MAX_PROTOCOL_MESSAGE_LENGTH,
+              "Chronik's relay transaction size differs from the node's");
 
 namespace chronik::native::abc {
 
