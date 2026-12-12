@@ -59,7 +59,16 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
         wallet = MiniWallet(node)
 
         # Add some non finalized txs to the mempool
-        txids = [wallet.send_self_transfer(from_node=node)["txid"] for _ in range(5)]
+        # Each spends a confirmed coin, so that they are independent: the
+        # wallet would otherwise spend its largest coin, which is the output
+        # of the transaction it just sent (an older coinbase is worth more
+        # than a newer one), and removing one would remove the rest.
+        txids = [
+            wallet.send_self_transfer(
+                from_node=node, utxo_to_spend=wallet.get_utxo(confirmed_only=True)
+            )["txid"]
+            for _ in range(5)
+        ]
         assert all(txid in node.getrawmempool() for txid in txids)
 
         def assert_gbt_transaction_ids(expected_txids):
@@ -118,7 +127,13 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
         assert_gbt_transaction_ids(txids[1:3])
         assert_getfinaltransactions(txids[1:3])
 
-        chained_txs = wallet.send_self_transfer_chain(from_node=node, chain_length=5)
+        # The chain starts from a confirmed coin: the wallet does not know
+        # that the output of the removed transaction is gone.
+        chained_txs = wallet.send_self_transfer_chain(
+            from_node=node,
+            chain_length=5,
+            utxo_to_spend=wallet.get_utxo(confirmed_only=True),
+        )
         assert all(tx["txid"] in node.getrawmempool() for tx in chained_txs)
 
         # Finalize the penultimate transaction so all the chain up to this one
