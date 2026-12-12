@@ -265,7 +265,7 @@ void CheckSameTree(const SmtNodePtr &resident, const SmtNodePtr &lazy,
 // Changes one byte of a stored node's value behind the store's back, or
 // deletes the node when `offset` is empty. A node's value is its record.
 void DamageNode(const fs::path &dir, const TreeHash &digest,
-                std::optional<size_t> offset) {
+                std::optional<size_t> offset, uint8_t mask = 0x01) {
     MDBX_env *env = nullptr;
     BOOST_REQUIRE_EQUAL(mdbx_env_create(&env), MDBX_SUCCESS);
     BOOST_REQUIRE_EQUAL(mdbx_env_set_maxdbs(env, 8), MDBX_SUCCESS);
@@ -286,7 +286,7 @@ void DamageNode(const fs::path &dir, const TreeHash &digest,
             static_cast<const uint8_t *>(stored.iov_base),
             static_cast<const uint8_t *>(stored.iov_base) + stored.iov_len);
         BOOST_REQUIRE_LT(*offset, value.size());
-        value[*offset] ^= 0x01;
+        value[*offset] ^= mask;
         MDBX_val changed{value.data(), value.size()};
         BOOST_REQUIRE_EQUAL(mdbx_put(txn, dbi, &key, &changed, MDBX_UPSERT),
                             MDBX_SUCCESS);
@@ -295,6 +295,54 @@ void DamageNode(const fs::path &dir, const TreeHash &digest,
     }
     BOOST_REQUIRE_EQUAL(mdbx_txn_commit(txn), MDBX_SUCCESS);
     BOOST_REQUIRE_EQUAL(mdbx_env_close_ex(env, false), MDBX_SUCCESS);
+}
+
+// The size of the value stored for a node.
+size_t StoredValueSize(const fs::path &dir, const TreeHash &digest) {
+    MDBX_env *env = nullptr;
+    BOOST_REQUIRE_EQUAL(mdbx_env_create(&env), MDBX_SUCCESS);
+    BOOST_REQUIRE_EQUAL(mdbx_env_set_maxdbs(env, 8), MDBX_SUCCESS);
+    BOOST_REQUIRE_EQUAL(mdbx_env_open(env, fs::PathToString(dir).c_str(),
+                                      MDBX_ENV_DEFAULTS, 0600),
+                        MDBX_SUCCESS);
+    MDBX_txn *txn = nullptr;
+    BOOST_REQUIRE_EQUAL(mdbx_txn_begin(env, nullptr, MDBX_TXN_RDONLY, &txn),
+                        MDBX_SUCCESS);
+    MDBX_dbi dbi = 0;
+    BOOST_REQUIRE_EQUAL(mdbx_dbi_open(txn, "nodes", MDBX_DB_DEFAULTS, &dbi),
+                        MDBX_SUCCESS);
+    MDBX_val key{const_cast<uint8_t *>(digest.data()), digest.size()};
+    MDBX_val stored;
+    BOOST_REQUIRE_EQUAL(mdbx_get(txn, dbi, &key, &stored), MDBX_SUCCESS);
+    const size_t size = stored.iov_len;
+    mdbx_txn_abort(txn);
+    BOOST_REQUIRE_EQUAL(mdbx_env_close_ex(env, false), MDBX_SUCCESS);
+    return size;
+}
+
+// Apply, for a tree that may be damaged: what the change reports is not
+// checked, only where the tree ends up.
+void ApplyAnyway(SmtNodePtr &root, const Change &change, unsigned how) {
+    switch (how % 3) {
+        case 0:
+            for (const Outpoint &outpoint : change.erased) {
+                lotus::v2::SmtErase(root, outpoint);
+            }
+            for (const TreeCoin &coin : change.inserted) {
+                lotus::v2::SmtInsert(root, coin);
+            }
+            break;
+        case 1:
+            lotus::v2::SmtBatchUpdateParallel(root, change.erased,
+                                              change.inserted);
+            break;
+        case 2: {
+            lotus::v2::UtxoOverlayArena arena(root);
+            arena.BatchUpdateParallel(change.erased, change.inserted);
+            root = arena.GetSmtRoot();
+            break;
+        }
+    }
 }
 
 // Reads every node of a tree, as a full scan of the coin set would.
@@ -684,6 +732,64 @@ BOOST_AUTO_TEST_CASE(damaged_or_missing_node_throws) {
     // Without a store an unloaded node cannot be read at all.
     BOOST_CHECK_THROW(lotus::v2::SmtFind(stored, leaf_outpoint),
                       UtxoTreeStoreError);
+}
+
+// Every byte of the stored value of an interior node, changed in turn: the
+// tree changed by a block through each of the ways the node changes a tree
+// either fails with a store error or has the root it has without the
+// damage. The depths, keys and sums a node keeps of its children are used to
+// find the way down before those children are read; no damage to them may
+// lead to another root.
+BOOST_AUTO_TEST_CASE(no_damaged_byte_of_a_node_gives_another_root) {
+    FastRandomContext rng{uint256{17}};
+    const fs::path dir = m_args.GetDataDirBase() / "tree_every_byte";
+    CoinMap coins;
+    SmtNodePtr resident;
+    Apply(resident, RandomChange(rng, coins, 0, 200), 0);
+    const SmtNodePtr interior = resident->child[0];
+    BOOST_REQUIRE(!interior->IsLeaf());
+    BOOST_REQUIRE(!interior->child[0]->IsLeaf() ||
+                  !interior->child[1]->IsLeaf());
+    SmtNodePtr stored;
+    {
+        TreeOnDisk disk(dir);
+        stored = disk.Flush(resident);
+    }
+    // A block that creates coins, many of them below the damaged node: the
+    // way down to where a coin goes is found from what the damaged node
+    // says of its children.
+    const Change change = RandomChange(rng, coins, 0, 100);
+    std::vector<TreeHash> expected;
+    for (unsigned how = 0; how < 3; ++how) {
+        SmtNodePtr root = resident;
+        Apply(root, change, how);
+        expected.push_back(lotus::v2::SmtRoot(root));
+    }
+
+    const size_t size = StoredValueSize(dir, interior->digest);
+    BOOST_REQUIRE_GT(size, 3U);
+    size_t refused = 0;
+    for (size_t offset = 0; offset < size; ++offset) {
+        DamageNode(dir, interior->digest, offset, 0xFF);
+        for (unsigned how = 0; how < 3; ++how) {
+            TreeOnDisk disk(dir);
+            SmtNodePtr root = stored;
+            TreeHash got;
+            try {
+                ApplyAnyway(root, change, how);
+                got = lotus::v2::SmtRoot(root);
+            } catch (const UtxoTreeStoreError &) {
+                ++refused;
+                continue;
+            }
+            BOOST_CHECK_MESSAGE(got == expected[how],
+                                "byte " << offset << " changed, way " << how
+                                        << ": another root");
+        }
+        DamageNode(dir, interior->digest, offset, 0xFF);
+    }
+    BOOST_TEST_MESSAGE("refused " << refused << " of " << 3 * size);
+    BOOST_CHECK_GT(refused, 0U);
 }
 
 // With many more coins than the cache can hold, what the cache holds stays
