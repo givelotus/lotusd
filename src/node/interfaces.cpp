@@ -804,17 +804,25 @@ namespace {
             // to know about.
             return err == TransactionError::OK;
         }
-        CFeeRate estimateFee() const override {
-            if (!m_node.mempool) {
+        std::optional<Amount> relayFeeToPay(const CTransaction &tx) override {
+            LOCK(::cs_main);
+            try {
+                return V2IndexedFeeToPay(tx, chainman().ActiveTip());
+            } catch (const std::runtime_error &) {
+                return std::nullopt;
+            }
+        }
+        CFeeRate relayFeeRatePerKB() override {
+            LOCK(::cs_main);
+            try {
+                // 1,000 bytes cost 2,000 units.
+                const auto fee = V2IndexedFeeToPay(
+                    /*linear_cost=*/2000, /*token_outputs=*/0,
+                    /*coins_removed=*/0, chainman().ActiveTip());
+                return CFeeRate{fee.value_or(Amount::zero())};
+            } catch (const std::runtime_error &) {
                 return CFeeRate{Amount::zero()};
             }
-            return m_node.mempool->estimateFee();
-        }
-        CFeeRate relayMinFee() override {
-            if (!m_node.mempool) {
-                return CFeeRate{DEFAULT_MIN_RELAY_TX_FEE_PER_KB};
-            }
-            return m_node.mempool->m_opts.min_relay_feerate;
         }
         CFeeRate relayDustFee() override {
             if (!m_node.mempool) {
