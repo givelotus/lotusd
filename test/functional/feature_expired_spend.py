@@ -94,6 +94,9 @@ def v7(inputs: list, outputs: list) -> str:
 
 
 class ExpiredSpendTest(BitcoinTestFramework):
+    # The test runner runs both: the development rules and the launch rules.
+    variants = {"default": {}, "launch": {"launch": True}}
+
     def add_options(self, parser):
         parser.add_argument(
             "--launch",

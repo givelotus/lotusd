@@ -26,6 +26,14 @@ BURN_ATOMS = 5000
 
 
 class BurnStateRootTest(BitcoinTestFramework):
+    # The test runner runs all three: the development rules, the same with
+    # every block required to commit its state root, and the launch rules.
+    variants = {
+        "default": {},
+        "strict": {"strict": True},
+        "launch": {"launch": True},
+    }
+
     def add_options(self, parser):
         parser.add_argument(
             "--launch",
