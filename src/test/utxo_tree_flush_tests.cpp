@@ -100,6 +100,40 @@ struct TreeOnDiskSetup : TestChain100Setup {
         OpenBlockStateStore(TreeDir());
     }
 
+    // Changes one byte of the stored state of `block` behind the store's
+    // back.
+    void DamageStoredState(const BlockHash &block) {
+        CloseBlockStateStore(TreeDir());
+        MDBX_env *env = nullptr;
+        BOOST_REQUIRE_EQUAL(mdbx_env_create(&env), MDBX_SUCCESS);
+        BOOST_REQUIRE_EQUAL(mdbx_env_set_maxdbs(env, 8), MDBX_SUCCESS);
+        BOOST_REQUIRE_EQUAL(
+            mdbx_env_open(env, TreeDir().c_str(), MDBX_ENV_DEFAULTS, 0600),
+            MDBX_SUCCESS);
+        MDBX_txn *txn = nullptr;
+        BOOST_REQUIRE_EQUAL(
+            mdbx_txn_begin(env, nullptr, MDBX_TXN_READWRITE, &txn),
+            MDBX_SUCCESS);
+        MDBX_dbi dbi = 0;
+        BOOST_REQUIRE_EQUAL(
+            mdbx_dbi_open(txn, "block_states", MDBX_DB_DEFAULTS, &dbi),
+            MDBX_SUCCESS);
+        MDBX_val key{const_cast<uint8_t *>(block.begin()), 32};
+        MDBX_val stored;
+        BOOST_REQUIRE_EQUAL(mdbx_get(txn, dbi, &key, &stored), MDBX_SUCCESS);
+        std::vector<uint8_t> value(
+            static_cast<const uint8_t *>(stored.iov_base),
+            static_cast<const uint8_t *>(stored.iov_base) + stored.iov_len);
+        BOOST_REQUIRE_GT(value.size(), 12U);
+        value[12] ^= 0xFF;
+        MDBX_val changed{value.data(), value.size()};
+        BOOST_REQUIRE_EQUAL(mdbx_put(txn, dbi, &key, &changed, MDBX_UPSERT),
+                            MDBX_SUCCESS);
+        BOOST_REQUIRE_EQUAL(mdbx_txn_commit(txn), MDBX_SUCCESS);
+        BOOST_REQUIRE_EQUAL(mdbx_env_close_ex(env, false), MDBX_SUCCESS);
+        OpenBlockStateStore(TreeDir());
+    }
+
     // Deletes every tree node from the store behind its back.
     void DeleteStoredNodes() {
         CloseBlockStateStore(TreeDir());
@@ -339,6 +373,28 @@ BOOST_AUTO_TEST_CASE(missing_nodes_met_by_a_batch_of_the_mempool) {
     }
     BOOST_CHECK_THROW(AddTransactionsToOverlayBatch(overlay, batch),
                       V2StateCacheError);
+}
+
+// The indexed fee is priced from the states of the last blocks. One of them
+// that the store holds and cannot read is a failure of the store, not a
+// state too far back to be held: the window does not end there quietly.
+BOOST_AUTO_TEST_CASE(damaged_state_in_the_fee_window_is_a_storage_failure) {
+    // Blocks no other test mines: what the node remembers of the fees after
+    // a block it has seen before is not read from the store again.
+    CKey key;
+    key.MakeNewKey(true);
+    const CScript script = CScript() << ToByteVector(key.GetPubKey())
+                                     << OP_CHECKSIG;
+    for (int i = 0; i < 12; ++i) {
+        CreateAndProcessBlock({}, script);
+    }
+    Active().ForceFlushStateToDisk();
+    const CBlockIndex *tip = Tip();
+    const CBlockIndex *older = tip->GetAncestor(tip->nHeight - 3);
+    DamageStoredState(older->GetBlockHash());
+    ForgetTreesInMemory();
+    LOCK(cs_main);
+    BOOST_CHECK_THROW(GetV2IndexedFeeRate(tip), V2StateCacheError);
 }
 
 // The pivot of a fast sync is on disk, tree and all, before the marker in
