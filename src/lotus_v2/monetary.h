@@ -17,7 +17,6 @@ using MonetaryInteger = boost::multiprecision::cpp_int;
 
 struct MonetaryProfile {
     uint32_t boot_shift;
-    uint32_t tx_knee_shift;
     uint32_t ema_shift;
     uint64_t ema_min;
     uint32_t linear_shift;
@@ -112,22 +111,23 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &,
 
 MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 
+// There is one dust limit: profile.dust_limit moved by the chain's index
+// (IndexedDustLimit below), read from the state of a block's parent. Two
+// rules use it.
+// C14c: a spendable native output of a block holds at least that block's
+// dust limit.
+// C14a: a transaction burns TokenOutputBurn for the token outputs it creates,
+// twice that block's dust limit for each.
+inline MonetaryInteger TokenOutputBurn(uint64_t dust_limit,
+                                       const MonetaryInteger &token_outputs) {
+    return MonetaryInteger(2) * dust_limit * token_outputs;
+}
+
 // Which issuance rules a chain follows. Regtest and the unit tests use the
 // development profile; testnet and mainnet use the launch constants.
 // RegtestLaunch is the launch rule set at regtest's trivial genesis target. It
 // exists so tests can mine a chain that pays and charges as the launch
 // networks do; no public network uses it.
-// The dust limit constant (profile.dust_limit) is behind two rules.
-// C14c: a spendable native output of a block holds at least the dust limit
-// of that block, which follows the chain's index from this constant
-// (IndexedDustLimit below).
-// C14a: a transaction burns TokenOutputBurn for the token outputs it creates,
-// twice the constant for each. The burn does not follow the index.
-inline MonetaryInteger TokenOutputBurn(const MonetaryProfile &profile,
-                                       const MonetaryInteger &token_outputs) {
-    return MonetaryInteger(2) * profile.dust_limit * token_outputs;
-}
-
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
@@ -216,8 +216,8 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &,
 
 // The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
 // S_linear = 32, factor 1) the rate is RELAY_RATE_SCALE * 4 atoms per 1,000
-// cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
-// standard 287-byte payment of 832 cost units. Relay policy, not consensus.
+// cost units: 14,800, which asks 12,284 atoms (about 0.0123 XPI) of the
+// standard 287-byte payment of 830 cost units. Relay policy, not consensus.
 // It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
 // atoms to the XPI.
 inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
@@ -234,11 +234,13 @@ static_assert(RELAY_RATE_SCALE == 3700);
 // E is tip.ema_block_cost. At E = E_min and factor 1 the rate is 14,800.
 uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
 
-// Consensus. The dust limit for outputs of the block built on `parent`, in
-// atoms: the least a spendable native output of that block may hold.
+// Consensus. The dust limit of the block built on `parent`, in atoms: the
+// least a spendable native output of that block may hold, and half of what
+// a transaction in it burns for each token output.
 //   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
-// Rounded up, never zero. 546 atoms at launch. A profile without a subsidy
-// index has nothing to follow: its limit is profile.dust_limit.
+// Rounded up, never zero. 10,000 atoms at launch. A profile without a
+// subsidy index, or without a moving reference to measure the index
+// against, has nothing to follow: its limit is profile.dust_limit.
 uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
 
 // Consensus. Rent: what one coin pays for each block of lifespan beyond the
@@ -256,20 +258,29 @@ RentRate IndexedRentPerBlock(const MonetaryProfile &,
 // The same, for the active network's profile.
 RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
+// The least a transaction of cost C_tx owes for its cost at that rate,
+// whatever discount it earns: a quarter of the undiscounted fee, rounded up,
+//   ceil(C_tx * rate / (1000 * RELAY_FLOOR_DIVISOR)).
+// This is the one place the quarter is written. A fee floor that blocks
+// enforce is to replace it here.
+inline constexpr uint64_t RELAY_FLOOR_DIVISOR = 4;
+MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu);
+
 // The fee a transaction of cost C_tx owes at that rate:
-//   2 * DUST_LIMIT * token_outputs
-//     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
-// coins_spent is the number of inputs that spend a coin; a coinbase input and
-// a mint input spend none. Each coin spent takes dust_limit off what the
-// transaction owes for its cost, never below zero, so a transaction that
-// removes coins from the set pays less. dust_limit is IndexedDustLimit of
-// the state the rate was read from; this is the only place it enters the
-// fee. The token burn is a consensus rule on the profile's fixed DUST_LIMIT
-// and is not discounted.
-MonetaryInteger IndexedRelayFee(const MonetaryProfile &,
-                                uint64_t transaction_cost,
-                                uint64_t rate_per_kcu, uint64_t token_outputs,
-                                uint64_t coins_spent, uint64_t dust_limit);
+//   token_burn + max(IndexedFloorFee(C_tx, rate),
+//                    ceil(C_tx * rate / 1000) - dust_limit * coins_removed).
+// token_burn is TokenOutputBurn for the block the transaction is to enter.
+// coins_removed is how many more coins the transaction spends than it
+// creates, zero if it creates as many or more: inputs that spend a coin (a
+// coinbase input and a mint input spend none) less outputs that become coins
+// (a burn output does not). Each coin removed from the set takes dust_limit
+// off what the transaction owes for its cost, down to the floor and no
+// further. The token burn is not discounted.
+MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu,
+                                const MonetaryInteger &token_burn,
+                                uint64_t coins_removed, uint64_t dust_limit);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
@@ -277,8 +288,9 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value);
 
-uint64_t TransactionEffectiveCost(uint64_t linear_cost,
-                                  const MonetaryProfile &profile);
+// A block's cost: the envelope cost plus the cost L(tx) of each transaction.
+// A transaction's cost is L(tx) and nothing more: there is no surcharge that
+// grows with its size.
 MonetaryInteger BlockEffectiveCost(
     const MonetaryInteger &envelope_cost,
     const std::vector<uint64_t> &transaction_linear_costs,

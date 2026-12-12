@@ -214,6 +214,8 @@ struct ChainAndMempoolSnapshot {
     uint32_t nBits{0};
     uint32_t next_nBits{0};
     Amount next_subsidy{Amount::zero()};
+    //! Dust limit of the block built on the tip (V2DustLimitAfter).
+    uint64_t next_dust_limit{0};
     std::optional<Consensus::Params> consensus_params;
     // Rules captured with the published tip, never inferred from mutable state.
     std::optional<uint32_t> next_script_flags;

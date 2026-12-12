@@ -148,12 +148,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         # native (an output of a version 7 transaction) or legacy.
         self.profile = monetary.Profile(
             boot_shift=22,
-            tx_knee_shift=18,
             ema_shift=10,
             ema_min=1 << 34,
             linear_shift=32,
             quad_shift=32,
-            dust_limit=546,
+            dust_limit=10_000,
             min_fee_per_kb=1000,
             genesis_tail=2_400_000 * ATOMS,
             genesis_work=work_of(REGTEST_BITS),
@@ -261,14 +260,14 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         transaction meant for block `height`."""
         return self.m.indexed_fee_rate(self.profile, self.states[height - 1])
 
-    def relay_fee(self, height, linear_cost, coins_spent=1):
-        """Relay fee of a transaction meant for block `height` that spends
-        `coins_spent` coins and makes no token output: policy, not a rule a
-        block must meet."""
+    def relay_fee(self, height, linear_cost, coins_removed=0):
+        """Relay fee of a transaction meant for block `height` that makes no
+        token output and spends `coins_removed` more coins than it creates
+        (none, for the one-coin-in, one-coin-out spends of this test):
+        policy, not a rule a block must meet."""
         m, profile = self.m, self.profile
-        cost = m.transaction_cost(linear_cost, profile)
         dust = m.indexed_dust_limit(profile, self.states[height - 1])
-        return m.relay_fee(profile, cost, self.relay_rate(height), 0, coins_spent, dust)
+        return m.relay_fee(linear_cost, self.relay_rate(height), 0, coins_removed, dust)
 
     # ---- the node -----------------------------------------------------------
 
@@ -414,8 +413,13 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         published = node.getfeerateinfo()
         assert_equal(published["indexed_feerate_per_kcu"], rate)
         assert_equal(published["indexed_feerate_height"], height - 1)
-        cost = m.transaction_cost(linear, profile)
-        assert_equal(fee, -(-cost * rate // 1000) - profile.dust_limit)
+        # The transfer spends one coin and makes one, so it removes none and
+        # pays its cost in full.
+        assert_equal(fee, -(-linear * rate // 1000))
+        assert_equal(
+            published["dust_limit"],
+            self.m.indexed_dust_limit(self.profile, self.states[height - 1]),
+        )
         # At launch the index is one, less the little the bootstrap has
         # decayed: about 8 atoms per cost unit, well above one atom per byte.
         assert 14_780 <= rate <= 14_800
@@ -741,7 +745,9 @@ class LaunchIssuanceTest(BitcoinTestFramework):
                     v7_input(COutPoint(0xC0570000 + first + i, 0), costly)
                     for i in range(inputs)
                 ],
-                [v2_op_true_txout(1000)],
+                # Above the dust limit, so that the output is not what is
+                # wrong with the block.
+                [v2_op_true_txout(ATOMS)],
             )
 
         size, linear = self.shape(costly_tx(0, 1))

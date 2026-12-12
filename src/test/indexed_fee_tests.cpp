@@ -7,8 +7,10 @@
 #include <chainparams.h>
 #include <config.h>
 #include <consensus/consensus.h>
+#include <consensus/tx_verify.h>
 #include <core_io.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <mempool_args.h>
 #include <node/transaction.h>
 #include <rpc/request.h>
 #include <rpc/server.h>
@@ -96,15 +98,16 @@ MonetaryInteger RentPerBlock(const MonetaryProfile &profile,
 
 BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 
-// The index reads only fields the profile already had, so the validation
-// profile digests of the public networks are unchanged.
-BOOST_AUTO_TEST_CASE(profile_digests_unchanged) {
+// The validation profile digests of the public networks. They cover every
+// profile field, so they last changed when the unused surcharge shift left
+// the profile and the dust limit became 10,000 atoms.
+BOOST_AUTO_TEST_CASE(profile_digests) {
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Testnet),
-        "0c2f8ecad237e9d3de4014db1ecadf594deab93287d61c6216754c4d26bb751c");
+        "74678228f73c0a28097f0862f81452a0288ec4ed7d6611b28b3fa80ca50eac0c");
     BOOST_CHECK_EQUAL(
         ProfileDigestHex(MonetaryNetwork::Mainnet),
-        "afab38378909fcd7fcea8f6746e7a6723db011a150f78a90b8cb4f4e3ffb0091");
+        "40605db402573fe663a2d68459ebaac9e07683745fb57ab85cf2e309d358c20c");
     // The issuance anchors the digest binds are the ones it always bound.
     const auto work = [](MonetaryNetwork network) {
         const lotus::v2::Hash &bytes =
@@ -187,7 +190,7 @@ MonetaryState AfterBlock(const MonetaryProfile &profile, MonetaryState state,
 
 // At genesis the work is the reference and the subsidy the reference
 // subsidy, so the factor is 1 on every launch network: the rate is 14,800,
-// rent is 1 atom per block and the dust limit is 546 atoms.
+// rent is 1 atom per block and the dust limit is 10,000 atoms.
 BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
     for (const auto network :
          {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
@@ -195,7 +198,7 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
         const MonetaryProfile &profile = MonetaryProfileFor(network);
         const MonetaryState genesis = InitialMonetaryStateFor(network);
         BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(profile, genesis), 14800U);
-        BOOST_CHECK_EQUAL(IndexedDustLimit(profile, genesis), 546U);
+        BOOST_CHECK_EQUAL(IndexedDustLimit(profile, genesis), 10000U);
         BOOST_CHECK(RentPerBlock(profile, genesis) ==
                     MonetaryInteger(1) << INDEXED_RENT_SHIFT);
         BOOST_CHECK(IndexedAmount(profile, genesis, 1'000'000,
@@ -203,7 +206,6 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
         BOOST_CHECK(IndexedAmount(profile, genesis, 1'000'000,
                                   IndexRounding::Up) == 1'000'000);
     }
-    // A fee of 12,314 atoms over two outputs buys each 6,157 blocks.
 }
 
 // The factor is measured against the average of work the tail is paid
@@ -225,7 +227,7 @@ BOOST_AUTO_TEST_CASE(indexed_amounts_recover_after_a_jump_in_work) {
     const uint64_t dust_after = IndexedDustLimit(profile, state);
     const MonetaryInteger rent_after = RentPerBlock(profile, state);
     BOOST_CHECK_EQUAL(rate_after, 2450U);
-    BOOST_CHECK_EQUAL(dust_after, 91U);
+    BOOST_CHECK_EQUAL(dust_after, 1656U);
     BOOST_CHECK(rent_after < (MonetaryInteger(1) << 32) / 6);
     BOOST_CHECK(rent_after > (MonetaryInteger(1) << 32) / 7);
     // While the average catches up, over the first million blocks, every
@@ -273,8 +275,9 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const MonetaryState genesis =
         InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, genesis), 14800U);
-    // The standard payment: 832 cost units, 12,314 atoms.
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0, 0, 546) == 12314);
+    // The standard payment costs 830 units: 12,284 atoms at 14,800 per
+    // 1,000.
+    BOOST_CHECK(IndexedRelayFee(830, 14800, 0, 0, 10000) == 12284);
     // E below E_min prices at E_min; E above it scales the rate.
     MonetaryState loaded = genesis;
     loaded.ema_block_cost = 2 * launch.ema_min;
@@ -283,27 +286,36 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     BOOST_CHECK_EQUAL(IndexedFeeRatePerKcu(launch, loaded), 14800U);
     // Load does not move rent or the dust limit.
     loaded.ema_block_cost = 2 * launch.ema_min;
-    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 546U);
+    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 10000U);
     BOOST_CHECK(RentPerBlock(launch, loaded) ==
                 MonetaryInteger(1) << INDEXED_RENT_SHIFT);
 
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 2, 0, 546) ==
-                12314 + 4 * 546);
-    BOOST_CHECK(IndexedRelayFee(launch, 1, 1, 0, 0, 546) == 1);
-    BOOST_CHECK(IndexedRelayFee(launch, 0, 14800, 0, 0, 546) == 0);
-    BOOST_CHECK(IndexedRelayFee(launch, 1001, 2617, 0, 0, 546) == 2620);
-    // Each coin spent takes the dust limit off the cost part: the standard
-    // payment spends one. The discount stops at zero and leaves the token
-    // burn alone.
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0, 1, 546) == 11768);
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0, 22, 546) == 302);
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 0, 23, 546) == 0);
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 2, 23, 546) == 4 * 546);
-    // The discount uses the dust limit it is given, the token burn the
-    // profile's.
-    BOOST_CHECK(IndexedRelayFee(launch, 832, 14800, 1, 2, 2000) ==
-                12314 - 4000 + 2 * 546);
-    BOOST_CHECK_THROW(IndexedRelayFee(launch, 1, 0, 0, 0, 546),
+    // The token burn is twice the dust limit for each token output and is
+    // added whole.
+    BOOST_CHECK(TokenOutputBurn(10000, 2) == 40000);
+    BOOST_CHECK(IndexedRelayFee(830, 14800, 40000, 0, 10000) ==
+                12284 + 40000);
+    BOOST_CHECK(IndexedRelayFee(1, 1, 0, 0, 10000) == 1);
+    BOOST_CHECK(IndexedRelayFee(0, 14800, 0, 0, 10000) == 0);
+    BOOST_CHECK(IndexedRelayFee(1001, 2617, 0, 0, 10000) == 2620);
+    // Each coin removed takes the dust limit off the cost part. Two keyhash
+    // coins into one (1,358 units, 20,099 atoms) remove one coin.
+    BOOST_CHECK(IndexedRelayFee(1358, 14800, 0, 1, 10000) == 10099);
+    // The discount stops at a quarter of the undiscounted fee, rounded up.
+    // A hundred keyhash coins into one cost 61,922 units: 916,446 atoms
+    // undiscounted, a quarter of which is 229,112. The 99 coins removed are
+    // worth more than the other three quarters.
+    BOOST_CHECK(IndexedFloorFee(61922, 14800) == 229112);
+    BOOST_CHECK(IndexedRelayFee(61922, 14800, 0, 68, 10000) ==
+                916446 - 680000);
+    BOOST_CHECK(IndexedRelayFee(61922, 14800, 0, 69, 10000) == 229112);
+    BOOST_CHECK(IndexedRelayFee(61922, 14800, 0, 99, 10000) == 229112);
+    // It leaves the token burn alone.
+    BOOST_CHECK(IndexedRelayFee(61922, 14800, 40000, 99, 10000) ==
+                229112 + 40000);
+    // It uses the dust limit it is given.
+    BOOST_CHECK(IndexedRelayFee(1358, 14800, 0, 1, 4398) == 20099 - 4398);
+    BOOST_CHECK_THROW(IndexedRelayFee(1, 0, 0, 0, 10000),
                       std::invalid_argument);
     BOOST_CHECK_THROW(IndexedAmount(launch, genesis,
                                     (MonetaryInteger(1) << 128),
@@ -319,7 +331,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/5");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/7");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;
@@ -367,15 +379,22 @@ BOOST_AUTO_TEST_CASE(shared_fee_rule_vectors) {
         const uint64_t rate =
             Integer(row["rate_per_kcu"]).convert_to<uint64_t>();
         const uint64_t tokens = row["token_outputs"].getInt<uint64_t>();
+        const uint64_t removed = row["coins_removed"].getInt<uint64_t>();
         const uint64_t spent = row["coins_spent"].getInt<uint64_t>();
+        const uint64_t created = row["coins_created"].getInt<uint64_t>();
+        BOOST_CHECK_EQUAL(removed, spent > created ? spent - created : 0);
         const uint64_t dust =
             Integer(row["dust_limit_atoms"]).convert_to<uint64_t>();
+        BOOST_CHECK(TokenOutputBurn(dust, tokens) ==
+                    Integer(row["token_burn_atoms"]));
+        BOOST_CHECK(IndexedFloorFee(cost, rate) ==
+                    Integer(row["floor_fee_atoms"]));
         BOOST_CHECK_MESSAGE(
-            IndexedRelayFee(profile, cost, rate, tokens, spent, dust) ==
-                Integer(row["fee_atoms"]),
+            IndexedRelayFee(cost, rate, TokenOutputBurn(dust, tokens),
+                            removed, dust) == Integer(row["fee_atoms"]),
             "C_tx " << cost << " rate " << rate << " tokens " << tokens
-                    << " coins spent " << spent);
-        discounted += spent != 0;
+                    << " coins removed " << removed);
+        discounted += row["removal_discount_atoms"].get_str() != "0";
         // Rows where rounding twice, as the replaced rule did, differs.
         differing += row["fee_atoms"].get_str() !=
                      row["two_step_fee_atoms"].get_str();
@@ -423,18 +442,31 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
             BOOST_CHECK_EQUAL(TransactionLinearCost(wire.size(), invocation),
                               linear);
             BOOST_CHECK_EQUAL(linear, 2 * wire.size() + recorded_invocation);
-            const uint64_t cost = TransactionEffectiveCost(linear, profile);
+            // A transaction's cost is L(tx) and nothing more.
+            const uint64_t cost = linear;
             BOOST_CHECK_EQUAL(
                 cost, row["cost"]["transaction_cost_cu"].getInt<uint64_t>());
             const uint64_t tokens = row["token_outputs"].getInt<uint64_t>();
-            // The inputs of the transaction that spend a coin.
-            uint64_t spent = 0;
+            // The coins the transaction spends and the coins it creates.
+            uint64_t spent = 0, created = 0;
             for (const Input &input : tx.inputs) {
-                spent += input.flags == 1;
+                spent += input.SpendsCoin();
+            }
+            for (const Output &output : tx.outputs) {
+                created += !output.IsBurn();
             }
             BOOST_CHECK_EQUAL(spent, row["coins_spent"].getInt<uint64_t>());
-            BOOST_CHECK(IndexedRelayFee(profile, cost, rate, tokens, spent,
-                                        IndexedDustLimit(profile, state)) ==
+            BOOST_CHECK_EQUAL(created,
+                              row["coins_created"].getInt<uint64_t>());
+            const uint64_t removed = spent > created ? spent - created : 0;
+            BOOST_CHECK_EQUAL(removed,
+                              row["coins_removed"].getInt<uint64_t>());
+            const uint64_t dust = IndexedDustLimit(profile, state);
+            BOOST_CHECK(TokenOutputBurn(dust, tokens) ==
+                        Integer(row["token_burn_atoms"]));
+            BOOST_CHECK(IndexedRelayFee(cost, rate,
+                                        TokenOutputBurn(dust, tokens),
+                                        removed, dust) ==
                         Integer(row["relay_fee_atoms"]));
             testnet += network == MonetaryNetwork::Testnet;
             tokens_seen += tokens != 0;
@@ -501,11 +533,11 @@ BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
             if (h == 1) {
                 // Block one of every run is the calibration point: the
                 // genesis target, the reference subsidy and the base rate,
-                // which prices a standard 832-unit payment at 12,314 atoms.
+                // which prices a standard 830-unit payment at 12,284 atoms.
                 BOOST_CHECK_EQUAL(block.nBits, params->GenesisBlock().nBits);
                 BOOST_CHECK_EQUAL(subsidy, reference);
                 BOOST_CHECK_EQUAL(rate, 14800U);
-                BOOST_CHECK(IndexedRelayFee(profile, 832, rate, 0, 0, 0) == 12314);
+                BOOST_CHECK(IndexedRelayFee(830, rate, 0, 0, 0) == 12284);
             }
             if (run.num == run.den) {
                 // At the designed hash rate the block time and the target
@@ -696,8 +728,9 @@ BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
     BOOST_CHECK_THROW(GetV2IndexedFeeRate(nullptr), std::runtime_error);
 }
 
-// The fee is exactly token_burn + ceil(C_tx * rate / 1000), less the dust
-// limit for the one coin the transaction spends.
+// The fee of a transaction that removes no coin is exactly
+// token_burn + ceil(C_tx * rate / 1000): the spend here takes one coin and
+// makes one (its data output is not a coin).
 BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     const CTransactionRef draft = Spend(coins[0], 1000 * SATOSHI);
     LOCK(cs_main);
@@ -706,25 +739,30 @@ BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     // The whole cost: 2 per byte, and one signature check for the coin this
     // transaction of the inherited format spends.
     BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 210);
-    const MonetaryProfile &profile = GetDefaultV2MonetaryProfile();
-    const uint64_t cost = TransactionEffectiveCost(*linear, profile);
+    const uint64_t cost = *linear;
     const CBlockIndex *tip = Active().m_chain.Tip();
     const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
+    const int64_t dust = int64_t(GetV2IndexedFeeRate(tip)->dust_limit_atoms);
+    BOOST_CHECK_EQUAL(CoinsRemoved(*draft), 0U);
     const Amount fee = *V2IndexedRelayFee(*draft, tip);
-    BOOST_CHECK_EQUAL(fee / SATOSHI,
-                      int64_t((cost * rate + 999) / 1000) - 546);
-    BOOST_CHECK(V2IndexedRelayFee(*linear, 0, 1, tip) == fee);
-    BOOST_CHECK(*V2IndexedRelayFee(*linear, 0, 0, tip) ==
-                fee + 546 * SATOSHI);
-    // Each token output adds 2 * DUST_LIMIT.
-    BOOST_CHECK(*V2IndexedRelayFee(*linear, 3, 1, tip) ==
-                fee + 6 * 546 * SATOSHI);
+    BOOST_CHECK_EQUAL(fee / SATOSHI, int64_t((cost * rate + 999) / 1000));
+    BOOST_CHECK(V2IndexedRelayFee(*linear, 0, 0, tip) == fee);
+    // A coin removed would take the dust limit off it, down to a quarter:
+    // this transaction costs less than a dust limit, so it would pay the
+    // quarter.
+    BOOST_CHECK_LT(fee / SATOSHI, dust);
+    BOOST_CHECK_EQUAL(*V2IndexedRelayFee(*linear, 0, 1, tip) / SATOSHI,
+                      int64_t((cost * rate + 3999) / 4000));
+    // Each token output adds twice the dust limit of the next block.
+    BOOST_CHECK(*V2IndexedRelayFee(*linear, 3, 0, tip) ==
+                fee + 6 * dust * SATOSHI);
 }
 
 // An expired spend takes a coin out of the set as the owner's spend does:
-// both count for the discount. It runs no script, so it adds nothing to the
-// script charge.
-BOOST_AUTO_TEST_CASE(an_expired_spend_counts_as_a_coin_spent) {
+// both count as coins spent. It runs no script, so it adds nothing to the
+// script charge. What earns the discount is spending more coins than the
+// transaction creates; a burn output creates none.
+BOOST_AUTO_TEST_CASE(coins_removed_are_spends_beyond_new_coins) {
     const auto input = [](uint8_t kind, uint8_t fill) {
         Input in;
         in.flags = kind;
@@ -739,30 +777,79 @@ BOOST_AUTO_TEST_CASE(an_expired_spend_counts_as_a_coin_spent) {
     out.value = 100000;
     out.branches = {Hash32{}};
     out.paths = {{0}};
-    const auto priced = [&](std::vector<Input> inputs) {
+    Output burn = out;
+    burn.flags = 2;
+    burn.paths.clear();
+    const auto priced = [&](std::vector<Input> inputs,
+                            std::vector<Output> outputs) {
         Transaction tx;
         tx.inputs = std::move(inputs);
-        tx.outputs = {out};
+        tx.outputs = std::move(outputs);
         return CTransaction(CMutableTransaction::FromV2Transaction(tx));
     };
-    const CTransaction owner = priced({input(1, 0x11)});
-    const CTransaction expired = priced({input(4, 0x22)});
-    const CTransaction both = priced({input(1, 0x11), input(4, 0x22)});
+    const CTransaction owner = priced({input(1, 0x11)}, {out});
+    const CTransaction expired = priced({input(4, 0x22)}, {out});
+    const CTransaction both = priced({input(1, 0x11), input(4, 0x22)}, {out});
+    const CTransaction split = priced({input(1, 0x11)}, {out, out});
+    const CTransaction burned = priced({input(4, 0x22)}, {burn});
+    std::vector<Input> hundred;
+    for (uint8_t i = 0; i < 100; ++i) {
+        hundred.push_back(input(4, i));
+    }
+    const CTransaction sweep = priced(hundred, {out});
     BOOST_REQUIRE(V2TransactionScriptCost(owner));
     BOOST_CHECK_EQUAL(*Assert(V2TransactionScriptCost(expired)), 0U);
     BOOST_CHECK_EQUAL(*Assert(V2TransactionScriptCost(both)),
                       *V2TransactionScriptCost(owner));
     LOCK(cs_main);
     const CBlockIndex *tip = Active().m_chain.Tip();
-    for (const auto &[tx, coins] :
-         {std::pair{&owner, 1}, {&expired, 1}, {&both, 2}}) {
+    const V2IndexedFeeRate rate = *Assert(GetV2IndexedFeeRate(tip));
+    for (const auto &[tx, removed] :
+         {std::pair{&owner, 0}, {&expired, 0}, {&split, 0}, {&both, 1},
+          {&burned, 1}, {&sweep, 99}}) {
+        BOOST_CHECK_EQUAL(CoinsRemoved(*tx), size_t(removed));
         const uint64_t linear = *Assert(V2TransactionLinearCost(*tx));
         BOOST_CHECK(*V2IndexedRelayFee(*tx, tip) ==
-                    *V2IndexedRelayFee(linear, 0, coins, tip));
-        BOOST_CHECK(*V2IndexedRelayFee(linear, 0, coins, tip) ==
-                    *V2IndexedRelayFee(linear, 0, 0, tip) -
-                        coins * 546 * SATOSHI);
+                    *V2IndexedRelayFee(linear, 0, removed, tip));
+        const int64_t full = int64_t(
+            (linear * rate.accepted_atoms_per_kcu + 999) / 1000);
+        const int64_t quarter = int64_t(
+            (linear * rate.accepted_atoms_per_kcu + 3999) / 4000);
+        BOOST_CHECK_EQUAL(
+            *V2IndexedRelayFee(*tx, tip) / SATOSHI,
+            std::max(quarter, full - removed * int64_t(
+                                             rate.accepted_dust_limit_atoms)));
     }
+    // The cost of taking expired coins, which is two units per byte and no
+    // script: one coin into one output, and a hundred into one.
+    BOOST_CHECK_EQUAL(expired.GetTotalSize(), 102U);
+    BOOST_CHECK_EQUAL(*V2TransactionLinearCost(expired), 204U);
+    BOOST_CHECK_EQUAL(sweep.GetTotalSize(), 4161U);
+    BOOST_CHECK_EQUAL(*V2TransactionLinearCost(sweep), 8322U);
+}
+
+// A network with the indexed fee has no other fee rule: the fee rate per
+// kilobyte that the development chain asks is zero here and cannot be set.
+BOOST_AUTO_TEST_CASE(the_indexed_fee_is_the_only_fee_rule) {
+    BOOST_CHECK(m_node.mempool->m_opts.min_relay_feerate ==
+                CFeeRate(Amount::zero()));
+    ArgsManager args;
+    args.ForceSetArg("-minrelaytxfee", "0.00002");
+    kernel::MemPoolOptions launch_options;
+    const auto refused = ApplyArgsManOptions(args, Params(), launch_options);
+    BOOST_REQUIRE(refused);
+    BOOST_CHECK(refused->original.find("development chain") !=
+                std::string::npos);
+    // The development chain keeps it, as its only fee rule.
+    const auto development = CreateChainParams(args, ChainType::REGTEST);
+    BOOST_REQUIRE(!UsesSubsidyIndex(
+        MonetaryProfileFor(development->GetMonetaryNetwork())));
+    kernel::MemPoolOptions development_options;
+    BOOST_CHECK(!ApplyArgsManOptions(args, *development, development_options));
+    BOOST_CHECK(development_options.min_relay_feerate ==
+                CFeeRate(20 * SATOSHI));
+    BOOST_CHECK(kernel::MemPoolOptions{}.min_relay_feerate ==
+                CFeeRate(DEFAULT_MIN_RELAY_TX_FEE_PER_KB));
 }
 
 BOOST_AUTO_TEST_CASE(single_admission_enforces_the_exact_fee) {

@@ -168,12 +168,17 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
     if (!EncodeTransaction(tx, context.profile.transaction, wire, error)) {
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     }
-    const auto minimum = GetMinimumFee(wallet, wire.size(), CCoinControl{});
-    RequiredFee required{
-        std::max<uint64_t>(wire.size(), minimum / SATOSHI), std::nullopt};
-    if (context.indexed_fee) {
+    if (!context.indexed_fee) {
+        // Fixed floors: one atom per byte, or the wallet's rate if higher.
+        const auto minimum =
+            GetMinimumFee(wallet, wire.size(), CCoinControl{});
+        return {std::max<uint64_t>(wire.size(), minimum / SATOSHI),
+                std::nullopt};
+    }
+    RequiredFee required{0, std::nullopt};
+    {
         // Price by cost at the rate the node publishes, which mempool
-        // admission accepts. The byte-based minimum above still applies.
+        // admission accepts. This is the only fee rule on such a network.
         __uint128_t indexed = 0;
         if (!NativePsbtIndexedFeeToPay(tx, context, indexed, error)) {
             throw JSONRPCError(RPC_WALLET_ERROR, error);
@@ -183,7 +188,7 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
                                "the node cannot price the native fee");
         }
         required.indexed = int64_t(indexed) * SATOSHI;
-        required.fee = std::max<uint64_t>(required.fee, uint64_t(indexed));
+        required.fee = uint64_t(indexed);
     }
     return required;
 }
@@ -219,7 +224,7 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
     Transaction tx;
     uint64_t total = 0;
     const uint64_t max_money = MAX_MONEY / SATOSHI;
-    const uint64_t dust = context.native_output_minimum;
+    const uint64_t dust = context.profile.dust_limit;
     std::set<lotus::v2::Hash> destinations;
     for (const auto &entry : request.params[0].get_array().getValues()) {
         if (!entry.isObject() || entry.size() != 1) {

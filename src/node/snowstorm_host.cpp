@@ -3926,7 +3926,17 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     bool node_short{false};
     int sig_checks{0};
     validation.sig_checks_out = &sig_checks;
-    const int64_t floor{m_mempool.m_opts.min_relay_feerate.GetFeePerK() / SATOSHI};
+    // What the fee is measured against: the relay fee asked of this
+    // transaction, as a rate over its size.
+    int64_t floor{m_mempool.m_opts.min_relay_feerate.GetFeePerK() / SATOSHI};
+    try {
+        if (const auto asked{V2IndexedRelayFee(*tx, m_chainman.ActiveTip())}) {
+            floor = (*asked / SATOSHI) * 1000 /
+                    int64_t(std::max<size_t>(tx->GetTotalSize(), 1));
+        }
+    } catch (const std::runtime_error &) {
+        // Unpriceable: validation below refuses it before any charge.
+    }
     const int64_t now_us{ClockNow()};
     int64_t room_at{0};
     validation.charge_scripts = [&](Amount fee, size_t size)
