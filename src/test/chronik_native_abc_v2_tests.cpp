@@ -145,7 +145,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_lifecycle, TestChain100Setup) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
     const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
     const std::filesystem::path indexes = m_path_root / "indexes";
-    const std::filesystem::path v2_dir = indexes / "chronik" / "v2_index";
+    const std::filesystem::path v2_dir = indexes / "chronik" / "branch_index";
 
     cn::abc::AbcV2ServiceExtension ext(m_node, host);
     BOOST_CHECK(ext.TxnMode() == cn::Extension::Txn::OwnEnv);
