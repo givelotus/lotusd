@@ -260,9 +260,19 @@ class LaunchFeeFloorTest(BitcoinTestFramework):
         assert_equal(node.submitblock(over.serialize().hex()), "bad-cb-size")
         assert_equal(node.getblockcount(), height - 1)
         exact = block_with_coinbase_of(MAX_COINBASE_BYTES)
-        assert_equal(node.submitblock(exact.serialize().hex()), None)
+        # A block is announced to peers with its coinbase. The largest
+        # coinbase a block may hold is announced like any other: the second
+        # node takes the block from that announcement at once, with no later
+        # block to bring it along.
+        other = self.nodes[1]
+        with other.assert_debug_log(
+            ["received: sealedheader", f"UpdateTip: new best={exact.hash_hex}"],
+            timeout=10,
+        ):
+            assert_equal(node.submitblock(exact.serialize().hex()), None)
         assert_equal(node.getbestblockhash(), exact.hash_hex)
-        self.sync_blocks()
+        assert_equal(other.getbestblockhash(), exact.hash_hex)
+        assert_equal(other.getblockcount(), height)
 
 
 if __name__ == "__main__":
