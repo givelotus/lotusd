@@ -76,7 +76,7 @@ Independent Python `blake3` reference vector (public scalar 1):
 ```
 xonly = 79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
 keyhash = f9f2a0b353f482f415281da3a00929d08a7d9a6498054f5ef6623b5580e607f7
-BranchLeaf(program) = 84f3ac422780d391bc9210fa6e19dc8d0fd2bb1acd390e065c6a0acda9f667bb
+BranchLeaf(program) = ca8f5799ed929f3228759c15646b8bf67e407ebf477261f4021093dce28f4f48
 regtest = rxpi1pl8e2pv6n7jp0g9fgrk36qzff6z98mxnynqz57hhkvga4tq8xqlmsq2859j5u
 ```
 
@@ -280,15 +280,18 @@ URI otherwise.
 `counter` the smallest single byte such that (a) `K >> 35 != 0` and (b) for every existing
 network constant `K'`, no pattern of <= 4 symbol substitutions has syndrome `K ^ K'`
 (checked meet-in-the-middle: `K ^ K'` must not be the sum of two syndromes of weight <= 2, of
-which there are about 1.76 million). For the three defined networks `counter = 0`:
+which there are about 1.76 million). The constants of the three defined networks were fixed
+this way, with `counter = 0`, from the chain ids the networks had at the time:
 
 ```
-mainnet chain_id 960da6d7e4c6f4fe0b639f08e7c344a2c654610aed4b3377149666406a0d1597 -> 0xb70061479e
-testnet chain_id 5f5e904cc5dfab62a8b62ee22551bca02e47a6d92d0de1f73c150e906bc3851b -> 0xadda0f1635
-regtest chain_id 00..00                                                            -> 0x8172b45d63
+mainnet earlier chain_id 960da6d7e4c6f4fe0b639f08e7c344a2c654610aed4b3377149666406a0d1597 -> 0xb70061479e
+testnet earlier chain_id 5f5e904cc5dfab62a8b62ee22551bca02e47a6d92d0de1f73c150e906bc3851b -> 0xadda0f1635
+regtest earlier chain_id 32 zero bytes                                                    -> 0x8172b45d63
 ```
 
-Implementations hardcode the literals; they never run this derivation.
+The networks' chain ids have changed since (each is now derived from the network's name); the
+constants have not, and are not derived from the current chain ids. Implementations hardcode
+the literals; they never run this derivation.
 
 ## Current rejection and future allocation
 
