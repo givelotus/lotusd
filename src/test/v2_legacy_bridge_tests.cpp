@@ -134,7 +134,7 @@ struct BridgeSetup : public TestChain100Setup {
         CMutableTransaction mtx;
         mtx.nVersion = 7;
         mtx.vin.push_back(BridgeInput(prevout, pubkey));
-        mtx.vout.push_back(OpTrueOutput(coin.nValue - 10000 * SATOSHI));
+        mtx.vout.push_back(OpTrueOutput(coin.nValue - 100'000 * SATOSHI));
         return mtx;
     }
 
@@ -192,7 +192,7 @@ struct BridgeSetup : public TestChain100Setup {
         w.arguments = std::move(args);
         in.vWitnesses = {w};
         mtx.vin.push_back(in);
-        mtx.vout.push_back(OpTrueOutput(coin.nValue - 10000 * SATOSHI));
+        mtx.vout.push_back(OpTrueOutput(coin.nValue - 100'000 * SATOSHI));
         return mtx;
     }
 
@@ -208,7 +208,7 @@ struct BridgeSetup : public TestChain100Setup {
                 args, std::vector<uint8_t>(redeem.begin(), redeem.end())),
             uint32_t{CTxIn::SEQUENCE_FINAL});
         // Padded past the minimum transaction size.
-        mtx.vout.emplace_back(coin.nValue - 10000 * SATOSHI,
+        mtx.vout.emplace_back(coin.nValue - 100'000 * SATOSHI,
                               CScript() << OP_RETURN
                                         << std::vector<uint8_t>(80, 0));
         return mtx;
@@ -284,7 +284,7 @@ BOOST_AUTO_TEST_CASE(p2pkh_coin_still_spendable_by_legacy_tx) {
     CMutableTransaction mtx;
     mtx.nVersion = 2;
     mtx.vin.emplace_back(prevout);
-    mtx.vout.emplace_back(coin.nValue - 10000 * SATOSHI, p2pkh);
+    mtx.vout.emplace_back(coin.nValue - 100'000 * SATOSHI, p2pkh);
     FillableSigningProvider keystore;
     keystore.AddKey(key);
     std::map<COutPoint, Coin> coins{{prevout, Coin(coin, 1, false)}};
@@ -418,7 +418,7 @@ BOOST_AUTO_TEST_CASE(p2pkh_bridge_bad_signatures) {
     // A signature for the same input of a different transaction.
     mtx = unsigned_tx;
     CMutableTransaction changed = unsigned_tx;
-    changed.vout[0] = OpTrueOutput(coin.nValue - 20000 * SATOSHI);
+    changed.vout[0] = OpTrueOutput(coin.nValue - 200'000 * SATOSHI);
     mtx.vin[0].vWitnesses[0].arguments[0] =
         Sign(key, Message(changed, 0, {coin}, 0), 0);
     BOOST_CHECK(IsScriptFailure(BlockReason({mtx})));
