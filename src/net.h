@@ -397,18 +397,6 @@ public:
 static constexpr uint64_t MAX_SOLICITED_PAYLOAD_LENGTH{
     std::numeric_limits<uint64_t>::max() - CMessageHeader::HEADER_SIZE};
 
-/**
- * Whether a block whose header commits to this size can be sent at all: a
- * block message is framed by the 64-bit message length, so only a size
- * within a header's length of 2^64 cannot. No peer can send such a block
- * (an honest peer answers a request for it with notfound), so this node
- * never asks for it, deciding from the header alone (large-block transfer
- * design §8).
- */
-constexpr bool CanFrameBlock(uint64_t committed_size) {
-    return committed_size <= MAX_SOLICITED_PAYLOAD_LENGTH;
-}
-
 //! Blocks block download asks one peer for at once.
 static constexpr int MAX_BLOCKS_IN_TRANSIT_PER_PEER = 16;
 /**
@@ -463,17 +451,6 @@ uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins);
  * MIN_SPENDING_INPUT_BYTES. Only the frame caps it.
  */
 uint64_t MaxBlockUndoReplyBytes(uint64_t block_size);
-/**
- * Whether the undo of a block whose inputs spend this many earlier coins can
- * be sent at all: even its smallest encoding must fit the 64-bit message
- * length. Like CanFrameBlock, the requester decides from the block alone and
- * does not ask for it, and the server answers notfound (MSG_BLOCK_UNDO) for an
- * undo that does not fit, which the requester takes as an ordinary miss;
- * neither is the peer's fault.
- * TODO: split such an undo into pieces, as planned for blocks.
- */
-bool CanFrameBlockUndo(uint64_t prior_spent_coins);
-
 //! The kinds of reply a request to a peer can grant.
 enum class SolicitedReplyKind : uint8_t {
     //! block, answering getdata(MSG_BLOCK)

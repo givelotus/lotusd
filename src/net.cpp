@@ -1660,11 +1660,6 @@ uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins) {
     return fixed + CoinsBytes(spent_coins);
 }
 
-bool CanFrameBlockUndo(uint64_t prior_spent_coins) {
-    return lotus::v2::MinBlockUndoMessageBytes(prior_spent_coins) <=
-           MAX_SOLICITED_PAYLOAD_LENGTH;
-}
-
 uint64_t MaxBlockUndoReplyBytes(uint64_t block_size) {
     return MaxBlockUndoReplyBytesForCoins(block_size /
                                           MIN_SPENDING_INPUT_BYTES);
@@ -5032,17 +5027,6 @@ bool CConnman::NodeFullyConnected(const CNode *pnode) {
 
 void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg) {
     const size_t nMessageSize = msg.PayloadSize();
-    // The message length cannot frame a larger payload; never send a
-    // truncated one. Callers answer notfound for such a block.
-    if (nMessageSize > MAX_SOLICITED_PAYLOAD_LENGTH) {
-        LogEvent(BCLog::NET, "peer_message_unframeable",
-                 "not sending {msg_type} of {bytes} bytes, above the message "
-                 "frame, peer={peer_id}")
-            .Field(BCLog::LogField::MsgType, msg.m_type)
-            .Field(BCLog::LogField::Bytes, nMessageSize)
-            .Field(BCLog::LogField::PeerId, pnode->GetId());
-        return;
-    }
     pnode->m_solicited.OnSend(msg.m_type, msg.Payload());
     LogEvent(BCLog::NETDEBUG, "peer_message_sent",
              "sending {msg_type} ({bytes} bytes) peer={peer_id}")
