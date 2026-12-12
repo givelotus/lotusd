@@ -95,7 +95,7 @@ BOOST_AUTO_TEST_CASE(legacy_tx_cannot_spend_v2_coin) {
         LegacySpend(COutPoint(funding->GetId(), 0), 9 * COIN);
 
     BOOST_CHECK_EQUAL(MempoolReason(*m_node.chainman, spend),
-                      "bad-txns-legacy-spends-v2-coin");
+                      "bad-txns-legacy-spends-native-coin");
 
     {
         LOCK(cs_main);
@@ -107,7 +107,7 @@ BOOST_AUTO_TEST_CASE(legacy_tx_cannot_spend_v2_coin) {
             CTransaction(spend), state, view,
             m_node.chainman->ActiveHeight() + 1, fee));
         BOOST_CHECK_EQUAL(state.GetRejectReason(),
-                          "bad-txns-legacy-spends-v2-coin");
+                          "bad-txns-legacy-spends-native-coin");
 
         std::vector<Coin> spent{view.AccessCoin(spend.vin[0].prevout)};
         TxValidationState state2;
@@ -115,19 +115,19 @@ BOOST_AUTO_TEST_CASE(legacy_tx_cannot_spend_v2_coin) {
             CTransaction(spend), spent, state2,
             m_node.chainman->ActiveHeight() + 1, fee));
         BOOST_CHECK_EQUAL(state2.GetRejectReason(),
-                          "bad-txns-legacy-spends-v2-coin");
+                          "bad-txns-legacy-spends-native-coin");
     }
 
     const CBlock block = CreateBlock(
         {spend}, kOpTrue, m_node.chainman->ActiveChainstate());
     BOOST_CHECK_EQUAL(BlockReason(*m_node.chainman, block),
-                      "bad-txns-legacy-spends-v2-coin");
+                      "bad-txns-legacy-spends-native-coin");
 
     // The same input data in a version 1 transaction is refused too.
     CMutableTransaction v1 = spend;
     v1.nVersion = 1;
     BOOST_CHECK_EQUAL(MempoolReason(*m_node.chainman, v1),
-                      "bad-txns-legacy-spends-v2-coin");
+                      "bad-txns-legacy-spends-native-coin");
 }
 
 // A3/A4: the version of the creating transaction, coinbase included, decides
@@ -184,7 +184,7 @@ BOOST_AUTO_TEST_CASE(legacy_tx_has_the_v2_caps) {
         TxValidationState state;
         BOOST_CHECK(!CheckRegularTransaction(CTransaction(mtx), state));
         BOOST_CHECK_EQUAL(state.GetRejectReason(),
-                          "bad-txns-v2-too-many-inputs");
+                          "bad-txns-too-many-inputs");
     }
 
     CMutableTransaction outs;
@@ -196,7 +196,7 @@ BOOST_AUTO_TEST_CASE(legacy_tx_has_the_v2_caps) {
     }
     TxValidationState state;
     BOOST_CHECK(!CheckRegularTransaction(CTransaction(outs), state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-v2-too-many-outputs");
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-outputs");
 }
 
 // A9: a legacy coinbase starts its scriptSig with the BIP34 height.
