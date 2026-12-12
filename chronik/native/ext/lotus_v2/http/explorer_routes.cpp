@@ -1721,6 +1721,7 @@ HttpResponse StatusRoute(const V2HttpState &s,
         auto *rate = resp.mutable_fee_rate();
         rate->set_atoms_per_kcu(fee_rate->atoms_per_kcu);
         rate->set_height(fee_rate->height);
+        rate->set_floor_atoms_per_kcu(fee_rate->floor_atoms_per_kcu);
         resp.set_dust_limit_atoms(fee_rate->dust_limit_atoms);
         resp.set_rent_atoms_per_block_q32(fee_rate->rent_atoms_per_block_q32);
     }

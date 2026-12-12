@@ -704,8 +704,7 @@ BOOST_FIXTURE_TEST_CASE(oversized_sealedheader_asks_for_headers,
             WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
         BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(block, *tip));
         CMutableTransaction coinbase(*block.vtx[0]);
-        const size_t limit =
-            V2PeerProtocolHandler::MAX_SEALEDHEADER_COINBASE_BYTES;
+        const size_t limit = lotus::v2::MAX_COINBASE_BYTES;
         coinbase.vout.emplace_back(Amount::zero(), CScript() << OP_RETURN);
         while (::GetSerializeSize(CTransaction(coinbase)) <= limit) {
             coinbase.vout.back().scriptPubKey << std::vector<uint8_t>(

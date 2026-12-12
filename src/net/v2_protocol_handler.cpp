@@ -688,7 +688,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     // An oversized coinbase is refused below, but decoding it first would let
     // any peer make us allocate and parse a full-sized message for nothing.
     if (vRecv.size() >
-        MAX_SEALEDHEADER_COINBASE_BYTES + MAX_SEALEDHEADER_OTHER_BYTES) {
+        lotus::v2::MAX_COINBASE_BYTES + MAX_SEALEDHEADER_OTHER_BYTES) {
         node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_received;
@@ -729,7 +729,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     // Defect C1 (Hole 7): Enforce coinbase serialization size cap before any
     // header/overlay processing.
     if (::GetSerializeSize(*sealed.coinbase_tx) >
-        MAX_SEALEDHEADER_COINBASE_BYTES) {
+        lotus::v2::MAX_COINBASE_BYTES) {
         node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_invalid;
