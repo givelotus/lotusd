@@ -361,7 +361,7 @@ std::optional<bilingual_str>
 CheckP2PListenArgs(const ArgsManager &args,
                    std::vector<bilingual_str> &warnings) {
     if (args.GetBoolArg("-p2prawlisten", DEFAULT_P2P_RAW_LISTEN)) {
-        return _("Lotus V2 does not accept raw P2P (-p2prawlisten=1)");
+        return _("Lotus does not accept raw P2P (-p2prawlisten=1)");
     }
     if (args.GetBoolArg("-listen", DEFAULT_LISTEN) && !GetP2PWebSocketListen(args)) {
         return _("-p2pwslisten=0 needs -listen=0: peers can only connect over WebSocket");
@@ -1068,7 +1068,7 @@ int P2PV2TransportDeserializer::Read(const Config &config,
                 m_length = ReadLE64(m_length_bytes);
                 m_pos = 0;
                 if (m_length == 0) {
-                    LogDebug(BCLog::NET, "p2p-v2: empty message, peer=%d\n",
+                    LogDebug(BCLog::NET, "p2p-lotus: empty message, peer=%d\n",
                              m_node_id);
                     Reset();
                     return -1;
@@ -1101,7 +1101,7 @@ int P2PV2TransportDeserializer::Read(const Config &config,
                     m_name_length > CMessageHeader::MESSAGE_TYPE_SIZE ||
                     m_id_size > m_length) {
                     LogDebug(BCLog::NET,
-                             "p2p-v2: bad message type length, peer=%d\n",
+                             "p2p-lotus: bad message type length, peer=%d\n",
                              m_node_id);
                     Reset();
                     return -1;
@@ -1126,7 +1126,7 @@ int P2PV2TransportDeserializer::Read(const Config &config,
             case State::DATA: {
                 if (m_length < m_id_size) {
                     LogDebug(BCLog::NET,
-                             "p2p-v2: message shorter than its type, peer=%d\n",
+                             "p2p-lotus: message shorter than its type, peer=%d\n",
                              m_node_id);
                     Reset();
                     return -1;
@@ -1173,7 +1173,7 @@ P2PV2TransportDeserializer::GetMessage(NodeClock::time_point time,
                                        bool &reject_message) {
     reject_message = m_invalid_type;
     if (m_invalid_type) {
-        LogDebug(BCLog::NET, "p2p-v2: invalid message type %s, peer=%d\n",
+        LogDebug(BCLog::NET, "p2p-lotus: invalid message type %s, peer=%d\n",
                  SanitizeString(m_type), m_node_id);
     }
     CNetMessage msg(std::move(m_payload));
@@ -1561,7 +1561,7 @@ bool CConnman::ClassifyP2PPortNode(CNode &node,
 }
 
 uint64_t GetP2PMessageFramingLimit() {
-    // The legacy envelope is larger than p2p-v2's id/name envelope. Every
+    // The legacy envelope is larger than p2p-lotus's id/name envelope. Every
     // length prefix is 64-bit: this is the largest value one holds.
     return MAX_SOLICITED_PAYLOAD_LENGTH + CMessageHeader::HEADER_SIZE;
 }

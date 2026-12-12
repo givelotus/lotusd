@@ -74,7 +74,7 @@ namespace {
     }
 
     bool Valid(const Output &output, std::string &error) {
-        if (output.legacy_script) { error = "legacy state output is not a V2 transaction output"; return false; }
+        if (output.legacy_script) { error = "legacy state output is not a native transaction output"; return false; }
         if ((output.flags & 0xf8) || (output.HasState() && output.IsBurn())) {
             error = "flags";
             return false;

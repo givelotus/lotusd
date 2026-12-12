@@ -131,12 +131,12 @@ def calc_hdr_hash(blk_hdr):
     if len(blk_hdr) == 134:
         chain_id = b"\x00" * 32
         body_hash = lotus_v2_tagged_hash(
-            "Lotus/v2/header/body", chain_id + blk_hdr[50:134]
+            "Lotus/header/body", chain_id + blk_hdr[50:134]
         )
         work_hash = lotus_v2_tagged_hash(
-            "Lotus/v2/header/work", blk_hdr[32:50] + body_hash
+            "Lotus/header/work", blk_hdr[32:50] + body_hash
         )
-        return lotus_v2_tagged_hash("Lotus/v2/blockid", blk_hdr[0:32] + work_hash)
+        return lotus_v2_tagged_hash("Lotus/blockid", blk_hdr[0:32] + work_hash)
 
     hash1 = hashlib.sha256()
     hash1.update(blk_hdr)

@@ -20,7 +20,7 @@ option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract te
 # snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
 if(BUILD_ZMQ)
-	message(FATAL_ERROR "ZeroMQ is not part of Lotus V2; remove -DBUILD_ZMQ=ON")
+	message(FATAL_ERROR "ZeroMQ is not part of Lotus; remove -DBUILD_ZMQ=ON")
 endif()
 option(BUILD_CLI "Build lotus-cli" ON)
 option(BUILD_TX "Build lotus-tx" ON)

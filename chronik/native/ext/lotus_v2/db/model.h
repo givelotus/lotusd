@@ -65,8 +65,8 @@ inline constexpr size_t STAGING_PER_BLOCK = 64 * 1024;
 /**
  * v2_branch::Error. what() is the Rust Display text:
  *   Db       "V2 database: mdbx storage error: <detail>"
- *   Invalid  "invalid V2 index transition: <detail>"
- *   Corrupt  "corrupt V2 index encoding"
+ *   Invalid  "invalid branch index transition: <detail>"
+ *   Corrupt  "corrupt branch index encoding"
  *   Schema   "V2 index schema version <found> is incompatible with version
  *            <expected>; restart with -chronikreindex to rebuild the V2 index"
  *   Node     "V2 index node read: <detail>"
@@ -77,25 +77,25 @@ public:
 
     static V2Error Db(const std::string &detail) {
         return V2Error(Kind::Db, detail,
-                       "V2 database: mdbx storage error: " + detail);
+                       "branch index database: mdbx storage error: " + detail);
     }
     static V2Error Invalid(std::string_view detail) {
         return V2Error(Kind::Invalid, std::string(detail),
-                       "invalid V2 index transition: " + std::string(detail));
+                       "invalid branch index transition: " + std::string(detail));
     }
     static V2Error Corrupt() {
-        return V2Error(Kind::Corrupt, "", "corrupt V2 index encoding");
+        return V2Error(Kind::Corrupt, "", "corrupt branch index encoding");
     }
     static V2Error Schema(uint32_t found, uint32_t expected) {
         return V2Error(Kind::Schema, "",
-                       "V2 index schema version " + std::to_string(found) +
+                       "branch index schema version " + std::to_string(found) +
                            " is incompatible with version " +
                            std::to_string(expected) +
-                           "; restart with -chronikreindex to rebuild the V2 "
+                           "; restart with -chronikreindex to rebuild the branch "
                            "index");
     }
     static V2Error Node(const std::string &detail) {
-        return V2Error(Kind::Node, detail, "V2 index node read: " + detail);
+        return V2Error(Kind::Node, detail, "branch index node read: " + detail);
     }
 
     Kind kind() const { return m_kind; }

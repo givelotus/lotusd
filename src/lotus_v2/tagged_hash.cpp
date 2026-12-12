@@ -10,30 +10,31 @@ namespace lotus::v2 {
 namespace {
 constexpr std::string_view TagView(HashDomain domain) noexcept {
     switch (domain) {
-    case HashDomain::HeaderBody: return "Lotus/v2/header/body";
-    case HashDomain::HeaderWork: return "Lotus/v2/header/work";
-    case HashDomain::BlockId: return "Lotus/v2/blockid";
-    case HashDomain::Branch: return "Lotus/v2/branch";
-    case HashDomain::InputCore: return "Lotus/v2/inputcore";
-    case HashDomain::InputFull: return "Lotus/v2/inputfull";
-    case HashDomain::OwnInput: return "Lotus/v2/owninput";
-    case HashDomain::Sighash: return "Lotus/v2/sighash";
-    case HashDomain::Output: return "Lotus/v2/output";
-    case HashDomain::CoinEntry: return "Lotus/v2/coinentry";
-    case HashDomain::MerkleIndex: return "Lotus/v2/merkleidx";
-    case HashDomain::TxId: return "Lotus/v2/txid";
-    case HashDomain::TxHash: return "Lotus/v2/txhash";
-    case HashDomain::TxRoot: return "Lotus/v2/txroot";
-    case HashDomain::OutpointKey: return "Lotus/v2/outpointkey";
-    case HashDomain::Utxo: return "Lotus/v2/utxo";
-    case HashDomain::PreconsensusBatch: return "lotus.v2.preconsensus.batch";
-    case HashDomain::State: return "Lotus/v2/state";
-    case HashDomain::HeaderHistory: return "Lotus/v2/header/history";
-    case HashDomain::ContractState: return "Lotus/v2/contractstate";
-    case HashDomain::SimPlaceholder: return "Lotus/v2/sim/placeholder";
-    case HashDomain::VmProfile: return "Lotus/v2/vmprofile";
-    case HashDomain::TxIdFallback: return "Lotus/v2/txid/nonstructural";
-    case HashDomain::ReconSipKey: return "Lotus/v2/recon/sipkey";
+    case HashDomain::HeaderBody: return "Lotus/header/body";
+    case HashDomain::HeaderWork: return "Lotus/header/work";
+    case HashDomain::BlockId: return "Lotus/blockid";
+    case HashDomain::Branch: return "Lotus/branch";
+    case HashDomain::InputCore: return "Lotus/inputcore";
+    case HashDomain::InputFull: return "Lotus/inputfull";
+    case HashDomain::OwnInput: return "Lotus/owninput";
+    case HashDomain::Sighash: return "Lotus/sighash";
+    case HashDomain::Output: return "Lotus/output";
+    case HashDomain::CoinEntry: return "Lotus/coinentry";
+    case HashDomain::MerkleIndex: return "Lotus/merkleidx";
+    case HashDomain::TxId: return "Lotus/txid";
+    case HashDomain::TxHash: return "Lotus/txhash";
+    case HashDomain::TxRoot: return "Lotus/txroot";
+    case HashDomain::OutpointKey: return "Lotus/outpointkey";
+    case HashDomain::Utxo: return "Lotus/utxo";
+    case HashDomain::PreconsensusBatch: return "lotus.preconsensus.batch";
+    case HashDomain::State: return "Lotus/state";
+    case HashDomain::HeaderHistory: return "Lotus/header/history";
+    case HashDomain::ContractState: return "Lotus/contractstate";
+    case HashDomain::SimPlaceholder: return "Lotus/sim/placeholder";
+    case HashDomain::VmProfile: return "Lotus/vmprofile";
+    case HashDomain::TxIdFallback: return "Lotus/txid/nonstructural";
+    case HashDomain::ReconSipKey: return "Lotus/recon/sipkey";
+    case HashDomain::Chain: return "Lotus/chain";
     }
     std::abort();
 }
@@ -60,6 +61,13 @@ Hash TaggedHash(HashDomain domain, std::span<const uint8_t> payload) {
     Hash result;
     blake3_hasher_finalize(&hasher, result.data(), result.size());
     return result;
+}
+
+ChainId ChainIdFromName(std::string_view name) {
+    return TaggedHash(HashDomain::Chain,
+                      std::span<const uint8_t>(
+                          reinterpret_cast<const uint8_t *>(name.data()),
+                          name.size()));
 }
 
 Hash ContractStateHash(std::span<const std::vector<uint8_t>> items) {

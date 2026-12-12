@@ -1153,7 +1153,7 @@ std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path &path,
     const bool database_exists = fs::exists(path / WALLET_DATABASE_FILENAME);
     if (database_exists && !ExistsSQLiteDatabase(path)) {
         error =
-            Untranslated("Wallet database is not a Lotus V2 SQLite wallet.");
+            Untranslated("Wallet database is not a Lotus SQLite wallet.");
         status = DatabaseStatus::FAILED_BAD_FORMAT;
         return nullptr;
     }
@@ -1180,5 +1180,5 @@ std::unique_ptr<WalletDatabase> CreateDummyWalletDatabase() {
 /** Return object for accessing temporary in-memory database. */
 std::unique_ptr<WalletDatabase> CreateMockWalletDatabase() {
     return std::make_unique<SQLiteDatabase>(fs::path{}, fs::path{}, true,
-                                            "lotus-v2-wallet-storage-mock");
+                                            "lotus-wallet-storage-mock");
 }

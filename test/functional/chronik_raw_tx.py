@@ -55,8 +55,8 @@ class ChronikRawTxTest(BitcoinTestFramework):
                 raw_tx=bytes.fromhex(
                     "070000000000000000000000010001000000000000000000000000000000000000000000"
                     "00000000000000000000000000000000ffffffff02010d4c6f7475732072656774657374"
-                    "02000000000000000001d54c5d36b342da75202bbbe0c8f3af40040dde1b02a6c1ec8bd4"
-                    "f2e329db69ba00"
+                    "02000000000000000001b6c9c967fdfe908583b7121f2cd6b4c5741abf3eab551fa8e3f0"
+                    "1cfb199ff8b200"
                 )
             ),
         )

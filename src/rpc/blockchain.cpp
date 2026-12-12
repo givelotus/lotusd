@@ -1236,7 +1236,7 @@ RPCHelpMan gettxout() {
                           {{RPCResult::Type::STR, "address", "Lotus address"}}},
                      }},
                     {RPCResult::Type::STR_HEX, "stateRoot", /*optional=*/true,
-                     "V2 HAS_STATE output state root (only if present)"},
+                     "HAS_STATE output state root (only if present)"},
                     {RPCResult::Type::BOOL, "coinbase", "Coinbase or not"},
                     {RPCResult::Type::NUM, "expiryheight", /*optional=*/true,
                      "Height from which anyone may spend this coin (only for "
@@ -3503,7 +3503,7 @@ static RPCHelpMan getchainstates() {
 static RPCHelpMan setfastsyncpivot() {
     return RPCHelpMan{
         "setfastsyncpivot",
-        "\nVerify and import a V2 fast-sync UTXO shard pivot and activate reverse block peeling.\n",
+        "\nVerify and import a fast-sync UTXO shard pivot and activate reverse block peeling.\n",
         {
             {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
              "The pivot block hash"},
@@ -3636,7 +3636,7 @@ static RPCHelpMan setfastsyncpivot() {
 static RPCHelpMan peelfastsyncblock() {
     return RPCHelpMan{
         "peelfastsyncblock",
-        "\nVerify and peel one historical V2 block backwards using a BLOCKUNDO message.\n",
+        "\nVerify and peel one historical block backwards using a BLOCKUNDO message.\n",
         {
             {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
              "The block hash at earliest_verified_height to peel backwards"},

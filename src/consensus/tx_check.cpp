@@ -27,11 +27,11 @@ static bool CheckTransactionCommon(const CTransaction &tx,
     // block cost and memory bounds are the same for legacy transactions.
     if (tx.vin.size() > MAX_V2_TX_INPUTS) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-v2-too-many-inputs");
+                             "bad-txns-too-many-inputs");
     }
     if (tx.vout.size() > MAX_V2_TX_OUTPUTS) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-v2-too-many-outputs");
+                             "bad-txns-too-many-outputs");
     }
 
     // The block reader refuses a frame above MAX_TX_SIZE, so no block can

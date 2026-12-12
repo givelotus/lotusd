@@ -18,6 +18,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdlib>
+#include <fstream>
+
 // The fixture blocks' hashes, which key their filters, are regtest's.
 struct BlockFilterTestingSetup : public BasicTestingSetup {
     BlockFilterTestingSetup() : BasicTestingSetup(ChainType::REGTEST) {}
@@ -198,11 +201,17 @@ BOOST_AUTO_TEST_CASE(blockfilters_json_test) {
     }
 
     const UniValue &tests = json.get_array();
+    // LOTUS_BLOCKFILTER_VECTORS_OUT=<path> writes the vectors computed here
+    // to that path instead of comparing them: for use after a change to
+    // what a block id commits to.
+    const char *out_path = std::getenv("LOTUS_BLOCKFILTER_VECTORS_OUT");
+    UniValue regenerated(UniValue::VARR);
     for (size_t i = 0; i < tests.size(); i++) {
         const UniValue &test = tests[i];
         std::string strTest = test.write();
 
         if (test.size() == 1) {
+            regenerated.push_back(test);
             continue;
         } else if (test.size() < 7) {
             BOOST_ERROR("Bad test: " << strTest);
@@ -236,12 +245,39 @@ BOOST_AUTO_TEST_CASE(blockfilters_json_test) {
 
         BlockFilter computed_filter_basic(BlockFilterType::BASIC, block,
                                           block_undo);
+        if (out_path) {
+            UniValue row(UniValue::VARR);
+            row.push_back(test[0]);
+            row.push_back(block.GetHash().GetHex());
+            row.push_back(test[2]);
+            row.push_back(test[3]);
+            row.push_back(test[4]);
+            row.push_back(HexStr(computed_filter_basic.GetFilter().GetEncoded()));
+            row.push_back(computed_filter_basic
+                              .ComputeHeader(prev_filter_header_basic)
+                              .GetHex());
+            for (size_t k = 7; k < test.size(); ++k) {
+                row.push_back(test[k]);
+            }
+            regenerated.push_back(row);
+            continue;
+        }
         BOOST_CHECK(computed_filter_basic.GetFilter().GetEncoded() ==
                     filter_basic);
 
         uint256 computed_header_basic =
             computed_filter_basic.ComputeHeader(prev_filter_header_basic);
         BOOST_CHECK(computed_header_basic == filter_header_basic);
+    }
+    if (out_path) {
+        std::ofstream file(out_path);
+        file << "[\n";
+        for (size_t i = 0; i < regenerated.size(); ++i) {
+            file << regenerated[i].write()
+                 << (i + 1 < regenerated.size() ? ",\n" : "\n");
+        }
+        file << "]\n";
+        BOOST_REQUIRE(file.good());
     }
 }
 

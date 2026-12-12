@@ -87,7 +87,7 @@ def coin_of(txout):
 
 def legacy_bridge_leaf(coin_script, witness_script):
     return lotus_v2_tagged_hash(
-        "Lotus/v2/branch",
+        "Lotus/branch",
         b"\x03" + ser_string(bytes(coin_script)) + ser_string(bytes(witness_script)),
     )
 
@@ -175,7 +175,7 @@ def _input_core(txin):
 
 def _output_leaf(txout):
     wire = _lotus_v2_encode_output(_lotus_v2_to_output(txout))
-    return lotus_v2_tagged_hash("Lotus/v2/output", ser_compact_size(len(wire)) + wire)
+    return lotus_v2_tagged_hash("Lotus/output", ser_compact_size(len(wire)) + wire)
 
 
 def signing_message(
@@ -205,10 +205,10 @@ def signing_message(
     )
     preimage = bytes(chain_id) + bytes([mode])
     if mode == 0:
-        txid, _ = lotus_v2_compute_tx_identities(tx)
+        txid, _ = lotus_v2_compute_tx_identities(tx, chain_id)
         coin_leaves = [
             lotus_v2_tagged_hash(
-                "Lotus/v2/coinentry", ser_compact_size(len(c.wire())) + c.wire()
+                "Lotus/coinentry", ser_compact_size(len(c.wire())) + c.wire()
             )
             for c in coins
         ]
@@ -216,7 +216,7 @@ def signing_message(
     else:
         wire = coin.wire()
         own = lotus_v2_tagged_hash(
-            "Lotus/v2/owninput",
+            "Lotus/owninput",
             _input_core(txin) + ser_compact_size(len(wire)) + wire,
         )
         if mode == 1:
@@ -228,7 +228,7 @@ def signing_message(
         preimage += (
             (7).to_bytes(4, "little") + lock.to_bytes(8, "little") + own + outputs
         )
-    return lotus_v2_tagged_hash("Lotus/v2/sighash", preimage + selector)
+    return lotus_v2_tagged_hash("Lotus/sighash", preimage + selector)
 
 
 def _bip340_tagged(tag, data):

@@ -1,4 +1,4 @@
-# Native p2p-v2 compression corpus
+# Native p2p-lotus compression corpus
 
 This is generated **regtest-only** data, captured from a running Lotus node
 at commit `0d01962fb2ca07dbd6cd336c5e3a77940947c64f`, tree
@@ -6,7 +6,7 @@ at commit `0d01962fb2ca07dbd6cd336c5e3a77940947c64f`, tree
 modified. `corpus-manifest.json` records the binary and capture-script hashes,
 message counts and independent format/key checks.
 
-Each JSONL record contains the exact p2p-v2 body (message ID followed by
+Each JSONL record contains the exact p2p-lotus body (message ID followed by
 payload), direction, SHA256 and workload group. The gzip envelope has mtime
 zero. The fixture exercises normal block serving as IBD, signed V7 transaction
 admission over P2P, 134-byte headers, compact blocks, and addrman responses.
@@ -49,7 +49,7 @@ Its size was chosen before held-out measurement, not tuned on validation data.
 To generate a fresh corpus, run `test/functional/p2p_zstd_dictionary_capture.py`
 with `--corpus=...`, an isolated `--tmpdir=...`, and a normal functional-test
 `--configfile=...`. Use `--dictionary-version=1` only against the frozen
-pre-training p2p-v2 binary; a binary containing this patch uses the default
+pre-training p2p-lotus binary; a binary containing this patch uses the default
 version 2. The test signs and submits real native transactions and verifies
 that the node accepts them. It does not use a production datadir.
 

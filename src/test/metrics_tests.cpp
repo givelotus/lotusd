@@ -33,7 +33,7 @@ BOOST_AUTO_TEST_CASE(websocket_v2_compression_label) {
     const auto &labels{node::metric_labels::WebSocketCompressions()};
     const auto v2{size_t(P2PWebSocketCompression::P2P_V2)};
     BOOST_REQUIRE_LT(v2, labels.size());
-    BOOST_CHECK_EQUAL(labels[v2], "p2p-v2");
+    BOOST_CHECK_EQUAL(labels[v2], "p2p-lotus");
     BOOST_CHECK_EQUAL(
         labels[size_t(P2PWebSocketCompression::ZSTD_DICT)], "zstd-dict");
 }

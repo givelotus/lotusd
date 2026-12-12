@@ -42,11 +42,11 @@ class SQLiteWalletStorageTest(BitcoinTestFramework):
         assert not (database.parent / "wallet.dat").exists()
         assert_equal(database.read_bytes()[:16], b"SQLite format 3\x00")
         with sqlite3.connect(database) as db:
-            assert_equal(db.execute("PRAGMA application_id").fetchone()[0], 0x4C563257)
+            assert_equal(db.execute("PRAGMA application_id").fetchone()[0], 0x4C4F5457)
             assert_equal(db.execute("PRAGMA user_version").fetchone()[0], 1)
             assert_equal(
                 db.execute("SELECT profile FROM wallet_metadata").fetchone()[0],
-                "lotus-v2-wallet-storage-development",
+                "lotus-wallet-storage-development",
             )
             assert_equal(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         node.loadwallet("storage")
@@ -77,7 +77,7 @@ class SQLiteWalletStorageTest(BitcoinTestFramework):
             db.execute("CREATE TABLE valuable(data TEXT)")
             db.execute("INSERT INTO valuable VALUES ('untouched')")
         assert_raises_rpc_error(
-            -18, "not a Lotus V2 SQLite wallet", node.loadwallet, "foreign"
+            -18, "not a Lotus SQLite wallet", node.loadwallet, "foreign"
         )
         with sqlite3.connect(foreign / "wallet.sqlite") as db:
             assert_equal(

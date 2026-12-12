@@ -1364,7 +1364,7 @@ BOOST_AUTO_TEST_CASE(serialized_storage_rejects_like_mutable) {
 
 // Immutable version 7 outputs expose exactly the script representation
 // reconstructed from their wire fields, locally and on a peer. A version 7
-// output whose scriptPubKey is not its V2 encoding has no serialization (T1:
+// output whose scriptPubKey is not its native encoding has no serialization (T1:
 // the legacy-wrapped compatibility wire, which kept such scripts literal, is
 // gone).
 BOOST_AUTO_TEST_CASE(native_pure_output_local_and_peer_legacy_spend_agree) {
@@ -1888,11 +1888,11 @@ BOOST_AUTO_TEST_CASE(v2_input_output_count_caps) {
     TxValidationState state;
     BOOST_CHECK(CheckRegularTransaction(make(256, 256), state));
     BOOST_CHECK(!CheckRegularTransaction(make(257, 1), state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-v2-too-many-inputs");
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-inputs");
     state = TxValidationState{};
     BOOST_CHECK(!CheckRegularTransaction(make(1, 257), state));
     BOOST_CHECK_EQUAL(state.GetRejectReason(),
-                      "bad-txns-v2-too-many-outputs");
+                      "bad-txns-too-many-outputs");
 }
 
 // The 256-output cap is a validation rule, not part of identity: a 257-output
@@ -1990,7 +1990,7 @@ BOOST_AUTO_TEST_CASE(v2_over_cap_identity_comes_from_bytes) {
     TxValidationState state;
     BOOST_CHECK(!CheckRegularTransaction(tx, state));
     BOOST_CHECK_EQUAL(state.GetRejectReason(),
-                      "bad-txns-v2-too-many-outputs");
+                      "bad-txns-too-many-outputs");
 }
 
 static uint256 Sha256dOf(const CMutableTransaction &mtx) {
@@ -2018,7 +2018,7 @@ BOOST_AUTO_TEST_CASE(legacy_transaction_identity_and_caps) {
     BOOST_CHECK(uint256(tx.GetId()) == Sha256dOf(mtx));
     TxValidationState state;
     BOOST_CHECK(!CheckRegularTransaction(tx, state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-v2-too-many-outputs");
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-outputs");
 
     CMutableTransaction empty;
     empty.vout.emplace_back(Amount::zero(), CScript());
@@ -2257,7 +2257,7 @@ BOOST_AUTO_TEST_CASE(transaction_refuses_mixed_legacy_and_v2_fields) {
         mtx.nLockTime = 5;
         refuses(mtx);
     }
-    // A legacy transaction with a V2 input, a V2 output or a V2 lock.
+    // A legacy transaction with a native input, a V2 output or a V2 lock.
     {
         CMutableTransaction legacy;
         legacy.vin.emplace_back(COutPoint(TxId(uint256S("11")), 0));

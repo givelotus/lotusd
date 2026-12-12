@@ -13,7 +13,7 @@ names which two keys signed and the signatures follow in key order.
 
 The node runs the launch issuance rules and requires standard transactions,
 as mainnet and testnet do. The test checks that
-- getv2vmprofile lists c4 as an assigned opcode;
+- getvmprofile lists c4 as an assigned opcode;
 - funding the coins and spending one with keys 1 and 3 passes the mempool
   and is mined, with every other pair working as well;
 - the static charge is the price of two signature checks, not of three and
@@ -23,7 +23,7 @@ as mainnet and testnet do. The test checks that
   the wrong order, a bitfield with the wrong number of bits, a bit beyond the
   last key, and a missing signer are each refused with a reason that names
   CHECKMULTISIG, by sendrawtransaction, testmempoolaccept and
-  testv2transaction alike;
+  testvmtransaction alike;
 - a block that holds such a spend is rejected.
 """
 
@@ -131,7 +131,7 @@ class CheckMultisigTest(BitcoinTestFramework):
         """Every entry point refuses tx and names the VM's error."""
         node = self.nodes[0]
         raw = tx.serialize().hex()
-        result = node.testv2transaction(raw)
+        result = node.testvmtransaction(raw)
         assert_equal(result["valid"], False)
         assert_equal(result["invocations"][0]["error"], vm_error)
         assert_raises_rpc_error(-26, vm_error, node.sendrawtransaction, raw, 0)
@@ -144,8 +144,8 @@ class CheckMultisigTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
 
-        self.log.info("getv2vmprofile lists c4 as assigned")
-        profile = node.getv2vmprofile()
+        self.log.info("getvmprofile lists c4 as assigned")
+        profile = node.getvmprofile()
         classes = {entry["byte"]: entry["class"] for entry in profile["opcodes"]}
         assert_equal(classes["c4"], "assigned")
         assert_equal(classes["bb"], "assigned")
@@ -229,7 +229,7 @@ class CheckMultisigTest(BitcoinTestFramework):
         # Both abstain: CHECKMULTISIG pushes false and the script ends false.
         both = self.spend(3, [0, 1])
         both.vin[0].vWitnesses = [(script, siblings, [arguments[0], bytes(64), bytes(64)])]
-        result = node.testv2transaction(both.serialize().hex())
+        result = node.testvmtransaction(both.serialize().hex())
         assert_equal(result["valid"], False)
         assert_raises_rpc_error(
             -26, REJECT, node.sendrawtransaction, both.serialize().hex(), 0

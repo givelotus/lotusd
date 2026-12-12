@@ -576,7 +576,7 @@ class NativeMiniWallet:
             )
         output_root = lotus_v2_indexed_tree_root(
             [
-                lotus_v2_tagged_hash("Lotus/v2/output", ser_string(out.scriptPubKey))
+                lotus_v2_tagged_hash("Lotus/output", ser_string(out.scriptPubKey))
                 for out in tx.vout
             ]
         )
@@ -612,10 +612,10 @@ class NativeMiniWallet:
                     + ser_string(self._scriptPubKey)
                     + b"\x00"
                 )
-                own = lotus_v2_tagged_hash("Lotus/v2/owninput", core + ser_string(coin))
+                own = lotus_v2_tagged_hash("Lotus/owninput", core + ser_string(coin))
                 selector = b"\x01" + index.to_bytes(4, "little") + b"\x00" * 4 + leaf
                 digest = lotus_v2_tagged_hash(
-                    "Lotus/v2/sighash",
+                    "Lotus/sighash",
                     b"\x00" * 32
                     + b"\x01"
                     + (7).to_bytes(4, "little")

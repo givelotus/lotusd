@@ -15,7 +15,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
     extra_args = [["-avalanche=0"]]
 
     def expected_kind(self):
-        return "lotus-v2"
+        return "lotus"
 
     def expected_currency(self):
         return ("XPI", "1000000", 6)
@@ -23,7 +23,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
     def expected_pow(self):
         return {
             "version": 1,
-            "algorithm": "lotus-v2-blockid",
+            "algorithm": "lotus-blockid",
             "headerbytes": 134,
             "nonceoffset": 42,
             "noncebytes": 8,
@@ -36,9 +36,9 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         }
 
     def digest(self, header, chainid=bytes(32)):
-        body = lotus_v2_tagged_hash("Lotus/v2/header/body", chainid + header[50:134])
-        work = lotus_v2_tagged_hash("Lotus/v2/header/work", header[32:50] + body)
-        return lotus_v2_tagged_hash("Lotus/v2/blockid", header[:32] + work)
+        body = lotus_v2_tagged_hash("Lotus/header/body", chainid + header[50:134])
+        work = lotus_v2_tagged_hash("Lotus/header/work", header[32:50] + body)
+        return lotus_v2_tagged_hash("Lotus/blockid", header[:32] + work)
 
     def bits_offset(self):
         return 32
@@ -101,7 +101,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         assert_equal(address["format"], "cashaddr")
         assert_equal(address["types"], [0, 1])
         expected_formats = ["cashaddr", "base58check"]
-        if self.expected_kind() == "lotus-v2":
+        if self.expected_kind() == "lotus":
             expected_formats.append("xpiaddr")
             assert_equal(address["nativehrp"], "rxpi")
         assert_equal(address["acceptedformats"], expected_formats)
@@ -112,7 +112,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
             config["features"],
             {
                 "legacytransactions": True,
-                "nativetransactions": self.expected_kind() == "lotus-v2",
+                "nativetransactions": self.expected_kind() == "lotus",
                 "message_signing": "lotus-chain-bound-compact-ecdsa-v1",
                 "native_keyhash_message_signing": True,
                 "message_address": {
@@ -128,7 +128,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         assert_equal(config["mining"]["testgeneration"], True)
         descriptor = config["mining"]["pow"]
         assert_equal(descriptor, node.getmininginfo()["pow"])
-        if self.expected_kind() == "lotus-v2":
+        if self.expected_kind() == "lotus":
             assert_equal(identity["chainid"], descriptor["chainid"])
         else:
             assert "chainid" not in identity
