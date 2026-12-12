@@ -138,52 +138,56 @@ class KeyPoolTest(BitcoinTestFramework):
         assert_equal(res[0]["success"], True)
         w1.walletpassphrase("test", 100)
 
-        res = w1.sendtoaddress(address=address, amount=100.00)
+        res = w1.sendtoaddress(address=address, amount=10000.00)
         self.generate(nodes[0], 1)
         destination = addr.pop()
 
-        # Using a fee rate (10 sat / byte) well above the minimum relay rate
-        # creating a 5,000 sat transaction with change should not be possible
+        # Using a fee rate (2,000 per kB) well above what the network
+        # requires, creating a transaction with change should not be possible
         assert_raises_rpc_error(
             -4,
             "Transaction needs a change address, but we can't generate it. Please"
             " call keypoolrefill first.",
             w2.walletcreatefundedpsbt,
             inputs=[],
-            outputs=[{addr.pop(): 50.00}],
+            outputs=[{addr.pop(): 5000.00}],
             subtractFeeFromOutputs=[0],
-            feeRate=100,
+            feeRate=2000,
         )
 
-        # creating a 10,000 sat transaction without change, with a manual
-        # input, should still be possible
+        # creating a transaction without change, with a manual input, should
+        # still be possible
         res = w2.walletcreatefundedpsbt(
             inputs=w2.listunspent(),
-            outputs=[{destination: 100.00}],
+            outputs=[{destination: 10000.00}],
             subtractFeeFromOutputs=[0],
-            feeRate=100,
+            feeRate=2000,
         )
         assert_equal("psbt" in res, True)
 
-        # creating a 10,000 sat transaction without change should still be
-        # possible
+        # creating a transaction without change should still be possible
         res = w2.walletcreatefundedpsbt(
             inputs=[],
-            outputs=[{destination: 100.00}],
+            outputs=[{destination: 10000.00}],
             subtractFeeFromOutputs=[0],
-            feeRate=100,
+            feeRate=2000,
         )
         assert_equal("psbt" in res, True)
+        no_change_fee = res["fee"]
         # should work without subtractFeeFromOutputs if the exact fee is
         # subtracted from the amount
         res = w2.walletcreatefundedpsbt(
-            inputs=[], outputs=[{destination: 80.00}], feeRate=100
+            inputs=[],
+            outputs=[{destination: Decimal("10000.00") - no_change_fee}],
+            feeRate=2000,
         )
         assert_equal("psbt" in res, True)
 
         # dust change should be removed
         res = w2.walletcreatefundedpsbt(
-            inputs=[], outputs=[{destination: 79.00}], feeRate=100
+            inputs=[],
+            outputs=[{destination: Decimal("10000.00") - no_change_fee - 5}],
+            feeRate=2000,
         )
         assert_equal("psbt" in res, True)
 
@@ -191,24 +195,23 @@ class KeyPoolTest(BitcoinTestFramework):
         # that the output is still spendable:
         res = w2.walletcreatefundedpsbt(
             inputs=[],
-            outputs=[{destination: 100.00}],
+            outputs=[{destination: 10000.00}],
             subtractFeeFromOutputs=[0],
-            feeRate=494.90,
+            feeRate=51800,
         )
         assert_equal("psbt" in res, True)
-        assert_equal(res["fee"], Decimal("94.53"))
+        assert_equal(res["fee"], Decimal("9893.80"))
 
-        # creating a 10,000 sat transaction with a manual change address should
-        # be possible
+        # creating a transaction with a manual change address should be
+        # possible
         res = w2.walletcreatefundedpsbt(
             inputs=[],
-            outputs=[{destination: 100.00}],
+            outputs=[{destination: 10000.00}],
             subtractFeeFromOutputs=[0],
-            feeRate=100,
+            feeRate=2000,
             changeAddress=addr.pop(),
         )
         assert_equal("psbt" in res, True)
-
 
 if __name__ == "__main__":
     KeyPoolTest().main()
