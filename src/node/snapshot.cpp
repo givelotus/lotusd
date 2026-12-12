@@ -984,7 +984,7 @@ void MiningTemplateSnapshot::EnsureRoots() const {
 SnapshotPublisher::SnapshotPublisher() {
     auto empty = std::allocate_shared<const ChainAndMempoolSnapshot>(
         SnapshotAllocator<ChainAndMempoolSnapshot>{});
-    std::atomic_store_explicit(&m_ring[0], std::move(empty),
+    std::atomic_store_explicit(&m_latest, std::move(empty),
                                std::memory_order_release);
 }
 
@@ -1009,10 +1009,8 @@ void SnapshotPublisher::Publish(
             next->mining_template;
         ++m_template_history_pos;
     }
-    const uint64_t next_seq = m_seq.load(std::memory_order_relaxed) + 1;
-    std::atomic_store_explicit(&m_ring[next_seq % kRingSize], std::move(next),
+    std::atomic_store_explicit(&m_latest, std::move(next),
                                std::memory_order_release);
-    m_seq.store(next_seq, std::memory_order_release);
 }
 
 void SnapshotPublisher::RecordMiningTemplate(
