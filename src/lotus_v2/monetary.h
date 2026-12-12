@@ -260,17 +260,29 @@ RentRate IndexedRentPerBlock(const MonetaryProfile &,
 // The same, for the active network's profile.
 RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
+// The least a transaction of cost C_tx owes for its cost at that rate,
+// whatever discount it earns: a quarter of the undiscounted fee, rounded up,
+//   ceil(C_tx * rate / (1000 * RELAY_FLOOR_DIVISOR)).
+// This is the one place the quarter is written. A fee floor that blocks
+// enforce is to replace it here.
+inline constexpr uint64_t RELAY_FLOOR_DIVISOR = 4;
+MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu);
+
 // The fee a transaction of cost C_tx owes at that rate:
-//   token_burn + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
+//   token_burn + max(IndexedFloorFee(C_tx, rate),
+//                    ceil(C_tx * rate / 1000) - dust_limit * coins_removed).
 // token_burn is TokenOutputBurn for the block the transaction is to enter.
-// coins_spent is the number of inputs that spend a coin; a coinbase input and
-// a mint input spend none. Each coin spent takes dust_limit off what the
-// transaction owes for its cost, never below zero. The token burn is not
-// discounted.
+// coins_removed is how many more coins the transaction spends than it
+// creates, zero if it creates as many or more: inputs that spend a coin (a
+// coinbase input and a mint input spend none) less outputs that become coins
+// (a burn output does not). Each coin removed from the set takes dust_limit
+// off what the transaction owes for its cost, down to the floor and no
+// further. The token burn is not discounted.
 MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
                                 uint64_t rate_per_kcu,
                                 const MonetaryInteger &token_burn,
-                                uint64_t coins_spent, uint64_t dust_limit);
+                                uint64_t coins_removed, uint64_t dust_limit);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.

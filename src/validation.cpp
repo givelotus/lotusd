@@ -4574,7 +4574,7 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     // highest rate and the node accepts the lowest. A fee computed from a
     // published rate therefore stays acceptable while the block it was
     // computed on is in the window, on this branch or one that forked from
-    // it inside the window. The discount for coins spent runs the other
+    // it inside the window. The discount for coins removed runs the other
     // way, so it is selected the other way: wallets are told the tip's dust
     // limit and the node accepts the highest of the window.
     V2IndexedFeeRate rates;
@@ -4633,23 +4633,11 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     for (const CTxOut &out : tx.vout) {
         token_outputs += (out.nFlags & 0x01) != 0;
     }
-    // Inputs that spend a coin: every input of a transaction in the
-    // inherited format but a coinbase's, and in a version 7 transaction the
-    // owner's spends and the expired spends (a coinbase input and a mint
-    // input spend none).
-    size_t coins_spent = 0;
-    if (tx.nVersion != 7) {
-        coins_spent = tx.IsCoinBase() ? 0 : tx.vin.size();
-    } else {
-        for (const CTxIn &in : tx.vin) {
-            coins_spent += in.nFlags == 1 || in.nFlags == 4;
-        }
-    }
     const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
-    return V2IndexedRelayFee(*linear, token_outputs, coins_spent, tip);
+    return V2IndexedRelayFee(*linear, token_outputs, CoinsRemoved(tx), tip);
 }
 
 /**
@@ -4657,14 +4645,14 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
  * dust limit and the discount at another, capped at MAX_MONEY.
  */
 static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
-                                 size_t coins_spent, uint64_t atoms_per_kcu,
+                                 size_t coins_removed, uint64_t atoms_per_kcu,
                                  uint64_t burn_dust_limit,
                                  uint64_t discount_dust_limit) {
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
             linear_cost, atoms_per_kcu,
             lotus::v2::TokenOutputBurn(burn_dust_limit, token_outputs),
-            coins_spent, discount_dust_limit);
+            coins_removed, discount_dust_limit);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }
@@ -4676,13 +4664,13 @@ static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
 
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        size_t coins_spent,
+                                        size_t coins_removed,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
         return std::nullopt;
     }
-    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_removed,
                               rate->accepted_atoms_per_kcu,
                               rate->dust_limit_atoms,
                               rate->accepted_dust_limit_atoms);
@@ -4690,13 +4678,13 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
 
 std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        size_t coins_spent,
+                                        size_t coins_removed,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
         return std::nullopt;
     }
-    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_removed,
                               rate->atoms_per_kcu, rate->dust_limit_atoms,
                               rate->dust_limit_atoms);
 }
