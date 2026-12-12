@@ -31,7 +31,9 @@ namespace lotus::v2 {
 //
 // The store knows nothing about the tree. A node is an opaque record keyed by
 // its 32-byte hash; checking that a record hashes to its key is the caller's
-// job. The store holds exactly the nodes of the tree as of the last flush,
+// job. The store checks that every value it reads is the one it wrote (a
+// check it keeps with each value) before handing any of it out; a value that
+// is not is a UtxoTreeStoreError. The store holds exactly the nodes of the tree as of the last flush,
 // and the hash of the block that tree belongs to. It also holds a small
 // opaque state record for recent blocks, keyed by block hash.
 //

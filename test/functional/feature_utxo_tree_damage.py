@@ -50,11 +50,17 @@ BEHIND = re.compile(
     r"block \w+ \(height (\d+)\); deriving the tree of the tip"
 )
 REFUSAL = "The UTXO tree store cannot be used"
+# What the node logs when it finds a block invalid: the reason of a block
+# found invalid starts with "bad-"; a failure of the node's own storage does
+# not.
+REJECTED = re.compile(r"ConnectBlock \w+ failed, bad-[^\n]*|state=bad-[^\n]*")
 PAGE = 4096
-# The store's record of an interior node, as MDBX keeps it: 32-byte key, then
-# a type byte, the node's depth and the summaries of its two children.
+# The store's record of an interior node: a type byte, the node's depth and
+# the summaries of its two children (digest, key, depth, count, value, earliest
+# expiry). The store keeps it followed by an 8-byte check.
 SUMMARY = 32 + 32 + 2 + 8 + 16 + 4
 INTERIOR_RECORD = 1 + 2 + 2 * SUMMARY
+STORED_INTERIOR = INTERIOR_RECORD + 8
 
 REFUSED = "refused to start"
 STOPPED = "stopped with a store error"
@@ -120,33 +126,67 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert places, "the coin's record is not in the store"
         return places
 
+    def interior_records(self):
+        """Every copy of an interior node's record in the file: where its
+        value starts, and the value."""
+        with open(self.store_file(), "rb") as store:
+            data = store.read()
+        # MDBX puts an 8-byte header before a node's key: the value's size
+        # (u32), flags (u16), the key's size (u16).
+        header = struct.pack("<IHH", STORED_INTERIOR, 0, 32)
+        for m in re.finditer(re.escape(header), data):
+            value = m.start() + 8 + 32
+            if data[value] == 1:
+                yield value, data[value:value + INTERIOR_RECORD]
+
+    def depth_of_first_child_of_top(self):
+        """The bytes where the top of the tree keeps the depth of its first
+        child, in the top of the tree of every block the file still holds:
+        the stored tree's among them."""
+        offsets = []
+        depths = set()
+        for value, record in self.interior_records():
+            if struct.unpack("<H", record[1:3])[0] != 0:
+                continue
+            at = 3 + 64
+            child_depth = struct.unpack("<H", record[at:at + 2])[0]
+            if child_depth < 128:
+                offsets.append(value + at)
+                depths.add(child_depth)
+        assert offsets, "no top of a tree in the file"
+        return sorted(depths), offsets
+
     def depth_of_leaf_in_parent(self):
         """The bytes where interior nodes record, for the leaf of a spendable
         coin, the depth of that leaf (256). Such a record is a summary of the
         child: its digest, its key (for output 0 the coin's txid), its depth.
         A node away from the top of the tree is chosen, so that only the
         coins below it lead to it."""
-        with open(self.store_file(), "rb") as store:
-            data = store.read()
-        header = struct.pack("<IHH", INTERIOR_RECORD, 0, 32)
+        records = [
+            (value, record)
+            for value, record in self.interior_records()
+            if struct.unpack("<H", record[1:3])[0] >= 4
+        ]
         for coin in sorted(self.spendable(), key=lambda c: c["txid"]):
             if coin["vout"] != 0:
                 continue
             txid = bytes.fromhex(coin["txid"])
             offsets = []
-            for needle in (txid, txid[::-1]):
-                for m in re.finditer(re.escape(needle), data):
-                    key = m.start()
-                    if data[key + 32:key + 34] != b"\x00\x01":
+            for value, record in records:
+                for child in (0, 1):
+                    at = 3 + SUMMARY * child + 32
+                    key = record[at:at + 32]
+                    if key == txid:
+                        cb_bit = tip_cb[0] & 1
+                    elif key == txid[::-1]:
+                        cb_bit = tip_cb[-1] & 1
+                    else:
                         continue
-                    for child in (0, 1):
-                        record = key - 32 - 3 - SUMMARY * child
-                        if (
-                            data[record - 40:record - 32] == header
-                            and data[record] == 1
-                            and struct.unpack("<H", data[record + 1:record + 3])[0] >= 4
-                        ):
-                            offsets.append(key + 32)
+                    if (
+                        (key[0] & 1) != cb_bit
+                        and record[at + 32:at + 34] == b"\x00\x01"
+                    ):
+                        offsets.append(value + at + 32)
             if offsets:
                 return coin, offsets
         raise AssertionError("no leaf of a spendable coin is named below the top")
@@ -182,6 +222,13 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
     def start_and_follow(self, relay_first=False):
         """Start the node on its damaged store; say which of the three
         permitted things happened."""
+        outcome, said = self.start_and_follow_once(relay_first)
+        # Whatever it did, it called no block of the peer invalid.
+        rejected = REJECTED.search(said)
+        assert not rejected, f"{outcome}, after rejecting a block: {rejected.group(0)}"
+        return outcome
+
+    def start_and_follow_once(self, relay_first):
         node = self.victim
         offset = os.path.getsize(node.debug_log_path)
         node.start()
@@ -191,7 +238,7 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             code, stderr = self.take_exit()
             assert code != 0
             assert REFUSAL in stderr, f"an unclear refusal: {stderr}"
-            return REFUSED
+            return REFUSED, self.log_since(offset)
         try:
             self.connect_nodes(0, 1)
             self.sync_blocks()
@@ -207,7 +254,11 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
                 except Exception:
                     # Still running: it neither followed the peer nor
                     # stopped. That is the failure this test is about.
-                    raise AssertionError("the node runs on a damaged store") from None
+                    rejected = REJECTED.search(self.log_since(offset))
+                    raise AssertionError(
+                        "the node runs on a damaged store"
+                        + (f", after rejecting a block: {rejected.group(0)}" if rejected else "")
+                    ) from None
             code, stderr = self.take_exit()
             said = self.log_since(offset)
             assert code > 0, f"the node crashed (exit code {code}) instead of stopping"
@@ -215,9 +266,9 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
                 "the node stopped without naming the store"
             )
             assert "A fatal internal error occurred" in stderr, stderr
-            return STOPPED
+            return STOPPED, said
         self.stop_node(0)
-        return CORRECT
+        return CORRECT, self.log_since(offset)
 
     def agree_and_mine(self):
         best = self.peer.getbestblockhash()
@@ -366,6 +417,7 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert asker.is_connected
         assert_equal(len(self.victim.getpeerinfo()), 1)
         assert_equal(self.victim.getbestblockhash(), self.peer.getbestblockhash())
+        assert not REJECTED.search(self.log_since(offset))
         self.victim.disconnect_p2ps()
         self.stop_node(0)
         self.log.info("  the request went unanswered, the peer was kept, the node ran on")
