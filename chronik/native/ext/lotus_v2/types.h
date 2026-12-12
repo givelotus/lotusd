@@ -57,7 +57,7 @@ inline constexpr size_t MAX_OUTPUT_PATHS = 6;
 struct OutputError {
     std::string_view category;
     bool operator==(const OutputError &) const = default;
-    /** "invalid Lotus V2 output: <category>" (Rust Display). */
+    /** "invalid Lotus output: <category>" (Rust Display). */
     std::string Message() const;
 };
 
