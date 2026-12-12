@@ -4,8 +4,10 @@
 """Test BIP68 implementation."""
 
 import time
+from decimal import Decimal
 
 from test_framework.blocktools import create_block
+from test_framework.fees import relay_fee
 from test_framework.messages import XEC, COutPoint, CTransaction, CTxIn, CTxOut, ToHex
 from test_framework.script import CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -41,7 +43,13 @@ class BIP68Test(BitcoinTestFramework):
     ]
 
     def run_test(self):
-        self.relayfee = self.nodes[0].getnetworkinfo()["relayfee"]
+        # What this test pays per 1,000 bytes, in the RPC unit; it also uses
+        # the amount as the flat fee of its 100-byte transactions. A node
+        # charges a transaction 2 cost units per byte and 210 per coin spent;
+        # no transaction here spends more than one coin per 110 bytes, so
+        # 4,000 cost units per 1,000 bytes covers them all, at the rate the
+        # node asks for relay.
+        self.relayfee = Decimal(relay_fee(self.nodes[0], 4000, margin=1)) / XEC
         self.wallet = MiniWallet(self.nodes[0])
 
         self.log.info("Running test disable flag")
