@@ -37,8 +37,8 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "2f6c415e6b9e9730622beb64c716f58b3fa3c371f754f805c743ca0a9116e4c6"
-GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000000000000000000002000000fe000000000000000000000000000000bb2c7d65536c661601a856ebb69e974a3f3654596238377a14d654823174fbfa6605b00f317b575be0eaea52ed43fac3eb9fa163dd927244b2ff3c687a1c1796"
+GENESIS_BLOCK_HASH = "0ebb67231977f23bfedb223f36090d29734c6a11824ec14c11e3128d253deb60"
+GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000010000000000000002000000fe000000000000000000000000000000c4d11d3dea01f1f8504bd7eda30ef112c3c4ad928cc1fb0d908f559a33bc48b4e4296fc83db7d7299f9a7a0f0c1b3db04b2932b6af2e818f321da0c0907ef638"
 GENESIS_CB_TXID = "2c5e305c6e04a564b6df8410a787156d7d341be6a56ef9ccb0bc7afd201dfcdf"
 # The key of the legacy genesis coinbase. The Lotus genesis coinbase pays no
 # key; Chronik tests use this one as a script that the genesis does not pay.
@@ -243,55 +243,6 @@ def create_confirmed_utxos(test_framework, node, count, age=101, **kwargs):
     utxos = node.listunspent()
     assert len(utxos) >= count
     return utxos
-
-
-def large_block_fillers(node, count, size=950_000):
-    """Yield `count` transactions of about `size` bytes, one for each of the
-    next `count` blocks built on the node's tip.
-
-    A coinbase is limited to 10,000 bytes, so a test that needs large blocks
-    fills them with a transaction instead. The first transaction spends a
-    mature coinbase paid to the node's deterministic key, which every block
-    of `generate` pays; each of the others spends the change of the one
-    before it, so they must be mined in order, one per block. Every one of
-    them pays 2 atoms per byte.
-    """
-    from .address import P2SH_OP_TRUE, SCRIPTSIG_OP_TRUE
-    from .script import OP_NOP
-
-    key = node.get_deterministic_priv_key()
-    paid_to = node.validateaddress(key.address)["scriptPubKey"]
-    padding = CTxOut(0, CScript([OP_RETURN] + [OP_NOP] * size))
-    fee = 2 * (size + 200)
-
-    def filler(outpoint, value, script_sig):
-        tx = CTransaction()
-        tx.vin = [CTxIn(outpoint, script_sig)]
-        tx.vout = [CTxOut(value - fee, P2SH_OP_TRUE), padding]
-        return tx
-
-    # The first unspent mature coinbase that can pay for all of them.
-    tx = None
-    for height in range(1, node.getblockcount() - COINBASE_MATURITY + 1):
-        coinbase = node.getblock(node.getblockhash(height), 2)["tx"][0]
-        for n, out in enumerate(coinbase["vout"]):
-            value = int(out["value"] * XEC)
-            if (
-                out["scriptPubKey"]["hex"] == paid_to
-                and value > count * fee
-                and node.gettxout(coinbase["txid"], n) is not None
-            ):
-                unsigned = filler(COutPoint(int(coinbase["txid"], 16), n), value, b"")
-                signed = node.signrawtransactionwithkey(ToHex(unsigned), [key.key])
-                assert signed["complete"], signed
-                tx = FromHex(CTransaction(), signed["hex"])
-                break
-        if tx is not None:
-            break
-    assert tx is not None, "no mature coinbase of this node can pay for the fillers"
-    for _ in range(count):
-        yield tx
-        tx = filler(COutPoint(tx.txid_int, 0), tx.vout[0].nValue, SCRIPTSIG_OP_TRUE)
 
 
 def mine_big_block(test_framework, node, utxos=None):
