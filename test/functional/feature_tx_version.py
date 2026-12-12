@@ -16,6 +16,7 @@ from test_framework.blocktools import (
     create_coinbase,
     create_tx_with_script,
 )
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.messages import CBlock, FromHex, msg_block, msg_tx
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -120,7 +121,7 @@ class TxVersionTest(BitcoinTestFramework):
         assert node.getbestblockhash() == tip
 
     def make_tx(self, spend_tx, nVersion):
-        value = spend_tx.vout[0].nValue - 1000
+        value = spend_tx.vout[0].nValue - quiet_relay_fee(legacy_cost(100))
         assert_greater_than_or_equal(value, 546)
         tx = create_tx_with_script(
             spend_tx, 0, amount=value, script_pub_key=P2SH_OP_TRUE
