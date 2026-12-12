@@ -205,12 +205,21 @@ PoolSettlement ComputePoolSettlement(const PoolLedger &ledger,
             }
         }
         if (ahead.empty()) {
-            // `greatest` is not paid, or it would be in `ahead`.
-            if (!paid.empty() &&
-                (paid.size() == max_outputs || unpaid < dust)) {
-                unpaid += paid.back()->paid;
-                paid.back()->paid = Amount::zero();
-                paid.pop_back();
+            // `greatest` is not paid, or it would be in `ahead`: it needs
+            // an output of at least the dust limit.
+            if (!paid.empty()) {
+                Row *last = paid.back();
+                const Amount short_of_dust =
+                    std::max(dust - unpaid, Amount::zero());
+                if (paid.size() == max_outputs ||
+                    last->paid - short_of_dust < dust) {
+                    unpaid += last->paid;
+                    last->paid = Amount::zero();
+                    paid.pop_back();
+                } else {
+                    last->paid -= short_of_dust;
+                    unpaid += short_of_dust;
+                }
             }
             ahead.push_back(greatest);
             ahead_credit = greatest->credit;

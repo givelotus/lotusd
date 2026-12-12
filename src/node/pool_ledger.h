@@ -124,8 +124,10 @@ size_t PoolWorkerOutputCapacity(uint64_t base_size, size_t required_count,
  * credit (leftover atoms to the greatest credit, the lowest payee of
  * equals). Their balances go negative by that much. When no payee is
  * credited by this block, the payee with the greatest credit takes it all
- * as a payee of its own; the last payee paid gives way if that needs an
- * output, or an amount, it would not otherwise have.
+ * in an output of its own. If the amount is below the dust limit the last
+ * payee paid is paid that much less, and stays owed it; if that would put
+ * its own payment below the dust limit, or there is no output to spare, it
+ * is not paid in this block at all.
  */
 PoolSettlement ComputePoolSettlement(const PoolLedger &ledger,
                                      const PoolWindow &window, Amount reward,

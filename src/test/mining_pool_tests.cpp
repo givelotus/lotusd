@@ -1532,11 +1532,23 @@ BOOST_AUTO_TEST_CASE(settlement_paid_ahead_follows_credit) {
 
     ledger = {{Payee(1), {Atoms(1200), 1}}, {Payee(9), {Atoms(-1200), 2}}};
     settlement = PoolBlock(ledger, {{Payee(9), 1}}, 2000, 217, 900, 10);
-    // 1 is paid its 1,200; the 800 left are below the dust limit, and 9,
-    // owed -200, is no payee. 1 gives way so that 9 can be paid at all.
+    // 1 is owed 1,200, which leaves 800: below the dust limit, and 9, owed
+    // -200, is no payee. 1 is paid 100 less so that 9 has an output.
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(1100));
+    BOOST_CHECK(Paid(settlement, 9) == Atoms(900));
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(100));
+    BOOST_CHECK(Balance(ledger, 9) == Atoms(-100));
+    // 9 is a payee from the next block on, and 1 stays owed its 100.
+    settlement = PoolBlock(ledger, {{Payee(9), 1}}, 2000, 217, 900, 11);
     BOOST_CHECK(Paid(settlement, 9) == Atoms(2000));
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(100));
+
+    ledger = {{Payee(1), {Atoms(1000), 1}}, {Payee(9), {Atoms(-1000), 2}}};
+    settlement = PoolBlock(ledger, {{Payee(9), 1}}, 1500, 217, 900, 10);
+    // A reward under two dust limits cannot make two outputs: 1 waits.
+    BOOST_CHECK(Paid(settlement, 9) == Atoms(1500));
     BOOST_CHECK(Paid(settlement, 1) == Amount::zero());
-    BOOST_CHECK(Balance(ledger, 1) == Atoms(1200));
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(1000));
     BOOST_CHECK_EQUAL(ledger.at(Payee(1)).since, 1);
 
     ledger = {{Payee(1), {Atoms(1200), 1}}, {Payee(9), {Atoms(-1200), 2}}};

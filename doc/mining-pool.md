@@ -92,7 +92,8 @@ For each block the pool finds, with worker reward `R`:
    proportion to their credits. Their balances go negative by that amount, and
    their later credits work it off before they are owed anything again. (When
    no chosen payee is credited by the block, the payee with the greatest credit
-   takes the remainder.)
+   takes the remainder in an output of its own; the last chosen payee is paid
+   less, or not in this block, if that is what it takes to make that output.)
 
 The worker outputs of a pool block therefore sum to exactly `R`, each is at
 least the dust limit, and the coinbase is never over its size or output limit.
