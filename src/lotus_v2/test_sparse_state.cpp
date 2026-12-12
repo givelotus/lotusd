@@ -63,32 +63,27 @@ int main() {
     largest.output.token_id[0] = 1;
     largest.output.branches.clear();
     largest.output.paths.clear();
-    for (uint8_t i = 0; i < 16; ++i) {
+    // The most an output holds: four branches and six paths. The longest
+    // six distinct paths over four branches are the one of four, the four of
+    // three and one of two.
+    for (uint8_t i = 0; i < 4; ++i) {
         Hash branch{};
         branch[0] = i;
         largest.output.branches.push_back(branch);
     }
-    for (int omitted = 15; omitted >= 0; --omitted) {
-        if (omitted == 0) continue;
-        std::vector<uint8_t> path;
-        for (uint8_t i = 0; i < 16; ++i) {
-            if (i != omitted) path.push_back(i);
-        }
-        largest.output.paths.push_back(std::move(path));
-    }
-    std::vector<uint8_t> full_path;
-    for (uint8_t i = 0; i < 16; ++i) full_path.push_back(i);
-    largest.output.paths.push_back(std::move(full_path));
+    largest.output.paths = {{0, 1},    {0, 1, 2}, {0, 1, 2, 3},
+                            {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
     std::sort(largest.output.paths.begin(), largest.output.paths.end());
-    // MAX_COIN_BYTES is larger (internal legacy state coins); V2 outputs top
-    // out at 885 bytes stateless and 917 bytes with a state root.
-    Check(EncodeCoin(largest, encoded) && encoded.size() == 885,
-          "maximum stateless V2 Coin is exactly 885 bytes");
+    // MAX_COIN_BYTES is larger (internal legacy state coins). The largest
+    // output is 195 bytes stateless and 227 with a state root; a coin adds
+    // its 36-byte outpoint, one length byte and 34 bytes of provenance.
+    Check(EncodeCoin(largest, encoded) && encoded.size() == 266,
+          "maximum stateless Coin is exactly 266 bytes");
     largest.output.flags = 5;
     largest.output.state_root[0] = 1;
-    Check(EncodeCoin(largest, encoded) && encoded.size() == 917 &&
+    Check(EncodeCoin(largest, encoded) && encoded.size() == 298 &&
               encoded.size() <= MAX_COIN_BYTES,
-          "maximum valid V2 Coin is exactly 917 bytes");
+          "maximum valid Coin is exactly 298 bytes");
     {
         Coin round;
         Check(DecodeCoinBytes(encoded, round) && round.output == largest.output,
@@ -218,8 +213,15 @@ int main() {
     ChainId chain;
     for (unsigned i = 0; i < 32; ++i) chain[i] = i + 32;
     const Hash state = StateRoot(chain, 9, original, money);
-    Check(Hex(state) == "2033de4619ebbf5eb53a3b9fa0762a00f13e47a01a5d3f01bf04355f50045b50",
-          "130-byte state envelope vector");
+    // The state root is hashed in two steps: a core over the coin root and
+    // the monetary record, then the chain, height, core and history root.
+    // Both values are from the reference model (state_core and
+    // state_root_from_core) on the same inputs.
+    Check(Hex(StateCore(original, money)) ==
+              "67ba99dd822af06f1cfd0f9c4acf1148ca13ad9de34b85b8464847757c5e9853",
+          "state core vector");
+    Check(Hex(state) == "8d0ac8e6e80c93b854541392b5fb2f3967c61978382082a64e2c10936ade63d9",
+          "state root vector");
     money.ema_block_cost++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
     money.ema_block_cost--;
