@@ -219,7 +219,7 @@ std::string CInv::ToString() const {
 }
 
 /**
- * p2p-v2 message ids (index + 1). APPEND ONLY: never reorder or remove, or
+ * p2p-lotus message ids (index + 1). APPEND ONLY: never reorder or remove, or
  * nodes would misread each other's messages.
  */
 static const std::vector<std::string> g_p2p_v2_message_types{
