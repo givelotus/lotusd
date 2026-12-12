@@ -539,9 +539,7 @@ class PackageRelayTest(BitcoinTestFramework):
         # The rate per kilobyte at which a 100-byte transaction spending one
         # coin pays exactly the indexed fee: the most, per byte, that a low
         # fee parent of this test pays.
-        self.low_rate = (
-            Decimal(relay_fee(node, legacy_cost(100), margin=1)) * 10 / XEC
-        )
+        self.low_rate = Decimal(relay_fee(node, legacy_cost(100), margin=1)) * 10 / XEC
         assert_greater_than(self.mempool_min_fee, self.low_rate)
 
         self.log.info(

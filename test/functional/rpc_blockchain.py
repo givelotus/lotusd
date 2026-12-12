@@ -296,9 +296,7 @@ class BlockchainTest(BitcoinTestFramework):
 
         # Every block's coinbase is unspent and no transaction paid a fee, so
         # the set holds what the blocks at heights 1 to HEIGHT issued.
-        assert_equal(
-            Decimal(res["total_amount"]), regtest_subsidy_amount(1, HEIGHT)
-        )
+        assert_equal(Decimal(res["total_amount"]), regtest_subsidy_amount(1, HEIGHT))
         assert_equal(res["transactions"], HEIGHT)
         assert_equal(res["height"], HEIGHT)
         assert_equal(res["txouts"], HEIGHT)

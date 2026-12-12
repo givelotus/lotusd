@@ -112,9 +112,7 @@ class ReplayProtectionTest(BitcoinTestFramework, BlockTestMixin):
 
             # Sign the transaction
             sighashtype = (forkvalue << 8) | SIGHASH_ALL | SIGHASH_FORKID
-            sighash = SignatureHashForkId(
-                script, txspend, 0, sighashtype, value
-            )
+            sighash = SignatureHashForkId(script, txspend, 0, sighashtype, value)
             sig = private_key.sign_ecdsa(sighash) + bytes(
                 bytearray([SIGHASH_ALL | SIGHASH_FORKID])
             )

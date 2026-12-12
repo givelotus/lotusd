@@ -159,9 +159,7 @@ class NetTest(BitcoinTestFramework):
         # which is 5 XEC.
         filter_peer = self.nodes[0].add_p2p_connection(P2PInterface())
         filter_peer.send_and_ping(msg_feefilter(500))
-        assert_equal(
-            self.nodes[0].getpeerinfo()[-1]["minfeefilter"], Decimal("5.00")
-        )
+        assert_equal(self.nodes[0].getpeerinfo()[-1]["minfeefilter"], Decimal("5.00"))
         filter_peer.peer_disconnect()
         filter_peer.wait_for_disconnect()
         self.wait_until(lambda: len(self.nodes[0].getpeerinfo()) == 2)

@@ -41,6 +41,7 @@ class AbandonConflictTest(BitcoinTestFramework):
         # rebroadcasting what it holds, so its unconfirmed transactions are
         # no longer in the mempool.
         evict_args = ["-persistmempool=0", "-walletbroadcast=0"]
+
         def total_fees(*txids):
             total = 0
             for txid in txids:

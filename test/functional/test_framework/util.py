@@ -56,6 +56,7 @@ def matured_coinbase_value(node):
     """coinbase_value of the block whose coinbase the tip just matured."""
     return coinbase_value(node, node.getblockhash(node.getblockcount() - 100))
 
+
 def assert_fee_amount(fee, tx_size, fee_per_kB, wiggleroom=2):
     """
     Assert the fee was in range

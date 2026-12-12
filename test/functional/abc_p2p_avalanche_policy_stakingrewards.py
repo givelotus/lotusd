@@ -97,7 +97,9 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
         def staking_rewards_amount(height):
             """Atoms the block at `height` owes the winner: its percentage of
             the block's issue, rounded down."""
-            return regtest_subsidy(height) * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100
+            return (
+                regtest_subsidy(height) * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100
+            )
 
         # The amounts the test pays, as functions of what the block owes.
         def exact(owed):
@@ -214,9 +216,7 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
             cases.append(
                 (
                     script,
-                    lambda owed, fraction=twice_owed_fraction: int(
-                        2 * owed * fraction
-                    ),
+                    lambda owed, fraction=twice_owed_fraction: int(2 * owed * fraction),
                 )
             )
 
