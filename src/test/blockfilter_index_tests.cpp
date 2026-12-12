@@ -97,6 +97,25 @@ CBlock BuildChainTestingSetup::CreateBlock(
     for (const CMutableTransaction &tx : txns) {
         block.vtx.push_back(MakeTransactionRef(tx));
     }
+    // The assembler claimed the subsidy of a block on the active tip. This
+    // block may sit on another parent, one the node has only as a header, so
+    // claim the subsidy that parent's recorded state fixes.
+    {
+        CMutableTransaction coinbase{*block.vtx[0]};
+        std::vector<CTxOut> outputs{coinbase.vout};
+        size_t paying{outputs.size()};
+        for (size_t i = 0; i < outputs.size(); ++i) {
+            if (outputs[i].nValue != Amount::zero()) {
+                BOOST_REQUIRE_EQUAL(paying, outputs.size());
+                paying = i;
+            }
+        }
+        BOOST_REQUIRE(paying < outputs.size());
+        outputs[paying].nValue = SubsidyOnRecordedParent(
+            prev->GetBlockHash(), uint64_t(prev->nHeight));
+        node::SetCoinbaseOutputs(coinbase, outputs);
+        block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+    }
     createCoinbaseAndMerkleRoot(&block, prev);
     block.nHeaderVersion = 2;
     block.nHeight = uint64_t(prev->nHeight + 1);
