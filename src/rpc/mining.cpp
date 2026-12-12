@@ -934,61 +934,6 @@ static UniValue BIP22ValidationResult(const Config &config,
     return "valid?";
 }
 
-static std::optional<uint32_t> ComputeNextRTTWorkRequiredFromSnapshot(
-    const node::ChainAndMempoolSnapshot &snap, int64_t now,
-    const Consensus::Params &consensusParams) {
-    if (now == 0 || snap.height < 16) {
-        return std::nullopt;
-    }
-    for (size_t i = 1; i < 18; ++i) {
-        if (snap.prev_header_received_time[i] == 0) {
-            return std::nullopt;
-        }
-    }
-    arith_uint256 prevTarget;
-    if (!NBitsToTarget(consensusParams, snap.nBits, prevTarget)) {
-        return std::nullopt;
-    }
-    static constexpr double kRttK{6.};
-    static const double kFactor1 =
-        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
-        std::pow(30., kRttK - 1.);
-    static const double kFactor2 =
-        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
-        std::pow(120., kRttK - 1.);
-    static const double kFactor5 =
-        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
-        std::pow(480., kRttK - 1.);
-    static const double kFactor11 =
-        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
-        std::pow(1200., kRttK - 1.);
-    static const double kFactor17 =
-        kRttK * std::pow(std::tgamma(1. + 1. / kRttK), kRttK) /
-        std::pow(1920., kRttK - 1.);
-    static const double kFactors[18] = {0.,       kFactor1, kFactor2, 0., 0.,
-                                        kFactor5, 0.,       0.,       0., 0.,
-                                        0.,       kFactor11, 0.,      0., 0.,
-                                        0.,       0.,       kFactor17};
-
-    const double prevTargetDouble = prevTarget.getdouble();
-    const double powLimitDouble =
-        UintToArith256(consensusParams.powLimit).getdouble();
-    double minTarget = std::numeric_limits<double>::infinity();
-    for (size_t i : {1, 2, 5, 11, 17}) {
-        const int64_t diffTime =
-            std::max<int64_t>(1, now - snap.prev_header_received_time[i]);
-        const double target =
-            prevTargetDouble * kFactors[i] * std::pow(double(diffTime), kRttK - 1.);
-        minTarget = std::min(minTarget, target);
-    }
-    arith_uint256 nextTarget = arith_uint256::fromDouble(minTarget);
-    if (minTarget < 1. || minTarget > powLimitDouble ||
-        nextTarget > UintToArith256(consensusParams.powLimit)) {
-        return std::nullopt;
-    }
-    return nextTarget.GetCompact();
-}
-
 // The treasury outputs a coinbase claiming the whole block value owes, in
 // coinbase order: the script each pays and the least it may pay.
 static UniValue TreasuryRewardsToUniv(const std::vector<CTxOut> &treasury) {
@@ -1741,11 +1686,13 @@ static RPCHelpMan getblocktemplate() {
 
                 if (gArgs.GetBoolArg("-enablertt", DEFAULT_ENABLE_RTT)) {
                     uint32_t nextTarget = nBits;
-                    if (!consensusParams.fPowAllowMinDifficultyBlocks ||
-                        (curtime <=
-                         snap->time + 2 * consensusParams.nPowTargetSpacing)) {
-                        auto rttTarget = ComputeNextRTTWorkRequiredFromSnapshot(
-                            *snap, adjustedTime, consensusParams);
+                    if (RTTAppliesAtBlockTime(consensusParams, curtime,
+                                              snap->time)) {
+                        // The snapshot holds what the policy reads from the
+                        // block index: the tip's nBits and receive times.
+                        auto rttTarget = GetNextRTTWorkRequired(
+                            snap->nBits, snap->prev_header_received_time,
+                            adjustedTime, consensusParams);
                         if (rttTarget &&
                             arith_uint256().SetCompact(*rttTarget) <
                                 hashTarget) {
@@ -1989,29 +1936,16 @@ static RPCHelpMan getblocktemplate() {
             if (isRTTEnabled(consensusParams, pindexPrev)) {
                 // Compute the target for RTT
                 uint32_t nextTarget = pblock->nBits;
-                if (!consensusParams.fPowAllowMinDifficultyBlocks ||
-                    (pblock->GetBlockTime() <=
-                     pindexPrev->GetBlockTime() +
-                         2 * consensusParams.nPowTargetSpacing)) {
-                    auto rttTarget = GetNextRTTWorkRequired(
-                        pindexPrev, adjustedTime, consensusParams);
-                    if (rttTarget &&
-                        arith_uint256().SetCompact(*rttTarget) < hashTarget) {
-                        nextTarget = *rttTarget;
-                    }
+                auto rttTarget = GetRTTWorkRequiredForBlock(
+                    consensusParams, pindexPrev, pblock->GetBlockTime(),
+                    adjustedTime);
+                if (rttTarget &&
+                    arith_uint256().SetCompact(*rttTarget) < hashTarget) {
+                    nextTarget = *rttTarget;
                 }
 
-                const CBlockIndex *previousIndex = pindexPrev;
-                std::vector<int64_t> prevHeaderReceivedTime(18, 0);
-                for (size_t i = 1; i < 18; i++) {
-                    if (!previousIndex) {
-                        break;
-                    }
-
-                    prevHeaderReceivedTime[i] =
-                        previousIndex->GetHeaderReceivedTime();
-                    previousIndex = previousIndex->pprev;
-                }
+                const RTTHeaderReceivedTimes prevHeaderReceivedTime =
+                    GetRTTHeaderReceivedTimes(pindexPrev);
 
                 // Let the miner recompute RTT on their end if they want to do
                 // so
