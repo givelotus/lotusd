@@ -98,7 +98,7 @@ public:
         READWRITE(obj.nStatus);
         READWRITE(VARINT(obj.nTx));
 
-        // Adaptive policy reconstruction needs sizes even after block files are pruned.
+        // The block size limit needs sizes even after block files are pruned.
         // 320400 stored the size only while hasData; 320401 always preserves it.
         if (_nVersion >= 320401 || obj.nStatus.hasData()) {
             READWRITE(VARINT(obj.nSize));
