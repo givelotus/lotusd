@@ -12640,9 +12640,12 @@ void ChainstateManager::LoadExternalBlockFile(
 
     int nLoaded = 0;
     try {
-        // Make sure we have at least 2*MAX_TX_SIZE space in the buffer
-        // so any transaction can fit in there.
-        BufferedFile blkdat{file_in, 2 * MAX_TX_SIZE, MAX_TX_SIZE + 8};
+        // The buffer is read-ahead only. A block, and a transaction in it,
+        // may be larger: the reader refills the buffer as it goes. The one
+        // step back the scan takes is from the end of a block's header to
+        // the block's start, so that much must stay buffered.
+        BufferedFile blkdat{file_in, BLOCK_FILE_SCAN_BUFFER,
+                            BLOCK_FILE_SCAN_REWIND};
         // nRewind indicates where to resume scanning in case something goes
         // wrong, such as a block fails to deserialize.
         uint64_t nRewind = blkdat.GetPos();
