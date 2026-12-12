@@ -2,7 +2,7 @@
 
 Branch `fix/audit-findings`, worktree `/Users/shammah/repos/lotusd-worktrees/audit-fixes`,
 build `/Users/shammah/repos/lotusd-worktrees/audit-fixes-build` (section 9 configuration).
-Based on `test/audit-reorg-and-checks`, rebased onto `staging/testnet-reset`.
+Based on `test/audit-reorg-and-checks`, rebased onto `staging/testnet-reset` at `d8b47589b7`.
 
 ## Done
 
@@ -47,8 +47,8 @@ Based on `test/audit-reorg-and-checks`, rebased onto `staging/testnet-reset`.
 - `generateblock` with a transaction whose output is above MAX_MONEY fails with RPC error -1 before
   `TestBlockValidity` is reached (the state root computation throws). The block test is therefore a unit
   test of `CheckBlock`.
-- `test/functional/chronik_native.py` does not exist on this base (it is on `port/lost-november-work`),
-  so its assertion that Chronik's coinbase input data equals the node's was not restored here.
+- `test/functional/chronik_native.py` arrived on staging while this lane ran. Its `check_coinbase` now
+  asserts again that Chronik's coinbase input data equals the node's `coinbase` field, and is not empty.
 - The reference model already refuses these: `asset_total` in
   `tools/lotus-v2-reference/lotus_v2_reference/monetary.py` ("amount above MAX_MONEY",
   "transaction total above MAX_MONEY").
