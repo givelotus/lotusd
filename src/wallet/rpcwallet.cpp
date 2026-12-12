@@ -271,14 +271,10 @@ static bool WalletBuildsInheritedFormat() {
  * For the RPCs that fund a transaction template in the inherited format and
  * have no version 7 form.
  */
-static void EnsureInheritedFormat() {
-    if (!WalletBuildsInheritedFormat()) {
-        throw JSONRPCError(
-            RPC_WALLET_ERROR,
-            "This call funds a transaction in the inherited format, which "
-            "the network does not accept. Use sendtoaddress, sendmany or "
-            "walletcreatefundednativepsbt.");
-    }
+static void EnsureWalletBuildsInheritedFormat() {
+    EnsureInheritedFormat(
+        WalletBuildsInheritedFormat(),
+        "sendtoaddress, sendmany or walletcreatefundednativepsbt");
 }
 
 void ParseRecipients(const UniValue &address_amounts,
@@ -3399,7 +3395,7 @@ static RPCHelpMan listunspent() {
 void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
                      Amount &fee_out, int &change_position,
                      const UniValue &options, CCoinControl &coinControl) {
-    EnsureInheritedFormat();
+    EnsureWalletBuildsInheritedFormat();
     // Make sure the results are valid at least up to the most recent block
     // the user could have gotten from another RPC command prior to now
     pwallet->BlockUntilSyncedToCurrentChain();
@@ -3788,6 +3784,9 @@ RPCHelpMan signrawtransactionwithwallet() {
             HelpExampleRpc("signrawtransactionwithwallet", "\"myhex\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
+            EnsureInheritedFormat(
+                config.GetChainParams().GetConsensus().allowLegacyTransactions,
+                "walletprocesspsbt on a native PSBT");
             std::shared_ptr<CWallet> const wallet =
                 GetWalletForJSONRPCRequest(request);
             if (!wallet) {
@@ -4853,6 +4852,9 @@ static RPCHelpMan walletprocesspsbt() {
             if (rpc::IsNativePsbt(request.params[0].get_str())) {
                 return WalletProcessNativePsbtRPC(request, *pwallet);
             }
+            EnsureInheritedFormat(
+                config.GetChainParams().GetConsensus().allowLegacyTransactions,
+                "a native PSBT (walletcreatefundednativepsbt)");
             // Unserialize the transaction
             PartiallySignedTransaction psbtx;
             std::string error;
@@ -5219,7 +5221,7 @@ static RPCHelpMan createwallettransaction() {
             // Make sure the results are valid at least up to the most recent
             // block the user could have gotten from another RPC command prior
             // to now
-            EnsureInheritedFormat();
+            EnsureWalletBuildsInheritedFormat();
             pwallet->BlockUntilSyncedToCurrentChain();
 
             LOCK(pwallet->cs_wallet);
