@@ -65,7 +65,7 @@ BOOST_AUTO_TEST_CASE(
     CTransactionRef prev_tx = m_coinbase_txns[0];
     Amount cur_val = prev_tx->vout[0].nValue;
     for (size_t i = 0; i < kNumTxs; ++i) {
-        cur_val -= 2000 * SATOSHI;
+        cur_val -= 20'000 * SATOSHI;
         CMutableTransaction mtx = CreateNativeMempoolTransaction(prev_tx, 0, cur_val);
         prev_tx = MakeTransactionRef(mtx);
         block_txs.push_back(prev_tx);
@@ -92,7 +92,7 @@ BOOST_AUTO_TEST_CASE(
     // 2. Prioritising and then clearing prioritisation on a transaction MUST
     // publish a snapshot when a delta actually existed.
     m_node.mempool->PrioritiseTransaction(block_txs[0]->GetId(),
-                                          1000 * SATOSHI);
+                                          10'000 * SATOSHI);
     {
         LOCK(m_node.mempool->cs);
         const auto snap_before = publisher.Load();
@@ -194,7 +194,7 @@ BOOST_AUTO_TEST_CASE(snapshot_publisher_concurrent_rcu_stress) {
 BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     GlobalConfig config;
     const auto mempool_mtx = CreateNativeMempoolTransaction(
-        m_coinbase_txns[0], 0, m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI);
+        m_coinbase_txns[0], 0, m_coinbase_txns[0]->vout[0].nValue - 20'000 * SATOSHI);
     const std::string mempool_txid = mempool_mtx.GetId().GetHex();
 
     {
@@ -404,7 +404,7 @@ BOOST_AUTO_TEST_CASE(snapshot_mining_template_history_lookup) {
 BOOST_AUTO_TEST_CASE(lazy_mining_template_pins_old_generation_and_warm_rpc_avoids_writer_locks) {
     GlobalConfig config;
     const auto tx = CreateNativeMempoolTransaction(m_coinbase_txns[0], 0,
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI);
+        m_coinbase_txns[0]->vout[0].nValue - 20'000 * SATOSHI);
     { LOCK(cs_main); node::PublishChainTipSnapshot(*m_node.chainman, m_node.mempool.get()); }
     const auto old = node::GetGlobalSnapshotPublisher().Load();
     m_node.mempool->clear(true);
@@ -435,7 +435,7 @@ BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_native_script) 
     GlobalConfig config;
     const std::vector<uint8_t> false_program{0x4d}; // Native OP_0.
     const auto parent = CreateNativeMempoolTransaction(m_coinbase_txns[0], 0,
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI, false_program);
+        m_coinbase_txns[0]->vout[0].nValue - 20'000 * SATOSHI, false_program);
     CMutableTransaction bad;
     bad.nVersion = 7;
     bad.nV2Lock = 0;
@@ -447,7 +447,7 @@ BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_native_script) 
     input.vWitnesses = {witness};
     bad.vin.push_back(std::move(input));
     auto output = m_coinbase_txns[0]->vout[0].ToV2Output();
-    output.value = static_cast<uint64_t>((parent.vout[0].nValue - 2000 * SATOSHI) / SATOSHI);
+    output.value = static_cast<uint64_t>((parent.vout[0].nValue - 20'000 * SATOSHI) / SATOSHI);
     bad.vout.push_back(CTxOut::FromV2Output(output));
     // Prove the negative is script execution, not fee/maturity/metadata policy.
     {
@@ -458,7 +458,7 @@ BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_native_script) 
             "mandatory-script-verify-flag-failed (Witness program failed)");
     }
     { LOCK2(cs_main, m_node.mempool->cs);
-      m_node.mempool->addUnchecked(TestMemPoolEntryHelper().Fee(2000 * SATOSHI).FromTx(bad));
+      m_node.mempool->addUnchecked(TestMemPoolEntryHelper().Fee(20'000 * SATOSHI).FromTx(bad));
       node::PublishChainTipSnapshot(*m_node.chainman, m_node.mempool.get()); }
     BOOST_REQUIRE_EQUAL(NativeMiningTemplate(*node::GetGlobalSnapshotPublisher().Load()).non_coinbase_txs.size(), 2U);
     boost::asio::thread_pool pool(2);
@@ -476,7 +476,7 @@ BOOST_AUTO_TEST_CASE(cached_merkle_branch_does_not_certify_duplicate_transaction
     node::MiningTemplateSnapshot tmpl;
     CMutableTransaction tx;
     tx.vin.emplace_back(COutPoint(TxId(uint256S("1234")), 0));
-    tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+    tx.vout.emplace_back(10'000 * SATOSHI, CScript() << OP_TRUE);
     const auto ref = MakeTransactionRef(tx);
     tmpl.non_coinbase_txs = {ref, ref};
     BOOST_CHECK_THROW(tmpl.EnsureRoots(), std::invalid_argument);

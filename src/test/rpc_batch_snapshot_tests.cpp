@@ -45,10 +45,10 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
     GlobalConfig config;
     const Amount value = m_coinbase_txns[0]->vout[0].nValue;
     const auto parent_mtx = CreateNativeMempoolTransaction(
-        m_coinbase_txns[0], 0, value - 2000 * SATOSHI);
+        m_coinbase_txns[0], 0, value - 20'000 * SATOSHI);
     const auto parent_tx = MakeTransactionRef(parent_mtx);
     const auto child_mtx = CreateNativeMempoolTransaction(
-        parent_tx, 0, value - 4000 * SATOSHI);
+        parent_tx, 0, value - 40'000 * SATOSHI);
     const auto child_tx = MakeTransactionRef(child_mtx);
     // Both genuine coinbase-funded spends passed admission. Reset only the
     // fixture pool before exercising the RPC's all-or-nothing transitions.
@@ -129,9 +129,9 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
 BOOST_AUTO_TEST_CASE(atomic_batch_rejects_capacity_without_partial_admission) {
     const Amount value = m_coinbase_txns[0]->vout[0].nValue;
     const auto parent = MakeTransactionRef(CreateNativeMempoolTransaction(
-        m_coinbase_txns[0], 0, value - 2000 * SATOSHI));
+        m_coinbase_txns[0], 0, value - 20'000 * SATOSHI));
     const auto child = MakeTransactionRef(CreateNativeMempoolTransaction(
-        parent, 0, value - 4000 * SATOSHI));
+        parent, 0, value - 40'000 * SATOSHI));
     BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 2U);
     m_node.mempool->clear(true);
     auto options = m_node.mempool->m_opts;
@@ -164,12 +164,12 @@ BOOST_AUTO_TEST_CASE(atomic_batch_rejects_capacity_without_partial_admission) {
 BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
     CMutableTransaction parent;
     parent.vin.emplace_back(COutPoint(TxId(uint256S("1234")), 0));
-    parent.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
-    parent.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+    parent.vout.emplace_back(10'000 * SATOSHI, CScript() << OP_TRUE);
+    parent.vout.emplace_back(10'000 * SATOSHI, CScript() << OP_TRUE);
     CMutableTransaction child;
     child.vin.emplace_back(COutPoint(parent.GetId(), 0));
     child.vin.emplace_back(COutPoint(parent.GetId(), 1));
-    child.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+    child.vout.emplace_back(10'000 * SATOSHI, CScript() << OP_TRUE);
     auto options = m_node.mempool->m_opts;
     options.signals = nullptr;
     size_t measured_usage;
@@ -205,7 +205,7 @@ BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
 BOOST_AUTO_TEST_CASE(parallel_batch_decode_reports_earliest_error_without_admission) {
     GlobalConfig config;
     const auto tx = CreateNativeMempoolTransaction(m_coinbase_txns[0], 0,
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI);
+        m_coinbase_txns[0]->vout[0].nValue - 20'000 * SATOSHI);
     BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 1U);
     m_node.mempool->clear(true);
     JSONRPCRequest req;
@@ -231,7 +231,7 @@ BOOST_AUTO_TEST_CASE(batch_decode_preserves_order_after_reused_worker_failures) 
         CMutableTransaction tx;
         tx.nVersion = 2;
         tx.vin.emplace_back(COutPoint(TxId(uint256::ONE), uint32_t(i)));
-        tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+        tx.vout.emplace_back(10'000 * SATOSHI, CScript() << OP_TRUE);
         const auto immutable = MakeTransactionRef(std::move(tx));
         hexes.push_back(EncodeHexTx(*immutable));
         ids.push_back(immutable->GetId().GetHex());
