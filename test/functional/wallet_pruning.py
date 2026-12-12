@@ -6,8 +6,12 @@
 
 import os
 
-from test_framework.blocktools import COINBASE_MATURITY, create_block, create_coinbase
-from test_framework.script import OP_RETURN, OP_TRUE, CScript
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    create_block,
+    create_coinbase,
+    large_block_fillers,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -33,13 +37,15 @@ class WalletPruningTest(BitcoinTestFramework):
         height = int(best_block["height"]) + 1
         self.nTime = max(self.nTime, int(best_block["time"])) + 1
         previousblockhash = int(best_block["hash"], 16)
-        big_script = CScript([OP_RETURN] + [OP_TRUE] * 950000)
-        for _ in range(n):
+        # A coinbase is at most 10,000 bytes, so each block is filled by one
+        # large transaction.
+        for filler in large_block_fillers(node, n):
             block = create_block(
                 hashprev=previousblockhash,
                 ntime=self.nTime,
-                coinbase=create_coinbase(height, script_pubkey=big_script),
+                coinbase=create_coinbase(height),
                 version=4,
+                txlist=[filler],
             )
             block.solve()
 
