@@ -265,14 +265,23 @@ RentRate IndexedRentPerBlock(const MonetaryState &parent) {
                                parent);
 }
 
+MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu) {
+    Require(rate_per_kcu != 0, "zero indexed fee rate");
+    return CeilDiv(Int(transaction_cost) * rate_per_kcu,
+                   Int(1000) * RELAY_FLOOR_DIVISOR);
+}
+
 MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
                                 uint64_t rate_per_kcu,
                                 const MonetaryInteger &token_burn,
-                                uint64_t coins_spent, uint64_t dust_limit) {
-    Require(rate_per_kcu != 0, "zero indexed fee rate");
+                                uint64_t coins_removed, uint64_t dust_limit) {
+    const Int floor = IndexedFloorFee(transaction_cost, rate_per_kcu);
     const Int cost_fee = CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
-    const Int discount = Int(dust_limit) * coins_spent;
-    return token_burn + (cost_fee > discount ? cost_fee - discount : Int(0));
+    const Int discount = Int(dust_limit) * coins_removed;
+    return token_burn +
+           (cost_fee > discount ? std::max(floor, Int(cost_fee - discount))
+                                : floor);
 }
 
 const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
