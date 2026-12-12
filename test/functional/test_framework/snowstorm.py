@@ -124,15 +124,34 @@ class SnowstormMesh:
                               node.getblockchaininfo()["initialblockdownload"])
             raise
 
-    def wait_on_tip(self, indices=None, *, on=True, timeout=120):
-        """Until each node of `indices` is on one tip, with Snowstorm on or off for it"""
+    def wait_on_tip(self, indices=None, *, tip=None, on=True, timeout=120):
+        """Until each node of `indices` is on `tip`, with Snowstorm on or off for it
+
+        Pass the tip when a block was just mined without syncing: the first
+        node's best block, the default, is the old tip until the block reaches
+        it, and the other nodes never return to that one.
+        """
         indices = list(range(self.num_nodes) if indices is None else indices)
-        tip = self.nodes[indices[0]].getbestblockhash()
-        self.wait_until(lambda: all(
-            self.nodes[i].getbestblockhash() == tip
-            and self.info(self.nodes[i])["tip"] == tip
-            and self.info(self.nodes[i])["snowstorm_on"] == on
-            for i in indices), timeout=timeout)
+        if tip is None:
+            tip = self.nodes[indices[0]].getbestblockhash()
+        try:
+            self.wait_until(lambda: all(
+                self.nodes[i].getbestblockhash() == tip
+                and self.info(self.nodes[i])["tip"] == tip
+                and self.info(self.nodes[i])["snowstorm_on"] == on
+                for i in indices), timeout=timeout)
+        except AssertionError:
+            self.log.info("Waited for tip %s with Snowstorm %s", tip[:12], "on" if on else "off")
+            for i in indices:
+                node = self.nodes[i]
+                info = self.info(node)
+                self.log.info("node%d: chain tip %s, Snowstorm tip %s, on %s, pollable %d of %d "
+                              "Snowstorm peers, %d outbound links, silent peers replaced %s",
+                              i, node.getbestblockhash()[:12], info["tip"][:12],
+                              info["snowstorm_on"], info["host"]["pollable_peers"],
+                              info["host"]["peers"], len(self.outbound_to(node)),
+                              info["host"].get("silent_peers_replaced"))
+            raise
         return tip
 
     def wait_for_links(self, indices=None, *, timeout=120):
