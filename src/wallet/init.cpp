@@ -57,12 +57,6 @@ void WalletInit::AddWalletOptions(ArgsManager &argsman) const {
                    "Do not load the wallet and disable wallet RPC calls",
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     const auto ticker = Currency::getTicker();
-    argsman.AddArg("-fallbackfee=<amt>",
-                   strprintf("A fee rate (in %s/kB) that will be used when fee "
-                             "estimation has insufficient data. 0 to entirely "
-                             "disable the fallbackfee feature. (default: %s)",
-                             ticker, FormatMoney(DEFAULT_FALLBACK_FEE)),
-                   ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg(
         "-keypool=<n>",
         strprintf("Set key pool size to <n> (default: %u). Warning: Smaller "
@@ -85,16 +79,11 @@ void WalletInit::AddWalletOptions(ArgsManager &argsman) const {
                   "abort large transactions (default: %s)",
                   ticker, FormatMoney(DEFAULT_TRANSACTION_MAXFEE)),
         ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
-    argsman.AddArg("-mintxfee=<amt>",
-                   strprintf("Fees (in %s/kB) smaller than this are considered "
-                             "zero fee for transaction creation (default: %s)",
-                             ticker,
-                             FormatMoney(DEFAULT_TRANSACTION_MINFEE_PER_KB)),
-                   ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg(
         "-paytxfee=<amt>",
         strprintf(
-            "Fee (in %s/kB) to add to transactions you send (default: %s)",
+            "Fee rate (in %s/kB) to pay on transactions you send when it "
+            "comes to more than the fee the network requires (default: %s)",
             ticker, FormatMoney(CFeeRate{DEFAULT_PAY_TX_FEE}.GetFeePerK())),
         ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg(
