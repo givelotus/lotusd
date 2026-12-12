@@ -4,6 +4,7 @@
 
 #include "address.h"
 #include "commitment.h"
+#include "multisig.h"
 
 #include <algorithm>
 #include <iostream>
@@ -255,6 +256,305 @@ void AuthenticationAndFailures() {
     CHECK(!SignNativePsbt(psbt, context, wrong_key, aux, slots, error));
     CHECK(slots == 0);
 }
+
+// A 2-of-3 CHECKMULTISIG coin spent through a native PSBT. The three keys of
+// the script are those of secrets 1, 2 and 3; secret 4 is an outsider.
+struct MultisigFixture {
+    std::vector<PsbtBytes> public_keys{
+        Hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179"
+            "8"),
+        Hex("c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee"
+            "5"),
+        Hex("f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f"
+            "9"),
+        Hex("e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd1"
+            "3")};
+    MultisigPolicy policy;
+    PsbtBytes script;
+    Coin coin;
+    NativePsbt psbt;
+    ChainId chain{};
+
+    MultisigFixture() {
+        chain.fill(0x42);
+        policy.required = 2;
+        for (size_t k = 0; k < 3; ++k) {
+            MultisigKey key;
+            std::copy(public_keys[k].begin(), public_keys[k].end(),
+                      key.begin());
+            policy.keys.push_back(key);
+        }
+        std::string error;
+        CHECK(MultisigProgram(policy, script, error));
+        Transaction tx;
+        Input input;
+        input.prev_txid.fill(0x21);
+        input.flags = 1;
+        input.sequence = 0xffffffff;
+        input.witnesses = {{script, {}, {}}};
+        tx.inputs.push_back(input);
+        Output output;
+        output.value = 90000;
+        output.branches = {BranchLeaf(PsbtBytes{0x4e})};
+        output.paths = {{0}};
+        tx.outputs.push_back(output);
+        coin.outpoint = {input.prev_txid, 0};
+        coin.output.value = 100000;
+        coin.output.branches = {BranchLeaf(script)};
+        coin.output.paths = {{0}};
+        coin.creation_height = 1;
+        coin.creation_parent_mtp = 1000;
+        coin.fee_per_output = 10;
+        CHECK(CreateNativePsbt(tx, chain, psbt, error));
+        CHECK(EncodeCoin(coin, psbt.inputs[0][NativePsbtKey(1)]));
+        // A bitfield and two signatures, all to come; every key is asked.
+        psbt.inputs[0][NativePsbtKey(2, EncodePsbtWitness(0))] =
+            EncodePsbtArguments(PsbtArguments(3));
+        for (uint16_t k = 0; k < 3; ++k) {
+            psbt.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, k}))] =
+                Request(k);
+        }
+    }
+
+    PsbtBytes Request(size_t key, uint8_t mode = 0) const {
+        PsbtBytes request{0, mode};
+        request.insert(request.end(), public_keys[key].begin(),
+                       public_keys[key].end());
+        return request;
+    }
+
+    NativePsbtContext Context() {
+        return {chain, Profile(),
+                [this](const Outpoint &outpoint, Coin &found, std::string &) {
+                    if (coin.outpoint != outpoint)
+                        return CoinReadResult::Missing;
+                    found = coin;
+                    return CoinReadResult::Found;
+                },
+                std::nullopt, false};
+    }
+
+    // The wallet that holds only the key of secret index + 1.
+    NativePsbtKeyLookup Wallet(size_t index) {
+        return [this, index](std::span<const uint8_t> key,
+                             std::array<uint8_t, 32> &secret) {
+            if (!std::ranges::equal(key, public_keys[index])) return false;
+            secret.fill(0);
+            secret[31] = uint8_t(index + 1);
+            return true;
+        };
+    }
+
+    // Whether the VM accepts the finished spend.
+    bool Spends(const Transaction &tx) {
+        const auto profile = Profile();
+        const ResolvedCoins resolved{coin.output};
+        const VmExecutionContext context{
+            tx, profile.transaction, chain, resolved, 0, 0, std::nullopt};
+        const auto &witness = tx.inputs[0].witnesses[0];
+        return EvaluateVmWithContext(witness.script, witness.arguments,
+                                     profile.vm, context)
+                   .status == VmStatus::Success;
+    }
+};
+
+void Multisig() {
+    MultisigFixture fixture;
+    auto context = fixture.Context();
+    std::string error;
+    size_t slots;
+    std::array<uint8_t, 32> aux{}; // Fixed test entropy only.
+    const auto signature_key = [](uint16_t key) {
+        return NativePsbtKey(4, EncodePsbtSlot({0, key}));
+    };
+
+    // The fee is reviewed for the signed size before anyone signs: a one-byte
+    // bitfield and two signatures, whichever two keys they come from.
+    NativePsbtReview review;
+    CHECK(ReviewNativePsbt(fixture.psbt, context, review, error));
+    CHECK(review.native_fee == 10000);
+    const uint64_t signed_bytes = review.signed_wire_bytes;
+
+    // Every pair of the three signs, one wallet after the other.
+    const std::vector<std::pair<uint16_t, uint16_t>> pairs{
+        {0, 1}, {0, 2}, {1, 2}, {1, 0}, {2, 0}, {2, 1}};
+    for (const auto &[first, second] : pairs) {
+        auto psbt = fixture.psbt;
+        CHECK(SignNativePsbt(psbt, context, fixture.Wallet(first), aux, slots,
+                             error) &&
+              slots == 1);
+        // One signature of two: nothing is extracted, and the PSBT is not
+        // marked final.
+        Transaction extracted;
+        auto single = psbt;
+        CHECK(!FinalizeNativePsbt(single, context, extracted, error));
+        CHECK(error == "native PSBT multisig has 1 of 2 required signatures");
+        CHECK(extracted.inputs.empty());
+        CHECK(!single.inputs[0].contains(
+            NativePsbtKey(5, EncodePsbtWitness(0))));
+
+        CHECK(SignNativePsbt(psbt, context, fixture.Wallet(second), aux, slots,
+                             error) &&
+              slots == 1);
+        CHECK(FinalizeNativePsbt(psbt, context, extracted, error));
+        const uint16_t low = std::min(first, second);
+        const uint16_t high = std::max(first, second);
+        const auto &arguments = extracted.inputs[0].witnesses[0].arguments;
+        CHECK(arguments.size() == 3);
+        CHECK(arguments[0] == PsbtBytes{uint8_t((1 << low) | (1 << high))});
+        CHECK(arguments[1] == psbt.inputs[0].at(signature_key(low)));
+        CHECK(arguments[2] == psbt.inputs[0].at(signature_key(high)));
+        CHECK(fixture.Spends(extracted));
+        PsbtBytes wire;
+        CHECK(EncodeTransaction(extracted, DefaultTxProfile, wire, error));
+        CHECK(wire.size() == signed_bytes);
+        // Signatures the other way round do not spend.
+        auto swapped = extracted;
+        std::swap(swapped.inputs[0].witnesses[0].arguments[1],
+                  swapped.inputs[0].witnesses[0].arguments[2]);
+        CHECK(!fixture.Spends(swapped));
+    }
+
+    // Two wallets sign copies; the combiner merges them.
+    {
+        auto left = fixture.psbt, right = fixture.psbt;
+        CHECK(SignNativePsbt(left, context, fixture.Wallet(2), aux, slots,
+                             error));
+        CHECK(SignNativePsbt(right, context, fixture.Wallet(0), aux, slots,
+                             error));
+        CHECK(left.Merge(right, error));
+        Transaction extracted;
+        CHECK(FinalizeNativePsbt(left, context, extracted, error));
+        CHECK(extracted.inputs[0].witnesses[0].arguments[0] ==
+              PsbtBytes{0x05});
+        CHECK(fixture.Spends(extracted));
+    }
+
+    // All three sign: the two lowest keys are used.
+    {
+        auto psbt = fixture.psbt;
+        for (size_t wallet = 0; wallet < 3; ++wallet) {
+            CHECK(SignNativePsbt(psbt, context, fixture.Wallet(wallet), aux,
+                                 slots, error) &&
+                  slots == 1);
+        }
+        Transaction extracted;
+        CHECK(FinalizeNativePsbt(psbt, context, extracted, error));
+        CHECK(extracted.inputs[0].witnesses[0].arguments.size() == 3);
+        CHECK(extracted.inputs[0].witnesses[0].arguments[0] ==
+              PsbtBytes{0x03});
+        CHECK(fixture.Spends(extracted));
+    }
+
+    // Finalized by keys 2 and 3, then signed by key 1 as well: it stays
+    // final with the signers it had.
+    {
+        auto psbt = fixture.psbt;
+        for (const size_t wallet : {2, 1}) {
+            CHECK(SignNativePsbt(psbt, context, fixture.Wallet(wallet), aux,
+                                 slots, error));
+        }
+        Transaction first, second;
+        CHECK(FinalizeNativePsbt(psbt, context, first, error));
+        CHECK(first.inputs[0].witnesses[0].arguments[0] == PsbtBytes{0x06});
+        CHECK(SignNativePsbt(psbt, context, fixture.Wallet(0), aux, slots,
+                             error) &&
+              slots == 1);
+        CHECK(FinalizeNativePsbt(psbt, context, second, error));
+        CHECK(second.inputs[0].witnesses[0].arguments ==
+              first.inputs[0].witnesses[0].arguments);
+        CHECK(fixture.Spends(second));
+    }
+
+    // A signer outside the set has nothing to sign, and cannot ask for its
+    // own key.
+    {
+        auto psbt = fixture.psbt;
+        CHECK(SignNativePsbt(psbt, context, fixture.Wallet(0), aux, slots,
+                             error));
+        const auto before = psbt;
+        CHECK(SignNativePsbt(psbt, context, fixture.Wallet(3), aux, slots,
+                             error) &&
+              slots == 0);
+        CHECK(psbt.inputs == before.inputs);
+        Transaction extracted;
+        CHECK(!FinalizeNativePsbt(psbt, context, extracted, error));
+        CHECK(error == "native PSBT multisig has 1 of 2 required signatures");
+
+        NativePsbtData data;
+        for (const uint16_t slot : {uint16_t(1), uint16_t(3)}) {
+            auto forged = before;
+            forged.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, slot}))] =
+                fixture.Request(3);
+            CHECK(!forged.Inspect(data, error));
+            CHECK(error ==
+                  "PSBT multisig request does not name a key of the script");
+            CHECK(!SignNativePsbt(forged, context, fixture.Wallet(3), aux,
+                                  slots, error));
+            CHECK(!FinalizeNativePsbt(forged, context, extracted, error));
+        }
+        // Its signature under a slot nobody asked is refused too.
+        auto forged = before;
+        forged.inputs[0][signature_key(3)] = PsbtBytes(64, 1);
+        CHECK(!forged.Inspect(data, error));
+        CHECK(error == "PSBT signature has no signing request");
+        CHECK(extracted.inputs.empty());
+    }
+
+    // The wrong key: a signature that is not by the key of its slot. Here
+    // key 3's signature sits under key 2. Nobody signs on top of it and it
+    // is never assembled, even though two slots are filled.
+    {
+        auto psbt = fixture.psbt;
+        CHECK(SignNativePsbt(psbt, context, fixture.Wallet(0), aux, slots,
+                             error));
+        auto other = fixture.psbt;
+        CHECK(SignNativePsbt(other, context, fixture.Wallet(2), aux, slots,
+                             error));
+        psbt.inputs[0][signature_key(1)] = other.inputs[0].at(signature_key(2));
+        Transaction extracted;
+        CHECK(!FinalizeNativePsbt(psbt, context, extracted, error));
+        CHECK(error == "invalid native PSBT partial signature");
+        CHECK(!SignNativePsbt(psbt, context, fixture.Wallet(2), aux, slots,
+                              error));
+        CHECK(error == "invalid native PSBT partial signature");
+        CHECK(extracted.inputs.empty());
+
+        // A wallet whose key store answers with another key's secret adds
+        // nothing.
+        auto wrong_secret = [](std::span<const uint8_t>,
+                               std::array<uint8_t, 32> &secret) {
+            secret.fill(0);
+            secret[31] = 4;
+            return true;
+        };
+        auto untouched = fixture.psbt;
+        CHECK(!SignNativePsbt(untouched, context, wrong_secret, aux, slots,
+                              error));
+        CHECK(slots == 0 && untouched.inputs == fixture.psbt.inputs);
+    }
+
+    // The declared arguments are exactly an empty bitfield and m empty
+    // signatures; requests of one witness share one mode.
+    {
+        NativePsbtData data;
+        for (const size_t count : {2, 4}) {
+            auto psbt = fixture.psbt;
+            psbt.inputs[0][NativePsbtKey(2, EncodePsbtWitness(0))] =
+                EncodePsbtArguments(PsbtArguments(count));
+            CHECK(!psbt.Inspect(data, error));
+        }
+        auto psbt = fixture.psbt;
+        psbt.inputs[0][NativePsbtKey(2, EncodePsbtWitness(0))] =
+            EncodePsbtArguments({{0x03}, {}, {}});
+        CHECK(!psbt.Inspect(data, error));
+        psbt = fixture.psbt;
+        psbt.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, 2}))] =
+            fixture.Request(2, 1);
+        CHECK(!psbt.Inspect(data, error));
+        CHECK(error == "PSBT multisig requests differ in mode");
+    }
+}
 } // namespace
 
 int main() {
@@ -264,6 +564,7 @@ int main() {
             TwoSigners(mode, true);
         }
         AuthenticationAndFailures();
+        Multisig();
         std::cout << "Lotus V2 authenticated PSBT signing tests passed\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
