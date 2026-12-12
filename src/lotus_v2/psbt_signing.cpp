@@ -229,10 +229,15 @@ bool PriceNativePsbt(
     size_t token_outputs = 0;
     for (const auto &output : shaped.outputs)
         token_outputs += output.HasToken();
-    // Inputs that spend a coin: the owner's spend and the expired spend.
-    size_t coins_spent = 0;
+    // Coins removed: the coins spent (the owner's spend and the expired
+    // spend) beyond the coins created (every output but a burn).
+    size_t coins_spent = 0, coins_created = 0;
     for (const auto &input : shaped.inputs)
         coins_spent += input.SpendsCoin();
+    for (const auto &output : shaped.outputs)
+        coins_created += !output.IsBurn();
+    const size_t coins_removed =
+        coins_spent > coins_created ? coins_spent - coins_created : 0;
     VmCostUnits invocation = 0;
     uint64_t linear = 0;
     try {
@@ -248,7 +253,7 @@ bool PriceNativePsbt(
         error = failure.what();
         return false;
     }
-    fee = price(linear, token_outputs, coins_spent);
+    fee = price(linear, token_outputs, coins_removed);
     return true;
 }
 } // namespace
