@@ -122,7 +122,7 @@ ffi::Binding GetV2Binding() {
 
 ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
                                 uint32_t n, uint32_t file_num,
-                                uint32_t data_pos) {
+                                uint64_t data_pos) {
     std::vector<uint8_t> fact_wire;
     std::vector<lotus::v2::ChronikFullInput> fact_inputs;
     std::vector<std::vector<uint8_t>> output_wires;
@@ -241,7 +241,7 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     out.header_wire = header_wire;
 
     uint32_t file_num = 0;
-    uint32_t block_data_pos = 0;
+    uint64_t block_data_pos = 0;
     {
         LOCK(::cs_main);
         file_num = uint32_t(bindex.nFile);
@@ -249,14 +249,13 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     }
     // Same offsets as the core Chronik index: the header and the
     // transaction count precede the first transaction.
-    size_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
-                      GetSizeOfCompactSize(block.vtx.size());
+    uint64_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
+                        GetSizeOfCompactSize(block.vtx.size());
     out.transactions.reserve(block.vtx.size());
     for (size_t n = 0; n < block.vtx.size(); ++n) {
         const CTransaction &ctx = *block.vtx[n];
         out.transactions.push_back(ConvertV2NativeTx(
-            ctx, height == 0 || n == 0, uint32_t(n), file_num,
-            uint32_t(data_pos)));
+            ctx, height == 0 || n == 0, uint32_t(n), file_num, data_pos));
         data_pos += ::GetSerializeSize(ctx);
     }
     return out;
@@ -267,25 +266,24 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
 namespace {
 
 /**
- * The consensus block-size limit (chronik.cpp get_v2_max_block_bytes): the
- * configured limit, at least the adaptive ceiling, within 32 bits.
+ * The largest block the index takes. The consensus block size limit moves
+ * with the chain (BlockManager::NextBlockSizeLimit) and the node has
+ * already applied it to every block it hands over, so the index does not
+ * keep a limit of its own: this is the bound of its 64-bit arithmetic,
+ * the same for every node and far above any block a machine can hold.
  */
-uint32_t V2MaxBlockBytes() {
-    const uint64_t limit =
-        std::max(GetConfig().GetMaxBlockSize(),
-                 lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    return uint32_t(
-        std::min<uint64_t>(limit, std::numeric_limits<uint32_t>::max()));
+uint64_t V2MaxBlockBytes() {
+    return lotus_v2::Bounds::MAX_BLOCK_BYTES;
 }
 
 /** bridge.rs v2_limits: index bounds follow the block-size limit. */
 ffi::ServiceLimits V2Limits() {
-    const uint32_t block_bytes = V2MaxBlockBytes();
+    const uint64_t block_bytes = V2MaxBlockBytes();
     const lotus_v2::Bounds bounds(block_bytes);
     return ffi::ServiceLimits{
         .block_bytes = block_bytes,
-        .transactions = uint32_t(bounds.Transactions()),
-        .changes = uint32_t(bounds.Changes()),
+        .transactions = bounds.Transactions(),
+        .changes = bounds.Changes(),
         .roots = 256,
         .clauses = lotus::v2::MAX_OUTPUT_BRANCHES,
         .page_size = 1000,
@@ -526,6 +524,16 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                         rate->atoms_per_kcu, rate->height,
                         rate->dust_limit_atoms,
                         rate->rent_atoms_per_block_q32};
+                },
+                [this]() -> std::optional<lotus_v2::http::BlockSizeLimit> {
+                    const std::optional<NextBlockSizeLimit> limit =
+                        m_host.GetNextBlockSizeLimit();
+                    if (!limit) {
+                        return std::nullopt;
+                    }
+                    return lotus_v2::http::BlockSizeLimit{
+                        limit->limit, limit->median, limit->window,
+                        limit->height};
                 });
         });
 }

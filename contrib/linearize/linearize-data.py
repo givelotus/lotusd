@@ -312,7 +312,8 @@ class BlockDataCopier:
                     print("Premature end of block data")
                     return
 
-            inhdr = self.inF.read(8)
+            # Record header: 4-byte magic, little-endian u64 record length.
+            inhdr = self.inF.read(12)
             if not inhdr or (inhdr[0] == "\0"):
                 self.inF.close()
                 self.inF = None
@@ -324,7 +325,7 @@ class BlockDataCopier:
                 print("Invalid magic: " + inMagic.hex())
                 return
             inLenLE = inhdr[4:]
-            su = struct.unpack("<I", inLenLE)
+            su = struct.unpack("<Q", inLenLE)
             inLen = su[0] - 134  # length without header
             blk_hdr = self.inF.read(134)
             inExtent = BlockExtent(self.inFn, self.inF.tell(), inhdr, blk_hdr, inLen)

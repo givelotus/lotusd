@@ -30,6 +30,7 @@ endfunction()
 
 gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
+	data/block_size_vectors.json
 	data/blockfilters.json
 	data/fee_vectors.json
 	data/key_io_valid.json
@@ -174,6 +175,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		bip32_tests.cpp
 		bitmanip_tests.cpp
 		blockchain_tests.cpp
+		block_size_limit_tests.cpp
 		blockcheck_tests.cpp
 		blockprefetch_tests.cpp
 		blockencodings_tests.cpp

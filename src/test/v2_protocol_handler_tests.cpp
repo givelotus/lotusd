@@ -392,6 +392,12 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     BOOST_REQUIRE(last_inv.has_value());
     BOOST_CHECK_EQUAL(last_inv->type, uint32_t(MSG_CMPCT_BLOCK));
     BOOST_CHECK_EQUAL(last_inv->hash, fallback_block->GetHash());
+    // Review R2: the fallback request is bounded by the size the sealed
+    // header commits to, so a block above 2 MiB can be fetched this way.
+    BOOST_CHECK_EQUAL(peer_node.m_solicited
+                          .KnownBlockSize(uint256{fallback_block->GetHash()})
+                          .value_or(0),
+                      fallback_block->GetSize());
 
     {
         LOCK(peer_node.cs_vSend);
@@ -1761,9 +1767,30 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                        ServiceFlags(NODE_NETWORK | NODE_UTXO_SHARD),
                        PROTOCOL_VERSION, /*relay_txs=*/true);
     v2_handler->RegisterPeerNode(peer_bad2);
+    // Two more peers send undos whose spent-coin count is not the block's:
+    // one coin too many, and one too few.
+    const auto make_peer{[&](NodeId id, uint32_t ip) {
+        auto node{std::make_unique<CNode>(
+            id, /*sock=*/nullptr, CAddress(MakeTestIp(ip), NODE_NONE),
+            /*nKeyedNetGroupIn=*/2, /*nLocalHostNonceIn=*/0,
+            /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
+            ConnectionType::OUTBOUND_FULL_RELAY, /*inbound_onion=*/false)};
+        connman->Handshake(*node, /*successfully_connected=*/true,
+                           ServiceFlags(NODE_NETWORK | NODE_UTXO_SHARD),
+                           ServiceFlags(NODE_NETWORK | NODE_UTXO_SHARD),
+                           PROTOCOL_VERSION, /*relay_txs=*/true);
+        v2_handler->RegisterPeerNode(*node);
+        return node;
+    }};
+    const auto peer_extra{make_peer(963, 0xa0b0c063)};
+    const auto peer_short{make_peer(964, 0xa0b0c064)};
+    // A third swarm peer, so that one may miss an undo (notfound) and the
+    // peel still has two others.
+    const auto peer_spare{make_peer(965, 0xa0b0c065)};
 
     BOOST_REQUIRE(v2_handler->StartReversePeelSwarm(
-        {peer_bad2.GetId(), peer_honest.GetId()}, swarm_err));
+        {peer_bad2.GetId(), peer_honest.GetId(), peer_spare->GetId()},
+        swarm_err));
 
     // Pump GETBLOCKUNDO / BLOCKUNDO until earliest_verified_height reaches 0
     bool injected_forged_undo = false;
@@ -1780,6 +1807,78 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             break;
         }
         BOOST_REQUIRE(cur_pindex != nullptr);
+        // Review R2: the undo request for each peeled block (the first from
+        // StartReversePeelSwarm, the rest as the peel continues) is bounded
+        // by the size its header commits to.
+        {
+            const uint256 peel_hash{cur_pindex->GetBlockHash()};
+            const auto noted_bad{
+                peer_bad2.m_solicited.KnownBlockSize(peel_hash)};
+            const auto noted_honest{
+                peer_honest.m_solicited.KnownBlockSize(peel_hash)};
+            const auto noted_spare{
+                peer_spare->m_solicited.KnownBlockSize(peel_hash)};
+            BOOST_CHECK_EQUAL(noted_bad.value_or(noted_honest.value_or(
+                                  noted_spare.value_or(0))),
+                              cur_pindex->nSize);
+        }
+
+        // A peer that cannot frame an undo answers notfound for it: an
+        // ordinary miss, not a fault. The request moves to the next peer at
+        // once, without waiting out the request deadline.
+        if (step == 0) {
+            const auto sent_getblockundo{[&](CNode &node) {
+                bool found{false};
+                V1TransportDeserializer deser(config, node.GetId());
+                LOCK(node.cs_vSend);
+                for (const auto &chunk : node.vSendMsg) {
+                    Span<const uint8_t> sp{chunk};
+                    while (!sp.empty()) {
+                        if (deser.Read(config, sp) < 0) {
+                            return found;
+                        }
+                        if (deser.Complete()) {
+                            bool reject{false};
+                            CNetMessage msg{deser.GetMessage(NodeClock::time_point{}, reject)};
+                            found |= msg.m_type == NetMsgType::GETBLOCKUNDO;
+                        }
+                    }
+                }
+                return found;
+            }};
+            const std::vector<CNode *> swarm{&peer_bad2, &peer_honest,
+                                             peer_spare.get()};
+            std::vector<CNode *> asked;
+            for (CNode *node : swarm) {
+                if (sent_getblockundo(*node)) {
+                    asked.push_back(node);
+                }
+            }
+            BOOST_REQUIRE_EQUAL(asked.size(), 1U);
+            CNode &missing{*asked[0]};
+            for (CNode *node : swarm) {
+                LOCK(node->cs_vSend);
+                node->vSendMsg.clear();
+            }
+            const auto banned_before{
+                v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers};
+            DataStream nf;
+            nf << std::vector<CInv>{
+                CInv{MSG_BLOCK_UNDO, cur_pindex->GetBlockHash()}};
+            peerman->ProcessMessage(config, missing, NetMsgType::NOTFOUND, nf,
+                                    cur_time, interrupt);
+            const auto status{v2_handler->GetFastSyncSwarmStatus()};
+            BOOST_CHECK(status.state ==
+                        FastSyncSwarmState::PIVOT_ACTIVE_PEELING);
+            BOOST_CHECK_EQUAL(status.banned_swarm_peers, banned_before);
+            BOOST_CHECK(!missing.fDisconnect);
+            size_t asked_next{0};
+            for (CNode *node : swarm) {
+                asked_next += sent_getblockundo(*node);
+            }
+            BOOST_CHECK_EQUAL(asked_next, 1U);
+            BOOST_CHECK(!sent_getblockundo(missing));
+        }
 
         // Build the authentic BlockUndoMessage for cur_pindex using HandleGetBlockUndo
         // on peer_honest.
@@ -1820,7 +1919,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                                                                u_span.end());
                             std::string dec_err;
                             decoded_undo = lotus::v2::DecodeBlockUndoMessage(
-                                u_bytes, valid_undo_msg, dec_err);
+                                u_bytes, UINT64_MAX, valid_undo_msg, dec_err);
                         }
                     }
                 }
@@ -1839,12 +1938,36 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             std::vector<uint8_t> encoded_forged_undo;
             std::string enc_err;
             BOOST_REQUIRE(lotus::v2::EncodeBlockUndoMessage(
-                forged_undo, encoded_forged_undo, enc_err));
+                forged_undo, forged_undo.prior_spent_coins.size(), encoded_forged_undo, enc_err));
             DataStream bad_ss{encoded_forged_undo};
             cur_time += 100us;
             peerman->ProcessMessage(config, peer_bad2, NetMsgType::BLOCKUNDO,
                                     bad_ss, cur_time, interrupt);
             BOOST_CHECK(peer_bad2.fDisconnect);
+
+            // The count must be the block's exactly, more or fewer.
+            const auto send_count{[&](CNode &node, size_t coins) {
+                lotus::v2::BlockUndoMessage undo = valid_undo_msg;
+                undo.prior_spent_coins.resize(
+                    coins, valid_undo_msg.prior_spent_coins[0]);
+                std::vector<uint8_t> wire;
+                std::string err;
+                BOOST_REQUIRE(lotus::v2::EncodeBlockUndoMessage(
+                    undo, coins, wire, err));
+                DataStream ss{wire};
+                cur_time += 100us;
+                peerman->ProcessMessage(config, node, NetMsgType::BLOCKUNDO,
+                                        ss, cur_time, interrupt);
+            }};
+            const size_t spent{valid_undo_msg.prior_spent_coins.size()};
+            const uint64_t peeled{
+                v2_handler->GetFastSyncSwarmStatus().blocks_peeled};
+            send_count(*peer_extra, spent + 1);
+            BOOST_CHECK(peer_extra->fDisconnect);
+            send_count(*peer_short, spent - 1);
+            BOOST_CHECK(peer_short->fDisconnect);
+            BOOST_CHECK_EQUAL(
+                v2_handler->GetFastSyncSwarmStatus().blocks_peeled, peeled);
         }
 
         // Exercise undo-before-body ordering once. Hide an already stored
@@ -1864,7 +1987,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             std::vector<uint8_t> encoded_ok_undo;
             std::string enc_err;
             BOOST_REQUIRE(lotus::v2::EncodeBlockUndoMessage(
-                valid_undo_msg, encoded_ok_undo, enc_err));
+                valid_undo_msg, valid_undo_msg.prior_spent_coins.size(), encoded_ok_undo, enc_err));
             DataStream ok_ss{encoded_ok_undo};
             cur_time += 100us;
             peerman->ProcessMessage(config, peer_honest, NetMsgType::BLOCKUNDO,
@@ -1910,6 +2033,9 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     peerman->FinalizeNode(config, peer_legacy);
     peerman->FinalizeNode(config, peer_bad);
     peerman->FinalizeNode(config, peer_bad2);
+    peerman->FinalizeNode(config, *peer_extra);
+    peerman->FinalizeNode(config, *peer_short);
+    peerman->FinalizeNode(config, *peer_spare);
     peerman->FinalizeNode(config, peer_honest);
     // Disconnected peers must not remain eligible through the fallback node map.
     BOOST_CHECK(!v2_handler->StartFastSyncSwarm(

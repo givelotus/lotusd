@@ -776,6 +776,18 @@ static RPCHelpMan getmininginfo() {
                  "The number of block transactions of the last assembled block "
                  "(only present if a block was ever assembled)"},
                 {RPCResult::Type::NUM, "difficulty", "The current difficulty"},
+                {RPCResult::Type::NUM, "block_size_limit",
+                 "The largest size, in bytes, the next block may declare. "
+                 "Every node enforces it: it is 4 times block_size_median, "
+                 "and never below 32000000"},
+                {RPCResult::Type::NUM, "block_size_median",
+                 "The median, in bytes, of the 5040 sizes the limit is "
+                 "computed from: those of the last 5040 blocks, with 0 for "
+                 "each one a chain younger than 5040 blocks lacks (the "
+                 "lower of the two middle sizes)"},
+                {RPCResult::Type::NUM, "block_size_window",
+                 "How many of those 5040 sizes are sizes of blocks: 5040, "
+                 "or the chain's length while it is shorter"},
                 {RPCResult::Type::NUM, "networkhashps",
                  "The network hashes per second"},
                 {RPCResult::Type::NUM, "pooledtx", "The size of the mempool"},
@@ -832,6 +844,11 @@ static RPCHelpMan getmininginfo() {
             }
             obj.pushKV("difficulty",
                        GetDifficulty(*CHECK_NONFATAL(active_chain.Tip())));
+            const lotus::v2::BlockSizeLimitInfo size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(active_chain.Tip())};
+            obj.pushKV("block_size_limit", size_limit.limit);
+            obj.pushKV("block_size_median", size_limit.median);
+            obj.pushKV("block_size_window", size_limit.window_blocks);
             obj.pushKV("networkhashps",
                        getnetworkhashps().HandleRequest(config, request));
             obj.pushKV("pooledtx", uint64_t(mempool.size()));
@@ -1179,8 +1196,12 @@ static RPCHelpMan getblocktemplate() {
                     {RPCResult::Type::STR_HEX, "noncerange",
                      "A range of valid nonces"},
                     {RPCResult::Type::NUM, "sigchecklimit",
-                     "limit of sigChecks in blocks"},
-                    {RPCResult::Type::NUM, "sizelimit", "limit of block size"},
+                     "The most signature checks this block may do: one for "
+                     "every 141 bytes of sizelimit"},
+                    {RPCResult::Type::NUM, "sizelimit",
+                     "The block size limit for this block, in bytes: the "
+                     "largest size its header may declare (consensus). It "
+                     "is the block_size_limit of getmininginfo"},
                     {RPCResult::Type::NUM_TIME, "curtime",
                      "current timestamp in " + UNIX_EPOCH_TIME},
                     {RPCResult::Type::STR, "bits",
@@ -1690,9 +1711,9 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("mutable", std::move(aMutable));
                 result.pushKV("noncerange", "00000000ffffffff");
                 const uint64_t sigCheckLimit =
-                    GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE);
+                    GetMaxBlockSigChecksCount(tmpl.block_size_limit);
                 result.pushKV("sigchecklimit", sigCheckLimit);
-                result.pushKV("sizelimit", DEFAULT_MAX_BLOCK_SIZE);
+                result.pushKV("sizelimit", tmpl.block_size_limit);
                 result.pushKV("curtime", curtime);
                 result.pushKV("bits", strprintf("%08x", nBits));
                 result.pushKV("height", int64_t(tmpl.next_height));
@@ -1940,10 +1961,11 @@ static RPCHelpMan getblocktemplate() {
                           int64_t(pindexPrev->GetMedianTimePast()) + 1);
             result.pushKV("mutable", std::move(aMutable));
             result.pushKV("noncerange", "00000000ffffffff");
-            const uint64_t sigCheckLimit =
-                GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE);
-            result.pushKV("sigchecklimit", sigCheckLimit);
-            result.pushKV("sizelimit", DEFAULT_MAX_BLOCK_SIZE);
+            const uint64_t size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
+            result.pushKV("sigchecklimit",
+                          GetMaxBlockSigChecksCount(size_limit));
+            result.pushKV("sizelimit", size_limit);
             result.pushKV("curtime", pblock->GetBlockTime());
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
             result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);

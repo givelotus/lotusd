@@ -9,6 +9,7 @@
 
 #include <net.h>
 
+
 #include <addrdb.h>
 #include <addrman.h>
 #include <avalanche/avalanche.h>
@@ -19,6 +20,9 @@
 #include <compat/compat.h>
 #include <config.h>
 #include <consensus/consensus.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/sparse_state.h>
+#include <primitives/block.h>
 #include <crypto/sha256.h>
 #include <dnsseeds.h>
 #include <logging.h>
@@ -58,6 +62,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 
 /** Maximum number of block-relay-only anchor connections */
@@ -851,6 +856,15 @@ bool CNode::ReceiveMsgBytes(const Config &config, Span<const uint8_t> msg_bytes,
                 return false;
             }
 
+            if (!m_solicited.OnReceived(msg.m_type,
+                                        MakeUCharSpan(msg.m_recv))) {
+                LogDebug(BCLog::NET,
+                         "%s of %u bytes answers no request, peer=%d\n",
+                         SanitizeString(msg.m_type), msg.m_message_size,
+                         GetId());
+                return false;
+            }
+
             // Store received bytes per message command
             // to prevent a memory DOS, only allow valid commands
             auto i = mapRecvBytesPerMsgType.find(msg.m_type);
@@ -882,6 +896,14 @@ bool CNode::ReceiveMsgBytes(const Config &config, Span<const uint8_t> msg_bytes,
 
     return true;
 }
+
+namespace {
+bool AdmitsMessage(SolicitedReplies *solicited, const std::string &msg_type,
+                   uint64_t payload_size) {
+    return solicited ? solicited->Admit(msg_type, payload_size)
+                     : payload_size <= MAX_SOLICITED_PAYLOAD_LENGTH;
+}
+} // namespace
 
 int V1TransportDeserializer::readHeader(const Config &config,
                                         Span<const uint8_t> msg_bytes) {
@@ -918,8 +940,9 @@ int V1TransportDeserializer::readHeader(const Config &config,
         return -1;
     }
 
-    // Reject oversized messages
-    if (hdr.IsOversized(config)) {
+    // Reject oversized messages: only a reply to a request may exceed
+    // MAX_PROTOCOL_MESSAGE_LENGTH.
+    if (!AdmitsMessage(m_solicited, hdr.GetMessageType(), hdr.nMessageSize)) {
         LogEvent(BCLog::NET, "peer_message_oversized",
                  "Header error: Size too large ({msg_type}, {bytes} bytes), "
                  "peer={peer_id}")
@@ -936,14 +959,20 @@ int V1TransportDeserializer::readHeader(const Config &config,
     return nCopy;
 }
 
-int V1TransportDeserializer::readData(Span<const uint8_t> msg_bytes) {
-    unsigned int nRemaining = hdr.nMessageSize - nDataPos;
-    unsigned int nCopy = std::min<unsigned int>(nRemaining, msg_bytes.size());
+uint64_t NextReceiveBufferSize(uint64_t message_size, uint64_t received,
+                               uint64_t incoming) {
+    // received <= message_size, so neither sum wraps, however large the
+    // message is.
+    return received + std::min(message_size - received,
+                               incoming + SOCKET_RECEIVE_CHUNK);
+}
 
-    if (vRecv.size() < nDataPos + nCopy) {
-        // Allocate up to 256 KiB ahead, but never more than the total message
-        // size.
-        vRecv.resize(std::min(hdr.nMessageSize, nDataPos + nCopy + 256 * 1024));
+int V1TransportDeserializer::readData(Span<const uint8_t> msg_bytes) {
+    const uint64_t nRemaining{uint64_t{hdr.nMessageSize} - nDataPos};
+    const size_t nCopy{size_t(std::min<uint64_t>(nRemaining, msg_bytes.size()))};
+
+    if (vRecv.size() < uint64_t{nDataPos} + nCopy) {
+        vRecv.resize(NextReceiveBufferSize(hdr.nMessageSize, nDataPos, nCopy));
     }
 
     hasher.Write(msg_bytes.first(nCopy));
@@ -1028,14 +1057,15 @@ int P2PV2TransportDeserializer::Read(const Config &config,
     while (!msg_bytes.empty() && m_state != State::DONE) {
         switch (m_state) {
             case State::LENGTH: {
-                const size_t n{std::min<size_t>(4 - m_pos, msg_bytes.size())};
+                const size_t n{std::min<size_t>(LENGTH_SIZE - m_pos,
+                                                msg_bytes.size())};
                 std::memcpy(m_length_bytes + m_pos, msg_bytes.data(), n);
                 msg_bytes = msg_bytes.subspan(n);
                 m_pos += n;
-                if (m_pos < 4) {
+                if (m_pos < LENGTH_SIZE) {
                     break;
                 }
-                m_length = ReadLE32(m_length_bytes);
+                m_length = ReadLE64(m_length_bytes);
                 m_pos = 0;
                 if (m_length == 0) {
                     LogDebug(BCLog::NET, "p2p-v2: empty message, peer=%d\n",
@@ -1101,16 +1131,10 @@ int P2PV2TransportDeserializer::Read(const Config &config,
                     Reset();
                     return -1;
                 }
-                const uint32_t size{m_length - m_id_size};
+                const uint64_t size{m_length - m_id_size};
                 if (m_pos == 0) {
                     // Size check once the type is known, as for v1 headers.
-                    const CMessageHeader hdr{
-                        m_config.GetChainParams().NetMagic(),
-                        m_type.size() <= CMessageHeader::MESSAGE_TYPE_SIZE
-                            ? m_type.c_str()
-                            : "",
-                        size};
-                    if (hdr.IsOversized(config)) {
+                    if (!AdmitsMessage(m_solicited, m_type, size)) {
                         LogDebug(BCLog::NET,
                                  "Header error: Size too large (%s, %u bytes), "
                                  "peer=%d\n",
@@ -1119,12 +1143,11 @@ int P2PV2TransportDeserializer::Read(const Config &config,
                         return -1;
                     }
                 }
-                const size_t n{
-                    std::min<size_t>(size - m_pos, msg_bytes.size())};
+                const size_t n{size_t(
+                    std::min<uint64_t>(size - m_pos, msg_bytes.size()))};
                 if (m_payload.size() < m_pos + n) {
-                    // Allocate up to 256 KiB ahead, never past the message.
-                    m_payload.resize(
-                        std::min<size_t>(size, m_pos + n + 256 * 1024));
+                    // Allocate a socket read ahead, never past the message.
+                    m_payload.resize(NextReceiveBufferSize(size, m_pos, n));
                 }
                 std::memcpy(m_payload.data() + m_pos, msg_bytes.data(), n);
                 msg_bytes = msg_bytes.subspan(n);
@@ -1157,7 +1180,7 @@ P2PV2TransportDeserializer::GetMessage(NodeClock::time_point time,
     msg.m_type = std::move(m_type);
     msg.m_time = time;
     msg.m_message_size = m_length - m_id_size;
-    msg.m_raw_message_size = m_length + 4;
+    msg.m_raw_message_size = m_length + LENGTH_SIZE;
     // Harvest entropy from the timing of messages, as v1 does with checksums.
     RandAddEvent(uint32_t(time.time_since_epoch().count()));
     Reset();
@@ -1169,10 +1192,10 @@ void P2PV2TransportSerializer::prepareForTransport(
     std::vector<uint8_t> &header) const {
     const auto id{GetP2PV2MessageId(msg.m_type)};
     const size_t id_size{id ? 1 : 2 + msg.m_type.size()};
-    const uint32_t length{uint32_t(id_size + msg.PayloadSize())};
-    header.reserve(4 + id_size);
-    header.resize(4);
-    WriteLE32(header.data(), length);
+    const uint64_t length{uint64_t{id_size} + msg.PayloadSize()};
+    header.reserve(8 + id_size);
+    header.resize(8);
+    WriteLE64(header.data(), length);
     if (id) {
         header.push_back(*id);
     } else {
@@ -1537,34 +1560,511 @@ bool CConnman::ClassifyP2PPortNode(CNode &node,
     return false;
 }
 
-uint64_t GetP2PWebSocketMessageSizeLimit() {
-    const uint64_t payload = std::max<uint64_t>(
-        CMessageHeader::GetMaxPayloadSize(GetConfig(), NetMsgType::BLOCK),
-        MAX_PROTOCOL_MESSAGE_LENGTH);
-    // The legacy envelope is larger than p2p-v2's id/name envelope. The
-    // native length prefix is uint32_t; never accept an unrepresentable body.
-    return std::min<uint64_t>(
-        payload, uint64_t{std::numeric_limits<uint32_t>::max()} -
-                     CMessageHeader::HEADER_SIZE) + CMessageHeader::HEADER_SIZE;
+uint64_t GetP2PMessageFramingLimit() {
+    // The legacy envelope is larger than p2p-v2's id/name envelope. Every
+    // length prefix is 64-bit: this is the largest value one holds.
+    return MAX_SOLICITED_PAYLOAD_LENGTH + CMessageHeader::HEADER_SIZE;
 }
 
-uint64_t GetP2PWebSocketMessageSizeLimit(Span<const uint8_t> v2_prefix) {
-    std::string type;
-    uint64_t id_size{1};
-    if (!v2_prefix.empty() && v2_prefix[0] != 0) {
-        if (const std::string *known{GetP2PV2MessageType(v2_prefix[0])}) {
-            type = *known;
+namespace {
+//! The block a block reply is about, and the size its header commits to
+//! (zero for blocktxn, whose payload names only the hash).
+std::optional<std::pair<uint256, uint64_t>>
+RepliedBlock(const std::string &msg_type, Span<const uint8_t> payload) {
+    try {
+        SpanReader reader{payload};
+        if (msg_type == NetMsgType::BLOCK ||
+            msg_type == NetMsgType::CMPCTBLOCK) {
+            // Both start with the block header.
+            CBlockHeader header;
+            reader >> header;
+            return std::make_pair(uint256{header.GetHash()}, header.GetSize());
         }
-    } else if (v2_prefix.size() >= 2 &&
-               v2_prefix[1] <= CMessageHeader::MESSAGE_TYPE_SIZE &&
-               v2_prefix.size() >= size_t{2} + v2_prefix[1]) {
-        type.assign(reinterpret_cast<const char *>(v2_prefix.data()) + 2,
-                    v2_prefix[1]);
-        id_size = 2 + v2_prefix[1];
+        if (msg_type == NetMsgType::BLOCKTXN) {
+            BlockHash hash;
+            reader >> hash;
+            return std::make_pair(uint256{hash}, uint64_t{0});
+        }
+    } catch (const std::exception &) {
     }
-    return std::min<uint64_t>(
-        id_size + CMessageHeader::GetMaxPayloadSize(GetConfig(), type),
-        GetP2PWebSocketMessageSizeLimit());
+    return std::nullopt;
+}
+
+//! The grants a message of this type may answer, in the order it uses them.
+Span<const SolicitedReplyKind> ReplyKindsOf(const std::string &msg_type) {
+    using K = SolicitedReplyKind;
+    // A full block answers getdata for it, or for its compact block (a
+    // server may answer that with the block).
+    static constexpr K block[]{K::BLOCK, K::CMPCT_BLOCK};
+    static constexpr K cmpct[]{K::CMPCT_BLOCK};
+    static constexpr K txn[]{K::BLOCK_TXN};
+    static constexpr K shard[]{K::UTXO_SHARD};
+    static constexpr K undo[]{K::BLOCK_UNDO};
+    if (msg_type == NetMsgType::BLOCK) return block;
+    if (msg_type == NetMsgType::CMPCTBLOCK) return cmpct;
+    if (msg_type == NetMsgType::BLOCKTXN) return txn;
+    if (msg_type == NetMsgType::UTXOSHARD) return shard;
+    if (msg_type == NetMsgType::BLOCKUNDO) return undo;
+    return {};
+}
+
+// The fast-sync messages' structure (fast_sync.h; their encoders are
+// EncodeUtxoShardMessage and EncodeBlockUndoMessage).
+constexpr uint64_t HASH_BYTES{sizeof(lotus::v2::Hash)};
+//! The longest parent monetary record a blockundo carries.
+constexpr uint64_t MONETARY_STATE_BYTES{
+    lotus::v2::MOVING_REFERENCE_MONETARY_BYTES};
+constexpr uint64_t SHARD_PREFIX_BYTES{
+    sizeof(decltype(lotus::v2::UtxoShardMessage::prefix_depth)) +
+    sizeof(decltype(lotus::v2::UtxoShardMessage::prefix_bits))};
+//! Boundary siblings, from the deepest prefix up to depth 8.
+constexpr uint64_t MAX_SHARD_BOUNDARY_SIBLINGS{
+    lotus::v2::kMaxUtxoShardPrefixDepth - lotus::v2::kMinUtxoShardPrefixDepth};
+//! A CompactSize of any u64: a marker byte and eight.
+constexpr uint64_t MAX_COMPACT_SIZE_BYTES{1 + sizeof(uint64_t)};
+
+//! Largest encoding of n coins, each with its CompactSize length.
+constexpr uint64_t CoinsBytes(uint64_t n) {
+    return n * (MAX_COMPACT_SIZE_BYTES + lotus::v2::MAX_COIN_BYTES);
+}
+static_assert(MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER ==
+              lotus::v2::kFastSyncShardCount);
+} // namespace
+
+uint64_t MaxBlockReplyBytes(uint64_t block_size) {
+    // Saturating: the sum must not wrap.
+    if (block_size >= MAX_SOLICITED_PAYLOAD_LENGTH - BLOCK_REPLY_ENVELOPE) {
+        return MAX_SOLICITED_PAYLOAD_LENGTH;
+    }
+    return block_size + BLOCK_REPLY_ENVELOPE;
+}
+
+uint64_t MaxUtxoShardReplyBytes() {
+    // id, depth, prefix, the boundary siblings and kMaxUtxoShardLeaves
+    // coins.
+    return std::min(HASH_BYTES + SHARD_PREFIX_BYTES +
+                        MAX_SHARD_BOUNDARY_SIBLINGS * HASH_BYTES +
+                        MAX_COMPACT_SIZE_BYTES +
+                        CoinsBytes(lotus::v2::kMaxUtxoShardLeaves),
+                    MAX_SOLICITED_PAYLOAD_LENGTH);
+}
+
+uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins) {
+    // id, parent monetary state and the spent coins. Only the frame caps
+    // it (a count that large saturates first).
+    const uint64_t fixed{HASH_BYTES + MONETARY_STATE_BYTES +
+                         MAX_COMPACT_SIZE_BYTES};
+    if (spent_coins > (MAX_SOLICITED_PAYLOAD_LENGTH - fixed) / CoinsBytes(1)) {
+        return MAX_SOLICITED_PAYLOAD_LENGTH;
+    }
+    return fixed + CoinsBytes(spent_coins);
+}
+
+bool CanFrameBlockUndo(uint64_t prior_spent_coins) {
+    return lotus::v2::MinBlockUndoMessageBytes(prior_spent_coins) <=
+           MAX_SOLICITED_PAYLOAD_LENGTH;
+}
+
+uint64_t MaxBlockUndoReplyBytes(uint64_t block_size) {
+    return MaxBlockUndoReplyBytesForCoins(block_size /
+                                          MIN_SPENDING_INPUT_BYTES);
+}
+
+SolicitedReplies::SolicitedReplies()
+    : m_budget{std::make_shared<P2PReceiveBudget>()} {}
+
+void SolicitedReplies::UseBudget(std::shared_ptr<P2PReceiveBudget> budget) {
+    if (!budget) {
+        return;
+    }
+    LOCK(m_mutex);
+    m_budget = std::move(budget);
+    UpdateBudget();
+}
+
+void SolicitedReplies::SetDownloadTimeout(std::chrono::microseconds timeout) {
+    LOCK(m_mutex);
+    m_download_timeout = timeout;
+}
+
+namespace {
+//! t + d, saturating.
+std::chrono::microseconds After(std::chrono::microseconds t,
+                                std::chrono::microseconds d) {
+    return d > std::chrono::microseconds::max() - t
+               ? std::chrono::microseconds::max()
+               : t + d;
+}
+} // namespace
+
+size_t SolicitedReplies::Outstanding() const {
+    LOCK(m_mutex);
+    size_t n{0};
+    for (const Grants &grants : m_grants) {
+        n += grants.size();
+    }
+    return n;
+}
+
+void SolicitedReplies::UpdateBudget() {
+    AssertLockHeld(m_mutex);
+    m_budget->SetPayloadLimit(
+        m_bounds.empty() ? MAX_PROTOCOL_MESSAGE_LENGTH
+                         : std::max<uint64_t>(MAX_PROTOCOL_MESSAGE_LENGTH,
+                                    *m_bounds.rbegin()));
+}
+
+void SolicitedReplies::Erase(Grants &grants, Grants::iterator it) {
+    AssertLockHeld(m_mutex);
+    m_bounds.erase(m_bounds.find(it->second.max_bytes));
+    grants.erase(it);
+}
+
+void SolicitedReplies::Add(SolicitedReplyKind kind, const uint256 &key,
+                           uint64_t max_bytes,
+                           std::chrono::microseconds deadline) {
+    AssertLockHeld(m_mutex);
+    Grants &grants{Of(kind)};
+    if (grants.size() >= MaxGrants(kind)) {
+        // The oldest grant of this kind that no message holds.
+        auto oldest{grants.end()};
+        for (auto it{grants.begin()}; it != grants.end(); ++it) {
+            if (!it->second.held &&
+                (oldest == grants.end() ||
+                 it->second.seq < oldest->second.seq)) {
+                oldest = it;
+            }
+        }
+        if (oldest == grants.end()) {
+            return;
+        }
+        Erase(grants, oldest);
+    }
+    max_bytes = std::min(max_bytes, MAX_SOLICITED_PAYLOAD_LENGTH);
+    grants.emplace(key, Entry{max_bytes, deadline, m_seq++});
+    m_bounds.insert(max_bytes);
+}
+
+void SolicitedReplies::Grant(SolicitedReplyKind kind, const uint256 &key,
+                             uint64_t max_bytes,
+                             std::chrono::microseconds deadline) {
+    LOCK(m_mutex);
+    Add(kind, key, max_bytes, deadline);
+    UpdateBudget();
+}
+
+void SolicitedReplies::Release(SolicitedReplyKind kind, const uint256 &key) {
+    LOCK(m_mutex);
+    Grants &grants{Of(kind)};
+    auto [it, end] = grants.equal_range(key);
+    while (it != end) {
+        auto next{std::next(it)};
+        if (!it->second.held) {
+            Erase(grants, it);
+        }
+        it = next;
+    }
+    UpdateBudget();
+}
+
+std::optional<uint64_t>
+SolicitedReplies::KnownBlockSize(const uint256 &hash) const {
+    LOCK(m_mutex);
+    const BlockFacts *facts{Facts(hash)};
+    return facts ? std::optional{facts->size} : std::nullopt;
+}
+
+std::optional<uint64_t>
+SolicitedReplies::KnownSpentCoins(const uint256 &hash) const {
+    LOCK(m_mutex);
+    const BlockFacts *facts{Facts(hash)};
+    return facts ? facts->spent_coins : std::nullopt;
+}
+
+const SolicitedReplies::BlockFacts *
+SolicitedReplies::Facts(const uint256 &hash) const {
+    AssertLockHeld(m_mutex);
+    const auto it{m_block_sizes.find(hash)};
+    return it == m_block_sizes.end() ? nullptr : &it->second;
+}
+
+void SolicitedReplies::NoteBlockSize(const uint256 &hash, uint64_t size,
+                                     std::optional<uint64_t> spent_coins) {
+    AssertLockHeld(m_mutex);
+    const auto [it, inserted] =
+        m_block_sizes.emplace(hash, BlockFacts{size, spent_coins});
+    if (!inserted) {
+        if (it->second.size != size) {
+            it->second.spent_coins.reset();
+        }
+        it->second.size = size;
+        if (spent_coins) {
+            it->second.spent_coins = spent_coins;
+        }
+        return;
+    }
+    m_block_size_order.push_back(hash);
+    if (m_block_size_order.size() > MAX_BLOCK_SIZES) {
+        m_block_sizes.erase(m_block_size_order.front());
+        m_block_size_order.pop_front();
+    }
+}
+
+void SolicitedReplies::SetBlockSize(const uint256 &hash, uint64_t size,
+                                    std::optional<uint64_t> spent_coins) {
+    LOCK(m_mutex);
+    NoteBlockSize(hash, size, spent_coins);
+}
+
+void SolicitedReplies::Expire(std::chrono::microseconds now) {
+    LOCK(m_mutex);
+    if (m_budget->LargeMessagesInTransit() > 0 &&
+        now < After(m_budget->LargeMessagesInTransitSince(),
+                    m_download_timeout)) {
+        // A transport is receiving a large message whose header this node
+        // has not read: it may answer any grant, so none ends yet, for at
+        // most a download timeout.
+        return;
+    }
+    bool changed{false};
+    for (Grants &grants : m_grants) {
+        for (auto it{grants.begin()}; it != grants.end();) {
+            auto next{std::next(it)};
+            const Entry &e{it->second};
+            // A held grant ends a download timeout after its message's
+            // header, if that is later than its deadline.
+            if (e.deadline <= now &&
+                (!e.held || After(e.held_since, m_download_timeout) <= now)) {
+                Erase(grants, it);
+                changed = true;
+            }
+            it = next;
+        }
+    }
+    if (changed) {
+        UpdateBudget();
+    }
+}
+
+void SolicitedReplies::OnSend(const std::string &msg_type,
+                              Span<const uint8_t> payload) {
+    using K = SolicitedReplyKind;
+    std::vector<std::pair<K, uint256>> blocks;
+    bool shard{false};
+    try {
+        if (msg_type == NetMsgType::GETDATA) {
+            std::vector<CInv> invs;
+            SpanReader{payload} >> invs;
+            for (const CInv &inv : invs) {
+                if (inv.IsMsgBlk()) {
+                    blocks.emplace_back(K::BLOCK, inv.hash);
+                } else if (inv.IsMsgCmpctBlk()) {
+                    blocks.emplace_back(K::CMPCT_BLOCK, inv.hash);
+                }
+            }
+        } else if (msg_type == NetMsgType::GETBLOCKTXN) {
+            BlockHash hash;
+            SpanReader{payload} >> hash;
+            blocks.emplace_back(K::BLOCK_TXN, uint256{hash});
+        } else if (msg_type == NetMsgType::GETBLOCKUNDO) {
+            uint256 id;
+            SpanReader{payload} >> id;
+            blocks.emplace_back(K::BLOCK_UNDO, id);
+        } else if (msg_type == NetMsgType::GETUTXOSHARD) {
+            shard = true;
+        }
+    } catch (const std::exception &) {
+        // Not a request this node can have meant; it grants nothing.
+        return;
+    }
+    if (blocks.empty() && !shard) {
+        return;
+    }
+    const auto now{GetTime<std::chrono::microseconds>()};
+    LOCK(m_mutex);
+    // The time the peer may take to deliver every block in flight from it.
+    const auto lifetime{
+        m_download_timeout >= std::chrono::microseconds::max() /
+                                  MAX_BLOCKS_IN_TRANSIT_PER_PEER
+            ? std::chrono::microseconds::max()
+            : m_download_timeout * MAX_BLOCKS_IN_TRANSIT_PER_PEER};
+    const auto deadline{After(now, lifetime)};
+    for (const auto &[kind, hash] : blocks) {
+        // Without the block's committed size, nothing above the unsolicited
+        // bound; the grant still counts the reply.
+        uint64_t bound{MAX_PROTOCOL_MESSAGE_LENGTH};
+        if (const BlockFacts *facts{Facts(hash)}) {
+            if (kind != K::BLOCK_UNDO) {
+                bound = MaxBlockReplyBytes(facts->size);
+            } else if (facts->spent_coins) {
+                bound = MaxBlockUndoReplyBytesForCoins(*facts->spent_coins);
+            } else {
+                bound = MaxBlockUndoReplyBytes(facts->size);
+            }
+        }
+        Add(kind, hash, bound, deadline);
+    }
+    if (shard) {
+        Add(K::UTXO_SHARD, uint256{}, MaxUtxoShardReplyBytes(), deadline);
+    }
+    UpdateBudget();
+}
+
+std::optional<std::pair<SolicitedReplyKind, SolicitedReplies::Grants::iterator>>
+SolicitedReplies::Find(Span<const SolicitedReplyKind> kinds,
+                       const uint256 *key, uint64_t size,
+                       std::chrono::microseconds now) {
+    AssertLockHeld(m_mutex);
+    std::optional<std::pair<SolicitedReplyKind, Grants::iterator>> best;
+    const auto better{[&](const Entry &e) {
+        if (!best) return true;
+        const Entry &b{best->second->second};
+        if (e.held != b.held) return e.held;
+        return e.max_bytes < b.max_bytes;
+    }};
+    for (const SolicitedReplyKind kind : kinds) {
+        Grants &grants{Of(kind)};
+        auto [it, end] = key ? grants.equal_range(*key)
+                             : std::make_pair(grants.begin(), grants.end());
+        for (; it != end; ++it) {
+            const Entry &e{it->second};
+            if ((e.held || e.deadline > now) && size <= e.max_bytes &&
+                better(e)) {
+                best = std::make_pair(kind, it);
+            }
+        }
+        if (best) {
+            // An earlier kind is the closer answer.
+            return best;
+        }
+    }
+    return best;
+}
+
+void SolicitedReplies::Unhold() {
+    AssertLockHeld(m_mutex);
+    for (Grants &grants : m_grants) {
+        for (auto &[key, e] : grants) {
+            e.held = false;
+        }
+    }
+}
+
+bool SolicitedReplies::Admits(const std::string &msg_type,
+                              uint64_t payload_size) const {
+    if (payload_size <= MAX_PROTOCOL_MESSAGE_LENGTH) {
+        return true;
+    }
+    const auto now{GetTime<std::chrono::microseconds>()};
+    LOCK(m_mutex);
+    for (const SolicitedReplyKind kind : ReplyKindsOf(msg_type)) {
+        for (const auto &[key, e] : m_grants[size_t(kind)]) {
+            if ((e.held || e.deadline > now) && payload_size <= e.max_bytes) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool SolicitedReplies::Admit(const std::string &msg_type,
+                             uint64_t payload_size) {
+    if (payload_size <= MAX_PROTOCOL_MESSAGE_LENGTH) {
+        return true;
+    }
+    const auto now{GetTime<std::chrono::microseconds>()};
+    LOCK(m_mutex);
+    const auto found{Find(ReplyKindsOf(msg_type), nullptr, payload_size, now)};
+    if (!found) {
+        return false;
+    }
+    // The message holds its grant (and the budget) until it is complete;
+    // a transport that admitted it before its header arrived hands it over.
+    Unhold();
+    found->second->second.held = true;
+    found->second->second.held_since = now;
+    m_budget->LargeMessageHeaderRead();
+    return true;
+}
+
+bool SolicitedReplies::OnReceived(const std::string &msg_type,
+                                  Span<const uint8_t> payload) {
+    using K = SolicitedReplyKind;
+    const uint64_t size{payload.size()};
+    const bool large{size > MAX_PROTOCOL_MESSAGE_LENGTH};
+    if (msg_type == NetMsgType::NOTFOUND) {
+        // The peer will not send these: release their grants, one per inv.
+        std::vector<CInv> invs;
+        try {
+            SpanReader{payload} >> invs;
+        } catch (const std::exception &) {
+            return !large;
+        }
+        LOCK(m_mutex);
+        for (const CInv &inv : invs) {
+            const K kind{inv.IsMsgBlk() ? K::BLOCK : K::CMPCT_BLOCK};
+            if (!inv.IsMsgBlk() && !inv.IsMsgCmpctBlk()) {
+                continue;
+            }
+            Grants &grants{Of(kind)};
+            auto [it, end] = grants.equal_range(inv.hash);
+            for (; it != end; ++it) {
+                if (!it->second.held) {
+                    Erase(grants, it);
+                    break;
+                }
+            }
+        }
+        UpdateBudget();
+        return !large;
+    }
+    const auto kinds{ReplyKindsOf(msg_type)};
+    if (kinds.empty()) {
+        return !large;
+    }
+    // The reply's block, if it names one, and the size its header commits
+    // to (block and compact block).
+    std::optional<uint256> key;
+    uint64_t committed_size{0};
+    if (kinds[0] == K::BLOCK_UNDO) {
+        if (size >= 32) {
+            key = uint256{payload.first(32)};
+        }
+    } else if (kinds[0] != K::UTXO_SHARD) {
+        const auto replied{RepliedBlock(msg_type, payload)};
+        if (!replied) {
+            return !large;
+        }
+        key = replied->first;
+        committed_size = replied->second;
+        // No reply about a block may exceed what that block can need.
+        if (large && committed_size > 0 &&
+            size > MaxBlockReplyBytes(committed_size)) {
+            return false;
+        }
+    }
+    const auto now{GetTime<std::chrono::microseconds>()};
+    LOCK(m_mutex);
+    if (committed_size > 0 && key &&
+        (Of(K::BLOCK).count(*key) || Of(K::CMPCT_BLOCK).count(*key))) {
+        // A requested block's header names its size: the requests that
+        // follow (getblocktxn) are bounded by it.
+        NoteBlockSize(*key, committed_size, std::nullopt);
+    }
+    const auto found{Find(kinds, key ? &*key : nullptr, size, now)};
+    if (large) {
+        // The grant this message held, if it is not the one it answers,
+        // is free again.
+        Unhold();
+    }
+    if (!found) {
+        // A small block message need not answer anything: announcements
+        // (high-bandwidth compact blocks) are unsolicited.
+        return !large;
+    }
+    Erase(Of(found->first), found->second);
+    UpdateBudget();
+    return true;
 }
 
 std::string P2PWebSocketCompressionName(P2PWebSocketCompression c) {
@@ -2646,7 +3146,7 @@ void CConnman::SocketHandlerConnected(
 
         if (recvSet || errorSet) {
             // typical socket buffer is 8K-64K
-            uint8_t pchBuf[0x10000];
+            uint8_t pchBuf[SOCKET_RECEIVE_CHUNK];
             int32_t nBytes = 0;
             {
                 LOCK(pnode->m_sock_mutex);
@@ -4397,9 +4897,10 @@ CNode::CNode(NodeId idIn, std::shared_ptr<Sock> sock, const CAddress &addrIn,
           node_opts.websocket_info && node_opts.websocket_info->compression ==
                                           P2PWebSocketCompression::P2P_V2
               ? std::unique_ptr<TransportDeserializer>{std::make_unique<
-                    P2PV2TransportDeserializer>(GetConfig(), idIn)}
+                    P2PV2TransportDeserializer>(GetConfig(), idIn,
+                                                &m_solicited)}
               : std::make_unique<V1TransportDeserializer>(
-                    V1TransportDeserializer(GetConfig(), idIn))},
+                    GetConfig(), idIn, &m_solicited)},
       m_serializer{
           node_opts.websocket_info && node_opts.websocket_info->compression ==
                                           P2PWebSocketCompression::P2P_V2
@@ -4417,6 +4918,13 @@ CNode::CNode(NodeId idIn, std::shared_ptr<Sock> sock, const CAddress &addrIn,
       nLocalHostNonce{nLocalHostNonceIn},
       nLocalExtraEntropy{nLocalExtraEntropyIn},
       m_recv_flood_size{node_opts.recv_flood_size} {
+    // A WebSocket or QUIC transport bounds this peer's bytes by the budget
+    // its grants set.
+    if (m_websocket_info) {
+        m_solicited.UseBudget(m_websocket_info->receive_budget);
+    } else if (m_sock) {
+        m_solicited.UseBudget(m_sock->ReceiveBudget());
+    }
     if (inbound_onion) {
         assert(conn_type_in == ConnectionType::INBOUND);
     }
@@ -4524,6 +5032,18 @@ bool CConnman::NodeFullyConnected(const CNode *pnode) {
 
 void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg) {
     const size_t nMessageSize = msg.PayloadSize();
+    // The message length cannot frame a larger payload; never send a
+    // truncated one. Callers answer notfound for such a block.
+    if (nMessageSize > MAX_SOLICITED_PAYLOAD_LENGTH) {
+        LogEvent(BCLog::NET, "peer_message_unframeable",
+                 "not sending {msg_type} of {bytes} bytes, above the message "
+                 "frame, peer={peer_id}")
+            .Field(BCLog::LogField::MsgType, msg.m_type)
+            .Field(BCLog::LogField::Bytes, nMessageSize)
+            .Field(BCLog::LogField::PeerId, pnode->GetId());
+        return;
+    }
+    pnode->m_solicited.OnSend(msg.m_type, msg.Payload());
     LogEvent(BCLog::NETDEBUG, "peer_message_sent",
              "sending {msg_type} ({bytes} bytes) peer={peer_id}")
         .Field(BCLog::LogField::MsgType, msg.m_type)
@@ -4612,39 +5132,8 @@ uint64_t CConnman::CalculateKeyedNetGroup(const CAddress &ad) const {
         .Finalize();
 }
 
-/**
- * This function convert MaxBlockSize from byte to
- * MB with a decimal precision one digit rounded down
- * E.g.
- * 1660000 -> 1.6
- * 2010000 -> 2.0
- * 1000000 -> 1.0
- * 230000  -> 0.2
- * 50000   -> 0.0
- *
- *  NB behavior for EB<1MB not standardized yet still
- *  the function applies the same algo used for
- *  EB greater or equal to 1MB
- */
-std::string getSubVersionEB(uint64_t MaxBlockSize) {
-    // Prepare EB string we are going to add to SubVer:
-    // 1) translate from byte to MB and convert to string
-    // 2) limit the EB string to the first decimal digit (floored)
-    std::stringstream ebMBs;
-    ebMBs << (MaxBlockSize / (ONE_MEGABYTE / 10));
-    std::string eb = ebMBs.str();
-    eb.insert(eb.size() - 1, ".", 1);
-    if (eb.substr(0, 1) == ".") {
-        eb = "0" + eb;
-    }
-    return eb;
-}
-
 std::string userAgent(const Config &config) {
-    // format excessive blocksize value
-    std::string eb = getSubVersionEB(config.GetMaxBlockSize());
     std::vector<std::string> uacomments;
-    uacomments.push_back("EB" + eb);
 
     // Comments are checked for char compliance at startup, it is safe to add
     // them to the user agent string
@@ -4685,8 +5174,8 @@ void CaptureMessageToFile(const CAddress &addr, const std::string &msg_type,
          ++i) {
         f << uint8_t{'\0'};
     }
-    uint32_t size = data.size();
-    ser_writedata32(f, size);
+    // 64-bit, as a message's length is.
+    ser_writedata64(f, uint64_t{data.size()});
     f << data;
 }
 

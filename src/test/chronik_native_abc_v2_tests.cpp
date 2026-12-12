@@ -329,6 +329,19 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
                           node_rate.atoms_per_kcu);
         BOOST_CHECK_EQUAL(pb.fee_rate().height(), uint64_t(node_rate.height));
 
+        // The size limit of the next block is the node's own number.
+        const lotus::v2::BlockSizeLimitInfo node_limit{
+            WITH_LOCK(cs_main, return chainman.m_blockman.NextBlockSizeLimit(
+                                   chainman.ActiveTip()))};
+        BOOST_REQUIRE(pb.has_block_size_limit());
+        BOOST_CHECK_EQUAL(pb.block_size_limit().limit(), node_limit.limit);
+        BOOST_CHECK_EQUAL(pb.block_size_limit().median(), node_limit.median);
+        BOOST_CHECK_EQUAL(pb.block_size_limit().window(),
+                          node_limit.window_blocks);
+        BOOST_CHECK_EQUAL(pb.block_size_limit().height(),
+                          uint64_t(node_rate.height));
+        BOOST_CHECK_EQUAL(node_limit.limit, 32'000'000U);
+
         const cn::HttpResponse json = status({{"Accept", "application/json"}});
         const std::string text(json.body.begin(), json.body.end());
         BOOST_CHECK(

@@ -606,6 +606,15 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
       tip_age{Add<Gauge>(registry, MetricName("chain_tip_age_seconds"),
                          "Seconds since the active chain tip's block "
                          "timestamp, at scrape time.")},
+      block_size_limit{
+          Add<Gauge>(registry, MetricName("block_size_limit_bytes"),
+                     "The largest size the next block may declare "
+                     "(consensus): 4 times block_size_median_bytes, and "
+                     "never below 32000000.")},
+      block_size_median{
+          Add<Gauge>(registry, MetricName("block_size_median_bytes"),
+                     "Median declared size of the last 5040 blocks, which "
+                     "sets block_size_limit_bytes.")},
       initial_block_download{
           Add<Gauge>(registry, MetricName("initial_block_download"),
                      "1 while in initial block download, else 0.")},
@@ -908,10 +917,10 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           std::vector<LabelDim>{{"stage", {"select", "validity", "total"}}})},
       adaptive_block_size{Add<Gauge>(
           registry, MetricName("adaptive_block_size_bytes"),
-          "Adaptive block capacity: max (the consensus limit it allows), "
-          "target, max_generated (the mining limit with -adaptiveblocksize), "
-          "ema (moving average of block sizes).",
-          std::vector<LabelDim>{{"limit", L::AdaptiveLimits()}})},
+          "Figures of the fee controller, none of which limits a block: "
+          "max, target, max_generated, ema (moving average of block sizes). "
+          "The consensus limit is block_size_limit_bytes.",
+          std::vector<LabelDim>{{"figure", L::AdaptiveLimits()}})},
       adaptive_block_size_history_complete{Add<Gauge>(
           registry, MetricName("adaptive_block_size_history_complete"),
           "1 once the adaptive block capacity has a complete history of "

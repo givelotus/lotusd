@@ -77,7 +77,7 @@ private:
  */
 template <typename T>
 bool ReadCached(hosts::FlatFileReadCache &cache, hosts::FlatFileKind kind,
-                uint32_t file_num, uint32_t pos, T &obj) {
+                uint32_t file_num, uint64_t pos, T &obj) {
     std::shared_ptr<const hosts::CachedFlatFile> file =
         cache.Acquire(kind, file_num);
     if (!file) {
@@ -368,8 +368,8 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         BlockTx btx;
         btx.tx = std::make_shared<const Tx>(
             ConvertTx(!has_undo, tx, spent_coins));
-        btx.data_pos = uint32_t(data_pos);
-        btx.undo_pos = uint32_t(has_undo ? undo_pos : 0);
+        btx.data_pos = data_pos;
+        btx.undo_pos = has_undo ? undo_pos : 0;
         out.txs.push_back(std::move(btx));
 
         data_pos += ::GetSerializeSize(tx);
@@ -540,8 +540,8 @@ Block AbcHost::LoadBlock(const BlockInfo &info) const {
     return ConvertBlock(block, *undo, *pindex);
 }
 
-Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
-                   uint32_t undo_pos) const {
+Tx AbcHost::LoadTx(uint32_t file_num, uint64_t data_pos,
+                   uint64_t undo_pos) const {
     CMutableTransaction tx;
     CTxUndo txundo{};
     const bool is_coinbase = undo_pos == 0;
@@ -562,7 +562,7 @@ Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
     return ConvertTx(is_coinbase, CTransaction(std::move(tx)), txundo.vprevout);
 }
 
-Bytes AbcHost::LoadRawTx(uint32_t file_num, uint32_t data_pos) const {
+Bytes AbcHost::LoadRawTx(uint32_t file_num, uint64_t data_pos) const {
     CMutableTransaction tx;
     if (!ReadCached(*m_file_cache, hosts::FlatFileKind::BLOCK, file_num,
                     data_pos, tx) &&
@@ -784,6 +784,21 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
         // The tip cannot be priced: report no rate.
         return std::nullopt;
     }
+}
+
+std::optional<NextBlockSizeLimit> AbcHost::GetNextBlockSizeLimit() const {
+    if (!m_node.chainman) {
+        return std::nullopt;
+    }
+    LOCK(cs_main);
+    const CBlockIndex *tip{m_node.chainman->ActiveTip()};
+    if (!tip) {
+        return std::nullopt;
+    }
+    const lotus::v2::BlockSizeLimitInfo info{
+        m_node.chainman->m_blockman.NextBlockSizeLimit(tip)};
+    return NextBlockSizeLimit{info.limit, info.median, info.window_blocks,
+                              uint64_t(tip->nHeight)};
 }
 
 std::optional<bool>

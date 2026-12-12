@@ -127,6 +127,8 @@ one `_bucket` per bound plus `+Inf`, a `_sum` and a `_count`.
 |---|---|---|---|---|
 | `fullnode_chain_tip_height` | gauge | | 1 | Height of the active chain tip. |
 | `fullnode_chain_tip_timestamp_seconds` | gauge | | 1 | Block timestamp of the tip (Unix time). |
+| `fullnode_block_size_limit_bytes` | gauge | | 1 | The largest size the next block may declare (consensus): 4 times the median below, and never below 32,000,000. |
+| `fullnode_block_size_median_bytes` | gauge | | 1 | Median declared size of the last 5,040 blocks. |
 | `fullnode_chain_tip_age_seconds` | gauge | | 1 | Seconds since the tip's timestamp, at scrape time. |
 | `fullnode_initial_block_download` | gauge | | 1 | 1 while in initial block download. |
 | `fullnode_block_connect_seconds` | histogram | | 1 | Time to connect a block to the tip (ConnectBlock). |
@@ -209,7 +211,7 @@ work, under this naming scheme; they are not listed here.
 | `fullnode_snapshot_sync_blocks_peeled` | gauge | | 1 | Blocks peeled back from the pivot. |
 | `fullnode_snapshot_sync_peers` | gauge | `status` (`active`, `banned`) | 2 | Fast sync swarm peers. |
 | `fullnode_block_template_build_seconds` | histogram | `stage` (`select`, `validity`, `total`) | 3 | Time to build a block template (CreateNewBlock). |
-| `fullnode_adaptive_block_size_bytes` | gauge | `limit` (`max`, `target`, `max_generated`, `ema`) | 4 | Adaptive block capacity: the consensus limit it allows, its target, the mining limit with `-adaptiveblocksize`, and the moving average of block sizes. |
+| `fullnode_adaptive_block_size_bytes` | gauge | `figure` (`max`, `target`, `max_generated`, `ema`) | 4 | Figures of the fee controller, none of which limits a block. The consensus limit is `fullnode_block_size_limit_bytes`. |
 | `fullnode_adaptive_block_size_history_complete` | gauge | | 1 | 1 once the adaptive capacity has a complete history. |
 
 ### Chronik

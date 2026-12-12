@@ -53,9 +53,9 @@ public:
                                          int32_t end) const override;
 
     Block LoadBlock(const BlockInfo &) const override;
-    Tx LoadTx(uint32_t file_num, uint32_t data_pos,
-              uint32_t undo_pos) const override;
-    Bytes LoadRawTx(uint32_t file_num, uint32_t data_pos) const override;
+    Tx LoadTx(uint32_t file_num, uint64_t data_pos,
+              uint64_t undo_pos) const override;
+    Bytes LoadRawTx(uint32_t file_num, uint64_t data_pos) const override;
 
     DecodedTx DecodeRawTx(std::span<const uint8_t> raw) const override;
     SpentCoinLookup LookupSpentCoins(Tx &tx) const override;
@@ -67,6 +67,7 @@ public:
     int64_t EstimateFeeRateSatsPerKb() const override;
     int64_t MinRelayFeeRateSatsPerKb() const override;
     std::optional<IndexedFeeRate> GetIndexedFeeRate() const override;
+    std::optional<NextBlockSizeLimit> GetNextBlockSizeLimit() const override;
     std::optional<bool> IsFinalizedPreConsensus(const TxId &) const override;
     void SyncWithIndexer() const override;
 

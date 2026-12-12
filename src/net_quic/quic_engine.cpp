@@ -407,14 +407,28 @@ public:
         // A large legitimate message must finish before it can be consumed.
         // Include already granted QUIC window credit, but bound aggregate
         // partial frames so five streams cannot each retain a max-size frame.
-        const uint64_t limit{m_receive_limit + quic_frame::MaxFrameLength() +
-                             4 + MAX_RECEIVE_WINDOW};
+        // Frames are bounded by what this peer may send now, its budget.
+        const uint64_t message_limit{
+            m_channel ? m_channel->ReceiveBudget()->MessageLimit()
+                      : MAX_PROTOCOL_MESSAGE_LENGTH +
+                            CMessageHeader::HEADER_SIZE};
+        const uint64_t max_frame{quic_frame::MaxFrameLength(message_limit)};
+        // A frame keeps the bound it was admitted under (Feed).
+        uint64_t admitted{max_frame};
+        for (const auto &partial : m_reassembler) {
+            admitted = std::max<uint64_t>(admitted,
+                                          partial.PendingFrameLength());
+        }
+        const uint64_t limit{m_receive_limit + admitted + 4 +
+                             MAX_RECEIVE_WINDOW};
         if (buffered > limit || len > limit - buffered) {
             RejectReceiveLimit(session);
             return;
         }
         std::vector<FrameReassembler::Frame> frames;
-        if (!m_reassembler[StreamClassIndex(cls)].Feed({data, len}, frames)) {
+        if (!m_reassembler[StreamClassIndex(cls)].Feed(
+                {data, len}, frames, max_frame, message_limit,
+                m_channel ? m_channel->ReceiveBudget().get() : nullptr)) {
             LogDebug(BCLog::WEBTRANSPORT,
                      "WebTransport peer %s sent a bad frame on %s\n",
                      session.Conn()->Remote().ToStringAddrPort(),
@@ -428,6 +442,8 @@ public:
             rx.flags = f.flags;
             rx.body = std::move(f.body);
             rx.wire_size = f.wire_size;
+            rx.message_limit = f.message_limit;
+            rx.large = f.large;
             if (m_channel) {
                 if (!m_channel->PushRx(std::move(rx))) {
                     RejectReceiveLimit(session);

@@ -129,7 +129,7 @@ void Write(Writer &w, const TxMeta &v) {
     w.U32(v.input_count);
     w.U32(v.output_count);
     w.U32(v.file_num);
-    w.U32(v.data_pos);
+    w.U64(v.data_pos);
     w.U64(v.wire_size);
     w.U64(v.wire_checksum);
 }
@@ -254,7 +254,7 @@ void Read(Reader &r, TxMeta &v) {
     v.input_count = r.U32();
     v.output_count = r.U32();
     v.file_num = r.U32();
-    v.data_pos = r.U32();
+    v.data_pos = r.U64();
     v.wire_size = r.U64();
     v.wire_checksum = r.U64();
 }

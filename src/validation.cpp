@@ -146,9 +146,13 @@ GlobalMutex g_best_block_mutex;
 std::condition_variable g_best_block_cv;
 const CBlockIndex *g_best_block;
 
-BlockValidationOptions::BlockValidationOptions(const Config &config)
-    : excessiveBlockSize(config.GetMaxBlockSize()), checkPoW(true),
-      checkMerkleRoot(true) {}
+/** The signature checks a block may do under a block size limit, as the
+ * limiter counts them. */
+static int64_t MaxBlockSigChecks(uint64_t block_size_limit) {
+    return int64_t(std::min<uint64_t>(
+        GetMaxBlockSigChecksCount(block_size_limit),
+        uint64_t(std::numeric_limits<int64_t>::max())));
+}
 
 const CBlockIndex *
 Chainstate::FindForkInGlobalIndex(const CBlockLocator &locator) const {
@@ -5295,8 +5299,9 @@ bool Chainstate::PeelFastSyncBlock(
             GetNextBlockScriptFlags(parent_index, m_chainman);
         const bool fEnforceSigCheck =
             (script_flags & SCRIPT_ENFORCE_SIGCHECKS) != 0;
-        CheckInputsLimiter sigchecks_block_limiter(
-            GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE));
+        // The same budget as ConnectBlock.
+        CheckInputsLimiter sigchecks_block_limiter(MaxBlockSigChecks(
+            m_blockman.NextBlockSizeLimit(parent_index).limit));
 
         CBlockUndo blockundo;
         if (!block.vtx.empty()) {
@@ -6824,8 +6829,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // Limit what the block's scripts are charged in total, a consensus rule.
     // The charges are read from the transactions, so a block over the
     // budget is rejected here, before a coin is read or a script runs.
-    if (!V2BlockScriptCostWithinBudget(block,
-                                       options.getExcessiveBlockSize())) {
+    if (!V2BlockScriptCostWithinBudget(
+            block, m_blockman.NextBlockSizeLimit(pindex->pprev).limit)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "
@@ -6853,14 +6858,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     int nInputs = 0;
 
-    // Limit the total executed signature operations in the block, a consensus
-    // rule. Tracking during the CPU-consuming part (validation of uncached
-    // inputs) is per-input atomic and validation in each thread stops very
-    // quickly after the limit is exceeded, so an adversary cannot cause us to
-    // exceed the limit by much at all.
-    const int64_t max_block_sigchecks =
-        GetMaxBlockSigChecksCount(options.getExcessiveBlockSize());
-    CheckInputsLimiter nSigChecksBlockLimiter(max_block_sigchecks);
+    // A block may do one signature check for every 141 bytes of the block
+    // size limit that applies to it, whatever its own size. The limit comes
+    // from the block's own earlier blocks, so every node computes the same
+    // budget. The per-block script budget hangs here too: it is 2 cost
+    // units for each byte of this same limit.
+    CheckInputsLimiter nSigChecksBlockLimiter(MaxBlockSigChecks(
+        m_blockman.NextBlockSizeLimit(pindex->pprev).limit));
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
     nSigChecksTxLimiters.resize(block.vtx.size() - 1);
@@ -8029,6 +8033,8 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
     // New best block
     if (m_mempool) {
         m_mempool->AddTransactionsUpdated(1);
+        m_mempool->SetBlockSizeLimit(
+            m_blockman.NextBlockSizeLimit(pindexNew).limit);
     }
 
     {
@@ -8036,7 +8042,10 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
         g_best_block = pindexNew;
         g_best_block_cv.notify_all();
     }
-    node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime());
+    const lotus::v2::BlockSizeLimitInfo next_size_limit{
+        m_blockman.NextBlockSizeLimit(pindexNew)};
+    node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime(),
+                        next_size_limit.limit, next_size_limit.median);
 
     node::PublishChainTipSnapshot(m_chainman, m_mempool);
     GetRPCBlockChangeWaiter().NotifyAll();
@@ -10307,15 +10316,9 @@ static bool CheckBlockHeader(const CBlockHeader &block,
                              "bad-blk-version", "block version must be 2");
     }
 
-    // Check if claimed size is excessive
-    if (block.GetSize() > validationOptions.getExcessiveBlockSize()) {
-        LogPrintf(
-            "ERROR: block has excessive size %u, which is above the limit %u\n",
-            block.GetSize(), validationOptions.getExcessiveBlockSize());
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-size",
-                             "block header has excessive claimed size");
-    }
+    // The size the header declares is checked against the block size limit
+    // in ContextualCheckBlockHeader: the limit depends on the earlier blocks
+    // of the header's own chain.
 
     return true;
 }
@@ -10404,17 +10407,9 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
                              "bad-cb-missing", "first tx is not coinbase");
     }
 
-    // Size limits.
-    auto nMaxBlockSize = validationOptions.getExcessiveBlockSize();
-    if (!block.IsNull() && nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
-        !gArgs.IsArgSet("-excessiveblocksize") &&
-        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        nMaxBlockSize = std::max(
-            nMaxBlockSize, lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    }
-
-    // Bail early if there is no way this block is of reasonable size.
-    if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > nMaxBlockSize) {
+    // Bail early if the block cannot have the size its header claims. There
+    // is no other size limit: see CheckBlockHeader.
+    if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > block.GetSize()) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-size-mismatch", "size limits failed");
     }
@@ -10638,6 +10633,27 @@ static bool ContextualCheckBlockHeader(
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE,
                              "time-too-new",
                              "block timestamp too far in the future");
+    }
+
+    // The block size rule. The header declares the block's size and
+    // CheckBlock requires the block to have exactly that size, so a block
+    // over the limit is refused here, before any of it is fetched.
+    const lotus::v2::BlockSizeLimitInfo size_limit{
+        blockman.NextBlockSizeLimit(pindexPrev)};
+    if (block.GetSize() > size_limit.limit) {
+        const Consensus::BlockSizeLimitParams &rule{
+            params.GetConsensus().blockSizeLimit};
+        LogPrintf("Refused header %s at height %d: it declares a block of %u "
+                  "bytes and the block size limit at that height is %u bytes "
+                  "(the larger of %u and %u times the median, %u bytes, of "
+                  "the previous %u blocks)\n",
+                  block.GetHash().ToString(), nHeight, block.GetSize(),
+                  size_limit.limit, rule.floor, rule.multiplier,
+                  size_limit.median, size_limit.window_blocks);
+        return state.Invalid(
+            BlockValidationResult::BLOCK_INVALID_HEADER, "bad-blk-size",
+            strprintf("declared size %u is over the block size limit %u",
+                      block.GetSize(), size_limit.limit));
     }
 
     return true;
@@ -12138,7 +12154,8 @@ void ChainstateManager::LoadExternalBlockFile(
             nRewind++;
             // Remove former limit.
             blkdat.SetLimit();
-            unsigned int nSize = 0;
+            // The record length is a u64 (see BLOCK_SERIALIZATION_HEADER_SIZE).
+            uint64_t nSize = 0;
             try {
                 // Locate a header.
                 uint8_t buf[CMessageHeader::MESSAGE_START_SIZE];
@@ -12152,7 +12169,9 @@ void ChainstateManager::LoadExternalBlockFile(
 
                 // Read size.
                 blkdat >> nSize;
-                if (nSize < lotus::v2::HEADER_SIZE) {
+                if (nSize < lotus::v2::HEADER_SIZE ||
+                    nSize > std::numeric_limits<uint64_t>::max() -
+                                blkdat.GetPos()) {
                     continue;
                 }
             } catch (const std::exception &) {
@@ -12171,12 +12190,11 @@ void ChainstateManager::LoadExternalBlockFile(
                 CBlockHeader header;
                 blkdat >> header;
                 const BlockHash hash{header.GetHash()};
-                // Skip the rest of this block (this may read from disk
-                // into memory); position to the marker before the next block,
-                // but it's still possible to rewind to the start of the
-                // current block (without a disk read).
+                // The marker before the next block. A block may be larger
+                // than the buffer, so the decision to read it is made while
+                // its start is still buffered; otherwise it is skipped
+                // (which may read from disk into memory).
                 nRewind = nBlockPos + nSize;
-                blkdat.SkipTo(nRewind);
 
                 // needs to remain available after the cs_main lock is released
                 // to avoid duplicate reads from disk
@@ -12198,6 +12216,7 @@ void ChainstateManager::LoadExternalBlockFile(
                             blocks_with_unknown_parent->emplace(
                                 header.hashPrevBlock, *dbp);
                         }
+                        blkdat.SkipTo(nRewind);
                         continue;
                     }
 
@@ -12206,8 +12225,14 @@ void ChainstateManager::LoadExternalBlockFile(
                         m_blockman.LookupBlockIndex(hash);
                     if (!pindex || !pindex->nStatus.hasData()) {
                         // This block can be processed immediately; rewind to
-                        // its start, read and deserialize it.
-                        blkdat.SetPos(nBlockPos);
+                        // its start (only its header has been read past it),
+                        // read and deserialize it.
+                        if (!blkdat.SetPos(nBlockPos)) {
+                            LogError("%s: cannot rewind to block %s at %u\n",
+                                     __func__, hash.ToString(), nBlockPos);
+                            blkdat.SkipTo(nRewind);
+                            continue;
+                        }
                         pblock = std::make_shared<CBlock>();
                         blkdat >> *pblock;
                         nRewind = blkdat.GetPos();
@@ -12220,13 +12245,18 @@ void ChainstateManager::LoadExternalBlockFile(
                         if (state.IsError()) {
                             break;
                         }
-                    } else if (hash != params.GetConsensus().hashGenesisBlock &&
-                               pindex->nHeight % 1000 == 0) {
-                        LogEvent(
-                            BCLog::REINDEX, "block_import_already_had_block",
-                            "Block Import: already had block {block_hash} at height {height}")
-                            .Field(BCLog::LogField::BlockHash, hash)
-                            .Field(BCLog::LogField::Height, pindex->nHeight);
+                    } else {
+                        if (hash != params.GetConsensus().hashGenesisBlock &&
+                            pindex->nHeight % 1000 == 0) {
+                            LogEvent(
+                                BCLog::REINDEX,
+                                "block_import_already_had_block",
+                                "Block Import: already had block {block_hash} at height {height}")
+                                .Field(BCLog::LogField::BlockHash, hash)
+                                .Field(BCLog::LogField::Height,
+                                       pindex->nHeight);
+                        }
+                        blkdat.SkipTo(nRewind);
                     }
                 }
 

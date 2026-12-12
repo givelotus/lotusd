@@ -47,7 +47,7 @@ def p2p_message(command, payload):
     return (
         MAGIC_REGTEST
         + command.encode().ljust(12, b"\0")
-        + struct.pack("<I", len(payload))
+        + struct.pack("<Q", len(payload))
         + dsha256(payload)[:4]
         + payload
     )
@@ -239,12 +239,12 @@ class Peer:
 
     async def next_message(self):
         while True:
-            if len(self.buf) >= 24:
-                length = struct.unpack_from("<I", self.buf, 16)[0]
-                if len(self.buf) >= 24 + length:
+            if len(self.buf) >= 28:
+                length = struct.unpack_from("<Q", self.buf, 16)[0]
+                if len(self.buf) >= 28 + length:
                     command = bytes(self.buf[4:16]).rstrip(b"\0")
-                    payload = bytes(self.buf[24 : 24 + length])
-                    del self.buf[: 24 + length]
+                    payload = bytes(self.buf[28 : 28 + length])
+                    del self.buf[: 28 + length]
                     return command, payload
             await self.fill()
 

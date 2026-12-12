@@ -7,6 +7,7 @@
 #include <crypto/common.h>
 #include <hash.h>
 #include <net_websocket.h>
+#include <net_zstd_independent.h>
 #include <node/metrics.h>
 #include <protocol.h>
 
@@ -18,9 +19,14 @@
 #include <unistd.h>
 
 uint64_t quic_frame::MaxFrameLength() {
-    return std::min<uint64_t>(
-        P2PZstdMaxWireSize(GetP2PWebSocketMessageSizeLimit()) + 1,
-        std::numeric_limits<uint32_t>::max());
+    return MaxFrameLength(GetP2PMessageFramingLimit());
+}
+
+uint64_t quic_frame::MaxFrameLength(uint64_t message_limit) {
+    // The body and the flags byte; saturating, since the limit may be the
+    // largest 64-bit value.
+    const uint64_t body{P2PZstdMaxWireSize(message_limit)};
+    return body == std::numeric_limits<uint64_t>::max() ? body : body + 1;
 }
 
 namespace {
@@ -37,9 +43,21 @@ void CompressIndependent(Span<const uint8_t> in, std::vector<uint8_t> &out) {
         ZSTD_createCCtx()};
     const size_t start{out.size()};
     out.resize(start + ZSTD_compressBound(in.size()));
-    const size_t n{ZSTD_compress_usingCDict(cctx.get(), out.data() + start,
-                                            out.size() - start, in.data(),
-                                            in.size(), GetP2PZstdCDict())};
+    // As CompressP2PIndependent: the stream window, which decoders limit
+    // themselves to (P2PZstdFrameWindowWithinLimit), and the content size.
+    ZSTD_CCtx_reset(cctx.get(), ZSTD_reset_session_and_parameters);
+    size_t n{ZSTD_CCtx_refCDict(cctx.get(), GetP2PZstdCDict())};
+    if (!ZSTD_isError(n)) {
+        n = ZSTD_CCtx_setParameter(cctx.get(), ZSTD_c_windowLog,
+                                   P2P_ZSTD_WINDOW_LOG);
+    }
+    if (!ZSTD_isError(n)) {
+        n = ZSTD_CCtx_setParameter(cctx.get(), ZSTD_c_contentSizeFlag, 1);
+    }
+    if (!ZSTD_isError(n)) {
+        n = ZSTD_compress2(cctx.get(), out.data() + start, out.size() - start,
+                           in.data(), in.size());
+    }
     if (ZSTD_isError(n)) {
         throw std::runtime_error(ZSTD_getErrorName(n));
     }
@@ -61,8 +79,8 @@ std::vector<uint8_t> RebuildMessage(Span<const uint8_t> original_header,
     std::vector<uint8_t> msg(original_header.begin(),
                              original_header.begin() +
                                  CMessageHeader::HEADER_SIZE);
-    WriteLE32(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET,
-              static_cast<uint32_t>(payload.size()));
+    WriteLE64(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET,
+              uint64_t{payload.size()});
     const uint256 hash{Hash(payload)};
     std::memcpy(msg.data() + CMessageHeader::CHECKSUM_OFFSET, hash.begin(),
                 CMessageHeader::CHECKSUM_SIZE);
@@ -83,7 +101,7 @@ P2PZstdSession &StreamFramer::Session(
 
 std::vector<uint8_t> StreamFramer::Encode(StreamClass cls,
                                           Span<const uint8_t> msg) {
-    if (msg.size() > GetP2PWebSocketMessageSizeLimit()) {
+    if (msg.size() > GetP2PMessageFramingLimit()) {
         throw std::length_error("P2P message exceeds frame size limit");
     }
     std::vector<uint8_t> frame(quic_frame::HEADER_SIZE);
@@ -98,18 +116,19 @@ std::vector<uint8_t> StreamFramer::Encode(StreamClass cls,
         flags = quic_frame::FLAG_STREAM;
         Session(m_tx, cls).CompressFrame(msg, frame);
     }
-    if (frame.size() - 4 > quic_frame::MaxFrameLength()) {
+    constexpr size_t LENGTH{quic_frame::LENGTH_SIZE};
+    if (frame.size() - LENGTH > quic_frame::MaxFrameLength()) {
         throw std::length_error("P2P frame length is not representable");
     }
-    WriteLE32(frame.data(), static_cast<uint32_t>(frame.size() - 4));
-    frame[4] = flags;
+    WriteLE64(frame.data(), uint64_t{frame.size() - LENGTH});
+    frame[LENGTH] = flags;
     return frame;
 }
 
 bool StreamFramer::Decode(StreamClass cls, uint8_t flags,
                           Span<const uint8_t> body, std::vector<uint8_t> &out,
-                          std::string &error) {
-    const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
+                          std::string &error, uint64_t message_limit) {
+    const uint64_t limit{message_limit};
     out.clear();
     switch (flags) {
         case quic_frame::FLAG_RAW:
@@ -147,13 +166,49 @@ bool StreamFramer::Decode(StreamClass cls, uint8_t flags,
                 error = "independent frame without a valid size";
                 return false;
             }
+            // As the WebSocket decoder: the declared window, then the
+            // decoder's own limit.
+            if (!P2PZstdFrameWindowWithinLimit(body)) {
+                error = "independent frame window exceeds limit";
+                return false;
+            }
             thread_local std::unique_ptr<ZSTD_DCtx, DCtxDeleter> dctx{
                 ZSTD_createDCtx()};
-            out.resize(static_cast<size_t>(size));
-            const size_t n{ZSTD_decompress_usingDDict(
-                dctx.get(), out.data(), out.size(), body.data(), body.size(),
-                GetP2PZstdDDict())};
-            if (ZSTD_isError(n) || n != out.size()) {
+            // Decode progressively: the declared size is only a claim, so
+            // the output grows with what the frame really decodes to.
+            ZSTD_DCtx_reset(dctx.get(), ZSTD_reset_session_and_parameters);
+            if (ZSTD_isError(ZSTD_DCtx_refDDict(dctx.get(),
+                                                GetP2PZstdDDict())) ||
+                ZSTD_isError(ZSTD_DCtx_setParameter(
+                    dctx.get(), ZSTD_d_windowLogMax,
+                    P2P_ZSTD_MAX_WINDOW_LOG))) {
+                error = "independent frame does not decode";
+                return false;
+            }
+            // Output grows by a zstd block at a time.
+            constexpr size_t STEP{ZSTD_BLOCKSIZE_MAX};
+            ZSTD_inBuffer input{body.data(), body.size(), 0};
+            size_t remaining{1};
+            while (remaining) {
+                const size_t produced{out.size()};
+                const size_t room{
+                    std::min<size_t>(STEP, size_t(size) + 1 - produced)};
+                out.resize(produced + room);
+                ZSTD_outBuffer output{out.data() + produced, room, 0};
+                const size_t in_before{input.pos};
+                remaining =
+                    ZSTD_decompressStream(dctx.get(), &output, &input);
+                out.resize(produced + output.pos);
+                if (ZSTD_isError(remaining) || out.size() > size ||
+                    (remaining && output.pos < room &&
+                     (input.pos == input.size ||
+                      (input.pos == in_before && output.pos == 0)))) {
+                    error = "independent frame does not decode";
+                    out.clear();
+                    return false;
+                }
+            }
+            if (input.pos != input.size || out.size() != size) {
                 error = "independent frame does not decode";
                 out.clear();
                 return false;
@@ -166,34 +221,59 @@ bool StreamFramer::Decode(StreamClass cls, uint8_t flags,
     }
 }
 
-bool FrameReassembler::Feed(Span<const uint8_t> data, std::vector<Frame> &out) {
+bool FrameReassembler::Feed(Span<const uint8_t> data, std::vector<Frame> &out,
+                            uint64_t max_frame_length, uint64_t message_limit,
+                            P2PReceiveBudget *budget) {
+    // Frames above this length may carry a message above the unsolicited
+    // bound.
+    const uint64_t unsolicited{quic_frame::MaxFrameLength(
+        MAX_PROTOCOL_MESSAGE_LENGTH + CMessageHeader::HEADER_SIZE)};
     m_buf.insert(m_buf.end(), data.begin(), data.end());
+    constexpr size_t LENGTH{quic_frame::LENGTH_SIZE};
+    constexpr size_t HEADER{quic_frame::HEADER_SIZE};
     size_t pos{0};
     bool ok{true};
-    while (m_buf.size() - pos >= 4) {
-        const uint32_t len{ReadLE32(m_buf.data() + pos)};
-        if (len == 0 || len > quic_frame::MaxFrameLength()) {
-            ok = false;
-            break;
+    while (m_buf.size() - pos >= LENGTH) {
+        const uint64_t len{ReadLE64(m_buf.data() + pos)};
+        // The frame at the start of the buffer was admitted when its length
+        // arrived; any other is admitted now.
+        if (pos != 0 || m_pending_len == 0) {
+            if (len == 0 || len > max_frame_length) {
+                ok = false;
+                break;
+            }
+            m_pending_len = len;
+            m_pending_message_limit = message_limit;
+            m_pending_large = len > unsolicited;
+            if (m_pending_large && budget) {
+                budget->LargeMessageStarted();
+            }
         }
-        if (m_buf.size() - pos - 4 < len) {
+        if (m_buf.size() - pos - LENGTH < len) {
             break;
         }
         Frame f;
-        f.flags = m_buf[pos + 4];
-        if (pos == 0 && m_buf.size() == 4 + size_t{len}) {
+        f.flags = m_buf[pos + LENGTH];
+        f.message_limit = m_pending_message_limit;
+        f.large = m_pending_large;
+        m_pending_len = 0;
+        // The frame is in the buffer, so its length fits a size_t.
+        const size_t frame_size{LENGTH + size_t(len)};
+        if (pos == 0 && m_buf.size() == frame_size) {
             // Transfer a completed large frame instead of keeping a second
             // full-sized buffer in each of the five reassemblers.
-            m_buf.erase(m_buf.begin(), m_buf.begin() + 5);
+            m_buf.erase(m_buf.begin(), m_buf.begin() + HEADER);
             f.body = std::move(m_buf);
-            f.wire_size = 4 + size_t{len};
+            m_buf.clear();
+            f.wire_size = frame_size;
             out.push_back(std::move(f));
             return true;
         }
-        f.body.assign(m_buf.begin() + pos + 5, m_buf.begin() + pos + 4 + len);
-        f.wire_size = 4 + size_t{len};
+        f.body.assign(m_buf.begin() + pos + HEADER,
+                      m_buf.begin() + pos + frame_size);
+        f.wire_size = frame_size;
         out.push_back(std::move(f));
-        pos += 4 + size_t{len};
+        pos += frame_size;
     }
     if (pos > 0 && m_buf.capacity() > 64 * 1024 &&
         m_buf.size() - pos < 64 * 1024) {
@@ -421,11 +501,18 @@ ssize_t QuicPeerSock::Send(const void *data, size_t len, int) const {
     bool queued{false};
     try {
         while (m_assembling.size() >= CMessageHeader::HEADER_SIZE) {
-            const uint32_t payload_len{ReadLE32(
+            const uint64_t payload_len{ReadLE64(
                 m_assembling.data() + CMessageHeader::MESSAGE_SIZE_OFFSET)};
+            // The sum below must not wrap.
+            if (payload_len > std::numeric_limits<size_t>::max() -
+                                  CMessageHeader::HEADER_SIZE) {
+                m_failed = true;
+                errno = EMSGSIZE;
+                return -1;
+            }
             const size_t total{CMessageHeader::HEADER_SIZE +
-                               size_t{payload_len}};
-            if (total > GetP2PWebSocketMessageSizeLimit()) {
+                               size_t(payload_len)};
+            if (total > GetP2PMessageFramingLimit()) {
                 m_failed = true;
                 errno = EMSGSIZE;
                 return -1;
@@ -458,14 +545,22 @@ bool QuicPeerSock::FillLocked() const {
         }
         std::string error;
         std::vector<uint8_t> msg;
+        // Within the limit the frame was admitted under: a grant that ended
+        // while it arrived does not make it undecodable.
         if (!m_framer.Decode(frame->cls, frame->flags, frame->body, msg,
-                             error) ||
+                             error,
+                             std::max(frame->message_limit,
+                                      m_channel->ReceiveBudget()
+                                          ->MessageLimit())) ||
             msg.size() < CMessageHeader::HEADER_SIZE ||
-            ReadLE32(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET) !=
+            ReadLE64(msg.data() + CMessageHeader::MESSAGE_SIZE_OFFSET) !=
                 msg.size() - CMessageHeader::HEADER_SIZE) {
             m_failed = true;
             return false;
         }
+        // Counted until the deserializer reads its header, if it is large.
+        m_channel->ReceiveBudget()->FrameDecoded(
+            frame->large, msg.size() - CMessageHeader::HEADER_SIZE);
         QuicTransportInfo &info{*m_channel->Info()};
         info.msg_bytes_recv[StreamClassIndex(frame->cls)] += msg.size();
         info.stream_bytes_recv[StreamClassIndex(frame->cls)] +=

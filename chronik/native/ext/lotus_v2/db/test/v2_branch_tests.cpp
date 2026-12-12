@@ -449,11 +449,18 @@ BOOST_AUTO_TEST_CASE(staging_covers_shortest_encodings) {
     BOOST_CHECK(legacy_output <= budget * MIN_LEGACY_OUTPUT_WIRE_BYTES);
     BOOST_CHECK_EQUAL(STAGING_PER_WIRE_BYTE, 1718U);
     BOOST_CHECK_EQUAL(STAGING_PER_WIRE_BYTE, per_byte + (legacy_output + 8) / 9);
-    if constexpr (sizeof(size_t) >= 8) {
-        const Bounds max(UINT32_MAX);
-        BOOST_CHECK_EQUAL(max.BatchBytes(), uint64_t(UINT32_MAX) * 1718 + 65536);
-        BOOST_CHECK_EQUAL(max.Changes(), uint64_t(UINT32_MAX) / 9);
-    }
+    // Sizes are 64-bit: a block of 4 GiB or more has bounds like any other.
+    // They are checks, never allocations.
+    const uint64_t five_gib{uint64_t{5} << 30};
+    const Bounds large(five_gib);
+    BOOST_CHECK_EQUAL(large.BlockBytes(), five_gib);
+    BOOST_CHECK_EQUAL(large.Transactions(), five_gib / MIN_TX_WIRE_BYTES);
+    BOOST_CHECK_EQUAL(large.Changes(), five_gib / 9);
+    BOOST_CHECK_EQUAL(large.BatchBytes(), five_gib * 1718 + 65536);
+    // The largest: its staging bound is the last that does not wrap.
+    const Bounds max(Bounds::MAX_BLOCK_BYTES);
+    BOOST_CHECK_GE(max.BatchBytes(), UINT64_MAX - 1718);
+    BOOST_CHECK_GT(Bounds::MAX_BLOCK_BYTES, uint64_t{1} << 53);
     BOOST_CHECK(RESERVE_BRANCH <= budget * 32);
     BOOST_CHECK(1024 + RESERVE_EXPLORER_BLOCK <= STAGING_PER_BLOCK);
     const Bounds bounds(32'000'000);

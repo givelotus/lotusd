@@ -85,7 +85,7 @@ class FullBlockTest(BitcoinTestFramework):
     extra_args = [
         [
             "-maxmempool=99999",
-            f"-excessiveblocksize={excessive_block_size}",
+            f"-regtestblocksizefloor={excessive_block_size}",
             "-acceptnonstdtxn=1",
         ]
     ]

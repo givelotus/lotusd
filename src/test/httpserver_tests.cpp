@@ -135,6 +135,46 @@ BOOST_AUTO_TEST_CASE(test_parsed_request) {
     BOOST_CHECK(del->GetRequestMethod() == HTTPRequest::UNKNOWN);
 }
 
+// Review R7: a Content-Length is a claim. The parser reserves for what
+// arrives, not for what the header declares (up to 8.6 GiB with RPC
+// credentials).
+BOOST_AUTO_TEST_CASE(request_body_reserves_what_arrives) {
+    const uint64_t declared{64 * 1024 * 1024};
+    const std::string raw{"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: " +
+                          std::to_string(declared) + "\r\n\r\n{\"a\":1}"};
+    const uint64_t capacity{HTTPBodyCapacityForTesting(raw)};
+    BOOST_CHECK_GT(capacity, 0U);
+    BOOST_CHECK_LE(capacity, 1024 * 1024);
+}
+
+// Review R7: a request's credentials are checked once, by the server as the
+// header arrives; the handler reuses the result.
+BOOST_AUTO_TEST_CASE(credentials_are_checked_once) {
+    int checks{0};
+    SetHTTPBodyAuthorizer(
+        [&](const std::string &authorization) -> std::optional<std::string> {
+            ++checks;
+            if (authorization != "Basic dTpw") {
+                return std::nullopt;
+            }
+            return std::string{"u"};
+        });
+    auto req{ParseHTTPRequestForTesting("POST / HTTP/1.1\r\nHost: x\r\n"
+                                        "Authorization: Basic dTpw\r\n"
+                                        "Content-Length: 2\r\n\r\n{}")};
+    BOOST_REQUIRE(req);
+    BOOST_CHECK_EQUAL(req->AuthorizedUser().value_or(""), "u");
+    BOOST_CHECK_EQUAL(req->AuthorizedUser().value_or(""), "u");
+    BOOST_CHECK_EQUAL(checks, 1);
+    auto bad{ParseHTTPRequestForTesting("POST / HTTP/1.1\r\nHost: x\r\n"
+                                        "Authorization: Basic eDp4\r\n"
+                                        "Content-Length: 2\r\n\r\n{}")};
+    BOOST_REQUIRE(bad);
+    BOOST_CHECK(!bad->AuthorizedUser());
+    BOOST_CHECK_EQUAL(checks, 2);
+    SetHTTPBodyAuthorizer(nullptr);
+}
+
 BOOST_AUTO_TEST_CASE(test_zstd_request_body) {
     const std::string plain(4000, 'a');
     std::string compressed(ZSTD_compressBound(plain.size()), '\0');

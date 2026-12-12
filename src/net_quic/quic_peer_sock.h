@@ -9,7 +9,9 @@
 // No QUIC library header: the engine side talks to it through
 // QuicPeerChannel.
 
+#include <net_receive_budget.h>
 #include <net_quic/quic_transport_info.h>
+#include <net_websocket.h>
 #include <net_webtransport.h>
 #include <net_zstd_dict.h>
 #include <span.h>
@@ -28,24 +30,32 @@
 
 /**
  * Framing of P2P messages on a class stream:
- *   u32 LE length of (flags + body), u8 flags, body
+ *   u64 LE length of (flags + body), u8 flags, body
  * flags: 0 raw, 1 zstd (the stream's own compression context, primed with
  * the P2P dictionary, flushed per message), 2 zstd independent (dictionary
  * only, one frame per message); 3-255 reserved (the peer is dropped).
- * body (p2p-v1, this tier): the 24-byte message header and the payload.
+ * body (p2p-v1, this tier): the 28-byte message header and the payload.
+ * The length is 64-bit, as the message header's is: a block's size has no
+ * ceiling.
  */
 namespace quic_frame {
 constexpr uint8_t FLAG_RAW{0};
 constexpr uint8_t FLAG_STREAM{1};
 constexpr uint8_t FLAG_INDEPENDENT{2};
-constexpr size_t HEADER_SIZE{5};
+//! Size of the length field
+constexpr size_t LENGTH_SIZE{8};
+//! The length field and the flags byte
+constexpr size_t HEADER_SIZE{LENGTH_SIZE + 1};
 //! Messages below this are sent raw (compression costs more than it saves)
 constexpr size_t COMPRESS_MIN{64};
 //! Messages from this size are compressed independently (blocks)
 constexpr size_t INDEPENDENT_MIN{64 * 1024};
-//! Largest frame length field accepted (plain P2P message limit, or its
-//! zstd bound, plus the flags byte)
+//! Largest frame length field this node sends (the P2P framing limit, or
+//! its zstd bound, plus the flags byte)
 uint64_t MaxFrameLength();
+//! Largest frame length field accepted from a peer whose messages are
+//! bounded by `message_limit` (its P2PReceiveBudget)
+uint64_t MaxFrameLength(uint64_t message_limit);
 } // namespace quic_frame
 
 /** Per-peer compression state of the five class streams */
@@ -58,11 +68,14 @@ public:
 
     /**
      * Decode a frame's body (as received on `cls`) into the message bytes.
-     * False on corrupt data, a reserved flag or a message over the size
-     * limit; the peer must then be dropped.
+     * False on corrupt data, a reserved flag or a message over
+     * `message_limit`, the peer's budget; the peer must then be dropped.
+     * Decompressed bytes are kept only as they are produced, up to the
+     * limit, whatever size a frame declares.
      */
     bool Decode(StreamClass cls, uint8_t flags, Span<const uint8_t> body,
-                std::vector<uint8_t> &out, std::string &error);
+                std::vector<uint8_t> &out, std::string &error,
+                uint64_t message_limit);
 
 private:
     P2PZstdSession &Session(
@@ -83,15 +96,36 @@ public:
         std::vector<uint8_t> body;
         //! Stream bytes the frame took (header included)
         size_t wire_size{0};
+        //! The message limit when its length was admitted: it decodes
+        //! within it, whatever the budget is when it is complete
+        uint64_t message_limit{0};
+        //! Its length was above the unsolicited bound's (counted in the
+        //! budget's LargeMessageStarted)
+        bool large{false};
     };
-    /** Append stream bytes; complete frames are appended to `out`. False on
-     * a length over quic_frame::MaxFrameLength() or a zero length. */
-    bool Feed(Span<const uint8_t> data, std::vector<Frame> &out);
+    /**
+     * Append stream bytes; complete frames are appended to `out`. False on
+     * a zero length or one over `max_frame_length`, the bound of a peer
+     * whose messages are at most `message_limit` now. A frame is checked
+     * once, when its length arrives: a smaller bound later (a grant that
+     * ended) does not apply to it. Each large frame is counted in `budget`
+     * (LargeMessageStarted) from then.
+     */
+    bool Feed(Span<const uint8_t> data, std::vector<Frame> &out,
+              uint64_t max_frame_length,
+              uint64_t message_limit = GetP2PMessageFramingLimit(),
+              P2PReceiveBudget *budget = nullptr);
     //! Bytes of the frame being received
     size_t Buffered() const { return m_buf.size(); }
+    //! Length admitted for the frame being received (0 if none)
+    uint64_t PendingFrameLength() const { return m_pending_len; }
 
 private:
     std::vector<uint8_t> m_buf;
+    //! The frame at the start of m_buf, once its length was admitted
+    uint64_t m_pending_len{0};
+    uint64_t m_pending_message_limit{0};
+    bool m_pending_large{false};
 };
 
 /**
@@ -109,6 +143,9 @@ public:
         uint8_t flags{0};
         std::vector<uint8_t> body;
         size_t wire_size{0};
+        //! See FrameReassembler::Frame
+        uint64_t message_limit{0};
+        bool large{false};
     };
 
     //! Per-class queued bytes above which Send() refuses new messages
@@ -126,6 +163,10 @@ public:
     QuicPeerChannel &operator=(const QuicPeerChannel &) = delete;
 
     const std::shared_ptr<QuicTransportInfo> &Info() const { return m_info; }
+    //! Bounds what the peer may send; its node's SolicitedReplies sets it
+    const std::shared_ptr<P2PReceiveBudget> &ReceiveBudget() const {
+        return m_receive_budget;
+    }
 
     // --- net side
     /** Queue an encoded frame on a class stream */
@@ -172,6 +213,8 @@ public:
     std::atomic<bool> credit_wanted{false};
 
 private:
+    const std::shared_ptr<P2PReceiveBudget> m_receive_budget{
+        std::make_shared<P2PReceiveBudget>()};
     const int m_notify_fd;
     const std::shared_ptr<QuicTransportInfo> m_info;
     const std::function<void()> m_wake_engine;
@@ -216,6 +259,9 @@ public:
 
     const std::shared_ptr<QuicPeerChannel> &Channel() const {
         return m_channel;
+    }
+    std::shared_ptr<P2PReceiveBudget> ReceiveBudget() const override {
+        return m_channel->ReceiveBudget();
     }
 
 private:

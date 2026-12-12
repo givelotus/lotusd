@@ -61,11 +61,11 @@ class DictionaryV2Test(unittest.TestCase):
             wire = encoder.compress(raw) + encoder.flush(zstandard.COMPRESSOBJ_FLUSH_BLOCK)
             legacy = decoder.from_wire(wire, compressed=True)
             self.assertEqual(legacy[4:16].rstrip(b'\0').decode(), row['message'])
-            self.assertEqual(struct.unpack('<I', legacy[16:20])[0], len(legacy[24:]))
+            self.assertEqual(struct.unpack('<Q', legacy[16:24])[0], len(legacy[28:]))
             # Converter adds its legacy test harness envelope without changing
             # any native message payload bytes.
             prefix_len = 1 if raw[0] else 2 + raw[1]
-            self.assertEqual(legacy[24:], raw[prefix_len:])
+            self.assertEqual(legacy[28:], raw[prefix_len:])
             checked += 1
         self.assertGreater(checked, 100)
 

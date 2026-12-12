@@ -20,6 +20,7 @@
 #include <kernel/blockmanager_opts.h>
 #include <kernel/chain.h>
 #include <kernel/cs_main.h>
+#include <lotus_v2/block_size_limit.h>
 #include <protocol.h>
 #include <support/allocators/chunked_slab.h>
 #include <streams.h>
@@ -67,12 +68,16 @@ static const unsigned int UNDOFILE_CHUNK_SIZE = 0x100000; // 1 MiB
 /** The maximum size of a blk?????.dat file (since 0.8) */
 static const unsigned int MAX_BLOCKFILE_SIZE = 0x8000000; // 128 MiB
 
-/** Size of header written by WriteBlock before a serialized CBlock */
+/**
+ * Size of header written by WriteBlock before a serialized CBlock (and by
+ * WriteBlockUndo before undo data): the disk magic and a little-endian u64
+ * record length, so a block of 4 GiB or more has a representable record.
+ */
 static constexpr size_t BLOCK_SERIALIZATION_HEADER_SIZE{
-    CMessageHeader::MESSAGE_START_SIZE + sizeof(unsigned int)};
+    CMessageHeader::MESSAGE_START_SIZE + sizeof(uint64_t)};
 
 /**
- * Total overhead when writing undo data: header (8 bytes) plus checksum (32
+ * Total overhead when writing undo data: header (12 bytes) plus checksum (32
  * bytes)
  */
 static constexpr size_t UNDO_DATA_DISK_OVERHEAD{
@@ -164,12 +169,12 @@ private:
      * size of the serialized CBlock, but also the size of separator fields
      * (BLOCK_SERIALIZATION_HEADER_SIZE).
      */
-    [[nodiscard]] FlatFilePos FindNextBlockPos(unsigned int nAddSize,
+    [[nodiscard]] FlatFilePos FindNextBlockPos(uint64_t nAddSize,
                                                unsigned int nHeight,
                                                uint64_t nTime);
     [[nodiscard]] bool FlushChainstateBlockFile(int tip_height);
     bool FindUndoPos(BlockValidationState &state, int nFile, FlatFilePos &pos,
-                     unsigned int nAddSize);
+                     uint64_t nAddSize);
 
     FlatFileSeq BlockFileSeq() const;
     FlatFileSeq UndoFileSeq() const;
@@ -276,6 +281,9 @@ private:
 
     const kernel::BlockManagerOpts m_opts;
 
+    //! Reads m_block_index entries, which live as long as this object.
+    mutable lotus::v2::BlockSizeLimitCache m_block_size_limit;
+
     mutable Mutex m_unlink_callbacks_mutex;
     std::map<uint64_t, std::function<void(const std::set<int> &)>>
         m_unlink_callbacks GUARDED_BY(m_unlink_callbacks_mutex);
@@ -298,7 +306,7 @@ private:
     mutable int m_cached_undo_file GUARDED_BY(m_undo_write_mutex){-1};
     mutable FILE *m_cached_undo_fp GUARDED_BY(m_undo_write_mutex){nullptr};
     mutable std::vector<char> m_cached_undo_buf GUARDED_BY(m_undo_write_mutex);
-    mutable unsigned int m_cached_undo_pos GUARDED_BY(m_undo_write_mutex){0};
+    mutable uint64_t m_cached_undo_pos GUARDED_BY(m_undo_write_mutex){0};
     bool FlushCachedUndoFile(int file_num = -1, bool close_file = true) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_undo_write_mutex);
 
@@ -307,6 +315,7 @@ public:
 
     explicit BlockManager(const util::SignalInterrupt &interrupt, Options opts)
         : m_prune_mode{opts.prune_target > 0}, m_opts{std::move(opts)},
+          m_block_size_limit{m_opts.chainparams.GetConsensus().blockSizeLimit},
           m_interrupt{interrupt} {};
     ~BlockManager();
 
@@ -322,6 +331,19 @@ public:
     std::atomic_bool m_blockfiles_indexed{true};
 
     BlockMap m_block_index GUARDED_BY(cs_main);
+
+    /**
+     * The block size rule: the largest size the block that follows
+     * pindexPrev may declare, with the median and window it comes from.
+     * Every user of a block size limit asks here: the header check, the
+     * signature-check budget, the block template, the RPCs, metrics and
+     * Chronik. pindexPrev is the block's own parent, whatever the active
+     * tip is; nullptr asks for the genesis block.
+     */
+    lotus::v2::BlockSizeLimitInfo
+    NextBlockSizeLimit(const CBlockIndex *pindexPrev) const {
+        return m_block_size_limit.Next(pindexPrev);
+    }
 
     struct PruneHeightCache {
         BlockHash tip;
@@ -504,6 +526,14 @@ public:
 
     /** Translation to a filesystem path. */
     fs::path GetBlockPosFilename(const FlatFilePos &pos) const;
+
+    /**
+     * Whether the first block file holds records with the old 8-byte header
+     * (disk magic, u32 length) instead of BLOCK_SERIALIZATION_HEADER_SIZE.
+     * There is no reader for them (V2 is unreleased), so a node finding one
+     * stops rather than skip every block.
+     */
+    bool HasOldBlockRecords() const;
     /** Path of the undo file (rev?????.dat) of a position. */
     fs::path GetUndoPosFilename(const FlatFilePos &pos) const;
 
