@@ -9,6 +9,7 @@
 #include <flatfile.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/fast_sync.h>
+#include <lotus_v2/monetary.h>
 #include <net.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -282,7 +283,6 @@ public:
     static constexpr size_t MAX_RELAY_MESSAGES_PER_WINDOW = 1000;
     static constexpr size_t MAX_SHARD_MESSAGES_PER_WINDOW = 512;
     static constexpr std::chrono::milliseconds RATE_LIMIT_WINDOW{1000};
-    static constexpr size_t MAX_SEALEDHEADER_COINBASE_BYTES = 10000;
     //! Longest a sealed header's fields other than its coinbase can be
     static constexpr size_t MAX_SEALEDHEADER_OTHER_BYTES = 256;
     static constexpr size_t MAX_SEALED_MEMPOOL_ATTEMPTS = 64;

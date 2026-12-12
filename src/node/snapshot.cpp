@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/snapshot.h>
+
+#include <node/miner.h>
 #include <node/metrics.h>
 
 #include <arith_uint256.h>
@@ -786,6 +788,51 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                 tmpl.tx_fees.push_back(item.fee);
                 tmpl.tx_sigchecks.push_back(item.sigchecks);
             }
+        }
+    }
+
+    // The fee floor: keep the transactions the block can hold together, by
+    // the one selection every assembler uses.
+    {
+        std::vector<std::pair<const CTransaction *, Amount>> offered;
+        offered.reserve(tmpl.non_coinbase_txs.size());
+        for (size_t i = 0; i < tmpl.non_coinbase_txs.size(); ++i) {
+            offered.emplace_back(tmpl.non_coinbase_txs[i].get(),
+                                 tmpl.tx_fees[i]);
+        }
+        const std::vector<bool> kept =
+            node::SelectForFeeFloor(snap.tip_mon_state, tmpl.block_size_limit,
+                              snap.next_dust_limit, offered);
+        if (std::find(kept.begin(), kept.end(), false) != kept.end()) {
+            size_t out = 0;
+            tmpl.total_fees = Amount::zero();
+            tmpl.total_sigchecks = 0;
+            tmpl.non_cb_serialized_size = 0;
+            for (size_t i = 0; i < kept.size(); ++i) {
+                if (!kept[i]) {
+                    continue;
+                }
+                tmpl.total_fees += tmpl.tx_fees[i];
+                tmpl.total_sigchecks += tmpl.tx_sigchecks[i];
+                tmpl.non_cb_serialized_size += BlockFramedTxSize(
+                    tmpl.non_coinbase_txs[i]->GetTotalSize());
+                if (out != i) {
+                    tmpl.non_coinbase_txs[out] =
+                        std::move(tmpl.non_coinbase_txs[i]);
+                    tmpl.tx_fees[out] = tmpl.tx_fees[i];
+                    tmpl.tx_sigchecks[out] = tmpl.tx_sigchecks[i];
+                    tmpl.tx_hex[out] = std::move(tmpl.tx_hex[i]);
+                }
+                ++out;
+            }
+            tmpl.non_coinbase_txs.resize(out);
+            tmpl.tx_fees.resize(out);
+            tmpl.tx_sigchecks.resize(out);
+            tmpl.tx_hex.resize(out);
+            // The template is no longer the whole mempool, and roots carried
+            // from an earlier template are not its roots.
+            tmpl.mempool_ptr = nullptr;
+            tmpl.roots_ready = false;
         }
     }
 

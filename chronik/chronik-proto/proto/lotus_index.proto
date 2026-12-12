@@ -99,6 +99,11 @@ message LotusFeeRate {
     uint64 atoms_per_kcu = 1;
     // Height of the tip the rate was computed on.
     uint64 height = 2;
+    // The floor rate of the same tip, in atoms per 1,000 cost units. A
+    // transaction's fee beyond its token burn is its cost at
+    // atoms_per_kcu, less the dust limit for each coin it removes, and
+    // never less than its cost at this rate. Both products round up.
+    uint64 floor_atoms_per_kcu = 3;
 }
 
 // The consensus size limit of the next block: no block larger than `limit`
