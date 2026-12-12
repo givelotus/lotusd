@@ -23,7 +23,11 @@ rules; port a core.
 
 ## Items
 
-1. Mint inputs — not started
+1. Mint inputs — DONE. Proven on unchanged staging: unit cases `mint_inputs_are_not_conflict_keys` (2 keys, want 1),
+   `two_mints_of_one_token_share_no_conflict_key`, `body_spending_nothing_gets_a_key_of_its_own` (0 keys, want 1)
+   failed; `feature_snowstorm_mint.py` (8 nodes, sample size 7) timed out with both mints in every mempool and only
+   one frozen at every node. After the change all pass. Host commit, then a separate commit for the three skips in
+   the held index of `src/txmempool.cpp` (the coinbase lane's file).
 2. Variants (same transaction id, different hash) — not started
 3. Domain tags `eCash/snowstorm/` -> `Lotus/snowstorm/` — not started
 4. `-snowstormtestadmitdelayms` registration + `p2p_snowstorm_absent_parent.py` — not started
@@ -33,19 +37,42 @@ rules; port a core.
 ## Done
 
 - Worktree and branch created; acceptance-lane refs fetched; this file pushed.
+- Baseline build of staging in the build folder (`build-base.log`), 798 steps, no error.
+- Item 1.
 
 ## In progress
 
-- Reading the host on staging against 6fefddbe16; baseline build of staging.
+- Item 2 (variants).
 
 ## Next
 
-- Item 1 test.
+- Item 2 plan: bring `src/test/snowstorm_host_order_tests.cpp` from 6fefddbe16 with its harness and only the five
+  variant cases (`a_voted_out_variant_isnt_exempt_for_its_frozen_held_child` .. `a_variant_swap_keeps_the_mempool_to_its_limit`),
+  renaming `lotus::v2::MakeSnowstormCommitment`/`SnowstormTxBody` to `node::`; add it to `src/test/CMakeLists.txt`;
+  watch them fail on staging (the policy answers REFUSED_CONTEXT for a variant of a mempool body, so it is never held);
+  then restore `ReplaceVariantLocked`, `m_relinking`, the two counters and the HOLD_CANDIDATE answer in the host, and
+  in its own commit `CTxMemPool::ReplaceVariant`, `RelinkHeldChildren` and the `reuse_entry_id` argument.
+  Staging's mempool entry has no entry sequence, so the branch's `sequence` argument is dropped.
+- Item 5 brings the rest of that file and `snowstorm_holding_tests.cpp`.
+- Item 6: staging's `src/snowstorm/test/v2` is exactly the test lane at c78719cb5a (2026-11-08) plus one line in
+  `check_determinism.cmake`; c78719cb5a is an ancestor of a8fd475c21, so the lane's tree for that folder can replace
+  staging's, keeping that one line. Do not take the lane's copies of `include/`, `CONTRACT.md`, `docs/`.
+- TeamCity (handoff section 8b): push the tip as `staging/snowstorm-sync` and queue `Lotusd_BranchTests` for
+  whole-list runs and the 39-node tests.
 
 ## Edits outside the lane's own files
 
-(none yet)
+- `src/txmempool.cpp` (coinbase lane): item 1, three `nFlags == 3` skips in `Hold`, `EvictHeld`, `HeldConsistent`.
 
 ## Surprises
 
-(none yet)
+- `pgrep -fl ninja` lists dozens of waiting shells; count real builds with
+  `ps -axo command | grep -E '(^| |/)ninja( |$)' | grep -v 'zsh -c'`.
+- The build folder's `test/functional/test_runner.py` is a link to the source tree: new tests need no build step.
+- With `-coinbaseversion=7`, `self.generate` (old-format address) cannot mine; use `generatetoaddress` with
+  `regtest_native_address(...)`.
+- Seen, not changed (coinbase lane's file): `CTxMemPool::removeUnchecked` and `removeConflicts` on staging have no
+  mint skip where 6fefddbe16 does (its lines 317 and 423); `removeUnchecked` runs `Assume(removed_claim ...)` on a
+  mint input's pseudo-outpoint, which was never claimed, so a build with ABORT_ON_FAILED_ASSUME would stop there.
+  Not tested.
+- The functional tests on 6fefddbe16 pass `-txreconfull` and `-txreconinterval`, which staging no longer has.
