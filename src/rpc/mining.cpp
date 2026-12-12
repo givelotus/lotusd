@@ -1606,10 +1606,12 @@ static RPCHelpMan getblocktemplate() {
                 std::memcpy(hashSubtreeARoot.begin(),
                             tmpl.subtree_a_root.data(), 32);
 
-                // Compute state root in ~27 BLAKE3 hashes from pre-computed
-                // UTXO root and effective cost sum.
+                // The state root follows from the template's UTXO tree
+                // and the parent's monetary state. It does not depend on
+                // the coinbase, whose coins enter the tree with the next
+                // block.
                 const uint256 hashStateRoot = ComputeV2StateRootFromTemplate(
-                    tmpl.v2_base_state, coinbaseConst, nBits);
+                    tmpl.v2_base_state, nBits);
 
                 const uint64_t blocksize =
                     lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
