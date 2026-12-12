@@ -76,11 +76,13 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/hold_tests.cpp
     acceptance/late_reply_tests.cpp
     acceptance/repair_tests.cpp
-    acceptance/catchup_tests.cpp
+    acceptance/reference_tests.cpp
+    acceptance/behind_tests.cpp
     acceptance/retry_rate_tests.cpp
     acceptance/stats_tests.cpp
-    acceptance/kept_evidence_tests.cpp
     acceptance/claim_reservation_tests.cpp
+    acceptance/refused_tests.cpp
+    acceptance/onoff_tests.cpp
 )
 add_library(snowstorm-v2-acceptance-objects OBJECT EXCLUDE_FROM_ALL ${SNOWSTORM_V2_ACCEPTANCE_SOURCES})
 target_compile_features(snowstorm-v2-acceptance-objects PRIVATE cxx_std_20)
