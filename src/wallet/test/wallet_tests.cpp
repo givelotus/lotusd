@@ -751,7 +751,9 @@ BOOST_AUTO_TEST_CASE(WatchOnlyPubKeys) {
 
 class ListCoinsTestingSetup : public TestChain100Setup {
 public:
-    ListCoinsTestingSetup() {
+    explicit ListCoinsTestingSetup(
+        const std::vector<const char *> &extra_args = {})
+        : TestChain100Setup(ChainType::REGTEST, extra_args) {
         ChainstateManager &chainman = *Assert(m_node.chainman);
         CreateAndProcessBlock({},
                               GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
