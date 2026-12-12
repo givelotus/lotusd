@@ -92,6 +92,9 @@ COMMON_ARGS = MESH_ARGS + [
 
 
 class SnowstormHostileTest(SnowstormMesh, BitcoinTestFramework):
+    # A mesh of 38 or more nodes: too heavy to run beside the default list.
+    extended = True
+
     def set_test_params(self):
         # The honest nodes have 36 outbound peers among them and one path to the
         # victim, which is what turns Snowstorm on. The victim's 37 outbound peers
