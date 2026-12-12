@@ -281,12 +281,12 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const RelayRates half = IndexedRelayRates(launch, genesis, LIMIT, LIMIT);
     BOOST_CHECK_EQUAL(half.floor_per_kcu, 761'365U);
     BOOST_CHECK_EQUAL(half.rate_per_kcu, 3'045'459U);
-    // The carried average of block cost moves neither.
-    MonetaryState loaded = genesis;
-    loaded.ema_block_cost = 2 * launch.ema_min;
-    BOOST_CHECK_EQUAL(QuietRate(launch, loaded), 14800U);
-    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, loaded), 10000U);
-    BOOST_CHECK(RentPerBlock(launch, loaded) ==
+    // No average of block cost enters any of it: the launch record holds
+    // none.
+    BOOST_CHECK_EQUAL(genesis.ema_block_cost, 0U);
+    BOOST_CHECK_EQUAL(EncodeMonetaryState(genesis).size(), 92U);
+    BOOST_CHECK_EQUAL(IndexedDustLimit(launch, genesis), 10000U);
+    BOOST_CHECK(RentPerBlock(launch, genesis) ==
                 MonetaryInteger(1) << INDEXED_RENT_SHIFT);
     // The token burn is twice the dust limit for each token output and is
     // added whole.
@@ -330,7 +330,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/8");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/9");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;
