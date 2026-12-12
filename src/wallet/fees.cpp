@@ -6,41 +6,42 @@
 #include <wallet/fees.h>
 
 #include <config.h>
-#include <txmempool.h>
+#include <primitives/transaction.h>
+#include <util/moneystr.h>
+#include <util/translation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/wallet.h>
 
-Amount GetRequiredFee(const CWallet &wallet, unsigned int nTxBytes) {
-    return GetRequiredFeeRate(wallet).GetFee(static_cast<int32_t>(nTxBytes));
+/** The rate the user chose to pay, zero when none. */
+static CFeeRate ChosenFeeRate(const CWallet &wallet,
+                              const CCoinControl &coin_control) {
+    return (coin_control.fOverrideFeeRate && coin_control.m_feerate)
+               ? *coin_control.m_feerate
+               : wallet.m_pay_tx_fee;
 }
 
-Amount GetMinimumFee(const CWallet &wallet, unsigned int nTxBytes,
-                     const CCoinControl &coin_control) {
-    return GetMinimumFeeRate(wallet, coin_control)
-        .GetFee(static_cast<int32_t>(nTxBytes));
-}
-
-CFeeRate GetRequiredFeeRate(const CWallet &wallet) {
-    return std::max(wallet.m_min_fee, wallet.chain().relayMinFee());
-}
-
-CFeeRate GetMinimumFeeRate(const CWallet &wallet,
-                           const CCoinControl &coin_control) {
-    CFeeRate neededFeeRate =
-        (coin_control.fOverrideFeeRate && coin_control.m_feerate)
-            ? *coin_control.m_feerate
-            : wallet.m_pay_tx_fee;
-
-    if (neededFeeRate == CFeeRate(Amount::zero())) {
-        neededFeeRate = wallet.chain().estimateFee();
-        // ... unless we don't have enough mempool data for estimatefee, then
-        // use fallback fee.
-        if (neededFeeRate == CFeeRate(Amount::zero())) {
-            neededFeeRate = wallet.m_fallback_fee;
-        }
-
+util::Result<Amount> GetWalletFee(const CWallet &wallet, const CTransaction &tx,
+                                  const CCoinControl &coin_control) {
+    const std::optional<Amount> required = wallet.chain().relayFeeToPay(tx);
+    if (!required) {
+        return util::Error{
+            _("The node cannot price the transaction fee right now")};
     }
+    const Amount chosen = ChosenFeeRate(wallet, coin_control)
+                              .GetFee(static_cast<int32_t>(tx.GetTotalSize()));
+    if (coin_control.m_feerate && chosen < *required) {
+        // Never change a fee rate the user gave with the request: refuse.
+        return util::Error{strprintf(
+            _("Fee rate (%s) pays %s for this transaction, less than the "
+              "%s the network requires"),
+            coin_control.m_feerate->ToString(), FormatMoney(chosen),
+            FormatMoney(*required))};
+    }
+    return std::max(chosen, *required);
+}
 
-    // Prevent user from paying a fee below the min relay fee.
-    return std::max(neededFeeRate, GetRequiredFeeRate(wallet));
+CFeeRate GetCoinSelectionFeeRate(const CWallet &wallet,
+                                 const CCoinControl &coin_control) {
+    return std::max(ChosenFeeRate(wallet, coin_control),
+                    wallet.chain().relayFeeRatePerKB());
 }
