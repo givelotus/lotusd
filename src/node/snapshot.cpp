@@ -17,6 +17,7 @@
 #include <lotus_v2/node_profile.h>
 #include <consensus/validation.h>
 #include <lotus_v2/commitment.h>
+#include <lotus_v2/utxo_tree_cache.h>
 #include <node/blockfitter.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
@@ -1224,8 +1225,20 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         next->tip_mon_state = lotus::v2::GetInitialV2MonetaryState();
         // Every coin that exists after the tip: its tree and the coins of
         // its coinbase, which enter the tree with the next block.
-        next->has_utxo_snapshot = GetV2ChildBaseState(
-            tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
+        try {
+            next->has_utxo_snapshot = GetV2ChildBaseState(
+                tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
+            // Readers of the snapshot may hold it across flushes of the
+            // tree store: the store keeps what the tree names until then.
+            next->tip_utxo_root = lotus::v2::SmtHeld(next->tip_utxo_root);
+        } catch (const V2StateCacheError &failure) {
+            // Putting the tip's coinbase coins into its tree reads the
+            // tree store. A store that fails is this node's fault, and the
+            // node cannot go on.
+            next->tip_utxo_root.reset();
+            next->has_utxo_snapshot = false;
+            chainman.GetNotifications().fatalError(failure.what());
+        }
     }
 
     if (mempool) {
