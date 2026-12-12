@@ -68,6 +68,9 @@ class InvShortPeer(P2PInterface):
 
 
 class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
+    # A mesh of 38 or more nodes: too heavy to run beside the default list.
+    extended = True
+
     def set_test_params(self):
         self.num_nodes = MESH + 1
         self.setup_clean_chain = True
