@@ -556,6 +556,9 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     // On a profile that pays by the committed monetary state this is the
     // bootstrap payment plus the tail of the parent's state.
     const Amount blockSubsidy = GetBlockSubsidy(pindexPrev, consensusParams);
+    // INHERITED-FORMAT-ONLY: the block assembler builds version 1 or 2
+    // coinbases where allowLegacyTransactions is set. It builds version 7
+    // only.
     if (!IsCoinbaseVersion(coinbase_version) ||
         (coinbase_version != 7 && !consensusParams.allowLegacyTransactions)) {
         throw std::runtime_error(strprintf(
