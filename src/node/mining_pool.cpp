@@ -764,7 +764,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     UniValue result(UniValue::VOBJ);
     result.pushKV("job_id", strprintf("%llu", static_cast<unsigned long long>(job_id)));
     result.pushKV("job_id_num", job_id);
-    result.pushKV("protocol", "v2");
+    result.pushKV("protocol", 1);
     result.pushKV("worker_id", worker.worker_id);
     result.pushKV("height", int64_t(tmpl.next_height));
     result.pushKV("prev_block_hash", tmpl.prev_block_hash.GetHex());
