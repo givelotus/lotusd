@@ -13,6 +13,7 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/params.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <lotus_v2/deferred_checks.h>
 #include <lotus_v2/lock.h>
@@ -492,9 +493,8 @@ bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
         uint256 tok_id;
         uint64_t tok_val = 0;
         if (ExtractTokenIdAndValue(out, tok_id, tok_val)) {
-            if (out.nValue < Amount::zero()) {
-                return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                     "bad-txns-vout-negative");
+            if (!CheckOutputAmount(out, state)) {
+                return false;
             }
             // The outputs of one token, minted amounts included, total at
             // most MAX_MONEY, as the native outputs do.
@@ -570,9 +570,8 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
         uint256 tok_id;
         uint64_t tok_val = 0;
         if (ExtractTokenIdAndValue(out, tok_id, tok_val)) {
-            if (out.nValue < Amount::zero()) {
-                return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                     "bad-txns-vout-negative");
+            if (!CheckOutputAmount(out, state)) {
+                return false;
             }
             // The outputs of one token, minted amounts included, total at
             // most MAX_MONEY, as the native outputs do.
