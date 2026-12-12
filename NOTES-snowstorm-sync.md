@@ -47,7 +47,28 @@ rules; port a core.
    regtest or outside 0..60000; the test passes in about 35 s locally and covers -1 and 60001. Off regtest was
    checked by hand (`lotusd -testnet -snowstormtestadmitdelayms=10` stops with the same message), not by a test.
    The test's `-txreconfull=0` and `-txreconinterval=0` were removed: staging has no such options.
-5. Missing host tests (unit, 13 functional, bench tools) — not started
+5. Missing host tests — IN PROGRESS (uncommitted in the worktree until triaged).
+   Unit: `snowstorm_holding_tests.cpp` 37 of 37 pass unchanged. `snowstorm_host_order_tests.cpp`: 116 cases on the
+   branch; 114 pass; 2 dropped:
+   - `second_coinbase_for_a_parked_block_falls_back`: stale, it calls `OnSealedHeader`/`IsBlockPending`, the receipt
+     path staging replaced with `LatestFrozen` and the candidate overlay match.
+   - `no_mempool_template_while_host_runs`: FAILS ON STAGING, host side is outside this lane. The branch's
+     `src/node/snapshot.cpp` (`SkipTemplateForSnowstorm`) published no mempool mining template while the host runs,
+     and `src/rpc/mining.cpp` (`snowstorm_mining`) kept getblocktemplate off that template; staging has neither, so
+     the published template is built without the frozen overlays. Those files are the coinbase lane's. This is the
+     thing the `-miningpool` refusal protected. Report, do not fix.
+   Functional (from 6fefddbe16, `-txreconfull`/`-txreconinterval` removed everywhere):
+   - `p2p_snowstorm_live_sync.py`: dropped, it measures `merklixsync` live sync, which staging removed.
+   - `p2p_snowstorm_reconciliation.py`: live-sync options and assertions removed.
+   - `feature_snowstorm_avalanche.py`: startup message changed to staging's; the `finalizetransaction` refusal check
+     removed (refusal not restored, owner undecided).
+   - `feature_snowstorm_block.py`: receipt counters, header parking and the `-miningpool` refusal removed.
+   - `feature_snowstorm_scenarios.py`: `scenario_competing_block_while_parked` removed (parking is gone).
+   - helpers merged into `test_framework/snowstorm.py` (branch's SnowstormPeer etc. plus staging's `count`).
+   Bench: `contrib/bench/snowstorm/*`, `contrib/bench/snowstorm-sustained/*`, `src/bench/snowstorm_peers.cpp`,
+   `src/bench/snowstorm_sustained.cpp` from 4350bf7064, old product name and removed options taken out, wired into
+   `src/bench/CMakeLists.txt` as optional targets `snowstorm-sustained` and `snowstorm-peers`. NOT YET COMPILED.
+   Next: run each functional test (logs `func5-*.log` in the build folder), compile the two bench targets, commit.
 6. Acceptance test lane a8fd475c21 under `src/snowstorm/test/v2` — not started
 
 ## Done
@@ -93,3 +114,14 @@ rules; port a core.
   mint input's pseudo-outpoint, which was never claimed, so a build with ABORT_ON_FAILED_ASSUME would stop there.
   Not tested.
 - The functional tests on 6fefddbe16 pass `-txreconfull` and `-txreconinterval`, which staging no longer has.
+
+## The sample size test's intermittent failure (coordinator's finding) — a test race, fixed
+
+`p2p_snowstorm_sample_size.py` timed out in `wait_on_tip` on TeamCity after "The payment is mined from the frozen
+batch". Not a node stall. The test mines on node 1 without syncing, and `wait_on_tip` took the tip to wait for from
+node 0's best block, which is still the old tip until the block arrives; the nodes never return to it.
+Reproduced locally: 12 copies at once, 4 rounds, 13 of 48 failed, and in all 13 the failure dump shows all ten
+nodes on one tip, Snowstorm on, 9 pollable peers, no silent peer replaced. In one, node 1 connected the block at
+19:15:25.394 and node 0 at 25.404. Fix: `wait_on_tip(tip=...)`, passed by this test and by
+`feature_snowstorm_mint.py` (same pattern); the wait now logs each node's state when it fails. After: 48 of 48.
+Sample sizes in the test: all ten nodes at 9 for that step; the node at 37 comes later.
