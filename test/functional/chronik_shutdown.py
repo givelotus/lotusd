@@ -45,13 +45,15 @@ class ChronikShutdown(BitcoinTestFramework):
                 # spends under the universal 256-output transaction limit.
                 split_tx = CTransaction()
                 split_tx.vin = [CTxIn(COutPoint(txid, 0))]
-                split_tx.vout = [CTxOut(250_000, CScript([OP_TRUE]))] * 32
+                # Amounts leave every transaction a fee above the floor of
+                # a block this size: a few atoms per cost unit.
+                split_tx.vout = [CTxOut(5_000_000, CScript([OP_TRUE]))] * 32
                 txs.append(split_tx)
                 fan_outpoints = []
                 for split_idx in range(32):
                     fan_tx = CTransaction()
                     fan_tx.vin = [CTxIn(COutPoint(split_tx.txid_int, split_idx))]
-                    fan_tx.vout = [CTxOut(1000, CScript([OP_TRUE]))] * 250
+                    fan_tx.vout = [CTxOut(15_000, CScript([OP_TRUE]))] * 250
                     txs.append(fan_tx)
                     fan_outpoints.extend(
                         COutPoint(fan_tx.txid_int, k) for k in range(250)
@@ -60,7 +62,7 @@ class ChronikShutdown(BitcoinTestFramework):
                 for j in range(0, 7997, 3):
                     tx = CTransaction()
                     tx.vin = [CTxIn(fan_outpoints[k]) for k in range(j, j + 3)]
-                    tx.vout = [CTxOut(1000, CScript([OP_TRUE]))]
+                    tx.vout = [CTxOut(10_000, CScript([OP_TRUE]))]
                     txs.append(tx)
             block = create_block(
                 int(last_block_hash, 16), coinbase_tx, mocktime + i, txlist=txs
