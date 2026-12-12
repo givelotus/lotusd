@@ -804,6 +804,11 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                         ::GetSerializeSize(txout);
                 }
 
+                // INHERITED-FORMAT-ONLY: this builder measures dust, here and
+                // for its change below, by the inherited rule (-dustrelayfee,
+                // 546 atoms for a pay-to-key-hash output). That is far below
+                // what a transaction pays in fees, and it is not the indexed
+                // dust limit that version 7 outputs must meet.
                 if (IsDust(txout, wallet.chain().relayDustFee())) {
                     if (recipient.fSubtractFeeFromAmount &&
                         nFeeRet > Amount::zero()) {
