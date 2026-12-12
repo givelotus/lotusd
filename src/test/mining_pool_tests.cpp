@@ -16,6 +16,8 @@
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/transaction.h>
 #include <lotus_v2/address.h>
 #include <lotus_v2/output.h>
 #include <node/context.h>
@@ -41,8 +43,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <future>
 #include <limits>
+#include <map>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -1012,6 +1017,210 @@ BOOST_AUTO_TEST_CASE(shutdown_drains_node_dependent_work) {
         std::runtime_error);
 }
 
+// More workers than a coinbase has outputs: the pool hands out work, its
+// blocks credit everyone and pay those that fit, and the ledger of what is
+// still owed follows the chain and outlives the pool.
+BOOST_AUTO_TEST_CASE(carried_balances_follow_the_chain) {
+    using lotus::v2::node::ApplyPoolSettlement;
+    using lotus::v2::node::PoolJob;
+    using lotus::v2::node::PoolLedger;
+    using lotus::v2::node::PoolWorker;
+    const Config &config = GetConfig();
+    auto pool_ptr = node::GetMiningPool(m_node);
+    auto &pool = *pool_ptr;
+    ChainstateManager &chainman = *m_node.chainman;
+    const fs::path ledger_path = node::PoolLedgerPath(*m_node.args);
+
+    const auto share = [&](const std::string &address, bool block) {
+        PoolJob job;
+        PoolWorker worker;
+        pool.GetMiningJobJSON(config, m_node, address, &job, &worker);
+        const uint64_t nonce =
+            FindShareNonce(job.header_134, worker.nonce_prefix,
+                           worker.share_target, job.network_target, !block);
+        const auto result = pool.SubmitShare(config, m_node, job.job_id,
+                                             address, std::nullopt, nonce);
+        BOOST_REQUIRE(result.accepted);
+        BOOST_REQUIRE_EQUAL(result.block_found, block);
+        return job;
+    };
+    const auto tip = [&] {
+        return WITH_LOCK(cs_main, return chainman.ActiveTip());
+    };
+
+    const size_t workers = 230;
+    std::vector<std::string> addresses;
+    for (size_t i = 0; i < workers; ++i) {
+        CKey key;
+        key.MakeNewKey(true);
+        addresses.push_back(NativeAddress(key));
+        share(addresses.back(), /*block=*/false);
+    }
+    BOOST_CHECK(pool.GetLedger().empty());
+
+    // Two jobs on the same parent are worked out from the same ledger, and
+    // a job by itself changes nothing.
+    PoolJob job, rival;
+    PoolWorker job_worker, rival_worker;
+    pool.GetMiningJobJSON(config, m_node, addresses[0], &job, &job_worker);
+    pool.GetMiningJobJSON(config, m_node, addresses[1], &rival, &rival_worker);
+    BOOST_REQUIRE(job.settlement && rival.settlement);
+    BOOST_CHECK(*job.settlement == *rival.settlement);
+    BOOST_CHECK(pool.GetLedger().empty());
+    BOOST_CHECK(!fs::exists(ledger_path));
+
+    // The coinbase credits every worker, pays as many as fit and is valid.
+    const auto check_coinbase = [&](const PoolJob &j) {
+        size_t credited = 0, paid = 0;
+        Amount credit = Amount::zero(), payment = Amount::zero();
+        for (const auto &item : *j.settlement) {
+            credited += item.credit > Amount::zero();
+            credit += item.credit;
+            if (item.paid > Amount::zero()) {
+                BOOST_REQUIRE_LT(paid, j.coinbase_tx->vout.size());
+                BOOST_CHECK(j.coinbase_tx->vout[paid].vBranches.at(0) == item.payee);
+                BOOST_CHECK(j.coinbase_tx->vout[paid].nValue == item.paid);
+                payment += item.paid;
+                ++paid;
+            }
+        }
+        BOOST_CHECK_EQUAL(credited, workers);
+        BOOST_CHECK(credit == j.worker_reward);
+        BOOST_CHECK(payment == j.worker_reward);
+        BOOST_CHECK(j.worker_reward + j.operator_commission == j.block_reward);
+        BOOST_CHECK_LE(::GetSerializeSize(*j.coinbase_tx),
+                       lotus::v2::MAX_COINBASE_BYTES);
+        BOOST_CHECK_LE(j.coinbase_tx->vout.size(), lotus::v2::MAX_TX_OUTPUTS);
+        // One more worker output would not fit.
+        BOOST_CHECK_GT(::GetSerializeSize(*j.coinbase_tx) + 45,
+                       lotus::v2::MAX_COINBASE_BYTES);
+        return paid;
+    };
+    const size_t outputs = check_coinbase(job);
+    BOOST_CHECK_GE(outputs, 215U);
+    BOOST_CHECK_LT(outputs, workers);
+
+    const auto find_block = [&](const PoolJob &j, const PoolWorker &worker,
+                                const std::string &address) {
+        const uint64_t nonce =
+            FindShareNonce(j.header_134, worker.nonce_prefix,
+                           worker.share_target, j.network_target, false);
+        return pool.SubmitShare(config, m_node, j.job_id, address,
+                                std::nullopt, nonce);
+    };
+
+    // The pool finds the block: the ledger is what the job said.
+    const auto found = find_block(job, job_worker, addresses[0]);
+    BOOST_REQUIRE(found.block_found);
+    const CBlockIndex *first = tip();
+    BOOST_REQUIRE(first->GetBlockHash() == found.block_hash);
+    PoolLedger after_first;
+    ApplyPoolSettlement(after_first, *job.settlement, first->nHeight);
+    BOOST_CHECK(pool.GetLedger() == after_first);
+    BOOST_CHECK(fs::exists(ledger_path));
+    const UniValue info = pool.GetPoolInfoJSON();
+    BOOST_CHECK_EQUAL(info.find_value("ledger_creditors").getInt<uint64_t>(),
+                      workers - outputs);
+    BOOST_CHECK_EQUAL(info.find_value("ledger_paid_ahead").getInt<uint64_t>(),
+                      outputs);
+    Amount owed = Amount::zero(), balance = Amount::zero();
+    for (const auto &[payee, entry] : after_first) {
+        owed += std::max(entry.balance, Amount::zero());
+        balance += entry.balance;
+    }
+    BOOST_CHECK(balance == Amount::zero());
+    BOOST_CHECK(owed > Amount::zero());
+    BOOST_CHECK_EQUAL(info.find_value("ledger_owed_sats").getInt<int64_t>(),
+                      owed / SATOSHI);
+    for (const std::string &address : addresses) {
+        const auto it = after_first.find(AddressRoot(address));
+        BOOST_REQUIRE(it != after_first.end());
+        const UniValue stats = pool.GetWorkerStatsJSON(address);
+        BOOST_CHECK_EQUAL(
+            stats.find_value("owed_sats").getInt<int64_t>() -
+                stats.find_value("paid_ahead_sats").getInt<int64_t>(),
+            it->second.balance / SATOSHI);
+        BOOST_CHECK_EQUAL(stats.find_value("waiting_since_height").getInt<int>(),
+                          it->second.since);
+    }
+
+    // The rival job's block is on a parent that is no longer the tip: it is
+    // not submitted and changes nothing.
+    BOOST_CHECK(!find_block(rival, rival_worker, addresses[1]).block_found);
+    BOOST_CHECK(pool.GetLedger() == after_first);
+
+    // Nor does a block somebody else finds.
+    CreateAndProcessBlock({}, CScript() << OP_TRUE);
+    pool.SyncLedger(chainman);
+    BOOST_CHECK(pool.GetLedger() == after_first);
+
+    // The pool's next block pays the workers the first could not.
+    PoolJob second_job = share(addresses[2], /*block=*/true);
+    const CBlockIndex *second = tip();
+    check_coinbase(second_job);
+    PoolLedger after_second = after_first;
+    ApplyPoolSettlement(after_second, *second_job.settlement, second->nHeight);
+    BOOST_CHECK(pool.GetLedger() == after_second);
+    for (const std::string &address : addresses) {
+        // Over the two blocks every worker was paid, and what it was paid
+        // and is owed is what it was credited: nothing twice, nothing lost.
+        Amount credit = Amount::zero(), paid = Amount::zero();
+        for (const PoolJob *j : {&job, &second_job}) {
+            for (const auto &item : *j->settlement) {
+                if (item.payee == AddressRoot(address)) {
+                    credit += item.credit;
+                    paid += item.paid;
+                }
+            }
+        }
+        BOOST_CHECK(paid > Amount::zero());
+        const auto it = after_second.find(AddressRoot(address));
+        BOOST_CHECK(paid + (it == after_second.end() ? Amount::zero()
+                                                     : it->second.balance) ==
+                    credit);
+    }
+
+    // The second pool block is reorganised out, then the first.
+    BlockValidationState state;
+    BOOST_REQUIRE(chainman.ActiveChainstate().InvalidateBlock(
+        state, const_cast<CBlockIndex *>(second)));
+    pool.SyncLedger(chainman);
+    BOOST_CHECK(pool.GetLedger() == after_first);
+    BOOST_REQUIRE(chainman.ActiveChainstate().InvalidateBlock(
+        state, const_cast<CBlockIndex *>(first)));
+    pool.SyncLedger(chainman);
+    BOOST_CHECK(pool.GetLedger().empty());
+    // A job on the shorter chain is worked out from the ledger of that
+    // chain: it pays what the first block's job paid.
+    PoolJob replay;
+    pool.GetMiningJobJSON(config, m_node, addresses[0], &replay);
+    BOOST_CHECK_EQUAL(check_coinbase(replay), outputs);
+
+    // The chain returns to both blocks.
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().ResetBlockFailureFlags(
+            const_cast<CBlockIndex *>(first));
+    }
+    BOOST_REQUIRE(chainman.ActiveChainstate().ActivateBestChain(state));
+    BOOST_REQUIRE(tip() == second);
+    pool.SyncLedger(chainman);
+    BOOST_CHECK(pool.GetLedger() == after_second);
+
+    // A new pool on the same data directory owes the same, and still
+    // follows the chain below its tip.
+    node::MiningPoolManager restarted;
+    restarted.Configure(*m_node.args, config, ledger_path);
+    BOOST_CHECK(restarted.GetLedger() == after_second);
+    BOOST_REQUIRE(chainman.ActiveChainstate().InvalidateBlock(
+        state, const_cast<CBlockIndex *>(second)));
+    restarted.SyncLedger(chainman);
+    BOOST_CHECK(restarted.GetLedger() == after_first);
+    node::MiningPoolManager again;
+    again.Configure(*m_node.args, config, ledger_path);
+    BOOST_CHECK(again.GetLedger() == after_first);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // The ledger of carried balances: the one rule for what a pool block credits
@@ -1505,6 +1714,210 @@ BOOST_AUTO_TEST_CASE(settlement_never_starves_a_payee_that_stopped) {
         }
     }
     BOOST_CHECK_EQUAL(last_paid.size(), 50U);
+}
+
+BOOST_AUTO_TEST_CASE(ledger_follows_the_pool_blocks_on_the_chain) {
+    // Blocks a and b were found on the same parent, so their settlements
+    // were worked out from the same ledger; c was found on a.
+    const PoolWindow window{{Payee(1), 60}, {Payee(2), 39}, {Payee(3), 1}};
+    PoolLedger scratch;
+    const auto settle_a = PoolBlock(scratch, window, 10'000, 1, 546, 101);
+    const PoolLedger after_a = scratch;
+    const auto settle_c = PoolBlock(scratch, window, 10'000, 1, 546, 102);
+    const PoolLedger after_c = scratch;
+    BOOST_CHECK(after_a != after_c);
+    PoolLedger other;
+    const auto settle_b =
+        PoolBlock(other, {{Payee(2), 1}, {Payee(4), 1}}, 10'000, 1, 546, 101);
+    const PoolLedger after_b = other;
+    const BlockHash a{uint256S("0a")}, b{uint256S("0b")}, c{uint256S("0c")};
+
+    PoolLedgerState state;
+    state.pending = {{a, 101, settle_a, {}}, {b, 101, settle_b, {}}, {c, 102, settle_c, {}}};
+    std::set<BlockHash> chain;
+    int tip = 100;
+    const auto reconcile = [&] {
+        return ReconcilePoolLedger(
+            state, [&](const BlockHash &hash) { return chain.count(hash) > 0; },
+            tip);
+    };
+    const auto applied = [&] {
+        std::vector<BlockHash> hashes;
+        for (const PoolBlockRecord &record : state.applied) {
+            hashes.push_back(record.hash);
+        }
+        return hashes;
+    };
+
+    // A block found that is not on the chain changes nothing.
+    BOOST_CHECK(!reconcile());
+    BOOST_CHECK(state.ledger.empty());
+
+    // a joins the chain, then c.
+    chain = {a};
+    tip = 101;
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(state.ledger == after_a);
+    BOOST_CHECK(applied() == std::vector{a});
+    BOOST_CHECK(!reconcile());
+    chain = {a, c};
+    tip = 102;
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(state.ledger == after_c);
+    BOOST_CHECK(applied() == (std::vector{a, c}));
+
+    // The chain reorganises onto b: c and a are taken back, b is entered.
+    chain = {b};
+    tip = 103;
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(state.ledger == after_b);
+    BOOST_CHECK(applied() == std::vector{b});
+    BOOST_CHECK_EQUAL(state.pending.size(), 2U);
+
+    // And back: the ledger is again what a and c make it.
+    chain = {a, c};
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(state.ledger == after_c);
+
+    // Every pool block leaves the chain: nothing is owed.
+    chain = {};
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(state.ledger.empty());
+    BOOST_CHECK_EQUAL(state.pending.size(), 3U);
+
+    // A lower block that joins after a higher one is entered below it.
+    chain = {c};
+    BOOST_CHECK(reconcile());
+    chain = {a, c};
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(applied() == (std::vector{a, c}));
+    BOOST_CHECK(state.ledger == after_c);
+
+    // A block buried by POOL_LEDGER_REORG_DEPTH blocks is final: its record
+    // goes, and what it did to the ledger stays.
+    tip = 101 + lotus::v2::node::POOL_LEDGER_REORG_DEPTH;
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(applied() == std::vector{c});
+    BOOST_CHECK(state.pending.empty());
+    BOOST_CHECK(state.ledger == after_c);
+    chain = {};
+    BOOST_CHECK(reconcile());
+    BOOST_CHECK(state.ledger == after_a);
+}
+
+BOOST_AUTO_TEST_CASE(ledger_file) {
+    const fs::path path = m_args.GetDataDirBase() / "pool_ledger.dat";
+    const CMessageHeader::MessageMagic magic{{0xde, 0xad, 0xbe, 0xef}};
+
+    // No file is no ledger yet.
+    BOOST_CHECK(!ReadPoolLedger(path, magic));
+
+    PoolLedgerState state;
+    state.ledger = {{Payee(1), {Atoms(123'456'789), 7}},
+                    {Payee(2), {Atoms(-123'456'789), 9}}};
+    PoolLedger scratch = state.ledger;
+    const auto settlement = PoolBlock(scratch, {{Payee(3), 1}}, 5000, 217, 546, 10);
+    state.applied = {{BlockHash{uint256S("aa")}, 9, settlement,
+                      {{Payee(1), true, {Atoms(5), 3}}, {Payee(3), false, {}}}}};
+    state.pending = {{BlockHash{uint256S("bb")}, 10, settlement, {}}};
+    const auto same = [](const PoolLedgerState &x, const PoolLedgerState &y) {
+        const auto records = [](const std::vector<PoolBlockRecord> &v,
+                                const std::vector<PoolBlockRecord> &w) {
+            if (v.size() != w.size()) return false;
+            for (size_t i = 0; i < v.size(); ++i) {
+                if (v[i].hash != w[i].hash || v[i].height != w[i].height ||
+                    v[i].settlement != w[i].settlement ||
+                    v[i].undo.size() != w[i].undo.size()) {
+                    return false;
+                }
+                for (size_t j = 0; j < v[i].undo.size(); ++j) {
+                    const auto &p = v[i].undo[j], &q = w[i].undo[j];
+                    if (p.payee != q.payee || p.existed != q.existed ||
+                        !(p.before == q.before)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        return x.ledger == y.ledger && records(x.applied, y.applied) &&
+               records(x.pending, y.pending);
+    };
+
+    // What is written is what is read, and writing leaves nothing else.
+    BOOST_REQUIRE(WritePoolLedger(path, magic, state));
+    BOOST_CHECK(same(*ReadPoolLedger(path, magic), state));
+    BOOST_REQUIRE(WritePoolLedger(path, magic, PoolLedgerState{}));
+    BOOST_CHECK(same(*ReadPoolLedger(path, magic), PoolLedgerState{}));
+    BOOST_REQUIRE(WritePoolLedger(path, magic, state));
+    size_t files = 0;
+    for (const auto &entry : fs::directory_iterator(path.parent_path())) {
+        files += fs::PathToString(entry.path().filename()).starts_with("pool_ledger");
+    }
+    BOOST_CHECK_EQUAL(files, 1U);
+
+    const auto bytes = [&] {
+        std::ifstream in{path, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>{in}, {}};
+    };
+    const auto put = [&](const std::string &content) {
+        std::ofstream out{path, std::ios::binary | std::ios::trunc};
+        out << content;
+    };
+    const auto refused = [&](const std::string &why) {
+        try {
+            ReadPoolLedger(path, magic);
+        } catch (const std::runtime_error &e) {
+            const std::string message = e.what();
+            return message.find("Cannot use the pool ledger") != std::string::npos &&
+                   message.find(why) != std::string::npos;
+        }
+        return false;
+    };
+    const std::string good = bytes();
+
+    // Another network's file.
+    BOOST_CHECK_EXCEPTION(
+        ReadPoolLedger(path, CMessageHeader::MessageMagic{{1, 2, 3, 4}}),
+        std::runtime_error, [](const std::runtime_error &e) {
+            return std::string{e.what()}.find("another network") != std::string::npos;
+        });
+
+    // Another version of the file, otherwise well formed.
+    {
+        AutoFile file{fsbridge::fopen(path, "wb")};
+        HashedSourceWriter hasher{file};
+        hasher << magic << uint32_t{lotus::v2::node::POOL_LEDGER_FILE_VERSION + 1}
+               << state;
+        file << hasher.GetHash();
+    }
+    BOOST_CHECK(refused("version 2 and this node reads version 1"));
+
+    // Cut short anywhere, emptied, or damaged.
+    for (const size_t keep : {size_t{0}, size_t{3}, size_t{7}, good.size() / 2,
+                              good.size() - 33, good.size() - 1}) {
+        put(good.substr(0, keep));
+        BOOST_CHECK(refused(""));
+    }
+    std::string damaged = good;
+    damaged[good.size() / 2] ^= 1;
+    put(damaged);
+    BOOST_CHECK(refused(""));
+    damaged = good;
+    damaged.back() ^= 1;
+    put(damaged);
+    BOOST_CHECK(refused("checksum"));
+
+    // A pool does not start on a ledger it cannot use, and leaves it be.
+    ArgsManager args;
+    node::MiningPoolManager pool;
+    BOOST_CHECK_EXCEPTION(
+        pool.Configure(args, GetConfig(), path), std::runtime_error,
+        [](const std::runtime_error &e) {
+            return std::string{e.what()}.find("Cannot use the pool ledger") !=
+                   std::string::npos;
+        });
+    BOOST_CHECK(bytes() == damaged);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
