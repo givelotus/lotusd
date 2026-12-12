@@ -37,6 +37,7 @@
 #include <uint256.h>
 #include <univalue.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 #include <util/time.h>
 #include <validation.h>
 
@@ -586,7 +587,7 @@ BOOST_AUTO_TEST_CASE(newsletter_subscriber_worker_credits_and_routing) {
     BOOST_CHECK_EQUAL(
         wstats.find_value("accepted_shares").getInt<uint64_t>(), 2U);
     BOOST_CHECK_GT(wstats.find_value("cumulative_work").get_real(), 0.0);
-    BOOST_CHECK_GT(wstats.find_value("unpaid_weight").getInt<uint64_t>(), 0U);
+    BOOST_CHECK(wstats.find_value("unpaid_weight").get_str() != "0");
     BOOST_CHECK_GT(
         wstats.find_value("newsletter_credits_usd_cents").get_real(), 0.0);
     BOOST_CHECK_EQUAL(
@@ -735,7 +736,7 @@ BOOST_AUTO_TEST_CASE(multi_worker_coinbase_splitting_and_block_discovery) {
     // The block took the work it paid for; the rest is unpaid still.
     BOOST_CHECK_EQUAL(
         pool_info.find_value("unpaid_recipients").getInt<uint64_t>(), 2U);
-    BOOST_CHECK_GT(pool_info.find_value("unpaid_weight").getInt<uint64_t>(), 0U);
+    BOOST_CHECK(pool_info.find_value("unpaid_weight").get_str() != "0");
     BOOST_CHECK_EQUAL(pool_info.find_value("payout_round").getInt<uint64_t>(),
                       1U);
 }
@@ -1105,8 +1106,8 @@ BOOST_AUTO_TEST_CASE(unpaid_shares_follow_the_chain) {
     const UniValue info = pool.GetPoolInfoJSON();
     BOOST_CHECK_EQUAL(info.find_value("unpaid_recipients").getInt<uint64_t>(),
                       workers);
-    BOOST_CHECK_EQUAL(info.find_value("unpaid_weight").getInt<uint64_t>(),
-                      before.weight);
+    BOOST_CHECK_EQUAL(info.find_value("unpaid_weight").get_str(),
+                      util::ToString(before.weight));
 
     // What the statistics say the next block pays each worker.
     std::map<PoolPayee, Amount> expected;
@@ -1117,8 +1118,8 @@ BOOST_AUTO_TEST_CASE(unpaid_shares_follow_the_chain) {
         for (const auto &[round, round_weight] : before.work.at(payee)) {
             weight += round_weight;
         }
-        BOOST_CHECK_EQUAL(stats.find_value("unpaid_weight").getInt<uint64_t>(),
-                          weight);
+        BOOST_CHECK_EQUAL(stats.find_value("unpaid_weight").get_str(),
+                          util::ToString(weight));
         const int64_t atoms =
             stats.find_value("expected_payment_sats").getInt<int64_t>();
         BOOST_CHECK_EQUAL(stats.find_value("paid_next_block").get_bool(),

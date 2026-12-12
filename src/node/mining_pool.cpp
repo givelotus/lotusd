@@ -45,6 +45,7 @@
 #include <tinyformat.h>
 #include <txmempool.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 #include <util/time.h>
 #include <validation.h>
 #include <validationinterface.h>
@@ -1031,7 +1032,9 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
     obj.pushKV("total_rejected_shares", m_total_rejected_shares);
     obj.pushKV("total_work", m_total_work);
     obj.pushKV("unpaid_recipients", uint64_t(m_unpaid.unpaid.work.size()));
-    obj.pushKV("unpaid_weight", m_unpaid.unpaid.weight);
+    // Weights can pass 2^53: a decimal string, for clients that read JSON
+    // numbers as doubles.
+    obj.pushKV("unpaid_weight", util::ToString(m_unpaid.unpaid.weight));
     obj.pushKV("payout_round", uint64_t(m_unpaid.round));
     obj.pushKV("target_spacing_sec", m_target_spacing_sec);
     return obj;
@@ -1057,7 +1060,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
                 weight += round_weight;
             }
         }
-        obj.pushKV("unpaid_weight", weight);
+        obj.pushKV("unpaid_weight", util::ToString(weight));
         if (!m_last_job_terms || !m_fallback_payout) {
             return;
         }

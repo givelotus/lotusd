@@ -2666,7 +2666,8 @@ static RPCHelpMan getpoolinfo() {
         "Returns summary statistics for the built-in mining pool.\n"
         "unpaid_recipients is how many addresses have shares the pool has "
         "not paid, unpaid_weight the weight of those shares (a share's "
-        "difficulty in units of 1/65536) and payout_round how many of the "
+        "difficulty in units of 1/65536), as a decimal string, and "
+        "payout_round how many of the "
         "pool's blocks have paid. See doc/mining-pool.md.\n",
         {},
         RPCResult{RPCResult::Type::ANY, "", "Pool info JSON object"},
@@ -2690,7 +2691,8 @@ static RPCHelpMan getpoolworker() {
         "Returns per-worker statistics and newsletter credits from the "
         "built-in mining pool.\n"
         "unpaid_weight is the weight of the shares of the worker's address "
-        "that the pool has not paid. Once the pool has built a job, "
+        "that the pool has not paid, as a decimal string. Once the pool "
+        "has built a job, "
         "paid_next_block says whether a block found now would pay that "
         "address and expected_payment_sats how much, on the terms of the "
         "last job. See doc/mining-pool.md.\n",
