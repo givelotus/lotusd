@@ -73,7 +73,14 @@ class LaunchFastSyncedPeerTest(BitcoinTestFramework):
         assert self.advertised(joiner) & NODE_NETWORK
         for height in range(1, PIVOT + 1):
             joiner.submitheader(source.getblockheader(source.getblockhash(height), False))
-        joined = joiner.setfastsyncpivot(pivot_hash, roots.raw_payload.hex(), shard_hex)
+        # The pivot's own coinbase coins are not in its coin tree: they
+        # come from the pivot block.
+        joined = joiner.setfastsyncpivot(
+            pivot_hash,
+            roots.raw_payload.hex(),
+            shard_hex,
+            source.getblock(pivot_hash, 0),
+        )
         assert_equal(joined["fast_sync_active"], True)
         for height in range(PIVOT + 1, TIP + 1):
             block = source.getblock(source.getblockhash(height), 0)
