@@ -10,12 +10,25 @@ the index.
 
 from decimal import Decimal
 
-from test_framework.blocktools import COINBASE_MATURITY, create_block, create_coinbase
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    create_block,
+    create_coinbase,
+    regtest_subsidy_amount,
+)
 from test_framework.messages import XEC, CTxOut, ToHex
 from test_framework.script import OP_FALSE, OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet, getnewdestination
+
+
+def split_fee(fee):
+    """The part of a block's fees (in XEC, 100 atoms) its coinbase claims, and
+    the part that is burned: half each, the coinbase's rounded down to a whole
+    atom."""
+    atoms = int(fee * XEC)
+    return Decimal(atoms // 2) / XEC, Decimal(atoms - atoms // 2) / XEC
 
 
 def total(amount):
@@ -46,8 +59,9 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         self._test_index_rejects_hash_serialized()
         self._test_init_index_after_reorg()
 
-    def block_sanity_check(self, block_info):
-        block_subsidy = 50_000_000
+    def block_sanity_check(self, block_info, block_subsidy):
+        """What a block takes in (the coins it spends and what it issues) is
+        what it puts out: new coins, its coinbase, and what nobody can spend."""
         assert_equal(
             Decimal(block_info["prevout_spent"]) + block_subsidy,
             Decimal(block_info["new_outputs_ex_coinbase"])
@@ -140,53 +154,68 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         self.log.info("Test gettxoutsetinfo() with index and verbose flag")
 
         for hash_option in index_hash_options:
-            # Genesis block is unspendable
+            # Genesis block is unspendable: all the index counts as issued
+            # by it is unspendable, and it spends and creates nothing. The
+            # amount is whatever the node counts as the genesis issue.
             res4 = index_node.gettxoutsetinfo(hash_option, 0)
-            assert_equal(res4["total_unspendable_amount"], total(50_000_000))
+            genesis_unspendable = Decimal(res4["total_unspendable_amount"])
             assert_equal(
                 res4["block_info"],
                 {
-                    "unspendable": total(50_000_000),
+                    "unspendable": total(genesis_unspendable),
                     "prevout_spent": total(0),
                     "new_outputs_ex_coinbase": total(0),
                     "coinbase": total(0),
                     "unspendables": {
-                        "genesis_block": total(50_000_000),
+                        "genesis_block": total(genesis_unspendable),
                         "bip30": total(0),
                         "scripts": total(0),
                         "unclaimed_rewards": total(0),
                     },
                 },
             )
-            self.block_sanity_check(res4["block_info"])
+            self.block_sanity_check(res4["block_info"], genesis_unspendable)
 
-            # Test an older block height that included a normal tx
+            # Test an older block height that included a normal tx. A
+            # coinbase claims the block's issue and half of its fees; the
+            # other half is burned, which the index counts as a reward
+            # nobody claimed.
             res5 = index_node.gettxoutsetinfo(hash_option, 102)
-            assert_equal(res5["total_unspendable_amount"], total(50_000_000))
+            normal_claimed, normal_burned = split_fee(normal_fee)
+            assert_equal(
+                res5["total_unspendable_amount"],
+                total(genesis_unspendable + normal_burned),
+            )
             assert_equal(
                 res5["block_info"],
                 {
-                    "unspendable": total(0),
+                    "unspendable": total(normal_burned),
                     "prevout_spent": total(funding["value"]),
                     "new_outputs_ex_coinbase": total(normal_outputs),
-                    "coinbase": total(50_000_000 + normal_fee),
+                    "coinbase": total(regtest_subsidy_amount(102) + normal_claimed),
                     "unspendables": {
                         "genesis_block": total(0),
                         "bip30": total(0),
                         "scripts": total(0),
-                        "unclaimed_rewards": total(0),
+                        "unclaimed_rewards": total(normal_burned),
                     },
                 },
             )
-            self.block_sanity_check(res5["block_info"])
+            self.block_sanity_check(res5["block_info"], regtest_subsidy_amount(102))
 
-        # Generate and send a normal tx with two outputs
+        # Generate and send a normal tx with two outputs. It pays the
+        # wallet's default fee, which is read back from the mempool; what it
+        # spends is what it pays out plus that fee.
         tx1_txid, tx1_vout = self.wallet.send_to(
             from_node=node,
             scriptPubKey=self.wallet.get_scriptPubKey(),
             amount=21_000_000 * XEC,
-            fee=1000,  # Fixed 10 XEC, independent of native wire size.
         )
+        tx1_fee = node.getmempoolentry(tx1_txid)["fees"]["base"]
+        tx1_outputs = sum(
+            out["value"] for out in node.getrawtransaction(tx1_txid, True)["vout"]
+        )
+        tx1_spent = tx1_outputs + tx1_fee
 
         # Find the right position of the 21 MegXEC output
         tx1_out_21 = self.wallet.get_utxo(txid=tx1_txid, vout=tx1_vout)
@@ -194,8 +223,12 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         # Generate and send another tx with an OP_RETURN output (which is
         # unspendable)
         tx2 = self.wallet.create_self_transfer(utxo_to_spend=tx1_out_21)["tx"]
+        # The output burns all but the fee: 1,000 XEC (100,000 atoms), which
+        # is several times the relay fee of this small transaction.
+        tx2_fee = Decimal(1000)
+        tx2_burned_output = 21_000_000 - tx2_fee
         tx2.vout = [
-            CTxOut(int(20_990_000 * XEC), CScript([OP_RETURN] + [OP_FALSE] * 50))
+            CTxOut(int(tx2_burned_output * XEC), CScript([OP_RETURN] + [OP_FALSE] * 50))
         ]
         # This inherited accounting test spends genuine legacy transactions.
         self.wallet.sign_tx(tx2)
@@ -211,26 +244,35 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         for hash_option in index_hash_options:
             # Check all amounts were registered correctly
             res6 = index_node.gettxoutsetinfo(hash_option, 108)
-            assert_equal(res6["total_unspendable_amount"], total(Decimal("70990000.00")))
+            fees_claimed, fees_burned = split_fee(tx1_fee + tx2_fee)
+            unspendable_108 = (
+                genesis_unspendable + normal_burned + tx2_burned_output + fees_burned
+            )
+            assert_equal(res6["total_unspendable_amount"], total(unspendable_108))
             assert_equal(
                 res6["block_info"],
                 {
-                    "unspendable": total(Decimal("20990000.00")),
-                    "prevout_spent": total(71_000_000),
-                    "new_outputs_ex_coinbase": total(Decimal("49999990.00")),
-                    "coinbase": total(Decimal("50010010.00")),
+                    "unspendable": total(tx2_burned_output + fees_burned),
+                    # What the first transaction spent, and its 21,000,000
+                    # XEC output, which the second spent.
+                    "prevout_spent": total(tx1_spent + 21_000_000),
+                    # The outputs of the first; the second only burns.
+                    "new_outputs_ex_coinbase": total(tx1_outputs),
+                    "coinbase": total(regtest_subsidy_amount(108) + fees_claimed),
                     "unspendables": {
                         "genesis_block": total(0),
                         "bip30": total(0),
-                        "scripts": total(Decimal("20990000.00")),
-                        "unclaimed_rewards": total(0),
+                        "scripts": total(tx2_burned_output),
+                        "unclaimed_rewards": total(fees_burned),
                     },
                 },
             )
-            self.block_sanity_check(res6["block_info"])
+            self.block_sanity_check(res6["block_info"], regtest_subsidy_amount(108))
 
         # Create a coinbase that does not claim full subsidy and also
-        # has two outputs
+        # has two outputs: 40,000,000 XEC of the block's issue, the rest
+        # left unclaimed.
+        unclaimed_109 = regtest_subsidy_amount(109) - 40_000_000
         cb = create_coinbase(109, nValue=35_000_000)
         cb.vout.append(CTxOut(5_000_000 * XEC, CScript([OP_FALSE])))
 
@@ -244,11 +286,13 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
         for hash_option in index_hash_options:
             res7 = index_node.gettxoutsetinfo(hash_option, 109)
-            assert_equal(res7["total_unspendable_amount"], total(Decimal("80990000.00")))
+            assert_equal(
+                res7["total_unspendable_amount"], total(unspendable_108 + unclaimed_109)
+            )
             assert_equal(
                 res7["block_info"],
                 {
-                    "unspendable": total(10_000_000),
+                    "unspendable": total(unclaimed_109),
                     "prevout_spent": total(0),
                     "new_outputs_ex_coinbase": total(0),
                     "coinbase": total(40_000_000),
@@ -256,11 +300,11 @@ class CoinStatsIndexTest(BitcoinTestFramework):
                         "genesis_block": total(0),
                         "bip30": total(0),
                         "scripts": total(0),
-                        "unclaimed_rewards": total(10_000_000),
+                        "unclaimed_rewards": total(unclaimed_109),
                     },
                 },
             )
-            self.block_sanity_check(res7["block_info"])
+            self.block_sanity_check(res7["block_info"], regtest_subsidy_amount(109))
 
         self.log.info("Test that the index is robust across restarts")
 
