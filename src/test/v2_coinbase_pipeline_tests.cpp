@@ -595,6 +595,20 @@ BOOST_FIXTURE_TEST_CASE(reverse_peel_checks_the_parents_coinbase_coins,
     BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(
         block.GetHash(), uint64_t(index->nHeight), coins, monetary));
     std::string error;
+    // A pivot state that claims one of the pivot block's own coinbase coins
+    // for its tree is refused.
+    {
+        std::vector<lotus::v2::Coin> with_own = coins;
+        const std::vector<lotus::v2::Coin> own = V2PendingCoinbaseCoins(
+            *block.vtx[0], uint64_t(index->nHeight),
+            uint64_t(index->pprev->GetMedianTimePast()));
+        BOOST_REQUIRE_EQUAL(own.size(), 1U);
+        with_own.push_back(own[0]);
+        BOOST_CHECK(!Active().ActivateVerifiedFastSyncPivot(
+            index, with_own, monetary, error));
+        BOOST_CHECK_EQUAL(error, "Invalid or duplicate pivot coin");
+        BOOST_CHECK(!Active().IsFastSyncActive());
+    }
     BOOST_REQUIRE_MESSAGE(Active().ActivateVerifiedFastSyncPivot(
                               index, coins, monetary, error),
                           error);
@@ -623,13 +637,8 @@ BOOST_FIXTURE_TEST_CASE(reverse_peel_checks_the_parents_coinbase_coins,
         error,
         "UTXO_h coinbase coins of block h-1 do not match its coinbase");
 
-    // A state that claims one of the block's own coinbase coins for its
-    // tree, or a foreign coin as waiting, is not imported at all.
-    std::vector<lotus::v2::Coin> with_own = coins;
-    with_own.push_back(pending[0]);
-    BOOST_CHECK(!ImportV2BlockStateCoinsAndMonetary(
-        block.GetHash(), with_own, monetary, frontier, {}, index->nBits,
-        true));
+    // A state that claims a coin that is not the block's own coinbase coin
+    // as waiting is not imported at all.
     BOOST_CHECK(!ImportV2BlockStateCoinsAndMonetary(
         block.GetHash(), coins, monetary, frontier, {coins.front()},
         index->nBits, true));
