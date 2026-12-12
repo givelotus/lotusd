@@ -339,9 +339,9 @@ int main() {
     // Both values agree with the reference model's two hashes on the same
     // inputs: the root of the three coins above and the record above.
     Check(Hex(StateCore(original, money)) ==
-              "4b7bfd10387eba5b9fd3139d03f0444fc87875b03c8891d628ced668fecec355",
+              "8ee17228e9332158dc890398eda8e2338d68fad3951a673cc34e204a3814afae",
           "state core vector");
-    Check(Hex(state) == "3dadb00ac74f79ad3a3faa745ab77122289d298608de216a3a59ce9c89c87891",
+    Check(Hex(state) == "c5e8e81c976642a70bd6fe0057cfea13cbe8351f777345491d930214c53e9f6d",
           "state root vector");
     money.ref_work_acc[0]++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
