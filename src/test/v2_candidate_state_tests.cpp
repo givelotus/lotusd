@@ -3,6 +3,7 @@
 #include <primitives/v2_outputs.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/utxo_tree_cache.h>
 #include <script/script.h>
 #include <test/util/setup_common.h>
 #include <boost/test/unit_test.hpp>
@@ -16,15 +17,6 @@
 #ifndef WIN32
 #include <sys/stat.h>
 #endif
-
-template <typename Import> bool AttemptStateImport(Import &&import) {
-    if constexpr (std::is_void_v<decltype(import())>) {
-        import();
-        return true;
-    } else {
-        return import();
-    }
-}
 
 BOOST_FIXTURE_TEST_SUITE(v2_candidate_state_tests, BasicTestingSetup)
 BOOST_AUTO_TEST_CASE(key_binds_bytes_ignored_by_old_fingerprint) {
@@ -82,172 +74,264 @@ BOOST_AUTO_TEST_CASE(accepted_zero_root_state_uses_actual_header_hash) {
     block.hashStateRoot.begin()[0] ^= 1;
     BOOST_CHECK_THROW(RecordV2BlockState(block, block.GetHash(), BlockHash{}, 1, 0, true), std::invalid_argument);
 }
-BOOST_AUTO_TEST_CASE(child_of_reloaded_parent_is_persisted_on_eviction) {
-    const auto dir = std::filesystem::temp_directory_path() /
-        ("lotus-reloaded-parent-child-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
-    SetV2StatePersistDir(dir.string());
-    CBlock parent;
-    parent.nBits = 0x207fffff;
-    parent.nHeight = 1;
-    parent.nNonce = 0x5501;
-    // A child's history root commits its parent's, so the parent needs a real
-    // place in a chain: here, directly on a genesis whose state is recorded,
-    // because the parent's history leaf carries the work of the genesis bits.
-    const BlockHash genesis_hash{uint256::ONE};
+namespace {
+std::filesystem::path FreshDir(const char *name) {
+    return std::filesystem::temp_directory_path() /
+           (std::string(name) +
+            std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+}
+
+CTransactionRef CoinbaseAt(uint64_t height) {
+    CMutableTransaction cb;
+    cb.nVersion = 7;
+    cb.vin.resize(1);
+    cb.vin[0].prevout = COutPoint();
+    cb.vin[0].nFlags = 2;
+    // The amount makes each block's coin a different one.
+    cb.vout.push_back(OpTrueOutput(int64_t(100 + height) * SATOSHI));
+    return MakeTransactionRef(std::move(cb));
+}
+
+// A chain of blocks with one coin each, on a genesis whose state is recorded:
+// a block's history leaf carries the work of its parent's bits, so the first
+// block needs the state of the one before it.
+std::vector<CBlock> RecordChain(uint64_t length, uint32_t nonce) {
+    std::vector<CBlock> chain;
+    BlockHash previous{uint256::ONE};
     CBlock genesis;
     genesis.nBits = 0x207fffff;
     genesis.hashStateRoot =
         ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
-    RecordV2BlockState(genesis, genesis_hash, BlockHash(), 0, 0);
-    parent.hashPrevBlock = genesis_hash;
-    parent.hashStateRoot = ComputeV2BlockStateRoot(parent, genesis_hash, 1, 0, false);
-    const auto parent_hash = parent.GetHash();
-    RecordV2BlockState(parent, parent_hash, genesis_hash, 1, 0);
-    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(dir.string());
-    std::shared_ptr<const lotus::v2::SmtNode> loaded;
-    lotus::v2::MonetaryState monetary;
-    BOOST_REQUIRE(GetV2BlockStateSnapshot(parent_hash, loaded, monetary));
-    // Drop this read-back cache entry without deleting its complete file, so
-    // deriving the new child has to load the already-persisted parent itself.
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(dir.string());
-    CBlock child;
-    child.nBits = 0x207fffff;
-    child.nHeight = 2;
-    child.nNonce = 0x5502;
-    child.hashPrevBlock = parent_hash;
-    child.hashStateRoot = ComputeV2BlockStateRoot(child, parent_hash, 2, 0, false);
-    const auto child_hash = child.GetHash();
-    RecordV2BlockState(child, child_hash, parent_hash, 2, 0);
-    // Exceed the existing64-entry disk-backed cache without revisiting child.
-    for (uint64_t i = 0; i < 65; ++i) {
-        CBlock other;
-        other.nBits = 0x207fffff;
-        other.nHeight = 1;
-        other.nNonce = 0x5600 + i;
-        other.hashStateRoot = ComputeV2BlockStateRoot(other, BlockHash{}, 1, 0, false);
-        RecordV2BlockState(other, other.GetHash(), BlockHash{}, 1, 0);
+    RecordV2BlockState(genesis, previous, BlockHash(), 0, 0);
+    for (uint64_t height = 1; height <= length; ++height) {
+        CBlock block;
+        block.nBits = 0x207fffff;
+        block.nHeight = height;
+        block.nNonce = nonce;
+        block.hashPrevBlock = previous;
+        block.vtx.push_back(CoinbaseAt(height));
+        block.hashStateRoot =
+            ComputeV2BlockStateRoot(block, previous, height, 0, false);
+        BOOST_REQUIRE(!block.hashStateRoot.IsNull());
+        RecordV2BlockState(block, block.GetHash(), previous, height, 0);
+        previous = block.GetHash();
+        chain.push_back(block);
     }
-    const auto child_file = dir / (child_hash.GetHex() + ".bin");
-    const bool persisted = std::filesystem::is_regular_file(child_file);
-    BOOST_CHECK_MESSAGE(persisted, "Missing newly derived child file: " << child_file.string());
-    BOOST_CHECK(GetV2BlockStateSnapshot(child_hash, loaded, monetary));
-    if (persisted) {
-        const auto digest = lotus::v2::StateRoot(GetActiveV2ChainId(), 2,
-                                                lotus::v2::SmtRoot(loaded), monetary);
-        uint256 restored;
-        std::copy_n(digest.begin(), 32, restored.begin());
-        BOOST_CHECK(restored == child.hashStateRoot);
-    }
-    SetV2StatePersistDir("");
-    if (persisted) std::filesystem::remove_all(dir);
+    return chain;
 }
-BOOST_AUTO_TEST_CASE(failed_import_is_not_published_and_can_retry) {
-    const auto dir = std::filesystem::temp_directory_path() /
-        ("lotus-import-failure-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
+
+bool StateGivesRoot(const CBlock &block) {
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    if (!GetV2BlockStateSnapshot(block.GetHash(), root, monetary)) {
+        return false;
+    }
+    // Every node of the tree can be read.
+    uint64_t coins = 0;
+    lotus::v2::SmtForEachNode(root, [&](const lotus::v2::SmtNodePtr &node) {
+        coins += node->IsLeaf();
+    });
+    BOOST_CHECK_EQUAL(coins, root ? root->count : 0);
+    const auto digest = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), block.nHeight, lotus::v2::SmtRoot(root), monetary);
+    return std::equal(digest.begin(), digest.end(), block.hashStateRoot.begin());
+}
+
+uint64_t TreeNodes(const BlockHash &block) {
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(block, root, monetary));
+    uint64_t nodes = 0;
+    lotus::v2::SmtForEachNode(root,
+                              [&](const lotus::v2::SmtNodePtr &) { ++nodes; });
+    return nodes;
+}
+} // namespace
+
+// Recording a block's state writes nothing. The nodes it created are counted
+// until a flush stores the tree of one block; then only that block's tree
+// is at hand, read from the store, and a child is derived from it.
+BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
+    ForgetBlockStatesForTest();
+    const auto dir = FreshDir("lotus-flush-states-");
+    OpenBlockStateStore(dir.string());
+    BOOST_CHECK(GetBlockStateStoreInfo(dir.string()).open);
+    BOOST_CHECK(GetBlockStateStoreInfo(dir.string()).flushed_block.IsNull());
+
+    // What each block adds to the count is the memory of the nodes its tree
+    // has and its parent's tree lacks.
+    uint64_t expected_bytes = 0;
+    std::shared_ptr<const lotus::v2::SmtNode> parent_root;
+    const std::vector<CBlock> chain = RecordChain(30, 0x5701);
+    for (const CBlock &block : chain) {
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateSnapshot(block.GetHash(), root, monetary));
+        lotus::v2::SmtDiff(
+            parent_root, root, [](const lotus::v2::Hash &) {},
+            [&](const lotus::v2::SmtNodePtr &node) {
+                expected_bytes += lotus::v2::SmtNodeMemory(*node);
+            });
+        parent_root = root;
+    }
+    BlockStateStoreInfo info = GetBlockStateStoreInfo(dir.string());
+    BOOST_CHECK_EQUAL(info.states, 0U);
+    BOOST_CHECK_EQUAL(info.nodes, 0U);
+    BOOST_CHECK_GT(expected_bytes, 0U);
+    BOOST_CHECK_EQUAL(info.unflushed_bytes, expected_bytes);
+    for (const CBlock &block : chain) {
+        BOOST_CHECK(StateGivesRoot(block));
+    }
+
+    // Flush at block 25: its tree is stored, the records of blocks 21 and
+    // up are kept, and the count starts again.
+    const CBlock &flushed = chain[24];
+    const BlockStateFlushResult result =
+        FlushBlockStates(dir.string(), flushed.GetHash(), 25, 21);
+    info = GetBlockStateStoreInfo(dir.string());
+    BOOST_CHECK(info.flushed_block == flushed.GetHash());
+    BOOST_CHECK_EQUAL(info.flushed_height, 25U);
+    BOOST_CHECK_EQUAL(info.unflushed_bytes, 0U);
+    BOOST_CHECK_EQUAL(info.states, 10U);
+    BOOST_CHECK_EQUAL(result.states_written, 31U);
+    BOOST_CHECK_EQUAL(info.nodes, TreeNodes(flushed.GetHash()));
+    BOOST_CHECK_EQUAL(result.nodes_written, info.nodes);
+    BOOST_CHECK_EQUAL(result.nodes_deleted, 0U);
+    for (const CBlock &block : chain) {
+        // Only the flushed block's tree is at hand; what else a recent
+        // block commits to is on record.
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        BOOST_CHECK_EQUAL(
+            GetV2BlockStateSnapshot(block.GetHash(), root, monetary),
+            block.nHeight == 25);
+        BOOST_CHECK_EQUAL(GetV2CommittedMonetaryState(block.GetHash(),
+                                                      block.nHeight, monetary),
+                          block.nHeight >= 21);
+    }
+    BOOST_CHECK(StateGivesRoot(flushed));
+
+    // After a restart the store alone gives that tree, and the blocks above
+    // are derived from it again.
+    for (int reopened = 0; reopened < 2; ++reopened) {
+        CloseBlockStateStore(dir.string());
+        ForgetBlockStatesForTest();
+        OpenBlockStateStore(dir.string());
+        BOOST_CHECK(StateGivesRoot(flushed));
+        std::shared_ptr<const lotus::v2::SmtNode> stored;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateSnapshot(flushed.GetHash(), stored, monetary));
+        BOOST_CHECK(!stored->IsLoaded());
+    }
+    for (size_t i = 25; i < chain.size(); ++i) {
+        const CBlock &block = chain[i];
+        RecordV2BlockState(block, block.GetHash(), block.hashPrevBlock,
+                           block.nHeight, 0);
+        BOOST_CHECK(StateGivesRoot(block));
+    }
+    BOOST_CHECK_GT(GetBlockStateStoreInfo(dir.string()).unflushed_bytes, 0U);
+
+    // Flush at block 30, then step back to block 28 by undoing blocks: each
+    // block created one coin and removed none.
+    FlushBlockStates(dir.string(), chain[29].GetHash(), 30, 0);
+    BOOST_CHECK_EQUAL(GetBlockStateStoreInfo(dir.string()).nodes,
+                      TreeNodes(chain[29].GetHash()));
+    for (size_t i = 29; i >= 28; --i) {
+        const CBlock &child = chain[i];
+        const CBlock &parent = chain[i - 1];
+        lotus::v2::MonetaryState monetary;
+        lotus::v2::HeaderHistoryFrontier frontier;
+        BOOST_REQUIRE(GetRecordedBlockState(parent.GetHash(), monetary, frontier));
+        lotus::v2::Outpoint created{};
+        std::memcpy(created.tx_id.data(), child.vtx[0]->GetId().begin(), 32);
+        lotus::v2::Hash committed{};
+        std::memcpy(committed.data(), parent.hashStateRoot.begin(), 32);
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState unused;
+        BOOST_REQUIRE(!GetV2BlockStateSnapshot(parent.GetHash(), root, unused));
+        // An undo that does not lead to the tree the parent's header
+        // commits to keeps nothing.
+        BOOST_CHECK(!RecordParentBlockState(child.GetHash(), parent.GetHash(),
+                                            parent.nHeight, {}, {}, monetary,
+                                            frontier, parent.nBits,
+                                            &committed));
+        BOOST_CHECK(!GetV2BlockStateSnapshot(parent.GetHash(), root, unused));
+        BOOST_REQUIRE(RecordParentBlockState(child.GetHash(), parent.GetHash(),
+                                             parent.nHeight, {&created, 1}, {},
+                                             monetary, frontier, parent.nBits,
+                                             &committed));
+        BOOST_CHECK(StateGivesRoot(parent));
+    }
+    {
+        // Without the child's state there is nothing to derive from.
+        lotus::v2::MonetaryState monetary;
+        lotus::v2::HeaderHistoryFrontier frontier;
+        BOOST_CHECK_THROW(
+            RecordParentBlockState(chain[21].GetHash(), chain[20].GetHash(), 21,
+                                   {}, {}, monetary, frontier, 0, nullptr),
+            V2StateCacheError);
+    }
+    // Flushed there, the store holds that block's tree and no node of
+    // another.
+    const BlockStateFlushResult back =
+        FlushBlockStates(dir.string(), chain[27].GetHash(), 28, 0);
+    BOOST_CHECK_GT(back.nodes_deleted, 0U);
+    BOOST_CHECK_EQUAL(GetBlockStateStoreInfo(dir.string()).nodes,
+                      TreeNodes(chain[27].GetHash()));
+    BOOST_CHECK(StateGivesRoot(chain[27]));
+    // A block can still be built on it.
+    CBlock next;
+    next.nBits = 0x207fffff;
+    next.nHeight = 29;
+    next.hashPrevBlock = chain[27].GetHash();
+    next.vtx.push_back(CoinbaseAt(31));
+    BOOST_CHECK(
+        !ComputeV2BlockStateRoot(next, chain[27].GetHash(), 29, 0, false).IsNull());
+
+    CloseBlockStateStore(dir.string());
+    ForgetBlockStatesForTest();
+    std::filesystem::remove_all(dir);
+}
+
+BOOST_AUTO_TEST_CASE(unusable_store_is_an_error_and_nothing_is_published) {
+    ForgetBlockStatesForTest();
+    const auto dir = FreshDir("lotus-import-failure-");
     { std::ofstream obstruction(dir); obstruction << "not a directory"; }
-    SetV2StatePersistDir(dir.string());
+    // A store that cannot be opened is reported; the node does not carry on
+    // without one.
+    BOOST_CHECK_THROW(OpenBlockStateStore(dir.string()), V2StateCacheError);
+    BOOST_CHECK(!GetBlockStateStoreInfo(dir.string()).open);
+    // Nor is a store that is not open written to.
+    BOOST_CHECK_THROW(FlushBlockStates(dir.string(), BlockHash{uint256::ONE}, 1, 0),
+                      V2StateCacheError);
+    std::filesystem::remove(dir);
+    OpenBlockStateStore(dir.string());
+    BOOST_CHECK(GetBlockStateStoreInfo(dir.string()).open);
     const BlockHash hash{uint256::ONE};
-    SetV2BlockCirculatingSupplyForTest(BlockHash{}, 777);
     lotus::v2::MonetaryState monetary;
     std::shared_ptr<const lotus::v2::SmtNode> root;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(BlockHash{}, root, monetary));
-    BOOST_CHECK(!AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true); }));
     BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
-    BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 777);
-    std::filesystem::remove(dir);
-    std::filesystem::create_directory(dir);
-    BOOST_REQUIRE(AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true); }));
-    BOOST_CHECK(std::filesystem::exists(dir / (hash.GetHex() + ".bin")));
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(dir.string());
+    // A block whose state is not in memory cannot be flushed.
+    BOOST_CHECK_THROW(FlushBlockStates(dir.string(), hash, 1, 0),
+                      V2StateCacheError);
+    BOOST_CHECK(GetBlockStateStoreInfo(dir.string()).flushed_block.IsNull());
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true));
+    // An imported state is in memory only until it is flushed.
+    CloseBlockStateStore(dir.string());
+    OpenBlockStateStore(dir.string());
     BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, monetary));
-    SetV2StatePersistDir("");
-    std::filesystem::remove_all(dir);
-}
-BOOST_AUTO_TEST_CASE(state_flush_reports_write_failure_and_retries) {
-    const auto dir = std::filesystem::temp_directory_path() /
-        ("lotus-flush-failure-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
-    { std::ofstream obstruction(dir); obstruction << "not a directory"; }
-    SetV2StatePersistDir(dir.string());
-    const BlockHash hash{uint256::ONE};
-    SetV2BlockCirculatingSupplyForTest(hash, 42);
-    BOOST_CHECK(!AttemptStateImport([] { return FlushV2BlockStatesToDisk(); }));
-    BOOST_CHECK(GetV2BlockCirculatingSupply(hash) == 42);
-    std::filesystem::remove(dir);
-    std::filesystem::create_directory(dir);
-    BOOST_REQUIRE(AttemptStateImport([] { return FlushV2BlockStatesToDisk(); }));
-    BOOST_CHECK(std::filesystem::exists(dir / (hash.GetHex() + ".bin")));
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(dir.string());
-    std::shared_ptr<const lotus::v2::SmtNode> root;
-    lotus::v2::MonetaryState monetary;
+    FlushBlockStates(dir.string(), hash, 1, 0);
+    CloseBlockStateStore(dir.string());
+    ForgetBlockStatesForTest();
+    BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
+    OpenBlockStateStore(dir.string());
     BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, monetary));
-    SetV2StatePersistDir("");
+    CloseBlockStateStore(dir.string());
+    ForgetBlockStatesForTest();
     std::filesystem::remove_all(dir);
 }
-BOOST_AUTO_TEST_CASE(repeated_failed_eviction_keeps_cache_bounded_and_supply_atomic) {
-    const auto path = std::filesystem::temp_directory_path() /
-        ("lotus-eviction-failure-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
-    { std::ofstream obstruction(path); obstruction << "not a directory"; }
-    SetV2StatePersistDir(path.string());
-    auto hash = [](unsigned n) { uint256 value; value.begin()[0] = n; value.begin()[1] = n >> 8; return BlockHash{value}; };
-    for (unsigned n = 1; n <= 64; ++n) SetV2BlockCirculatingSupplyForTest(hash(n), n);
-    for (unsigned n = 65; n <= 164; ++n) {
-        BOOST_CHECK_THROW(SetV2BlockCirculatingSupplyForTest(hash(n), n), std::runtime_error);
-        BOOST_CHECK(GetV2BlockCirculatingSupply(BlockHash{}) == 64);
-        std::shared_ptr<const lotus::v2::SmtNode> root;
-        lotus::v2::MonetaryState monetary;
-        BOOST_CHECK(!GetV2BlockStateSnapshot(hash(n), root, monetary));
-    }
-    for (unsigned n = 1; n <= 64; ++n)
-        BOOST_CHECK(GetV2BlockCirculatingSupply(hash(n)) == n);
-    // Retrying after restoring writable storage can evict/persist the old entry.
-    std::filesystem::remove(path);
-    std::filesystem::create_directory(path);
-    BOOST_CHECK_NO_THROW(SetV2BlockCirculatingSupplyForTest(hash(65), 65));
-    BOOST_CHECK(std::filesystem::exists(path / (hash(1).GetHex() + ".bin")));
-    SetV2StatePersistDir("");
-    std::filesystem::remove_all(path);
-}
-#ifndef WIN32
-BOOST_AUTO_TEST_CASE(snapshot_disk_read_does_not_hold_cache_mutex) {
-    const auto dir = std::filesystem::temp_directory_path() /
-        ("lotus-candidate-io-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
-    std::filesystem::create_directory(dir);
-    const BlockHash hash{uint256::ONE};
-    const auto path = dir / (hash.GetHex() + ".bin");
-    BOOST_REQUIRE_EQUAL(mkfifo(path.c_str(), 0600), 0);
-    SetV2StatePersistDir(dir.string());
-    auto disk_read = std::async(std::launch::async, [&] {
-        std::shared_ptr<const lotus::v2::SmtNode> root;
-        lotus::v2::MonetaryState monetary;
-        return GetV2BlockStateSnapshot(hash, root, monetary);
-    });
-    // FIFO open handshakes with the reader, which then blocks for bytes.
-    std::ofstream release(path, std::ios::binary);
-    auto cache_read = std::async(std::launch::async, [] {
-        return GetV2BlockCirculatingSupply(BlockHash{});
-    });
-    const bool cache_available = cache_read.wait_for(std::chrono::milliseconds(100)) ==
-        std::future_status::ready;
-    // Release the blocked reader in both versions, so a failed assertion does
-    // not leave a thread/fifo behind or turn a causal failure into a timeout.
-    release.close();
-    BOOST_CHECK(!disk_read.get());
-    cache_read.get();
-    BOOST_CHECK(cache_available);
-    SetV2StatePersistDir("");
-    std::filesystem::remove_all(dir);
-}
-#endif
 // The value total of the UTXO tree counts native atoms only and does not wrap
 // at 2^64: five coins of 2^62 atoms sum to 5 * 2^62, a token coin of 2^63
 // units adds nothing, and erasing coins subtracts exactly.
