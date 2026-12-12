@@ -30,10 +30,10 @@
 #include <optional>
 #include <mutex>
 #include <set>
-#include <thread>
 #include <tinyformat.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <util/parallel_range.h>
 
 namespace {
 // Startup-selected process domain, immutable while node worker threads run.
@@ -1212,30 +1212,12 @@ size_t AddTransactionsToOverlayBatch(
         }
     };
 
+    // A coin read from the tree may meet a damaged store. The executor hands
+    // the error of any worker back here, so it reaches the caller like any
+    // other read failure of the store.
     if (txs.size() >= 64) {
-        const unsigned hw = std::thread::hardware_concurrency();
-        const size_t num_workers = std::min<size_t>(
-            std::max<unsigned>(1, hw == 0 ? 4 : hw),
-            (txs.size() + 31) / 32);
-        if (num_workers <= 1) {
-            extract_range(0, txs.size());
-        } else {
-            const size_t chunk = (txs.size() + num_workers - 1) / num_workers;
-            std::vector<std::thread> workers;
-            workers.reserve(num_workers - 1);
-            for (size_t w = 1; w < num_workers; ++w) {
-                const size_t begin = w * chunk;
-                if (begin >= txs.size()) {
-                    break;
-                }
-                const size_t end = std::min(txs.size(), begin + chunk);
-                workers.emplace_back(extract_range, begin, end);
-            }
-            extract_range(0, std::min(txs.size(), chunk));
-            for (auto &t : workers) {
-                t.join();
-            }
-        }
+        util::GetParallelRangeExecutor().Run(txs.size(), /*grain=*/32,
+                                             extract_range);
     } else {
         extract_range(0, txs.size());
     }
