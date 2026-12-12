@@ -2,7 +2,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 
 from test_framework.descriptors import descsum_create
 from test_framework.fees import legacy_cost, relay_fee
@@ -15,6 +15,7 @@ from test_framework.util import (
     assert_greater_than_or_equal,
     assert_raises_rpc_error,
     find_vout_for_address,
+    matured_coinbase_value,
 )
 
 
@@ -103,8 +104,11 @@ class RawTransactionsTest(BitcoinTestFramework):
         """Ensure setting changePosition in fundraw with an exact match is
         handled properly."""
         self.log.info("Test fundrawtxn changePosition option")
+        # The only coin of node 2 is the block it mined; asking for all of
+        # it with the fee taken from the output matches it exactly.
+        [coin] = self.nodes[2].listunspent()
         rawmatch = self.nodes[2].createrawtransaction(
-            [], {self.nodes[2].getnewaddress(): 50000000}
+            [], {self.nodes[2].getnewaddress(): coin["amount"]}
         )
         rawmatch = self.nodes[2].fundrawtransaction(
             rawmatch, changePosition=1, subtractFeeFromOutputs=[0]
@@ -214,7 +218,9 @@ class RawTransactionsTest(BitcoinTestFramework):
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
         outputs = {
             self.nodes[0].getnewaddress(): (
-                Decimal(5000000) - self.test_no_change_fee - self.fee_tolerance
+                Decimal(5000000)
+                - self.test_no_change_fee
+                - self.fee_tolerance.quantize(Decimal("0.01"), rounding=ROUND_UP)
             )
         }
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
@@ -628,7 +634,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.nodes[1].getnewaddress()
         self.nodes[1].getrawchangeaddress()
         inputs = []
-        outputs = {self.nodes[0].getnewaddress(): 1099997.00}
+        outputs = {self.nodes[0].getnewaddress(): 1099872.00}
         rawtx = self.nodes[1].createrawtransaction(inputs, outputs)
         # fund a transaction that does not require a new key for the change
         # output
@@ -674,7 +680,11 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.generate(self.nodes[1], 1)
 
         # Make sure funds are received at node1.
-        assert_equal(oldBalance + Decimal("51100000.00"), self.nodes[0].getbalance())
+        # The block that node 1 mined matured one more coinbase of node 0.
+        assert_equal(
+            oldBalance + Decimal("1100000.00") + matured_coinbase_value(self.nodes[0]),
+            self.nodes[0].getbalance(),
+        )
 
     def test_many_inputs_fee(self):
         """Multiple (~19) inputs tx test | Compare fee."""
@@ -735,9 +745,11 @@ class RawTransactionsTest(BitcoinTestFramework):
         fundedAndSignedTx = self.nodes[1].signrawtransactionwithwallet(fundedTx["hex"])
         self.nodes[1].sendrawtransaction(fundedAndSignedTx["hex"])
         self.generate(self.nodes[1], 1)
+        # 190,000 plus the coinbase that the new block matured.
         assert_equal(
-            oldBalance + Decimal("50190000.00"), self.nodes[0].getbalance()
-        )  # 0.19+block reward
+            oldBalance + Decimal("190000.00") + matured_coinbase_value(self.nodes[0]),
+            self.nodes[0].getbalance(),
+        )
 
     def test_op_return(self):
         self.log.info("Test fundrawtxn with OP_RETURN and no vin")
@@ -974,9 +986,9 @@ class RawTransactionsTest(BitcoinTestFramework):
         assert_equal(share[2], share[3])
 
         # Output 0 takes at least as much share of the fee, and no more than 2
-        # satoshis more, than outputs 2 and 3.
+        # atoms (0.02 in the display unit) more, than outputs 2 and 3.
         assert_greater_than_or_equal(share[0], share[2])
-        assert_greater_than_or_equal(share[2] + Decimal("2e-8"), share[0])
+        assert_greater_than_or_equal(share[2] + Decimal("0.02"), share[0])
 
         # The fee is the same in both transactions.
         assert_equal(result[0]["fee"], result[1]["fee"])
