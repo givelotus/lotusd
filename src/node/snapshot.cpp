@@ -80,7 +80,6 @@ std::optional<int> ComputePruneHeight(const BlockManager &blockman,
     return first_unpruned->pprev->nHeight;
 }
 
-
 std::shared_ptr<ChainAndMempoolSnapshot>
 CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     auto next = std::allocate_shared<ChainAndMempoolSnapshot>(
