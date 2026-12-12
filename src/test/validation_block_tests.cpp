@@ -12,6 +12,7 @@
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <node/miner.h>
+#include <node/snapshot.h>
 #include <primitives/v2_outputs.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <pow/pow.h>
@@ -385,13 +386,14 @@ BOOST_AUTO_TEST_CASE(avalanche_finalization_bad_state) {
     Chainstate &activeChainstate = chainman.ActiveChainstate();
     // Set the tip to pindex because AvalancheFinalizeBlock checks it is in the
     // active chain.
-    activeChainstate.m_chain.SetTip(*Assert(pindex));
     {
         LOCK(::cs_main);
+        activeChainstate.m_chain.SetTip(*Assert(pindex));
         BOOST_CHECK(
             activeChainstate.AvalancheFinalizeBlock(pindex, *avalanche));
+        activeChainstate.m_chain.SetTip(*Assert(pindex->pprev));
+        node::PublishChainTipSnapshot(chainman, m_node.mempool.get());
     }
-    activeChainstate.m_chain.SetTip(*Assert(pindex->pprev));
 
     // Process the block. It should be found invalid and finalization reverted.
     bool processed = chainman.ProcessNewBlock(pblock, true, true, &newBlock,
@@ -404,6 +406,12 @@ BOOST_AUTO_TEST_CASE(avalanche_finalization_bad_state) {
     }
     BOOST_CHECK(!activeChainstate.IsBlockAvalancheFinalized(pindex));
     BOOST_CHECK(activeChainstate.IsBlockAvalancheFinalized(pindex->pprev));
+    const auto snapshot = m_node.snapshot_publisher->Load();
+    BOOST_REQUIRE(snapshot);
+    BOOST_CHECK_EQUAL(snapshot->best_block_hash, pindex->pprev->GetBlockHash());
+    BOOST_REQUIRE(snapshot->avalanche_finalized_height);
+    BOOST_CHECK_EQUAL(*snapshot->avalanche_finalized_height,
+                      uint64_t(pindex->pprev->nHeight));
 
     m_node.validation_signals->SyncWithValidationInterfaceQueue();
 }
