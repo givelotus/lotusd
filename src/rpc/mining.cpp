@@ -1167,16 +1167,17 @@ static RPCHelpMan getblocktemplate() {
                      "The height of the next block"},
                     {RPCResult::Type::OBJ,
                      "rtt",
-                     "The real-time target parameters. Only present after the "
-                     "Nov. 15, 2024 upgrade activated and if -enablertt is set",
+                     "The real-time target parameters. Only present if "
+                     "-enablertt is set (the default)",
                      {
                          {RPCResult::Type::ARR,
                           "prevheadertime",
-                          "The time the preview block headers were received, "
+                          "The time the previous block headers were received, "
                           "expressed in " +
                               UNIX_EPOCH_TIME +
-                              ". Contains 4 values for headers at height N-2, "
-                              "N-5, N-11 and N-17.",
+                              ". Contains 5 values, for the headers at height "
+                              "N-1, N-2, N-5, N-11 and N-17, where N is the "
+                              "height of the block being built.",
                           {
                               {RPCResult::Type::NUM_TIME, "prevheadertime",
                                "The time the block header was received, "
