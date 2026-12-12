@@ -681,7 +681,7 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
     CTransactionRef parent_tx = MakeTransactionRef(parent_mtx);
 
     CMutableTransaction child_mtx =
-        make_v7_tx(COutPoint(parent_tx->GetId(), 0), cb_val - 6000 * SATOSHI);
+        make_v7_tx(COutPoint(parent_tx->GetId(), 0), cb_val - 60'000 * SATOSHI);
     CTransactionRef child_tx = MakeTransactionRef(child_mtx);
 
     // Also create an invalid transaction spending a nonexistent outpoint.
