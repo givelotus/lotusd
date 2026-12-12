@@ -256,7 +256,7 @@ GetDefaultTreasuryTemplate(const Consensus::Params &params) {
 TreasuryContenderId
 TreasuryContenderId::ComputeId(const BlockHash &prevblockhash,
                                const std::vector<CTxOut> &outputs) {
-    static constexpr const char *kDomainTag = "lotus.v2.ava.treasury_contender";
+    static constexpr const char *kDomainTag = "lotus.ava.treasury_contender";
     uint8_t key[BLAKE3_KEY_LEN]{};
     std::memcpy(key, kDomainTag,
                 std::min(std::strlen(kDomainTag), size_t(BLAKE3_KEY_LEN)));

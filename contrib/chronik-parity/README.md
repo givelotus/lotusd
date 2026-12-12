@@ -270,11 +270,11 @@ line by line.
     responses of that route.
 - **V2 subscriptions.** On the V2 tier the record also lists the branch roots
   and asset IDs of the native output frames; each gets a strict WS session
-  (`v2-branch`, one `taproot` alias, `v2-asset`), plus a `v2-all` set
+  (`branch`, one `taproot` alias, `asset`), plus a `v2-all` set
   session, entries in the mixed session and payload-size error cases.
-- **V2 dumps.** Use `chronik-native-lotus-v2-dump`, which also dumps the six
+- **V2 dumps.** Use `chronik-native-lotus-dump`, which also dumps the six
   V2 group tables of the legacy env and, when present, the V2 service's
-  `v2_index` env (`v2_index:<table>` lines with raw subdatabase keys and
+  `branch_index` env (`branch_index:<table>` lines with raw subdatabase keys and
   values). The index has no transaction files of its own: its records hold
   block-file positions and read transactions through the node.
 - **V2 service routes.** V2 records set `"v2": true`; the corpus then adds

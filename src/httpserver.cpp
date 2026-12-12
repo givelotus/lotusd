@@ -1416,7 +1416,7 @@ AcceptP2PWebSocket(Stream &stream, beast::flat_buffer &buffer,
         std::string_view::npos};
     auto [selected, compression] =
         p2pws::NegotiateP2PCompression(offered_protocols, deflate_offered);
-    // Lotus v2 peers speak only p2p-v2.
+    // Lotus v2 peers speak only p2p-lotus.
     if (compression != P2PWebSocketCompression::P2P_V2) {
         BeastResponse res{
             MakeSimpleResponse(HTTP_BAD_REQUEST, req.version(),
@@ -1432,7 +1432,7 @@ AcceptP2PWebSocket(Stream &stream, beast::flat_buffer &buffer,
         compression = P2PWebSocketCompression::NONE;
     }
 #endif
-    // (The socketpair bridge carries v1 framing: never used for p2p-v2.)
+    // (The socketpair bridge carries v1 framing: never used for p2p-lotus.)
     const bool use_bridge{false};
 
     beast::get_lowest_layer(stream).expires_never();

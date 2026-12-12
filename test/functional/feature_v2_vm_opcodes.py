@@ -12,7 +12,7 @@ rejected transitions, unauthorized state, legacy EMITLOG; checks that
 ENFORCEOUTPUT claims are assigned by maximum flow (a transaction a
 first-match rule would reject is accepted, an infeasible one rejected);
 exercises
-getv2vmprofile, testv2transaction and simulatev2transaction (which builds the
+getvmprofile, testvmtransaction and simulatevmtransaction (which builds the
 continuation from a zero-output draft); and checks that a reorg restores the
 spent state root and its continuation.
 """
@@ -64,7 +64,7 @@ def statehash(items: list) -> bytes:
     payload = ser_compact_size(len(items))
     for item in items:
         payload += ser_compact_size(len(item)) + item
-    return lotus_v2_tagged_hash("Lotus/v2/contractstate", payload)
+    return lotus_v2_tagged_hash("Lotus/contractstate", payload)
 
 
 def template(
@@ -298,8 +298,8 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         self.test_simulation_and_reorg(vault)
 
     def test_profile(self):
-        self.log.info("getv2vmprofile reports the allocation and costs")
-        profile = self.node.getv2vmprofile()
+        self.log.info("getvmprofile reports the allocation and costs")
+        profile = self.node.getvmprofile()
         classes = {e["byte"]: e["class"] for e in profile["opcodes"]}
         assert_equal(len(classes), 256)
         assert_equal(classes["eb"], "assigned")
@@ -352,7 +352,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
             [spend_input(fund_txid, 0, CREATOR, args)],
             [output(vault_value, VAULT_ROOT, state0)],
         )
-        result = self.node.testv2transaction(create)
+        result = self.node.testvmtransaction(create)
         assert_equal(result["valid"], True)
         effects = result["invocations"][0]["effects"]
         # A claim records its amount and every output its template matches.
@@ -383,7 +383,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         self.log.info("Spend the vault into its continuation")
         txid, value, n = vault
         tx = self.continuation(vault)
-        result = self.node.testv2transaction(tx)
+        result = self.node.testvmtransaction(tx)
         assert_equal(result["valid"], True)
         assert result["invocations"][0]["accounting_cost"] > 0
         next_txid = self.node.sendrawtransaction(tx)
@@ -400,7 +400,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         wrong_proof = self.continuation(
             vault, n_args=vault[2] + 1, state=statehash([num(vault[2] + 2)])
         )
-        result = self.node.testv2transaction(wrong_proof)
+        result = self.node.testvmtransaction(wrong_proof)
         assert_equal(result["valid"], False)
         assert_equal(result["invocations"][0]["error"], "STATEVERIFY mismatch")
         assert_raises_rpc_error(-26, None, self.node.sendrawtransaction, wrong_proof)
@@ -409,7 +409,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
             self.continuation(vault, state=statehash([num(99)])),
             self.continuation(vault, value=vault[1] - FEE - 1),
         ):
-            result = self.node.testv2transaction(bad)
+            result = self.node.testvmtransaction(bad)
             assert_equal(
                 result["invocations"][0]["error"], "ENFORCEOUTPUT no matching output"
             )
@@ -421,7 +421,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
             [spend_input(txid, vout, OP_TRUE)],
             [output(value - FEE, VAULT_ROOT, statehash([num(7)]))],
         )
-        result = self.node.testv2transaction(forged)
+        result = self.node.testvmtransaction(forged)
         assert_equal(result["invocations"][0]["status"], "success")
         assert_equal(result["post_check"]["ok"], False)
         assert_equal(result["post_check"]["error"], "state-output-unauthorized")
@@ -442,10 +442,10 @@ class V2VmOpcodesTest(BitcoinTestFramework):
             [spend_input(emit_txid, 0, emit_script)],
             [output(value - 2 * FEE, lotus_v2_branch_leaf(OP_TRUE))],
         )
-        result = self.node.testv2transaction(emit)
+        result = self.node.testvmtransaction(emit)
         assert_equal(result["invocations"][0]["error"], "EMITLOG is invalid on-chain")
         assert_raises_rpc_error(-26, None, self.node.sendrawtransaction, emit)
-        sim = self.node.simulatev2transaction(emit)
+        sim = self.node.simulatevmtransaction(emit)
         assert_equal(sim["invocations"][0]["status"], "success")
         assert_equal(sim["events"][0]["topic"], b"topic".hex())
 
@@ -496,7 +496,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
             )
 
         # o1 has room for B: feasible.
-        result = self.node.testv2transaction(spend(30_000))
+        result = self.node.testvmtransaction(spend(30_000))
         assert_equal(result["valid"], True)
         claims = [inv["effects"]["claims"] for inv in result["invocations"]]
         assert_equal(
@@ -509,7 +509,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         assigned = [o["claimed"] for o in result["post_check"]["outputs"]]
         assert_equal(assigned, [20_000, 20_000, 0])
         # o1 too small for B: no assignment exists.
-        result = self.node.testv2transaction(spend(19_999))
+        result = self.node.testvmtransaction(spend(19_999))
         assert_equal(result["valid"], False)
         assert_equal(result["post_check"]["error"], "output-overclaimed")
         assert_raises_rpc_error(
@@ -523,7 +523,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         self.log.info("Simulate the continuation from a zero-output draft")
         txid, value, n = vault
         draft = v7([spend_input(txid, 0, VAULT, [num(n)])], [])
-        sim = self.node.simulatev2transaction(draft)
+        sim = self.node.simulatevmtransaction(draft)
         assert_equal(sim["invocations"][0]["status"], "success")
         assert_equal(sim["provisional"], True)
         assert_equal(len(sim["drafts"]), 1)
@@ -532,7 +532,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         assert_equal(sim["post_check"]["ok"], True)
         assert_equal(sim["hex"], self.continuation(vault))
         # The completed draft is a valid transaction.
-        assert_equal(self.node.testv2transaction(sim["hex"])["valid"], True)
+        assert_equal(self.node.testvmtransaction(sim["hex"])["valid"], True)
         next_txid = self.node.sendrawtransaction(sim["hex"])
         [block] = self.mine()
         state_next = statehash([num(n + 1)]).hex()
@@ -550,15 +550,15 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         assert_equal(self.node.gettxout(txid, 0), None)
         assert_equal(self.node.gettxout(next_txid, 0)["stateRoot"], state_next)
 
-        self.log.info("simulatev2transaction can be disabled")
-        self.restart_node(0, self.extra_args[0] + ["-v2simulationrpc=0"])
+        self.log.info("simulatevmtransaction can be disabled")
+        self.restart_node(0, self.extra_args[0] + ["-vmsimulationrpc=0"])
         assert_raises_rpc_error(
             -1,
-            "simulatev2transaction is disabled",
-            self.node.simulatev2transaction,
+            "simulatevmtransaction is disabled",
+            self.node.simulatevmtransaction,
             draft,
         )
-        assert_equal(self.node.getv2vmprofile()["simulation_rpc"], False)
+        assert_equal(self.node.getvmprofile()["simulation_rpc"], False)
 
 
 if __name__ == "__main__":

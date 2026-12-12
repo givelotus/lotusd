@@ -273,7 +273,7 @@ def build_signed_p2pkh_tx(
     out_txout = make_v2_txout(out_value_sats, branch_leaf)
     tx.vout = [out_txout]
 
-    # Compute V2 mode=1 (65-byte) SigningDigest (Lotus/v2/sighash)
+    # Compute V2 mode=1 (65-byte) SigningDigest (Lotus/sighash)
     coin_wire = _lotus_v2_encode_output(
         (0, in_value_sats, b"\x00" * 32, [branch_leaf], [[0]])
     )
@@ -287,10 +287,10 @@ def build_signed_p2pkh_tx(
         + b"\x00"
     )
     own_input_hash = lotus_v2_tagged_hash(
-        "Lotus/v2/owninput", input_core + ser_compact_size(len(coin_wire)) + coin_wire
+        "Lotus/owninput", input_core + ser_compact_size(len(coin_wire)) + coin_wire
     )
     out_root = lotus_v2_tagged_hash(
-        "Lotus/v2/output", ser_compact_size(len(out_wire)) + out_wire
+        "Lotus/output", ser_compact_size(len(out_wire)) + out_wire
     )
     selector = (
         b"\x01" + (0).to_bytes(4, "little") + (0).to_bytes(4, "little") + branch_leaf
@@ -304,7 +304,7 @@ def build_signed_p2pkh_tx(
         + out_root
         + selector
     )
-    sighash_msg = lotus_v2_tagged_hash("Lotus/v2/sighash", preimage)
+    sighash_msg = lotus_v2_tagged_hash("Lotus/sighash", preimage)
 
     k, rx = signer["nonces"][nonce_idx % len(signer["nonces"])]
     e = (
@@ -425,9 +425,9 @@ def main():
         assert (
             not legacy_check["allowed"]
             and legacy_check["results"][0].get("reject-reason")
-            == "bad-txns-legacy-spends-v2-coin"
+            == "bad-txns-legacy-spends-native-coin"
         ), (
-            f"Expected the legacy spend of a V2 coin to be rejected with bad-txns-legacy-spends-v2-coin, got {legacy_check}"
+            f"Expected the legacy spend of a V2 coin to be rejected with bad-txns-legacy-spends-native-coin, got {legacy_check}"
         )
         print(
             "[*] Verified pure version=7 coinbases (07000000 prefix) and that a legacy transaction cannot spend a V2 coin."

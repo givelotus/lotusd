@@ -268,7 +268,7 @@ BOOST_AUTO_TEST_CASE(client_certificate_reload) {
 
 BOOST_AUTO_TEST_CASE(legacy_dictionary_token_keeps_v1_bytes) {
     // An independently primed V1 peer must remain decodable under the legacy
-    // p2p-zstd-v1 token even though native p2p-v2 now defaults to dictionary 2.
+    // p2p-zstd-v1 token even though native p2p-lotus now defaults to dictionary 2.
     const std::vector<uint8_t> payload{
         P2P_ZSTD_DICT_V1 + sizeof(P2P_ZSTD_DICT_V1) - 512,
         P2P_ZSTD_DICT_V1 + sizeof(P2P_ZSTD_DICT_V1)};
@@ -377,7 +377,7 @@ BOOST_AUTO_TEST_CASE(p2p_v2_compression_flag) {
     expected.insert(expected.end(), large.begin(), large.end());
     BOOST_CHECK(plain == expected);
 
-    // RSV1 is refused outside p2p-v2, and on a continuation frame.
+    // RSV1 is refused outside p2p-lotus, and on a continuation frame.
     Codec v1{Codec::Role::CLIENT, C::ZSTD_DICT};
     std::vector<uint8_t> bad{uint8_t(0x80 | 0x40 | 0x2), 1, 0};
     plain.clear();

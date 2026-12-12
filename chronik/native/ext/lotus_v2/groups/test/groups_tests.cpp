@@ -201,13 +201,13 @@ BOOST_AUTO_TEST_CASE(test_v2_three_branch_and_asset_indexing) {
     BOOST_CHECK_EQUAL(hub.WsScriptTypes().size(), 3u);
     BOOST_REQUIRE(hub.FindWsScriptType("taproot", 32));
     BOOST_CHECK_EQUAL(hub.FindWsScriptType("taproot", 32)->group,
-                      hub.FindWsScriptType("v2-branch", 32)->group);
-    BOOST_CHECK(!hub.FindWsScriptType("v2-asset", 33));
+                      hub.FindWsScriptType("branch", 32)->group);
+    BOOST_CHECK(!hub.FindWsScriptType("asset", 33));
     auto rx_branch =
-        hub.Write()->SubsExt(hub.FindWsScriptType("v2-branch", 32)->group)
+        hub.Write()->SubsExt(hub.FindWsScriptType("branch", 32)->group)
             .SubscribeToMember(B(kData));
     auto rx_asset =
-        hub.Write()->SubsExt(hub.FindWsScriptType("v2-asset", 32)->group)
+        hub.Write()->SubsExt(hub.FindWsScriptType("asset", 32)->group)
             .SubscribeToMember(B(kAsset));
     ix->OnTxAddedToMempool(std::make_shared<const Tx>(tx1), 1234);
     BOOST_CHECK_EQUAL(rx_branch.Len(), 1u);

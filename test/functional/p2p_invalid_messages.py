@@ -63,7 +63,7 @@ class InvalidMessagesTest(BitcoinTestFramework):
     def run_test(self):
         if p2p.P2P_TRANSPORT == "tcp":
             # The v1 header's framing (split headers, magic, checksum, size,
-            # type bytes). Lotus v2's p2p-v2 framing has none of these; its
+            # type bytes). Lotus v2's p2p-lotus framing has none of these; its
             # parsing is covered by net_tests/p2p_v2_transport.
             self.test_buffer()
             self.test_magic_bytes()

@@ -50,6 +50,8 @@ class LoadblockTest(BitcoinTestFramework):
             cfg.write(f"output_file={bootstrap_file}\n")
             cfg.write("max_height=100\n")
             cfg.write("netmagic=8d99bfcc\n")
+            chain_id = self.nodes[0].getchainconfig()["chain"]["chainid"]
+            cfg.write(f"chainid={chain_id}\n")
             cfg.write(f"input={blocks_dir}\n")
             cfg.write(f"genesis={genesis_block}\n")
             cfg.write(f"hashlist={hash_list.name}\n")

@@ -16,7 +16,7 @@ This is useful to:
 
 Raw P2P ("raw" means plain P2P, the ordinary non-WebSocket protocol) is
 unchanged in the shared eCash engine, and the two can be used together or separately.
-Lotus v2 uses only WebSocket; its differences are listed below.
+Lotus uses only WebSocket; its differences are listed below.
 
 ## Listening: which transports, on which port
 
@@ -111,9 +111,9 @@ PROXY v2 header. Headers from untrusted addresses are never believed.
 Behind a layer-4 balancer sending PROXY v2, only its TLV counts, since the
 HTTP then comes from the client itself.
 
-### Lotus v2: WebSocket only
+### Lotus: WebSocket only
 
-Lotus v2 nodes have no raw TCP P2P. The P2P port (`-port`, `-bind`,
+Lotus nodes have no raw TCP P2P. The P2P port (`-port`, `-bind`,
 `-whitebind`, onion binds) is an HTTP/WebSocket listener with TLS detected per
 connection, serving `/p2p/ws` (and the other public endpoints) to anyone:
 
@@ -131,7 +131,7 @@ connection, serving `/p2p/ws` (and the other public endpoints) to anyone:
   WebSocket peers; peers on `ws://` (onion, private addresses) present no
   certificate and are dropped.
 - I2P is not supported.
-- Peers speak only the `p2p-v2` subprotocol (other offers are refused with
+- Peers speak only the `p2p-lotus` subprotocol (other offers are refused with
   HTTP 400). Each P2P message is one WebSocket message: a 1-byte message
   id (or `0`, a length byte and the name for types without an id), then the
   payload; the WebSocket message carries its length. There is no network
@@ -141,13 +141,13 @@ connection, serving `/p2p/ws` (and the other public endpoints) to anyone:
   dictionary, marked by the frame's RSV1 bit; smaller ones are sent plain.
   Ids index an append-only table (`g_p2p_v2_message_types` in
   `src/protocol.cpp`); new message types are added at the end, never
-  renumbered. `getpeerinfo` reports the compression as `p2p-v2`, and
+  renumbered. `getpeerinfo` reports the compression as `p2p-lotus`, and
   `bytes*_per_msg` counts 5 bytes of header per message (the length the node
   tracks, plus the id) instead of v1's 24.
 
 ### Native compression dictionary
 
-Lotus `p2p-v2` uses the immutable raw-content `P2P_ZSTD_DICT_V2` from
+Lotus `p2p-lotus` uses the immutable raw-content `P2P_ZSTD_DICT_V2` from
 `src/net_zstd_dict_v2_data.h`. Its version is 2; all native encoders and
 decoders must use those exact bytes. It was trained on captured native V7
 transaction witnesses, 134-byte headers, blocks, compact blocks and address
@@ -164,7 +164,7 @@ comparison limits are in `contrib/testdata/p2p-zstd-v2/README.md`.
 
 ## Serving
 
-The table describes the shared eCash engine. Lotus v2 keeps raw P2P disabled,
+The table describes the shared eCash engine. Lotus keeps raw P2P disabled,
 serves public P2P and Chronik on its listeners, and starts HTTP for listening
 even without `-server`, as described above.
 
@@ -295,7 +295,7 @@ repeating it.
 `fullnode_p2p_compress_once_{cache_hits,cache_misses,cache_evictions,encodes}_total`,
 `fullnode_p2p_compress_once_cache_{bytes,entries}`.
 
-The frame format comes from the V2 tier (its patch 095).
+The frame format comes from the Lotus tier (its patch 095).
 
 ## Over HTTP/2
 
@@ -503,9 +503,9 @@ rpcallowip=10.20.0.0/16            # RPC only via your permissioned balancer
 See [`contrib/censorship/`](../contrib/censorship/). Both provide a local
 SOCKS5 proxy for `-proxy`.
 
-## Independent p2p-v2 frames (compress-once)
+## Independent p2p-lotus frames (compress-once)
 
-This extension is V2 only. RSV1 (`0x40`) retains its existing connection-history
+This extension is Lotus only. RSV1 (`0x40`) retains its existing connection-history
 zstd meaning. RSV2 (`0x20`) marks an independent compressed message. RSV2 is
 valid only on an unfragmented binary message (FIN=1/opcode=2); RSV1+RSV2,
 RSV3, reserved bits on control/continuation frames, and fragmented independent
@@ -528,7 +528,7 @@ continues from the previous RSV1 state.
 `-p2pcompressoncethreshold=65536` selects the outgoing threshold; `0` is an
 unmodified streaming-encoder control. Benchmark thresholds are 16384, 65536
 and 262144 bytes. Existing peers without RSV2 support cannot consume this
-extension, so it is a coordinated V2 protocol change and is not suitable for
+extension, so it is a coordinated Lotus protocol change and is not suitable for
 the eCash tier.
 
 Only block messages are cached. The cache key includes block-header hash,
@@ -544,7 +544,7 @@ Other large messages use the same independent framing without block caching.
 `getnetworkinfo.p2p_compress_once` exposes cache operations and retained bytes.
 Wire counters in getnettotals remain the source of actual compression ratios.
 
-All comparisons must use the same corrected native V2 source, dictionary,
+All comparisons must use the same corrected native Lotus source, dictionary,
 fixture and binary, interleaving threshold=0 controls. Legacy ABC/80-byte
-block fixtures are not valid native V2 controls. No 500-peer socket-thread
+block fixtures are not valid native Lotus controls. No 500-peer socket-thread
 saturation conclusion is justified when resource guards block that load.

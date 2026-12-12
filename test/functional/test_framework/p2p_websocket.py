@@ -4,7 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A minimal synchronous P2P peer speaking over WebSocket (/p2p/ws).
 
-It speaks the Lotus v2 framing (p2p-v2, see src/net_websocket.h) over a plain
+It speaks the Lotus v2 framing (p2p-lotus, see src/net_websocket.h) over a plain
 socket (ws://) or TLS (wss://), with test_framework.ws_transport doing the
 handshake, framing and conversion (and python-zstandard the decompression),
 independently of the node and without P2PConnection's event loop, so tests
@@ -169,7 +169,7 @@ class P2PWebSocketClient:
         if ws is None:
             request = self.layer.request()
             if subprotocols and (not v2 or len(subprotocols) > 1):
-                # Offer the protocols as given (the node picks p2p-v2 or refuses).
+                # Offer the protocols as given (the node picks p2p-lotus or refuses).
                 head = request.decode().split("\r\n")
                 head = [
                     h for h in head if h and not h.startswith("Sec-WebSocket-Protocol")

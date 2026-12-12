@@ -783,7 +783,7 @@ public:
 };
 
 /**
- * Lotus v2 P2P over WebSocket ("p2p-v2"). Between CConnman and the
+ * Lotus v2 P2P over WebSocket ("p2p-lotus"). Between CConnman and the
  * WebSocketSock each message is [8-byte LE length][id][payload], where id is
  * a 1-byte message id or 0, a 1-byte name length and the name (see
  * GetP2PV2MessageId). There is no network magic and no checksum: TLS (or Tor)

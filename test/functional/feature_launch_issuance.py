@@ -750,7 +750,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         too_wide, _ = wide_block(257, claim=0)
         assert_equal(
             node.submitblock(too_wide.serialize().hex()),
-            "bad-txns-v2-too-many-outputs",
+            "bad-txns-too-many-outputs",
         )
         narrow_claim = self.max_claim(height, self.shape(create_coinbase(height)), [])
         widest, wide_claim = wide_block(256)

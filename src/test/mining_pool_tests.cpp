@@ -339,7 +339,7 @@ BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
     req2.params.push_back("worker_beta");
     const UniValue job2 = tableRPC.execute(config, req2);
 
-    BOOST_CHECK_EQUAL(job1.find_value("protocol").get_str(), "v2");
+    BOOST_CHECK_EQUAL(job1.find_value("protocol").getInt<int>(), 1);
     BOOST_CHECK_EQUAL(job1.find_value("height").getInt<int>(), 101);
     BOOST_CHECK_EQUAL(job1.find_value("header_hex").get_str().size(),
                       lotus::v2::HEADER_SIZE * 2);

@@ -159,7 +159,7 @@ VmOpcodeClass ClassifyVmOpcode(uint8_t op);
 // Whether `ff selector` is assigned (otherwise it is OP_SUCCESS_EXT).
 bool IsVmExt2Assigned(uint8_t selector);
 // Commitment to a VM profile and cost schedule (every field, little-endian,
-// tagged "Lotus/v2/vmprofile"). Reported to compilers as the target profile
+// tagged "Lotus/vmprofile"). Reported to compilers as the target profile
 // digest; never part of consensus.
 Hash VmProfileDigest(const VmProfile &, const VmCostProfile &);
 // Owns an immutable transaction/coin/cost snapshot, prepared once before all

@@ -102,6 +102,28 @@ static bool GenesisHasProofOfWork(ChainType type) {
 // Mainnet's genesis has its final time, target and rules. Its nonce and id
 // are not set. The id will not have to meet the block's own target, so no
 // proof of work is asked of it here.
+// The chain ids are computed from the networks' names; these are the results.
+// A change here changes every block id, state root and signature.
+BOOST_AUTO_TEST_CASE(chain_ids_are_derived_from_the_network_names) {
+    const auto hex = [](const lotus::v2::ChainId &id) { return HexStr(id); };
+    BOOST_CHECK_EQUAL(
+        hex(lotus::v2::ChainIdFromName("Lotus mainnet")),
+        "36df495b8bf7cd48ed5a3edc73f94ecfc83ac88aa3132d25e2728695ba424aab");
+    BOOST_CHECK_EQUAL(
+        hex(lotus::v2::ChainIdFromName("Lotus testnet")),
+        "351f977dc036298ecd5e3fd985695a29ecf5e0f8ddf8a8b41007f4b51367f806");
+    BOOST_CHECK_EQUAL(
+        hex(lotus::v2::ChainIdFromName("Lotus regtest")),
+        "244898178ea06f0573852df89bc01ad80a65953abe6450d9bdf860ec5b2a5d7a");
+    for (const auto &[type, name] :
+         {std::pair{ChainType::MAIN, "Lotus mainnet"},
+          std::pair{ChainType::TESTNET, "Lotus testnet"},
+          std::pair{ChainType::REGTEST, "Lotus regtest"}}) {
+        BOOST_CHECK(CreateChainParams(*m_node.args, type)->V2ChainId() ==
+                    lotus::v2::ChainIdFromName(name));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
     CheckGenesisShape(ChainType::MAIN);
     const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
@@ -263,11 +285,11 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
         // carries them, then the body hash.
         out.work.assign(out.wire.begin() + 32, out.wire.begin() + 50);
         out.work.insert(out.work.end(), out.body.begin(), out.body.end());
-        out.work_hash = tagged("Lotus/v2/header/work", out.work);
+        out.work_hash = tagged("Lotus/header/work", out.work);
         std::vector<uint8_t> id_input(out.wire.begin(), out.wire.begin() + 32);
         id_input.insert(id_input.end(), out.work_hash.begin(),
                         out.work_hash.end());
-        const lotus::v2::Hash id = tagged("Lotus/v2/blockid", id_input);
+        const lotus::v2::Hash id = tagged("Lotus/blockid", id_input);
         out.id = genesis.GetHash();
         BOOST_REQUIRE(std::equal(id.begin(), id.end(), out.id.begin()));
         return out;
@@ -292,9 +314,9 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
         << HexStr(zero.body) << "\n"
         << "work input, 50 bytes = header bytes 32..49 || body hash; the "
            "nonce is its bytes 10..17\n"
-        << "work hash = BLAKE3(\"Lotus/v2/header/work\" || 0x00 || work "
+        << "work hash = BLAKE3(\"Lotus/header/work\" || 0x00 || work "
            "input), 32 bytes\n"
-        << "block id  = BLAKE3(\"Lotus/v2/blockid\" || 0x00 || header bytes "
+        << "block id  = BLAKE3(\"Lotus/blockid\" || 0x00 || header bytes "
            "0..31 || work hash), 32 bytes\n"
         << "The id is printed with its bytes reversed, as a 256-bit number "
            "whose last digest\nbyte is the most significant. The lowest "

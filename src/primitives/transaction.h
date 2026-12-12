@@ -293,10 +293,10 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
         uint16_t out_count = 0;
         s >> lock >> in_count >> out_count;
         if ((lock & 0xffU) > 2 || ((lock & 0xffU) == 0 && lock != 0)) {
-            throw std::ios_base::failure("invalid V2 transaction lock");
+            throw std::ios_base::failure("invalid transaction lock");
         }
         if (in_count == 0) {
-            throw std::ios_base::failure("invalid V2 transaction: empty inputs");
+            throw std::ios_base::failure("invalid transaction: empty inputs");
         }
         tx.nV2Lock = lock;
         tx.nLockTime = static_cast<uint32_t>(lock >> 8);
@@ -310,29 +310,29 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             if (in.flags == 1) {
                 has_spend = true;
                 if (in.sequence != UINT32_MAX && (in.sequence & ~0x40ffffU)) {
-                    throw std::ios_base::failure("invalid V2 spend sequence");
+                    throw std::ios_base::failure("invalid spend sequence");
                 }
                 const uint64_t path_idx = ReadCompactSize(s);
                 if (path_idx >= lotus::v2::MAX_OUTPUT_PATHS) {
-                    throw std::ios_base::failure("invalid V2 spend path_index");
+                    throw std::ios_base::failure("invalid spend path_index");
                 }
                 in.path_index = static_cast<uint8_t>(path_idx);
                 const uint64_t wit_count = ReadCompactSize(s);
                 if (wit_count == 0 ||
                     wit_count > lotus::v2::MAX_OUTPUT_BRANCHES) {
-                    throw std::ios_base::failure("invalid V2 witness count");
+                    throw std::ios_base::failure("invalid witness count");
                 }
                 in.witnesses.resize(wit_count);
                 for (auto &w : in.witnesses) {
                     s >> w.script;
                     if (w.script.size() >
                         lotus::v2::DefaultTxProfile.max_script_bytes) {
-                        throw std::ios_base::failure("invalid V2 script size");
+                        throw std::ios_base::failure("invalid script size");
                     }
                     const uint64_t sib_count = ReadCompactSize(s);
                     if (sib_count >
                         lotus::v2::DefaultTxProfile.max_branch_proof_depth) {
-                        throw std::ios_base::failure("invalid V2 sibling count");
+                        throw std::ios_base::failure("invalid sibling count");
                     }
                     w.siblings.resize(sib_count);
                     for (auto &sib : w.siblings) {
@@ -340,7 +340,7 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                     }
                     const uint64_t arg_count = ReadCompactSize(s);
                     if (arg_count > lotus::v2::DefaultTxProfile.max_arguments) {
-                        throw std::ios_base::failure("invalid V2 argument count");
+                        throw std::ios_base::failure("invalid argument count");
                     }
                     w.arguments.resize(arg_count);
                     for (auto &arg : w.arguments) {
@@ -348,7 +348,7 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                         if (arg.size() >
                             lotus::v2::DefaultTxProfile.max_argument_bytes) {
                             throw std::ios_base::failure(
-                                "invalid V2 argument size");
+                                "invalid argument size");
                         }
                     }
                 }
@@ -356,17 +356,17 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                 has_spend = true;
                 if (in.sequence != UINT32_MAX) {
                     throw std::ios_base::failure(
-                        "invalid V2 expired spend sequence");
+                        "invalid expired spend sequence");
                 }
             } else if (in.flags == 2) {
                 has_coinbase = true;
                 if (in.sequence != UINT32_MAX) {
                     throw std::ios_base::failure(
-                        "invalid V2 coinbase sequence");
+                        "invalid coinbase sequence");
                 }
                 const uint64_t has_cb = ReadCompactSize(s);
                 if (has_cb > 1) {
-                    throw std::ios_base::failure("invalid V2 coinbase flag");
+                    throw std::ios_base::failure("invalid coinbase flag");
                 }
                 in.has_coinbase_data = (has_cb == 1);
                 if (in.has_coinbase_data) {
@@ -374,26 +374,26 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                     if (in.coinbase_data.empty() ||
                         in.coinbase_data.size() > 8192) {
                         throw std::ios_base::failure(
-                            "invalid V2 coinbase data size");
+                            "invalid coinbase data size");
                     }
                 }
             } else if (in.flags == 3) {
                 if (in.prev_txid == lotus::v2::Hash32{} ||
                     in.prev_index != 0 || in.sequence != UINT32_MAX) {
                     throw std::ios_base::failure(
-                        "invalid V2 mint pseudo-outpoint");
+                        "invalid mint pseudo-outpoint");
                 }
                 in.witnesses.resize(1);
                 auto &w = in.witnesses[0];
                 s >> w.script;
                 if (w.script.size() >
                     lotus::v2::DefaultTxProfile.max_script_bytes) {
-                    throw std::ios_base::failure("invalid V2 script size");
+                    throw std::ios_base::failure("invalid script size");
                 }
                 const uint64_t sib_count = ReadCompactSize(s);
                 if (sib_count >
                     lotus::v2::DefaultTxProfile.max_branch_proof_depth) {
-                    throw std::ios_base::failure("invalid V2 sibling count");
+                    throw std::ios_base::failure("invalid sibling count");
                 }
                 w.siblings.resize(sib_count);
                 for (auto &sib : w.siblings) {
@@ -401,7 +401,7 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                 }
                 const uint64_t arg_count = ReadCompactSize(s);
                 if (arg_count > lotus::v2::DefaultTxProfile.max_arguments) {
-                    throw std::ios_base::failure("invalid V2 argument count");
+                    throw std::ios_base::failure("invalid argument count");
                 }
                 w.arguments.resize(arg_count);
                 for (auto &arg : w.arguments) {
@@ -409,18 +409,18 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                     if (arg.size() >
                         lotus::v2::DefaultTxProfile.max_argument_bytes) {
                         throw std::ios_base::failure(
-                            "invalid V2 argument size");
+                            "invalid argument size");
                     }
                 }
             } else {
-                throw std::ios_base::failure("invalid V2 input flags");
+                throw std::ios_base::failure("invalid input flags");
             }
             tx.vin.push_back(CTxIn::FromV2Input(std::move(in)));
             if (in_count <= 16) {
                 for (uint16_t j = 0; j < i; ++j) {
                     if (tx.vin[j].prevout == tx.vin[i].prevout) {
                         throw std::ios_base::failure(
-                            "invalid V2 transaction framing: repeated outpoint");
+                            "invalid transaction framing: repeated outpoint");
                     }
                 }
             }
@@ -430,34 +430,34 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             for (const auto &txin : tx.vin) {
                 if (!seen_outpoints.insert(txin.prevout).second) {
                     throw std::ios_base::failure(
-                        "invalid V2 transaction framing: repeated outpoint");
+                        "invalid transaction framing: repeated outpoint");
                 }
             }
         }
         if (has_coinbase) {
             if (in_count != 1 || lock != 0 || out_count == 0) {
                 throw std::ios_base::failure(
-                    "invalid V2 transaction framing: coinbase shape");
+                    "invalid transaction framing: coinbase shape");
             }
         } else if (!has_spend) {
             throw std::ios_base::failure(
-                "invalid V2 transaction framing: ordinary input mix");
+                "invalid transaction framing: ordinary input mix");
         }
         tx.vout.reserve(out_count);
         for (uint16_t i = 0; i < out_count; ++i) {
             lotus::v2::Output out;
             s >> out.flags >> out.value;
             if ((out.flags & 0xf8) || (out.HasState() && out.IsBurn())) {
-                throw std::ios_base::failure("invalid V2 output flags");
+                throw std::ios_base::failure("invalid output flags");
             }
             // CTxOut holds the value as a signed amount.
             if (out.value > uint64_t(std::numeric_limits<int64_t>::max())) {
-                throw std::ios_base::failure("invalid V2 output value");
+                throw std::ios_base::failure("invalid output value");
             }
             if (out.HasToken()) {
                 if (has_coinbase) {
                     throw std::ios_base::failure(
-                        "invalid V2 transaction framing: coinbase shape");
+                        "invalid transaction framing: coinbase shape");
                 }
                 s.read(AsWritableBytes(Span{out.token_id.data(), 32}));
             }
@@ -465,14 +465,14 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                 // Coinbase runs no script, so it can never authorize state.
                 if (has_coinbase) {
                     throw std::ios_base::failure(
-                        "invalid V2 transaction framing: coinbase shape");
+                        "invalid transaction framing: coinbase shape");
                 }
                 s.read(AsWritableBytes(Span{out.state_root.data(), 32}));
             }
             const uint64_t branch_count = ReadCompactSize(s);
             if (branch_count == 0 ||
                 branch_count > lotus::v2::MAX_OUTPUT_BRANCHES) {
-                throw std::ios_base::failure("invalid V2 branch count");
+                throw std::ios_base::failure("invalid branch count");
             }
             out.branches.resize(branch_count);
             for (auto &b : out.branches) {
@@ -480,19 +480,19 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             }
             const uint64_t path_count = ReadCompactSize(s);
             if (path_count > lotus::v2::MAX_OUTPUT_PATHS) {
-                throw std::ios_base::failure("invalid V2 path count");
+                throw std::ios_base::failure("invalid path count");
             }
             out.paths.resize(path_count);
             for (auto &p : out.paths) {
                 const uint64_t plen = ReadCompactSize(s);
                 if (plen == 0 || plen > lotus::v2::MAX_OUTPUT_BRANCHES) {
-                    throw std::ios_base::failure("invalid V2 path length");
+                    throw std::ios_base::failure("invalid path length");
                 }
                 p.resize(plen);
                 for (uint64_t k = 0; k < plen; ++k) {
                     const uint64_t idx = ReadCompactSize(s);
                     if (idx >= lotus::v2::MAX_OUTPUT_BRANCHES) {
-                        throw std::ios_base::failure("invalid V2 path index");
+                        throw std::ios_base::failure("invalid path index");
                     }
                     p[k] = static_cast<uint8_t>(idx);
                 }
@@ -500,7 +500,7 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             tx.vout.push_back(CTxOut::FromV2Output(std::move(out)));
             if (tx.vout.back().scriptPubKey.empty()) {
                 throw std::ios_base::failure(
-                    "invalid V2 transaction framing: output validation failed");
+                    "invalid transaction framing: output validation failed");
             }
         }
         return;
