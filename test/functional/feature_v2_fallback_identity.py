@@ -5,7 +5,7 @@
 """Test that a version 7 transaction without a V2 structure does not exist.
 
 Such a transaction has no structural identity, so the node refuses to decode
-it (bad-txns-v2-identity): it is never named, and so it can never poison a
+it (bad-txns-identity): it is never named, and so it can never poison a
 reject-cache entry for another transaction. (Before T1 it was named by a
 fallback hash of its complete serialization.)
 """
