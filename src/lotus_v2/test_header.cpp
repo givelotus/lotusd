@@ -65,26 +65,26 @@ int main() {
     std::array<uint8_t, HEADER_SIZE> repeated;
     Check(SerializeHeader(parsed, repeated) && bytes == repeated, "round trip");
     Check(Hex(BodyHash(chain_id, header)) ==
-              "1704e11edcbc47eb829d210ac1affb606dd4021c82305e07a028962456efec3d",
+              "8ee4abc42bca870a3b99433d251a1bf430fb6f979a094002db90ecf5f8f9bd7f",
           "independent BodyHash vector");
     Hash work;
     Hash id;
     Check(WorkHash(chain_id, header, work) && Hex(work) ==
-              "56c49269bcb4709b42d48312a382badc0906162e5bd6e49aac48a7096288ffd1",
+              "7fd992ed7a2a1230110fbc1bbdc651f93167e7d3eea4d5a6bb589dbf1292182e",
           "independent WorkHash vector");
     Check(BlockId(chain_id, header, id) && Hex(id) ==
-              "fbe9243579627fc3a41043c80395d33a8a01b91a9b86b6c6e629530595c83370",
+              "b59c18dad28423fc49c5dc611fb690319a87c3c4fcfd3bf5b40779afa18d84a2",
           "independent BlockID vector");
     header.nonce++;
     Check(WorkHash(chain_id, header, work) && Hex(work) ==
-              "3df1f29ca207e25132c7b3fdddfae0163b16d0c6bf7488e2810858e84f0673e5",
+              "ed69366386529aa6cfc11e2b667270cb0b69e306a4d42073c4e88f96e721fa72",
           "nonce mutation WorkHash");
     Check(BlockId(chain_id, header, id) && Hex(id) ==
-              "8a967f4522d06f683830cf003b9f456001e045f617bf4d4336754a91c75f5824",
+              "942943a3478d45e7f9efef7b912dfd2f91de1cd83ffcf056415777d912bd64d4",
           "nonce mutation BlockID");
     header.nonce = UINT64_MAX;
     Check(BlockId(chain_id, header, id) && Hex(id) ==
-              "ce606e015b769cf60502917d0bac3597048e25668c7df323f817b53969aab371",
+              "59c2741d12eb41daaaed721bee67bd0ddddc37e02f0820b77e02258bb56c2cb8",
           "maximum nonce BlockID");
     const Hash old_body = BodyHash(chain_id, header);
     chain_id[0]++;

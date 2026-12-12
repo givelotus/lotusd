@@ -121,7 +121,7 @@ V2Env::Route V2Env::RouteKey(ByteView key) {
     auto meta = [&](std::string_view name) {
         return key.size() == name.size() && StartsWith(key, Str(name));
     };
-    if (meta("v2-binding") || meta("tip") || meta("disconnected")) {
+    if (meta("binding") || meta("tip") || meta("disconnected")) {
         return {META, key, std::nullopt};
     }
     if (key.size() >= 1) {
