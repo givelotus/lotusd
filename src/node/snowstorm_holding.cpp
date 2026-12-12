@@ -16,6 +16,10 @@
 namespace node {
 
 namespace {
+//! A mint input has no outpoint to spend.
+bool SpendsAnOutput(const CTxIn &in) {
+    return in.nFlags != 3;
+}
 //! Most donors the buckets remember. A new donor past this starts a new table:
 //! it can only be given a full bucket, and the node-wide one still applies.
 constexpr size_t MAX_DONOR_BUCKETS{1024};
@@ -160,6 +164,7 @@ std::vector<SnowstormHolding::Key>
 SnowstormHolding::ParentLinksFor(const CTransaction &tx) const {
     std::vector<Key> parents;
     for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
         const auto variants{Variants(in.prevout.GetTxId())};
         if (!variants) continue;
         const PoolBody *chosen{nullptr};
@@ -325,6 +330,7 @@ std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(const CTransaction &tx
     const Key self{KeyOf(tx)};
     std::vector<COutPoint> listed;
     for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
         const auto held{HeldSpenders(in.prevout)};
         size_t others{size_t(std::count_if(held.begin(), held.end(),
                                            [&](const PoolKey &key) { return !(key == self); }))};
@@ -347,7 +353,9 @@ const size_t SnowstormHolding::BODY_USAGE{
 
 size_t SnowstormHolding::UsageOf(const CTransaction &tx) {
     // At most one parent link per spending input.
-    return CTxMemPool::HeldUsageOf(tx, tx.vin.size()) + BODY_USAGE;
+    const size_t inputs{size_t(
+        std::count_if(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) { return SpendsAnOutput(in); }))};
+    return CTxMemPool::HeldUsageOf(tx, inputs) + BODY_USAGE;
 }
 
 size_t SnowstormHolding::UsageOfHeld(const Body &body) const {
@@ -799,6 +807,7 @@ size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units) {
                                                          : node ? node->tx.get() : nullptr};
                 if (!body) break;
                 for (const CTxIn &in : body->vin) {
+                    if (!SpendsAnOutput(in)) continue;
                     const auto spenders{SpendersOf(in.prevout)};
                     if (!spenders) continue;
                     for (const Spender &spender : *spenders) {
