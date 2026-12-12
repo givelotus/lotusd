@@ -15,7 +15,7 @@
 using namespace lotus::v2;
 namespace {
 // Explicit easy-target genesis fixture; distinct from toy DevelopmentGenesis 200/9.
-constexpr MonetaryProfile EasyGenesis{2,3,2,4,3,5,2,2000,3,1000,200,Hash{2}};
+constexpr MonetaryProfile EasyGenesis{2,2,4,3,5,2,2000,3,1000,200,Hash{2}};
 void Check(bool value, const std::string &why) {
     if (!value) throw std::runtime_error(why);
 }

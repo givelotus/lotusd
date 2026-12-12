@@ -302,7 +302,7 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
         OrdinaryCandidateProfile{
             DefaultTxProfile, NodeV2VmProfile(), NodeV2VmCost(),
             uint64_t(tip->nHeight) + 1, uint64_t(tip->GetMedianTimePast()),
-            COINBASE_MATURITY, NodeV2MonetaryProfile().dust_limit,
+            COINBASE_MATURITY, 0,
             std::numeric_limits<VmCostUnits>::max()},
         [root](const Outpoint &outpoint, lotus::v2::Coin &coin, std::string &) {
             auto found_coin = SmtFind(root, outpoint);
@@ -312,7 +312,7 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
         },
         SmtRoot(root), false, {}};
     try {
-        context.native_output_minimum = V2DustLimitAfter(
+        context.profile.dust_limit = V2DustLimitAfter(
             tip->GetBlockHash(), uint64_t(tip->nHeight));
     } catch (const std::runtime_error &failure) {
         throw JSONRPCError(RPC_MISC_ERROR, failure.what());
@@ -323,10 +323,10 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
         // accepts for the blocks that follow (GetV2IndexedFeeRate).
         const auto price = [tip](auto fee_of) {
             return [tip, fee_of](uint64_t linear_cost, size_t token_outputs,
-                                 size_t coins_spent) -> __uint128_t {
+                                 size_t coins_removed) -> __uint128_t {
                 try {
                     const auto fee =
-                        fee_of(linear_cost, token_outputs, coins_spent, tip);
+                        fee_of(linear_cost, token_outputs, coins_removed, tip);
                     return fee ? __uint128_t(*fee / SATOSHI) : 0;
                 } catch (const std::runtime_error &) {
                     // Unpriceable: refuse rather than sign below the floor.
@@ -335,16 +335,16 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
             };
         };
         context.indexed_fee = price(
-            [](uint64_t linear_cost, size_t token_outputs, size_t coins_spent,
-               const CBlockIndex *at) {
+            [](uint64_t linear_cost, size_t token_outputs,
+               size_t coins_removed, const CBlockIndex *at) {
                 return V2IndexedRelayFee(linear_cost, token_outputs,
-                                         coins_spent, at);
+                                         coins_removed, at);
             });
         context.indexed_fee_to_pay = price(
-            [](uint64_t linear_cost, size_t token_outputs, size_t coins_spent,
-               const CBlockIndex *at) {
+            [](uint64_t linear_cost, size_t token_outputs,
+               size_t coins_removed, const CBlockIndex *at) {
                 return V2IndexedFeeToPay(linear_cost, token_outputs,
-                                         coins_spent, at);
+                                         coins_removed, at);
             });
         try {
             if (!GetV2IndexedFeeRate(tip)) {

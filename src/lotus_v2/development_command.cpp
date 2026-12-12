@@ -138,12 +138,12 @@ DevelopmentManifest Load(const std::string &path) {
     }
     // Version 2 appends ref_shift and index_tail and leaves both tail bounds zero.
     const bool moving = formula == MOVING_TAIL_FORMULA_VERSION;
-    const auto &p = Array(v["monetary"], moving ? 14 : 12);
-    m.mp = {uint32_t(Number(p[0],32)),uint32_t(Number(p[1],32)),uint32_t(Number(p[2],32)),uint64_t(Number(p[3])),
-            uint32_t(Number(p[4],32)),uint32_t(Number(p[5],32)),uint64_t(Number(p[6])),uint64_t(Number(p[7])),
-            uint64_t(Number(p[8])),uint64_t(Number(p[9])),uint64_t(Number(p[10])),HashValue(p[11])};
+    const auto &p = Array(v["monetary"], moving ? 13 : 11);
+    m.mp = {uint32_t(Number(p[0],32)),uint32_t(Number(p[1],32)),uint64_t(Number(p[2])),
+            uint32_t(Number(p[3],32)),uint32_t(Number(p[4],32)),uint64_t(Number(p[5])),uint64_t(Number(p[6])),
+            uint64_t(Number(p[7])),uint64_t(Number(p[8])),uint64_t(Number(p[9])),HashValue(p[10])};
     if (moving) {
-        m.mp.ref_shift = uint32_t(Number(p[12],32)); m.mp.index_tail = uint64_t(Number(p[13]));
+        m.mp.ref_shift = uint32_t(Number(p[11],32)); m.mp.index_tail = uint64_t(Number(p[12]));
         Require(m.mp.ref_shift != 0, "moving-reference manifest needs a reference shift");
     }
     const auto &cost = Array(v["outer_costs"],4);

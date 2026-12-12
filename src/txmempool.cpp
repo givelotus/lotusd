@@ -602,15 +602,17 @@ void CTxMemPool::RemoveBelowDustLimit(uint64_t dust_limit) {
     setEntries below;
     for (txiter it = mapTx.begin(); it != mapTx.end(); ++it) {
         TxValidationState state;
-        if (!CheckNativeOutputMinimum((*it)->GetTx(), dust_limit, state)) {
+        const CTransaction &tx = (*it)->GetTx();
+        if (!CheckNativeOutputMinimum(tx, dust_limit, state) ||
+            (*it)->GetFee() < TokenOutputBurn(tx, dust_limit)) {
             CalculateDescendants(it, below);
         }
     }
     if (!below.empty()) {
         LogDebug(BCLog::MEMPOOL,
                  "Removing %u transactions: the dust limit rose from %u to "
-                 "%u atoms and an output of theirs or of an ancestor is "
-                 "below it\n",
+                 "%u atoms and an output or a token burn of theirs or of an "
+                 "ancestor is below it\n",
                  below.size(), previous, dust_limit);
         RemoveStaged(below, MemPoolRemovalReason::REORG);
     }

@@ -12,6 +12,7 @@
 #include <config.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
+#include <lotus_v2/node_profile.h>
 #include <consensus/validation.h>
 #include <lotus_v2/commitment.h>
 #include <node/blockfitter.h>
@@ -127,6 +128,7 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->nBits = prev->nBits;
     next->next_nBits = prev->next_nBits;
     next->next_subsidy = prev->next_subsidy;
+    next->next_dust_limit = prev->next_dust_limit;
     next->consensus_params = prev->consensus_params;
     next->next_script_flags = prev->next_script_flags;
     next->prev_header_received_time = prev->prev_header_received_time;
@@ -793,17 +795,9 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         // transaction's token burn is taken out of them: the coinbase may
         // claim the subsidy plus the other half and no more, as the block
         // rule defines it (lotus::v2::CoinbaseEntitlement).
-        const uint64_t burn_per_token_output =
-            lotus::v2::TokenOutputBurn(
-                lotus::v2::GetDefaultV2MonetaryProfile(), 1)
-                .convert_to<uint64_t>();
         Amount token_burn = Amount::zero();
         for (const CTransactionRef &tx : tmpl.non_coinbase_txs) {
-            for (const CTxOut &out : tx->vout) {
-                if ((out.nFlags & 0x01) != 0) {
-                    token_burn += int64_t(burn_per_token_output) * SATOSHI;
-                }
-            }
+            token_burn += TokenOutputBurn(*tx, snap.next_dust_limit);
         }
         const Amount shared = tmpl.total_fees > token_burn
                                   ? tmpl.total_fees - token_burn
@@ -1176,6 +1170,13 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->next_nBits = GetNextWorkRequired(tip, &dummyHeader, chainparams);
     next->next_subsidy =
         GetBlockSubsidy(tip, *next->consensus_params);
+    try {
+        next->next_dust_limit =
+            V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    } catch (const std::runtime_error &) {
+        // The tip's state is not held, so no block can be built on it yet.
+        next->next_dust_limit = NodeV2MonetaryProfile().dust_limit;
+    }
 
     next->prev_header_received_time.fill(0);
     const CBlockIndex *prev_idx = tip;

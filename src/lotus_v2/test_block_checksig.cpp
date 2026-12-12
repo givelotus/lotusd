@@ -28,7 +28,7 @@ void Check(bool ok, const std::string &message) {
 // 0x4e is the numeric literal 1, used only as the created output's branch.
 // The spent coin commits the CHECKSIG script below, not this byte.
 const std::vector<uint8_t> TRUE_SCRIPT{0x4e};
-const MonetaryProfile kMonetary{2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
+const MonetaryProfile kMonetary{2, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
 // BIP340 test-vector secret (scalar 3). Mode 0 is a 64-byte signature; a
 // trailing sighash byte is only present for modes 1 and 2.
 const std::array<uint8_t, 32> kAux{};
