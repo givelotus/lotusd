@@ -83,6 +83,15 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
         if (op == 0xbd) return ApprovedCheckDataSigCost(selector);
         if (op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
     }
+    // CHECKMULTISIG pays its base once per signature. `selector` is the
+    // signature count m; without a constant count it pays for the most
+    // signatures one instruction can check.
+    const VmCostUnits repeats =
+        op != 0xc4 ? 1
+        : selector && *selector >= 1 &&
+              *selector <= Int(VM_CHECKMULTISIG_MAX_KEYS)
+            ? VmCostUnits(*selector)
+            : VmCostUnits(VM_CHECKMULTISIG_MAX_KEYS);
     auto add = [&](VmCostUnits a, VmCostUnits b) {
         return enforce ? CostAdd(a, b, profile) : RawAdd(a, b);
     };
@@ -98,7 +107,7 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
         // Coefficients are per KiB; a started unit is charged whole.
         sized = sized / 1024 + (sized % 1024 != 0);
     }
-    return add(formula.base, sized);
+    return add(mul(formula.base, repeats), sized);
 }
 VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
                         const VmCostProfile &profile,
@@ -112,6 +121,8 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
         operands.push_back(CompactSizeBytes(VM_STATEHASH_MAX_ITEMS) +
                            VM_STATEHASH_MAX_ITEMS * CompactSizeBytes(limit));
     }
+    if (op == 0xc4) // CHECKMULTISIG: counts, keys, signatures, bitfield
+        operands.assign(2 * VM_CHECKMULTISIG_MAX_KEYS + 3, limit);
     if (op == 0xa0 || op == 0xa1 || op == 0xa2 || op == 0xb2 || op == 0xb3 ||
         op == 0xb4) {
         const size_t max_limbs = std::max<size_t>(
@@ -257,9 +268,32 @@ class SizePass {
     // `previous` is the instruction just before `op`, when the caller has
     // it: under approved pricing a constant selector pushed there fixes the
     // signature profile or the Merkle hash.
+    // CHECKMULTISIG's counts, when they are constants: `<m> <n> c4`, the two
+    // instructions just before it, with 1 <= m <= n <= 64. `previous` is the
+    // instruction before the CHECKMULTISIG. Two adjacent pushes always run
+    // one after the other, so these are the values it pops.
+    std::optional<std::pair<Int, Int>>
+    MultisigCounts(const Instruction *previous) const {
+        if (!previous || previous == code.data()) return std::nullopt;
+        const auto n = LiteralValue(previous), m = LiteralValue(previous - 1);
+        if (!n || !m || *n < 1 || *n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
+            *m < 1 || *m > *n)
+            return std::nullopt;
+        return std::pair<Int, Int>{*m, *n};
+    }
+    // The constant that sets the price of `op`: CHECKMULTISIG's signature
+    // count, or under approved pricing the selector pushed just before.
+    std::optional<Int> PriceSelector(VmOpcode op,
+                                     const Instruction *previous) const {
+        if (op == 0xc4) {
+            const auto counts = MultisigCounts(previous);
+            return counts ? std::optional<Int>(counts->first) : std::nullopt;
+        }
+        return schedule.approved_pricing ? LiteralValue(previous)
+                                         : std::nullopt;
+    }
     VmCostUnits Worst(VmOpcode op, const Instruction *previous = nullptr) const {
-        const std::optional<Int> selector =
-            schedule.approved_pricing ? LiteralValue(previous) : std::nullopt;
+        const std::optional<Int> selector = PriceSelector(op, previous);
         VmCostUnits cost =
             CostAdd(WorstOpCost(op, limit, schedule, selector), ScanCost(op),
                     schedule);
@@ -538,6 +572,13 @@ class SizePass {
                 pop();
                 pop();
                 push(16);
+            } else if (op == 0xc4) { // CHECKMULTISIG
+                const auto counts = MultisigCounts(previous);
+                if (!counts) return {UnknownSizes(), Worst(op)};
+                // n, m, n keys, m signatures and the bitfield.
+                for (Int k = 0; k < counts->first + counts->second + 3; ++k)
+                    pop();
+                push(16);
             } else if (op == 0xdd) {
                 pop();
                 pop();
@@ -644,9 +685,8 @@ class SizePass {
         }
         VmCostUnits charged = CostAdd(
             OpCost(op, operands, results, schedule, true,
-                   op == 0xbd && schedule.approved_pricing
-                       ? LiteralValue(previous)
-                       : std::nullopt),
+                   op == 0xbd || op == 0xc4 ? PriceSelector(op, previous)
+                                            : std::nullopt),
             ScanCost(op), schedule);
         if (op == 0xc0 || op == 0xc1) {
             const size_t cap = op == 0xc0 ? 64 : 256;
