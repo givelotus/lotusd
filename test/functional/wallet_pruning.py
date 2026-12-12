@@ -7,6 +7,8 @@
 import os
 
 from test_framework.blocktools import COINBASE_MATURITY, create_block, create_coinbase
+from test_framework.fees import block_floor_fee, tx_cost
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.script import OP_RETURN, OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -27,7 +29,29 @@ class WalletPruningTest(BitcoinTestFramework):
 
     requires = {"wallet"}
 
+    def mine_filler_seed(self, node):
+        """Mine one small block whose coinbase anyone can spend: the coin the
+        filler transactions of the large blocks pass along."""
+        best_block = node.getblock(node.getbestblockhash())
+        height = int(best_block["height"]) + 1
+        coinbase = create_coinbase(height)
+        block = create_block(
+            hashprev=int(best_block["hash"], 16),
+            ntime=int(best_block["time"]) + 1,
+            coinbase=coinbase,
+            version=4,
+        )
+        block.solve()
+        assert_equal(node.submitblock(block.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), block.hash_hex)
+        self.filler = (coinbase.txid_int, 0, coinbase.vout[0].nValue)
+
     def mine_large_blocks(self, node, n):
+        # A block is filled by one transaction, not by its coinbase, whose
+        # size consensus limits. The transaction spends the previous filler's
+        # output, pays it to anyone again less the block's fee floor, and
+        # carries a second, unspendable output whose script is OP_RETURN
+        # followed by 950k of OP_TRUE.
         # Get the block parameters for the first block
         best_block = node.getblock(node.getbestblockhash())
         height = int(best_block["height"]) + 1
@@ -35,16 +59,28 @@ class WalletPruningTest(BitcoinTestFramework):
         previousblockhash = int(best_block["hash"], 16)
         big_script = CScript([OP_RETURN] + [OP_TRUE] * 950000)
         for _ in range(n):
+            prev_txid, prev_n, amount = self.filler
+            tx = CTransaction()
+            tx.vin.append(CTxIn(COutPoint(prev_txid, prev_n), b"", 0xFFFFFFFF))
+            tx.vout.append(CTxOut(amount, CScript([OP_TRUE])))
+            tx.vout.append(CTxOut(0, big_script))
+            # The transaction is alone in its block and must pay that block's
+            # fee floor, which depends on the chain the block extends, so the
+            # node (at that tip) is asked for it for each block.
+            amount -= block_floor_fee(node, tx_cost(tx))
+            tx.vout[0].nValue = amount
             block = create_block(
                 hashprev=previousblockhash,
                 ntime=self.nTime,
-                coinbase=create_coinbase(height, script_pubkey=big_script),
+                coinbase=create_coinbase(height),
                 version=4,
+                txlist=[tx],
             )
             block.solve()
 
-            # Submit to the node
-            node.submitblock(block.serialize().hex())
+            # Submit to the node, which must accept the large block
+            assert_equal(node.submitblock(block.serialize().hex()), None)
+            self.filler = (tx.txid_int, 0, amount)
 
             previousblockhash = block.hash_int
             height += 1
@@ -152,6 +188,8 @@ class WalletPruningTest(BitcoinTestFramework):
         self.log.info("Warning! This test requires ~1.3GB of disk space")
 
         self.log.info("Generating a long chain of blocks...")
+
+        self.mine_filler_seed(self.nodes[0])
 
         # A blk*.dat file is 128MB
         # Generate 250 light blocks
