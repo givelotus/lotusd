@@ -30,6 +30,8 @@ static constexpr uint8_t DB_FAST_SYNC_PROGRESS{'P'};
 static constexpr uint8_t DB_FLAG{'F'};
 static constexpr uint8_t DB_REINDEX_FLAG{'R'};
 static constexpr uint8_t DB_LAST_BLOCK{'l'};
+// The block last finalized by Avalanche votes: one record, a block hash.
+static constexpr uint8_t DB_FINALIZED_BLOCK{'a'};
 
 // Keys used in previous version that might still be found in the DB:
 static constexpr uint8_t DB_COINS{'c'};
@@ -348,6 +350,10 @@ bool CBlockTreeDB::ReadLastBlockFile(int &nFile) {
     return Read(DB_LAST_BLOCK, nFile);
 }
 
+bool CBlockTreeDB::ReadFinalizedBlock(BlockHash &hash) {
+    return Read(DB_FINALIZED_BLOCK, hash);
+}
+
 bool CCoinsViewDB::ScanCheckpoint(
     DBBackgroundHandle &handle, const BlockHash &expected,
     const std::function<bool(const COutPoint &, const Coin &)> &visit) {
@@ -464,8 +470,16 @@ void CCoinsViewDBCursor::Next() {
 
 void CBlockTreeDB::WriteBatchSync(
     const std::vector<std::pair<int, const CBlockFileInfo *>> &fileInfo,
-    int nLastFile, const std::vector<const CBlockIndex *> &blockinfo) {
+    int nLastFile, const std::vector<const CBlockIndex *> &blockinfo,
+    const std::optional<BlockHash> *finalized_block) {
     CDBBatch batch(*this);
+    if (finalized_block) {
+        if (*finalized_block) {
+            batch.Write(DB_FINALIZED_BLOCK, **finalized_block);
+        } else {
+            batch.Erase(DB_FINALIZED_BLOCK);
+        }
+    }
     for (std::vector<std::pair<int, const CBlockFileInfo *>>::const_iterator
              it = fileInfo.begin();
          it != fileInfo.end(); it++) {
