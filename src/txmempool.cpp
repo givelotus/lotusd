@@ -580,9 +580,11 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
         !m_pending_overlay_removes.empty()) {
         FlushPendingOverlayAdds();
     }
+    // The next block is built on the tip's tree with the tip's coinbase
+    // coins, which enter the tree with it.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
-    GetV2BlockStateSnapshot(tip_hash, utxo_root, mon_state);
+    GetV2ChildBaseState(tip_hash, utxo_root, mon_state);
     if (m_merklix_overlay.GetSpeculativeOverlay().GetTxCount() == 0) {
         m_merklix_overlay.ResetToTip(tip_id, std::move(utxo_root), mon_state,
                                      next_height, next_mtp);
@@ -625,9 +627,11 @@ void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
     m_overlay_warm.store(false, std::memory_order_relaxed);
     lotus::v2::Hash tip_id{};
     std::memcpy(tip_id.data(), new_tip_hash.begin(), 32);
+    // The next block is built on the tip's tree with the tip's coinbase
+    // coins, which enter the tree with it.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
-    GetV2BlockStateSnapshot(new_tip_hash, utxo_root, mon_state);
+    GetV2ChildBaseState(new_tip_hash, utxo_root, mon_state);
     // The pool holds what the next block may include, and the next block's
     // dust limit comes from the new tip's state.
     try {

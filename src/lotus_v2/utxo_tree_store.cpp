@@ -40,7 +40,9 @@ constexpr uint8_t META_MAGIC[8] = {'U', 'T', 'X', 'O', 'T', 'R', 'E', 'E'};
 constexpr char FLUSHED_KEY[] = "flushed";
 // 3: a block's state ends with the block's difficulty bits.
 // 4: every value but the "store" record ends with its check.
-constexpr uint32_t SCHEMA_VERSION = 4;
+// 5: a block's coinbase coins enter the tree with the block's child, and a
+//    block's state ends with those coins, which are not in its tree.
+constexpr uint32_t SCHEMA_VERSION = 5;
 constexpr size_t META_SIZE = sizeof(META_MAGIC) + 4 + HASH_SIZE;
 
 constexpr size_t MAX_POOLED_READ_TXNS = 64;
@@ -401,8 +403,8 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
                             sizeof(META_MAGIC) + 4) != 0) {
                 throw UtxoTreeStoreError(
                     "utxo tree store in " + dir_name +
-                    " has an unknown schema; remove the directory to "
-                    "rebuild it");
+                    " was written by another version of this program and "
+                    "cannot be read by this one");
             }
             if (found_count != std::size(tables)) {
                 throw UtxoTreeStoreError(
