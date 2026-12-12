@@ -138,6 +138,23 @@ base from its own process (or `TEST_RUNNER_PORT_MIN`, which exists: set it
 differently per lane); the node's "Binding RPC ... failed" line does not
 give the system's reason.
 
+- Tests this change touches, `test_runner.py --jobs=2`, on 8bc6dedd64, all
+  passed: feature_assumeutxo, feature_coinbase_pipeline,
+  feature_fast_sync_late_block, feature_launch_fast_sync,
+  feature_logging_snapshot_state, feature_utxo_tree_crash (189 s),
+  feature_utxo_tree_damage, feature_utxo_tree_fast_sync,
+  feature_utxo_tree_overlay_root, feature_utxo_tree_reorg,
+  feature_utxo_tree_scale (1006 s, inside the runner's limit this time),
+  feature_utxo_tree_store, p2p_launch_fast_sync_serving,
+  p2p_launch_fast_synced_peer, p2p_v2_fast_sync_and_reverse_peel,
+  rpc_dumptxoutset, rpc_getblockstats, wallet_assumeutxo (both variants).
+  Run with `TEST_RUNNER_PORT_MIN=40000` so that other lanes' runners do not
+  take the same ports. The whole extended list was not rerun locally.
+- Staging moved to a87cd32811 (one commit, a test file of another lane)
+  while this ran. `origin/feat/coinbase-pipeline-2` stays on cf6f42ebe4
+  (no force push); the same commits on a87cd32811 are pushed as
+  `staging/coinbase-pipeline-4`.
+
 ## Status
 
 Steps are those of ticket N6 (section 11 of
