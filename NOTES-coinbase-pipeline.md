@@ -39,13 +39,42 @@ says when; other lanes land first).
     `LOTUS_REFERENCE_PATH=/Users/shammah/repos/lotus/.worktrees/ref-order-and-roots/tools/lotus-v2-reference <that dir>/.venv/bin/python test/functional/feature_reference_roots.py --configfile=<build>/test/config.ini`
   - New tests: `src/test/v2_coinbase_pipeline_tests.cpp`,
     `test/functional/feature_coinbase_pipeline.py`.
-- In progress: the whole default functional list (local and TeamCity
-  branch `staging/coinbase-pipeline`); the overlay-fault unit test
+- Whole default functional list, local, --jobs=2, on 614eadce30: 11 tests
+  failed, everything else passed. All 11 are fixed and pass alone (see
+  "What the functional list found"). Not yet rerun as a whole list.
+- Overlay-fault unit test
   `mempool_overlay_tests/overlay_root_mismatch_does_not_invalidate_block`
-  is written and not yet built or run.
+  passes: an overlay anchored with a wrong monetary state gives another
+  root; the fault is logged and the block connects.
+- TeamCity cannot build this branch before the rebase: its base lacks
+  staging's fix to `src/snowstorm/test/CMakeLists.txt` (the agent has no
+  `git`), so configure fails.
 - Next: extended list; live `-testnet -chronik=1` boot on a fresh datadir;
   then wait for the coordinator's word, rebase onto staging, regenerate
   pins (below), run the whole gate.
+
+## What the functional list found
+
+- Pins only (fixed by the second pin command below, tests:
+  `wallet_assumeutxo.py feature_assumeutxo.py rpc_dumptxoutset.py`, which
+  also set the height-299 snapshot pin), and `rpc_getblockstats.py`, whose
+  data file is written again by
+  `python3 test/functional/rpc_getblockstats.py --gen-test-data --configfile=B/test/config.ini`.
+- `setfastsyncpivot` with shards failed on a node that has only headers
+  ("Pivot block not available"). The RPC has a new optional fourth argument
+  `block_hex`, the pivot block; four tests pass it
+  (`feature_fast_sync_late_block`, `feature_launch_fast_sync`,
+  `feature_utxo_tree_fast_sync`, `p2p_launch_fast_synced_peer`).
+- `p2p_v2_fast_sync_and_reverse_peel.py`: its mock swarm peer now serves
+  the pivot block; the test checks the node asked for it once. Its check
+  that peeling the pivot without a supplied body fails is gone: the node
+  stores the pivot block when it activates.
+- `feature_utxo_tree_damage.py` found a real fault of this change: putting
+  the tip's coinbase coins into its tree reads the tree store when the tip
+  is published, and a damaged store threw out of an RPC instead of stopping
+  the node. Fixed: `PublishChainTipSnapshot` and `ConnectBlock` report it as
+  a fatal error; the mempool anchors its overlay on no tree and leaves the
+  report to them.
 
 ## Regenerating the pins (one command each; repeat after the rebase)
 

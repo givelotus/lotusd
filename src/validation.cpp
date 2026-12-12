@@ -7283,8 +7283,14 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             lotus::v2::MonetaryState base_mon{};
             // What the block is built on: its parent's tree with the
             // parent's coinbase coins.
-            const bool has_snap =
-                GetV2ChildBaseState(hashPrevBlock, base_utxo, base_mon);
+            bool has_snap = false;
+            try {
+                has_snap =
+                    GetV2ChildBaseState(hashPrevBlock, base_utxo, base_mon);
+            } catch (const V2StateCacheError &error) {
+                return FatalError(m_chainman.GetNotifications(), state,
+                                  error.what());
+            }
             if (mgr.IsAnchoredAt(
                     prev_id, uint64_t(pindex->nHeight),
                     uint64_t(pindex->pprev->GetMedianTimePast())) &&
