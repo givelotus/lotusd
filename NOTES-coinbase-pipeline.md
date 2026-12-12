@@ -49,8 +49,25 @@ says when; other lanes land first).
 - TeamCity cannot build this branch before the rebase: its base lacks
   staging's fix to `src/snowstorm/test/CMakeLists.txt` (the agent has no
   `git`), so configure fails.
-- Next: extended list; live `-testnet -chronik=1` boot on a fresh datadir;
-  then wait for the coordinator's word, rebase onto staging, regenerate
+- Extended list (`test_runner.py --extended --jobs=2`, which reruns the
+  default list too) on 47ca692dcd: 878 passed, 6 failed:
+  - `feature_expired_spend.py`, `rpc_atomic_tx_batch.py`, `rpc_misc.py`: the
+    node did not start (exit 1 during initialization) in the run; each
+    passes alone. Not explained; they ran while the long scale test loaded
+    the machine.
+  - `feature_utxo_tree_crash.py`: timed out waiting for a log line in the
+    run; passes alone. Staging has since changed this test for timing.
+  - `feature_utxo_tree_scale.py`: runner timeout at 1200 s; passes alone in
+    1135 s. Of that, 15 minutes are its last phase (100 blocks behind).
+    Being compared with a build without this change.
+  - `p2p_websocket_block_limits.py`: fails the same way on a build without
+    this change (`audit-tests-build`): its 100 MB block needs twice the
+    funds the test gives it (`AssertionError: (12413580322265,
+    24876783141158)` in `fund_block`). Not this lane's.
+- Live boot: `lotusd -testnet -chronik=1` on a fresh datadir starts, reports
+  genesis 00000003bcd153666757a5cfe795200bf7655bc6a97a8b42c05a27855a554150,
+  Chronik answers, clean stop.
+- Next: wait for the coordinator's word, rebase onto staging, regenerate
   pins (below), run the whole gate.
 
 ## What the functional list found
