@@ -10691,6 +10691,10 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
         if (m_txdownloadman.HaveMoreWork(peer->m_id)) {
             fMoreWork = true;
         }
+    } catch (const V2StateCacheError &e) {
+        // This node's own storage failed while it handled the message. The
+        // peer is not at fault, and the node cannot go on validating.
+        m_chainman.GetNotifications().fatalError(e.what());
     } catch (const std::exception &e) {
         LogDebug(BCLog::NET, "%s(%s, %u bytes): Exception '%s' (%s) caught\n",
                  __func__, SanitizeString(msg.m_type), msg.m_message_size,
