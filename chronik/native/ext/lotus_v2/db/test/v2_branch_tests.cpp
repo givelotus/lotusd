@@ -558,6 +558,66 @@ BOOST_AUTO_TEST_CASE(intra_block_spend_and_snapshot_isolation) {
     BOOST_CHECK(!db.Snapshot().GetOutput(Op(22, 0)));
 }
 
+// An expired spend takes a coin without its script: no witness, no path. The
+// index records it as a spend of the coin like any other, names it as an
+// expired spend on the input and on the coin's spend, and restores the coin
+// when the block is disconnected. An owner's spend of a sibling coin stays an
+// ordinary spend.
+BOOST_AUTO_TEST_CASE(expired_spend_is_indexed_as_such) {
+    V2TempDir dir("v2-expired-spend");
+    V2Db db(dir.path, TestBinding(), TestBounds());
+    db.InitializeGenesis(FixtureGenesis({}));
+    const Anchor genesis = db.Snapshot().anchor;
+    const CommittedBlock first = TestBlock(
+        genesis, 10, 20, {TestOutput(5, false), TestOutput(5, false)}, {});
+    db.Connect(first);
+
+    // Input 0 takes coin 0 as expired; input 1 spends coin 1 by its script.
+    CommittedBlock second = TestBlock(first.anchor, 11, 22,
+                                      {TestOutput(6, false)},
+                                      {Op(20, 0), Op(20, 1)});
+    InputFact &sweep = second.transactions[0].explorer.inputs[0];
+    sweep.flags = INPUT_EXPIRED_SPEND;
+    sweep.sequence = UINT32_MAX;
+    sweep.witnesses.clear();
+    db.Connect(second);
+    {
+        const ReadSnapshot view = db.Snapshot();
+        const OutputRecord taken = *view.GetOutput(Op(20, 0));
+        BOOST_REQUIRE(taken.spend);
+        BOOST_CHECK(taken.spend->expired);
+        BOOST_CHECK(taken.spend->transaction.txid == TxId{Fill(22)});
+        BOOST_CHECK_EQUAL(taken.spend->input_index, 0u);
+        const OutputRecord owned = *view.GetOutput(Op(20, 1));
+        BOOST_REQUIRE(owned.spend);
+        BOOST_CHECK(!owned.spend->expired);
+        BOOST_CHECK_EQUAL(owned.spend->input_index, 1u);
+        BOOST_CHECK(!view.Utxo(Op(20, 0)));
+
+        const InputMeta input = *view.ExplorerInput(TxId{Fill(22)}, 0);
+        BOOST_CHECK_EQUAL(input.flags, INPUT_EXPIRED_SPEND);
+        BOOST_CHECK_EQUAL(input.witness_count, 0u);
+        BOOST_REQUIRE(input.resolved_creation);
+        BOOST_CHECK(input.resolved_creation->outpoint == Op(20, 0));
+        BOOST_CHECK_EQUAL(view.ExplorerInput(TxId{Fill(22)}, 1)->flags, 1);
+    }
+    db.Disconnect(second.anchor);
+    const OutputRecord restored = *db.Snapshot().GetOutput(Op(20, 0));
+    BOOST_CHECK(!restored.spend);
+    BOOST_CHECK(db.Snapshot().Utxo(Op(20, 0)));
+
+    // An expired spend carries nothing but the outpoint: a stored record
+    // that says otherwise is refused when it is read.
+    db.Connect(second);
+    const Bytes input_key = InputKey(TxId{Fill(22)}, 0);
+    StoredInputMeta stored =
+        DecodeRecord<StoredInputMeta>(*db.Env().Get(input_key));
+    stored.sequence = 0;
+    db.Env().Put(input_key, EncodeRecord(stored));
+    BOOST_CHECK(
+        ThrowsV2([&] { db.Snapshot().ExplorerInput(TxId{Fill(22)}, 0); }));
+}
+
 // Hosts may confirm blocks in canonical (txid) order, where a child precedes
 // the in-block parent whose output it spends.
 BOOST_AUTO_TEST_CASE(canonical_order_block_spends_later_parents) {
