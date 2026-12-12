@@ -178,6 +178,10 @@ bool WriteV2BlockStateFile(const std::string &directory, const BlockHash &blockH
     if (directory.empty()) {
         return false;
     }
+    // The reader refuses such a record, so the file would never load.
+    if (!lotus::v2::MonetaryStateDecodes(snap.mon_state)) {
+        return false;
+    }
     std::error_code ec;
     const std::filesystem::path dir(directory);
     std::filesystem::create_directories(dir, ec);
@@ -1727,6 +1731,11 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
     uint32_t nBits,
     bool is_tip) {
+    // A state whose record does not decode is refused here, before it is
+    // cached: it could be neither stored nor served to a peer.
+    if (!lotus::v2::MonetaryStateDecodes(monetary_state)) {
+        return false;
+    }
     V2BlockStateSnapshot snap{{}, monetary_state, BlockHash{}, {}, {}};
     snap.history_frontier = history_frontier;
     snap.bits = nBits;
