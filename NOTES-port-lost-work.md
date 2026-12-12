@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, after item 4. Worktree clean. The build folder holds a full build of
+Last updated: 12 December, after item 5. Worktree clean. The build folder holds a full build of
 this branch.
 
 | # | Item | State |
@@ -24,8 +24,8 @@ this branch.
 | 2 | Chronik `/raw-tx` of an unconfirmed version 7 transaction (`2b2d4f9acc`) | Done: staging had the bug; fix ported, test passes |
 | 3 | Seeder over WebSocket (`01ee783e80`) | Done: ported (`da3aada309`), tests pass |
 | 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | Done: re-implemented (`7276123c9d`, `7361089e8f`), tests pass |
-| 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | In progress. Apply in the order `111c9bea0c`, `f46325183d`, `7813ac9124` |
-| 6 | `chronik_native.py` (`db07a01105`) | Not started |
+| 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | Done: two ported (`f528db8eb2`, `b42ca69113`), third not needed. Tests pass |
+| 6 | `chronik_native.py` (`db07a01105`) | Next |
 | 7 | Relay backports (13 commits) | Not started; messages read (below) |
 
 ## Item 1: not ported
@@ -115,6 +115,38 @@ Neither commit applied: staging rewrote the explorer routes from JSON to protobu
 - `validation_block_tests/avalanche_finalization_bad_state` with the ported
   assertions failed without the fix (`snapshot->avalanche_finalized_height` unset)
   and passes with it; the whole `validation_block_tests` suite passes.
+
+## Item 5: ported, with a behaviour change to decide on
+
+`f528db8eb2` (from `111c9bea0c`). **Behaviour change.** On staging, Chronik's event
+queue was in fail-on-overflow mode: more than 65,536 queued events (or 256 MiB)
+stops the node ("FATAL: Chronik worker queue overflow"). On the lost branch the
+queue used `BoundedTaskQueue::Overflow::BLOCK` (the thread that delivers validation
+events waits; the node keeps running). That switch lived inside the lost variant of
+an older commit (`3f92ddbd35`), which is why the sweep did not list it. The
+stalled-indexer test only passes with BLOCK, so the switch is part of this commit
+(`chronik/native/hosts/abc/abc_subscriber.cpp`), with the hidden
+`-chronikmaxqueuedevents` and `chronik_queue_backpressure.py`.
+- Checked: with BLOCK the test passes (1 node, 4 s); with the same code set to FAIL
+  it fails, the node stops.
+- The lost message's argument that waiting cannot deadlock was re-read against
+  staging in part only: `SyncWithValidationInterfaceQueue` asserts cs_main is not
+  held; Chronik waits through `Host::SyncWithIndexer` (one caller,
+  `core/query/broadcast.cpp`), documented in `indexer_impl.h` as called without the
+  index lock. The other callers of the queue sync in `src/rpc` and
+  `src/node/mining_pool.cpp` were not each traced for the mempool lock.
+- If the owner prefers stopping the node over holding it back, revert this one
+  commit (the metrics commit after it still builds only with it in place for the
+  test's expectations; revert both).
+
+`b42ca69113` (from `f46325183d`): applied cleanly apart from the deleted Rust
+interface file. `test_bitcoin --run_test=validationinterface_tests,metrics_tests`
+passes; `chronik_queue_backpressure.py` (with the counters) and
+`interface_metrics_chronik.py` pass.
+
+`7813ac9124` not ported. Its reason does not hold on staging: regtest still mines
+to the legacy OP_TRUE address, and the test as first written passes. It also imports
+`ADDRESS_NATIVE_UNSPENDABLE` from `test_framework.v7tx`, which staging does not have.
 
 ## Item 7: what each commit is (from the commit messages; nothing applied yet)
 
