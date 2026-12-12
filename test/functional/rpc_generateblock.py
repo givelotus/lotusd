@@ -70,8 +70,11 @@ class GenerateBlockTest(BitcoinTestFramework):
 
         self.log.info("Generate block with raw tx")
         utxos = node.listunspent(addresses=[address])
+        # A coin that holds more than the output, so that the transaction
+        # pays a fee: a block may not hold one that pays none.
+        utxo = next(u for u in utxos if u["amount"] > 1000100)
         raw = node.createrawtransaction(
-            [{"txid": utxos[0]["txid"], "vout": utxos[0]["vout"]}], [{address: 1000000}]
+            [{"txid": utxo["txid"], "vout": utxo["vout"]}], [{address: 1000000}]
         )
         signed_raw = node.signrawtransactionwithwallet(raw)["hex"]
         blockhash = self.generateblock(node, address, [signed_raw])["hash"]

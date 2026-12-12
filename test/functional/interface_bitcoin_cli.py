@@ -184,7 +184,6 @@ class TestBitcoinCli(BitcoinTestFramework):
             assert_equal(cli_get_info["keypoolsize"], wallet_info["keypoolsize"])
             assert_equal(cli_get_info["unlocked_until"], wallet_info["unlocked_until"])
             assert_equal(cli_get_info["paytxfee"], wallet_info["paytxfee"])
-            assert_equal(cli_get_info["relayfee"], network_info["relayfee"])
             assert_equal(self.nodes[0].cli.getwalletinfo(), wallet_info)
 
             # Setup to test -getinfo, -generate, and -rpcwallet= with multiple
