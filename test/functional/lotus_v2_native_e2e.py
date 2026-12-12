@@ -46,7 +46,7 @@ LOTUS_CLI = os.environ.get("LOTUS_CLI", os.path.join(BUILD_DIR, "src", "lotus-cl
 
 
 # =============================================================================
-# Pure-Python Single-Block BLAKE3 for Lotus/v2/branch Leaf Hashing
+# Pure-Python Single-Block BLAKE3 for Lotus/branch Leaf Hashing
 # =============================================================================
 BLAKE3_IV = [
     0x6A09E667,
@@ -112,7 +112,7 @@ def compact_size(n: int) -> bytes:
 
 
 def branch_leaf(script: bytes) -> bytes:
-    tag = b"Lotus/v2/branch\x00\x00"
+    tag = b"Lotus/branch\x00\x00"
     return blake3_single_block(tag + compact_size(len(script)) + script)
 
 
