@@ -69,7 +69,8 @@ public:
         return next;
     }
 };
-/** §8.1: K is 37, so a node opens rounds only with 37 pollable peers. */
+/** §8.1: K is 37 unless `Config::sample_size` says otherwise, so a node opens rounds only with 37
+ * pollable peers. */
 constexpr PeerId PEERS = 37;
 TxHandle tx(std::uint64_t name) { return std::make_shared<Body>(name, std::vector<OutPointKey>{{make_id(name + 1000000, 3), 0}}); }
 Config base_config(std::uint64_t seed, std::uint64_t m = 256) {
@@ -130,7 +131,7 @@ struct Net {
     Time fast_latency{10};
     std::uint64_t next_incarnation{1};
     std::size_t links{};
-    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}) {
+    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS) {
         for (std::size_t i = 0; i < count; ++i) {
             auto config = base_config(seed + i);
             if (tune) tune(config);
@@ -140,9 +141,9 @@ struct Net {
         frozen.resize(count);
         seq.assign(count, 1);
         fetches.resize(count);
-        // Each pair of nodes shares `links` connections, so every node has at least PEERS peers
-        // without running PEERS+1 nodes. Peer `link*count+j+1` of node i is node j over that link.
-        links = (PEERS + count - 2) / (count - 1);
+        // Each pair of nodes shares `links` connections, so every node has at least `peers` peers
+        // without running `peers`+1 nodes. Peer `link*count+j+1` of node i is node j over that link.
+        links = (peers + count - 2) / (count - 1);
         for (std::size_t i = 0; i < count; ++i) {
             for (std::size_t link = 0; link < links; ++link) {
                 for (std::size_t j = 0; j < count; ++j) {
@@ -6755,6 +6756,118 @@ BOOST_AUTO_TEST_CASE(a_frames_activations_happen_in_admission_order) {
     BOOST_CHECK(body_of(stats, z2).incumbent);
     BOOST_CHECK(!body_of(stats, x2).incumbent);
     BOOST_CHECK(item_of(stats, idx).preference == Preference::in);
+}
+/** §§8.1 to 8.3: every threshold comes from K through one derivation, and the default K of 37 gives
+ * 23, 24, 19 and 31. The run table's row for K holds the same `a`. */
+BOOST_AUTO_TEST_CASE(thresholds_follow_the_sample_size) {
+    struct Row { std::uint32_t k, a, t_in, t_out, gate; };
+    for (const auto &row : {Row{9, 6, 7, 5, 8}, Row{15, 10, 11, 8, 13}, Row{37, 23, 24, 19, 31}}) {
+        std::uint32_t a{};
+        BOOST_REQUIRE(success_threshold(row.k, Rational{1, 5}, a) == ApiError::ok);
+        BOOST_CHECK_EQUAL(a, row.a);
+        BOOST_CHECK_EQUAL(default_run_table().threshold(row.k), row.a);
+        const auto bars = vote_thresholds(row.k, a);
+        BOOST_CHECK_EQUAL(bars.t_in, row.t_in);
+        BOOST_CHECK_EQUAL(bars.t_out, row.t_out);
+        BOOST_CHECK_EQUAL(bars.final_in_gate, row.gate);
+        // §8.1: one silent peer leaves a stored-IN item IN, and one side at most succeeds.
+        BOOST_CHECK_LE(bars.t_in, row.k - 1);
+        BOOST_CHECK_GT(bars.final_in_gate + a, row.k);
+    }
+    BOOST_CHECK_EQUAL(SAMPLE_SIZE, 37U);
+    BOOST_CHECK_EQUAL(Config{}.sample_size, SAMPLE_SIZE);
+}
+/** §8.1: K is odd, so that no round can be a tie, at least 7, and within the run table. */
+BOOST_AUTO_TEST_CASE(sample_size_is_odd_and_bounded) {
+    for (const std::uint32_t k : {7U, 9U, 37U, 63U, 127U}) BOOST_CHECK(valid_sample_size(k));
+    for (const std::uint32_t k : {0U, 3U, 5U, 6U, 8U, 36U, 38U, 64U, 128U, 129U}) BOOST_CHECK(!valid_sample_size(k));
+    const auto builds = [](std::uint32_t k) {
+        auto config = base_config(5);
+        config.sample_size = k;
+        try {
+            SnowstormNode node(config);
+            return true;
+        } catch (const std::invalid_argument &) {
+            return false;
+        }
+    };
+    for (const std::uint32_t k : {7U, 9U, 37U, 63U}) BOOST_CHECK(builds(k));
+    // 65 is odd, and the built-in table stops at 64.
+    for (const std::uint32_t k : {5U, 8U, 36U, 64U, 65U, 129U}) BOOST_CHECK(!builds(k));
+    Limits limits;
+    BOOST_REQUIRE(derive_limits(256, 8, 1024, 64, limits, 9) == ApiError::ok);
+    BOOST_CHECK_EQUAL(limits.max_retained_cells, 9 * limits.max_cells);
+    BOOST_CHECK(derive_limits(256, 8, 1024, 64, limits, 8) == ApiError::invalid_argument);
+}
+/** §8.1: a node at K=9 with 9 pollable peers is on, samples all 9 every round, and takes an item to
+ * FINAL-in on their votes. */
+BOOST_AUTO_TEST_CASE(a_sample_size_of_nine_runs_rounds_and_reaches_final) {
+    constexpr PeerId K = 9;
+    auto config = base_config(5);
+    config.sample_size = K;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto common = tx(1), x = tx(2);
+    node.apply(tip_event({{common, 1}, {x, 2}}), 0);
+    BOOST_REQUIRE(node.stats().snowstorm_on);
+    const auto both = sorted_ids({common, x});
+    Time now = 0;
+    int rounds = 0;
+    while (item_of(node.stats(), id_of(x)).finality != Finality::final_in) {
+        BOOST_REQUIRE_LT(++rounds, 40);
+        const auto round = open_round(node, now);
+        BOOST_REQUIRE_EQUAL(round.polls.size(), K);
+        const auto stats = node.stats();
+        BOOST_CHECK_EQUAL(stats.round.k, K);
+        BOOST_CHECK_EQUAL(stats.round.threshold, 6U);
+        for (const auto &[peer, poll] : round.polls) node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, both))}, now);
+        BOOST_REQUIRE(!node.stats().round.open);
+    }
+    // No run of length 1 or 2 qualifies at any K.
+    BOOST_CHECK_GE(rounds, 3);
+    const auto stats = node.stats();
+    BOOST_CHECK(item_of(stats, id_of(x)).preference == Preference::in);
+    BOOST_CHECK(item_of(stats, id_of(common)).finality == Finality::final_in);
+}
+/** §8.1: at K=9 a tip that starts with 8 pollable peers is off, as one with 36 is at K=37: no round
+ * opens, the ninth peer changes nothing within the tip, and the next tip is on. */
+BOOST_AUTO_TEST_CASE(a_sample_size_of_nine_is_off_with_eight_peers) {
+    constexpr PeerId K = 9;
+    auto config = base_config(5);
+    config.sample_size = K;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer < K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto known = tx(1);
+    node.apply(tip_event({{known, 1}}), 0);
+    BOOST_CHECK(!node.stats().snowstorm_on);
+    BOOST_CHECK(polls_in(node.apply(TimerFired{}, 1000000)).empty());
+    BOOST_CHECK(!node.stats().round.open);
+    node.apply(PeerConnected{K, {WIRE_VERSION, 100, true}}, 1000001);
+    BOOST_CHECK(polls_in(node.apply(TimerFired{}, 2000000)).empty());
+    BOOST_CHECK(!node.stats().snowstorm_on);
+    node.apply(tip_event({{known, 2}}, 2), 2000001);
+    BOOST_CHECK(node.stats().snowstorm_on);
+    BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 3000000)).size(), K);
+    // The same nine peers leave a node at the default K off.
+    auto usual = connected_node(K);
+    usual.apply(tip_event({{known, 1}}), 0);
+    BOOST_CHECK(!usual.stats().snowstorm_on);
+}
+/** §8.1: ten nodes at K=9, each with the other nine as its peers, freeze one batch. */
+BOOST_AUTO_TEST_CASE(a_mesh_of_ten_at_a_sample_size_of_nine_freezes_one_batch) {
+    Net net(10, 1, [](Config &config) { config.sample_size = 9; }, 9);
+    BOOST_REQUIRE_EQUAL(net.links, 1U);
+    const std::vector<TxHandle> bodies{tx(1), tx(2), tx(3)};
+    for (std::size_t i = 0; i < 10; ++i) net.tip(i, bodies);
+    for (auto &node : net.nodes) BOOST_REQUIRE(node.stats().snowstorm_on);
+    BOOST_REQUIRE(net.run(60000000, [&] {
+        return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); });
+    }));
+    for (const auto &list : net.frozen) {
+        BOOST_CHECK_EQUAL(list.front().batch.size(), 3U);
+        BOOST_CHECK(list.front().overlay_root == net.frozen[0].front().overlay_root);
+    }
+    BOOST_CHECK(net.faults.empty());
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
