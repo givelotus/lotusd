@@ -13,6 +13,7 @@
 #include <core_io.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
+#include <lotus_v2/multisig.h>
 #include <node/context.h>
 #include <outputtype.h>
 #include <policy/fees.h>
@@ -142,28 +143,11 @@ static RPCHelpMan getnewaddress() {
                 label = LabelFromValue(request.params[0]);
             }
 
-            // INHERITED-FORMAT-ONLY: getnewaddress hands out inherited-form
-            // addresses on regtest, by default there. With the inherited
-            // format gone the address_type argument and this branch go, and
-            // every address is native.
             // A legacy address can only be paid by a legacy transaction.
-            const bool legacy_allowed = config.GetChainParams()
-                                            .GetConsensus()
-                                            .allowLegacyTransactions;
-            const std::string kind =
-                request.params[1].isNull()
-                    ? (legacy_allowed ? "legacy" : "native")
-                    : request.params[1].get_str();
-            if (kind != "native" && !(kind == "legacy" && legacy_allowed)) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                   legacy_allowed
-                                       ? "Unknown address_type; use legacy or "
-                                         "native"
-                                       : "Unknown address_type; this network "
-                                         "has only native addresses");
-            }
+            const bool native =
+                IsNativeAddressType(request.params[1], config.GetChainParams());
             auto op_dest =
-                kind == "native"
+                native
                     ? pwallet->GetNewNativeDestination(label)
                     : pwallet->GetNewDestination(OutputType::LEGACY, label);
             if (!op_dest) {
@@ -948,9 +932,6 @@ static RPCHelpMan sendmany() {
     };
 }
 
-// INHERITED-FORMAT-ONLY: RPC addmultisigaddress makes an inherited pay-to-
-// script-hash multisig address, which only an inherited-format transaction can
-// pay. It needs a native multisig policy and address.
 static RPCHelpMan addmultisigaddress() {
     return RPCHelpMan{
         "addmultisigaddress",
@@ -961,7 +942,12 @@ static RPCHelpMan addmultisigaddress() {
         "addresses.\n"
         "See `importaddress` for watchonly p2sh address support.\n"
         "If 'label' is specified (DEPRECATED), assign address to that label.\n"
-        "Note: This command is only compatible with legacy wallets.\n",
+        "Note: This command is only compatible with legacy wallets.\n"
+        "A native address commits to the script <key_1> ... <key_n> <m> <n> "
+        "CHECKMULTISIG over the x coordinates of up to 64 compressed keys. "
+        "The wallet watches the coins paid to it; any m of the keys spend "
+        "them, through walletcreatefundednativepsbt with this address as "
+        "'from', then walletprocesspsbt in each signing wallet.\n",
         {
             {"nrequired", RPCArg::Type::NUM, RPCArg::Optional::NO,
              "The number of required signatures out of the n keys or "
@@ -978,6 +964,10 @@ static RPCHelpMan addmultisigaddress() {
             },
             {"label", RPCArg::Type::STR, RPCArg::Optional::OMITTED,
              "A label to assign the addresses to."},
+            {"address_type", RPCArg::Type::STR,
+             RPCArg::DefaultHint{"native; legacy on regtest"},
+             "native or legacy. A legacy address only exists on regtest, the "
+             "one network that still accepts legacy transactions."},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
@@ -986,9 +976,11 @@ static RPCHelpMan addmultisigaddress() {
                       {RPCResult::Type::STR, "address",
                        "The value of the new multisig address"},
                       {RPCResult::Type::STR_HEX, "redeemScript",
-                       "The string value of the hex-encoded redemption script"},
-                      {RPCResult::Type::STR, "descriptor",
-                       "The descriptor for this multisig"},
+                       "The string value of the hex-encoded redemption "
+                       "script: for a native address, the script it commits "
+                       "to"},
+                      {RPCResult::Type::STR, "descriptor", /*optional=*/true,
+                       "The descriptor for this multisig (legacy only)"},
                   }},
         RPCExamples{
             "\nAdd a multisig address from 2 addresses\n" +
@@ -1026,15 +1018,57 @@ static RPCHelpMan addmultisigaddress() {
             const UniValue &keys_or_addrs = request.params[1].get_array();
             std::vector<CPubKey> pubkeys;
             for (size_t i = 0; i < keys_or_addrs.size(); ++i) {
-                if (IsHex(keys_or_addrs[i].get_str()) &&
-                    (keys_or_addrs[i].get_str().length() == 66 ||
-                     keys_or_addrs[i].get_str().length() == 130)) {
-                    pubkeys.push_back(HexToPubKey(keys_or_addrs[i].get_str()));
-                } else {
-                    pubkeys.push_back(AddrToPubKey(wallet->GetChainParams(),
-                                                   spk_man,
-                                                   keys_or_addrs[i].get_str()));
+                const std::string &entry = keys_or_addrs[i].get_str();
+                if (IsHex(entry) &&
+                    (entry.length() == 66 || entry.length() == 130)) {
+                    pubkeys.push_back(HexToPubKey(entry));
+                    continue;
                 }
+                const CTxDestination dest =
+                    DecodeDestination(entry, wallet->GetChainParams());
+                if (!std::holds_alternative<NativeDestination>(dest)) {
+                    pubkeys.push_back(AddrToPubKey(wallet->GetChainParams(),
+                                                   spk_man, entry));
+                    continue;
+                }
+                // A native address of this wallet's own key.
+                CTxDestination owner;
+                CPubKey pubkey;
+                const CScript owner_script = pwallet->GetScriptForOutput(
+                    CTxOut::FromV2Output(lotus::v2::Output{
+                        .branches = {NativeDestinationRoot(
+                            std::get<NativeDestination>(dest))},
+                        .paths = {{0}}}));
+                if (!ExtractDestination(owner_script, owner) ||
+                    !std::holds_alternative<PKHash>(owner) ||
+                    !spk_man.GetPubKey(ToKeyID(std::get<PKHash>(owner)),
+                                       pubkey)) {
+                    throw JSONRPCError(
+                        RPC_INVALID_ADDRESS_OR_KEY,
+                        strprintf("%s does not refer to a key of this wallet",
+                                  entry));
+                }
+                pubkeys.push_back(pubkey);
+            }
+
+            if (IsNativeAddressType(request.params[3],
+                                    wallet->GetChainParams())) {
+                std::vector<uint8_t> script;
+                const CTxDestination dest =
+                    NativeMultisigDestination(required, pubkeys, script);
+                // The wallet watches the address. It signs for the keys it
+                // holds when a native PSBT asks them.
+                const CScript program(script.begin(), script.end());
+                if (!spk_man.HaveWatchOnly(program) &&
+                    !spk_man.AddWatchOnly(program, GetTime())) {
+                    throw JSONRPCError(RPC_WALLET_ERROR,
+                                       "Error adding address to wallet");
+                }
+                pwallet->SetAddressBook(dest, label, "send");
+                UniValue result(UniValue::VOBJ);
+                result.pushKV("address", EncodeDestination(dest, config));
+                result.pushKV("redeemScript", HexStr(script));
+                return result;
             }
 
             OutputType output_type = pwallet->m_default_address_type;
@@ -4172,6 +4206,14 @@ RPCHelpMan getaddressinfo() {
                                 pubkey)) == policy.branches[0];
                     }
                 }
+                // A multisig address this wallet added: it watches the coins
+                // and signs for the keys it holds.
+                const std::span<const uint8_t> program(owner_script.data(),
+                                                       owner_script.size());
+                const auto multisig = lotus::v2::ParseMultisigProgram(program);
+                if (multisig) {
+                    known_policy = true;
+                }
                 ret.pushKV("native", true);
                 ret.pushKV("type", int(native->type));
                 ret.pushKV("root",
@@ -4189,7 +4231,16 @@ RPCHelpMan getaddressinfo() {
                 ret.pushKV("solvable", false);
                 ret.pushKV("ischange", false);
                 ret.pushKV("isscript", native->type == 0);
-                if (known_policy) {
+                if (multisig) {
+                    ret.pushKV("script", "multisig");
+                    ret.pushKV("hex", HexStr(owner_script));
+                    UniValue keys(UniValue::VARR);
+                    for (const auto &key : multisig->keys) {
+                        keys.push_back(HexStr(key));
+                    }
+                    ret.pushKV("pubkeys", std::move(keys));
+                    ret.pushKV("sigsrequired", multisig->required);
+                } else if (known_policy) {
                     ret.pushKV("pubkey", HexStr(pubkey));
                     ret.pushKV("iscompressed", true);
                 }
@@ -4849,7 +4900,8 @@ static RPCHelpMan walletcreatefundednativepsbt() {
     return RPCHelpMan{
         "walletcreatefundednativepsbt",
         "Prepare an unsigned native XPI payment using confirmed owned native "
-        "keyhash inputs. Returns the exact fee and change for review; the "
+        "keyhash inputs, or the confirmed coins of a multisig address. "
+        "Returns the exact fee and change for review; the "
         "wallet does not sign, reserve inputs, or broadcast. Review this "
         "exact PSBT, then use walletprocesspsbt, finalizepsbt and "
         "sendrawtransaction. Only legacy key-store wallets with private keys "
@@ -4869,6 +4921,12 @@ static RPCHelpMan walletcreatefundednativepsbt() {
                  {"index", RPCArg::Type::NUM, RPCArg::Optional::NO,
                   "Output index"}
              }},
+            {"from", RPCArg::Type::STR, RPCArg::Optional::OMITTED,
+             "A multisig address of this wallet (addmultisigaddress). The "
+             "payment spends the coins of this address and returns the "
+             "change to it; the fee covers the signatures the address "
+             "requires. Pass the PSBT to walletprocesspsbt in as many of "
+             "the signing wallets, one after the other."},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR, "psbt", "Unsigned native PSBT"},
