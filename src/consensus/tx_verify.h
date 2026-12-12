@@ -22,6 +22,7 @@ class CBlockIndex;
 class CCoinsViewCache;
 class Coin;
 class CTransaction;
+class CTxIn;
 class TxValidationState;
 class uint256;
 
@@ -123,6 +124,16 @@ bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+/**
+ * Whether this input of tx sets no relative lock.
+ *
+ * In a version 7 transaction only the sequence number 0xffffffff means no
+ * lock. A mint input spends no coin, so it has no lock either. The legacy
+ * versions, which only regtest accepts, keep the inherited rule that any
+ * sequence number with bit 31 set means no lock.
+ */
+bool InputHasNoRelativeLock(const CTransaction &tx, const CTxIn &txin);
 
 /**
  * Calculates the block height and previous block's median time past at which
