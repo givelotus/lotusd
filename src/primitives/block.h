@@ -410,7 +410,8 @@ V2TemplateBaseState BuildV2TemplateBaseState(
  */
 std::optional<lotus::v2::HeaderHistoryFrontier> GetV2NextBlockHistoryFrontier(
     const BlockHash &hashPrevBlock,
-    uint64_t nHeight);
+    uint64_t nHeight,
+    uint64_t nParentMtp);
 uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
@@ -466,6 +467,7 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
+    uint32_t nBits,
     bool is_tip = true);
 /**
  * The monetary state after `block`, from its parent's state and the linear
@@ -547,6 +549,11 @@ std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
 /**
+ * The work a block of these bits adds to the header history tree: the same
+ * number chain selection sums (GetBlockProof), as 32 little-endian bytes.
+ */
+lotus::v2::HistoryWork V2HistoryWorkOfBits(uint32_t nBits);
+/**
  * True when the active profile pays by the committed monetary state (tail
  * formula version 2). The development profile keeps the inherited schedule.
  */
@@ -563,33 +570,6 @@ bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
  * committed). Throws std::runtime_error when this node does not hold that
  * state.
  */
-/**
- * Everything needed to learn, from a later header alone, how much work a
- * chain had accumulated at one of its blocks: that the block is an ancestor
- * of the tip (an inclusion proof in the history root the tip's state root
- * commits) and what the block's own state root commits.
- */
-struct V2ChainWorkProof {
-    //! Opens the tip header's state root to its history root.
-    lotus::v2::StateOpening tip_opening;
-    lotus::v2::Hash tip_history_root{};
-    //! The block is the leaf at its height under that history root.
-    lotus::v2::HeaderInclusionProof inclusion;
-    //! The block's header, and the opening of its state root.
-    CBlockHeader header;
-    lotus::v2::StateOpening opening;
-    lotus::v2::Hash history_root{};
-};
-/**
- * True when `proof` shows that the block it names is an ancestor of the
- * block with header `tip`; sets the block's hash, height and the cumulative
- * work of the chain through it. Uses only the tip header and the proof.
- */
-bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
-                            const CBlockHeader &tip,
-                            const V2ChainWorkProof &proof, BlockHash &hash_out,
-                            uint64_t &height_out, uint256 &chain_work_out);
-
 lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
                                     uint64_t nParentHeight);
 std::shared_ptr<const lotus::v2::SmtNode>
