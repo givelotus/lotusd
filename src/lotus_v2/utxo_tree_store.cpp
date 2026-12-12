@@ -366,9 +366,7 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
                 throw UtxoTreeStoreError(
                     "utxo tree store in " + dir_name +
                     " was written by another version of this program and "
-                    "cannot be read by this one. Restart with -reindex to "
-                    "rebuild the chain state from the blocks on disk, or "
-                    "remove the data directory and synchronise again");
+                    "cannot be read by this one");
             }
             if (found_count != std::size(tables)) {
                 throw UtxoTreeStoreError(
