@@ -948,6 +948,9 @@ static RPCHelpMan sendmany() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC addmultisigaddress makes an inherited pay-to-
+// script-hash multisig address, which only an inherited-format transaction can
+// pay. It needs a native multisig policy and address.
 static RPCHelpMan addmultisigaddress() {
     return RPCHelpMan{
         "addmultisigaddress",
@@ -3515,6 +3518,10 @@ void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
     }
 }
 
+// INHERITED-FORMAT-ONLY: RPC fundrawtransaction adds inputs and change to a
+// raw transaction in the inherited format. It needs to accept a version 7
+// template and fund it with native coins and native change, or removal in
+// favour of walletcreatefundednativepsbt.
 static RPCHelpMan fundrawtransaction() {
     const auto ticker = Currency::getTicker();
     return RPCHelpMan{
@@ -3659,6 +3666,10 @@ static RPCHelpMan fundrawtransaction() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC signrawtransactionwithwallet signs inherited-
+// format inputs with the inherited signer. A version 7 transaction is signed
+// through a native PSBT (walletprocesspsbt); this call needs to do that or
+// refuse version 7 clearly.
 RPCHelpMan signrawtransactionwithwallet() {
     return RPCHelpMan{
         "signrawtransactionwithwallet",
@@ -4378,6 +4389,9 @@ RPCHelpMan listlabels() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC send funds and signs a transaction template in
+// the inherited format. It needs a version 7 form that funds through
+// FundNativePayment, or removal in favour of sendmany.
 static RPCHelpMan send() {
     return RPCHelpMan{
         "send",
@@ -4875,6 +4889,9 @@ static RPCHelpMan walletcreatefundednativepsbt() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC walletcreatefundedpsbt builds and funds a PSBT of
+// an inherited-format transaction. walletcreatefundednativepsbt is the version
+// 7 call; this one needs to become it or be removed.
 static RPCHelpMan walletcreatefundedpsbt() {
     const auto ticker = Currency::getTicker();
     return RPCHelpMan{
@@ -5112,6 +5129,9 @@ static RPCHelpMan upgradewallet() {
 
 RPCHelpMan signmessage();
 
+// INHERITED-FORMAT-ONLY: RPC createwallettransaction builds an inherited-
+// format payment without broadcasting it. It needs to build through
+// FundNativePayment and sign, without the commit.
 static RPCHelpMan createwallettransaction() {
     return RPCHelpMan{
         "createwallettransaction",
