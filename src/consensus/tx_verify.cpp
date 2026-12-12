@@ -111,6 +111,23 @@ Amount TokenOutputBurn(const CTransaction &tx, uint64_t dust_limit) {
     return burn.convert_to<int64_t>() * SATOSHI;
 }
 
+size_t CoinsRemoved(const CTransaction &tx) {
+    size_t spent = 0;
+    if (tx.nVersion != 7) {
+        spent = tx.IsCoinBase() ? 0 : tx.vin.size();
+    } else {
+        for (const CTxIn &in : tx.vin) {
+            spent += in.nFlags == 1 || in.nFlags == 4;
+        }
+    }
+    size_t created = 0;
+    for (const CTxOut &out : tx.vout) {
+        created += !out.scriptPubKey.IsUnspendable() &&
+                   !out.ToV2Output().IsBurn();
+    }
+    return spent > created ? spent - created : 0;
+}
+
 bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state) {
