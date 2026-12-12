@@ -9,22 +9,30 @@ import os
 import stat
 import subprocess
 
+from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
+from test_framework.wallet import MiniWallet
 
 
 class BlockstoreReindexTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
-    extra_args = [["-fastprune"]]
+    # The large transaction carries its padding in a data output.
+    extra_args = [["-fastprune", "-acceptnonstdtxn=1"]]
 
     def reindex_readonly(self):
         self.log.debug("Generate block big enough to start second block file")
         fastprune_blockfile_size = 0x10000
-        opreturn = "6a"
-        nulldata = fastprune_blockfile_size * "ff"
-        self.generateblock(
-            self.nodes[0], output=f"raw({opreturn}{nulldata})", transactions=[]
+        # A coinbase may not be that large, so the block holds one
+        # transaction of the size of a block file.
+        wallet = MiniWallet(self.nodes[0])
+        self.generate(wallet, COINBASE_MATURITY + 1)
+        big = wallet.send_self_transfer(
+            from_node=self.nodes[0], target_size=fastprune_blockfile_size
         )
+        [big_block] = self.generate(self.nodes[0], 1)
+        assert big["txid"] in self.nodes[0].getblock(big_block)["tx"]
+        assert self.nodes[0].getblock(big_block)["size"] > fastprune_blockfile_size
         block_count = self.nodes[0].getblockcount()
         self.stop_node(0)
 
