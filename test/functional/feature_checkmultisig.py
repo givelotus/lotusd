@@ -79,6 +79,14 @@ class CheckMultisigTest(BitcoinTestFramework):
             ["-regtestlaunchissuance", "-acceptnonstdtxn=0", "-coinbaseversion=7"]
         ]
 
+    def setup_network(self):
+        # Where Chronik is built, the node also indexes: the last step checks
+        # that the indexer follows these coins.
+        self.chronik = self.is_chronik_compiled()
+        if self.chronik:
+            self.extra_args[0].append("-chronik")
+        super().setup_network()
+
     def mine(self, count=1):
         return self.generatetoaddress(
             self.nodes[0], count, V2_OP_TRUE_ADDRESS, coinbase_version=7
@@ -261,6 +269,31 @@ class CheckMultisigTest(BitcoinTestFramework):
         block = node.getblock(self.mine()[0])
         for txid in txids:
             assert txid in block["tx"]
+
+        if self.chronik:
+            self.log.info("Chronik indexes the multisig coins and their spends")
+            chronik = node.get_chronik_client()
+            indexed = chronik.tx(funding_txid).ok()
+            assert_equal(len(indexed.outputs), COINS + 1)
+            assert_equal(indexed.block.height, 103)
+            # A spend seen in the mempool first, and one that arrived in a block.
+            for spend_txid in (txids[0], good.txid_hex):
+                spend = chronik.tx(spend_txid).ok()
+                assert_equal(spend.version, 7)
+                assert_equal(len(spend.inputs), 1)
+                assert_equal(spend.inputs[0].prev_out.txid[::-1].hex(), funding_txid)
+                assert_equal(spend.inputs[0].sats, COIN_ATOMS)
+                assert spend.block.height > indexed.block.height
+            # The funding output is marked spent by the transaction that spent it.
+            assert_equal(
+                indexed.outputs[3].spent_by.txid[::-1].hex(), good.txid_hex
+            )
+            # An unspent coin is not, and the index agrees with the node's tip.
+            assert not indexed.outputs[COINS - 1].HasField("spent_by")
+            assert_equal(
+                chronik.blockchain_info().ok().tip_hash[::-1].hex(),
+                node.getbestblockhash(),
+            )
 
 
 if __name__ == "__main__":
