@@ -53,7 +53,7 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
 static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
 static constexpr const char *MAINNET_GENESIS_ID = "";
 static constexpr uint64_t TESTNET_GENESIS_NONCE = 711929802;
-static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
+static constexpr uint64_t REGTEST_GENESIS_NONCE = 2;
 
 /**
  * A network's genesis block. It has no previous block and one transaction, a
@@ -473,26 +473,14 @@ public:
         }
 
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
-        if (opts.regtest_launch_issuance) {
-            // Tests only: pay and charge by the launch rule set.
-            m_monetary_network = lotus::v2::MonetaryNetwork::RegtestLaunch;
-        }
+        // The rules of the public networks at regtest's trivial target.
+        m_monetary_network = lotus::v2::MonetaryNetwork::RegtestLaunch;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
             genesis = CreateGenesisBlock("Lotus regtest", 1296688602,
                                          REGTEST_GENESIS_NONCE, 0x207fffff);
-            if (opts.regtest_launch_issuance) {
-                // The state root commits a different monetary record, so the
-                // fixed nonce may not meet the target. At this target about
-                // every second nonce does.
-                arith_uint256 target;
-                target.SetCompact(genesis.nBits);
-                while (UintToArith256(genesis.GetHash()) > target) {
-                    ++genesis.nNonce;
-                }
-            }
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
