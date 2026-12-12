@@ -706,7 +706,10 @@ static RPCHelpMan getchainconfig() {
             mining.pushKV("pow", MiningProofOfWork(params));
             mining.pushKV("testgeneration", params.MineBlocksOnDemand());
             UniValue features(UniValue::VOBJ);
-            features.pushKV("legacytransactions", true);
+            // INHERITED-FORMAT-ONLY: whether this network takes the inherited
+            // transaction versions 1 and 2 at all. Only regtest does.
+            features.pushKV("legacytransactions",
+                            params.GetConsensus().allowLegacyTransactions);
             features.pushKV("nativetransactions", true);
             features.pushKV("message_signing",
                             "lotus-chain-bound-compact-ecdsa-v1");
