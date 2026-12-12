@@ -3445,8 +3445,17 @@ PeerManagerImpl::PeerManagerImpl(CConnman &connman, AddrMan &addrman,
         m_tx_admission_queue = std::make_unique<node::TxAdmissionQueue>(
             node::TxAdmissionQueue::Limits{});
         m_tx_admission_running = true;
-        m_tx_admission_thread = std::thread(&util::TraceThread, "txadmit",
-                                            [this] { ThreadTxAdmission(); });
+        m_tx_admission_thread =
+            std::thread(&util::TraceThread, "txadmit", [this] {
+                try {
+                    ThreadTxAdmission();
+                } catch (const V2StateCacheError &failure) {
+                    // Admission met a failure of the tree store: the node
+                    // stops, and admits nothing more.
+                    StopOnTreeStoreFailure(m_chainman.GetNotifications(),
+                                           failure);
+                }
+            });
     }
 }
 
