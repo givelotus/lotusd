@@ -39,8 +39,8 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
  * it fail until they are set.
  */
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 3502133429;
-static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 4850080969;
+static constexpr uint64_t REGTEST_GENESIS_NONCE = 1;
 
 /**
  * A network's genesis block. It has no previous block and one transaction, a
@@ -462,20 +462,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xc21d69bd8324879dc91cc13372fd028b52e1d84cb5b0b27f214a542141752d24")},
+                 AssumeutxoHash{uint256S("0x43380a75cbfc73fb8dc3fa8e06eeb5c5939e974e0ea01c999a36af9cf37ddb8c")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x7afff9a9cad67aeb3e7d30c637fb6f86d201b78263b7e46c5d327f41a2c11875")},
+                 BlockHash{uint256S("0x48cbd6ac7bc16535d8448ff48ba35f9c80ccaa97842d635d15af549e31d43936")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x12db8fb7eb8c4128143fdd209b681b9401f6"
-                                         "13120c50729aa37c8376beef50fc")},
+                 AssumeutxoHash{uint256S("0xed9898f3ed20fbe70b46df027061e119c6a8"
+                                         "fec1ba49f43cc06e029ce3e8d7b3")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x3d9f359affc37e740eb3fde9d29d2384c710"
-                                    "97d73df09960919a7bd18d1ac527")},
+                 BlockHash{uint256S("0x5fa5e094cc43a91a6a832f153e1397ca1358"
+                                    "437442c7d0d87082e59fda2a9952")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
         };
 
