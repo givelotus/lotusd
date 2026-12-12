@@ -212,9 +212,9 @@ class PackageRelayTest(BitcoinTestFramework):
         # If peer_ignored announces the low feerate child, it should be ignored
         peer_ignored.send_and_ping(msg_inv([CInv(t=MSG_TX, h=med_child_txid_int)]))
         assert "getdata" not in peer_ignored.last_message
-        # If either peer sends the parent again, package evaluation should not
-        # be attempted
-        peer_sender.send_and_ping(msg_tx(low_fee_parent["tx"]))
+        # If the other peer sends the parent, package evaluation should not be
+        # attempted. (The peer the parent was refused from does not send it
+        # again unasked: the node disconnects a peer that does.)
         peer_ignored.send_and_ping(msg_tx(low_fee_parent["tx"]))
 
         assert low_fee_parent["txid"] not in node.getrawmempool()
