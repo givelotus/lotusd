@@ -14,11 +14,12 @@ from test_framework.blocktools import (
     create_block,
     create_coinbase,
 )
+from test_framework.fees import tx_relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikBlockTxsTest(BitcoinTestFramework):
@@ -89,7 +90,8 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             ),
         )
 
-        cointx, coinvalue = self.mine_mature_coin(node)
+        cointx, _ = self.mine_mature_coin(node)
+        coinvalue = coin_atoms(node, cointx)
         tip = node.getbestblockhash()
 
         tx1 = CTransaction()
@@ -97,9 +99,11 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             CTxIn(outpoint=COutPoint(int(cointx, 16), 0), scriptSig=SCRIPTSIG_OP_TRUE)
         ]
         tx1.vout = [
-            CTxOut(coinvalue - 10000, P2SH_OP_TRUE),
+            CTxOut(coinvalue, P2SH_OP_TRUE),
             CTxOut(1000, CScript([OP_RETURN, b"test"])),
         ]
+        tx1.vout[0].nValue = coinvalue - tx_relay_fee(node, tx1) - 1000
+        tx1_value = tx1.vout[0].nValue
 
         tx2 = CTransaction()
         tx2.vin = [
@@ -107,8 +111,9 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
         ]
         tx2.vout = [
             CTxOut(3000, CScript([OP_RETURN, b"test"])),
-            CTxOut(coinvalue - 20000, P2SH_OP_TRUE),
+            CTxOut(0, P2SH_OP_TRUE),
         ]
+        tx2.vout[1].nValue = tx1_value - 3000 - tx_relay_fee(node, tx2)
 
         tx_coinbase = create_coinbase(102, b"\x03" * 33)
 
@@ -136,7 +141,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             outputs=[
                 pb.TxOutput(
                     is_legacy=True,
-                    sats=coinvalue,
+                    sats=tx_coinbase.vout[0].nValue,
                     output_script=bytes(tx_coinbase.vout[0].scriptPubKey),
                 ),
                 pb.TxOutput(
@@ -166,7 +171,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             outputs=[
                 pb.TxOutput(
                     is_legacy=True,
-                    sats=coinvalue - 10000,
+                    sats=tx1_value,
                     output_script=bytes(P2SH_OP_TRUE),
                     spent_by=pb.SpentBy(
                         txid=bytes.fromhex(tx2.txid_hex)[::-1],
@@ -195,7 +200,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
                     ),
                     input_script=bytes(SCRIPTSIG_OP_TRUE),
                     output_script=bytes(P2SH_OP_TRUE),
-                    sats=coinvalue - 10000,
+                    sats=tx1_value,
                     sequence_no=0,
                 ),
             ],
@@ -207,7 +212,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
                 ),
                 pb.TxOutput(
                     is_legacy=True,
-                    sats=coinvalue - 20000,
+                    sats=tx2.vout[1].nValue,
                     output_script=bytes(P2SH_OP_TRUE),
                 ),
             ],
