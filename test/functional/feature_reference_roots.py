@@ -20,8 +20,9 @@ Each block's bytes are then given to the Python reference model
 the genesis block on and knows nothing else of the node. For every block the
 state root in the node's header, the 92-byte monetary record and the header
 history root the node publishes (getblockmonetarystate) are compared with the
-reference's. The node publishes no coin tree root; a state root that differs
-while the record and the history root agree is a coin tree that differs.
+reference's, and so is the coin tree root the node reports there
+(`utxo_root`): a block's tree holds its parent's coinbase coins and not its
+own.
 
 The order of the node's blocks is checked against the reference's reading of
 a transaction id: every block the node built is in ascending order of its
@@ -339,8 +340,15 @@ class ReferenceRootsTest(BitcoinTestFramework):
         assert sum(entry.in_block_spends for entry in results) >= 5
         assert_equal(child_before_parent(blocks[marks["child before parent"]].wire), 1)
         assert_equal(child_before_parent(blocks[marks["chain of three in reverse"]].wire), 2)
-        self.log.info("All %d blocks agree: state root, monetary record, history root",
-                      len(results))
+        # The coin tree root the node reports for each block is the
+        # reference's.
+        node = self.nodes[0]
+        for entry in results:
+            reported = node.getblockmonetarystate(
+                node.getblockhash(entry.height))["utxo_root"]
+            assert_equal(reported, entry.utxo_root.hex())
+        self.log.info("All %d blocks agree: state root, coin tree root, "
+                      "monetary record, history root", len(results))
 
 
 if __name__ == "__main__":
