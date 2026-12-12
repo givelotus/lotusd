@@ -1120,6 +1120,8 @@ BOOST_AUTO_TEST_CASE(state_file_requires_exactly_one_history_frontier) {
                    .value();
     lotus::v2::MonetaryState monetary{};
     monetary.prev_work = lotus::v2::Hash{2};
+    // A monetary record with no reference work does not decode.
+    monetary.ref_work_acc = lotus::v2::ReferenceWork{3};
     const BlockHash hash{uint256::ONE};
     BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier,
                                                      0x207fffff));
