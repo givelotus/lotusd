@@ -142,7 +142,7 @@ silently translate legacy hashes, or disable the existing payment rules.
 
 ## Specification and implementation tracking
 
-This monorepo document is the design-decision home on branch `lotus-v2`.
+This monorepo document is the design-decision home on branch `lotus`.
 The daemon source mirrors the address-format document at
 `doc/standards/xpiaddr.md`; its owning patch is currently `v2/065` in the
 consolidated stack. Keep the owner document and this decision synchronized
