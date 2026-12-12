@@ -7,6 +7,7 @@
 
 #include <consensus/amount.h>
 #include <lotus_v2/header.h>
+#include <node/pool_ledger.h>
 #include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
@@ -14,6 +15,7 @@
 #include <sync.h>
 #include <uint256.h>
 #include <univalue.h>
+#include <util/fs.h>
 
 #include <array>
 #include <atomic>
@@ -29,6 +31,7 @@
 #include <vector>
 
 class ArgsManager;
+class ChainstateManager;
 class Config;
 namespace Consensus {
 struct Params;
@@ -46,6 +49,8 @@ static constexpr const char *DEFAULT_POOL_FEE_PERCENT = "5";
 static constexpr size_t DEFAULT_POOL_PPLNS_WINDOW = 1000;
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
 static constexpr size_t POOL_JOB_RING_SIZE = 64;
+/** A share's PPLNS weight is its difficulty in units of 1/65536. */
+static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
 
 /**
  * Active mining job cached in the pool's bounded ring buffer.
@@ -69,6 +74,8 @@ struct PoolJob {
     std::string operator_address;
     Amount operator_commission{Amount::zero()};
     Amount worker_reward{Amount::zero()};
+    //! What a block of this job credits and pays its workers.
+    std::shared_ptr<const PoolSettlement> settlement;
     bool block_sealed{false};
     std::unordered_set<uint64_t> submitted_nonces;
 };
@@ -97,7 +104,8 @@ struct PoolWorker {
 struct PPLNSShare {
     std::string worker_id;
     CTxOut payout;
-    double weight{1.0};
+    //! The share's difficulty in POOL_SHARE_WEIGHT_UNITs.
+    uint64_t weight{POOL_SHARE_WEIGHT_UNIT};
     bool is_newsletter_subscriber{false};
 };
 
@@ -132,8 +140,14 @@ public:
     /** Parse 0..100 percent with at most two decimal places, exactly. */
     static uint16_t ParseOperatorFeePercent(const std::string &percent);
 
-    /** Configure pool settings from CLI/config arguments. */
-    void Configure(const ArgsManager &args, const Config &config);
+    /**
+     * Configure pool settings from CLI/config arguments, and read the
+     * ledger of carried balances from ledger_path. A ledger file that cannot
+     * be used throws. Without a path the ledger is kept in memory only; a
+     * node always gives one (PoolLedgerPath).
+     */
+    void Configure(const ArgsManager &args, const Config &config,
+                   const fs::path &ledger_path = {});
 
     /** Reset all pool state (jobs, workers, PPLNS window). Useful for tests. */
     void Reset();
@@ -180,6 +194,16 @@ public:
     /** Override PPLNS sliding window size. */
     void SetPPLNSWindowSize(size_t window_size);
 
+    /**
+     * Bring the ledger of carried balances in line with the active chain
+     * (ReconcilePoolLedger). Jobs, found blocks and the statistics RPCs call
+     * it; the ledger changes nowhere else.
+     */
+    void SyncLedger(ChainstateManager &chainman);
+
+    /** A copy of the ledger of carried balances. */
+    PoolLedger GetLedger() const;
+
 private:
     // A request retains its NodeContext dependencies until its operation ends.
     // Never wait for operations or acquire cs_main while holding m_mutex.
@@ -194,6 +218,8 @@ private:
         MiningPoolManager &m_pool;
     };
     mutable std::mutex m_mutex;
+    //! Held for the whole of SyncLedger, before cs_main and m_mutex.
+    std::mutex m_ledger_sync_mutex;
     std::condition_variable m_drained;
     size_t m_active_operations{0};
     bool m_stopping{false};
@@ -209,6 +235,13 @@ private:
     std::string m_payout_error;
     size_t m_pplns_window_size{DEFAULT_POOL_PPLNS_WINDOW};
     int64_t m_target_spacing_sec{DEFAULT_POOL_TARGET_SPACING_SEC};
+
+    const Config *m_config{nullptr};
+    //! The carried balances and the pool's recent blocks; saved on change.
+    PoolLedgerState m_ledger;
+    fs::path m_ledger_path;
+    void SaveLedgerLocked() const;
+    void PushLedgerFieldsLocked(UniValue &obj, const PoolPayee *payee) const;
 
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
@@ -228,8 +261,8 @@ private:
                                             bool &is_newsletter_out) const;
     CTxOut GetFallbackPayoutLocked() const;
     static uint256 GetInitialShareTarget(const Consensus::Params &params);
-    static double ComputeShareDifficulty(const uint256 &share_target,
-                                         const uint256 &pow_limit);
+    static uint64_t ShareWeight(const uint256 &share_target,
+                                const uint256 &pow_limit);
     void UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
                              const Consensus::Params &params);
     double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
@@ -244,6 +277,8 @@ using lotus::v2::node::MiningPoolManager;
 /** Startup/shutdown run serially; publication and handler acquisition are
  * atomic. */
 std::shared_ptr<MiningPoolManager> GetMiningPool(const NodeContext &node);
+/** Where a node keeps its pool's ledger of carried balances. */
+fs::path PoolLedgerPath(const ArgsManager &args);
 void StartMiningPool(NodeContext &node, const Config &config);
 void InterruptMiningPool(NodeContext &node);
 void StopMiningPool(NodeContext &node);

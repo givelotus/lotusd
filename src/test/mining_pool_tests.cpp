@@ -132,7 +132,8 @@ struct MiningPoolTestSetup : TestChain100Setup {
     MiningPoolTestSetup() {
         m_node.args->ForceSetArg("-pooladdress", NativeAddress(coinbaseKey));
         auto pool = std::make_shared<node::MiningPoolManager>();
-        pool->Configure(*m_node.args, GetConfig());
+        pool->Configure(*m_node.args, GetConfig(),
+                        node::PoolLedgerPath(*m_node.args));
         std::atomic_store(&m_node.mining_pool, std::move(pool));
     }
     ~MiningPoolTestSetup() { node::StopMiningPool(m_node); }
@@ -731,6 +732,12 @@ BOOST_AUTO_TEST_CASE(node_owned_runtime_activation_and_isolation) {
     node::NodeContext a, b;
     a.args = &args_a;
     b.args = &args_b;
+    // A started pool keeps its ledger in its node's data directory.
+    for (const auto &[args, name] : {std::pair{&args_a, "a"}, std::pair{&args_b, "b"}}) {
+        const fs::path datadir = m_args.GetDataDirBase() / name;
+        fs::create_directories(datadir);
+        args->ForceSetArg("-datadir", fs::PathToString(datadir));
+    }
     node::StartMiningPool(a, config);
     BOOST_CHECK(!node::GetMiningPool(a));
     args_a.ForceSetArg("-server", "1");
@@ -1003,6 +1010,501 @@ BOOST_AUTO_TEST_CASE(shutdown_drains_node_dependent_work) {
     BOOST_CHECK_THROW(
         pool->SubmitShare(config, m_node, 1, "late", std::nullopt, 0),
         std::runtime_error);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// The ledger of carried balances: the one rule for what a pool block credits
+// and pays, how the ledger follows the chain, and its file.
+namespace {
+
+using lotus::v2::node::ApplyPoolSettlement;
+using lotus::v2::node::ComputePoolSettlement;
+using lotus::v2::node::PoolBlockRecord;
+using lotus::v2::node::PoolLedger;
+using lotus::v2::node::PoolLedgerEntry;
+using lotus::v2::node::PoolLedgerState;
+using lotus::v2::node::PoolPayee;
+using lotus::v2::node::PoolSettlement;
+using lotus::v2::node::PoolSettlementItem;
+using lotus::v2::node::PoolWindow;
+using lotus::v2::node::PoolWorkerOutputCapacity;
+using lotus::v2::node::ReadPoolLedger;
+using lotus::v2::node::ReconcilePoolLedger;
+using lotus::v2::node::UndoPoolSettlement;
+using lotus::v2::node::WritePoolLedger;
+
+/** Payees order as their numbers do. */
+PoolPayee Payee(uint32_t number) {
+    PoolPayee payee{};
+    payee[0] = uint8_t(number >> 16);
+    payee[1] = uint8_t(number >> 8);
+    payee[2] = uint8_t(number);
+    return payee;
+}
+
+Amount Atoms(int64_t atoms) {
+    return atoms * SATOSHI;
+}
+
+Amount Balance(const PoolLedger &ledger, uint32_t number) {
+    const auto it = ledger.find(Payee(number));
+    return it == ledger.end() ? Amount::zero() : it->second.balance;
+}
+
+Amount Paid(const PoolSettlement &settlement, uint32_t number) {
+    for (const PoolSettlementItem &item : settlement) {
+        if (item.payee == Payee(number)) {
+            return item.paid;
+        }
+    }
+    return Amount::zero();
+}
+
+Amount Credit(const PoolSettlement &settlement, uint32_t number) {
+    for (const PoolSettlementItem &item : settlement) {
+        if (item.payee == Payee(number)) {
+            return item.credit;
+        }
+    }
+    return Amount::zero();
+}
+
+Amount TotalBalance(const PoolLedger &ledger) {
+    Amount total = Amount::zero();
+    for (const auto &[_, entry] : ledger) {
+        total += entry.balance;
+    }
+    return total;
+}
+
+/**
+ * One pool block: work out its settlement, check what every settlement must
+ * satisfy, and enter it in the ledger.
+ */
+PoolSettlement PoolBlock(PoolLedger &ledger, const PoolWindow &window,
+                         int64_t reward, size_t max_outputs, int64_t dust,
+                         int32_t height) {
+    const PoolLedger before = ledger;
+    const PoolSettlement settlement = ComputePoolSettlement(
+        ledger, window, Atoms(reward), max_outputs, Atoms(dust), height);
+    // Working it out changes nothing, and twice gives the same.
+    BOOST_CHECK(ledger == before);
+    BOOST_CHECK(settlement ==
+                ComputePoolSettlement(ledger, window, Atoms(reward),
+                                      max_outputs, Atoms(dust), height));
+
+    Amount credited = Amount::zero(), paid = Amount::zero();
+    size_t outputs = 0;
+    const PoolPayee *previous = nullptr;
+    for (const PoolSettlementItem &item : settlement) {
+        BOOST_CHECK(!previous || *previous < item.payee);
+        previous = &item.payee;
+        BOOST_CHECK(item.credit >= Amount::zero());
+        BOOST_CHECK(item.paid == Amount::zero() || item.paid >= Atoms(dust));
+        BOOST_CHECK_EQUAL(item.credit > Amount::zero(),
+                          window.count(item.payee) > 0 &&
+                              item.credit > Amount::zero());
+        credited += item.credit;
+        paid += item.paid;
+        outputs += item.paid > Amount::zero();
+    }
+    if (!settlement.empty()) {
+        // The block credits its whole reward and pays its whole reward.
+        BOOST_CHECK(credited == Atoms(reward));
+        BOOST_CHECK(paid == Atoms(reward));
+        BOOST_CHECK_GE(outputs, 1U);
+    }
+    BOOST_CHECK_LE(outputs, max_outputs);
+
+    const Amount total_before = TotalBalance(ledger);
+    const auto undo = ApplyPoolSettlement(ledger, settlement, height);
+    // What is owed in all is what was owed in all.
+    BOOST_CHECK(TotalBalance(ledger) == total_before);
+    for (const PoolSettlementItem &item : settlement) {
+        const auto was = before.find(item.payee);
+        const Amount carried =
+            was == before.end() ? Amount::zero() : was->second.balance;
+        const auto now = ledger.find(item.payee);
+        const Amount balance =
+            now == ledger.end() ? Amount::zero() : now->second.balance;
+        BOOST_CHECK(balance == carried + item.credit - item.paid);
+        if (now != ledger.end()) {
+            // No balance of zero is kept, and a payee paid goes to the back.
+            BOOST_CHECK(balance != Amount::zero());
+            BOOST_CHECK_EQUAL(now->second.since,
+                              item.paid > Amount::zero()
+                                  ? height + 1
+                                  : was == before.end() ? height
+                                                        : was->second.since);
+        }
+    }
+    // Taking it back restores the ledger exactly.
+    PoolLedger restored = ledger;
+    UndoPoolSettlement(restored, undo);
+    BOOST_CHECK(restored == before);
+    return settlement;
+}
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(pool_ledger_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(worker_output_capacity) {
+    // A pool coinbase with three required outputs is 59 + 4 + 3 * 45 bytes
+    // and has room for 217 more outputs in the 10,000 bytes.
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(198, 3, 45), 217U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(63, 0, 45), 220U);
+    // A longer coinbase message leaves room for fewer.
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(198 + 5000, 3, 45), 106U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(9'953, 0, 45), 1U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(9'954, 0, 45), 0U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(20'000, 0, 45), 0U);
+    // Never more than the 256 outputs of a transaction less the required.
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(100, 3, 10), 253U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(100, 256, 10), 0U);
+    // Whatever the capacity says fits.
+    for (uint64_t base : {63U, 198U, 4000U, 9000U}) {
+        const size_t count = PoolWorkerOutputCapacity(base, 3, 45);
+        BOOST_CHECK_LE(base + 2 + count * 45, 10'000U);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(settlement_credit_is_exact) {
+    // An empty ledger and one worker: it is credited and paid everything.
+    PoolLedger ledger;
+    auto settlement = PoolBlock(ledger, {{Payee(1), 7}}, 1'000'003, 217, 546, 10);
+    BOOST_CHECK(settlement ==
+                (PoolSettlement{{Payee(1), Atoms(1'000'003), Atoms(1'000'003)}}));
+    BOOST_CHECK(ledger.empty());
+
+    // 3 : 1 of 1,001 atoms is 750 and 250, and the atom left over goes to
+    // the greater weight.
+    settlement = PoolBlock(ledger, {{Payee(1), 3}, {Payee(2), 1}}, 1001, 217, 1, 11);
+    BOOST_CHECK(Credit(settlement, 1) == Atoms(751));
+    BOOST_CHECK(Credit(settlement, 2) == Atoms(250));
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(751));
+    BOOST_CHECK(Paid(settlement, 2) == Atoms(250));
+    BOOST_CHECK(ledger.empty());
+
+    // Equal weights: the lowest payee takes the atoms left over.
+    settlement = PoolBlock(
+        ledger, {{Payee(5), 1}, {Payee(6), 1}, {Payee(7), 1}}, 1000, 217, 1, 12);
+    BOOST_CHECK(Credit(settlement, 5) == Atoms(334));
+    BOOST_CHECK(Credit(settlement, 6) == Atoms(333));
+    BOOST_CHECK(Credit(settlement, 7) == Atoms(333));
+
+    // Weights and rewards near the top of their ranges do not overflow.
+    const uint64_t heavy = (uint64_t{1} << 48) * 1000;
+    const int64_t all_money = 2'100'000'000'000'000;
+    settlement = PoolBlock(ledger, {{Payee(1), heavy}, {Payee(2), heavy}, {Payee(3), 1}},
+                           all_money, 217, 1, 13);
+    // Each heavy payee's share rounds down to one atom under half, and the
+    // two atoms left over go to the lower of them.
+    BOOST_CHECK(Credit(settlement, 1) == Atoms(all_money / 2 + 1));
+    BOOST_CHECK(Credit(settlement, 2) == Atoms(all_money / 2 - 1));
+    BOOST_CHECK(Credit(settlement, 3) == Amount::zero());
+
+    // Nothing is credited or paid when nothing can be paid.
+    PoolLedger carried{{Payee(1), {Atoms(900), 3}}, {Payee(2), {Atoms(-900), 4}}};
+    const PoolWindow window{{Payee(2), 1}};
+    BOOST_CHECK(PoolBlock(carried, window, 545, 217, 546, 14).empty());
+    BOOST_CHECK(PoolBlock(carried, window, 0, 217, 546, 14).empty());
+    BOOST_CHECK(PoolBlock(carried, window, 1000, 0, 546, 14).empty());
+    BOOST_CHECK(PoolBlock(carried, {}, 1000, 217, 546, 14).empty());
+    BOOST_CHECK(PoolBlock(carried, {{Payee(2), 0}}, 1000, 217, 546, 14).empty());
+    BOOST_CHECK_EQUAL(carried.size(), 2U);
+}
+
+BOOST_AUTO_TEST_CASE(settlement_below_dust_stays_owed) {
+    // Payee 2 earns 100 atoms a block and the dust limit is 546. Its credit
+    // stays owed; the block's reward is still all paid, so payee 1 is paid
+    // ahead by as much.
+    PoolLedger ledger;
+    const PoolWindow window{{Payee(1), 99}, {Payee(2), 1}};
+    for (int block = 1; block <= 5; ++block) {
+        const auto settlement = PoolBlock(ledger, window, 10'000, 217, 546, block);
+        BOOST_CHECK(Paid(settlement, 1) == Atoms(10'000));
+        BOOST_CHECK(Paid(settlement, 2) == Amount::zero());
+        BOOST_CHECK(Balance(ledger, 2) == Atoms(100 * block));
+        BOOST_CHECK(Balance(ledger, 1) == Atoms(-100 * block));
+        // It keeps its place: it has waited since it was first owed.
+        BOOST_CHECK_EQUAL(ledger.at(Payee(2)).since, 1);
+    }
+    // The sixth block takes it to 600 atoms: it is paid all of it, and
+    // payee 1 gets its credit less what it was paid ahead.
+    const auto settlement = PoolBlock(ledger, window, 10'000, 217, 546, 6);
+    BOOST_CHECK(Paid(settlement, 2) == Atoms(600));
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(9'400));
+    BOOST_CHECK(ledger.empty());
+
+    // A payee that stops mining below the dust limit stays owed.
+    PoolBlock(ledger, window, 10'000, 217, 546, 7);
+    for (int block = 8; block < 20; ++block) {
+        PoolBlock(ledger, {{Payee(1), 1}}, 10'000, 217, 546, block);
+    }
+    BOOST_CHECK(Balance(ledger, 2) == Atoms(100));
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(-100));
+}
+
+BOOST_AUTO_TEST_CASE(settlement_pays_longest_waiting_first) {
+    // Payees 1 and 2 stopped mining while owed; 9 was paid ahead; 3 mines.
+    PoolLedger ledger{{Payee(1), {Atoms(500), 4}},
+                      {Payee(2), {Atoms(800), 2}},
+                      {Payee(9), {Atoms(-1300), 5}}};
+    const PoolWindow window{{Payee(3), 1}};
+    // 2 has waited longest and is paid in full. The reward runs out on 1,
+    // which gets the rest and stays owed the difference. 3 is new and last.
+    auto settlement = PoolBlock(ledger, window, 1000, 217, 10, 20);
+    BOOST_CHECK(Paid(settlement, 2) == Atoms(800));
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(200));
+    BOOST_CHECK(Paid(settlement, 3) == Amount::zero());
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(300));
+    BOOST_CHECK(Balance(ledger, 3) == Atoms(1000));
+    BOOST_CHECK_EQUAL(ledger.count(Payee(2)), 0U);
+    // 3 has waited since block 20 and 1, paid in it, since after it.
+    BOOST_CHECK_EQUAL(ledger.at(Payee(3)).since, 20);
+    BOOST_CHECK_EQUAL(ledger.at(Payee(1)).since, 21);
+    settlement = PoolBlock(ledger, window, 1000, 217, 10, 21);
+    BOOST_CHECK(Paid(settlement, 3) == Atoms(1000));
+    BOOST_CHECK(Paid(settlement, 1) == Amount::zero());
+    settlement = PoolBlock(ledger, window, 1000, 217, 10, 22);
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(300));
+    BOOST_CHECK(Paid(settlement, 3) == Atoms(700));
+    // Everything owed has been paid once and only once.
+    BOOST_CHECK(Balance(ledger, 1) == Amount::zero());
+    BOOST_CHECK(Balance(ledger, 3) == Atoms(1300));
+    BOOST_CHECK(Balance(ledger, 9) == Atoms(-1300));
+
+    // Equal waits are broken by payee.
+    PoolLedger equal{{Payee(7), {Atoms(600), 3}},
+                     {Payee(6), {Atoms(600), 3}},
+                     {Payee(9), {Atoms(-1200), 3}}};
+    settlement = PoolBlock(equal, {{Payee(9), 1}}, 1000, 217, 10, 30);
+    BOOST_CHECK(Paid(settlement, 6) == Atoms(600));
+    BOOST_CHECK(Paid(settlement, 7) == Atoms(400));
+}
+
+BOOST_AUTO_TEST_CASE(settlement_remainder_below_dust_is_paid_ahead) {
+    // After payee 1 is paid its 700 atoms, 300 are left: less than the dust
+    // limit, so payee 2 (owed 5,000) cannot take them. They are paid ahead
+    // to the payees this block credits, here payee 1 alone.
+    PoolLedger ledger{{Payee(1), {Atoms(200), 1}},
+                      {Payee(2), {Atoms(5000), 2}},
+                      {Payee(9), {Atoms(-5200), 3}}};
+    const auto settlement = PoolBlock(ledger, {{Payee(1), 1}, {Payee(9), 1}}, 1000, 217, 400, 10);
+    BOOST_CHECK(Credit(settlement, 1) == Atoms(500));
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(1000));
+    BOOST_CHECK(Paid(settlement, 2) == Amount::zero());
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(-300));
+    BOOST_CHECK(Balance(ledger, 2) == Atoms(5000));
+    BOOST_CHECK_EQUAL(ledger.at(Payee(2)).since, 2);
+}
+
+BOOST_AUTO_TEST_CASE(settlement_paid_ahead_follows_credit) {
+    // Payees 1 and 2 are owed nothing but their credit; payee 3's credit is
+    // below the dust limit. Its 100 atoms are paid ahead to 1 and 2 as
+    // their credits are: 3 to 1.
+    PoolLedger ledger;
+    auto settlement = PoolBlock(
+        ledger, {{Payee(1), 75}, {Payee(2), 25}, {Payee(3), 1}}, 10'100, 217, 546, 10);
+    BOOST_CHECK(Credit(settlement, 3) == Atoms(100));
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(7'500 + 75));
+    BOOST_CHECK(Paid(settlement, 2) == Atoms(2'500 + 25));
+
+    // No payee is credited by the block: payee 1 stopped mining while owed
+    // 400, and the only worker, 9, is behind by more than its credit. What
+    // 1 is not owed of the reward goes to 9.
+    ledger = {{Payee(1), {Atoms(400), 1}}, {Payee(9), {Atoms(-400), 2}}};
+    settlement = PoolBlock(ledger, {{Payee(9), 1}}, 1000, 217, 700, 10);
+    // 9's balance is 600, under the dust limit of 700; 1 is under it too.
+    BOOST_CHECK(Paid(settlement, 9) == Atoms(1000));
+    BOOST_CHECK(Paid(settlement, 1) == Amount::zero());
+
+    ledger = {{Payee(1), {Atoms(1200), 1}}, {Payee(9), {Atoms(-1200), 2}}};
+    settlement = PoolBlock(ledger, {{Payee(9), 1}}, 2000, 217, 900, 10);
+    // 1 is paid its 1,200; the 800 left are below the dust limit, and 9,
+    // owed -200, is no payee. 1 gives way so that 9 can be paid at all.
+    BOOST_CHECK(Paid(settlement, 9) == Atoms(2000));
+    BOOST_CHECK(Paid(settlement, 1) == Amount::zero());
+    BOOST_CHECK(Balance(ledger, 1) == Atoms(1200));
+    BOOST_CHECK_EQUAL(ledger.at(Payee(1)).since, 1);
+
+    ledger = {{Payee(1), {Atoms(1200), 1}}, {Payee(9), {Atoms(-1200), 2}}};
+    settlement = PoolBlock(ledger, {{Payee(9), 1}}, 2100, 217, 900, 10);
+    // With 900 left both are paid.
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(1200));
+    BOOST_CHECK(Paid(settlement, 9) == Atoms(900));
+    BOOST_CHECK(ledger.empty());
+
+    // With one output, 1 gives way for want of an output.
+    ledger = {{Payee(1), {Atoms(1200), 1}}, {Payee(9), {Atoms(-1200), 2}}};
+    settlement = PoolBlock(ledger, {{Payee(9), 1}}, 2100, 1, 900, 10);
+    BOOST_CHECK(Paid(settlement, 9) == Atoms(2100));
+    BOOST_CHECK(Paid(settlement, 1) == Amount::zero());
+}
+
+BOOST_AUTO_TEST_CASE(settlement_gives_way_to_the_most_owed) {
+    // Two outputs. The three longest-waiting payees are owed 10 atoms each;
+    // payee 4 is owed 5,000. The two longest waiting cannot take the
+    // reward, so the second gives way to payee 4. The first never does.
+    PoolLedger ledger{{Payee(1), {Atoms(10), 1}},  {Payee(2), {Atoms(10), 1}},
+                      {Payee(3), {Atoms(10), 1}},  {Payee(4), {Atoms(5000), 5}},
+                      {Payee(9), {Atoms(-5030), 6}}};
+    const PoolWindow window{{Payee(8), 1}};
+    auto settlement = PoolBlock(ledger, window, 1000, 2, 5, 10);
+    BOOST_CHECK(Paid(settlement, 1) == Atoms(10));
+    BOOST_CHECK(Paid(settlement, 4) == Atoms(990));
+    BOOST_CHECK(Paid(settlement, 2) == Amount::zero());
+    settlement = PoolBlock(ledger, window, 1000, 2, 5, 11);
+    BOOST_CHECK(Paid(settlement, 2) == Atoms(10));
+    BOOST_CHECK(Paid(settlement, 4) == Atoms(990));
+    // By now the worker, payee 8, is owed 3,000 and has waited longer than
+    // payee 4, which was just paid: the two longest waiting take the reward.
+    settlement = PoolBlock(ledger, window, 1000, 2, 5, 12);
+    BOOST_CHECK(Paid(settlement, 3) == Atoms(10));
+    BOOST_CHECK(Paid(settlement, 8) == Atoms(990));
+    BOOST_CHECK(Paid(settlement, 4) == Amount::zero());
+}
+
+BOOST_AUTO_TEST_CASE(settlement_rotates_more_payees_than_outputs) {
+    // 1,000 workers of equal weight and room for 217 outputs. The reward
+    // does not divide evenly.
+    const size_t workers = 1000, outputs = 217;
+    const int64_t reward = 130'000'000'123, dust = 546;
+    PoolWindow window;
+    for (uint32_t i = 1; i <= workers; ++i) {
+        window[Payee(i)] = 65'536;
+    }
+    PoolLedger ledger;
+    std::map<PoolPayee, Amount> credited, paid;
+    std::map<PoolPayee, int> last_paid;
+    int longest_wait = 0;
+    const int blocks = 60;
+    Amount least = Amount::zero(), most = Amount::zero();
+    for (int block = 1; block <= blocks; ++block) {
+        const auto settlement = PoolBlock(ledger, window, reward, outputs, dust, block);
+        size_t count = 0;
+        for (const auto &item : settlement) {
+            credited[item.payee] += item.credit;
+            paid[item.payee] += item.paid;
+            if (item.paid > Amount::zero()) {
+                longest_wait = std::max(longest_wait, block - last_paid[item.payee]);
+                last_paid[item.payee] = block;
+                ++count;
+            }
+        }
+        // Every output is used while more are owed than fit.
+        BOOST_CHECK_EQUAL(count, outputs);
+        for (const auto &[_, entry] : ledger) {
+            least = std::min(least, entry.balance);
+            most = std::max(most, entry.balance);
+        }
+    }
+    // Every worker is paid, and none waits longer than the five blocks it
+    // takes 217 outputs to go round 1,000 payees.
+    BOOST_CHECK_EQUAL(last_paid.size(), workers);
+    BOOST_CHECK_LE(longest_wait, 5);
+    for (const auto &[payee, block] : last_paid) {
+        BOOST_CHECK_GE(block, blocks - 5);
+    }
+    // What a worker was paid and what it is still owed are its credits.
+    for (const auto &[payee, credit] : credited) {
+        const auto it = ledger.find(payee);
+        BOOST_CHECK(paid[payee] + (it == ledger.end() ? Amount::zero()
+                                                      : it->second.balance) ==
+                    credit);
+    }
+    // Nobody is ever owed, or paid ahead, more than five blocks' credit.
+    const Amount per_block = Atoms(reward / int64_t(workers) + 1);
+    BOOST_CHECK(most <= 5 * per_block);
+    BOOST_CHECK(least >= -5 * per_block);
+    BOOST_CHECK(TotalBalance(ledger) == Amount::zero());
+}
+
+BOOST_AUTO_TEST_CASE(settlement_pays_a_dominant_worker_every_block) {
+    // One worker with nine tenths of the weight among 999 small ones. It
+    // waits no longer than the others for an output, and the small ones are
+    // not paid its credit ahead.
+    const size_t outputs = 217;
+    const int64_t reward = 130'000'000'000, dust = 546;
+    PoolWindow window{{Payee(5000), 8'991}};
+    for (uint32_t i = 1; i <= 999; ++i) {
+        window[Payee(i)] = 1;
+    }
+    const Amount small_credit = Atoms(reward / 9'990);
+    PoolLedger ledger;
+    std::map<PoolPayee, int> last_paid;
+    for (int block = 1; block <= 40; ++block) {
+        const auto settlement = PoolBlock(ledger, window, reward, outputs, dust, block);
+        BOOST_CHECK(Paid(settlement, 5000) >= Credit(settlement, 5000) - 5 * 999 * small_credit);
+        for (const auto &item : settlement) {
+            if (item.paid > Amount::zero()) {
+                BOOST_CHECK_LE(block - last_paid[item.payee], 6);
+                last_paid[item.payee] = block;
+            }
+        }
+        for (const auto &[payee, entry] : ledger) {
+            if (payee != Payee(5000)) {
+                BOOST_CHECK(entry.balance >= -small_credit);
+                BOOST_CHECK(entry.balance <= 6 * small_credit);
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(last_paid.size(), 1000U);
+}
+
+BOOST_AUTO_TEST_CASE(settlement_never_starves_a_payee_that_stopped) {
+    // 300 workers of equal weight keep mining; payee 9999 stopped while owed
+    // little more than the dust limit, and payee 9998 while owed less.
+    const size_t outputs = 217;
+    const int64_t reward = 130'000'000'000, dust = 546;
+    PoolWindow window;
+    for (uint32_t i = 1; i <= 300; ++i) {
+        window[Payee(i)] = 1;
+    }
+    PoolLedger ledger;
+    for (int block = 1; block <= 10; ++block) {
+        PoolBlock(ledger, window, reward, outputs, dust, block);
+    }
+    ledger[Payee(9999)] = {Atoms(600), 11};
+    ledger[Payee(9998)] = {Atoms(500), 11};
+    ledger[Payee(1)].balance -= Atoms(1100);
+    // Each pool block pays whoever has waited longest. Nothing joins the
+    // ledger ahead of 9999 after block 11, so it is paid within as many
+    // blocks as the ledger then has entries; here the outputs go round in
+    // two.
+    int paid_in = 0;
+    for (int block = 11; block <= 30; ++block) {
+        const auto settlement = PoolBlock(ledger, window, reward, outputs, dust, block);
+        BOOST_CHECK(Paid(settlement, 9998) == Amount::zero());
+        if (Paid(settlement, 9999) > Amount::zero()) {
+            BOOST_CHECK_EQUAL(paid_in, 0);
+            BOOST_CHECK(Paid(settlement, 9999) == Atoms(600));
+            paid_in = block;
+        }
+    }
+    BOOST_CHECK_GE(paid_in, 11);
+    BOOST_CHECK_LE(paid_in, 13);
+    BOOST_CHECK_EQUAL(ledger.count(Payee(9999)), 0U);
+    BOOST_CHECK(Balance(ledger, 9998) == Atoms(500));
+
+    // With one output for 50 payees the queue still moves: one block each.
+    PoolWindow fifty;
+    for (uint32_t i = 1; i <= 50; ++i) {
+        fifty[Payee(i)] = 1;
+    }
+    PoolLedger narrow;
+    std::map<PoolPayee, int> last_paid;
+    for (int block = 1; block <= 200; ++block) {
+        for (const auto &item : PoolBlock(narrow, fifty, 1'000'000, 1, 546, block)) {
+            if (item.paid > Amount::zero()) {
+                BOOST_CHECK_LE(block - last_paid[item.payee], 50);
+                last_paid[item.payee] = block;
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(last_paid.size(), 50U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

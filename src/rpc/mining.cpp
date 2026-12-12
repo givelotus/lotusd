@@ -2648,7 +2648,11 @@ static RPCHelpMan getpoolinfo() {
     return RPCHelpMan{
         "getpoolinfo",
         "Returns summary statistics for the built-in Lotus V2 PPLNS mining "
-        "pool.\n",
+        "pool.\n"
+        "ledger_owed_sats is what the pool owes workers it has credited and "
+        "not yet paid, ledger_creditors how many payees that is, and "
+        "ledger_paid_ahead how many payees were paid ahead of their "
+        "credits. See doc/mining-pool.md.\n",
         {},
         RPCResult{RPCResult::Type::ANY, "", "Pool info JSON object"},
         RPCExamples{HelpExampleCli("getpoolinfo", "") +
@@ -2657,6 +2661,9 @@ static RPCHelpMan getpoolinfo() {
             const JSONRPCRequest &request) -> UniValue {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             auto pool = EnsureMiningPool(node);
+            if (node.chainman) {
+                pool->SyncLedger(*node.chainman);
+            }
             return pool->GetPoolInfoJSON();
         },
     };
@@ -2666,10 +2673,14 @@ static RPCHelpMan getpoolworker() {
     return RPCHelpMan{
         "getpoolworker",
         "Returns per-worker statistics and newsletter credits from the "
-        "built-in Lotus V2 PPLNS mining pool.\n",
+        "built-in PPLNS mining pool.\n"
+        "owed_sats is what the pool owes the worker's payout address out of "
+        "blocks it finds later, paid_ahead_sats what that address was paid "
+        "ahead of its credits, and waiting_since_height its place in the "
+        "payment order. See doc/mining-pool.md.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "The worker identifier (Lotus address, script hex, or sub:<user>)"},
+             "The worker identifier (native address, symbolic label, or sub:<user>)"},
         },
         RPCResult{RPCResult::Type::ANY, "", "Worker statistics JSON object"},
         RPCExamples{HelpExampleCli("getpoolworker", "\"sub:alice\"") +
@@ -2678,6 +2689,9 @@ static RPCHelpMan getpoolworker() {
             const JSONRPCRequest &request) -> UniValue {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             auto pool = EnsureMiningPool(node);
+            if (node.chainman) {
+                pool->SyncLedger(*node.chainman);
+            }
             return pool->GetWorkerStatsJSON(request.params[0].get_str());
         },
     };

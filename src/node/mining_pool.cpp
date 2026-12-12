@@ -32,6 +32,7 @@
 #include <node/miner.h>
 #include <primitives/v2_outputs.h>
 #include <node/snapshot.h>
+#include <node/pool_ledger.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
 #include <pow/pow.h>
@@ -52,8 +53,24 @@
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <set>
 
 namespace lotus::v2::node {
+
+namespace {
+PoolPayee PayeeOf(const CTxOut &payout) {
+    return payout.vBranches.at(0);
+}
+
+CTxOut PayeeOutput(const PoolPayee &payee, Amount value) {
+    Output output;
+    output.branches = {payee};
+    output.paths = {{0}};
+    CTxOut out = CTxOut::FromV2Output(output);
+    out.nValue = value;
+    return out;
+}
+} // namespace
 
 UniValue ShareSubmissionResult::ToUniValue() const {
     UniValue obj(UniValue::VOBJ);
@@ -117,7 +134,8 @@ uint16_t MiningPoolManager::ParseOperatorFeePercent(const std::string &percent) 
 }
 
 void MiningPoolManager::Configure(const ArgsManager &args,
-                                  const Config &config) {
+                                  const Config &config,
+                                  const fs::path &ledger_path) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_stopping) {
         throw std::runtime_error("Built-in mining pool is stopping");
@@ -138,6 +156,17 @@ void MiningPoolManager::Configure(const ArgsManager &args,
     const int64_t spacing = args.GetIntArg(
         "-pooltargetspacing", DEFAULT_POOL_TARGET_SPACING_SEC);
     m_target_spacing_sec = std::max<int64_t>(1, spacing);
+    m_config = &config;
+    m_ledger = PoolLedgerState{};
+    m_ledger_path = ledger_path;
+    if (!m_ledger_path.empty()) {
+        // What the pool owes outlives the process. A ledger that cannot be
+        // read stops the node rather than starting the pool owing nothing.
+        if (auto state = ReadPoolLedger(m_ledger_path,
+                                        config.GetChainParams().DiskMagic())) {
+            m_ledger = std::move(*state);
+        }
+    }
     m_fallback_payout.reset();
     m_payout_error = "Native pool requires an explicit -pooladdress for this network";
     std::string error;
@@ -194,6 +223,8 @@ void MiningPoolManager::Reset() {
     }
     m_workers.clear();
     m_pplns_window.clear();
+    m_ledger = PoolLedgerState{};
+    SaveLedgerLocked();
     m_total_accepted_shares = 0;
     m_total_rejected_shares = 0;
     m_blocks_found = 0;
@@ -317,14 +348,102 @@ uint256 MiningPoolManager::GetInitialShareTarget(
     return params.powLimit;
 }
 
-double MiningPoolManager::ComputeShareDifficulty(const uint256 &share_target,
-                                                 const uint256 &pow_limit) {
-    const double target_d = UintToArith256(share_target).getdouble();
-    const double limit_d = UintToArith256(pow_limit).getdouble();
-    if (target_d <= 0.0 || limit_d <= 0.0) {
-        return 1.0;
+uint64_t MiningPoolManager::ShareWeight(const uint256 &share_target,
+                                        const uint256 &pow_limit) {
+    // powLimit / target in POOL_SHARE_WEIGHT_UNITs, by integer division. At
+    // least one unit and at most 2^48 of them, so that a window of shares
+    // sums without overflow.
+    arith_uint256 divisor = UintToArith256(share_target) >> 16;
+    if (divisor == 0) {
+        divisor = 1;
     }
-    return std::max(0.1, limit_d / target_d);
+    const arith_uint256 weight = UintToArith256(pow_limit) / divisor;
+    const uint64_t most = uint64_t{1} << 48;
+    if (weight > arith_uint256{most}) {
+        return most;
+    }
+    return std::max<uint64_t>(1, weight.GetLow64());
+}
+
+void MiningPoolManager::SaveLedgerLocked() const {
+    if (m_ledger_path.empty() || !m_config) {
+        return;
+    }
+    WritePoolLedger(m_ledger_path, m_config->GetChainParams().DiskMagic(),
+                    m_ledger);
+}
+
+void MiningPoolManager::SyncLedger(ChainstateManager &chainman) {
+    std::lock_guard<std::mutex> sync(m_ledger_sync_mutex);
+    std::vector<BlockHash> blocks;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto *records : {&m_ledger.applied, &m_ledger.pending}) {
+            for (const PoolBlockRecord &record : *records) {
+                blocks.push_back(record.hash);
+            }
+        }
+    }
+    if (blocks.empty()) {
+        return;
+    }
+    std::set<BlockHash> on_chain;
+    int tip_height;
+    {
+        LOCK(cs_main);
+        const CChain &chain = chainman.ActiveChain();
+        tip_height = chain.Height();
+        for (const BlockHash &hash : blocks) {
+            const CBlockIndex *index = chainman.m_blockman.LookupBlockIndex(hash);
+            if (index && chain.Contains(index)) {
+                on_chain.insert(hash);
+            }
+        }
+    }
+    // A block found since `blocks` was read is not in on_chain and stays
+    // pending until the next call.
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (ReconcilePoolLedger(
+            m_ledger,
+            [&](const BlockHash &hash) { return on_chain.count(hash) > 0; },
+            tip_height)) {
+        SaveLedgerLocked();
+    }
+}
+
+PoolLedger MiningPoolManager::GetLedger() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_ledger.ledger;
+}
+
+void MiningPoolManager::PushLedgerFieldsLocked(UniValue &obj,
+                                               const PoolPayee *payee) const {
+    if (!payee) {
+        Amount owed = Amount::zero();
+        uint64_t creditors = 0;
+        for (const auto &[_, entry] : m_ledger.ledger) {
+            if (entry.balance > Amount::zero()) {
+                owed += entry.balance;
+                ++creditors;
+            }
+        }
+        // The balances sum to zero: what is owed was paid ahead to others.
+        obj.pushKV("ledger_owed_sats", int64_t(owed / SATOSHI));
+        obj.pushKV("ledger_creditors", creditors);
+        obj.pushKV("ledger_paid_ahead",
+                   uint64_t(m_ledger.ledger.size()) - creditors);
+        return;
+    }
+    const auto it = m_ledger.ledger.find(*payee);
+    const Amount balance =
+        it == m_ledger.ledger.end() ? Amount::zero() : it->second.balance;
+    obj.pushKV("owed_sats",
+               int64_t(std::max(balance, Amount::zero()) / SATOSHI));
+    obj.pushKV("paid_ahead_sats",
+               int64_t(std::max(-balance, Amount::zero()) / SATOSHI));
+    if (it != m_ledger.ledger.end()) {
+        obj.pushKV("waiting_since_height", it->second.since);
+    }
 }
 
 PoolWorker &MiningPoolManager::GetOrCreateWorkerLocked(
@@ -437,13 +556,13 @@ double MiningPoolManager::EstimateWorkerHashrateLocked(
 
 double MiningPoolManager::ComputeWorkerPPLNSWeightLocked(
     const std::string &worker_id) const {
-    double weight = 0.0;
+    uint64_t weight = 0;
     for (const auto &share : m_pplns_window) {
         if (share.worker_id == worker_id) {
             weight += share.weight;
         }
     }
-    return weight;
+    return double(weight) / POOL_SHARE_WEIGHT_UNIT;
 }
 
 UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
@@ -503,6 +622,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         nBits = UintToArith256(consensusParams.powLimit).GetCompact();
     }
 
+    // The job's payments are worked out from the ledger as the chain has it.
+    SyncLedger(chainman);
+
     std::lock_guard<std::mutex> lock(m_mutex);
     const CTxOut fallback = GetFallbackPayoutLocked();
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
@@ -516,115 +638,78 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const Amount minerSlice = shares.miner;
 
     // The pool's fee is a share of the miners' part of the coinbase. A fee
-    // too small for an output to carry stays with the workers, as does every
-    // rounding remainder.
+    // too small for an output to carry stays with the workers.
     const Amount dust = payees.dustLimit;
     Amount operatorCommission =
         OperatorCommission(minerSlice, m_operator_fee_bps);
     if (operatorCommission < dust) {
         operatorCommission = Amount::zero();
     }
-    const Amount workerReward = minerSlice - operatorCommission;
 
-    // Aggregate PPLNS payout weights by native policy in order of appearance
-    std::vector<std::pair<CTxOut, double>> pplns_payouts;
-    double total_weight = 0.0;
+    // The PPLNS window by payee. Before the first share it is the worker
+    // asking for the job.
+    PoolWindow window;
     for (const PPLNSShare &share : m_pplns_window) {
-        if (share.weight <= 0.0) {
-            continue;
-        }
-        const CTxOut &recipient = share.is_newsletter_subscriber
-                                    ? fallback : share.payout;
-        auto it = std::find_if(
-            pplns_payouts.begin(), pplns_payouts.end(),
-            [&recipient](const auto &entry) { return entry.first == recipient; });
-        if (it != pplns_payouts.end()) {
-            it->second += share.weight;
-        } else {
-            pplns_payouts.emplace_back(recipient, share.weight);
-        }
-        total_weight += share.weight;
+        window[PayeeOf(share.is_newsletter_subscriber ? fallback
+                                                      : share.payout)] +=
+            share.weight;
+    }
+    if (window.empty()) {
+        window[PayeeOf(worker.is_newsletter_subscriber ? fallback
+                                                       : worker.payout)] = 1;
     }
 
     // A pool is a mainnet feature: its coinbase is always a V2 coinbase.
     CMutableTransaction coinbaseTx = ::node::CreateCoinbaseShell(
         7, tmpl.prev_block_hash, int(tmpl.next_height));
 
-    // No output may hold less than the dust limit: a payout that small goes
-    // to the first worker paid instead.
-    Amount belowDust = Amount::zero();
-    auto add_payout = [&](Amount value, CTxOut recipient) {
-        if (value < dust) {
-            belowDust += value;
-            return;
-        }
-        recipient.nValue = value;
-        coinbaseTx.vout.push_back(std::move(recipient));
-    };
-    if (pplns_payouts.empty() || total_weight <= 0.0) {
-        const CTxOut &recipient =
-            worker.is_newsletter_subscriber ? fallback : worker.payout;
-        if (workerReward > Amount::zero()) add_payout(workerReward, recipient);
-    } else {
-        const int64_t total_miner_sats = workerReward / SATOSHI;
-        int64_t allocated_sats = 0;
-        for (size_t i = 0; i < pplns_payouts.size(); ++i) {
-            int64_t sats = 0;
-            if (i + 1 < pplns_payouts.size()) {
-                sats = static_cast<int64_t>(std::llround(
-                    (static_cast<double>(total_miner_sats) *
-                     pplns_payouts[i].second) /
-                    total_weight));
-                sats = std::clamp<int64_t>(
-                    sats, 0, total_miner_sats - allocated_sats);
-            } else {
-                sats = std::max<int64_t>(0, total_miner_sats - allocated_sats);
-            }
-            allocated_sats += sats;
-            if (sats > 0) {
-                add_payout(sats * SATOSHI, pplns_payouts[i].first);
-            }
-        }
-        if (coinbaseTx.vout.empty() && workerReward > Amount::zero()) {
-            add_payout(workerReward, fallback);
-        }
-    }
-
-    if (belowDust > Amount::zero()) {
-        if (coinbaseTx.vout.empty()) {
-            add_payout(belowDust, fallback);
-        } else {
-            coinbaseTx.vout[0].nValue += belowDust;
-        }
-    }
+    // The outputs the coinbase has besides its workers'.
+    std::vector<CTxOut> required;
     if (operatorCommission > Amount::zero()) {
-        add_payout(operatorCommission, *m_fee_payout);
+        required.push_back(*m_fee_payout);
+        required.back().nValue = operatorCommission;
     }
     if (shares.staking > Amount::zero()) {
-        coinbaseTx.vout.push_back(
-            V0LeafOutput(shares.staking, *payees.staking));
+        required.push_back(V0LeafOutput(shares.staking, *payees.staking));
     }
     for (const CTxOut &out : shares.treasury) {
-        coinbaseTx.vout.push_back(V0LeafOutput(out.nValue, out.scriptPubKey));
+        required.push_back(V0LeafOutput(out.nValue, out.scriptPubKey));
     }
-    if (coinbaseTx.vout.empty()) {
+
+    // How many workers this coinbase can pay, and whom the ledger says.
+    const auto size_with = [&](const std::vector<CTxOut> &outputs) {
+        ::node::SetCoinbaseOutputs(coinbaseTx, outputs);
+        return uint64_t(::GetSerializeSize(coinbaseTx));
+    };
+    const uint64_t worker_output_size =
+        size_with({PayeeOutput(PoolPayee{}, Amount::zero())}) - size_with({});
+    const size_t max_worker_outputs = PoolWorkerOutputCapacity(
+        size_with(required), required.size(), worker_output_size);
+    auto settlement = std::make_shared<const PoolSettlement>(
+        ComputePoolSettlement(m_ledger.ledger, window,
+                              minerSlice - operatorCommission,
+                              max_worker_outputs, dust,
+                              int32_t(tmpl.next_height)));
+
+    // The workers' outputs come first. A worker reward that cannot be paid
+    // (ComputePoolSettlement) is not claimed.
+    std::vector<CTxOut> payouts;
+    Amount workerReward = Amount::zero();
+    for (const PoolSettlementItem &item : *settlement) {
+        if (item.paid > Amount::zero()) {
+            payouts.push_back(PayeeOutput(item.payee, item.paid));
+            workerReward += item.paid;
+        }
+    }
+    payouts.insert(payouts.end(), required.begin(), required.end());
+    if (payouts.empty()) {
         // Nothing to pay: a coinbase still needs an output.
-        coinbaseTx.vout.push_back(
-            V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+        payouts.push_back(V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
     }
-    ::node::SetCoinbaseOutputs(coinbaseTx, coinbaseTx.vout);
-    const std::vector<CTxOut> payouts = coinbaseTx.vout;
+    ::node::SetCoinbaseOutputs(coinbaseTx, payouts);
+    payouts = coinbaseTx.vout;
     ::node::PadCoinbaseToMinSize(coinbaseTx);
-    uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
-    if (V2IssuanceGovernsCoinbase() &&
-        coinbaseSize > lotus::v2::MAX_COINBASE_BYTES) {
-        // A block with this coinbase is invalid: say so instead of handing
-        // out work on it.
-        throw std::runtime_error(strprintf(
-            "coinbase of %d bytes with %d payout outputs is over the maximum "
-            "coinbase size of %d bytes",
-            coinbaseSize, payouts.size(), lotus::v2::MAX_COINBASE_BYTES));
-    }
+    const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
 
     CTransactionRef coinbaseRef = MakeTransactionRef(std::move(coinbaseTx));
 
@@ -691,6 +776,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.operator_address = m_operator_fee_bps ? m_fee_address : "";
     job_slot.operator_commission = operatorCommission;
     job_slot.worker_reward = workerReward;
+    job_slot.settlement = std::move(settlement);
     job_slot.block_sealed = false;
 
     if (out_job) {
@@ -755,6 +841,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         config.GetChainParams().GetConsensus();
 
     std::shared_ptr<CBlock> candidate_block;
+    std::shared_ptr<const PoolSettlement> candidate_settlement;
     BlockHash candidate_pow_hash;
     std::string resolved_worker_key;
 
@@ -836,13 +923,14 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         // Valid share! Record nonce and update PPLNS + vardiff + newsletter credits
         job.submitted_nonces.insert(nNonce);
 
-        const double share_diff =
-            ComputeShareDifficulty(worker.share_target, consensusParams.powLimit);
+        const uint64_t share_weight =
+            ShareWeight(worker.share_target, consensusParams.powLimit);
+        const double share_diff = double(share_weight) / POOL_SHARE_WEIGHT_UNIT;
 
         PPLNSShare pplns_entry;
         pplns_entry.worker_id = worker.worker_id;
         pplns_entry.payout = worker.payout;
-        pplns_entry.weight = share_diff;
+        pplns_entry.weight = share_weight;
         pplns_entry.is_newsletter_subscriber = worker.is_newsletter_subscriber;
         m_pplns_window.push_back(std::move(pplns_entry));
         while (m_pplns_window.size() > m_pplns_window_size) {
@@ -885,6 +973,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
                                         job.template_txs.end());
             candidate_block->m_checked_merkle_root = true;
             candidate_pow_hash = pow_hash;
+            candidate_settlement = job.settlement;
             job.block_sealed = true;
         }
     }
@@ -902,6 +991,15 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             }
         }
         if (should_submit) {
+            if (candidate_settlement && !candidate_settlement->empty()) {
+                // Saved before the block is: the ledger then knows the
+                // block as the pool's whenever the chain has it.
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_ledger.pending.push_back(
+                    {candidate_pow_hash, int32_t(candidate_block->nHeight),
+                     *candidate_settlement, {}});
+                SaveLedgerLocked();
+            }
             bool new_block = false;
             const bool processed = chainman.ProcessNewBlock(
                 candidate_block, /*force_processing=*/true,
@@ -928,7 +1026,16 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
                 }
                 result.block_found = true;
                 result.block_hash = candidate_pow_hash;
+            } else {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (std::erase_if(m_ledger.pending,
+                                  [&](const PoolBlockRecord &record) {
+                                      return record.hash == candidate_pow_hash;
+                                  })) {
+                    SaveLedgerLocked();
+                }
             }
+            SyncLedger(chainman);
         }
     }
 
@@ -962,6 +1069,7 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
     obj.pushKV("pplns_window_max",
                static_cast<uint64_t>(m_pplns_window_size));
     obj.pushKV("target_spacing_sec", m_target_spacing_sec);
+    PushLedgerFieldsLocked(obj, nullptr);
     return obj;
 }
 
@@ -997,6 +1105,14 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         obj.pushKV("is_newsletter_subscriber", is_sub);
         obj.pushKV("newsletter_credits_usd_cents", 0.0);
         obj.pushKV("subscription_unlocked", false);
+        try {
+            bool newsletter;
+            const PoolPayee payee = PayeeOf(
+                ResolveWorkerPayoutLocked(key, *m_config, newsletter));
+            PushLedgerFieldsLocked(obj, &payee);
+        } catch (const std::exception &) {
+            // The worker id names no payee.
+        }
         return obj;
     }
 
@@ -1020,6 +1136,11 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
     obj.pushKV("is_newsletter_subscriber", w.is_newsletter_subscriber);
     obj.pushKV("newsletter_credits_usd_cents", w.newsletter_credits_usd_cents);
     obj.pushKV("subscription_unlocked", unlocked);
+    if (!w.is_newsletter_subscriber || m_fallback_payout) {
+        const PoolPayee payee = PayeeOf(
+            w.is_newsletter_subscriber ? *m_fallback_payout : w.payout);
+        PushLedgerFieldsLocked(obj, &payee);
+    }
     return obj;
 }
 
@@ -1028,6 +1149,10 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
 namespace node {
 std::shared_ptr<MiningPoolManager> GetMiningPool(const NodeContext &node) {
     return std::atomic_load(&node.mining_pool);
+}
+
+fs::path PoolLedgerPath(const ArgsManager &args) {
+    return args.GetDataDirNet() / "pool_ledger.dat";
 }
 
 void StartMiningPool(NodeContext &node, const Config &config) {
@@ -1040,7 +1165,7 @@ void StartMiningPool(NodeContext &node, const Config &config) {
     if (node::GetMiningPool(node))
         throw std::logic_error("Mining pool already started");
     auto pool = std::make_shared<MiningPoolManager>();
-    pool->Configure(*node.args, config);
+    pool->Configure(*node.args, config, PoolLedgerPath(*node.args));
     std::atomic_store(&node.mining_pool, std::move(pool));
 }
 
