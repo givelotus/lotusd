@@ -11981,6 +11981,15 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
     const std::string remedy =
         " Restart with -reindex to rebuild the chain state from the blocks "
         "on disk, or remove the data directory and synchronise again.";
+    // The tree the next block is built on is the tip's with the tip's
+    // coinbase coins. Every reader of the tip's coins uses it from the first
+    // moment, so a store that cannot give it is refused here, at startup,
+    // and not on whichever thread asks first.
+    const auto read_child_base = [&] {
+        std::shared_ptr<const lotus::v2::SmtNode> base;
+        lotus::v2::MonetaryState monetary{};
+        GetV2ChildBaseState(tip->GetBlockHash(), base, monetary);
+    };
     try {
         const std::string &dir = m_coins_views->m_tree_store_dir;
         const BlockStateStoreInfo before =
@@ -11995,6 +12004,7 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
                         " that does not match the block's header." + remedy;
                 return false;
             }
+            read_child_base();
             LogPrintf("UTXO tree store: tree of tip %s loaded; %d block "
                       "states, %d tree nodes stored\n",
                       BlockName(tip), before.states, before.nodes);
@@ -12029,6 +12039,7 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
                       "states, %d tree nodes stored\n",
                       BlockName(tip), after.states, after.nodes);
         }
+        read_child_base();
         return true;
     } catch (const V2StateCacheError &failure) {
         error = std::string("The UTXO tree store cannot be used: ") +
