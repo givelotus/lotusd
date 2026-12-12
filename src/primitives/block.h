@@ -327,14 +327,20 @@ class MerklixOverlayManager;
 } // namespace lotus::v2
 
 /**
- * A block's state transition with every transaction but the coinbase applied:
- * the first of the two steps that build a block's state (the second adds the
- * coinbase). Block validation takes both steps at once; a miner keeps this
- * one and takes the second for each coinbase it tries. Both run the same
- * code, so a root built from a template is the root validation computes.
+ * A block's state transition with every transaction but the coinbase applied.
+ *
+ * A block's coinbase coins enter the UTXO tree one block late (C17): the tree
+ * of block h is the tree of block h-1, plus the coins of block h-1's
+ * coinbase, plus what block h's other transactions create, less what they
+ * spend. Block h's own coinbase coins enter with block h+1. So this is the
+ * whole of the block's tree, and the state root it gives
+ * (ComputeV2StateRootFromTemplate) holds for every coinbase a miner may
+ * choose. Block validation builds the same state with the same code and
+ * then only notes the block's coinbase coins for the block's child.
  */
 struct V2TemplateBaseState {
-    //! The parent's UTXO tree with the non-coinbase transactions applied.
+    //! The block's UTXO tree: the parent's tree with the parent's coinbase
+    //! coins and the non-coinbase transactions applied.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     //! The parent's monetary state.
     lotus::v2::MonetaryState mon_state{};
@@ -406,8 +412,12 @@ BlockStateFlushResult FlushBlockStates(const std::string &dir,
                                        uint64_t prune_below_height);
 // Derives the state of a block's parent from the block's own state, which
 // must be in memory, by undoing the block: `created` are the coins the
-// block added to the tree, `restored` the coins it removed from it (spent
-// or expired), as they were. The parent's state is kept in memory like any
+// block's transactions added to the tree (none of them the coinbase's, which
+// are not in the block's tree), `restored` the coins it removed from it
+// (spent or expired), as they were, and `parent_pending` the coins of the
+// parent's coinbase, which entered the tree with the block and leave it
+// again: they must be in the block's tree as given, and they are kept with
+// the parent's state. The parent's state is kept in memory like any
 // other and belongs to the same store. Returns false, keeping nothing, when
 // a coin to restore is still in the block's tree, or when the state does
 // not give `committed_state_root`, the state root in the parent's header
@@ -417,6 +427,7 @@ bool RecordParentBlockState(
     const BlockHash &childHash, const BlockHash &parentHash,
     uint64_t parent_height, std::span<const lotus::v2::Outpoint> created,
     std::span<const lotus::v2::Coin> restored,
+    std::span<const lotus::v2::Coin> parent_pending,
     const lotus::v2::MonetaryState &parent_mon_state,
     const lotus::v2::HeaderHistoryFrontier &parent_frontier,
     uint32_t parent_bits, const lotus::v2::Hash *committed_state_root);
@@ -433,10 +444,33 @@ bool GetRecordedBlockState(const BlockHash &blockHash,
 // its whole tree is loaded into memory, so no flush can take nodes away
 // from it or from states derived from it.
 void DetachBlockState(const BlockHash &blockHash);
+// The tree a block commits to in its state root, and its monetary state.
+// The tree does not hold the block's own coinbase coins.
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
     lotus::v2::MonetaryState &mon_state_out);
+/**
+ * The tree the child of a block starts from: the block's tree with the coins
+ * of the block's coinbase inserted. This is the one place a coinbase coin
+ * enters a tree. It holds every coin that exists after the block, so it is
+ * also the tree to look a coin up in at the tip. False when this node does
+ * not hold the block's tree.
+ */
+bool GetV2ChildBaseState(
+    const BlockHash &parentHash,
+    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+    lotus::v2::MonetaryState &mon_state_out);
+/**
+ * The coins of a block's own coinbase, which its child inserts: from its
+ * state in memory or the record kept of it. A null hash and the genesis
+ * block have none. False when this node holds neither.
+ */
+bool GetV2BlockPendingCoinbase(const BlockHash &blockHash,
+                               std::vector<lotus::v2::Coin> &pending_out);
+/** The root of the tree a block commits to, from its state or its record. */
+bool GetRecordedBlockUtxoRoot(const BlockHash &blockHash,
+                              lotus::v2::Hash &utxo_root_out);
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
                                 uint64_t nHeight,
@@ -501,10 +535,13 @@ std::optional<lotus::v2::HeaderHistoryFrontier> GetV2NextBlockHistoryFrontier(
     const BlockHash &hashPrevBlock,
     uint64_t nHeight,
     uint64_t nParentMtp);
+/**
+ * The state root of a block of these bits built on this base. It does not
+ * depend on the block's coinbase: neither the tree nor the monetary state
+ * holds anything of it.
+ */
 uint256 ComputeV2StateRootFromTemplate(
-    const V2TemplateBaseState &base_state,
-    const CTransaction &coinbase_tx,
-    uint32_t nBits);
+    const V2TemplateBaseState &base_state, uint32_t nBits);
 /**
  * The same first step, read from the mempool's overlay, which has applied
  * each of its transactions as it arrived. The overlay applies a transaction
@@ -515,7 +552,6 @@ uint256 ComputeV2StateRootFromTemplate(
 V2TemplateBaseState
 V2TemplateBaseStateOfOverlay(const lotus::v2::MempoolOverlayLayer &overlay);
 uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
     const lotus::v2::MempoolOverlayLayer &overlay, uint32_t nBits);
 
 /**
@@ -549,15 +585,20 @@ bool GetV2BlockStateCoinsAndMonetary(
     uint64_t nHeight,
     std::vector<lotus::v2::Coin> &coins_out,
     lotus::v2::MonetaryState &monetary_out);
-// Records the state of a block from its whole coin set. The state is kept
-// in memory, its whole tree with it, and belongs to no store until a store
-// is flushed at this block. False, recording nothing, when the frontier is not
-// one a chain could have.
+// Records the state of a block from the coins of its tree and the coins of
+// its own coinbase (`pending_coinbase`), which its tree does not hold and
+// its child inserts. The caller has authenticated both: the tree against the
+// header's state root, the coinbase coins against the block. The state is
+// kept in memory, its whole tree with it, and belongs to no store until a
+// store is flushed at this block. False, recording nothing, when the
+// frontier is not one a chain could have, or when a coin is on the wrong
+// side (V2CoinIsPendingAt).
 bool ImportV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
+    const std::vector<lotus::v2::Coin> &pending_coinbase,
     uint32_t nBits,
     bool is_tip = true);
 /**
@@ -617,6 +658,23 @@ std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
                                             uint64_t nParentMtp,
                                             const Amount fee,
                                             const lotus::v2::RentRate &rent);
+/**
+ * The coins of a block's coinbase that wait to enter the UTXO tree: one for
+ * each spendable output, created at nHeight, with the coinbase flag. They
+ * enter the tree of the block's child, never the block's own. Burn outputs
+ * give none, and neither does the genesis block (height 0), whose
+ * transactions are not connected.
+ */
+std::vector<lotus::v2::Coin>
+V2PendingCoinbaseCoins(const CTransaction &coinbase, uint64_t nHeight,
+                       uint64_t nParentMtp);
+/**
+ * Whether a coin that exists after the block at nHeight is one of that
+ * block's coinbase coins, and so not yet in its tree. For callers that hold
+ * the coins and not the coinbase. A coinbase coin cannot be spent in its own
+ * block, so these are all of them.
+ */
+bool V2CoinIsPendingAt(const lotus::v2::Coin &coin, uint64_t nHeight);
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
 /**
