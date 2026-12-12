@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, after ten relay commits (see item 7). Items 1 to 6 are finished on this branch. The worktree holds STAGED relay changes that belong to `port/relay-fixes` (see item 7): do not commit them here.
+Last updated: 12 December, final: items 1 to 7 are finished (see item 7 for the relay branch). Items 1 to 6 are finished on this branch. The worktree holds STAGED relay changes that belong to `port/relay-fixes` (see item 7): do not commit them here.
 this branch.
 
 | # | Item | State |
@@ -178,10 +178,12 @@ after each, whole-list testing on TeamCity by pushing to `staging/relay-fixes`
 relay changes are compiled and tested in THIS worktree's build folder (applied
 uncommitted on top of this branch), then committed in the relay worktree.
 
-State on 12 December (second update): `port/relay-fixes` is at `2fc33f2b36`,
-pushed. TeamCity run 7653 is queued on `staging/relay-fixes`, which is current
-staging (`f643c7adb9`) merged with the branch (commit `80264022c6`, a disposable
-test branch; the merge is clean).
+State on 12 December (final): all thirteen relay commits are dealt with.
+`port/relay-fixes` is at `4e39cd5a60`, pushed: 11 commits on `d3bc9106b1`. It
+merges cleanly with staging `d8b47589b7`. TeamCity: run 7653 tests the first ten
+(merge `80264022c6` with staging `f643c7adb9`); run 7655 tests all eleven (merge
+`f2e2b4ab6e` with staging `d8b47589b7`), both on the disposable branch
+`staging/relay-fixes`. Results: see the end of this section.
 
 The staged changes in THIS worktree are the same relay changes (to build and
 test here); never commit them on this branch. Patches and commit messages are in
@@ -201,8 +203,13 @@ tree after each step.
 | `ee69743100` | not ported | not applicable: staging has no `m_local_inventory_to_send` and no per-peer fast trickle; `RelayTransaction` queues local and relayed transactions for the same tick | — |
 | `bb7f39253e` | `615182aec0` (test only) | the code was written lock-free in `f3f09522f6`; the unit test addition applied | `mempool_tests` |
 | `35605d92c1` | `cf0fa19a3f` (+ `2fc33f2b36` formatting) | re-implemented with `m_txdownloadman.MempoolAcceptedTx` after the locks are released; test needs `-avalanchepreconsensus=1` (default is off on staging) | `abc_p2p_avalanche_conflicting_orphans.py` fails without the fix, passes with it |
-| `2979afbe36` | not ported | `ReplaceVariant` has no caller anywhere on staging (`grep -rn ReplaceVariant src` is empty): dead code | — |
-| `31ec073b1e` | OPEN | applies in principle: `getshorttx` (`ResolveRelayShortIds` in net_processing.cpp, `GetScopedTransactions` in `src/net/v2_protocol_handler.cpp`) serves any mempool transaction, `getdata` no longer does. 20 conflicts on a straight apply: re-implement. Effect is small on staging (current tick only, and peers we do not relay to) | — |
+| `2979afbe36` | not ported | `ReplaceVariant` has no caller on staging; the Snowstorm host lane restores variant replacement with a caller on `port/snowstorm-sync` and owns this | — |
+| `31ec073b1e` | `4e39cd5a60` | re-implemented, smaller: staging has no reconciliation summaries left, so only `getshorttx` is covered. `PeerManager::FilterFetchableTxs` and `FetchableSequence` in net_processing; the check inside `ResolveRelayShortIds`; in `src/net/v2_protocol_handler.*` only an optional `for_peer` argument on `GetScopedTransactions` and `ResolveShortIds`, passed by `HandleGetShortTx` | unit `live_mempool_short_ids_only_serve_fetchable_txs` fails with the handler filter disabled, passes with it; `p2p_tx_relay_invshort p2p_launch_pushed_transactions p2p_launch_payment_delivery p2p_tx_relay_stock_peer p2p_indexed_fee_relay p2p_launch_orphans_and_rejects p2p_leak_tx p2p_1p1c_network` pass |
+
+Local, on this branch plus all eleven relay commits: the whole `test_bitcoin`
+passes; `uvx ruff check` and `ruff format --check` pass on the Python the relay
+branch touches. TeamCity results for 7653 and 7655 were not in when this was
+written: query them with the command in section 8b of the plan file.
 
 Found on the way: `getpeerinfo` had no queue or sequence fields; the default of
 `-avalanchepreconsensus` is off on staging (it was on in November).
