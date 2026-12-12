@@ -72,7 +72,8 @@ class SnowstormSampleSizeTest(SnowstormMesh, BitcoinTestFramework):
         self.log.info("The payment is mined from the frozen batch")
         tip = self.generate(self.nodes[1], 1, sync_fun=self.no_op)[0]
         assert txid in self.nodes[1].getblock(tip, 1)["tx"]
-        self.wait_on_tip()
+        # The block is still on its way to the other nodes.
+        self.wait_on_tip(tip=tip)
 
         self.log.info("A node at the default of 37 stays off among the same peers")
         last = NODES - 1
