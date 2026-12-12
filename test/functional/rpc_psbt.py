@@ -36,17 +36,19 @@ class PSBTTest(BitcoinTestFramework):
 
         # If inputs are specified, do not automatically add more:
         utxo1 = self.nodes[0].listunspent()[0]
+        # More than one coin holds, less than two coins hold.
+        two_coins = (utxo1["amount"] * Decimal("1.8")).quantize(Decimal("0.01"))
         assert_raises_rpc_error(
             -4,
             "Insufficient funds",
             self.nodes[0].walletcreatefundedpsbt,
             [{"txid": utxo1["txid"], "vout": utxo1["vout"]}],
-            {self.nodes[2].getnewaddress(): 90000000},
+            {self.nodes[2].getnewaddress(): two_coins},
         )
 
         psbtx1 = self.nodes[0].walletcreatefundedpsbt(
             [{"txid": utxo1["txid"], "vout": utxo1["vout"]}],
-            {self.nodes[2].getnewaddress(): 90000000},
+            {self.nodes[2].getnewaddress(): two_coins},
             0,
             {"add_inputs": True},
         )["psbt"]
