@@ -77,6 +77,12 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
 
         self.generate(node, 20)
 
+        # The help counts the entries the template returns
+        assert "5 values, for the headers at height N-1, N-2, N-5, N-11 and N-17" in (
+            node.help("getblocktemplate")
+        )
+        assert_equal(len(node.getblocktemplate()["rtt"]["prevheadertime"]), 5)
+
         node.bumpmocktime(2)
         check_gbt_rtt(node.getblocktemplate(), [now] * 5)
         node.bumpmocktime(2)
