@@ -1775,8 +1775,13 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     constexpr size_t kFanouts = 8;
     constexpr size_t kOutsPerFanout = kValTxCount / kFanouts;
     static_assert(kOutsPerFanout <= MAX_V2_TX_OUTPUTS);
+    // The funding coinbase claims the subsidy of its own block, which is
+    // not that of the fixture's first block.
     const Amount fanout_in =
-        m_coinbase_txns[0]->vout[0].nValue / int64_t(kFanouts);
+        GetBlockSubsidy(WITH_LOCK(cs_main,
+                                  return m_node.chainman->ActiveTip()),
+                        m_node.chainman->GetConsensus()) /
+        int64_t(kFanouts);
     lotus::v2::Output funding_output;
     funding_output.value = fanout_in / SATOSHI;
     funding_output.branches = {lotus::v2::BranchLeaf(program)};
@@ -1806,7 +1811,7 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     for (size_t i = 0; i < kValTxCount; ++i) {
         auto tx = NativeBenchmarkSpend(*fanout_txs[i / kOutsPerFanout],
                                        uint32_t(i % kOutsPerFanout),
-                                       {per_out - 1000 * SATOSHI});
+                                       {per_out - 10000 * SATOSHI});
         signed_txs.push_back(MakeTransactionRef(tx));
         signed_mtxs.push_back(std::move(tx));
     }
@@ -2194,7 +2199,7 @@ BOOST_FIXTURE_TEST_CASE(v2_parallel_utxo_dependency_validation,
         uint32_t index = uint32_t(c);
         Amount value = per_chain;
         for (size_t d = 0; d < kChainDepth; ++d) {
-            value -= 2000 * SATOSHI;
+            value -= 10000 * SATOSHI;
             auto tx = NativeBenchmarkSpend(*previous, index, {value});
             previous = MakeTransactionRef(tx);
             index = 0;
@@ -2324,7 +2329,7 @@ BOOST_FIXTURE_TEST_CASE(v2_native_v7_chained_schnorr_batch_and_block,
             txin.vWitnesses = {wit};
             mtx.vin.push_back(std::move(txin));
 
-            const Amount next_val = prev_val - 2000 * SATOSHI;
+            const Amount next_val = prev_val - 10000 * SATOSHI;
             CTxOut next_txout = make_v2_txout(next_val);
             mtx.vout.push_back(next_txout);
 
