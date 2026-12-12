@@ -1,10 +1,20 @@
 # Copyright (c) 2016-2019 The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test processing of feefilter messages."""
+"""Test processing of feefilter messages.
+
+A node prices transactions by their cost, at the indexed rate getfeerateinfo
+reports, and has no fee rate per kilobyte of its own to announce. It sends a
+fee filter in two situations only: while it is still syncing, when it wants
+no transactions at all and sends the largest filter there is, and after its
+mempool evicted transactions (mempool_limit.py). This test uses the first to
+check who is sent a filter. A filter received from a peer is still a rate
+per kilobyte, and the node honours it when it announces transactions.
+"""
 
 from decimal import Decimal
 
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import MSG_TX, msg_feefilter
 from test_framework.p2p import P2PInterface, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
@@ -19,6 +29,8 @@ class FeefilterConn(P2PInterface):
         self.feefilter_received = True
 
     def assert_feefilter_received(self, recv: bool):
+        # Everything the node sent on connecting has arrived.
+        self.sync_with_ping()
         with p2p_lock:
             assert_equal(self.feefilter_received, recv)
 
@@ -42,21 +54,15 @@ class TestP2PConn(P2PInterface):
             self.txinvs = []
 
 
+# With this option a node expects a chain with far more work than the test
+# chain has, and considers itself still syncing.
+SYNCING = "-minimumchainwork=0x1000000000000"
+
+
 class FeeFilterTest(BitcoinTestFramework):
     legacy_xec_amounts = True
     num_nodes = 2
     noban_tx_relay = True
-    # We lower the various required feerates for this test
-    # to catch a corner-case where feefilter used to slightly undercut
-    # mempool and wallet feerate calculation based on GetFee
-    # rounding down 3 places, leading to stranded transactions.
-    # See issue #16499
-    extra_args = [
-        [
-            "-minrelaytxfee=1",
-            "-mintxfee=1",
-        ]
-    ] * num_nodes
 
     def run_test(self):
         self.test_feefilter_forcerelay()
@@ -65,9 +71,18 @@ class FeeFilterTest(BitcoinTestFramework):
 
     def test_feefilter_forcerelay(self):
         self.log.info(
-            "Check that peers without forcerelay permission (default) get a feefilter"
-            " message"
+            "Check that a synced node whose mempool evicted nothing sends no"
+            " feefilter message"
         )
+        self.nodes[0].add_p2p_connection(FeefilterConn()).assert_feefilter_received(
+            False
+        )
+
+        self.log.info(
+            "Check that peers without forcerelay permission (default) get a feefilter"
+            " message from a node that is syncing"
+        )
+        self.restart_node(0, extra_args=[SYNCING])
         self.nodes[0].add_p2p_connection(FeefilterConn()).assert_feefilter_received(
             True
         )
@@ -75,7 +90,7 @@ class FeeFilterTest(BitcoinTestFramework):
         self.log.info(
             "Check that peers with forcerelay permission do not get a feefilter message"
         )
-        self.restart_node(0, extra_args=["-whitelist=forcerelay@127.0.0.1"])
+        self.restart_node(0, extra_args=[SYNCING, "-whitelist=forcerelay@127.0.0.1"])
         self.nodes[0].add_p2p_connection(FeefilterConn()).assert_feefilter_received(
             False
         )
@@ -91,38 +106,45 @@ class FeeFilterTest(BitcoinTestFramework):
 
         conn = self.nodes[0].add_p2p_connection(TestP2PConn())
 
-        self.log.info("Test txs paying 0.2 sat/byte are received by test connection")
-        txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("2.00"), from_node=node1)[
-                "txid"
+        # The wallet's transactions are 100 bytes and spend one coin. `low`
+        # is the fee rate per kilobyte, in atoms, at which such a transaction
+        # pays exactly what the nodes ask to relay it; the test pays that,
+        # one and a half times that, and twice that, and sets the peer's
+        # filter in the middle.
+        low = 10 * relay_fee(node1, legacy_cost(100), margin=1)
+        middle = low * 3 // 2
+        high = 2 * low
+
+        def send(rate, from_node, count=3):
+            """`count` transactions paying `rate` atoms per kilobyte."""
+            # The wallet takes its fee rate in XEC (100 atoms) per kilobyte.
+            return [
+                miniwallet.send_self_transfer(
+                    fee_rate=Decimal(rate) / 100, from_node=from_node
+                )["txid"]
+                for _ in range(count)
             ]
-            for _ in range(3)
-        ]
+
+        self.log.info("Test txs paying the high rate are received by test connection")
+        txids = send(high, node1)
         conn.wait_for_invs_to_match(txids)
         conn.clear_invs()
 
-        # Set a fee filter of 0.15 sat/byte on test connection
-        conn.send_and_ping(msg_feefilter(150))
+        # Set a fee filter of the middle rate on test connection
+        conn.send_and_ping(msg_feefilter(middle))
 
-        self.log.info("Test txs paying 0.15 sat/byte are received by test connection")
-        txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("1.50"), from_node=node1)[
-                "txid"
-            ]
-            for _ in range(3)
-        ]
+        self.log.info(
+            "Test txs paying exactly the filter's rate are received by test connection"
+        )
+        txids = send(middle, node1)
         conn.wait_for_invs_to_match(txids)
         conn.clear_invs()
 
         self.log.info(
-            "Test txs paying 0.1 sat/byte are no longer received by test connection"
+            "Test txs paying less than the filter are no longer received by test"
+            " connection"
         )
-        txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("1.00"), from_node=node1)[
-                "txid"
-            ]
-            for _ in range(3)
-        ]
+        txids = send(low, node1)
         self.sync_mempools()  # must be sure node 0 has received all txs
 
         # Send one transaction from node0 that should be received, so that we
@@ -132,11 +154,7 @@ class FeeFilterTest(BitcoinTestFramework):
         # to 35 entries in an inv, which means that when this next transaction
         # is eligible for relay, the prior transactions from node1 are eligible
         # as well.
-        txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("200.00"), from_node=node0)[
-                "txid"
-            ]
-        ]
+        txids = send(high, node0, count=1)
         conn.wait_for_invs_to_match(txids)
         conn.clear_invs()
         # must be sure node 1 has received all txs
@@ -144,12 +162,7 @@ class FeeFilterTest(BitcoinTestFramework):
 
         self.log.info("Remove fee filter and check txs are received again")
         conn.send_and_ping(msg_feefilter(0))
-        txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("200.00"), from_node=node1)[
-                "txid"
-            ]
-            for _ in range(3)
-        ]
+        txids = send(low, node1)
         conn.wait_for_invs_to_match(txids)
         conn.clear_invs()
 
@@ -157,6 +170,12 @@ class FeeFilterTest(BitcoinTestFramework):
         """Test that we don't send fee filters to block-relay-only peers and
         when we're in blocksonly mode."""
         self.log.info("Check that we don't send fee filters to block-relay-only peers.")
+        # The node is syncing, so that it has a filter to send: an ordinary
+        # peer gets it.
+        self.restart_node(0, [SYNCING])
+        self.nodes[0].add_p2p_connection(FeefilterConn()).assert_feefilter_received(
+            True
+        )
         feefilter_peer = self.nodes[0].add_outbound_p2p_connection(
             FeefilterConn(), p2p_idx=0, connection_type="block-relay-only"
         )
@@ -164,7 +183,7 @@ class FeeFilterTest(BitcoinTestFramework):
         feefilter_peer.assert_feefilter_received(False)
 
         self.log.info("Check that we don't send fee filters when in blocksonly mode.")
-        self.restart_node(0, ["-blocksonly"])
+        self.restart_node(0, [SYNCING, "-blocksonly"])
         feefilter_peer = self.nodes[0].add_p2p_connection(FeefilterConn())
         feefilter_peer.sync_with_ping()
         feefilter_peer.assert_feefilter_received(False)
