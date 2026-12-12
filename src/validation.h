@@ -327,6 +327,10 @@ bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
                 const bilingual_str &userMessage = {});
 
+/** Stop the node after a failure of its own UTXO tree store. */
+void StopOnTreeStoreFailure(kernel::Notifications &notifications,
+                            const V2StateCacheError &failure);
+
 /**
  * Guess verification progress (as a fraction between 0.0=genesis and
  * 1.0=current tip).
