@@ -1,0 +1,253 @@
+# B1: coinbase coins enter the committed coin tree one block later
+
+Working notes for branch `feat/coinbase-pipeline` (base `staging/testnet-reset`
+3e223c2ccf). Plan item B1 in
+`/Users/shammah/repos/lotusd-worktrees/staging/TODO-testnet-reset.md`.
+Build folder: `/Users/shammah/repos/lotusd-worktrees/coinbase-pipeline-build`
+(Ninja, RelWithDebInfo, Chronik native, Snowstorm, wallet).
+
+## Status
+
+- Done: reading; design (below); baseline build of the unmodified tree started.
+- In progress: nothing implemented yet.
+- Next: the steps under "Implementation order".
+
+## The rule (spec C17, C12; P02 "Coinbase and root dependency order")
+
+For h >= 1 the tree of block h is: the parent's tree, plus the spendable
+coinbase outputs of block h-1 (records with height h-1, coinbase set), plus
+the outputs of block h's ordinary transactions, less the coins block h
+spends. Block h's own coinbase outputs enter at h+1. Burn outputs never
+enter. Genesis: empty tree, its coinbase is never inserted; block 1 inserts
+nothing from a parent coinbase; block 1's coinbase enters at block 2.
+
+Purpose: UtxoRoot at h does not depend on block h's coinbase, so every node
+can compute it before a block is found.
+
+Today the node inserts the coinbase in its own block:
+`src/primitives/block.cpp` `FinishV2BlockState` (the `SmtInsert` loop under
+"The coinbase's coins"). That is the only place the coinbase touches the
+state root.
+
+## What the lost November code did
+
+The staging line never had the pipeline (`git log 3e223c2ccf -S
+pending_coinbase -- src` is empty). A full implementation exists on local
+branches of the main clone: carrier `11d5217036`
+(scratch/v2fix/indexed-blockstats-fixture), also `08329bf486`; tests
+`src/test/v2_coinbase_pipeline_tests.cpp` (449 lines, at `e553dde69f`) and
+`src/test/v2_state_paths_tests.cpp` (`9d193c730d`).
+
+- Each block state carried `pending_coinbase`: the block's own coinbase
+  coins, which its child inserts. It was serialized with the state file.
+- `V2CoinbasePendingCoins(coinbase, height, parent_mtp)` built them;
+  `GetV2BlockPendingCoinbase(hash, out)` read them; the template base state
+  had `parent_pending_coinbase`.
+- Supply = tree total + pending.
+- Fast-sync pivot activation required the pivot BLOCK ("Pivot block not
+  available" otherwise): the header's TxRoot authenticates the coinbase
+  ("Pivot block does not match its header's TxRoot"). The pending coins went
+  into the coin view at the pivot height and into the imported state.
+- Reverse peel: the coins of UTXO_h with coinbase set and creation height
+  h-1 are block h-1's coinbase coins; they leave the tree going back to h-1
+  and become its pending. Where block h-1 is stored they must equal its
+  coinbase's coins ("UTXO_h coinbase coins of block h-1 do not match its
+  coinbase"). None of block h's own coinbase coins may be in UTXO_h.
+- assumeutxo load: coins of the coins DB with coinbase set and height ==
+  base height are the base's pending, the rest are its tree.
+- `e553dde69f` "never let the mempool overlay mark a valid block invalid":
+  in ConnectBlock, a state root taken from the mempool overlay that
+  disagrees with the block's is logged as a local fault and recomputed from
+  the parent's state; only that result can make the block invalid. Test in
+  `mempool_overlay_tests.cpp` (transaction in the pool under the wrong fee).
+  Staging lacks this: `validation.cpp` ~7204 and ~7742-7763.
+
+Difference from today: that code lived in a block model (`src/lotus_v2/
+block.cpp`, `block_transition`, `disk_block` state files) that has been
+deleted. Today there is one MDBX tree store holding the tree of one block
+and small per-block records (`src/primitives/block_state_store.*`). So the
+design and the tests are ported, not the code.
+
+## Design
+
+1. One rule, in `src/primitives/block.cpp`:
+   - `V2PendingCoinbaseCoins(coinbase, height, parent_mtp, rent)`: empty at
+     height 0; otherwise the coin records of the coinbase's spendable
+     outputs (the same records as today: height h, coinbase = 1, terms from
+     `CoinTermsOf` with zero fee).
+   - `V2CoinIsPendingAt(coin, h)` = `coin.coinbase && coin.creation_height
+     == h && h >= 1`, for paths that hold only a coin set (snapshot load,
+     peel).
+   - One child-base function: parent's tree + parent's pending. Every
+     builder of a block's tree starts from it (exported as
+     `GetV2ChildBaseState(parent, root_out, mon_out)`); the result is kept
+     with the parent's state once computed.
+2. Storage: `pending_coinbase` in `V2BlockStateSnapshot` and in
+   `StoredBlockState`, encoded in the record (`u32 count`, then each coin
+   length-prefixed, before the checksum). Written in the same MDBX
+   transaction as the tree and the records. `SCHEMA_VERSION` 3 -> 4 in
+   `src/lotus_v2/utxo_tree_store.cpp` (old stores refused; no migration).
+   This covers restart, a stop between the coins write and the tree write,
+   pruning, and snapshot or fast-sync bases, with no need for the parent
+   block on disk.
+3. `FinishV2BlockState` sets pending instead of inserting.
+   `ComputeV2StateRootFromTemplate` loses its coinbase parameter.
+4. Undo: `RecordParentBlockState` takes the parent's pending coins, removes
+   them from the child's tree and keeps them as the parent's pending.
+   `DeriveParentBlockState` reads them from the parent's record and no
+   longer counts the child's coinbase outputs as created.
+5. Supply (`circulating_supply`, used only for the avalanche quorum
+   threshold, not consensus) = tree total + pending, so its value does not
+   change.
+6. The RPC snapshot's `tip_utxo_root` (gettxout fast path, mempool
+   pre-admission) becomes the spendable tree (tip tree + pending) so the
+   tip's coinbase output stays visible. Native PSBT stays on the committed
+   tree (a tip coinbase is immature).
+7. `getblockmonetarystate` gains `utxo_root` (from the block's record).
+8. Overlay fault fix ported from `e553dde69f`.
+
+## Every place that computes or checks a state root, or changes the tree
+
+- `src/primitives/block.cpp`: `BuildV2TemplateBaseState`,
+  `FinishV2BlockState`, `BuildNextV2BlockState` (and its candidate cache),
+  `ComputeV2BlockStateRoot`, `RecordV2BlockState`, `PrepareV2BlockState`
+  (two overloads) and `V2PreparedBlockState::Commit`,
+  `ComputeV2StateRootFromTemplate`, `ComputeV2StateRootFromOverlay`,
+  `V2TemplateBaseStateOfOverlay`, `RecordParentBlockState`,
+  `ImportV2BlockStateCoinsAndMonetary`, `FlushBlockStates`,
+  `StoreBlockStateRecords`, `SnapshotOfStoredState`,
+  `GetV2BlockStateCoinsAndMonetary`.
+- `src/primitives/block_state_store.cpp`: `EncodeState`, `DecodeState`,
+  `Flush`.
+- `src/validation.cpp`: `ConnectBlock` (genesis ~6718, overlay fast path
+  ~7178-7215, check ~7742-7763, commit ~7771), `InitCoinsDB` (genesis),
+  `NativeBlockStateMatchesHeader`, `DeriveBlockStateFromParent`,
+  `DeriveParentBlockState` (counts coinbase outputs as created: must
+  change), `EnsureBlockState`, `LoadNativeBlockStates`,
+  `ActivateVerifiedFastSyncPivot` (~4931), `PeelFastSyncBlock` (~5046;
+  treats the block's coinbase outputs as net outputs of its own tree: must
+  change), `PopulateAndValidateSnapshot` (~13990, assumeutxo: builds the
+  tree from every coin in the coins DB: must split).
+- `src/txmempool.cpp`: `SyncMerklixOverlayToTip`, `ConnectBlockReset`
+  (overlay base = tip tree; becomes tip tree + tip's pending).
+- Mining: `src/node/miner.cpp` ~652; `src/node/snapshot.cpp` (template base
+  ~840, `EnsureRoots` ~1005, `PublishChainTipSnapshot` ~1215);
+  `src/node/mining_pool.cpp` ~688; `src/rpc/mining.cpp` 168, 590, 1597,
+  1804, 2356; `src/test/util/mining.cpp` 75, 123.
+- Net: `src/net/v2_protocol_handler.cpp` sealed-header reconstruction (478,
+  537, 666), `HandleGetUtxoRoots` ~2238 and `HandleGetUtxoShard` ~2428
+  (serve the tree), `HandleGetBlockUndo` ~2655 (counts coinbase outputs as
+  created by their own block: must change); `src/lotus_v2/fast_sync.cpp`
+  `VerifyUtxoRootsAgainstHeader`, `ExportUtxoRoots`.
+- `src/kernel/chainparams.cpp` 105-107 (genesis root; empty tree).
+- `src/avalanche/processor.cpp` ~1748: batch announcement `utxo_root` is the
+  overlay's digest; with the new base it is the next block's UtxoRoot.
+- `src/rpc/native_psbt.cpp` 296 and `src/rpc/blockchain.cpp` 1290/1304 read
+  the tip tree.
+
+## Readers that are unaffected (coin view or blocks/undo, not the tree)
+
+Chronik, `gettxoutsetinfo`, coinstats index, `scantxoutset`, REST
+`getutxos`, `gettxoutproof`, wallet `listunspent`, `dumptxoutset` (file
+format and `hash_serialized` definition unchanged: the coins DB already
+holds the base block's coinbase).
+
+## Findings
+
+- The monetary record is a function of the parent's record and nBits only
+  (`AdvanceV2MonetaryStateForBlock`). Fees, block cost and the coinbase
+  claim are checked against it (`CheckV2BlockIssuance`), not committed. So
+  with the rule in place the state root does not depend on the coinbase at
+  all; a miner may change its outputs, size and cost with the state root
+  fixed (TxRoot and the header's size field change). To go in
+  `doc/mining-pool.md` and `doc/mining/pow-descriptor.md`.
+- Fast sync needs no wire change. Receiving is started only by hidden RPCs
+  (`syncutxoshardswarm`, `setfastsyncpivot`, `peelfastsyncblock`); serving
+  is on by default.
+- assumeutxo pins exist on regtest only (heights 110 and 299); they change
+  because every block hash from height 1 changes.
+- Several checks use "base root != nullptr || height <= 1" for "a base is
+  there". A block-1 coinbase with no spendable output makes block 2's base
+  empty, so these need an explicit flag.
+- Block state records carry no version byte; only the store has one.
+
+## Implementation order
+
+1. block.cpp / block.h / block_state_store: pending in the state, the rule
+   functions, child base, undo, import; schema version. Unit tests of the
+   rule function.
+2. validation.cpp: overlay fault fix, DeriveParentBlockState, pivot
+   activation, peel, assumeutxo load. txmempool.cpp overlay base.
+3. Mining, node/snapshot.cpp, RPC (`utxo_root`), net handler
+   (`HandleGetBlockUndo`), docs.
+4. Port `v2_coinbase_pipeline_tests.cpp`; reorg, restart and snapshot
+   functional tests; same-UtxoRoot test.
+5. Regenerate pins (scripts in
+   `/Users/shammah/lotus-backups/rename-script-20261212`: steps 05 and 08
+   only, individually).
+6. Gate: test_bitcoin, test-avalanche, test_chronik_native, default and
+   extended functional lists, testnet boot (genesis must stay
+   00000003bcd153666757a5cfe795200bf7655bc6a97a8b42c05a27855a554150).
+7. Tell the coordinator so the reference comparison (B2) can run.
+
+## Requirements added by the coordinator when it accepted the design
+
+1. Point (a) is to be proved, not asserted: a unit test that builds two
+   blocks on the same parent with the same ordinary transactions and
+   coinbases of different outputs, size and cost, and checks that
+   `state_root` and the reported `utxo_root` are equal. `doc/mining*` must
+   say what else a miner recomputes when it changes the coinbase (tx_root,
+   and the header: its size field and tx_root). If any committed value turns
+   out to depend on fees or block cost after all: stop and tell the
+   coordinator.
+2. Store schema 4, no migration: the refusal message must tell the operator
+   exactly what to do (restart with -reindex, or remove the data directory
+   and synchronise again). EVERY EXISTING DATA DIRECTORY MUST BE REBUILT,
+   including the public testnet peer's: every block from height 1 has a new
+   state root and so a new hash, and the tree store format changed. This
+   goes in the client change list.
+3. Commit and push (`git push origin feat/coinbase-pipeline`, plain push of
+   this branch only) after every step.
+
+## The design message, as sent to the coordinator and accepted as written
+
+Coinbase pipeline design (nothing implemented yet; I am proceeding on this unless you answer).
+
+Worktree /Users/shammah/repos/lotusd-worktrees/coinbase-pipeline, branch feat/coinbase-pipeline at 3e223c2ccf; baseline build running in /Users/shammah/repos/lotusd-worktrees/coinbase-pipeline-build.
+
+PRIOR WORK (November)
+- A full pipeline implementation existed (carrier 11d5217036; tests in src/test/v2_coinbase_pipeline_tests.cpp, 449 lines). The staging line never had it: `git log 3e223c2ccf -S pending_coinbase` is empty.
+- What it did: each block state carried `pending_coinbase` (the block's own coinbase coins, inserted by its child), serialized with the state file; `V2CoinbasePendingCoins()` built them; `GetV2BlockPendingCoinbase()` read them; supply = tree + pending; fast-sync pivot activation required the pivot BLOCK (its TxRoot authenticates the coinbase) and put the pending coins in the coin view; reverse peel took "coins of UTXO_h with coinbase set and creation height h-1" as the parent's pending and checked them against the stored parent block; assumeutxo load split the coins DB by the same predicate.
+- Difference from today: it lived in a block model (src/lotus_v2/block.cpp, block_transition, disk_block state files) that has since been deleted. Today's model is the MDBX tree store with one flushed tree plus per-block records. So I port the design and the tests, not the code.
+
+DESIGN
+1. One rule, in src/primitives/block.cpp:
+   - `V2PendingCoinbaseCoins(coinbase, height, parent_mtp, rent)`: empty at height 0, otherwise the coinbase's spendable outputs as coin records (height h, coinbase=1; same records as today, only the insertion block moves).
+   - `V2CoinIsPendingAt(coin, h)` = coinbase && creation_height == h && h >= 1, for paths that only have a coin set (snapshot load, peel).
+   - One child-base function: parent tree + parent's pending. Every builder of a block's tree starts from it.
+2. Storage: `pending_coinbase` added to V2BlockStateSnapshot and to StoredBlockState (block_state_store), written in the same MDBX transaction as the tree and records. Store SCHEMA_VERSION 3 -> 4 (old stores refused, no migration). This covers restart, crash between coins and tree writes, pruning, snapshot and fast-sync bases, without needing the parent block on disk.
+3. FinishV2BlockState no longer inserts the coinbase; it sets pending. `ComputeV2StateRootFromTemplate` loses its coinbase parameter.
+4. Undo: RecordParentBlockState also removes the parent's pending coins from the child's tree and sets them as the parent's pending. DeriveParentBlockState takes them from the parent's record and no longer counts the child's coinbase as created.
+
+EVERY PLACE THAT COMPUTES/CHECKS A STATE ROOT OR MUTATES THE TREE
+- block.cpp: BuildV2TemplateBaseState, FinishV2BlockState, BuildNextV2BlockState (+ candidate cache), ComputeV2BlockStateRoot, RecordV2BlockState, PrepareV2BlockState x2 / Commit, ComputeV2StateRootFromTemplate/FromOverlay, V2TemplateBaseStateOfOverlay, RecordParentBlockState, ImportV2BlockStateCoinsAndMonetary, FlushBlockStates/StoreBlockStateRecords, SnapshotOfStoredState.
+- validation.cpp: ConnectBlock (overlay fast path ~7178, check ~7742, genesis 6718), InitCoinsDB genesis, NativeBlockStateMatchesHeader, DeriveBlockStateFromParent, DeriveParentBlockState, EnsureBlockState, LoadNativeBlockStates, ActivateVerifiedFastSyncPivot, PeelFastSyncBlock, PopulateAndValidateSnapshot (assumeutxo).
+- txmempool.cpp: SyncMerklixOverlayToTip, ConnectBlockReset (overlay base = tip tree today; becomes tip tree + tip's pending).
+- Mining: node/miner.cpp:652, node/snapshot.cpp (template base, EnsureRoots, tip_utxo_root), node/mining_pool.cpp:688, rpc/mining.cpp:168/590/1597/1804/2356, test/util/mining.cpp.
+- Net: v2_protocol_handler.cpp sealed-header reconstruction (478/537/666), HandleGetUtxoRoots/Shard (serve the tree), HandleGetBlockUndo (counts coinbase outputs as created by their own block: must change), lotus_v2/fast_sync.cpp verify/export.
+- kernel/chainparams.cpp genesis root; avalanche/processor.cpp batch announcement utxo_root (overlay digest).
+
+FOUND, NOT ANTICIPATED
+a. The monetary record in the node is a function of the parent's record and nBits only (AdvanceV2MonetaryStateForBlock); fees, block cost and the coinbase claim are checked against it, not committed. So after this change state_root does not depend on the coinbase AT ALL: a miner may change outputs, size and cost of the coinbase with the state root fixed (tx_root and header size change). I will document that, and not introduce a cost dependency.
+b. gettxout's fast path and mempool pre-admission read the tip's committed tree (snap->tip_utxo_root), not the coin view. Left alone, the tip's coinbase output would vanish from gettxout for one block. I will point that snapshot at the spendable tree (tip tree + pending). Native PSBT/wallet funding also reads the tip tree; a tip coinbase is immature, so it stays on the committed tree.
+c. No RPC reports the coin root. I will add `utxo_root` to getblockmonetarystate (from the block's record), for the same-UtxoRoot test and the reference comparison.
+d. Fast sync: no wire change. Pivot activation will require the pivot block, as in November; peel derives the parent's pending by the predicate. Receiving is started only by hidden RPCs; serving is on by default.
+e. assumeutxo: file format and hash_serialized definition unchanged (the coins DB already holds the base block's coinbase); the loader splits by the predicate. Only regtest has pins (heights 110, 299); they change because every block hash from height 1 changes.
+f. Supply (avalanche quorum only, not consensus) stays tree + pending, so its value is unchanged.
+g. Chronik, coinstats, gettxoutsetinfo, scantxoutset, listunspent read the coin view or blocks/undo: unchanged.
+h. Overlay fault: confirmed, ConnectBlock returns bad-blk-stateroot from an overlay-prepared root with no recompute. I will port the November fix (mismatch from the overlay = local fault, recompute from the parent, only that decides) with its test.
+i. Several checks use "base root != nullptr || height <= 1" to mean "have a base"; a block-1 coinbase with no spendable output makes the block-2 base empty. I will make those explicit.
+
+OPEN POINTS (my reading in each; none blocks)
+- Coin record of a pipelined coin: height h-1, parent MTP and lifespan terms as computed at h-1. The spec says "height = h - 1, coinbase = 1"; lifespan counting from h-1 matches the November test. Not ambiguous to me.
+- Testnet: genesis root is the empty tree and should not change; I will verify the hash before anything else.
