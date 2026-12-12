@@ -73,6 +73,10 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert_equal(cb.version, 7)
         assert_equal(cb.is_coinbase, True)
         assert_equal(len(cb.inputs), 1)
+        assert len(cb.inputs[0].input_script) > 0
+        assert_equal(
+            cb.inputs[0].input_script, bytes.fromhex(rpc_cb["vin"][0]["coinbase"])
+        )
         assert_equal(
             [(o.sats, o.output_script, o.is_legacy) for o in cb.outputs],
             [

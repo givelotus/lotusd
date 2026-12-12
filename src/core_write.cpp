@@ -242,7 +242,11 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
         const CTxIn &txin = tx.vin[i];
         UniValue in(UniValue::VOBJ);
         if (tx.IsCoinBase()) {
-            in.pushKV("coinbase", HexStr(txin.scriptSig));
+            // A version 7 coinbase input carries its data as coinbase data;
+            // its scriptSig is empty.
+            in.pushKV("coinbase", HexStr(tx.nVersion == 7
+                                             ? Span{txin.vCoinbaseData}
+                                             : Span{txin.scriptSig}));
         } else {
             in.pushKV("txid", txin.prevout.GetTxId().GetHex());
             in.pushKV("vout", int64_t(txin.prevout.GetN()));
