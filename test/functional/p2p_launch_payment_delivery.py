@@ -25,7 +25,7 @@ class LaunchPaymentDeliveryTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.setup_clean_chain = True
         self.extra_args = [
-            ["-regtestlaunchissuance", "-coinbaseversion=7", "-gbtwithoutpeers=1"]
+            ["-testdisablehighbandwidthshorttx=0", "-coinbaseversion=7", "-gbtwithoutpeers=1"]
         ] * 2
 
     def skip_test_if_missing_module(self):
