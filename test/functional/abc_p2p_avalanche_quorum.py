@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the quorum detection of avalanche."""
 
+from decimal import Decimal
+
 from test_framework.avatools import (
     AvaP2PInterface,
     build_msg_avaproofs,
