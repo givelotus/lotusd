@@ -369,7 +369,7 @@ static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
     if (tx.nVersion != 7) {
         if (!coin.IsLegacy()) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                 "bad-txns-legacy-spends-v2-coin");
+                                 "bad-txns-legacy-spends-native-coin");
         }
         return true;
     }
@@ -380,12 +380,12 @@ static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
     const bool p2sh = IsP2SHTemplate(script);
     if (!p2sh && !IsP2PKHTemplate(script)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-v2-legacy-coin-template");
+                             "bad-txns-native-legacy-coin-template");
     }
     if (in.nPathIndex != 0 || in.vWitnesses.size() != 1 ||
         !in.vWitnesses[0].siblings.empty()) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-v2-legacy-coin-witness");
+                             "bad-txns-native-legacy-coin-witness");
     }
     const lotus::v2::BranchWitness &witness = in.vWitnesses[0];
     if (p2sh) {
@@ -393,7 +393,7 @@ static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
         if (!std::equal(script_hash.begin(), script_hash.end(),
                         script.begin() + 2)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                 "bad-txns-v2-legacy-p2sh-hash");
+                                 "bad-txns-native-legacy-p2sh-hash");
         }
         return true;
     }
@@ -401,12 +401,12 @@ static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
         witness.arguments[1].size() != CPubKey::COMPRESSED_SIZE ||
         (witness.arguments[1][0] != 0x02 && witness.arguments[1][0] != 0x03)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-v2-legacy-coin-witness");
+                             "bad-txns-native-legacy-coin-witness");
     }
     const uint160 key_hash = Hash160(witness.arguments[1]);
     if (!std::equal(key_hash.begin(), key_hash.end(), script.begin() + 3)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-v2-legacy-p2pkh");
+                             "bad-txns-native-legacy-p2pkh");
     }
     return true;
 }
