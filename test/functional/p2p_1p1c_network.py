@@ -11,14 +11,19 @@ too-low-feerate transactions). The packages should be received and accepted by a
 from decimal import Decimal
 from math import ceil
 
+from test_framework.fees import legacy_cost, relay_fee, tx_cost
 from test_framework.messages import XEC, msg_tx
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_greater_than, fill_mempool
 from test_framework.wallet import MiniWallet, MiniWalletMode
 
-# 1sat/vB feerate denominated in XEC/KvB
-FEERATE_1SAT_VB = Decimal("10")
+# A node asks every transaction, in a package or not, for its cost at the
+# indexed rate (getfeerateinfo). A full mempool asks more: once it evicted
+# transactions it wants a rate per kilobyte above what the evicted ones paid
+# (mempoolminfee), and that is what a child can pay for its parent. A "low
+# fee" parent here pays exactly the indexed fee, which is less than the
+# mempool's rate.
 
 
 class PackageRelayTest(BitcoinTestFramework):
@@ -39,9 +44,13 @@ class PackageRelayTest(BitcoinTestFramework):
         # Coalesced relay can announce only the surviving filler transactions.
         # Matching mempools then does not prove receivers have experienced an
         # eviction. Add bounded high-fee filler until that prerequisite holds.
+        # The rate per kilobyte at which a 100-byte transaction spending one
+        # coin pays exactly the indexed fee: the most, per byte, that any low
+        # fee parent of this test pays.
+        self.low_rate = 10 * self.indexed_fee(legacy_cost(100))
         for _ in range(self.num_nodes):
             infos = [node.getmempoolinfo() for node in self.nodes]
-            if all(info["mempoolminfee"] > FEERATE_1SAT_VB for info in infos):
+            if all(info["mempoolminfee"] > self.low_rate for info in infos):
                 break
             filler_wallet.send_self_transfer(
                 from_node=self.nodes[0],
@@ -51,18 +60,32 @@ class PackageRelayTest(BitcoinTestFramework):
             self.sync_mempools()
 
         self.log.debug(
-            "Check that all nodes' mempool minimum feerates are above min relay feerate"
+            "Check that all nodes' mempool minimum feerates are above what a low"
+            " fee parent pays"
         )
         for node in self.nodes:
-            assert_equal(node.getmempoolinfo()["minrelaytxfee"], FEERATE_1SAT_VB)
-            assert_greater_than(node.getmempoolinfo()["mempoolminfee"], FEERATE_1SAT_VB)
+            assert_greater_than(node.getmempoolinfo()["mempoolminfee"], self.low_rate)
+
+    def indexed_fee(self, cost):
+        """What the nodes ask to relay a transaction of `cost`, in XEC."""
+        return Decimal(relay_fee(self.nodes[0], cost, margin=1)) / XEC
 
     def create_basic_1p1c(self, wallet):
+        # Measure the wallet's transaction, then pay exactly the indexed fee.
+        coin = wallet.get_utxo(confirmed_only=True)
+        tester = wallet.create_self_transfer(utxo_to_spend=coin)
         low_fee_parent = wallet.create_self_transfer(
-            fee_rate=FEERATE_1SAT_VB, confirmed_only=True
+            utxo_to_spend=coin, fee=self.indexed_fee(tx_cost(tester["tx"]))
         )
+        minfees = [node.getmempoolinfo()["mempoolminfee"] for node in self.nodes]
+        assert_greater_than(
+            min(minfees),
+            low_fee_parent["fee"] * 1000 / low_fee_parent["tx"].billable_size(),
+        )
+        # The child is as large as the parent and pays six times the highest
+        # mempool rate, which makes the two together pay about three times it.
         high_fee_child = wallet.create_self_transfer(
-            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=999 * FEERATE_1SAT_VB
+            utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=6 * max(minfees)
         )
         package_hex_basic = [low_fee_parent["hex"], high_fee_child["hex"]]
         return package_hex_basic, low_fee_parent["tx"], high_fee_child["tx"]
@@ -76,10 +99,14 @@ class PackageRelayTest(BitcoinTestFramework):
             num_outputs=2,
         )
 
-        # Target 1sat/vB so the number of satoshis is equal to the vsize.
-        # Round up. The goal is to be between min relay feerate and mempool min
-        # feerate.
-        fee_2outs = ceil(low_fee_parent_2outs_tester["tx"].billable_size() / 2)
+        # Pay exactly the indexed fee, half on each output, rounded up. The
+        # goal is to be relayable alone and below the mempool min feerate.
+        fee_2outs = ceil(
+            relay_fee(
+                self.nodes[0], tx_cost(low_fee_parent_2outs_tester["tx"]), margin=1
+            )
+            / 2
+        )
 
         low_fee_parent_2outs = wallet.create_self_transfer_multi(
             utxos_to_spend=[utxo_for_2outs],
@@ -133,9 +160,14 @@ class PackageRelayTest(BitcoinTestFramework):
         parent2 = wallet.create_self_transfer(
             fee_rate=mempool_min_fee * 3, confirmed_only=True
         )
+        # The child pays ten times the mempool's rate for its own size.
+        child_utxos = [parent1["new_utxo"], parent2["new_utxo"]]
+        child_size = wallet.create_self_transfer_multi(utxos_to_spend=child_utxos)[
+            "tx"
+        ].billable_size()
         child = wallet.create_self_transfer_multi(
-            utxos_to_spend=[parent1["new_utxo"], parent2["new_utxo"]],
-            fee_per_output=999 * parent1["tx"].billable_size(),
+            utxos_to_spend=child_utxos,
+            fee_per_output=ceil(10 * mempool_min_fee * XEC * child_size / 1000),
         )
         return (
             [parent1["hex"], parent2["hex"], child["hex"]],
@@ -214,6 +246,7 @@ class PackageRelayTest(BitcoinTestFramework):
         self.log.info("Submit full packages to node0")
         for package_hex in packages_to_submit:
             submitpackage_result = self.nodes[0].submitpackage(package_hex)
+            self.log.debug(f"submitpackage: {submitpackage_result}")
             assert_equal(submitpackage_result["package_msg"], "success")
 
         self.log.info("Wait for mempools to sync")
