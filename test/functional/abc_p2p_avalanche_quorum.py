@@ -11,6 +11,9 @@ from test_framework.avatools import (
     get_proof_ids,
     wait_for_proof,
 )
+from decimal import Decimal
+
+from test_framework.blocktools import regtest_subsidy_amount
 from test_framework.key import ECPubKey
 from test_framework.messages import (
     NODE_AVALANCHE,
@@ -28,13 +31,18 @@ class AvalancheQuorumTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 3
         self.min_avaproofs_node_count = 8
+        # Each proof stakes one coinbase, and the quorum is reached with the
+        # third: more than two coinbases, less than three. A block issues
+        # nearly what the one before it did. Rounded to a whole unit, since
+        # the node refuses an amount with more decimals than its unit has.
+        quorum_stake = (regtest_subsidy_amount(1) * 5 / 2).quantize(Decimal(1))
         self.extra_args = [
             [
                 "-avaproofstakeutxodustthreshold=100",
                 "-avaproofstakeutxoconfirmations=1",
                 "-avacooldown=0",
                 "-avatimeout=0",
-                "-avaminquorumstake=15000",
+                f"-avaminquorumstake={quorum_stake:f}",
                 "-avaminquorumconnectedstakeratio=0.8",
                 "-minimumchainwork=0",
                 "-persistavapeers=0",

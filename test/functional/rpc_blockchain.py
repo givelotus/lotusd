@@ -32,7 +32,9 @@ from test_framework.blocktools import (
     TIME_GENESIS_BLOCK,
     create_block,
     create_coinbase,
+    regtest_subsidy_amount,
 )
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import CBlockHeader, FromHex, msg_block
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
@@ -292,7 +294,11 @@ class BlockchainTest(BitcoinTestFramework):
         node = self.nodes[0]
         res = node.gettxoutsetinfo()
 
-        assert_equal(res["total_amount"], "8725000000.00")
+        # Every block's coinbase is unspent and no transaction paid a fee, so
+        # the set holds what the blocks at heights 1 to HEIGHT issued.
+        assert_equal(
+            Decimal(res["total_amount"]), regtest_subsidy_amount(1, HEIGHT)
+        )
         assert_equal(res["transactions"], HEIGHT)
         assert_equal(res["height"], HEIGHT)
         assert_equal(res["txouts"], HEIGHT)
@@ -544,7 +550,11 @@ class BlockchainTest(BitcoinTestFramework):
 
         miniwallet = MiniWallet(node)
 
-        fee_per_byte = Decimal("0.1")
+        # The wallet's transaction is 100 bytes and spends one coin. It pays
+        # what the node asks to relay a transaction of that cost (with the
+        # tests' margin), stated here per byte, in XEC (100 atoms).
+        tx_size = 100
+        fee_per_byte = Decimal(relay_fee(node, legacy_cost(tx_size))) / 100 / tx_size
         fee_per_kb = 1000 * fee_per_byte
 
         miniwallet.send_self_transfer(fee_rate=fee_per_kb, from_node=node)
@@ -558,6 +568,7 @@ class BlockchainTest(BitcoinTestFramework):
             block = node.getblock(blockhash, verbosity)
             tx = block["tx"][1]
             assert "fee" in tx
+            assert_equal(tx["size"], tx_size)
             assert_equal(tx["fee"], tx["size"] * fee_per_byte)
 
         def assert_vin_contains_prevout(verbosity):
