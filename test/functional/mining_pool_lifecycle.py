@@ -68,6 +68,7 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
             status, payload = self.request(b, method, route, body)
             assert_equal(status, 503)
             assert_equal(json.loads(payload)["error"], "mining-pool-disabled")
+            assert_equal(json.loads(payload)["code"], "disabled")
             status, _ = self.request(a, method, route, body, public=True)
             assert_equal(
                 status, 404
