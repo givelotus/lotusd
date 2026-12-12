@@ -1500,7 +1500,8 @@ public:
     bool ActivateVerifiedFastSyncPivot(
         CBlockIndex *pindex_pivot,
         const std::vector<lotus::v2::Coin> &coins,
-        const lotus::v2::MonetaryState &monetary_state, std::string &error)
+        const lotus::v2::MonetaryState &monetary_state, std::string &error,
+        const CBlock *pivot_block = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     bool PeelFastSyncBlock(
