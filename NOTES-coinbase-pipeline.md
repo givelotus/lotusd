@@ -64,6 +64,45 @@ After the rebase (f981d1a3ec and the commit after it):
   exited with status 1 during initialization" (the refusal above). Remove
   `test/cache` after any change of store schema.
 
+- Reference comparison (`feature_reference_roots.py`): all 130 blocks agree
+  (state root, coin tree root, monetary record, history root).
+- Live boot, `lotusd -testnet -chronik=1 -noconnect` on a fresh data
+  directory: genesis
+  00000003bcd153666757a5cfe795200bf7655bc6a97a8b42c05a27855a554150,
+  Chronik answers `/blockchain-info` and `/block/0` with 200, `stop` exits 0.
+- TeamCity `Lotusd_BranchTests` on `staging/coinbase-pipeline-2`: build id
+  7666 (number 25) queued on 986cc15dc5.
+
+### The three "node exited during startup" failures of the extended run
+
+Explained: not the node, and not this change. The kept directories of the
+three failures (`coinbase-pipeline-build/ft/test_runner_*_110833_26493/`
+`feature_expired_spend_5`, `rpc_atomic_tx_batch_207`, `rpc_misc_397`) all
+show the same thing: node 0's stderr is "Error: Unable to start HTTP
+server", and its debug.log has "Binding RPC on address ::1 port 23000
+failed", "Binding RPC on address 127.0.0.1 port 23000 failed", "Unable to
+bind any endpoint for RPC server". Port 23000 is the RPC port of node 0 in
+runner slot 0 (`--portseed=0`): another process held it.
+
+The test runner gives each of its jobs a port range by slot number, the
+same ranges in every runner on the machine. The framework asks whether a
+port is free before it writes the node's configuration, and the node binds
+about 0.2 s later; two runners that start a slot-0 test within that time
+both see the port free. Other lanes ran functional tests from their own
+build folders at that hour (`audit-tests-build/ft/test_runner_*` at 11:06
+to 11:12, the failures were at 11:14, 11:31 and 11:35).
+
+Reproduction on the rebased build
+(`coinbase-pipeline-build/startup-loop/loop.sh`): the three tests, 8 copies
+at once, 12 rounds, each copy with its own port seed: 0 failures of 96. The
+same with two copies per port seed: 9 failures of 16 in two rounds, with
+the stderr and debug.log lines above, word for word.
+
+What is left to do, none of it in this change: a runner could take its port
+base from its own process (or `TEST_RUNNER_PORT_MIN`, which exists: set it
+differently per lane); the node's "Binding RPC ... failed" line does not
+give the system's reason.
+
 ## Status
 
 Steps are those of ticket N6 (section 11 of
