@@ -143,7 +143,7 @@ bool DecodeUtxoShardMessage(const std::vector<uint8_t> &bytes,
                             UtxoShardMessage &out,
                             std::string &error);
 
-// Export 256 depth-8 ShardRootEntries and the MonetaryState record from a UtxoSet or DiskStateStore.
+// Export 256 depth-8 ShardRootEntries and the MonetaryState record from a UtxoSet.
 bool ExportUtxoRoots(const UtxoSet &utxo, const ChainId &chain_id,
                      const Header &pivot_header, const MonetaryState &monetary,
                      UtxoRootsMessage &out, std::string &error);
