@@ -28,8 +28,8 @@ public:
 
 void DummyWalletInit::AddWalletOptions(ArgsManager &argsman) const {
     std::vector<std::string> opts = {
-        "-avoidpartialspends", "-disablewallet", "-fallbackfee=<amt>",
-        "-keypool=<n>", "-maxapsfee=<n>", "-maxtxfee=<amt>", "-mintxfee=<amt>",
+        "-avoidpartialspends", "-disablewallet",
+        "-keypool=<n>", "-maxapsfee=<n>", "-maxtxfee=<amt>",
         "-paytxfee=<amt>", "-rescan", "-salvagewallet", "-spendzeroconfchange",
         "-upgradewallet", "-wallet=<path>", "-walletbroadcast",
         "-walletdir=<dir>", "-walletnotify=<cmd>",
