@@ -134,11 +134,17 @@ class InitStressTest(BitcoinTestFramework):
                 "filepath_glob": "blocks/index/mdbx.dat",
                 "error_message": "Error opening block database.",
                 "startup_args": [],
+                # MDBX keeps three copies of its metadata and writes them in
+                # turn. Damage to one is only noticed when it is the newest,
+                # which depends on how many times the database was written.
+                # Damage all three.
+                "corrupt_mdbx_meta": True,
             },
             {
                 "filepath_glob": "chainstate/mdbx.dat",
                 "error_message": "Error opening block database.",
                 "startup_args": [],
+                "corrupt_mdbx_meta": True,
             },
             {
                 "filepath_glob": "blocks/blk*.dat",
@@ -147,25 +153,20 @@ class InitStressTest(BitcoinTestFramework):
             },
             {
                 "filepath_glob": "indexes/blockfilter/basic/db/mdbx.dat",
-                "error_message": r"Fatal libmdbx error \(corrupted mdbx.dat\)",
+                "error_message": r"Fatal libmdbx error \(mdbx_env_open\)",
                 "startup_args": ["-blockfilterindex=1"],
+                "corrupt_mdbx_meta": True,
             },
             {
                 "filepath_glob": "indexes/coinstats/db/mdbx.dat",
-                "error_message": r"Fatal libmdbx error \(corrupted mdbx.dat\)",
+                "error_message": r"Fatal libmdbx error \(mdbx_env_open\)",
                 "startup_args": ["-coinstatsindex=1"],
-            },
-            {
-                "filepath_glob": "indexes/txindex/mdbx.dat",
-                "error_message": r"Fatal libmdbx error \(corrupted mdbx.dat\)",
-                "startup_args": ["-txindex=1"],
+                "corrupt_mdbx_meta": True,
             },
             {
                 "filepath_glob": "indexes/txindex/mdbx.dat",
                 "error_message": r"Fatal libmdbx error \(mdbx_env_open\)",
                 "startup_args": ["-txindex=1"],
-                # MDBX has no separate CURRENT file or WAL. Damage all three
-                # metadata replicas so another valid replica cannot recover it.
                 "corrupt_mdbx_meta": True,
             },
         ]
