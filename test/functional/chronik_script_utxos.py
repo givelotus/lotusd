@@ -113,6 +113,8 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
                         is_coinbase=True,
                         sats=coinvalue,
                         is_final=False,
+                        # A coinbase coin lives the maximum lifespan.
+                        expiry_height=1 + 21_024_000,
                     )
                 ],
             ),
@@ -151,8 +153,10 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
 
         # Mine tx, which adds the blockheight to the UTXO
         tip = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[-1]
-        for expected_utxo in expected_utxos:
+        for i, expected_utxo in enumerate(expected_utxos):
             expected_utxo.block_height = 102
+            # A confirmed coin carries the node's record of its expiry height.
+            expected_utxo.expiry_height = node.gettxout(txid, i)["expiryheight"]
         assert_equal(
             chronik.script(script_type, p2sh_op_true_payload_hex).utxos().ok(),
             pb.ScriptUtxos(script=bytes(P2SH_OP_TRUE), utxos=expected_utxos),
@@ -242,6 +246,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         node.invalidateblock(tip)
         for expected_utxo in expected_utxos:
             expected_utxo.block_height = -1
+            expected_utxo.ClearField("expiry_height")
 
         # Mempool UTXOs are sorted by txid:out_idx. Note: `sorted` is stable.
         sorted_expected_utxos = sorted(
