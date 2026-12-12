@@ -3,11 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/merkle.h>
+#include <consensus/validation.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/sparse_state.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <util/fs.h>
 #include <validation.h>
 
 #include <test/util/setup_common.h>
@@ -156,11 +158,11 @@ Generated RandomTx(std::mt19937_64 &rng, std::vector<Spendable> &pool,
 // three run the same per-transaction function and the same finishing
 // function, so for the same set of transactions they commit the same root,
 // whatever order the transactions arrived in.
-BOOST_AUTO_TEST_CASE(overlay_block_and_template_commit_the_same_root) {
+void CheckEveryPathCommitsTheSameRoot(TestChain100Setup &chain) {
     // The parent is the tip of a real chain; its coins are the chain's
     // coinbase outputs.
     const CBlockIndex *tip = WITH_LOCK(
-        m_node.chainman->GetMutex(), return m_node.chainman->ActiveTip());
+        chain.m_node.chainman->GetMutex(), return chain.m_node.chainman->ActiveTip());
     const BlockHash base_hash = tip->GetBlockHash();
     const uint64_t NEXT_HEIGHT = uint64_t(tip->nHeight) + 1;
     const uint64_t NEXT_MTP = uint64_t(tip->GetMedianTimePast());
@@ -173,7 +175,7 @@ BOOST_AUTO_TEST_CASE(overlay_block_and_template_commit_the_same_root) {
     for (uint64_t seed = 1; seed <= 12; ++seed) {
         std::mt19937_64 rng(seed);
         std::vector<Spendable> pool;
-        for (const CTransactionRef &coinbase : m_coinbase_txns) {
+        for (const CTransactionRef &coinbase : chain.m_coinbase_txns) {
             pool.push_back({COutPoint(coinbase->GetId(), 0),
                             coinbase->vout[0].nValue / SATOSHI});
         }
@@ -257,6 +259,34 @@ BOOST_AUTO_TEST_CASE(overlay_block_and_template_commit_the_same_root) {
             ComputeV2BlockStateRoot(other, base_hash, NEXT_HEIGHT, NEXT_MTP,
                                     false));
     }
+}
+
+BOOST_AUTO_TEST_CASE(overlay_block_and_template_commit_the_same_root) {
+    CheckEveryPathCommitsTheSameRoot(*this);
+}
+
+// The same with the parent's tree in the tree store: the coins and the tree
+// are flushed first, so every path reads the parent's nodes from the store
+// as it needs them instead of holding the whole tree.
+struct StoredTreeSetup : TestChain100Setup {
+    StoredTreeSetup()
+        : TestChain100Setup(ChainType::REGTEST, {},
+                            /*coins_db_in_memory=*/false) {}
+};
+
+BOOST_FIXTURE_TEST_CASE(every_path_commits_the_same_root_on_a_stored_tree,
+                        StoredTreeSetup) {
+    Chainstate &active = m_node.chainman->ActiveChainstate();
+    BlockValidationState state;
+    BOOST_REQUIRE(active.FlushStateToDisk(state, FlushStateMode::ALWAYS));
+    const BlockStateStoreInfo store = GetBlockStateStoreInfo(fs::PathToString(
+        m_args.GetDataDirNet() / "chainstate" / "utxo_tree"));
+    BOOST_REQUIRE(store.open);
+    BOOST_REQUIRE(store.flushed_block ==
+                  WITH_LOCK(cs_main, return active.m_chain.Tip())
+                      ->GetBlockHash());
+    BOOST_REQUIRE_EQUAL(store.unflushed_bytes, 0U);
+    CheckEveryPathCommitsTheSameRoot(*this);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
