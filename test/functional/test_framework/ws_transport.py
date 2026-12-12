@@ -25,10 +25,10 @@ WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MESSAGE_HEADER_SIZE = 4 + 12 + 8 + 4
 P2P_WS_PATH = "/p2p/ws"
 
-# Lotus v2 framing ("p2p-v2", see src/net_websocket.h): one P2P message per
+# Lotus v2 framing ("p2p-lotus", see src/net_websocket.h): one P2P message per
 # WebSocket message, as a 1-byte id (or 0, a length and the name) and the
 # payload; RSV1 marks a message compressed with the connection's zstd stream.
-P2P_V2_PROTOCOL = "p2p-v2"
+P2P_V2_PROTOCOL = "p2p-lotus"
 # Ids are 1-based indexes; append only, as in src/protocol.cpp.
 P2P_V2_MESSAGE_TYPES = [
     "version",
@@ -113,7 +113,7 @@ def p2p_zstd_dict():
 
 
 class P2PV2Converter:
-    """Between the framework's v1 messages and p2p-v2 WebSocket messages."""
+    """Between the framework's v1 messages and p2p-lotus WebSocket messages."""
 
     def __init__(self, magic, max_message_size=256 * 1024 * 1024):
         self.max_message_size = max_message_size
@@ -122,12 +122,12 @@ class P2PV2Converter:
         self.decompressor = None
 
     def to_wire(self, v1_bytes):
-        """Complete v1 messages in `v1_bytes` (buffered) as p2p-v2 bodies."""
+        """Complete v1 messages in `v1_bytes` (buffered) as p2p-lotus bodies."""
         self.pending += v1_bytes
         bodies = []
         while len(self.pending) >= MESSAGE_HEADER_SIZE:
             if self.pending[:4] != self.magic:
-                raise ValueError("p2p-v2: framework sent a message with bad magic")
+                raise ValueError("p2p-lotus: framework sent a message with bad magic")
             length = struct.unpack("<Q", self.pending[16:24])[0]
             if len(self.pending) < MESSAGE_HEADER_SIZE + length:
                 break
@@ -140,7 +140,7 @@ class P2PV2Converter:
         return bodies
 
     def from_wire(self, body, compressed, independent=False):
-        """A received p2p-v2 message as a v1 message for the framework."""
+        """A received p2p-lotus message as a v1 message for the framework."""
         if independent:
             import zstandard
 
@@ -229,7 +229,7 @@ class WebSocketLayer:
         self.host = host
         self.port = port
         self.path = path
-        # With the network magic: speak p2p-v2 (convert v1 messages).
+        # With the network magic: speak p2p-lotus (convert v1 messages).
         self.v2 = (
             P2PV2Converter(v2_magic, max_message_size) if v2_magic is not None else None
         )
@@ -276,7 +276,7 @@ class WebSocketLayer:
             if headers.get("sec-websocket-accept") != accept_key(self.key):
                 raise ValueError("bad Sec-WebSocket-Accept")
             if self.v2 and headers.get("sec-websocket-protocol") != P2P_V2_PROTOCOL:
-                raise ValueError("server did not select p2p-v2")
+                raise ValueError("server did not select p2p-lotus")
             reply = b""
         else:
             method = lines[0].split(" ")[0]
@@ -286,7 +286,7 @@ class WebSocketLayer:
                 p.strip() for p in headers.get("sec-websocket-protocol", "").split(",")
             ]
             if self.v2 and P2P_V2_PROTOCOL not in offered:
-                raise ValueError("client did not offer p2p-v2")
+                raise ValueError("client did not offer p2p-lotus")
             reply = (
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                 "Connection: Upgrade\r\n"
@@ -316,7 +316,7 @@ class WebSocketLayer:
         return header + mask + apply_mask(mask, payload)
 
     def encode(self, payload):
-        """Binary message(s) carrying `payload` (with p2p-v2: one per complete
+        """Binary message(s) carrying `payload` (with p2p-lotus: one per complete
         v1 message in it, uncompressed)."""
         if self.v2:
             return b"".join(
