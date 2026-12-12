@@ -1921,12 +1921,16 @@ static RPCHelpMan getfeerateinfo() {
                  "highest rate of the last " +
                      ToString(V2_INDEXED_FEE_WINDOW) +
                      " blocks. A transaction of cost C_tx with n token "
-                     "outputs that spends m coins pays 1092 * n + max(0, "
-                     "ceil(C_tx * rate / 1000) - dust_limit * m) atoms, "
-                     "and a fee computed this way is accepted for the next " +
+                     "outputs that spends m more coins than it creates "
+                     "pays 2 * dust_limit * n + max(ceil(C_tx * rate / "
+                     "4000), ceil(C_tx * rate / 1000) - dust_limit * m) "
+                     "atoms. Without token outputs, a fee computed this "
+                     "way is accepted for the next " +
                      ToString(V2_INDEXED_FEE_WINDOW - 1) +
-                     " blocks. Omitted when the network has fixed fee floors "
-                     "or the node cannot price"},
+                     " blocks; the token burn is a consensus amount of the "
+                     "next block and rises when dust_limit does. Omitted "
+                     "when the network has fixed fee floors or the node "
+                     "cannot price"},
                 {RPCResult::Type::NUM, "indexed_feerate_accepted_per_kcu",
                  /*optional=*/true,
                  "Lowest rate of the same blocks, which is what this node "
@@ -1935,7 +1939,7 @@ static RPCHelpMan getfeerateinfo() {
                 {RPCResult::Type::NUM, "indexed_dust_limit_accepted",
                  /*optional=*/true,
                  "Highest dust limit of the same blocks, which is what this "
-                 "node takes off the fee it asks for each coin spent. For "
+                 "node takes off the fee it asks for each coin removed. For "
                  "diagnosis; compute with dust_limit"},
                 {RPCResult::Type::NUM, "indexed_feerate_height",
                  /*optional=*/true,
@@ -1959,8 +1963,9 @@ static RPCHelpMan getfeerateinfo() {
                  "Height of the chain tip the rent rate was computed on"},
                 {RPCResult::Type::NUM, "dust_limit", /*optional=*/true,
                  "Consensus dust limit of the next block, in atoms: the "
-                 "least a spendable native output of that block may hold. "
-                 "It is computed on the same tip as the rent rate and "
+                 "least a spendable native output of that block may hold, "
+                 "and half of what a transaction in it burns for each "
+                 "token output. It is computed on the same tip as the rent rate and "
                  "follows the chain's index, so it can rise before a "
                  "transaction is included; an output meant to stay valid "
                  "should hold more than this"},
