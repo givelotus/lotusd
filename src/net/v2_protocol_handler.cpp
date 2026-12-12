@@ -838,13 +838,6 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         return;
     }
 
-    // No peer can send a block the frame cannot carry: do not ask.
-    if (!CanFrameBlock(sealed.header.GetSize())) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_rejected;
-        return;
-    }
     // Fast-path candidate overlay missed: fall back to requesting
     // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
     // The request is recorded as a block in flight from this peer. Otherwise
@@ -1855,18 +1848,6 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
 
     m_swarm.pending_peel_block.reset();
     m_swarm.pending_peel_undo.reset();
-    if ((m_swarm.need_peel_block && !CanFrameBlock(target_size)) ||
-        (spent_coins && !CanFrameBlockUndo(*spent_coins))) {
-        // No peer can send the body, or its undo: the peel cannot go on, and
-        // no peer is at fault.
-        // TODO: fetch such an undo in pieces
-        // (docs/lotus-v2/research/plans/lotus-v2-large-block-transfer.md).
-        m_swarm.undo_in_flight_hash = BlockHash{};
-        m_swarm.undo_in_flight_peer = -1;
-        m_swarm.state = FastSyncSwarmState::FAILED;
-        return false;
-    }
-
     lotus::v2::GetBlockUndoRequest req{};
     std::memcpy(req.block_id.data(), target_hash.begin(), 32);
     const std::vector<uint8_t> payload =
@@ -2707,23 +2688,9 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
-    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
-        // A requester with the body does not ask for it (CanFrameBlockUndo).
-        return;
-    }
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(
             undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
-        return;
-    }
-    if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
-        // Its coins are larger than the smallest, and together they do not
-        // fit one message.
-        // TODO: send such an undo in pieces, as planned for blocks.
-        LogDebug(BCLog::NET,
-                 "blockundo for %s of %u bytes is too large for one message, "
-                 "skipping the reply to peer=%d\n",
-                 block_hash.ToString(), payload.size(), pfrom.GetId());
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
