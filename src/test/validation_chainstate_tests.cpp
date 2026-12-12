@@ -156,9 +156,7 @@ BOOST_FIXTURE_TEST_CASE(snapshot_bootstraps_native_state_without_parent_cache,
     const auto anchor_hash = anchor->GetBlockHash();
     BOOST_REQUIRE(CreateAndActivateUTXOSnapshot(
         this, NoMalleation, /*reset_chainstate=*/true,
-        /*in_memory_chainstate=*/true, [&] {
-            SetV2StatePersistDir(fs::PathToString(m_path_root / "empty-native-cache"));
-        }));
+        /*in_memory_chainstate=*/true, [] { ForgetBlockStatesForTest(); }));
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(anchor_hash, root, monetary));
@@ -181,7 +179,7 @@ BOOST_FIXTURE_TEST_CASE(snapshot_rejects_mismatched_native_anchor,
     const bool accepted = CreateAndActivateUTXOSnapshot(
         this, NoMalleation, /*reset_chainstate=*/true,
         /*in_memory_chainstate=*/true, [&] {
-            SetV2StatePersistDir(fs::PathToString(m_path_root / "empty-native-cache"));
+            ForgetBlockStatesForTest();
             anchor->hashStateRoot.begin()[0] ^= 1;
         });
     anchor->hashStateRoot = original_root;
