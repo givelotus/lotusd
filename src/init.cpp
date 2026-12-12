@@ -1748,6 +1748,9 @@ void SetupServerArgs(NodeContext &node) {
                    ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg(
+        // INHERITED-FORMAT-ONLY: -coinbaseversion lets a regtest node mine
+        // version 1 or 2 coinbases. It is deleted once no test mines an
+        // inherited coinbase.
         "-coinbaseversion=<n>",
         strprintf("Regtest only: version of the coinbase transactions this "
                   "node builds, 7, or 1 or 2 for a legacy coinbase "

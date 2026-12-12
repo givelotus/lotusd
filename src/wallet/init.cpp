@@ -80,6 +80,9 @@ void WalletInit::AddWalletOptions(ArgsManager &argsman) const {
                   ticker, FormatMoney(DEFAULT_TRANSACTION_MAXFEE)),
         ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
+        // INHERITED-FORMAT-ONLY: -wallettxversion=2 lets a regtest wallet send
+        // in the inherited format. It is deleted once no test sends in the
+        // inherited format.
         "-wallettxversion=<n>",
         strprintf("Regtest only: version of the transactions sendtoaddress "
                   "and sendmany build, 7, or 2 for the inherited format, "

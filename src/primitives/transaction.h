@@ -698,6 +698,9 @@ class CTransaction {
 public:
     // Default transaction version: a legacy transaction, as in eCash. A
     // version 7 transaction is built explicitly.
+    // INHERITED-FORMAT-ONLY: the default version of a transaction built in
+    // code is 2, the inherited format. It needs to be 7, after every builder
+    // that relies on the default sets its version or is converted.
     static constexpr uint32_t CURRENT_VERSION{2};
 
     // Consensus: Valid min/max for nVersion, enforced as a consensus rule after

@@ -424,6 +424,10 @@ public:
         consensus.allowNullStateRoot = true;
         // Short, so that tests mine past a coin's expiry.
         consensus.utxoLifespan = lotus::v2::REGTEST_UTXO_LIFESPAN;
+        // INHERITED-FORMAT-ONLY: regtest alone accepts version 1 and 2
+        // transactions and coinbases. Setting this false is the end of the
+        // inherited format; every site with this tag has to be converted or
+        // deleted first.
         consensus.allowLegacyTransactions = true;
         consensus.fPowNoRetargeting = true;
 
