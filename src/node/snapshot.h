@@ -191,7 +191,6 @@ struct ChainAndMempoolSnapshot {
     Amount total_fee{Amount::zero()};
     size_t max_mempool{0};
     CFeeRate mempool_min_fee{Amount::zero()};
-    CFeeRate min_relay_tx_fee{Amount::zero()};
     double rolling_minimum_fee_rate{0.0};
     int64_t last_rolling_fee_update{0};
     bool block_since_last_rolling_fee_bump{false};
@@ -250,7 +249,6 @@ struct MempoolInfoSnapshot {
     size_t mempool_usage{0};
     int64_t total_fee_sats{0};
     size_t max_mempool{0};
-    int64_t min_relay_fee_sats_per_k{0};
     double rolling_minimum_fee_rate{0};
     int64_t last_rolling_fee_update{0};
     bool block_since_last_rolling_fee_bump{false};
@@ -260,7 +258,7 @@ struct MempoolInfoSnapshot {
         return std::tuple{mempool_ptr, mempool_valid, mempool_loaded,
             mempool_size, mempool_bytes, finalized_txs_size, finalized_txs_bytes,
             finalized_txs_sigchecks, mempool_usage, total_fee_sats, max_mempool,
-            min_relay_fee_sats_per_k, rolling_minimum_fee_rate,
+            rolling_minimum_fee_rate,
             last_rolling_fee_update, block_since_last_rolling_fee_bump,
             unbroadcast_count};
     }
