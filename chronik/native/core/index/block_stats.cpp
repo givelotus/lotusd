@@ -7,8 +7,6 @@
 #include <chronik/native/codec/postcard.h>
 #include <chronik/native/schema.h>
 
-#include <limits>
-
 namespace chronik::native::index {
 
 namespace {
@@ -18,6 +16,8 @@ bool IsOpReturn(const Bytes &script) {
 }
 } // namespace
 
+// The sums are written zigzag as the 64-bit sums before them were, so a
+// record whose sums fit 64 bits has the bytes it always had.
 Bytes SerializeBlockStats(const BlockStats &stats) {
     Bytes out;
     postcard::Writer w(out);
@@ -25,10 +25,10 @@ Bytes SerializeBlockStats(const BlockStats &stats) {
     w.U64(stats.num_txs);
     w.U64(stats.num_inputs);
     w.U64(stats.num_outputs);
-    w.I64(stats.sum_input_sats);
-    w.I64(stats.sum_coinbase_output_sats);
-    w.I64(stats.sum_normal_output_sats);
-    w.I64(stats.sum_burned_sats);
+    w.I128(stats.sum_input_sats);
+    w.I128(stats.sum_coinbase_output_sats);
+    w.I128(stats.sum_normal_output_sats);
+    w.I128(stats.sum_burned_sats);
     return out;
 }
 
@@ -40,10 +40,10 @@ BlockStats DeserializeBlockStats(ByteView bytes) {
             stats.num_txs = r.U64();
             stats.num_inputs = r.U64();
             stats.num_outputs = r.U64();
-            stats.sum_input_sats = r.I64();
-            stats.sum_coinbase_output_sats = r.I64();
-            stats.sum_normal_output_sats = r.I64();
-            stats.sum_burned_sats = r.I64();
+            stats.sum_input_sats = r.I128();
+            stats.sum_coinbase_output_sats = r.I128();
+            stats.sum_normal_output_sats = r.I128();
+            stats.sum_burned_sats = r.I128();
             return stats;
         });
 }
@@ -56,35 +56,25 @@ void BlockStatsWriter::Insert(WriteTxn &txn, BlockHeight block_height,
                               std::span<const IndexTx> txs) const {
     uint64_t num_inputs = 0;
     uint64_t num_outputs = 0;
-    int64_t sum_input_sats = 0;
-    int64_t sum_normal_output_sats = 0;
-    int64_t sum_coinbase_output_sats = 0;
-    int64_t sum_burned_sats = 0;
-    // The record stores each sum in 64 signed bits. A block can move more
-    // than that holds (an output may carry up to 2^62 atoms, and a token
-    // output's amount is counted as well), so a sum stops at the largest
-    // value the field holds instead of wrapping.
-    const auto add = [](int64_t &sum, int64_t value) {
-        if (__builtin_add_overflow(sum, value, &sum)) {
-            sum = value < 0 ? std::numeric_limits<int64_t>::min()
-                            : std::numeric_limits<int64_t>::max();
-        }
-    };
+    __int128 sum_input_sats = 0;
+    __int128 sum_normal_output_sats = 0;
+    __int128 sum_coinbase_output_sats = 0;
+    __int128 sum_burned_sats = 0;
     for (const IndexTx &tx : txs) {
-        int64_t tx_output_sats = 0;
+        __int128 tx_output_sats = 0;
         for (const TxOutput &output : tx.tx->outputs) {
             if (IsOpReturn(output.script)) {
-                add(sum_burned_sats, output.sats);
+                sum_burned_sats += output.sats;
             }
-            add(tx_output_sats, output.sats);
+            tx_output_sats += output.sats;
         }
         if (tx.is_coinbase) {
-            add(sum_coinbase_output_sats, tx_output_sats);
+            sum_coinbase_output_sats += tx_output_sats;
         } else {
-            add(sum_normal_output_sats, tx_output_sats);
+            sum_normal_output_sats += tx_output_sats;
             for (const TxInput &input : tx.tx->inputs) {
                 if (input.coin) {
-                    add(sum_input_sats, input.coin->output.sats);
+                    sum_input_sats += input.coin->output.sats;
                 }
             }
         }
