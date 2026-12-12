@@ -364,7 +364,6 @@ public:
         return std::nullopt;
     }
     int64_t EstimateFeeRateSatsPerKb() const override { return 1000; }
-    int64_t MinRelayFeeRateSatsPerKb() const override { return 1000; }
     std::optional<bool> IsFinalizedPreConsensus(const TxId &) const override {
         return std::nullopt;
     }
