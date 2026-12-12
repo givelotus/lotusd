@@ -49,7 +49,7 @@ struct CoinStatsIndexTestAccess {
             "CustomInit: Unsupported native coinstats index version 4294967295; restart with -reindex to rebuild it",
             [&] { return index.CustomInit(std::nullopt); }, true);
         // Restoring the known format keeps the pre-existing success path.
-        index.m_db->Write(uint8_t{'V'}, uint32_t{3});
+        index.m_db->Write(uint8_t{'V'}, uint32_t{4});
         BOOST_CHECK(index.CustomInit(std::nullopt));
         index.Stop();
     }
