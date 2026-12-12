@@ -62,7 +62,6 @@ struct RelayFeeRate {
     std::string rent_atoms_per_block_q32;
 };
 
-/** Confirmed-index HTTP state shared across requests. */
 /** The consensus size limit of the block that follows the tip. */
 struct BlockSizeLimit {
     uint64_t limit = 0;
@@ -72,6 +71,47 @@ struct BlockSizeLimit {
     uint64_t height = 0;
 };
 
+/**
+ * The node's coin lifespan rule, with what turns a height into a time. The
+ * rent that buys blocks beyond the minimum is RelayFeeRate's.
+ */
+struct CoinLifespan {
+    /** Height of the node's tip. */
+    uint64_t height = 0;
+    /** Seconds the network aims to leave between blocks. */
+    uint32_t target_block_interval_seconds = 0;
+    uint64_t min_blocks = 0;
+    uint64_t max_blocks = 0;
+};
+
+/**
+ * What the node tells Chronik beyond the index. Every member may be empty;
+ * all are called without the database lock, because the node answers under
+ * its own.
+ */
+struct NodeSources {
+    /**
+     * The node's current relay fee rate, for GET /status; a nullopt answer
+     * when the node cannot price.
+     */
+    std::function<std::optional<RelayFeeRate>()> fee_rate;
+    /**
+     * The size limit of the next block, for GET /status; a nullopt answer
+     * when the node has none.
+     */
+    std::function<std::optional<BlockSizeLimit>()> block_size_limit;
+    /** The node's coin lifespan rule, for GET /status. */
+    std::function<std::optional<CoinLifespan>()> coin_lifespan;
+    /**
+     * For each outpoint, in order, the expiry height in the node's record of
+     * the coin; nullopt where the node holds no such unspent coin.
+     */
+    std::function<std::vector<std::optional<uint64_t>>(
+        const std::vector<OutPoint> &)>
+        coin_expiry_heights;
+};
+
+/** Confirmed-index HTTP state shared across requests. */
 struct V2HttpState {
     /** Operational transition failure; cleared only by successful indexing. */
     std::shared_ptr<std::atomic<bool>> index_error;
@@ -83,23 +123,14 @@ struct V2HttpState {
     std::function<AuthoritativeState()> node_anchor;
     /** Host SHA-256 (branch filter and explorer cursor digests). */
     query_branches::Sha256Fn sha256;
-    /**
-     * The node's current relay fee rate, for GET /status; empty, or a nullopt
-     * answer, when the node cannot price. Called without the database lock.
-     */
-    std::function<std::optional<RelayFeeRate>()> fee_rate;
-    /**
-     * The size limit of the next block, for GET /status; empty, or a nullopt
-     * answer, when the node has none. Called without the database lock.
-     */
-    std::function<std::optional<BlockSizeLimit>()> block_size_limit;
+    /** What the node answers beyond the index. */
+    NodeSources node;
 };
 
 /** The state of an open service. */
 V2HttpState MakeV2HttpState(
     const V2Service &service, query_branches::Sha256Fn sha256,
-    std::function<std::optional<RelayFeeRate>()> fee_rate = {},
-    std::function<std::optional<BlockSizeLimit>()> block_size_limit = {});
+    NodeSources node = {});
 
 /**
  * Current state per request; nullopt while the service is closed, which

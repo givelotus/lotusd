@@ -178,14 +178,14 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
         BOOST_CHECK(text.find("fee_rate") == std::string::npos);
     }
     // A node that cannot price just now: absent.
-    f.state->fee_rate = []() -> std::optional<RelayFeeRate> {
+    f.state->node.fee_rate = []() -> std::optional<RelayFeeRate> {
         return std::nullopt;
     };
     BOOST_CHECK(
         !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
              .has_fee_rate());
     // A rate: both fields, on the wire as field 11 and in Proto3 JSON.
-    f.state->fee_rate = []() -> std::optional<RelayFeeRate> {
+    f.state->node.fee_rate = []() -> std::optional<RelayFeeRate> {
         return RelayFeeRate{7190, 115, 531, "4176193536"};
     };
     const HttpResponse resp = Call(r, "GET", "/status");
@@ -230,7 +230,7 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
     // The size limit of the next block: absent until the node gives one,
     // then field 13 with its four numbers.
     BOOST_CHECK(!status.has_block_size_limit());
-    f.state->block_size_limit = []() -> std::optional<BlockSizeLimit> {
+    f.state->node.block_size_limit = []() -> std::optional<BlockSizeLimit> {
         return BlockSizeLimit{128'000'000, 32'000'000, 5040, 115};
     };
     const auto sized = DecodeProto<proto::LotusStatusResponse>(
@@ -250,6 +250,149 @@ BOOST_AUTO_TEST_CASE(status_reports_the_relay_fee_rate) {
                       "128000000");
     BOOST_CHECK_EQUAL(Str(At(sized_json, "block_size_limit", "median")),
                       "32000000");
+}
+
+// GET /status carries the node's coin lifespan rule in field 12, and leaves
+// the field out when the node reports none.
+BOOST_AUTO_TEST_CASE(status_reports_the_coin_lifespan) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    BOOST_CHECK(
+        !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+             .has_coin_lifespan());
+    f.state->node.coin_lifespan = []() -> std::optional<CoinLifespan> {
+        return std::nullopt;
+    };
+    BOOST_CHECK(
+        !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+             .has_coin_lifespan());
+    f.state->node.coin_lifespan = []() -> std::optional<CoinLifespan> {
+        return CoinLifespan{115, 120, 262980, 21024000};
+    };
+    const auto status =
+        DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"));
+    BOOST_REQUIRE(status.has_coin_lifespan());
+    BOOST_CHECK_EQUAL(status.coin_lifespan().height(), 115u);
+    BOOST_CHECK_EQUAL(status.coin_lifespan().target_block_interval_seconds(),
+                      120u);
+    BOOST_CHECK_EQUAL(status.coin_lifespan().min_blocks(), 262980u);
+    BOOST_CHECK_EQUAL(status.coin_lifespan().max_blocks(), 21024000u);
+    const auto number = [](const google::protobuf::Descriptor *d,
+                           const char *name) {
+        return d->FindFieldByName(name)->number();
+    };
+    BOOST_CHECK_EQUAL(
+        number(proto::LotusStatusResponse::descriptor(), "coin_lifespan"), 12);
+    const auto *life = proto::LotusCoinLifespan::descriptor();
+    BOOST_CHECK_EQUAL(number(life, "height"), 1);
+    BOOST_CHECK_EQUAL(number(life, "target_block_interval_seconds"), 2);
+    BOOST_CHECK_EQUAL(number(life, "min_blocks"), 3);
+    BOOST_CHECK_EQUAL(number(life, "max_blocks"), 4);
+    BOOST_CHECK_EQUAL(life->field_count(), 4);
+    const JsonNode jv =
+        Value(Call(r, "GET", "/status", {}, {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(jv, "coin_lifespan", "min_blocks")), "262980");
+    BOOST_CHECK_EQUAL(Str(At(jv, "coin_lifespan", "height")), "115");
+}
+
+// Every route that returns an output record gives an unspent coin the expiry
+// height in the node's record of it, read after the database is released,
+// and gives none to a spent output or a coin the node does not hold.
+BOOST_AUTO_TEST_CASE(output_records_carry_the_nodes_expiry_height) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    BOOST_CHECK_EQUAL(proto::LotusOutputRecord::descriptor()
+                          ->FindFieldByName("expiry_height")
+                          ->number(),
+                      16);
+    BOOST_CHECK_EQUAL(
+        proto::LotusSpendInfo::descriptor()->FindFieldByName("expired")->number(),
+        3);
+
+    // No node to ask: no expiry height, and no placeholder left behind.
+    {
+        const auto coins = DecodeProto<proto::BranchQueryResponse>(
+            Branches(r, MakeBranchReq(100, std::nullopt), false));
+        BOOST_REQUIRE_EQUAL(coins.items_size(), 2);
+        BOOST_CHECK(!coins.items(0).record().has_expiry_height());
+        BOOST_CHECK(!coins.items(1).record().has_expiry_height());
+        BOOST_CHECK(!DecodeProto<proto::LotusOutputResponse>(OutputCall(r, "0"))
+                         .output()
+                         .has_expiry_height());
+    }
+
+    // The node holds output 0 with expiry 1234 and does not hold output 1.
+    std::vector<std::vector<OutPoint>> asked;
+    bool locked_when_asked = false;
+    f.state->node.coin_expiry_heights =
+        [&](const std::vector<OutPoint> &ops) {
+            asked.push_back(ops);
+            std::unique_lock<std::mutex> lock(f.state->db->mutex,
+                                              std::try_to_lock);
+            locked_when_asked = locked_when_asked || !lock;
+            std::vector<std::optional<uint64_t>> out;
+            for (const OutPoint &op : ops) {
+                out.push_back(op.out_idx == 0 ? std::optional<uint64_t>{1234}
+                                              : std::nullopt);
+            }
+            return out;
+        };
+    const OutPoint op0{TxId{Fill(4)}, 0};
+    const OutPoint op1{TxId{Fill(4)}, 1};
+    const auto coins = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), false));
+    BOOST_REQUIRE_EQUAL(coins.items_size(), 2);
+    BOOST_REQUIRE(coins.items(0).record().has_expiry_height());
+    BOOST_CHECK_EQUAL(coins.items(0).record().expiry_height(), 1234u);
+    BOOST_CHECK(!coins.items(1).record().has_expiry_height());
+    BOOST_REQUIRE_EQUAL(asked.size(), 1u);
+    BOOST_CHECK(asked[0] == (std::vector<OutPoint>{op0, op1}));
+    BOOST_CHECK(!locked_when_asked);
+
+    const auto one = DecodeProto<proto::LotusOutputResponse>(OutputCall(r, "0"));
+    BOOST_CHECK_EQUAL(one.output().expiry_height(), 1234u);
+    BOOST_CHECK(!DecodeProto<proto::LotusOutputResponse>(OutputCall(r, "1"))
+                     .output()
+                     .has_expiry_height());
+    const auto tx_outputs = DecodeProto<proto::LotusTxOutputsResponse>(
+        Call(r, "GET",
+             "/explorer/transactions/by-id/" + HexFill(4) + "/outputs"));
+    BOOST_REQUIRE_EQUAL(tx_outputs.items_size(), 2);
+    BOOST_CHECK_EQUAL(tx_outputs.items(0).expiry_height(), 1234u);
+    BOOST_CHECK(!tx_outputs.items(1).has_expiry_height());
+    const JsonNode jv =
+        Value(OutputCall(r, "0", {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(jv, "output", "expiry_height")), "1234");
+
+    // Spent in a confirmed block: the node is not asked about it, and the
+    // history record has no expiry height.
+    asked.clear();
+    f.state->db->db.Connect(CommittedBlock{
+        kChild,
+        kParent,
+        {ConfirmedTx{Loc(B32(6), 1, 7), {}, {SpentInput{op0, 0}}, Facts({op0})}},
+        FixtureHeader(kChild, kParent)});
+    f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
+    const auto history = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), true));
+    BOOST_REQUIRE_EQUAL(history.items_size(), 2);
+    BOOST_REQUIRE(history.items(0).record().has_spend());
+    BOOST_CHECK(!history.items(0).record().spend().expired());
+    BOOST_CHECK(!history.items(0).record().has_expiry_height());
+    BOOST_REQUIRE_EQUAL(asked.size(), 1u);
+    BOOST_CHECK(asked[0] == (std::vector<OutPoint>{op1}));
+
+    // The node's tip moves while its coins are read: the answer is refused
+    // rather than pairing one block's coins with another's records.
+    auto tip = Stamp(2, 2, kChild);
+    f.state->node_anchor = [&] { return tip; };
+    f.state->node.coin_expiry_heights =
+        [&](const std::vector<OutPoint> &ops) {
+            tip = Stamp(2, 3, kParent);
+            return std::vector<std::optional<uint64_t>>(ops.size(), 99);
+        };
+    BOOST_CHECK_EQUAL(Branches(r, MakeBranchReq(100, std::nullopt), false).status,
+                      503);
 }
 
 BOOST_AUTO_TEST_CASE(content_negotiation_protobuf_default_and_proto3_json) {

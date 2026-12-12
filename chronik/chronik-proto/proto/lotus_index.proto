@@ -101,6 +101,27 @@ message LotusFeeRate {
     uint64 height = 2;
 }
 
+// How long coins live on this network, and what a wallet needs to turn an
+// expiry height into a time. A coin that is not a coinbase lives min_blocks
+// plus one block for each multiple of the rent its fee share covers, up to
+// max_blocks: its fee share is its creating transaction's fee divided by the
+// number of coins that transaction created, and the rent is
+// LotusStatusResponse.rent_atoms_per_block_q32 / 2^32 atoms for the block
+// that creates it. A coinbase coin lives max_blocks. Until its expiry height
+// (LotusOutputRecord.expiry_height) only a coin's own script can spend it;
+// from that height on, anyone may, with an expired-spend input. A wallet
+// keeps its coins by spending them to itself before then.
+message LotusCoinLifespan {
+    // Height of the node's tip when this was read.
+    uint64 height = 1;
+    // Seconds the network aims to leave between blocks.
+    uint32 target_block_interval_seconds = 2;
+    // Blocks every coin lives, whatever fee its transaction paid.
+    uint64 min_blocks = 3;
+    // The most blocks a coin can live; also what a coinbase coin lives.
+    uint64 max_blocks = 4;
+}
+
 // The consensus size limit of the next block: no block larger than `limit`
 // is valid on top of the tip at `height`.
 message LotusBlockSizeLimit {
@@ -134,7 +155,8 @@ message LotusStatusResponse {
     LotusLimits limits = 10;
     // Absent when the node cannot price.
     optional LotusFeeRate fee_rate = 11;
-    // 12 is left for the coin lifespan.
+    // Absent when the node has no coin expiry rule to report.
+    optional LotusCoinLifespan coin_lifespan = 12;
     // Absent when the node has no chain tip.
     optional LotusBlockSizeLimit block_size_limit = 13;
     // The two consensus amounts that follow the same index as the fee rate,
@@ -164,6 +186,10 @@ message LotusTxLocation {
 message LotusSpendInfo {
     LotusTxLocation transaction = 1;
     uint32 input_index = 2;
+    // True when the spending input took the coin under the expiry rule,
+    // without satisfying the coin's script: someone claimed it after its
+    // expiry height. False for every spend that satisfied the script.
+    bool expired = 3;
 }
 
 // One branch path (sequence of branch indices).
@@ -193,6 +219,11 @@ message LotusOutputRecord {
     LotusTxLocation creation = 14;
     // Present iff the output has been spent in a confirmed block.
     LotusSpendInfo spend = 15;
+    // Expiry height of this coin, from the node's record of the coin. Until
+    // this height only the coin's own script can spend it; from a block at
+    // this height on, anyone may. Present only for a coin the node holds
+    // unspent; absent for spent outputs and burns.
+    optional uint64 expiry_height = 16;
 }
 
 // Byte range within a serialized transaction wire frame.
@@ -373,8 +404,15 @@ message LotusResolvedCoin {
 // Confirmed transaction input record.
 message LotusTxInputRecord {
     uint32 input_index = 1;
+    // The index's number for `kind`: 1 spend, 2 coinbase, 3 mint, 4
+    // legacy_spend, 5 legacy_coinbase, 6 expired_spend. It is not the input
+    // kind byte of the transaction, where an expired spend is 4.
     uint32 flags = 2;
-    // "spend", "legacy_spend", "coinbase", "legacy_coinbase", "mint".
+    // "spend", "legacy_spend", "coinbase", "legacy_coinbase", "mint", and
+    // "expired_spend" for an input that took a coin under the expiry rule:
+    // anyone may spend a coin from its expiry height on, with an input that
+    // names the coin and carries no witness. Its resolved_coin is the coin
+    // taken; the transaction that holds the input is who took it.
     string kind = 3;
     // 32-byte previous txid.
     bytes prev_txid = 4;

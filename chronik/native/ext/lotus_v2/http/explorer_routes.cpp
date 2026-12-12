@@ -18,6 +18,7 @@
 #include <ext/lotus_v2/service/service.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,8 @@ constexpr size_t REQUEST_CAP = 32768;
 constexpr size_t RESPONSE_CAP = 262144;
 constexpr size_t TOKEN_CAP = 2048;
 constexpr size_t ITEM_CAP = RESPONSE_CAP - 8192;
+// Stands for an expiry height not yet read from the node.
+constexpr uint64_t EXPIRY_HEIGHT_PENDING = std::numeric_limits<uint64_t>::max();
 
 using Params = std::map<std::string, std::string>;
 
@@ -635,8 +638,76 @@ proto::LotusOutputRecord MakeOutputRecord(const OutputRecord &r) {
         auto *sp = pb.mutable_spend();
         FillLocation(r.spend->transaction, sp->mutable_transaction());
         sp->set_input_index(r.spend->input_index);
+        sp->set_expired(r.spend->expired);
+    } else if (!r.output.IsBurn()) {
+        // An unspent coin: hold the place of its expiry height, at the
+        // field's largest encoding, so the size limits applied while the
+        // database is locked allow for it. AttachCoinExpiry fills it in
+        // from the node, or clears it.
+        pb.set_expiry_height(EXPIRY_HEIGHT_PENDING);
     }
     return pb;
+}
+
+/** The output records a response carries. */
+std::vector<proto::LotusOutputRecord *>
+OutputRecordsOf(google::protobuf::Message &msg) {
+    std::vector<proto::LotusOutputRecord *> records;
+    if (auto *branches = dynamic_cast<proto::BranchQueryResponse *>(&msg)) {
+        for (proto::BranchMatch &item : *branches->mutable_items()) {
+            records.push_back(item.mutable_record());
+        }
+    } else if (auto *one = dynamic_cast<proto::LotusOutputResponse *>(&msg)) {
+        if (one->has_output()) {
+            records.push_back(one->mutable_output());
+        }
+    } else if (auto *tx =
+                   dynamic_cast<proto::LotusTxOutputsResponse *>(&msg)) {
+        for (proto::LotusOutputRecord &item : *tx->mutable_items()) {
+            records.push_back(&item);
+        }
+    } else if (auto *asset =
+                   dynamic_cast<proto::LotusAssetOutputsResponse *>(&msg)) {
+        for (proto::LotusOutputRecord &item : *asset->mutable_items()) {
+            records.push_back(&item);
+        }
+    }
+    return records;
+}
+
+/**
+ * Give every unspent coin in the response the expiry height in the node's
+ * record of it, and no expiry height where the node holds no such coin.
+ * Called without the database lock: the node answers under its own.
+ */
+void AttachCoinExpiry(google::protobuf::Message &msg, const V2HttpState &s) {
+    std::vector<proto::LotusOutputRecord *> pending;
+    std::vector<OutPoint> outpoints;
+    for (proto::LotusOutputRecord *record : OutputRecordsOf(msg)) {
+        if (!record->has_expiry_height()) {
+            continue;
+        }
+        record->clear_expiry_height();
+        OutPoint op;
+        if (record->txid().size() != op.txid.hash.b.size()) {
+            continue;
+        }
+        std::copy(record->txid().begin(), record->txid().end(),
+                  op.txid.hash.b.begin());
+        op.out_idx = record->out_idx();
+        pending.push_back(record);
+        outpoints.push_back(op);
+    }
+    if (pending.empty() || !s.node.coin_expiry_heights) {
+        return;
+    }
+    const std::vector<std::optional<uint64_t>> heights =
+        s.node.coin_expiry_heights(outpoints);
+    for (size_t i = 0; i < pending.size() && i < heights.size(); ++i) {
+        if (heights[i]) {
+            pending[i]->set_expiry_height(*heights[i]);
+        }
+    }
 }
 
 void FillWireRange(const WireRange &r, proto::LotusWireRange *out) {
@@ -1423,13 +1494,17 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
                 auto *resolved = pb.mutable_resolved_coin();
                 switch (i->flags) {
                     case 1:
-                    case 4: {
+                    case 4:
+                    case INPUT_EXPIRED_SPEND: {
                         if (!i->resolved_creation) {
                             throw Unavailable();
                         }
                         const ResolvedCreation &coin = *i->resolved_creation;
-                        pb.set_kind(i->flags == 4 ? "legacy_spend" : "spend");
-                        if (i->flags != 4) {
+                        pb.set_kind(i->flags == INPUT_EXPIRED_SPEND
+                                        ? "expired_spend"
+                                        : i->flags == 4 ? "legacy_spend"
+                                                        : "spend");
+                        if (i->flags == 1) {
                             pb.set_path_index(i->path_index);
                         }
                         resolved->set_availability("complete");
@@ -1645,6 +1720,7 @@ HttpResponse StatusRoute(const V2HttpState &s,
                          const std::optional<AuthoritativeState> &stamp,
                          const std::optional<RelayFeeRate> &fee_rate,
                          const std::optional<BlockSizeLimit> &size_limit,
+                         const std::optional<CoinLifespan> &coin_lifespan,
                          SharedV2Db &db, WireFormat format) {
     const Binding binding = db.db.GetBinding();
     std::optional<Anchor> indexed;
@@ -1732,6 +1808,15 @@ HttpResponse StatusRoute(const V2HttpState &s,
         limit->set_window(size_limit->window);
         limit->set_height(size_limit->height);
     }
+    // Absent when the node's coins do not expire.
+    if (coin_lifespan) {
+        auto *life = resp.mutable_coin_lifespan();
+        life->set_height(coin_lifespan->height);
+        life->set_target_block_interval_seconds(
+            coin_lifespan->target_block_interval_seconds);
+        life->set_min_blocks(coin_lifespan->min_blocks);
+        life->set_max_blocks(coin_lifespan->max_blocks);
+    }
 
     HttpResponse result = Response(200, resp, format);
     return Observe(s) == stamp ? std::move(result)
@@ -1776,12 +1861,18 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     // The node prices under its own lock, so ask before taking the
     // database's.
     std::optional<RelayFeeRate> fee_rate;
-    if (path == "/status" && s.fee_rate) {
-        fee_rate = s.fee_rate();
-    }
     std::optional<BlockSizeLimit> size_limit;
-    if (path == "/status" && s.block_size_limit) {
-        size_limit = s.block_size_limit();
+    std::optional<CoinLifespan> coin_lifespan;
+    if (path == "/status") {
+        if (s.node.fee_rate) {
+            fee_rate = s.node.fee_rate();
+        }
+        if (s.node.block_size_limit) {
+            size_limit = s.node.block_size_limit();
+        }
+        if (s.node.coin_lifespan) {
+            coin_lifespan = s.node.coin_lifespan();
+        }
     }
     const std::optional<AuthoritativeState> observed = Observe(s);
     std::unique_lock<std::mutex> lock(s.db->mutex, std::try_to_lock);
@@ -1792,7 +1883,8 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
         if (!params.empty() || !req.body.empty()) {
             return Failure(Invalid(), nullptr, format);
         }
-        return StatusRoute(s, observed, fee_rate, size_limit, *s.db, format);
+        return StatusRoute(s, observed, fee_rate, size_limit, coin_lifespan,
+                           *s.db, format);
     }
     const auto index_error = [&] {
         return s.index_error && s.index_error->load();
@@ -1817,21 +1909,33 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
         return Failure(Unavailable(), nullptr, format);
     }
     const Context context{stamp, s.service_epoch, view->binding, view->anchor};
+    std::unique_ptr<google::protobuf::Message> msg;
     HttpResponse result;
     try {
-        std::unique_ptr<google::protobuf::Message> msg =
-            Dispatch(path, std::move(params), req, *view, context, budget,
-                     sha256, format);
+        msg = Dispatch(path, std::move(params), req, *view, context, budget,
+                       sha256, format);
         // The capped encoder runs before the final stamp observation.
         EncodeMessage(*msg, format, RESPONSE_CAP);
-        result = Response(200, *msg, format);
     } catch (const Error &e) {
+        msg.reset();
         result = Failure(e, &context, format);
     }
-    if (!index_error() && Observe(s) == stamp) {
+    if (index_error() || Observe(s) != stamp) {
+        return Failure(Unavailable(), nullptr, format);
+    }
+    if (!msg) {
         return result;
     }
-    return Failure(Unavailable(), nullptr, format);
+    // The node reads its coins under its own lock, so the database's is
+    // released first. The node's tip was the index's anchor before the read
+    // and must still be after it, so both describe the same coins.
+    view.reset();
+    lock.unlock();
+    AttachCoinExpiry(*msg, s);
+    if (index_error() || Observe(s) != stamp) {
+        return Failure(Unavailable(), nullptr, format);
+    }
+    return Response(200, *msg, format);
 }
 
 } // namespace
