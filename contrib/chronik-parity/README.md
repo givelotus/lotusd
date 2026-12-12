@@ -274,7 +274,7 @@ line by line.
   session, entries in the mixed session and payload-size error cases.
 - **V2 dumps.** Use `chronik-native-lotus-dump`, which also dumps the six
   V2 group tables of the legacy env and, when present, the V2 service's
-  `v2_index` env (`v2_index:<table>` lines with raw subdatabase keys and
+  `branch_index` env (`branch_index:<table>` lines with raw subdatabase keys and
   values). The index has no transaction files of its own: its records hold
   block-file positions and read transactions through the node.
 - **V2 service routes.** V2 records set `"v2": true`; the corpus then adds
