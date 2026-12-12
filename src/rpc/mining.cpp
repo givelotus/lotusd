@@ -2604,7 +2604,13 @@ static RPCHelpMan getminingjob() {
                     });
             }
 
-            co_return pool->GetMiningJobJSON(config, node, worker_id);
+            try {
+                co_return pool->GetMiningJobJSON(config, node, worker_id);
+            } catch (const lotus::v2::node::MiningJobRetry &e) {
+                // Not a failure of the request: the chain moved under the
+                // job. The code tells a client to ask again.
+                throw JSONRPCError(RPC_IN_WARMUP, e.what());
+            }
         },
     };
 }

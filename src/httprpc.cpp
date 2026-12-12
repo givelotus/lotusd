@@ -752,8 +752,10 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
         if (disabled || !pool || !pool->IsEnabled()) {
             req->WriteReply(HTTP_SERVICE_UNAVAILABLE,
                             disabled
-                                ? "{\"error\":\"mining-pool-disabled\"}\n"
-                                : "{\"error\":\"mining-pool-unavailable\"}\n");
+                                ? "{\"error\":\"mining-pool-disabled\","
+                                  "\"code\":\"disabled\"}\n"
+                                : "{\"error\":\"mining-pool-unavailable\","
+                                  "\"code\":\"unavailable\"}\n");
             co_return false;
         }
 
@@ -831,6 +833,16 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
             req->WriteReply(HTTP_OK, job_json.write() + "\n");
         }
         co_return true;
+    } catch (const lotus::v2::node::MiningJobRetry &e) {
+        // Not a failure of the request: the chain moved under the job. The
+        // status, the header and the code all tell a client to ask again.
+        req->WriteHeader("Content-Type", "application/json");
+        req->WriteHeader("Retry-After", "1");
+        UniValue err(UniValue::VOBJ);
+        err.pushKV("error", e.what());
+        err.pushKV("code", "retry");
+        req->WriteReply(HTTP_SERVICE_UNAVAILABLE, err.write() + "\n");
+        co_return false;
     } catch (const std::exception &e) {
         req->WriteHeader("Content-Type", "application/json");
         UniValue err(UniValue::VOBJ);
@@ -863,8 +875,10 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
         if (disabled || !pool || !pool->IsEnabled()) {
             req->WriteReply(HTTP_SERVICE_UNAVAILABLE,
                             disabled
-                                ? "{\"error\":\"mining-pool-disabled\"}\n"
-                                : "{\"error\":\"mining-pool-unavailable\"}\n");
+                                ? "{\"error\":\"mining-pool-disabled\","
+                                  "\"code\":\"disabled\"}\n"
+                                : "{\"error\":\"mining-pool-unavailable\","
+                                  "\"code\":\"unavailable\"}\n");
             co_return false;
         }
 
@@ -945,8 +959,10 @@ static boost::asio::awaitable<bool> HandlePoolStatsHTTPAsync(
         if (disabled || !pool || !pool->IsEnabled()) {
             req->WriteReply(HTTP_SERVICE_UNAVAILABLE,
                             disabled
-                                ? "{\"error\":\"mining-pool-disabled\"}\n"
-                                : "{\"error\":\"mining-pool-unavailable\"}\n");
+                                ? "{\"error\":\"mining-pool-disabled\","
+                                  "\"code\":\"disabled\"}\n"
+                                : "{\"error\":\"mining-pool-unavailable\","
+                                  "\"code\":\"unavailable\"}\n");
             co_return false;
         }
 
