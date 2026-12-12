@@ -41,6 +41,10 @@ CMutableTransaction ConstructTransaction(const CChainParams &params,
     UniValue outputs =
         outputs_is_obj ? outputs_in.get_obj() : outputs_in.get_array();
 
+    // INHERITED-FORMAT-ONLY: ConstructTransaction, behind
+    // createrawtransaction, createpsbt, send and walletcreatefundedpsbt,
+    // builds a transaction of the default version, 2, with inherited scripts.
+    // It needs to build version 7 inputs and native outputs.
     CMutableTransaction rawTx;
 
     if (!locktime.isNull()) {
