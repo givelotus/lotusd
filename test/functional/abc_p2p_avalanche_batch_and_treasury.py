@@ -96,17 +96,20 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         tip_hex = node.getbestblockhash()
         tip_int = int(tip_hex, 16)
 
-        coinbase = node.getblock(tip_hex, 2)["tx"][0]
-        block_reward_sats = int(
-            round(sum(vout["value"] for vout in coinbase["vout"]) * XEC)
-        )
-        expected_staker_sats = block_reward_sats * STAKING_REWARDS_RATIO_PERCENT // 100
-        expected_treasury_sats = (
-            block_reward_sats * TREASURY_REWARDS_RATIO_PERCENT // 100
-        )
-        expected_miner_sats = (
-            block_reward_sats - expected_staker_sats - expected_treasury_sats
-        )
+        def split_of_block_after(block_hash):
+            """What the block built on block_hash issues, and its staker,
+            treasury and miner parts. Each block issues its own amount."""
+            reward = int(node.getblockmonetarystate(block_hash)["next_subsidy"])
+            staker = reward * STAKING_REWARDS_RATIO_PERCENT // 100
+            treasury = reward * TREASURY_REWARDS_RATIO_PERCENT // 100
+            return reward, staker, treasury, reward - staker - treasury
+
+        (
+            block_reward_sats,
+            expected_staker_sats,
+            expected_treasury_sats,
+            expected_miner_sats,
+        ) = split_of_block_after(tip_hex)
 
         self.log.info(
             "1. Test progressive MempoolBatchAnnouncement (AVABATCH / MSG_AVA_MEMPOOL_BATCH) polling and finalization"
@@ -226,6 +229,12 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         )
         tip2_hex = mined_hash
         tip2_int = int(tip2_hex, 16)
+        (
+            block_reward_sats,
+            expected_staker_sats,
+            expected_treasury_sats,
+            expected_miner_sats,
+        ) = split_of_block_after(tip2_hex)
         treasury_msg2 = msg_avatreasury(
             prevblockhash=tip2_int,
             outputs=[
