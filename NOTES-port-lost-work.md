@@ -179,11 +179,29 @@ relay changes are compiled and tested in THIS worktree's build folder (applied
 uncommitted on top of this branch), then committed in the relay worktree.
 
 State on 12 December (final): all thirteen relay commits are dealt with.
-`port/relay-fixes` is at `4e39cd5a60`, pushed: 11 commits on `d3bc9106b1`. It
-merges cleanly with staging `d8b47589b7`. TeamCity: run 7653 tests the first ten
-(merge `80264022c6` with staging `f643c7adb9`); run 7655 tests all eleven (merge
-`f2e2b4ab6e` with staging `d8b47589b7`), both on the disposable branch
-`staging/relay-fixes`. Results: see the end of this section.
+`port/relay-fixes` is at `eca9a6ae62`, pushed: 11 relay commits on `d3bc9106b1`
+plus one test fix. It merges cleanly with staging `d8b47589b7`.
+
+TeamCity, on the disposable branch `staging/relay-fixes`:
+- 7653 (first ten, staging `f643c7adb9`): failed on `p2p_snowstorm_sample_size.py`
+  (known race, fixed on staging since) and `feature_launch_stalled_chain.py`.
+- 7655 (all eleven, staging `d8b47589b7`): failed only on
+  `feature_logging_socket_failure.py`, at the test's own Python bind of
+  `p2p_port(40)` ("Address already in use"; another run shared the host). 434
+  functional tests, `test_bitcoin` and `test_chronik_native` passed.
+- 7658 (all eleven plus the test fix, merge `31b30b5ca4`): queued when this was
+  written. Query it with the command in section 8b of the plan file.
+
+`feature_launch_stalled_chain.py` was a race in the test, present without the
+relay commits: under load (12 copies at once, 4 rounds; script
+`port-lost-work-build/load-run.sh`) the original test failed 3 of 48 on a binary
+without the relay commits (2 at the payment wait) and 3 of 48 with them. The test
+moved the mock clock 5 s per poll; a short-id request is good for 2 s of that
+clock (`SHORTID_REQUEST_PARAMS.getdata_interval`), so a poll between `getshorttx`
+and `shorttx` made the peer drop the reply, and nothing announced the payment
+again. `eca9a6ae62` moves the clock 1 s per poll and waits 2 s of real time: 48
+of 48 on both binaries. Product note, not changed: a reply slower than 2 s is
+dropped and the transaction is not asked for again when there is one announcer.
 
 The staged changes in THIS worktree are the same relay changes (to build and
 test here); never commit them on this branch. Patches and commit messages are in
@@ -208,8 +226,7 @@ tree after each step.
 
 Local, on this branch plus all eleven relay commits: the whole `test_bitcoin`
 passes; `uvx ruff check` and `ruff format --check` pass on the Python the relay
-branch touches. TeamCity results for 7653 and 7655 were not in when this was
-written: query them with the command in section 8b of the plan file.
+branch touches. TeamCity results are at the top of this section.
 
 Found on the way: `getpeerinfo` had no queue or sequence fields; the default of
 `-avalanchepreconsensus` is off on staging (it was on in November).
