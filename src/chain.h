@@ -47,8 +47,8 @@ arith_uint256 GetBlockProof(const CBlockIndex &block);
 /**
  * The work of a block with this compact target: floor(2^256 / (target + 1)),
  * zero for a target that is negative, zero or overflows. The one definition
- * of a block's work: chain selection sums it, and the state a block commits
- * carries that sum (MonetaryState::chain_work).
+ * of a block's work: chain selection sums it, the monetary rules read it,
+ * and the header history tree carries it at each leaf.
  */
 arith_uint256 GetBlockProof(uint32_t nBits);
 
