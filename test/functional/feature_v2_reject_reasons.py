@@ -12,7 +12,8 @@ reports.
 
 Every output amount, native or token, is at most MAX_MONEY = 2^62 (rule
 C16a). An amount above it is refused with the range reason
-bad-txns-vout-toolarge.
+bad-txns-vout-toolarge. That is also the answer from 2^63, which the node
+cannot hold as a signed amount and so cannot decode.
 """
 
 import struct
@@ -95,7 +96,7 @@ class RejectReasonsTest(BitcoinTestFramework):
         txid, value = self.coinbase(11)
         token_id = lotus_v2_branch_leaf(b"\x79\x4e")
         tip = node.getbestblockhash()
-        for atoms in (MAX_MONEY + 1, 2**63 - 1):
+        for atoms in (MAX_MONEY + 1, 2**63 - 1, 2**63, 2**64 - 1):
             for flags in (0, IS_BURN, HAS_TOKEN, HAS_TOKEN | IS_BURN):
                 out = struct.pack("<BQ", flags, atoms)
                 if flags & HAS_TOKEN:
