@@ -31,9 +31,12 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <mdbx.h>
+
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -184,6 +187,41 @@ struct StoredPipelineSetup : public PipelineSetup {
     }
 };
 
+
+// Behind the store's back: the size of the stored record of a block's
+// state, after one byte of it is inverted when `offset` is given.
+size_t DamageStoredBlockState(const std::string &dir, const BlockHash &block,
+                              std::optional<size_t> offset) {
+    MDBX_env *env = nullptr;
+    BOOST_REQUIRE_EQUAL(mdbx_env_create(&env), MDBX_SUCCESS);
+    BOOST_REQUIRE_EQUAL(mdbx_env_set_maxdbs(env, 8), MDBX_SUCCESS);
+    BOOST_REQUIRE_EQUAL(
+        mdbx_env_open(env, dir.c_str(), MDBX_ENV_DEFAULTS, 0600),
+        MDBX_SUCCESS);
+    MDBX_txn *txn = nullptr;
+    BOOST_REQUIRE_EQUAL(
+        mdbx_txn_begin(env, nullptr, MDBX_TXN_READWRITE, &txn), MDBX_SUCCESS);
+    MDBX_dbi dbi = 0;
+    BOOST_REQUIRE_EQUAL(
+        mdbx_dbi_open(txn, "block_states", MDBX_DB_DEFAULTS, &dbi),
+        MDBX_SUCCESS);
+    MDBX_val key{const_cast<uint8_t *>(block.begin()), 32};
+    MDBX_val stored;
+    BOOST_REQUIRE_EQUAL(mdbx_get(txn, dbi, &key, &stored), MDBX_SUCCESS);
+    std::vector<uint8_t> value(
+        static_cast<const uint8_t *>(stored.iov_base),
+        static_cast<const uint8_t *>(stored.iov_base) + stored.iov_len);
+    if (offset) {
+        BOOST_REQUIRE_LT(*offset, value.size());
+        value[*offset] ^= 0xFF;
+        MDBX_val changed{value.data(), value.size()};
+        BOOST_REQUIRE_EQUAL(mdbx_put(txn, dbi, &key, &changed, MDBX_UPSERT),
+                            MDBX_SUCCESS);
+    }
+    BOOST_REQUIRE_EQUAL(mdbx_txn_commit(txn), MDBX_SUCCESS);
+    BOOST_REQUIRE_EQUAL(mdbx_env_close_ex(env, false), MDBX_SUCCESS);
+    return value.size();
+}
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(v2_coinbase_pipeline_tests)
@@ -473,6 +511,43 @@ BOOST_FIXTURE_TEST_CASE(undo_from_the_store_restores_the_parents_pending,
     // And the next block connects on the restarted state.
     const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
     BOOST_CHECK(Holds(next.GetHash(), child.vtx[0]->GetId(), 0));
+}
+
+// The coinbase coins that wait for the next block are bytes of the block's
+// stored record like any other: whichever byte of the record is changed, the
+// store refuses the record, and the coins are never read from it.
+BOOST_FIXTURE_TEST_CASE(no_damaged_byte_of_a_stored_block_state_is_read,
+                        StoredPipelineSetup) {
+    const CBlock block = Mine({OpTrueOutput(700 * COIN), OpTrueOutput(COIN)});
+    const BlockHash hash = block.GetHash();
+    BlockValidationState state;
+    BOOST_REQUIRE(Active().FlushStateToDisk(state, FlushStateMode::ALWAYS));
+    BOOST_REQUIRE(GetBlockStateStoreInfo(TreeDir()).flushed_block == hash);
+    BOOST_REQUIRE_EQUAL(Pending(hash).size(), 2U);
+    CloseBlockStateStore(TreeDir());
+
+    const size_t size = DamageStoredBlockState(TreeDir(), hash, std::nullopt);
+    // The record holds two coins, so it is longer than one without them.
+    BOOST_REQUIRE_GT(size, 100U);
+    for (size_t offset = 0; offset < size; ++offset) {
+        DamageStoredBlockState(TreeDir(), hash, offset);
+        bool refused = false;
+        try {
+            OpenBlockStateStore(TreeDir());
+            std::vector<lotus::v2::Coin> pending;
+            GetV2BlockPendingCoinbase(hash, pending);
+        } catch (const V2StateCacheError &) {
+            refused = true;
+        }
+        CloseBlockStateStore(TreeDir());
+        BOOST_CHECK_MESSAGE(refused,
+                            "byte " << offset << " of " << size
+                                    << " changed and the record was read");
+        DamageStoredBlockState(TreeDir(), hash, offset);
+    }
+    // Undamaged again, the record gives the coins back.
+    OpenBlockStateStore(TreeDir());
+    BOOST_CHECK_EQUAL(Pending(hash).size(), 2U);
 }
 
 // A node that holds only block h's coins and block h itself, as after fast
