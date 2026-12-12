@@ -523,6 +523,16 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                         rate->atoms_per_kcu, rate->height,
                         rate->dust_limit_atoms,
                         rate->rent_atoms_per_block_q32};
+                },
+                [this]() -> std::optional<lotus_v2::http::BlockSizeLimit> {
+                    const std::optional<NextBlockSizeLimit> limit =
+                        m_host.GetNextBlockSizeLimit();
+                    if (!limit) {
+                        return std::nullopt;
+                    }
+                    return lotus_v2::http::BlockSizeLimit{
+                        limit->limit, limit->median, limit->window,
+                        limit->height};
                 });
         });
 }
