@@ -52,7 +52,7 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  */
 static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
 static constexpr const char *MAINNET_GENESIS_ID = "";
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 2384043930;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 711929802;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
 /**
