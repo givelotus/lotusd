@@ -6,6 +6,7 @@
 import base64
 import hashlib
 
+from test_framework.messages import V2_REGTEST_CHAIN_ID
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_util import bytes_to_wif
@@ -19,6 +20,11 @@ class NativeMessageSigningTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
+        # The message digest commits to the chain id: the node's own, which is
+        # the one derived from the network's name.
+        chain_id = bytes.fromhex(node.getchainconfig()["chain"]["chainid"])
+        assert_equal(chain_id, V2_REGTEST_CHAIN_ID)
+        assert chain_id != bytes(32)
         # Known scalar 1; Python blake3 reference vector, not node output.
         key_hash = bytes.fromhex(
             "f9f2a0b353f482f415281da3a00929d08a7d9a6498054f5ef6623b5580e607f7"
@@ -32,7 +38,7 @@ class NativeMessageSigningTest(BitcoinTestFramework):
         signature = wallet.signmessage(address, message)
         assert_equal(
             signature,
-            "IP7/Qe4Hwq9jlGfz3Gm0ADQN7fPip/HUDoSvozREAZ4bP2qZWMaD8HPLXthcQS5SPn9j59HTAEBdSsFTX3186ZM=",
+            "H0ucTgHG3yWQQgBcx3/IZbHdVojDWSUaZdRCW0wGJbZaENsGdUPs4fBQ1iQ/17FWEh4LmrVRAAqTDwTp4vPmtcg=",
         )
         assert node.verifymessage(address, signature, message)
         assert_equal(signature, node.signmessagewithprivkey(wif, message))
@@ -126,14 +132,14 @@ class NativeMessageSigningTest(BitcoinTestFramework):
         der = b"\x30" + bytes([len(content)]) + content
         preimage = (
             b"\x16Lotus Signed Message:\n\x01"
-            + bytes(32)
+            + chain_id
             + bytes([len(message.encode())])
             + message.encode()
         )
         digest = hashlib.sha256(hashlib.sha256(preimage).digest()).digest()
         assert_equal(
             digest.hex(),
-            "7564181309ced3fbd11303d70a957bb62984da700bfd4c6078e16303f66503f7",
+            "1180861576413a4c43b9722323aa65ada5c77c4ec307ba4e3bc94f0cff84f583",
         )
         assert key.get_pubkey().verify_ecdsa(der, digest)
         wallet.encryptwallet("test passphrase")
