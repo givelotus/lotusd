@@ -1094,8 +1094,6 @@ static RPCHelpMan getblocktemplate() {
                     {RPCResult::Type::STR_HEX, "chainid",
                      /* optional */ true,
                      "The 32-byte chain id in consensus byte order"},
-                    {RPCResult::Type::STR_HEX, "v2target",
-                     /* optional */ true,
                     {RPCResult::Type::NUM, "blocksize",
                      /* optional */ true,
                      "The exact serialized block size in bytes for the "
@@ -1639,12 +1637,6 @@ static RPCHelpMan getblocktemplate() {
                 }
                 DataStream ss_header{};
                 ss_header << candidate_header;
-                lotus::v2::Hash pow_limit_bytes{};
-                std::memcpy(pow_limit_bytes.data(),
-                            consensusParams.powLimit.begin(), 32);
-                lotus::v2::Hash v2_target_bytes{};
-                lotus::v2::DecodeTarget(nBits, pow_limit_bytes,
-                                        v2_target_bytes);
 
                 BlockAssembler::m_last_block_num_txs =
                     int64_t(tmpl.non_coinbase_txs.size());
@@ -1722,7 +1714,6 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("headerhex", HexStr(ss_header));
                 result.pushKV("coinbasetxhex", EncodeHexTx(coinbaseConst));
                 result.pushKV("chainid", HexStr(GetActiveV2ChainId()));
-                result.pushKV("v2target", HexStr(v2_target_bytes));
                 result.pushKV("blocksize", blocksize);
                 if (!compact_template) {
                     result.pushKV("transactions", std::move(transactions));
@@ -1954,12 +1945,6 @@ static RPCHelpMan getblocktemplate() {
 
             DataStream ss_fallback_header{};
             ss_fallback_header << pblock->GetBlockHeader();
-            lotus::v2::Hash pow_limit_bytes{};
-            std::memcpy(pow_limit_bytes.data(),
-                        consensusParams.powLimit.begin(), 32);
-            lotus::v2::Hash v2_target_bytes{};
-            lotus::v2::DecodeTarget(pblock->nBits, pow_limit_bytes,
-                                    v2_target_bytes);
 
             result.pushKV("capabilities", std::move(aCaps));
 
@@ -1975,7 +1960,6 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("coinbasetxhex", EncodeHexTx(*pblock->vtx[0]));
             }
             result.pushKV("chainid", HexStr(GetActiveV2ChainId()));
-            result.pushKV("v2target", HexStr(v2_target_bytes));
             result.pushKV("blocksize", pblock->GetSize());
             if (!compact_template) {
                 result.pushKV("transactions", std::move(transactions));
