@@ -2794,7 +2794,6 @@ void PeerManagerImpl::UpdateLastBlockAnnounceTime(NodeId node,
 void PeerManagerImpl::InitializeNode(const Config &config, CNode &node,
                                      ServiceFlags our_services) {
     NodeId nodeid = node.GetId();
-    if (auto *snowstorm{node::GetSnowstorm()}) snowstorm->OnPeerGone(nodeid);
     m_v2_protocol_handler.RemovePeer(nodeid);
     {
         LOCK(cs_main); // For m_node_states
@@ -3039,6 +3038,7 @@ void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {
 
 void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
     NodeId nodeid = node.GetId();
+    if (auto *snowstorm{node::GetSnowstorm()}) snowstorm->OnPeerGone(nodeid);
     m_v2_protocol_handler.RemovePeer(nodeid);
     {
         LOCK(cs_main);
