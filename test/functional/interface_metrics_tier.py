@@ -54,11 +54,6 @@ class TierMetricsTest(BitcoinTestFramework):
         assert_equal(s.total(m("snapshot_sync_shards")), 0)
         assert_equal(s.value(m("snapshot_sync_pivot_height")), 0)
 
-        self.log.info("Adaptive block capacity")
-        assert s.value(m("adaptive_block_size_bytes"), limit="max") > 0
-        assert s.value(m("adaptive_block_size_bytes"), limit="max_generated") > 0
-        assert s.value(m("adaptive_block_size_history_complete")) in (0, 1)
-
         self.log.info("Snapshots are published; mining builds templates")
         before = self.fresh_scrape(0)
         before_peer = self.fresh_scrape(1)

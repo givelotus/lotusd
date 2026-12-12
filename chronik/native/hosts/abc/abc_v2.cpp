@@ -13,7 +13,6 @@
 #include <config.h>
 #include <lotus_v2/chronik_explorer.h>
 #include <lotus_v2/chronik_legacy.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/tagged_hash.h>
@@ -266,25 +265,24 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
 namespace {
 
 /**
- * The consensus block-size limit (chronik.cpp get_v2_max_block_bytes): the
- * configured limit, at least the adaptive ceiling, within 32 bits.
+ * The largest block the index takes. The consensus block size limit moves
+ * with the chain (BlockManager::NextBlockSizeLimit) and the node has
+ * already applied it to every block it hands over, so the index does not
+ * keep a limit of its own: this is the bound of its 64-bit arithmetic,
+ * the same for every node and far above any block a machine can hold.
  */
-uint32_t V2MaxBlockBytes() {
-    const uint64_t limit =
-        std::max(GetConfig().GetMaxBlockSize(),
-                 lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    return uint32_t(
-        std::min<uint64_t>(limit, std::numeric_limits<uint32_t>::max()));
+uint64_t V2MaxBlockBytes() {
+    return lotus_v2::Bounds::MAX_BLOCK_BYTES;
 }
 
 /** bridge.rs v2_limits: index bounds follow the block-size limit. */
 ffi::ServiceLimits V2Limits() {
-    const uint32_t block_bytes = V2MaxBlockBytes();
+    const uint64_t block_bytes = V2MaxBlockBytes();
     const lotus_v2::Bounds bounds(block_bytes);
     return ffi::ServiceLimits{
         .block_bytes = block_bytes,
-        .transactions = uint32_t(bounds.Transactions()),
-        .changes = uint32_t(bounds.Changes()),
+        .transactions = bounds.Transactions(),
+        .changes = bounds.Changes(),
         .roots = 256,
         .clauses = lotus::v2::MAX_OUTPUT_BRANCHES,
         .page_size = 1000,
@@ -525,6 +523,16 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                         rate->atoms_per_kcu, rate->height,
                         rate->dust_limit_atoms,
                         rate->rent_atoms_per_block_q32};
+                },
+                [this]() -> std::optional<lotus_v2::http::BlockSizeLimit> {
+                    const std::optional<NextBlockSizeLimit> limit =
+                        m_host.GetNextBlockSizeLimit();
+                    if (!limit) {
+                        return std::nullopt;
+                    }
+                    return lotus_v2::http::BlockSizeLimit{
+                        limit->limit, limit->median, limit->window,
+                        limit->height};
                 });
         });
 }

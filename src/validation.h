@@ -133,18 +133,13 @@ extern const std::vector<std::string> CHECKLEVEL_DOC;
 
 class BlockValidationOptions {
 private:
-    uint64_t excessiveBlockSize;
     bool checkPoW : 1;
     bool checkMerkleRoot : 1;
 
 public:
     // Do full validation by default
-    explicit BlockValidationOptions(const Config &config);
-    explicit BlockValidationOptions(uint64_t _excessiveBlockSize,
-                                    bool _checkPow = true,
-                                    bool _checkMerkleRoot = true)
-        : excessiveBlockSize(_excessiveBlockSize), checkPoW(_checkPow),
-          checkMerkleRoot(_checkMerkleRoot) {}
+    BlockValidationOptions() : checkPoW(true), checkMerkleRoot(true) {}
+    explicit BlockValidationOptions(const Config &) : BlockValidationOptions() {}
 
     BlockValidationOptions withCheckPoW(bool _checkPoW = true) const {
         BlockValidationOptions ret = *this;
@@ -161,7 +156,6 @@ public:
 
     bool shouldValidatePoW() const { return checkPoW; }
     bool shouldValidateMerkleRoot() const { return checkMerkleRoot; }
-    uint64_t getExcessiveBlockSize() const { return excessiveBlockSize; }
 };
 
 Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
@@ -1761,8 +1755,7 @@ private:
     /**
      * Check warning conditions and do some notifications on new chain tip set.
      */
-    void UpdateTip(const CBlockIndex *pindexNew,
-                   bool sync_fee_hysteresis = true)
+    void UpdateTip(const CBlockIndex *pindexNew)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     NodeClock::time_point m_next_write{NodeClock::time_point::max()};

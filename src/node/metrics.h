@@ -105,8 +105,6 @@ namespace metric_labels {
     const std::vector<std::string> &SnapshotKinds();
     //! Index = lotus::v2::net::FastSyncSwarmState
     const std::vector<std::string> &SnapshotSyncStates();
-    //! Index = AdaptiveLimit
-    const std::vector<std::string> &AdaptiveLimits();
     //! Index = MisbehaviorReason
     const std::vector<std::string> &MisbehaviorReasons();
     //! Index = DiscourageOutcome
@@ -176,6 +174,8 @@ struct NodeMetrics {
     metrics::Gauge &tip_height;
     metrics::Gauge &tip_timestamp;
     metrics::Gauge &tip_age;
+    metrics::Gauge &block_size_limit;
+    metrics::Gauge &block_size_median;
     metrics::Gauge &initial_block_download;
     metrics::EventHistogram &block_connect_seconds;
 
@@ -288,9 +288,6 @@ struct NodeMetrics {
     metrics::Gauge &snapshot_sync_peers;
     //! By stage: 0 = select, 1 = validity, 2 = total
     metrics::EventHistogram &block_template_seconds;
-    //! By AdaptiveLimit
-    metrics::Gauge &adaptive_block_size;
-    metrics::Gauge &adaptive_block_size_history_complete;
 
     // P2P health
     //! By direction x transport: connection to verack
@@ -507,7 +504,6 @@ enum class SealedHeaderOutcome : size_t {
     NOT_REQUESTED,
 };
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
-enum class AdaptiveLimit : size_t { MAX, TARGET, MAX_GENERATED, EMA };
 
 inline void CountSealedHeader(SealedHeaderOutcome outcome) noexcept {
     if (auto *m{GetNodeMetrics()}) {
@@ -594,10 +590,14 @@ inline void SetMempoolMetrics(size_t transactions, uint64_t bytes) noexcept {
 }
 
 /** Set the chain tip gauges (call with cs_main held, where the tip changes) */
-inline void SetTipMetrics(int height, int64_t block_time) noexcept {
+inline void SetTipMetrics(int height, int64_t block_time,
+                          uint64_t next_block_size_limit,
+                          uint64_t block_size_median) noexcept {
     if (auto *m{GetNodeMetrics()}) {
         m->tip_height.Set(double(height));
         m->tip_timestamp.Set(double(block_time));
+        m->block_size_limit.Set(double(next_block_size_limit));
+        m->block_size_median.Set(double(block_size_median));
     }
 }
 

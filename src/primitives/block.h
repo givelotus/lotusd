@@ -151,6 +151,51 @@ public:
     void SetSize(uint64_t size) { nSize = size; }
 };
 
+/**
+ * The most transactions a block may hold: 33,554,432 (2^25). A block that
+ * counts more cannot be decoded, so it is invalid on every node. The bound
+ * is the block's own and does not follow MAX_SIZE, the general bound on
+ * decoded lengths. The capacity target, 100,000 transactions a second, is
+ * 12,000,000 transactions in a 120-second block.
+ */
+static constexpr uint64_t MAX_BLOCK_TRANSACTIONS{33'554'432};
+
+/**
+ * A block's transactions on the wire and on disk: their count as a
+ * CompactSize, at most MAX_BLOCK_TRANSACTIONS, then each transaction.
+ */
+struct BlockTransactionsFormatter {
+    template <typename Stream>
+    void Ser(Stream &s, const std::vector<CTransactionRef> &vtx) {
+        WriteCompactSize(s, vtx.size());
+        for (const CTransactionRef &tx : vtx) {
+            s << tx;
+        }
+    }
+
+    template <typename Stream>
+    void Unser(Stream &s, std::vector<CTransactionRef> &vtx) {
+        vtx.clear();
+        const uint64_t count{ReadCompactSize(s, /*range_check=*/false)};
+        if (count > MAX_BLOCK_TRANSACTIONS) {
+            throw std::ios_base::failure(
+                "block has more than MAX_BLOCK_TRANSACTIONS transactions");
+        }
+        // Grow in steps: a count the stream does not back cannot reserve
+        // memory for all of it.
+        size_t allocated{0};
+        while (allocated < count) {
+            allocated = size_t(std::min<uint64_t>(
+                count,
+                allocated + MAX_VECTOR_ALLOCATE / sizeof(CTransactionRef)));
+            vtx.reserve(allocated);
+            while (vtx.size() < allocated) {
+                s >> vtx.emplace_back();
+            }
+        }
+    }
+};
+
 class CBlock : public CBlockHeader {
 public:
     // network and disk
@@ -170,7 +215,8 @@ public:
     }
 
     SERIALIZE_METHODS(CBlock, obj) {
-        READWRITE(AsBase<CBlockHeader>(obj), obj.vtx);
+        READWRITE(AsBase<CBlockHeader>(obj),
+                  Using<BlockTransactionsFormatter>(obj.vtx));
     }
 
     void SetNull() {
