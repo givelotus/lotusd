@@ -308,9 +308,7 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
 
         # 2. Tampering cardinality_tag in UTXOROOTS must fail header state_root verification
         tampered_roots = bytearray(roots_msg.raw_payload)
-        # The shard entries follow the block id, the height and the monetary
-        # record, whose size depends on the network.
-        tampered_offset = 40 + len(roots_msg.monetary_state) + first_shard * 33
+        tampered_offset = 96 + first_shard * 33
         tampered_roots[tampered_offset] = (
             2 if tampered_roots[tampered_offset] == 1 else 1
         )

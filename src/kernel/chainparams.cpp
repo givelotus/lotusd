@@ -52,7 +52,7 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  */
 static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
 static constexpr const char *MAINNET_GENESIS_ID = "";
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 872125839;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 2384043930;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
 
 /**
@@ -512,27 +512,21 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xfde0f4e7e60492ecdd4b9420169734328175a95d8e671f4761c2d3ce13e51dcf")},
+                 AssumeutxoHash{uint256S("0x6034796dc87bc1679cb55f25b33c8d6c8a232efe948e633674b636e1f6de2fa5")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x2b1dbeaab3babe29fc522307d5dbe046567b997d67b55ff5732a74b7d2b3ae39")},
-             // The last field is the chain work through the block: 111 blocks
-             // of work 2.
-             .native_monetary_state = lotus::v2::MonetaryState{
-                 0, 200, lotus::v2::Hash{2}, 436, {}, {}, lotus::v2::Hash{222}}},
+                 BlockHash{uint256S("0x1e0b34869b559c3b02148297b71cdb1fc2d6f82437fd641a15f237ee22e1ad33")},
+             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x46ed86db39e98467d92d67d12e5363f36ec0"
-                                         "a1e14361e9aa873cc10691f82a4d")},
+                 AssumeutxoHash{uint256S("0x55ca0224c8d3a0fc94109d1cd22628db6a71"
+                                         "6fc5ed97a273edf44504dddbe80b")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x47c2423824fc548f14008781932f76280352"
-                                    "7a91401b24b2b9018e690f66ae7c")},
-             // 300 blocks of work 2: 600 = 0x0258.
-             .native_monetary_state = lotus::v2::MonetaryState{
-                 0, 200, lotus::v2::Hash{2}, 583, {}, {},
-                 lotus::v2::Hash{0x58, 0x02}}},
+                 BlockHash{uint256S("0x5b2e7cbba52ddae845b1a1ab4deb1acbaa16"
+                                    "14049e571d4b2602f10a5c151680")},
+             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};
