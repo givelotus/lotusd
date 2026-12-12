@@ -49,7 +49,6 @@
 #include <primitives/transaction.h>
 #include <lotus_v2/node_profile.h>
 #include <lotus_v2/fast_sync.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/vm.h>
@@ -7994,20 +7993,7 @@ static void UpdateTipLog(const CCoinsViewCache &coins_tip,
                               : BCLog::LogStatic("background"));
 }
 
-static void SyncAdaptiveCapacityTip(const CBlockIndex *tip)
-    EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    const bool available = controller.HasCompleteAdaptiveHistory();
-    controller.SyncActiveTip(tip, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
-    if (available && !controller.HasCompleteAdaptiveHistory()) {
-        LogWarningEvent(
-            BCLog::ALL, "validation_adaptive_capacity_history_unavailable",
-            "Adaptive capacity history unavailable (missing ancestor block size); using configured baseline capacity. Complete ancestry and restart to reconstruct.");
-    }
-}
-
-void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
-                           bool sync_fee_hysteresis) {
+void Chainstate::UpdateTip(const CBlockIndex *pindexNew) {
     AssertLockHeld(::cs_main);
     const auto &coins_tip = CoinsTip();
 
@@ -8024,10 +8010,6 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
                          "[background validation] ");
         }
         return;
-    }
-
-    if (sync_fee_hysteresis) {
-        SyncAdaptiveCapacityTip(pindexNew);
     }
 
     // New best block
@@ -9114,9 +9096,7 @@ bool Chainstate::ActivateBestChainStep(
                         cb.pindex->RaiseValidity(BlockValidity::SCRIPTS);
                         m_blockman.m_dirty_blockindex.insert(cb.pindex);
                     }
-                    UpdateTip(cb.pindex,
-                              /*sync_fee_hysteresis=*/(
-                                  idx + 1 == batch.connected_blocks.size()));
+                    UpdateTip(cb.pindex);
                     if (m_chainman.m_options.signals) {
                         BlockValidationState ok_state;
                         m_chainman.m_options.signals->BlockChecked(*cb.block,
@@ -11460,9 +11440,6 @@ bool Chainstate::LoadChainTip() {
     PruneBlockIndexCandidates();
 
     tip = m_chain.Tip();
-    if (this == &m_chainman.ActiveChainstate()) {
-        SyncAdaptiveCapacityTip(tip);
-    }
     LogInfoEvent(
         BCLog::ALL, "chainstate_best_chain_loaded",
         "Loaded best chain: hashBestChain={block_hash} height={height} date={block_time} progress={verification_progress:f}")
