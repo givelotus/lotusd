@@ -37,7 +37,11 @@ from random import randint
 
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+    coinbase_value,
+)
 
 
 class WalletBackupTest(BitcoinTestFramework):
@@ -196,14 +200,16 @@ class WalletBackupTest(BitcoinTestFramework):
 
     def run_test(self):
         self.log.info("Generating initial blockchain")
-        self.generate(self.nodes[0], 1)
-        self.generate(self.nodes[1], 1)
-        self.generate(self.nodes[2], 1)
+        # Each block pays an amount that follows from its parent's state, so
+        # the amounts are read from the chain.
+        [block0] = self.generate(self.nodes[0], 1)
+        [block1] = self.generate(self.nodes[1], 1)
+        [block2] = self.generate(self.nodes[2], 1)
         self.generate(self.nodes[3], COINBASE_MATURITY)
 
-        assert_equal(self.nodes[0].getbalance(), 5000)
-        assert_equal(self.nodes[1].getbalance(), 5000)
-        assert_equal(self.nodes[2].getbalance(), 5000)
+        assert_equal(self.nodes[0].getbalance(), coinbase_value(self.nodes[0], block0))
+        assert_equal(self.nodes[1].getbalance(), coinbase_value(self.nodes[1], block1))
+        assert_equal(self.nodes[2].getbalance(), coinbase_value(self.nodes[2], block2))
         assert_equal(self.nodes[3].getbalance(), 0)
 
         self.log.info("Creating transactions")
@@ -233,8 +239,18 @@ class WalletBackupTest(BitcoinTestFramework):
         total = balance0 + balance1 + balance2 + balance3
 
         # At this point, there are 214 blocks (103 for setup, then 10 rounds, then 101.)
-        # 114 are mature, so the sum of all wallets should be 114 * 5000.
-        assert_equal(total, 114 * 5000)
+        # 114 are mature. Together the wallets hold what those coinbases paid
+        # less the fees the wallets paid: each block's coinbase collects only
+        # part of its fees and the rest burns, so the fees are read from the
+        # blocks' transactions.
+        node3 = self.nodes[3]
+        mature_coinbases = 0
+        fees_paid = 0
+        for height in range(1, 115):
+            block = node3.getblock(node3.getblockhash(height), 2)
+            mature_coinbases += coinbase_value(node3, block["hash"])
+            fees_paid += sum(tx["fee"] for tx in block["tx"][1:])
+        assert_equal(total, mature_coinbases - fees_paid)
 
         ##
         # Test restoring spender wallets from backups
