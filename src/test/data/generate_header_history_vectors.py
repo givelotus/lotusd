@@ -219,7 +219,7 @@ def proof_vectors(chain_id):
     # The 32-byte opening of the history root from the state root of the
     # block at height 37, which commits this tree.
     utxo_root = bytes([0x55]) * 32
-    record = bytes(range(100, 200))
+    record = bytes(range(100, 192))
     core = lotus_v2_tagged_hash(
         STATE, b"\x01" + utxo_root + bytes([len(record)]) + record)
     history_root = tree(count)[1]
@@ -375,7 +375,7 @@ def main():
     # The state root of a block at height 5, which commits the tree of
     # count 5, and of a genesis block, which commits the empty tree.
     utxo_root = bytes([0x77]) * 32
-    record = bytes(range(100))
+    record = bytes(range(92))
     core_preimage = b"\x01" + utxo_root + bytes([len(record)]) + record
     core = lotus_v2_tagged_hash(STATE, core_preimage)
     states = []
