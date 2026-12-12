@@ -318,6 +318,8 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         BOOST_REQUIRE(host_rate);
         BOOST_CHECK_EQUAL(host_rate->atoms_per_kcu, node_rate.atoms_per_kcu);
         BOOST_CHECK_EQUAL(host_rate->height, uint64_t(node_rate.height));
+        BOOST_CHECK_EQUAL(host_rate->floor_atoms_per_kcu,
+                          node_rate.floor_atoms_per_kcu);
 
         const cn::HttpResponse response = status();
         BOOST_REQUIRE_EQUAL(response.status, 200);
@@ -328,6 +330,11 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         BOOST_CHECK_EQUAL(pb.fee_rate().atoms_per_kcu(),
                           node_rate.atoms_per_kcu);
         BOOST_CHECK_EQUAL(pb.fee_rate().height(), uint64_t(node_rate.height));
+        // The floor rate of the same tip, which a transaction that removes
+        // coins pays at least.
+        BOOST_CHECK_EQUAL(pb.fee_rate().floor_atoms_per_kcu(),
+                          node_rate.floor_atoms_per_kcu);
+        BOOST_CHECK_GT(pb.fee_rate().floor_atoms_per_kcu(), 0U);
 
         // The size limit of the next block is the node's own number.
         const lotus::v2::BlockSizeLimitInfo node_limit{
@@ -349,7 +356,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
                                 "\"height\":\"%d\","
                                 "\"floor_atoms_per_kcu\":\"%d\"}",
                                 node_rate.atoms_per_kcu, node_rate.height,
-                                uint64_t{0})) !=
+                                node_rate.floor_atoms_per_kcu)) !=
             std::string::npos);
 
         mineBlocks(1);
