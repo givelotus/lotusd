@@ -6823,8 +6823,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // Limit what the block's scripts are charged in total, a consensus rule.
     // The charges are read from the transactions, so a block over the
     // budget is rejected here, before a coin is read or a script runs.
-    if (!V2BlockScriptCostWithinBudget(block,
-                                       options.getExcessiveBlockSize())) {
+    if (!V2BlockScriptCostWithinBudget(
+            block, m_blockman.NextBlockSizeLimit(pindex->pprev).limit)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "
