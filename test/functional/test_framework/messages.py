@@ -3230,7 +3230,7 @@ class msg_utxoroots:
         self.raw_payload = b""
         self.pivot_block_id = b"\x00" * 32
         self.height = 0
-        self.monetary_state = b"\x00" * 88
+        self.monetary_state = b"\x00" * 92
         self.shards = []
 
     def deserialize(self, f):
@@ -3238,9 +3238,8 @@ class msg_utxoroots:
         self.raw_payload = data
         self.pivot_block_id = data[:32]
         self.height = int.from_bytes(data[32:40], "little")
-        # The monetary record is 88 bytes on the development profile and 132
-        # on a launch profile; every other field is fixed-width, so the total
-        # length names the layout.
+        # Every field is fixed-width; the monetary record (92 bytes) is what
+        # the others leave of the total length.
         monetary_size = len(data) - (32 + 8 + 256 * 33 + 32)
         self.monetary_state = data[40 : 40 + monetary_size]
         self.shards = []
@@ -3352,13 +3351,13 @@ class msg_blockundo:
     def __init__(self, raw_payload: bytes = b""):
         self.raw_payload = raw_payload
         self.block_id = b"\x00" * 32
-        self.parent_monetary_state = b"\x00" * 88
+        self.parent_monetary_state = b"\x00" * 56
 
     def deserialize(self, f):
         data = f.read()
         self.raw_payload = data
         self.block_id = data[:32]
-        self.parent_monetary_state = data[32:120]
+        self.parent_monetary_state = data[32:88]
 
     def serialize(self) -> bytes:
         return self.raw_payload
