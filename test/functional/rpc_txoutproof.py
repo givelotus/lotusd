@@ -23,7 +23,15 @@ class MerkleBlockTest(BitcoinTestFramework):
         assert_equal(chain_height, 200)
 
         txid1 = miniwallet.send_self_transfer(from_node=self.nodes[0])["txid"]
-        txid2 = miniwallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+        # The wallet spends its largest coin first. Each block issues slightly
+        # less than the one before, so the output of the first transaction
+        # (an early coinbase less a small fee) is still the largest coin; the
+        # second transaction must be told to spend a confirmed coin, or it
+        # would spend the first one's output and leave it without an unspent
+        # output for the node to find it by.
+        txid2 = miniwallet.send_self_transfer(
+            from_node=self.nodes[0], confirmed_only=True
+        )["txid"]
 
         # This will raise an exception because the transaction is not yet in a
         # block
