@@ -5,26 +5,31 @@
 """Costly transactions never stop a miner on the launch issuance rules.
 
 A block's coinbase may claim the subsidy plus half of the fees its
-transactions paid. What a transaction costs to verify sets the fee a node asks
-before it relays it, and nothing else: no rule compares a block's cost with
-what the block burns.
+transactions paid. What a transaction costs to verify sets the fee it owes:
+the relay fee a node asks, and the fee floor of the block that holds it,
+which rises steeply as the block's cost nears its capacity of 2 cost units
+per byte of the block size limit.
 
-An earlier form of the rules did. A block then owed a burn that grew with the
-square of its cost, taken from the coinbase. A mempool of transactions that
-had each paid the relay fee could together owe more than the coinbase could
-give, so no valid coinbase existed and every block template failed.
+An earlier form of the rules took a burn that grew with the square of a
+block's cost from the coinbase. A mempool of transactions that had each paid
+the relay fee could together owe more than the coinbase could give, so no
+valid coinbase existed and every block template failed. The fee floor is
+owed by each transaction instead, and the miner's template takes only as many
+as can pay it together, so a template always exists.
 
 This test fills the mempool with that set: 190 transactions of 16 inputs,
 each input running a script of two nested 256-round loops. One block's
 scripts may be charged at most 2 cost units per byte of the block size
-limit, 64,000,000 at 32 MB, and a block is built up to that limit: eight of
-these transactions fit and a ninth does not. It checks that
-- a block template holds the eight that fit, never more;
+limit, 64,000,000 at 32 MB: eight of these transactions would fit. Each paid
+the relay fee of a quiet chain, four times the base rate, which covers the
+floor of a block that only a few of them fill. It checks that
+- a block template holds as many as meet the fee floor together, by the
+  rule's own formula, and fewer than the script budget has room for;
 - getblocktemplate offers them to an external miner with the same claim;
 - each coinbase claims exactly the subsidy plus half of the fees paid in
   its block;
 - a second node accepts every block;
-- the node mines all 190, eight to a block, and mining continues afterwards.
+- the node mines all 190 and mining continues afterwards.
 """
 
 import re
@@ -41,7 +46,7 @@ COIN_ATOMS = 6000 * ATOMS
 INPUTS = 16
 TRANSACTIONS = 190
 # How many of them one block's script budget has room for.
-PER_BLOCK = 8
+SCRIPT_BUDGET_ROOM = 8
 N256 = bytes.fromhex("00010000000000000000000000000000")
 # Two nested loops of 256 rounds.
 HEAVY = (
@@ -66,18 +71,44 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
             sync_fun=self.sync_blocks,
         )
 
-    def send_at_relay_fee(self, build):
+    def send_at_relay_fee(self, build, coins_removed=0):
         """Send build(fee) at the smallest fee the node relays. Returns
-        (txid, fee)."""
+        (txid, fee). The transaction spends `coins_removed` more coins than
+        it creates."""
         node = self.nodes[0]
         try:
             node.sendrawtransaction(build(0).serialize().hex(), 0)
         except JSONRPCException as refusal:
             assert "indexed-fee-too-low" in refusal.error["message"]
             fee = int(re.search(r"required=(\d+)", refusal.error["message"]).group(1))
+            # The cost the node priced: the fee is ceil(cost * rate / 1000)
+            # less the dust limit for each coin removed.
+            rate = int(re.search(r"rate=(\d+)", refusal.error["message"]).group(1))
+            cost_fee = fee + coins_removed * node.getfeerateinfo()["indexed_dust_limit_accepted"]
+            self.last_cost = cost_fee * 1000 // rate
+            assert_equal(-(-self.last_cost * rate // 1000), cost_fee)
         else:
             raise AssertionError("the node relayed a transaction that pays nothing")
         return node.sendrawtransaction(build(fee).serialize().hex(), 0), fee
+
+    def per_block(self, cost, fees):
+        """How many of the pending transactions, all of one cost and paying
+        `fees`, the block built on the tip can hold: the longest run of the
+        best payers in which the last still meets the fee floor,
+        ceil(c * (base * K^10 + 2000 * S * C^9) / (1000 * K^10)), at the
+        run's total cost C."""
+        node = self.nodes[0]
+        state = node.getblockmonetarystate(node.getbestblockhash())
+        base, subsidy = state["next_fee_floor_base_per_kcu"], int(state["next_subsidy"])
+        capacity = node.getfeerateinfo()["block_cost_capacity"]
+        best = sorted(fees, reverse=True)[:SCRIPT_BUDGET_ROOM]
+        count = 0
+        for n in range(1, len(best) + 1):
+            numerator = base * capacity**10 + 2000 * subsidy * (n * cost) ** 9
+            if -(-cost * numerator // (1000 * capacity**10)) > best[n - 1]:
+                break
+            count = n
+        return count
 
     def subsidy_and_claim(self, block_hash):
         """The subsidy of a block, from the monetary states it and its parent
@@ -131,26 +162,33 @@ class LaunchCostlyBlockTest(BitcoinTestFramework):
                 tx.vout = [v2_op_true_txout(INPUTS * COIN_ATOMS - fee)]
                 return tx
 
-            txid, fee = self.send_at_relay_fee(spend)
+            txid, fee = self.send_at_relay_fee(spend, INPUTS - 1)
             sent[txid] = fee
         assert_equal(len(node.getrawmempool()), TRANSACTIONS)
         # Each of these costs far more to verify than a payment does, and
         # the relay fee says so: about 109 XPI, where a payment owes 0.012.
         assert_greater_than(min(sent.values()), 100 * ATOMS)
 
-        self.log.info("A template holds what the script budget has room for")
+        self.log.info("A template holds what meets the fee floor together")
         self.connect_nodes(0, 1)
         self.sync_blocks()
+        # The cost of one of them, as the node priced it for the relay fee.
+        cost = self.last_cost
+        # Eight would fill nine tenths of the block's capacity.
+        assert_greater_than(SCRIPT_BUDGET_ROOM * cost, 58_000_000)
+        expected = self.per_block(cost, sent.values())
+        assert 1 <= expected < SCRIPT_BUDGET_ROOM, expected
         template = node.getblocktemplate()
-        assert_equal(len(template["transactions"]), PER_BLOCK)
+        assert_equal(len(template["transactions"]), expected)
 
         self.log.info("Each block claims half the fees of the transactions in it")
         left = dict(sent)
         first = True
         while left:
+            expected = self.per_block(cost, left.values())
             mined = self.mine(1)[0]
             block = node.getblock(mined)
-            assert_equal(block["nTx"], min(PER_BLOCK, len(left)) + 1)
+            assert_equal(block["nTx"], expected + 1)
             fees = sum(left.pop(txid) for txid in block["tx"][1:])
             subsidy, claim = self.subsidy_and_claim(mined)
             assert_equal(claim, subsidy + fees // 2)
