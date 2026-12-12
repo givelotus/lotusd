@@ -34,7 +34,7 @@ manifest = dict(
     opcode_costs=[list(map(int, values[f'opcode_{op:02x}'].split(',')))
                   if f'opcode_{op:02x}' in values else [0, 0, 0] for op in range(256)],
     field_sizes=[],
-    monetary=seq('boot_shift tx_knee_shift ema_shift ema_min linear_shift quad_shift tail_min tail_max dust_limit min_fee_per_kb') + [n('genesis_tail'), n('genesis_work').to_bytes(32, 'little').hex()],
+    monetary=seq('boot_shift ema_shift ema_min linear_shift quad_shift tail_min tail_max dust_limit min_fee_per_kb') + [n('genesis_tail'), n('genesis_work').to_bytes(32, 'little').hex()],
     initial_monetary=r['initial_state'], genesis=r['genesis_hex'],
     coinbase_maturity=n('coinbase_maturity'), dust_limit=n('dust_limit'),
     future_window=n('future_window_seconds'), block_read_limit=a.block_read_limit,
