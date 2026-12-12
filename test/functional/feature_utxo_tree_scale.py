@@ -203,8 +203,11 @@ class UtxoTreeScaleTest(BitcoinTestFramework):
             shutil.rmtree(older, ignore_errors=True)
             shutil.copytree(store, older)
             self.start_node(0)
-            spendable = self.wallet.get_utxos(
-                mark_as_spent=False, include_immature_coinbase=False
+            spendable = sorted(
+                self.wallet.get_utxos(
+                    mark_as_spent=False, include_immature_coinbase=False
+                ),
+                key=lambda coin: -coin["value"],
             )
             for _ in range(blocks):
                 for coin in spendable[:100]:
