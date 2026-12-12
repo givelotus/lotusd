@@ -275,7 +275,7 @@ class ChronikLokadIdGroup(BitcoinTestFramework):
         assert_equal(lokad_id_history(b"lok2"), [])
 
         # Reindexing with chroniklokadidindex=0 DOES NOT reindex the LOKAD ID
-        # index (Lotus V2 nodes have no token index to enable here)
+        # index (Lotus nodes have no token index to enable here)
         self.restart_node(0, ["-chronik", "-reindex", "-chroniklokadidindex=0"])
         assert_equal(lokad_id_conf(b"lok0"), [])
         assert_equal(lokad_id_conf(b"lok1"), [])
