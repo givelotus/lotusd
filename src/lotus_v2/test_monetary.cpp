@@ -460,7 +460,9 @@ void SubsidyIndexRules() {
     // Each coin removed takes the dust limit off the cost part, down to a
     // quarter of it (rounded up) and never off the token burn. A hundred
     // keyhash coins into one cost 61,922 cu: 916,446 atoms undiscounted.
-    Check(IndexedRelayFee(1'358, 14'800, 0, 1, 10'000) == 20'099 - 10'000 &&
+    Check(IndexedFloorFee(61'922, 14'800) == 229'112 &&
+              IndexedFloorFee(1, 1) == 1 && IndexedFloorFee(0, 14'800) == 0 &&
+              IndexedRelayFee(1'358, 14'800, 0, 1, 10'000) == 20'099 - 10'000 &&
               IndexedRelayFee(61'922, 14'800, 0, 68, 10'000) == 916'446 - 680'000 &&
               IndexedRelayFee(61'922, 14'800, 0, 69, 10'000) == 229'112 &&
               IndexedRelayFee(61'922, 14'800, 0, 99, 10'000) == 229'112 &&
