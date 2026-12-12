@@ -101,10 +101,23 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
     def recover(self, where):
         """Start the killed node as usual and hold it to the peer's chain."""
         self.start_node(0)
-        with open(self.victim.debug_log_path, encoding="utf-8") as log:
-            log.seek(self.log_offset)
-            started = log.read()
         resumed_at = self.victim.getblockcount()
+        # The node writes its log from a thread of its own, so the lines of
+        # its start can reach the file after it answers. A start that says
+        # how it got its tree ends with one of two lines; a resumed reindex
+        # has neither, and is given a moment before that is concluded.
+        deadline = time.time() + (5 if where == "reindex" else 60)
+        while True:
+            with open(self.victim.debug_log_path, encoding="utf-8") as log:
+                log.seek(self.log_offset)
+                started = log.read()
+            if (
+                BROUGHT.search(started)
+                or LOADED.search(started)
+                or time.time() > deadline
+            ):
+                break
+            time.sleep(0.1)
         if rebuilding := REBUILDING.search(started):
             assert BROUGHT.search(started), "a rebuild that did not finish"
             path = "rebuilt"
