@@ -49,7 +49,7 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
     def run_test(self):
         a, b = self.nodes
         assert_equal(a.getpoolinfo()["enabled"], True)  # Default with RPC enabled.
-        assert_equal(a.getpoolinfo()["pplns_window_max"], 1000)  # Shares, not blocks.
+        assert_equal(a.getpoolinfo()["unpaid_recipients"], 0)
         calls = [
             ("getpoolinfo", []),
             ("getpoolworker", ["disabled"]),
@@ -78,6 +78,13 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
         status, payload = self.request(a, "GET", "/pool/stats")
         assert_equal(status, 200)
         assert_equal(json.loads(payload)["active_workers"], 1)
+        # Both forms of the route give the unpaid weight as a decimal string,
+        # as the RPCs do: a weight can be too large for a JSON number.
+        for path in ("/pool/stats", "/pool/stats?worker=node-a"):
+            status, payload = self.request(a, "GET", path)
+            assert_equal(status, 200)
+            weight = json.loads(payload)["unpaid_weight"]
+            assert isinstance(weight, str) and weight.isdecimal(), weight
         self.restart_node(1, ["-miningpool=1"])  # CLI overrides config opt-out.
         assert_equal(b.getpoolinfo()["enabled"], True)
         assert_equal(b.getpoolinfo()["active_workers"], 0)

@@ -70,7 +70,8 @@ struct SimDraft {
 struct SimSigningRequest {
     uint16_t input = 0;
     uint16_t witness = 0;
-    // false: CHECKSIG/CHECKSIGVERIFY with `mode` the sighash mode. true:
+    // false: CHECKSIG, CHECKSIGVERIFY or one signature of CHECKMULTISIG,
+    // with `mode` the sighash mode. true:
     // CHECKDATASIG with `mode` the algorithm.
     bool data = false;
     uint8_t mode = 0;

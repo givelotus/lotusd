@@ -10,8 +10,7 @@ must connect the block. The value on a burn output is an output of the
 transaction, not part of its fee, so both nodes give the transaction's coins
 the same fee share and expiry and derive the same state root from the block.
 
-Run on the development profile, with -strictstateroot, and on the launch
-issuance rules.
+Run on regtest as it is and with -strictstateroot.
 """
 
 from decimal import Decimal
@@ -26,6 +25,13 @@ BURN_ATOMS = 5000
 
 
 class BurnStateRootTest(BitcoinTestFramework):
+    # The test runner runs both: regtest as it is, and with every block
+    # required to commit its state root.
+    variants = {
+        "default": {},
+        "strict": {"strict": True},
+    }
+
     def add_options(self, parser):
         parser.add_argument(
             "--strict",

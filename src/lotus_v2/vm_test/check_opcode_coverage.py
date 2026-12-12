@@ -16,8 +16,8 @@ here = Path(__file__).resolve().parent
 inventory = json.loads((here / "opcode_coverage.json").read_text())
 entries = inventory["entries"]
 assert inventory["schema"] == "lotus/v2/native-vm-opcode-coverage/v1"
-assert len(entries) == 226
-assert len({entry["byte"] for entry in entries}) == 226
+assert len(entries) == 227
+assert len({entry["byte"] for entry in entries}) == 227
 assert all(entry["status"] in {"push", "control", "implemented", "unsupported",
                                "invalid", "prefix"}
            for entry in entries)
@@ -27,7 +27,7 @@ assert [e["byte"] for e in entries if e["status"] == "prefix"] == ["ff"]
 success = sorted(set(range(256)) - {int(e["byte"], 16) for e in entries})
 assert success == [0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f,
                    *range(0x82, 0x88), 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7,
-                   0xc4, 0xc5, 0xc6, 0xc7, *range(0xf7, 0xff)]
+                   0xc5, 0xc6, 0xc7, *range(0xf7, 0xff)]
 
 if len(sys.argv) >= 2:
     spec_bytes = Path(sys.argv[1]).read_bytes()

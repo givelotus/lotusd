@@ -159,6 +159,9 @@ class CoinStatsIndexTest(BitcoinTestFramework):
             # amount is whatever the node counts as the genesis issue.
             res4 = index_node.gettxoutsetinfo(hash_option, 0)
             genesis_unspendable = Decimal(res4["total_unspendable_amount"])
+            # The genesis block issues nothing, so nothing of it is
+            # unspendable.
+            assert_equal(genesis_unspendable, 0)
             assert_equal(
                 res4["block_info"],
                 {

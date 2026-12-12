@@ -131,6 +131,30 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_initial_sync, TestChain100Setup) {
 
 // Test shutdown between BlockConnected and ChainStateFlushed notifications,
 // make sure index is not corrupted and is able to reload.
+// The genesis block issues nothing: its coinbase claims nothing and the block
+// is never connected. The index must not count a subsidy for it.
+static void CheckGenesisIssuesNothing(TestChain100Setup &setup) {
+    CoinStatsIndex index{interfaces::MakeChain(setup.m_node, Params()), 1 << 20,
+                         true};
+    BOOST_REQUIRE(index.Init());
+    BOOST_REQUIRE(index.StartBackgroundSync());
+    IndexWaitSynced(index);
+    const CBlockIndex *genesis = WITH_LOCK(
+        cs_main, return setup.m_node.chainman->ActiveChain().Genesis());
+    BOOST_CHECK(GetBlockSubsidy(nullptr, Params().GetConsensus()) ==
+                Amount::zero());
+    const auto stats = index.LookUpStats(genesis);
+    BOOST_REQUIRE(stats);
+    BOOST_CHECK(stats->total_subsidy == AmountTotal{});
+    BOOST_CHECK(stats->total_unspendable_amount == AmountTotal{});
+    BOOST_CHECK(stats->total_unspendables_genesis_block == AmountTotal{});
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(genesis_issues_nothing, TestChain100Setup) {
+    CheckGenesisIssuesNothing(*this);
+}
+
 BOOST_FIXTURE_TEST_CASE(coinstatsindex_unclean_shutdown, TestChain100Setup) {
     Chainstate &chainstate = Assert(m_node.chainman)->ActiveChainstate();
     const Config &config = m_node.chainman->GetConfig();

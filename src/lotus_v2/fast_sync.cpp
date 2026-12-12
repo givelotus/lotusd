@@ -135,8 +135,10 @@ struct KeyedCoinRef {
     const Coin *coin = nullptr;
 };
 
+// The subtree of `entries` (distinct keys): their leaf, or the node at the
+// lowest bit where their keys differ.
 bool ComputeSubtreeEntry(const std::vector<KeyedCoinRef> &entries,
-                         unsigned depth, ShardRootEntry &out) {
+                         ShardRootEntry &out) {
     if (entries.empty()) {
         out = {0, EmptyUtxoRoot()};
         return true;
@@ -145,26 +147,32 @@ bool ComputeSubtreeEntry(const std::vector<KeyedCoinRef> &entries,
         out.cardinality_tag = 1;
         return UtxoLeaf(*entries[0].coin, out.subtree_root);
     }
-    if (depth >= 256) {
-        return false;
+    unsigned split = 256;
+    for (const auto &entry : entries) {
+        split = std::min(split, FirstDifferentBit(entries[0].key, entry.key));
+    }
+    if (split >= 256) {
+        return false; // Equal keys.
     }
     std::vector<KeyedCoinRef> left;
     std::vector<KeyedCoinRef> right;
     left.reserve(entries.size());
     right.reserve(entries.size());
     for (const auto &entry : entries) {
-        if (KeyBitAt(entry.key, static_cast<uint8_t>(depth))) {
+        if (KeyBitAt(entry.key, static_cast<uint8_t>(split))) {
             right.push_back(entry);
         } else {
             left.push_back(entry);
         }
     }
     ShardRootEntry left_entry, right_entry;
-    if (!ComputeSubtreeEntry(left, depth + 1, left_entry) ||
-        !ComputeSubtreeEntry(right, depth + 1, right_entry)) {
+    if (!ComputeSubtreeEntry(left, left_entry) ||
+        !ComputeSubtreeEntry(right, right_entry)) {
         return false;
     }
-    return FoldShardPair(static_cast<uint8_t>(depth), left_entry, right_entry, out);
+    out.cardinality_tag = 2;
+    return UtxoNode(static_cast<uint16_t>(split), KeyPrefix(entries[0].key, split),
+                    left_entry.subtree_root, right_entry.subtree_root, out.subtree_root);
 }
 
 bool SplitAndExportShardsRecursive(
@@ -260,25 +268,25 @@ bool IsValidShardRootEntry(const ShardRootEntry &entry) {
     return entry.subtree_root != EmptyUtxoRoot();
 }
 
-bool FoldShardPair(uint8_t depth, const ShardRootEntry &left,
+bool FoldShardPair(uint8_t depth, uint16_t prefix_bits, const ShardRootEntry &left,
                    const ShardRootEntry &right, ShardRootEntry &out) {
-    if (!IsValidShardRootEntry(left) || !IsValidShardRootEntry(right)) {
+    if (!IsValidShardRootEntry(left) || !IsValidShardRootEntry(right) || depth >= 16 ||
+        (prefix_bits >> depth) != 0) {
         return false;
     }
-    if (left.cardinality_tag == 0 && right.cardinality_tag == 0) {
-        out = {0, EmptyUtxoRoot()};
+    if (left.cardinality_tag == 0) {
+        out = right;
         return true;
     }
-    if (left.cardinality_tag == 1 && right.cardinality_tag == 0) {
-        out = {1, left.subtree_root};
+    if (right.cardinality_tag == 0) {
+        out = left;
         return true;
     }
-    if (left.cardinality_tag == 0 && right.cardinality_tag == 1) {
-        out = {1, right.subtree_root};
-        return true;
-    }
+    Hash prefix{};
+    prefix[0] = static_cast<uint8_t>(prefix_bits);
+    prefix[1] = static_cast<uint8_t>(prefix_bits >> 8);
     out.cardinality_tag = 2;
-    return UtxoNode(depth, left.subtree_root, right.subtree_root,
+    return UtxoNode(depth, prefix, left.subtree_root, right.subtree_root,
                     out.subtree_root);
 }
 
@@ -298,7 +306,8 @@ std::optional<Hash> FoldDepth8ShardRoots(
         for (size_t prefix = 0; prefix < half; ++prefix) {
             const ShardRootEntry &left = current[prefix];
             const ShardRootEntry &right = current[prefix | half];
-            FoldShardPair(static_cast<uint8_t>(d), left, right, next[prefix]);
+            FoldShardPair(static_cast<uint8_t>(d), static_cast<uint16_t>(prefix), left,
+                          right, next[prefix]);
         }
         current = std::move(next);
     }
@@ -410,52 +419,42 @@ bool VerifyAndBuildUtxoShard(const ShardRootEntry &expected_depth8_entry,
     }
 
     ShardRootEntry sub_entry{};
-    ComputeSubtreeEntry(keyed, shard.prefix_depth, sub_entry);
+    ComputeSubtreeEntry(keyed, sub_entry);
     if (computed_subshard_out) {
         *computed_subshard_out = sub_entry;
     }
 
     // Fold from depth (prefix_depth - 1) down to depth 8 using boundary_siblings.
     ShardRootEntry cur = sub_entry;
+    // Set while cur is a sibling passed up unchanged past empty sides. Its
+    // tag (one leaf or a node) is then not known from the digest alone.
+    bool tag_from_sibling = false;
     for (size_t i = 0; i < expected_siblings; ++i) {
         const uint8_t d =
             static_cast<uint8_t>((shard.prefix_depth - 1) - i);
         const Hash &sib_hash = shard.boundary_siblings[i];
         const bool bit_is_right = ((shard.prefix_bits >> d) & 1u) != 0;
 
-        ShardRootEntry sib_entry{};
-        if (sib_hash == EmptyUtxoRoot()) {
-            sib_entry = {0, EmptyUtxoRoot()};
-        } else if (cur.cardinality_tag >= 1) {
-            // Whenever cur has >= 1 leaf and sibling is non-empty, the parent
-            // at depth d has >= 2 leaves (cardinality_tag = 2), so sib's tag
-            // (1 or 2) produces the exact same UtxoNode(d, left, right) hash.
-            sib_entry = {2, sib_hash};
-        } else {
-            // cur is empty (0 leaves), sibling is non-empty.
-            // If expected_depth8_entry has cardinality_tag == 1 and all higher
-            // siblings are empty, sibling is a single collapsed leaf (tag 1).
-            bool higher_all_empty = true;
-            for (size_t j = i + 1; j < expected_siblings; ++j) {
-                if (shard.boundary_siblings[j] != EmptyUtxoRoot()) {
-                    higher_all_empty = false;
-                    break;
-                }
-            }
-            const uint8_t inferred_tag =
-                (expected_depth8_entry.cardinality_tag == 1 && higher_all_empty)
-                    ? 1
-                    : 2;
-            sib_entry = {inferred_tag, sib_hash};
-        }
-
+        // A sibling's tag is not known from its digest; only emptiness folds.
+        const ShardRootEntry sib_entry =
+            sib_hash == EmptyUtxoRoot() ? ShardRootEntry{0, EmptyUtxoRoot()}
+                                        : ShardRootEntry{2, sib_hash};
         const ShardRootEntry &left = bit_is_right ? sib_entry : cur;
         const ShardRootEntry &right = bit_is_right ? cur : sib_entry;
         ShardRootEntry next{};
-        FoldShardPair(d, left, right, next);
+        const uint16_t below = static_cast<uint16_t>(shard.prefix_bits & ((1u << d) - 1u));
+        FoldShardPair(d, below, left, right, next);
+        if (cur.cardinality_tag == 0 && sib_entry.cardinality_tag != 0) {
+            tag_from_sibling = true;
+        } else if (cur.cardinality_tag != 0 && sib_entry.cardinality_tag != 0) {
+            tag_from_sibling = false;
+        }
         cur = next;
     }
 
+    if (tag_from_sibling && expected_depth8_entry.cardinality_tag != 0) {
+        cur.cardinality_tag = expected_depth8_entry.cardinality_tag;
+    }
     if (cur != expected_depth8_entry) {
         error = "utxoshard folded depth-8 entry does not match authenticated ShardRootEntry";
         return false;
@@ -717,8 +716,7 @@ bool ExportUtxoRoots(const UtxoSet &utxo, const ChainId &chain_id,
     msg.monetary_state = EncodeMonetaryState(monetary);
     msg.history_root = monetary.history_root;
     for (size_t s = 0; s < kFastSyncShardCount; ++s) {
-        ComputeSubtreeEntry(buckets[s], kMinUtxoShardPrefixDepth,
-                            msg.shards[s]);
+        ComputeSubtreeEntry(buckets[s], msg.shards[s]);
     }
 
     out = msg;
@@ -769,7 +767,7 @@ bool ExportUtxoShard(const UtxoSet &utxo, const Hash &pivot_block_id,
             }
         }
         ShardRootEntry sib_entry{};
-        if (!ComputeSubtreeEntry(sibling_side, d + 1, sib_entry)) {
+        if (!ComputeSubtreeEntry(sibling_side, sib_entry)) {
             error = "failed computing boundary sibling subtree";
             return false;
         }
@@ -908,8 +906,7 @@ bool AssembleAndVerifyFastSyncPivot(
                       return a.key < b.key;
                   });
         ShardRootEntry combined_depth8{};
-        if (!ComputeSubtreeEntry(shard_coins, kMinUtxoShardPrefixDepth,
-                                 combined_depth8) ||
+        if (!ComputeSubtreeEntry(shard_coins, combined_depth8) ||
             combined_depth8 != expected) {
             error = "incomplete subshard coverage for depth-8 shard " +
                     std::to_string(s);

@@ -32,6 +32,7 @@ gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
 	data/block_size_vectors.json
 	data/blockfilters.json
+	data/checkmultisig_vectors.json
 	data/fee_vectors.json
 	data/header_history_vectors.json
 	data/key_io_valid.json
@@ -43,6 +44,7 @@ gen_json_header(JSON_HEADERS
 	data/sighash.json
 	data/tx_invalid.json
 	data/tx_valid.json
+	data/utxo_tree_reference.json
 	data/v2_legacy_bridge.json
 )
 
@@ -198,6 +200,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		checkdatasig_tests.cpp
 		checkpoints_tests.cpp
 		lotus_v2_address_tests.cpp
+		vm_checkmultisig_tests.cpp
 		lotus_v2_genesis_tests.cpp
 		lotus_v2_header_history_tests.cpp
 		checkqueue_tests.cpp
@@ -334,6 +337,10 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		uint256_tests.cpp
 		undo_tests.cpp
 		util_tests.cpp
+		utxo_tree_reference_tests.cpp
+		utxo_tree_cache_tests.cpp
+		utxo_tree_flush_tests.cpp
+		utxo_tree_store_tests.cpp
 		util_threadnames_tests.cpp
 		tx_merklix_tests.cpp
 		validation_block_tests.cpp

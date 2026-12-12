@@ -10,6 +10,7 @@
 #include <lotus_v2/header.h>
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
+#include <lotus_v2/utxo_tree_store.h>
 #include <memory>
 #include <functional>
 #include <optional>
@@ -23,11 +24,11 @@
 #include <uint256.h>
 #include <util/time.h>
 
-// Local persistence/cache failure, distinct from a peer consensus violation.
-class V2StateCacheError : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
+// A failure of this node's own block-state storage: the store cannot be
+// read or written, or a state or tree node it must hold is missing or
+// damaged. Never a property of a block or of a peer's data: a caller must
+// not turn it into "invalid".
+using V2StateCacheError = lotus::v2::UtxoTreeStoreError;
 
 typedef std::array<uint8_t, 6> block_time_t;
 
@@ -310,6 +311,7 @@ struct CBlockLocator {
 
 namespace lotus::v2 {
 struct Coin;
+struct Outpoint;
 struct SmtNode;
 struct MonetaryState;
 struct BlockUndoMessage;
@@ -344,9 +346,86 @@ struct V2TemplateBaseState {
     uint64_t parent_mtp{0};
 };
 
-void SetV2StatePersistDir(const std::string &dir_path);
-// False if a pending native state could not be persisted.
-bool FlushV2BlockStatesToDisk();
+// The UTXO tree on disk.
+//
+// A chain state database has a store beside it that holds the UTXO tree of
+// ONE block, the block it was last flushed at, and a small record of what
+// recent blocks commit to. Connecting a block changes nothing on disk: the
+// trees of the blocks connected since the last flush are in memory, as the
+// nodes each block created on top of the stored tree. FlushBlockStates then
+// writes the difference in one transaction.
+//
+// Every function here throws V2StateCacheError when a store fails.
+
+// Opens the store in `dir`, creating it when there is none. Does nothing
+// when it is already open.
+void OpenBlockStateStore(const std::string &dir);
+// Closes the store in `dir` and forgets the states that belong to it.
+void CloseBlockStateStore(const std::string &dir);
+// The records of what a block commits to are kept for this many blocks
+// below the flushed block. Without its record the state of a block cannot
+// be derived from its child's, so a reorganisation deeper than that needs a
+// reindex.
+constexpr uint64_t BLOCK_STATE_RETENTION = 2016;
+struct BlockStateStoreInfo {
+    bool open{false};
+    // State records and tree nodes on disk.
+    uint64_t states{0};
+    uint64_t nodes{0};
+    // The block whose tree is stored; null for a new store.
+    BlockHash flushed_block{};
+    uint64_t flushed_height{0};
+    // Memory of the tree nodes created since the last flush.
+    uint64_t unflushed_bytes{0};
+};
+BlockStateStoreInfo GetBlockStateStoreInfo(const std::string &dir);
+struct BlockStateFlushResult {
+    uint64_t nodes_written{0};
+    uint64_t nodes_deleted{0};
+    uint64_t bytes_written{0};
+    uint64_t states_written{0};
+};
+// Makes the tree stored in `dir` the tree of the block `blockHash`, whose
+// state must be in memory, and stores the records of the states derived
+// since the last flush; drops the records of blocks below
+// `prune_below_height`. Durable when it returns. Afterwards the block's
+// tree is read from the store, and every other state that belonged to the
+// store is forgotten: its tree may name nodes the flush deleted. A tree
+// handed out before the flush can still be read until the store is flushed
+// once more at another block.
+BlockStateFlushResult FlushBlockStates(const std::string &dir,
+                                       const BlockHash &blockHash,
+                                       uint64_t nHeight,
+                                       uint64_t prune_below_height);
+// Derives the state of a block's parent from the block's own state, which
+// must be in memory, by undoing the block: `created` are the coins the
+// block added to the tree, `restored` the coins it removed from it (spent
+// or expired), as they were. The parent's state is kept in memory like any
+// other and belongs to the same store. Returns false, keeping nothing, when
+// a coin to restore is still in the block's tree, or when the state does
+// not give `committed_state_root`, the state root in the parent's header
+// (null when the header commits to none). `parent_bits` are the parent's own
+// difficulty bits.
+bool RecordParentBlockState(
+    const BlockHash &childHash, const BlockHash &parentHash,
+    uint64_t parent_height, std::span<const lotus::v2::Outpoint> created,
+    std::span<const lotus::v2::Coin> restored,
+    const lotus::v2::MonetaryState &parent_mon_state,
+    const lotus::v2::HeaderHistoryFrontier &parent_frontier,
+    uint32_t parent_bits, const lotus::v2::Hash *committed_state_root);
+// Stores, durably, the records of the states derived since the last flush,
+// and leaves the stored tree and the states in memory as they are. For a
+// caller that is about to name such a block on disk.
+void StoreBlockStateRecords(const std::string &dir);
+// What a block commits to apart from its tree: from its state in memory,
+// or from the record kept of it. False when neither is there.
+bool GetRecordedBlockState(const BlockHash &blockHash,
+                           lotus::v2::MonetaryState &mon_state_out,
+                           lotus::v2::HeaderHistoryFrontier &frontier_out);
+// Takes the state of a block, which must be in memory, out of its store:
+// its whole tree is loaded into memory, so no flush can take nodes away
+// from it or from states derived from it.
+void DetachBlockState(const BlockHash &blockHash);
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
@@ -377,6 +456,9 @@ void RecordV2BlockState(const CBlock &block,
  */
 using V2Supply = unsigned __int128;
 V2Supply GetV2BlockCirculatingSupply(const BlockHash &blockHash);
+// Forgets every state held in memory, as a restart does. The genesis
+// block's state and the trees on disk stay.
+void ForgetBlockStatesForTest();
 void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
                                         V2Supply circulating_supply);
 uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
@@ -460,8 +542,10 @@ bool GetV2BlockStateCoinsAndMonetary(
     uint64_t nHeight,
     std::vector<lotus::v2::Coin> &coins_out,
     lotus::v2::MonetaryState &monetary_out);
-// A configured persistence failure leaves the snapshot unpublished and returns
-// false. With no persistence directory this remains an in-memory import.
+// Records the state of a block from its whole coin set. The state is kept
+// in memory, its whole tree with it, and belongs to no store until a store
+// is flushed at this block. False, recording nothing, when the frontier is not
+// one a chain could have.
 bool ImportV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     const std::vector<lotus::v2::Coin> &coins,

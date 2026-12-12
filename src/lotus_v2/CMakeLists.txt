@@ -34,6 +34,8 @@ target_link_libraries(lotus_v2_header PUBLIC Boost::headers)
 
 
 target_sources(lotus_v2_header PRIVATE fast_sync.cpp)
+target_sources(lotus_v2_header PRIVATE utxo_tree_store.cpp utxo_tree_cache.cpp)
+target_link_libraries(lotus_v2_header PUBLIC lotus_v2_mdbx)
 
 target_sources(lotus_v2_header PRIVATE signing.cpp)
 target_link_libraries(lotus_v2_header PUBLIC secp256k1)
@@ -150,6 +152,10 @@ add_custom_target(check-lotus-v2-sparse-state
     DEPENDS test_lotus_v2_sparse_state
 )
 
+# Measures the in-memory UTXO commitment tree; see utxo_tree_bench.cpp.
+add_executable(lotus_v2_utxo_tree_bench utxo_tree_bench.cpp)
+target_link_libraries(lotus_v2_utxo_tree_bench lotus_v2_header)
+
 add_library(lotus_v2_incremental_utxo STATIC incremental_utxo.cpp)
 target_link_libraries(lotus_v2_incremental_utxo PUBLIC lotus_v2_sparse_state)
 add_executable(test_lotus_v2_incremental_utxo test_incremental_utxo.cpp)
@@ -168,8 +174,7 @@ add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
     asert_candidate.cpp
-    chronik_explorer.cpp disk_state.cpp
-    chain_index.cpp
+    chronik_explorer.cpp
     fast_sync.cpp)
 target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
@@ -189,33 +194,6 @@ add_test(NAME lotus_v2_psbt_vectors
     COMMAND ${Python_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/psbt_test/check_vectors.py
         $<TARGET_FILE:test_lotus_v2_psbt>)
-
-add_executable(test_lotus_v2_disk_state test_disk_state.cpp)
-target_link_libraries(test_lotus_v2_disk_state PRIVATE
-    lotus_v2_validation lotus_v2_incremental_utxo)
-add_custom_target(check-lotus-v2-disk
-    COMMAND $<TARGET_FILE:test_lotus_v2_disk_state>
-    DEPENDS test_lotus_v2_disk_state)
-
-# Bounded header queries and atomic active-index storage; no fork activation.
-add_executable(test_lotus_v2_chain_index test_chain_index.cpp)
-target_link_libraries(test_lotus_v2_chain_index PRIVATE lotus_v2_validation)
-add_custom_target(check-lotus-v2-chain-index
-    COMMAND $<TARGET_FILE:test_lotus_v2_chain_index>
-    DEPENDS test_lotus_v2_chain_index)
-
-add_executable(test_lotus_v2_reorg_storage test_reorg_storage.cpp)
-target_link_libraries(test_lotus_v2_reorg_storage PRIVATE lotus_v2_validation)
-add_custom_target(check-lotus-v2-reorg
-    COMMAND $<TARGET_FILE:test_lotus_v2_reorg_storage>
-    DEPENDS test_lotus_v2_reorg_storage)
-
-# Explicit V4 candidate inventory and durable receipt storage checks.
-add_executable(test_lotus_v2_candidate_store test_candidate_store.cpp)
-target_link_libraries(test_lotus_v2_candidate_store PRIVATE lotus_v2_validation)
-add_custom_target(check-lotus-v2-candidate-store
-    COMMAND $<TARGET_FILE:test_lotus_v2_candidate_store>
-    DEPENDS test_lotus_v2_candidate_store)
 
 # Standalone lotus_v2 component and integration test executables wired into the
 # main build and registered as CTest targets.
@@ -258,10 +236,6 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_commitment
     test_lotus_v2_sparse_state
     test_lotus_v2_incremental_utxo
-    test_lotus_v2_disk_state
-    test_lotus_v2_chain_index
-    test_lotus_v2_reorg_storage
-    test_lotus_v2_candidate_store
     test_lotus_v2_asert_candidate
     test_lotus_v2_monetary
     test_lotus_v2_output

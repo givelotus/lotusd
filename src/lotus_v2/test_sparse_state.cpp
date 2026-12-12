@@ -49,6 +49,36 @@ int main() {
     const Coin c0 = MakeCoin(0);
     const Coin c47 = MakeCoin(48); // OutpointKey shares low 228 bits with c0.
     const Coin c1 = MakeCoin(1); // Opposite key bit 224 from c0.
+    const Coin c2 = MakeCoin(2); // Shares bit 224 with c0 and c47, not bit 225.
+    {
+        // A coin carrying nonzero lifespan provenance, byte for byte. Its
+        // expiry is its creation height 7, the least lifespan of 262,980
+        // blocks and one block for each of the 250,000 atoms of fee share.
+        Coin paid = MakeCoin(5);
+        paid.coinbase = false;
+        paid.fee_per_output = 250000;
+        std::vector<uint8_t> bytes;
+        Check(EncodeCoin(paid, bytes) && Hex(bytes.data(), bytes.size()) ==
+                  "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f05000000"
+                  "2d00e803000000000000011111111111111111111111111111111111111111111111111111111111111111010100"
+                  "0700000000000000d20400000000000000" "02" "90d0030000000000" "dbd3070000000000",
+              "canonical coin with fee provenance");
+        Check(ComputeUtxoExpirationHeight(paid) == 512987, "provenance expiry");
+        Coin decoded;
+        Check(DecodeCoinBytes(bytes, decoded) && decoded.fee_per_output == 250000 &&
+                  decoded.expiration_height == 512987,
+              "provenance decodes");
+        Hash leaf;
+        Check(UtxoLeaf(paid, leaf) &&
+                  Hex(leaf) == "14c7b92c5a5bb3eae9ee028e107f19eb87ae3b48f686f19452dc8a13d276047d",
+              "provenance coin leaf");
+        std::vector<uint8_t> v1 = bytes;
+        v1[v1.size() - 17] = 1;
+        Check(!DecodeCoinBytes(v1, decoded), "encoding version 1 rejects");
+        std::vector<uint8_t> zero_expiry = bytes;
+        std::fill(zero_expiry.end() - 8, zero_expiry.end(), 0);
+        Check(!DecodeCoinBytes(zero_expiry, decoded), "zero expiration height rejects");
+    }
     Check(Hex(OutpointKey(c0.outpoint)) ==
               "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
           "outpoint key vector");
@@ -71,19 +101,25 @@ int main() {
         branch[0] = i;
         largest.output.branches.push_back(branch);
     }
-    largest.output.paths = {{0, 1},    {0, 1, 2}, {0, 1, 2, 3},
-                            {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
-    std::sort(largest.output.paths.begin(), largest.output.paths.end());
-    // MAX_COIN_BYTES is larger (internal legacy state coins). The largest
-    // output is 195 bytes stateless and 227 with a state root; a coin adds
-    // its 36-byte outpoint, one length byte and 34 bytes of provenance.
-    Check(EncodeCoin(largest, encoded) && encoded.size() == 266,
-          "maximum stateless Coin is exactly 266 bytes");
+    // The longest MAX_OUTPUT_PATHS paths over four branches: all four, each
+    // three of them, and one pair.
+    largest.output.paths = {{0, 1}, {0, 1, 2}, {0, 1, 2, 3}, {0, 1, 3},
+                            {0, 2, 3}, {1, 2, 3}};
+    Check(largest.output.paths.size() == MAX_OUTPUT_PATHS, "largest output paths");
+    // MAX_COIN_BYTES also covers coins holding a legacy output; a native
+    // coin is at most MAX_NATIVE_COIN_BYTES: 266 bytes stateless and 298
+    // with a state root.
+    Check(EncodeCoin(largest, encoded) &&
+              encoded.size() == MAX_NATIVE_STATELESS_COIN_BYTES &&
+              MAX_NATIVE_STATELESS_COIN_BYTES == 266,
+          "maximum stateless native Coin is exactly 266 bytes");
     largest.output.flags = 5;
     largest.output.state_root[0] = 1;
-    Check(EncodeCoin(largest, encoded) && encoded.size() == 298 &&
-              encoded.size() <= MAX_COIN_BYTES,
-          "maximum valid Coin is exactly 298 bytes");
+    Check(EncodeCoin(largest, encoded) &&
+              encoded.size() == MAX_NATIVE_COIN_BYTES &&
+              MAX_NATIVE_COIN_BYTES == 298 &&
+              MAX_NATIVE_COIN_BYTES < MAX_COIN_BYTES,
+          "maximum native Coin is exactly 298 bytes");
     {
         Coin round;
         Check(DecodeCoinBytes(encoded, round) && round.output == largest.output,
@@ -98,8 +134,12 @@ int main() {
           "empty UTXO root domain");
     Hash bounded;
     bounded.fill(0xa5);
-    Check(!UtxoNode(256, leaf, leaf, bounded) && bounded[0] == 0xa5,
+    Check(!UtxoNode(256, Hash{}, leaf, leaf, bounded) && bounded[0] == 0xa5,
           "reject depth 256 without changing output");
+    Hash dirty_prefix{};
+    dirty_prefix[28] = 0x10; // Bit 228.
+    Check(!UtxoNode(228, dirty_prefix, leaf, leaf, bounded) && bounded[0] == 0xa5,
+          "reject a prefix bit at or above the split depth");
 
     UtxoSet set;
     const Hash empty = set.Root();
@@ -125,15 +165,59 @@ int main() {
           "absence mode 2 at single leaf");
 
     Check(set.Insert(c47) && Hex(set.Root()) ==
-              "453cf262fd2a3413cdcfea213da93b7a0e27b8e6006f01e0e15a83d0f8a604e2",
-          "shared-prefix two-coin root");
-    const CoinProof empty_branch = set.Prove(c1.outpoint);
-    Check(empty_branch.presence == ProofPresence::Empty &&
-              VerifyCoinProof(c1.outpoint, empty_branch, set.Root()),
-          "absence mode 0 with nonempty interior sibling");
+              "76355be594a6e23bc54c209092d9c0cad35e7f2d60dc9c8721500e4488cc9538",
+          "outputs of one transaction: one node at their split, bit 228");
+    {
+        Hash leaf47, pair;
+        Check(UtxoLeaf(c47, leaf47) &&
+                  UtxoNode(228, KeyPrefix(OutpointKey(c0.outpoint), 228), leaf47, leaf, pair) &&
+                  pair == set.Root(),
+              "two-coin root is UtxoNode(228, prefix, left, right)");
+    }
+    const CoinProof divergent_top = set.Prove(c1.outpoint);
+    Check(divergent_top.presence == ProofPresence::Divergent && divergent_top.node &&
+              divergent_top.node->depth == 228 && divergent_top.bitmap == Hash{} &&
+              divergent_top.siblings.empty() &&
+              VerifyCoinProof(c1.outpoint, divergent_top, set.Root()),
+          "absence mode 3 at a top node the query leaves at bit 224");
     Check(set.Insert(c1) && Hex(set.Root()) ==
-              "9bc534d62c1d1ee4b5ac61c56f835ad5d0abff4d09b33e8afdef3b4e9000f114",
+              "10cacfc00bcc3e3e3fce5f6cfac823b2a2aac5c5100907fd10d050ae49038fe2",
           "three-coin root with branch directions");
+    const CoinProof divergent = set.Prove(c2.outpoint);
+    Check(divergent.presence == ProofPresence::Divergent && divergent.node &&
+              divergent.node->depth == 228 && divergent.siblings.size() == 1 &&
+              VerifyCoinProof(c2.outpoint, divergent, set.Root()),
+          "absence mode 3 below a split, leaving the node's prefix at bit 225");
+    {
+        auto Rejects = [&](CoinProof proof, const char *what) {
+            Check(!VerifyCoinProof(c2.outpoint, proof, set.Root()), what);
+        };
+        CoinProof bad = divergent;
+        bad.node->left = EmptyUtxoRoot();
+        Rejects(bad, "reject an empty child in a divergent node");
+        bad = divergent;
+        bad.node->prefix[31] |= 0x80;
+        Rejects(bad, "reject a divergent prefix bit at or above its depth");
+        bad = divergent;
+        bad.node->depth = 224;
+        bad.node->prefix = KeyPrefix(bad.node->prefix, 224);
+        Rejects(bad, "reject a divergent node above the last split (d < k)");
+        bad = divergent;
+        bad.node->prefix = KeyPrefix(OutpointKey(c2.outpoint), 228);
+        Rejects(bad, "reject a divergent prefix the query agrees with");
+        bad = divergent;
+        bad.coin = c0;
+        Rejects(bad, "reject a divergent proof that also carries a coin");
+        bad = divergent;
+        bad.presence = ProofPresence::Empty;
+        bad.node.reset();
+        Rejects(bad, "reject presence 0 with a non-zero bitmap");
+        bad = divergent;
+        bad.presence = static_cast<ProofPresence>(4);
+        Rejects(bad, "reject an unknown presence");
+        Check(!VerifyCoinProof(c2.outpoint, CoinProof{}, set.Root()),
+              "reject presence 0 for a non-empty tree");
+    }
     const Hash original = set.Root();
     UtxoSet reverse;
     Check(reverse.Insert(c1) && reverse.Insert(c47) && reverse.Insert(c0) &&
@@ -146,7 +230,7 @@ int main() {
               "membership proof for each branch direction");
     }
     bool checked_prefix_absence = false;
-    for (uint32_t index = 2; index < 100; ++index) {
+    for (uint32_t index = 3; index < 100; ++index) {
         const Outpoint query = MakeCoin(index).outpoint;
         const CoinProof proof = set.Prove(query);
         if (proof.presence != ProofPresence::OtherLeaf || proof.bitmap == Hash{}) continue;
@@ -191,11 +275,11 @@ int main() {
     metadata.creation_height++;
     UtxoSet changed;
     Check(changed.Insert(metadata) && changed.Insert(c47) && changed.Insert(c1) &&
-              Hex(changed.Root()) == "34a40d071ab9f7177a2cb441058a950234d7ce93428568755f917f853cf63c9d",
+              Hex(changed.Root()) == "e34019d8b0b64d55078b469a35ae4d202c55f1d758fc5d7a82ca692a8def7e61",
           "coin metadata changes authenticated root");
     Check(set.Erase(c1.outpoint) && Hex(set.Root()) ==
-              "453cf262fd2a3413cdcfea213da93b7a0e27b8e6006f01e0e15a83d0f8a604e2",
-          "delete restores shared-prefix two-coin root");
+              "76355be594a6e23bc54c209092d9c0cad35e7f2d60dc9c8721500e4488cc9538",
+          "delete promotes the remaining node unchanged");
     Check(set.Erase(c47.outpoint) && set.Root() == leaf, "delete collapses to single leaf");
     Check(set.Erase(c0.outpoint) && set.Root() == empty, "delete restores initial empty root");
     Check(!set.Erase(c0.outpoint), "cannot delete absent outpoint");
@@ -214,10 +298,46 @@ int main() {
     ChainId chain;
     for (unsigned i = 0; i < 32; ++i) chain[i] = i + 32;
     const Hash state = StateRoot(chain, 9, original, money);
+    {
+        // Shared with tools/lotus-v2-reference/tests/test_utxo_proof.py:
+        // coin 0's proof cut after the top split, ending at the real node of
+        // the twenty even coins. It folds to the true root; only the rule that
+        // the query leaves the node's prefix rejects it.
+        UtxoSet forty;
+        for (uint32_t i = 0; i < 40; ++i) {
+            Coin c = MakeCoin(0);
+            c.outpoint.tx_id.fill(0);
+            c.outpoint.tx_id[0] = uint8_t(i);
+            c.outpoint.tx_id[1] = 0x5a;
+            c.output.value = 1000 + i;
+            Check(forty.Insert(c), "forty-coin fixture");
+        }
+        Check(Hex(forty.Root()) == "ae0b64b01c51be326ab018f8f8c86d7713c6e4b554a4917d3b13ef1e88354f22",
+              "forty-coin root");
+        Outpoint q{};
+        q.tx_id[1] = 0x5a;
+        auto FromHex = [](const char *hex) {
+            Hash h{};
+            for (size_t i = 0; i < 32; ++i) h[i] = uint8_t(std::stoi(std::string(hex + 2 * i, 2), nullptr, 16));
+            return h;
+        };
+        CoinProof forged;
+        forged.presence = ProofPresence::Divergent;
+        forged.node = UtxoProofNode{1, Hash{},
+                                    FromHex("eb744290b6e453c36c518e3810612b6cbbcbdde014663a3f7ebdcd07e78db6b1"),
+                                    FromHex("6b95a2196abd2f69fd90e35615201d38529777f19fa0e4e3705ee567dc68d7a2")};
+        forged.bitmap[0] = 1;
+        forged.siblings = {FromHex("33f8742dfff8c703cc99f46688849edc2838e07c0e64b77525a22f0db15dc4ae")};
+        const CoinProof honest = forty.Prove(q);
+        Check(honest.presence == ProofPresence::Present && VerifyCoinProof(q, honest, forty.Root()),
+              "forty-coin member proof");
+        Check(honest.siblings.back() == forged.siblings[0], "forgery reuses the top sibling");
+        Check(!VerifyCoinProof(q, forged, forty.Root()), "a member is not absent below its top split");
+    }
     // The state root is hashed in two steps: a core over the coin root and
     // the monetary record, then the chain, height, core and history root.
-    // Both values are from the reference model (state_core and
-    // state_root_from_core) on the same inputs.
+    // Both values agree with the reference model's two hashes on the same
+    // inputs: the root of the three coins above and the record above.
     Check(Hex(StateCore(original, money)) ==
               "e735842e44b0fd56c64c14c3458ca9ee57339123179359756742d5a086adead1",
           "state core vector");

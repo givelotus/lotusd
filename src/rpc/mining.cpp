@@ -1094,10 +1094,6 @@ static RPCHelpMan getblocktemplate() {
                     {RPCResult::Type::STR_HEX, "chainid",
                      /* optional */ true,
                      "The 32-byte chain id in consensus byte order"},
-                    {RPCResult::Type::STR_HEX, "v2target",
-                     /* optional */ true,
-                     "The 32-byte difficulty target in consensus little-endian "
-                     "byte order"},
                     {RPCResult::Type::NUM, "blocksize",
                      /* optional */ true,
                      "The exact serialized block size in bytes for the "
@@ -1641,12 +1637,6 @@ static RPCHelpMan getblocktemplate() {
                 }
                 DataStream ss_header{};
                 ss_header << candidate_header;
-                lotus::v2::Hash pow_limit_bytes{};
-                std::memcpy(pow_limit_bytes.data(),
-                            consensusParams.powLimit.begin(), 32);
-                lotus::v2::Hash v2_target_bytes{};
-                lotus::v2::DecodeTarget(nBits, pow_limit_bytes,
-                                        v2_target_bytes);
 
                 BlockAssembler::m_last_block_num_txs =
                     int64_t(tmpl.non_coinbase_txs.size());
@@ -1724,7 +1714,6 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("headerhex", HexStr(ss_header));
                 result.pushKV("coinbasetxhex", EncodeHexTx(coinbaseConst));
                 result.pushKV("chainid", HexStr(GetActiveV2ChainId()));
-                result.pushKV("v2target", HexStr(v2_target_bytes));
                 result.pushKV("blocksize", blocksize);
                 if (!compact_template) {
                     result.pushKV("transactions", std::move(transactions));
@@ -1956,12 +1945,6 @@ static RPCHelpMan getblocktemplate() {
 
             DataStream ss_fallback_header{};
             ss_fallback_header << pblock->GetBlockHeader();
-            lotus::v2::Hash pow_limit_bytes{};
-            std::memcpy(pow_limit_bytes.data(),
-                        consensusParams.powLimit.begin(), 32);
-            lotus::v2::Hash v2_target_bytes{};
-            lotus::v2::DecodeTarget(pblock->nBits, pow_limit_bytes,
-                                    v2_target_bytes);
 
             result.pushKV("capabilities", std::move(aCaps));
 
@@ -1977,7 +1960,6 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("coinbasetxhex", EncodeHexTx(*pblock->vtx[0]));
             }
             result.pushKV("chainid", HexStr(GetActiveV2ChainId()));
-            result.pushKV("v2target", HexStr(v2_target_bytes));
             result.pushKV("blocksize", pblock->GetSize());
             if (!compact_template) {
                 result.pushKV("transactions", std::move(transactions));
@@ -2577,7 +2559,7 @@ EnsureMiningPool(NodeContext &node) {
 static RPCHelpMan getminingjob() {
     return RPCHelpMan{
         "getminingjob",
-        "Returns a 134-byte header mining job from the built-in PPLNS "
+        "Returns a 134-byte header mining job from the built-in "
         "mining pool.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Default{"default"},
@@ -2630,7 +2612,7 @@ static RPCHelpMan getminingjob() {
 static RPCHelpMan submitminingshare() {
     return RPCHelpMan{
         "submitminingshare",
-        "Submits a mined share to the built-in PPLNS mining pool.\n",
+        "Submits a mined share to the built-in mining pool.\n",
         {
             {"job_id", RPCArg::Type::STR, RPCArg::Optional::NO,
              "The job identifier returned by getminingjob",
@@ -2681,8 +2663,12 @@ static RPCHelpMan submitminingshare() {
 static RPCHelpMan getpoolinfo() {
     return RPCHelpMan{
         "getpoolinfo",
-        "Returns summary statistics for the built-in PPLNS mining "
-        "pool.\n",
+        "Returns summary statistics for the built-in mining pool.\n"
+        "unpaid_recipients is how many addresses have shares the pool has "
+        "not paid, unpaid_weight the weight of those shares (a share's "
+        "difficulty in units of 1/65536), as a decimal string, and "
+        "payout_round how many of the "
+        "pool's blocks have paid. See doc/mining-pool.md.\n",
         {},
         RPCResult{RPCResult::Type::ANY, "", "Pool info JSON object"},
         RPCExamples{HelpExampleCli("getpoolinfo", "") +
@@ -2691,6 +2677,9 @@ static RPCHelpMan getpoolinfo() {
             const JSONRPCRequest &request) -> UniValue {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             auto pool = EnsureMiningPool(node);
+            if (node.chainman) {
+                pool->SyncUnpaid(*node.chainman);
+            }
             return pool->GetPoolInfoJSON();
         },
     };
@@ -2700,11 +2689,13 @@ static RPCHelpMan getpoolworker() {
     return RPCHelpMan{
         "getpoolworker",
         "Returns per-worker statistics and newsletter credits from the "
-        "built-in PPLNS mining pool.\n"
-        "Once the pool has built a job, in_payout_window says whether a "
-        "block found now would pay the worker's address and "
-        "expected_payment_sats how much, on the terms of the last job. "
-        "See doc/mining-pool.md.\n",
+        "built-in mining pool.\n"
+        "unpaid_weight is the weight of the shares of the worker's address "
+        "that the pool has not paid, as a decimal string. Once the pool "
+        "has built a job, "
+        "paid_next_block says whether a block found now would pay that "
+        "address and expected_payment_sats how much, on the terms of the "
+        "last job. See doc/mining-pool.md.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Optional::NO,
              "The worker identifier (native address, symbolic label, or sub:<user>)"},
@@ -2716,6 +2707,9 @@ static RPCHelpMan getpoolworker() {
             const JSONRPCRequest &request) -> UniValue {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             auto pool = EnsureMiningPool(node);
+            if (node.chainman) {
+                pool->SyncUnpaid(*node.chainman);
+            }
             return pool->GetWorkerStatsJSON(request.params[0].get_str());
         },
     };
