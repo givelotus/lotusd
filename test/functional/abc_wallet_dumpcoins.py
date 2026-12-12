@@ -5,10 +5,8 @@
 Test the dumpcoins RPCs call.
 """
 
-from decimal import Decimal
-
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coinbase_value
 
 
 class DumpCoinsTest(BitcoinTestFramework):
@@ -26,29 +24,33 @@ class DumpCoinsTest(BitcoinTestFramework):
         address1 = node.getnewaddress()
 
         coinbases = []
+        # What each coinbase pays, as no two blocks pay the same.
+        rewards = []
 
         def generate_and_get_txid(address, expected_coins):
             blockhash = self.generatetoaddress(node, 1, address, sync_fun=self.no_op)[0]
-            assert_equal(node.dumpcoins(), expected_coins)
 
-            # Get the coinbase txid
+            # Get the coinbase txid and value
             coinbases.append(node.getblock(blockhash)["tx"][0])
+            rewards.append(coinbase_value(node, blockhash))
 
-        generate_and_get_txid(address0, {})
+            assert_equal(node.dumpcoins(), expected_coins())
+
+        generate_and_get_txid(address0, lambda: {})
 
         for _ in range(99):
-            generate_and_get_txid(address1, {})
+            generate_and_get_txid(address1, lambda: {})
 
         # Coinbases reach maturity and start to show up.
         generate_and_get_txid(
             address1,
-            {
+            lambda: {
                 address0: [
                     {
                         "txid": coinbases[0],
                         "vout": 0,
                         "depth": 101,
-                        "value": Decimal("50000000.00"),
+                        "value": rewards[0],
                     }
                 ],
             },
@@ -57,13 +59,13 @@ class DumpCoinsTest(BitcoinTestFramework):
         # And now on address1
         generate_and_get_txid(
             address1,
-            {
+            lambda: {
                 address0: [
                     {
                         "txid": coinbases[0],
                         "vout": 0,
                         "depth": 102,
-                        "value": Decimal("50000000.00"),
+                        "value": rewards[0],
                     }
                 ],
                 address1: [
@@ -71,7 +73,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[1],
                         "vout": 0,
                         "depth": 101,
-                        "value": Decimal("50000000.00"),
+                        "value": rewards[1],
                     }
                 ],
             },

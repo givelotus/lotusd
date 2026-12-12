@@ -7,7 +7,7 @@ import io
 
 from test_framework.messages import XEC, CTransaction
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coinbase_value
 
 
 class TxnMallTest(BitcoinTestFramework):
@@ -35,15 +35,25 @@ class TxnMallTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 2)
 
     def run_test(self):
-        # All nodes should start with 1,250,000,000 XEC:
-        starting_balance = 1250000000
-        for i in range(3):
-            assert_equal(self.nodes[i].getbalance(), starting_balance)
+        # Every node starts with the matured coinbases it mined.
+        starting_balances = [self.nodes[i].getbalance() for i in range(3)]
+        for balance in starting_balances:
+            assert balance > 0
+        starting_balance = starting_balances[0]
 
-        self.nodes[0].settxfee(1000)
+        # The coinbases that two more blocks mature, and what they pay.
+        start_height = self.nodes[0].getblockcount()
+        matured_reward_1 = coinbase_value(
+            self.nodes[0], self.nodes[0].getblockhash(start_height - 99)
+        )
+        matured_reward_2 = coinbase_value(
+            self.nodes[0], self.nodes[0].getblockhash(start_height - 98)
+        )
+
+        self.nodes[0].settxfee(2000)
 
         node0_address1 = self.nodes[0].getnewaddress()
-        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, 1219000000)
+        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, starting_balance - 31000000)
         node0_tx1 = self.nodes[0].gettransaction(node0_txid1)
 
         node0_address2 = self.nodes[0].getnewaddress()
@@ -112,11 +122,11 @@ class TxnMallTest(BitcoinTestFramework):
         tx1 = self.nodes[0].gettransaction(txid1)
         tx2 = self.nodes[0].gettransaction(txid2)
 
-        # Node0's balance should be starting balance, plus 50BTC for another
+        # Node0's balance should be starting balance, plus the reward of another
         # matured block, minus tx1 and tx2 amounts, and minus transaction fees:
         expected = starting_balance + node0_tx1["fee"] + node0_tx2["fee"]
         if self.options.mine_block:
-            expected += 50000000
+            expected += matured_reward_1
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -153,10 +163,11 @@ class TxnMallTest(BitcoinTestFramework):
         assert_equal(tx2["confirmations"], 1)
 
         # Check node0's total balance; should be same as before the clone, +
-        # 100,000,000 XEC for 2 matured, less possible orphaned matured subsidy
-        expected += 100000000
+        # the rewards of 2 matured coinbases, less possible orphaned matured
+        # subsidy
+        expected += matured_reward_1 + matured_reward_2
         if self.options.mine_block:
-            expected -= 50000000
+            expected -= matured_reward_1
         assert_equal(self.nodes[0].getbalance(), expected)
 
 

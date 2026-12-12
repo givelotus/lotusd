@@ -13,7 +13,11 @@ from collections import defaultdict
 
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+    coinbase_value,
+)
 from test_framework.wallet_util import test_address
 
 
@@ -32,35 +36,40 @@ class WalletLabelsTest(BitcoinTestFramework):
         assert_equal(len(node.listunspent()), 0)
 
         # Note each time we call generate, all generated coins go into
-        # the same address, so we call twice to get two addresses w/50 each
-        self.generatetoaddress(
+        # the same address, so we call twice to get two addresses, each with
+        # one matured coinbase
+        [first_block] = self.generatetoaddress(
             node, nblocks=1, address=node.getnewaddress(label="coinbase")
         )
-        self.generatetoaddress(
+        second_blocks = self.generatetoaddress(
             node,
             nblocks=COINBASE_MATURITY + 1,
             address=node.getnewaddress(label="coinbase"),
         )
-        assert_equal(node.getbalance(), 100000000)
+        first_reward = coinbase_value(node, first_block)
+        second_reward = coinbase_value(node, second_blocks[0])
+        assert_equal(node.getbalance(), first_reward + second_reward)
 
         # there should be 2 address groups
-        # each with 1 address with a balance of 50 Bitcoins
+        # each with 1 address with the balance of its matured coinbase
         address_groups = node.listaddressgroupings()
         assert_equal(len(address_groups), 2)
         # the addresses aren't linked now, but will be after we send to the
         # common address
         linked_addresses = set()
+        group_balances = []
         for address_group in address_groups:
             assert_equal(len(address_group), 1)
             assert_equal(len(address_group[0]), 3)
-            assert_equal(address_group[0][1], 50000000)
+            group_balances.append(address_group[0][1])
             assert_equal(address_group[0][2], "coinbase")
             linked_addresses.add(address_group[0][0])
+        assert_equal(sorted(group_balances), sorted([first_reward, second_reward]))
 
-        # send 50 from each address to a third address not in this wallet
+        # send all of each address to a third address not in this wallet
         common_address = "msf4WtN1YQKXvNtvdFYt9JBnUD2FB41kjr"
         node.sendmany(
-            amounts={common_address: 100000000},
+            amounts={common_address: first_reward + second_reward},
             subtractfeefrom=[common_address],
             minconf=1,
         )
