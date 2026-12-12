@@ -7,6 +7,7 @@
 #define BITCOIN_PRIMITIVES_BLOCK_H
 
 #include <array>
+#include <consensus/consensus.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
@@ -210,7 +211,13 @@ struct BlockTransactionsFormatter {
         vtx.reserve(std::min<uint32_t>(count, 1 << 16));
         std::vector<uint8_t> frame;
         for (uint32_t i = 0; i < count; ++i) {
-            const uint64_t len = ReadCompactSize(s);
+            // The frame length is held to the transaction size rule itself,
+            // not to the general bound on decoded lengths.
+            const uint64_t len = ReadCompactSize(s, /*range_check=*/false);
+            if (len > MAX_TX_SIZE) {
+                throw std::ios_base::failure(
+                    "block transaction larger than MAX_TX_SIZE");
+            }
             if constexpr (ContiguousReadStream<Stream>) {
                 if (len > s.size()) {
                     throw std::ios_base::failure("block transaction frame");

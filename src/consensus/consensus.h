@@ -12,11 +12,19 @@
 /** 1MB */
 static const uint64_t ONE_MEGABYTE = 1000000;
 /**
- * The inherited 1 MB transaction size. Not a consensus rule: it only sizes
- * buffers and sanity bounds. A transaction is bounded by the block that holds
- * it and by its input, output and witness caps.
+ * The largest serialized transaction, in bytes: 33,554,432 (2^25). Consensus.
+ * A larger transaction is invalid ("bad-txns-oversize"), and a block that
+ * frames one cannot be decoded, so it is invalid on every node.
+ *
+ * The value is the one the block reader enforced before the rule had a name
+ * (the general bound on a decoded length, MAX_SIZE). The rule is this
+ * constant, not that bound: the block reader reads the frame length without
+ * the general bound and compares it with this. The input, output and witness
+ * caps alone would allow a version 7 transaction of about 81 MB; a peer
+ * message carries at most 2 MiB, so a transaction above that only ever
+ * arrives inside a block.
  */
-static const uint64_t MAX_TX_SIZE = ONE_MEGABYTE;
+static constexpr uint64_t MAX_TX_SIZE{33'554'432};
 /** The minimum allowed size for a transaction, in bytes */
 static const uint64_t MIN_TX_SIZE = 100;
 /** The maximum allowed size for a block, before the UAHF */
