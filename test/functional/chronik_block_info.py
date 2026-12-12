@@ -11,11 +11,13 @@ from test_framework.address import (
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.blocktools import create_block, create_coinbase
+from test_framework.currency import RpcCurrency
+from test_framework.fees import tx_relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikBlockInfoTest(BitcoinTestFramework):
@@ -33,7 +35,9 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
 
         peer = node.add_p2p_connection(P2PDataStore())
 
-        cointx, coinvalue = self.mine_mature_coin(node)
+        cointx, _ = self.mine_mature_coin(node)
+        coinvalue = coin_atoms(node, cointx)
+        currency = RpcCurrency.from_node(node)
         prev_hash = node.getbestblockhash()
 
         tx = CTransaction()
@@ -41,15 +45,23 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
             CTxIn(outpoint=COutPoint(int(cointx, 16), 0), scriptSig=SCRIPTSIG_OP_TRUE)
         ]
         tx.vout = [
-            CTxOut(coinvalue - 10000, P2SH_OP_TRUE),
+            CTxOut(coinvalue, P2SH_OP_TRUE),
             CTxOut(1000, CScript([OP_RETURN, b"test"])),
         ]
+        fee = tx_relay_fee(node, tx)
+        tx.vout[0].nValue = coinvalue - fee - 1000
 
         txid = node.sendrawtransaction(tx.serialize().hex())
 
         tip_hash = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[-1]
 
         from test_framework.chronik.client import pb
+
+        # The coinbase claims the block's subsidy and half of its fees
+        tip_coinbase = sum(
+            currency.to_atoms(out["value"])
+            for out in node.getblock(tip_hash, 2)["tx"][0]["vout"]
+        )
 
         assert_equal(
             chronik.block(tip_hash).ok(),
@@ -65,8 +77,8 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
                     num_inputs=2,
                     num_outputs=3,
                     sum_input_sats=str(coinvalue),
-                    sum_coinbase_output_sats=str(coinvalue + 9000),
-                    sum_normal_output_sats=str(coinvalue - 9000),
+                    sum_coinbase_output_sats=str(tip_coinbase),
+                    sum_normal_output_sats=str(coinvalue - fee),
                     sum_burned_sats="1000",
                 ),
             ),
@@ -82,8 +94,10 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
         tx2.vout = [
             CTxOut(3000, CScript([OP_RETURN, b"test"])),
             CTxOut(5000, CScript([OP_RETURN, b"test"])),
-            CTxOut(coinvalue - 20000, P2SH_OP_TRUE),
+            CTxOut(0, P2SH_OP_TRUE),
         ]
+        fee2 = tx_relay_fee(node, tx2)
+        tx2.vout[2].nValue = tx.vout[0].nValue - 8000 - fee2
 
         block = create_block(
             int(prev_hash, 16),
@@ -108,9 +122,13 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
                     num_txs=3,
                     num_inputs=3,
                     num_outputs=7,
-                    sum_input_sats=str(coinvalue * 2 - 10000),
-                    sum_coinbase_output_sats=str(coinvalue),
-                    sum_normal_output_sats=str(coinvalue * 2 - 21000),
+                    sum_input_sats=str(coinvalue + tx.vout[0].nValue),
+                    sum_coinbase_output_sats=str(
+                        sum(out.nValue for out in block.vtx[0].vout)
+                    ),
+                    sum_normal_output_sats=str(
+                        coinvalue - fee + tx.vout[0].nValue - fee2
+                    ),
                     sum_burned_sats="9000",
                 ),
             ),
