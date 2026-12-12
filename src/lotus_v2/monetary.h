@@ -3,8 +3,9 @@
 #ifndef LOTUS_V2_MONETARY_H
 #define LOTUS_V2_MONETARY_H
 
-#include "ordinary_validation.h"
+#include "sparse_state.h"
 #include "unit.h"
+#include "vm.h"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
@@ -298,15 +299,6 @@ MonetaryInteger BlockEffectiveCost(
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
                                   uint64_t ema, const MonetaryProfile &profile);
 
-// This adapter derives output counts and explicit burn values from the native
-// transaction. effects must come from a successful CheckOrdinaryCandidate;
-// this function does not repeat authorization or UTXO resolution. On a
-// profile that uses the subsidy index the only fee floor of a transaction in
-// a block is its token burn; the byte fee is relay policy there.
-MonetaryOrdinaryTx AccountValidatedOrdinary(
-    const Transaction &tx, const OrdinaryCandidateEffects &effects,
-    const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes = nullptr);
 
 // Costs and frame byte counts are supplied by an independent block verifier.
 // account_block_cost drives EMA. On a profile that uses the subsidy index (the
