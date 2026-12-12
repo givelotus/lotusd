@@ -8,36 +8,33 @@
 #define BITCOIN_WALLET_FEES_H
 
 #include <consensus/amount.h>
+#include <util/result.h>
 #include <feerate.h>
 
 class CCoinControl;
-class CTxMemPool;
+class CTransaction;
 class CWallet;
 
 /**
- * Return the minimum required absolute fee for this size
- * based on the required fee rate
+ * What the wallet pays for a transaction it builds.
+ *
+ * `tx` is the transaction as it will be sent, signed or signed with
+ * placeholders of full size. The fee is what the node asks before it relays
+ * that transaction (interfaces::Chain::relayFeeToPay), which mempool
+ * admission accepts. A user may choose to pay more, as a rate per kilobyte
+ * (-paytxfee, settxfee, or a fee rate given with the request); the wallet
+ * never pays less than the node asks. An error when the node cannot price
+ * the transaction.
  */
-Amount GetRequiredFee(const CWallet &wallet, unsigned int nTxBytes);
+util::Result<Amount> GetWalletFee(const CWallet &wallet, const CTransaction &tx,
+                                  const CCoinControl &coin_control);
 
 /**
- * Estimate the minimum fee considering user set parameters
- * and the required fee
+ * A rate per kilobyte for comparing coins during selection: the node's price
+ * of 1,000 bytes, or the user's rate if it is higher. It prices no
+ * transaction.
  */
-Amount GetMinimumFee(const CWallet &wallet, unsigned int nTxBytes,
-                     const CCoinControl &coin_control);
-
-/**
- * Return the minimum required feerate taking into account the
- * minimum relay feerate and user set minimum transaction feerate
- */
-CFeeRate GetRequiredFeeRate(const CWallet &wallet);
-
-/**
- * Estimate the minimum fee rate considering user set parameters
- * and the required fee
- */
-CFeeRate GetMinimumFeeRate(const CWallet &wallet,
-                           const CCoinControl &coin_control);
+CFeeRate GetCoinSelectionFeeRate(const CWallet &wallet,
+                                 const CCoinControl &coin_control);
 
 #endif // BITCOIN_WALLET_FEES_H
