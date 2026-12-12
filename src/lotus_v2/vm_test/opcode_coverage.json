@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "4f27514148063f37813fd866eeb6d2d0824fedbfc9af27c4d88c70a34092b054",
+  "spec_sha256": "2312264073aa234ddf9ac09da2fe38b3e6a57381580f216200615d3f674d2c86",
   "entries": [
     {
       "byte": "00",
@@ -1067,6 +1067,12 @@
     {
       "byte": "c3",
       "name": "STATEHASH",
+      "group": "cryptography",
+      "status": "implemented"
+    },
+    {
+      "byte": "c4",
+      "name": "CHECKMULTISIG",
       "group": "cryptography",
       "status": "implemented"
     },
