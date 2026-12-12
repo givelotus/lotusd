@@ -21,6 +21,13 @@ from test_framework.util import assert_equal, assert_greater_than
 WORKERS = 230
 MAX_COINBASE_BYTES = 10_000
 MAX_TX_OUTPUTS = 256
+POW_LIMIT = (1 << 255) - 1
+
+
+def share_weight(job):
+    """The weight the pool gives a share of the job: the difficulty of the
+    worker's share target, in units of 1/65536."""
+    return min(max(1, POW_LIMIT // max(1, int(job["share_target"], 16) >> 16)), 1 << 48)
 
 
 def find_nonce(job, want_block):
@@ -47,11 +54,9 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         ]
 
     def let_time_pass(self):
-        """Move the nodes' clocks a minute on. The pool raises a worker's
-        share difficulty, and so the weight of its next share, when its
-        shares come faster than the pool's target spacing. With a minute
-        between a worker's shares every share keeps the starting weight,
-        whatever the speed of the machine running the test."""
+        """Move the nodes' clocks a minute on, so that the pool does not
+        take the workers' shares for fast ones and raise their difficulty
+        at a rate that depends on the machine running the test."""
         self.mocktime += 60
         for node in self.nodes:
             node.setmocktime(self.mocktime)
@@ -66,7 +71,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
                 job["job_id"], worker, find_nonce(job, want_block=False)
             )
             assert result["accepted"] and not result["block_found"], result
-            self.submitted[worker] += self.share_weight
+            self.submitted[worker] += share_weight(job)
 
     def unpaid(self):
         """The unpaid weight of each worker, having checked the pool's
@@ -115,7 +120,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
             job["job_id"], worker, find_nonce(job, want_block=True)
         )
         assert result["accepted"] and result["block_found"], result
-        self.submitted[worker] += self.share_weight
+        self.submitted[worker] += share_weight(job)
         if sync:
             self.sync_blocks()
             assert_equal(self.nodes[1].getbestblockhash(), result["block_hash"])
@@ -126,7 +131,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
 
         # The work the block took: of those it paid and of nobody else, and
         # each was paid by the weight of its work taken.
-        before[worker] += self.share_weight
+        before[worker] += share_weight(job)
         after = self.unpaid()
         taken = {w: before[w] - after[w] for w in self.workers}
         assert all(t >= 0 for t in taken.values())
@@ -141,7 +146,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
             ), (amount, exact)
             self.taken[w] += taken[w]
             self.paid[w] += amount
-        return result["block_hash"], paid
+        return result["block_hash"], paid, share_weight(job)
 
     def run_test(self):
         node, peer = self.nodes
@@ -165,28 +170,21 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         assert_equal(node.getpoolinfo()["unpaid_recipients"], 0)
 
         self.log.info("Shares are kept unpaid")
-        # With a minute between a worker's shares every share has the
-        # starting weight.
-        self.share_weight = 0
-        self.submit_shares(self.workers[:1])
-        self.share_weight = node.getpoolworker(self.workers[0])["unpaid_weight"]
-        assert_greater_than(self.share_weight, 0)
-        self.submitted[self.workers[0]] = self.share_weight
-        self.submit_shares(self.workers[1:])
-        assert_equal(set(self.unpaid().values()), {self.share_weight})
+        self.submit_shares(self.workers)
+        assert_equal(self.unpaid(), self.submitted)
+        total = sum(self.submitted.values())
 
         self.log.info("A block pays as many recipients as fit and takes their work")
-        _, paid = self.pool_block(self.workers[0])
+        _, paid, _ = self.pool_block(self.workers[0])
         outputs = len(paid)
         assert_greater_than(WORKERS, outputs)
         assert_greater_than(outputs, 200)
         assert_equal(node.getpoolinfo()["payout_round"], 1)
         # It paid for an eighth of the unpaid work.
-        total = WORKERS * self.share_weight
         assert total // 8 - outputs <= sum(self.taken.values()) <= total // 8 + 1
         # The workers it had no room for are paid by the next.
         late = set(self.workers) - set(paid)
-        _, paid = self.pool_block(self.workers[1])
+        _, paid, _ = self.pool_block(self.workers[1])
         assert late <= set(paid)
 
         self.log.info("The unpaid shares outlive a restart")
@@ -197,17 +195,17 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         self.connect_nodes(0, 1)
         assert_equal(self.unpaid(), before)
         assert_equal(node.getpoolinfo()["payout_round"], info["payout_round"])
-        _, paid = self.pool_block(self.workers[2])
+        _, paid, _ = self.pool_block(self.workers[2])
         assert_greater_than(len(paid), 1)
 
         self.log.info("A pool block reorganised out gives its shares back")
         self.disconnect_nodes(0, 1)
         totals = dict(self.taken), dict(self.paid)
         before = self.unpaid()
-        orphan, _ = self.pool_block(self.workers[3], sync=False)
+        orphan, _, weight = self.pool_block(self.workers[3], sync=False)
         with_orphan = self.unpaid()
         # The share that found the block is unpaid work either way.
-        before[self.workers[3]] += self.share_weight
+        before[self.workers[3]] += weight
         assert before != with_orphan
         longer = peer.rpc.generatetoaddress(2, self.operator[0], 1_000_000, 7)
         self.connect_nodes(0, 1)
