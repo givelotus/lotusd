@@ -2868,7 +2868,7 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
             m_frozen_keys.insert(key);
             m_hold_evictable.erase(key);
             for (const CTxIn &in : tx->vin) {
-                m_frozen_spends.emplace(in.prevout, key);
+                if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, key);
             }
         }
     }
@@ -3168,7 +3168,7 @@ void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
         m_frozen_keys.insert(frozen_key);
         m_hold_evictable.erase(frozen_key);
         for (const CTxIn &in : tx->vin) {
-            m_frozen_spends.emplace(in.prevout, frozen_key);
+            if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, frozen_key);
         }
         if (entry.held) m_frozen_outside_mempool = true;
     }
@@ -3471,6 +3471,7 @@ bool SnowstormHost::SpendsFrozenInput(const CTransaction &tx) const {
 bool SnowstormHost::SpendsFrozenInputLocked(const CTransaction &tx) const {
     const auto key{SnowstormHolding::KeyOf(tx)};
     for (const CTxIn &in : tx.vin) {
+        if (in.nFlags == 3) continue;
         auto frozen{m_frozen_spends.find(in.prevout)};
         if (frozen != m_frozen_spends.end() && !(frozen->second == key)) return true;
     }
@@ -3482,6 +3483,7 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
     std::vector<COutPoint> shared;
     const auto self{SnowstormHolding::KeyOf(tx)};
     for (const CTxIn &in : tx.vin) {
+        if (in.nFlags == 3) continue;
         if (m_holding->SpentByOther(in.prevout, self)) shared.push_back(in.prevout);
     }
     return shared;
@@ -3770,6 +3772,7 @@ std::set<TxId> SnowstormHost::PoolConflictsOf(const CTransaction &tx) const {
     const auto self{SnowstormHolding::KeyOf(tx)};
     std::set<TxId> conflicts;
     for (const CTxIn &in : tx.vin) {
+        if (in.nFlags == 3) continue;
         if (const auto spenders{m_holding->SpendersOf(in.prevout)}) {
             for (const auto &spender : *spenders) {
                 if (!(spender.key == self)) conflicts.insert(spender.key.txid);
@@ -4256,6 +4259,7 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
                 for (const CTransactionRef &winner : job.winners) {
                     if (!m_holding->Find(SnowstormHolding::KeyOf(*winner))) continue;
                     for (const CTxIn &in : winner->vin) {
+                        if (in.nFlags == 3) continue;
                         if (const auto spender{m_holding->MempoolSpenderOf(in.prevout)}) {
                             push(*spender);
                         }
@@ -4399,7 +4403,8 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         const bool resolves{std::all_of(winner->vin.begin(), winner->vin.end(),
                                         [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(
                                             m_mempool.cs, cs_main) {
-                                            return m_holding->Variants(in.prevout.GetTxId()) ||
+                                            return in.nFlags == 3 ||
+                                                   m_holding->Variants(in.prevout.GetTxId()) ||
                                                    chain_coins.HaveCoin(in.prevout);
                                         })};
         if (!resolves) {
@@ -4460,6 +4465,7 @@ bool SnowstormHost::RunMoveRoomStep(JobMoveRoom &job) {
         auto [record, fresh]{m_room_records.try_emplace(job.named)};
         if (fresh) {
             for (const CTxIn &in : (**entry)->GetTx().vin) {
+                if (in.nFlags == 3) continue;
                 record->second.spent.push_back(in.prevout);
                 m_room_by_outpoint.emplace(in.prevout, job.named);
             }
@@ -4570,6 +4576,7 @@ void SnowstormHost::ReturnRoomOfLosersTo(const CTransaction &winner) {
     const auto self{SnowstormHolding::KeyOf(winner)};
     std::vector<SnowstormHolding::Key> losers;
     for (const CTxIn &in : winner.vin) {
+        if (in.nFlags == 3) continue;
         auto [first, last]{m_room_by_outpoint.equal_range(in.prevout)};
         for (auto it{first}; it != last; ++it) {
             if (!(it->second == self)) losers.push_back(it->second);
