@@ -63,7 +63,11 @@ class ChronikRawTxTest(BitcoinTestFramework):
 
         cointx, coinvalue = self.mine_mature_coin(node)
 
-        send_values = [coinvalue - 10000, 1000, 2000, 3000]
+        # The three small outputs fund later transactions that pay them, whole
+        # or in part, as their fee, so each is many times the relay fee of a
+        # small transaction (some thousands of atoms at the quiet regtest
+        # rate, far below 100,000). This transaction pays 400,000 itself.
+        send_values = [coinvalue - 1000000, 100000, 200000, 300000]
         send_redeem_scripts = [bytes([i + 0x52]) for i in range(len(send_values))]
         send_scripts = [
             CScript([OP_HASH160, hash160(redeem_script), OP_EQUAL])
