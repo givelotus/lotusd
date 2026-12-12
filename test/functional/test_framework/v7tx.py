@@ -205,7 +205,7 @@ def signing_message(
     )
     preimage = bytes(chain_id) + bytes([mode])
     if mode == 0:
-        txid, _ = lotus_v2_compute_tx_identities(tx)
+        txid, _ = lotus_v2_compute_tx_identities(tx, chain_id)
         coin_leaves = [
             lotus_v2_tagged_hash(
                 "Lotus/coinentry", ser_compact_size(len(c.wire())) + c.wire()

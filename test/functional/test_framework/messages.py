@@ -945,7 +945,11 @@ def _lotus_v2_encode_output(out_tuple: tuple) -> bytes:
     return bytes(r)
 
 
-def lotus_v2_compute_tx_identities(tx) -> tuple:
+def lotus_v2_compute_tx_identities(tx, chain_id=None) -> tuple:
+    # The ids commit to the chain id: regtest's unless the caller names one.
+    if chain_id is None:
+        chain_id = V2_REGTEST_CHAIN_ID
+    chain_id = bytes(chain_id)
     # A legacy (version 1 or 2) transaction is named by the SHA256d of its
     # serialization, both TxId and TxHash, as in eCash.
     if (tx.nVersion & 0xFFFFFFFF) != 7:
@@ -1163,12 +1167,12 @@ def lotus_v2_compute_tx_identities(tx) -> tuple:
         )
         txid_b = bytearray(
             lotus_v2_tagged_hash(
-                "Lotus/txid", b"\x00" * 32 + hdr_core + in_root + out_root
+                "Lotus/txid", chain_id + hdr_core + in_root + out_root
             )
         )
         txhash_b = bytearray(
             lotus_v2_tagged_hash(
-                "Lotus/txhash", b"\x00" * 32 + hdr_core + full_in_root + out_root
+                "Lotus/txhash", chain_id + hdr_core + full_in_root + out_root
             )
         )
         return (bytes(txid_b), bytes(txhash_b))
@@ -1177,7 +1181,7 @@ def lotus_v2_compute_tx_identities(tx) -> tuple:
     # does not decode), so this name exists only on the Python side, for tests
     # that build one to send.
     fallback = lotus_v2_tagged_hash(
-        "Lotus/txid/nonstructural", b"\x00" * 32 + tx.serialize()
+        "Lotus/txid/nonstructural", chain_id + tx.serialize()
     )
     return (fallback, fallback)
 
@@ -3399,7 +3403,7 @@ class TestFrameworkMessages(unittest.TestCase):
         self.assertEqual(len(batch.serialize()), 168)
         self.assertEqual(
             f"{batch.batch_id():064x}",
-            "cf456a4b7889237c3adace3e092fa4186c2c8c00642735c13eb8d80c7d977d46",
+            "3c830c264b8d88c36a1951c7090a62a04f8fd9fbaaf1afa6491a13e42a9cccd3",
         )
         restored = msg_avabatch()
         restored.deserialize(BytesIO(batch.serialize()))
