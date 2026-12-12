@@ -201,11 +201,11 @@ struct V2IndexedFeeRate {
     //! built on that tip: its dust limit in atoms (V2DustLimitAfter) and
     //! its rent rate (V2RentRateAfter). They are published with the rate
     //! and are read from the same tip. The dust limit is the unit of that
-    //! block's token burn, and what each coin a transaction spends takes
+    //! block's token burn, and what each coin a transaction removes takes
     //! off the fee wallets are told to pay.
     uint64_t dust_limit_atoms{0};
     lotus::v2::RentRate rent{};
-    //! What each coin spent takes off the fee this node accepts: the
+    //! What each coin removed takes off the fee this node accepts: the
     //! highest dust limit of the same blocks as the rates.
     uint64_t accepted_dust_limit_atoms{0};
 };
@@ -216,7 +216,7 @@ struct V2IndexedFeeRate {
  * publishes the highest of the window and admits, relays, reloads and takes
  * back after a reorganisation at the lowest, so a fee computed from a
  * published rate is accepted for the next V2_INDEXED_FEE_WINDOW - 1 blocks.
- * The discount for coins spent is selected the same way round: the node
+ * The discount for coins removed is selected the same way round: the node
  * publishes the tip's dust limit and accepts the highest of the window. The
  * token burn is a block rule at the tip's dust limit, so the node asks and
  * publishes exactly that.
@@ -228,13 +228,14 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
  * fees follow the subsidy index:
- *   token burn + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent)
+ *   token burn + max(floor, ceil(C_tx * rate / 1000)
+ *                               - dust_limit * coins_removed)
  * with rate and dust_limit the accepted ones of GetV2IndexedFeeRate(tip),
- * C_tx the transaction's cost, coins_spent the number of its inputs that
- * spend a coin and the token burn that of the next block (TokenOutputBurn
- * at the tip's dust limit); see lotus::v2::IndexedRelayFee. Apart from the
- * token burn it is relay policy only: a block may hold a transaction that
- * pays less.
+ * C_tx the transaction's cost, coins_removed as CoinsRemoved counts them,
+ * the token burn that of the next block (TokenOutputBurn at the tip's dust
+ * limit) and floor a quarter of the undiscounted cost fee (see
+ * lotus::v2::IndexedRelayFee). Apart from the token burn it is relay policy
+ * only: a block may hold a transaction that pays less.
  * This is the only fee rule a node applies on such a profile.
  * The fee is read from the transaction alone, so it is known before any coin
  * the transaction spends is looked up. nullopt on a profile with fixed
@@ -255,7 +256,7 @@ bool V2BlockScriptCostWithinBudget(const CBlock &block,
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        size_t coins_spent,
+                                        size_t coins_removed,
                                         const CBlockIndex *tip);
 /**
  * Fee a wallet pays for a transaction of this cost: the same formula at the
@@ -263,7 +264,7 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
  */
 std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        size_t coins_spent,
+                                        size_t coins_removed,
                                         const CBlockIndex *tip);
 class CBlockUndo;
 struct V2IssuanceResult {
