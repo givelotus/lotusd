@@ -8,6 +8,7 @@
 #include <cashaddrenc.h>
 #include <chainparams.h>
 #include <config.h>
+#include <lotus_v2/commitment.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
 
@@ -195,6 +196,13 @@ NativeDestination NativeKeyHashDestination(const CPubKey &pubkey) {
     NativeDestination dest;
     dest.type = 1;
     std::copy(hash.begin(), hash.end(), dest.payload.begin());
+    return dest;
+}
+
+NativeDestination NativeScriptDestination(std::span<const uint8_t> script) {
+    const auto root = lotus::v2::BranchLeaf(script);
+    NativeDestination dest;
+    std::copy(root.begin(), root.end(), dest.payload.begin());
     return dest;
 }
 
