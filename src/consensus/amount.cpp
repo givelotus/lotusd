@@ -10,6 +10,7 @@
 
 #include <tinyformat.h>
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 
@@ -78,4 +79,41 @@ std::optional<Amount> Amount::CheckedAdd(const Amount &other) const noexcept {
 
 void Amount::SaturatingAdd(const Amount &other) noexcept {
     amount = ::SaturatingAdd(this->amount, other.amount);
+}
+
+std::string AmountTotal::ToDecimalString() const {
+    const auto &currency = Currency::get();
+    const bool negative{m_atoms < 0};
+    // The magnitude fits: a total is far from the ends of 128 bits.
+    unsigned __int128 magnitude{negative ? -static_cast<unsigned __int128>(
+                                               m_atoms)
+                                         : static_cast<unsigned __int128>(
+                                               m_atoms)};
+    magnitude /= static_cast<uint64_t>(currency.subunit / SATOSHI);
+    // Digits, least significant first: the fraction, the point, the whole
+    // part (at least one digit of each, as an amount is printed).
+    std::string out;
+    const int decimals{std::max<int>(currency.decimals, 1)};
+    for (int i = 0; i < decimals; ++i) {
+        if (i < currency.decimals) {
+            out.push_back(static_cast<char>('0' + int(magnitude % 10)));
+            magnitude /= 10;
+        } else {
+            out.push_back('0');
+        }
+    }
+    out.push_back('.');
+    do {
+        out.push_back(static_cast<char>('0' + int(magnitude % 10)));
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (negative) {
+        out.push_back('-');
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+AmountTotal::operator UniValue() const {
+    return UniValue(ToDecimalString());
 }

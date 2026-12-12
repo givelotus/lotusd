@@ -70,14 +70,18 @@ message BlockInfo {
     uint64 num_inputs = 8;
     // Total number of tx output in block (including coinbase)
     uint64 num_outputs = 9;
+    // The four sums below are decimal integers in strings: a block can move
+    // more atoms than a 64-bit field holds (one output may carry 2^62).
     // Total number of satoshis spent by tx inputs
-    int64 sum_input_sats = 10;
+    string sum_input_sats = 15;
     // Block reward for this block
-    int64 sum_coinbase_output_sats = 11;
+    string sum_coinbase_output_sats = 16;
     // Total number of satoshis in non-coinbase tx outputs
-    int64 sum_normal_output_sats = 12;
+    string sum_normal_output_sats = 17;
     // Total number of satoshis burned using OP_RETURN
-    int64 sum_burned_sats = 13;
+    string sum_burned_sats = 18;
+    // The same sums as 64-bit integers, before they were strings.
+    reserved 10 to 13;
 }
 
 // Details about a transaction

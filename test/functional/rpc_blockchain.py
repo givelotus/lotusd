@@ -292,7 +292,7 @@ class BlockchainTest(BitcoinTestFramework):
         node = self.nodes[0]
         res = node.gettxoutsetinfo()
 
-        assert_equal(res["total_amount"], Decimal("8725000000.00"))
+        assert_equal(res["total_amount"], "8725000000.00")
         assert_equal(res["transactions"], HEIGHT)
         assert_equal(res["height"], HEIGHT)
         assert_equal(res["txouts"], HEIGHT)
@@ -312,7 +312,7 @@ class BlockchainTest(BitcoinTestFramework):
 
         res2 = node.gettxoutsetinfo()
         assert_equal(res2["transactions"], 0)
-        assert_equal(res2["total_amount"], Decimal("0"))
+        assert_equal(res2["total_amount"], "0.00")
         assert_equal(res2["height"], 0)
         assert_equal(res2["txouts"], 0)
         assert_equal(res2["bogosize"], 0)
