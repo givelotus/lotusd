@@ -30,10 +30,10 @@ struct InitialClaimsScope {
 /** Every committed decode of every call, in order, and the node's final items and records. */
 std::string transcript(vt::InitialClaims mode) {
     InitialClaimsScope scope(mode);
-    constexpr std::uint32_t k = 8;
+    constexpr std::uint32_t k = 37;
     std::vector<TxHandle> bodies;
     for (unsigned i = 0; i < 16; ++i) bodies.push_back(make_body(0x40e000 + i));
-    Scripted s(0x40e000, k + 1, 256, bodies, [](Config &config) { config.sample_size = k; });
+    Scripted s(0x40e000, k + 1, 256, bodies, {});
     Driver d(s.host, s.node);
     std::ostringstream out;
     s.host.observe([&](const Observation &o) {
