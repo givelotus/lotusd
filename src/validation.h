@@ -329,7 +329,12 @@ bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
                 const bilingual_str &userMessage = {});
 
-/** Stop the node after a failure of its own UTXO tree store. */
+/**
+ * What a failure of this node's own UTXO tree store means, on whatever
+ * thread it is met: the node stops, with a fatal error that names the store.
+ * Every thread that can read the tree calls this where the failure reaches
+ * its top, instead of answering it as an ordinary error and running on.
+ */
 void StopOnTreeStoreFailure(kernel::Notifications &notifications,
                             const V2StateCacheError &failure);
 
