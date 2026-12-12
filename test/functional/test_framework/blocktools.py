@@ -240,6 +240,55 @@ def create_confirmed_utxos(test_framework, node, count, age=101, **kwargs):
     return utxos
 
 
+def large_block_fillers(node, count, size=950_000):
+    """Yield `count` transactions of about `size` bytes, one for each of the
+    next `count` blocks built on the node's tip.
+
+    A coinbase is limited to 10,000 bytes, so a test that needs large blocks
+    fills them with a transaction instead. The first transaction spends a
+    mature coinbase paid to the node's deterministic key, which every block
+    of `generate` pays; each of the others spends the change of the one
+    before it, so they must be mined in order, one per block. Every one of
+    them pays 2 atoms per byte.
+    """
+    from .address import P2SH_OP_TRUE, SCRIPTSIG_OP_TRUE
+    from .script import OP_NOP
+
+    key = node.get_deterministic_priv_key()
+    paid_to = node.validateaddress(key.address)["scriptPubKey"]
+    padding = CTxOut(0, CScript([OP_RETURN] + [OP_NOP] * size))
+    fee = 2 * (size + 200)
+
+    def filler(outpoint, value, script_sig):
+        tx = CTransaction()
+        tx.vin = [CTxIn(outpoint, script_sig)]
+        tx.vout = [CTxOut(value - fee, P2SH_OP_TRUE), padding]
+        return tx
+
+    # The first unspent mature coinbase that can pay for all of them.
+    tx = None
+    for height in range(1, node.getblockcount() - COINBASE_MATURITY + 1):
+        coinbase = node.getblock(node.getblockhash(height), 2)["tx"][0]
+        for n, out in enumerate(coinbase["vout"]):
+            value = int(out["value"] * XEC)
+            if (
+                out["scriptPubKey"]["hex"] == paid_to
+                and value > count * fee
+                and node.gettxout(coinbase["txid"], n) is not None
+            ):
+                unsigned = filler(COutPoint(int(coinbase["txid"], 16), n), value, b"")
+                signed = node.signrawtransactionwithkey(ToHex(unsigned), [key.key])
+                assert signed["complete"], signed
+                tx = FromHex(CTransaction(), signed["hex"])
+                break
+        if tx is not None:
+            break
+    assert tx is not None, "no mature coinbase of this node can pay for the fillers"
+    for _ in range(count):
+        yield tx
+        tx = filler(COutPoint(tx.txid_int, 0), tx.vout[0].nValue, SCRIPTSIG_OP_TRUE)
+
+
 def mine_big_block(test_framework, node, utxos=None):
     # generate a 66k transaction,
     # and 14 of them is close to the 1MB block limit
