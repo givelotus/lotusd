@@ -105,7 +105,7 @@ struct MinerTestingSetup : public AvalancheTestingSetup {
         BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
             tip->nHeight, frontier));
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-            tip->GetBlockHash(), coins, monetary, frontier));
+            tip->GetBlockHash(), coins, monetary, frontier, tip->nBits));
     }
 
     void AddUnchecked(CTxMemPoolEntryRef entry)
@@ -388,16 +388,22 @@ void MinerTestingSetup::TestBasicMining(
     // Subsidy changing.
     int nHeight = m_node.chainman->ActiveHeight();
     // These made-up blocks have no recorded V2 state, and a block can't be built
-    // on a parent with no history frontier. Install what a real parent would have.
+    // on a parent with no history frontier. Install one of the right size.
+    // The made-up blocks have no time, so their median-time-past falls to
+    // zero; a tree's times never decrease, so every leaf of this made-up
+    // frontier, the real blocks' included, has time zero and no work.
     lotus::v2::HeaderHistoryFrontier fake_frontier{};
-    BOOST_REQUIRE(m_node.chainman->ActiveChainstate()
-                      .m_header_history_tree.GetFrontierAt(nHeight, fake_frontier));
-    {
-        const BlockHash real_tip = m_node.chainman->ActiveTip()->GetBlockHash();
-        lotus::v2::Hash256 real_tip_v2{};
-        std::memcpy(real_tip_v2.data(), real_tip.begin(), 32);
+    const auto extend_fake_frontier = [&](const BlockHash &hash) {
+        lotus::v2::Hash256 hash_v2{};
+        std::memcpy(hash_v2.data(), hash.begin(), 32);
         fake_frontier = lotus::v2::AppendHeaderToFrontier(
-            GetActiveV2ChainId(), fake_frontier, real_tip_v2);
+                            GetActiveV2ChainId(), fake_frontier, hash_v2,
+                            lotus::v2::HistoryWork{}, 0)
+                            .value();
+    };
+    for (int h = 0; h <= nHeight; ++h) {
+        extend_fake_frontier(
+            m_node.chainman->ActiveChain()[h]->GetBlockHash());
     }
     std::shared_ptr<const lotus::v2::SmtNode> fake_parent_utxo;
     lotus::v2::MonetaryState fake_monetary;
@@ -406,13 +412,7 @@ void MinerTestingSetup::TestBasicMining(
     const auto install_fake_tip_state = [&] {
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
             m_node.chainman->ActiveTip()->GetBlockHash(), {}, fake_monetary,
-            fake_frontier));
-    };
-    const auto extend_fake_frontier = [&](const BlockHash &hash) {
-        lotus::v2::Hash256 hash_v2{};
-        std::memcpy(hash_v2.data(), hash.begin(), 32);
-        fake_frontier = lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(),
-                                                          fake_frontier, hash_v2);
+            fake_frontier, m_node.chainman->GetParams().GenesisBlock().nBits));
     };
     // Create an actual 209999-long block chain (without valid blocks).
     while (m_node.chainman->ActiveHeight() < 209999) {
@@ -1264,11 +1264,15 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
     // header must commit that state, just like every RecordV2BlockState caller.
     const BlockHash synthetic_parent =
         tip->pprev ? tip->pprev->GetBlockHash() : BlockHash{};
+    // The parent's median-time-past is part of the history the block commits.
+    const uint64_t synthetic_parent_mtp =
+        tip->pprev ? uint64_t(tip->pprev->GetMedianTimePast()) : 0;
     syntheticTipBlock.hashStateRoot = ComputeV2BlockStateRoot(
-        syntheticTipBlock, synthetic_parent, uint64_t(tip->nHeight), 0, false);
+        syntheticTipBlock, synthetic_parent, uint64_t(tip->nHeight),
+        synthetic_parent_mtp, false);
     BOOST_REQUIRE(!syntheticTipBlock.hashStateRoot.IsNull());
     RecordV2BlockState(syntheticTipBlock, tip->GetBlockHash(), synthetic_parent,
-                       uint64_t(tip->nHeight), 0);
+                       uint64_t(tip->nHeight), synthetic_parent_mtp);
 
     const uint64_t nextHeight = uint64_t(tip->nHeight + 1);
     const uint64_t nextMtp = uint64_t(tip->GetMedianTimePast());

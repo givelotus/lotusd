@@ -1292,7 +1292,7 @@ BOOST_AUTO_TEST_CASE(parallel_smt_batch_import_and_circulating_supply) {
 
     ImportV2BlockStateCoinsAndMonetary(pivot_hash, utxo.Coins(), mon,
                                        lotus::v2::HeaderHistoryFrontier{},
-                                       /*is_tip=*/true);
+                                       /*nBits=*/0x207fffff, /*is_tip=*/true);
 
     std::vector<lotus::v2::Coin> exported_coins;
     MonetaryState exported_mon{};

@@ -334,7 +334,8 @@ V2TemplateBaseState BuildV2TemplateBaseState(
  */
 std::optional<lotus::v2::HeaderHistoryFrontier> GetV2NextBlockHistoryFrontier(
     const BlockHash &hashPrevBlock,
-    uint64_t nHeight);
+    uint64_t nHeight,
+    uint64_t nParentMtp);
 uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
@@ -390,6 +391,7 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
+    uint32_t nBits,
     bool is_tip = true);
 /**
  * The monetary state after `block`, from its parent's state and the linear
@@ -470,6 +472,11 @@ std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
                                             const lotus::v2::RentRate &rent);
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
+/**
+ * The work a block of these bits adds to the header history tree: the same
+ * number chain selection sums (GetBlockProof), as 32 little-endian bytes.
+ */
+lotus::v2::HistoryWork V2HistoryWorkOfBits(uint32_t nBits);
 /**
  * True when the active profile pays by the committed monetary state (tail
  * formula version 2). The development profile keeps the inherited schedule.

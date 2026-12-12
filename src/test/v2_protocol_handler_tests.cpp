@@ -153,7 +153,7 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
     BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
         tip->nHeight, tip_frontier));
     ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary,
-                                       tip_frontier);
+                                       tip_frontier, tip->nBits);
     if (auto *pool = chainman.ActiveChainstate().GetMempool()) {
         LOCK(pool->cs);
         pool->ConnectBlockReset(tip->GetBlockHash(), tip->nHeight + 1,
