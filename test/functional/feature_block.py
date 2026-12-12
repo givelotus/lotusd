@@ -8,16 +8,21 @@ import copy
 import time
 
 from data import invalid_txs
-from test_framework.blocktools import BlockTestMixin, create_coinbase
+from test_framework.blocktools import (
+    BlockTestMixin,
+    create_coinbase,
+    regtest_subsidy,
+)
 from test_framework.cdefs import LEGACY_MAX_BLOCK_SIZE
+from test_framework.fees import tx_quiet_block_fee
 from test_framework.messages import (
-    ser_compact_size,
     COIN,
     CBlock,
     COutPoint,
     CTransaction,
     CTxIn,
     CTxOut,
+    ser_compact_size,
     uint256_from_compact,
     uint256_from_str,
 )
@@ -84,6 +89,57 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
 
         self.generate_coinbase_key()
 
+    def next_block(self, number, *, additional_coinbase_value=0, spend=None, **kwargs):
+        """Like the mixin's next_block, for a node that burns half of every fee.
+
+        A block that spends a coin gives all of it but one atom to fees. The
+        coinbase of such a block may claim its subsidy and half of those fees,
+        rounded down; the mixin credits it with all of them, so the other half
+        is taken off again here. additional_coinbase_value is added to the most
+        the coinbase may claim, so one more makes the block overclaim."""
+        if spend is not None:
+            fee = spend.vout[0].nValue - 1
+            additional_coinbase_value += fee // 2 - fee
+        return super().next_block(
+            number,
+            additional_coinbase_value=additional_coinbase_value,
+            spend=spend,
+            **kwargs,
+        )
+
+    def create_paying_tx(self, spend_tx, script=None):
+        """A transaction spending the first output of spend_tx, which any
+        script may spend, to one output holding all of it but the fee that a
+        transaction in a nearly empty block owes."""
+        tx = self.create_tx(spend_tx, 0, 1, script)
+        tx.vout[0].nValue = spend_tx.vout[0].nValue - tx_quiet_block_fee(tx)
+        return tx
+
+    def create_and_sign_paying_tx(self, spend_tx, script=None):
+        """A signed transaction spending the first output of spend_tx to one
+        output holding all of it but the fee that a transaction in a nearly
+        empty block owes."""
+        tx = self.create_and_sign_transaction(spend_tx, spend_tx.vout[0].nValue, script)
+        return self.create_and_sign_transaction(
+            spend_tx, spend_tx.vout[0].nValue - tx_quiet_block_fee(tx), script
+        )
+
+    def leave_fee_for_large_tx(self, block, spend_tx):
+        """Make the block's one transaction (which spends the coin spend_tx
+        holds) leave its output nearly all of the coin, so that a second
+        transaction that spends it and brings the block to
+        LEGACY_MAX_BLOCK_SIZE can give all of that to fees.
+
+        Every transaction in a block pays the block's fee floor, which rises
+        steeply with the cost of the whole block. The large transaction's fee
+        is the whole coin, far above the floor of a block of that size. The
+        two transactions' total fee is unchanged, so the coinbase still
+        claims no more than it may. The caller updates the block."""
+        tx = block.vtx[1]
+        tx.vout[0].nValue = spend_tx.vout[0].nValue - tx_quiet_block_fee(tx)
+        tx.vin[0].scriptSig = b""
+        self.sign_tx(tx, spend_tx)
+
     def run_test(self):
         node = self.nodes[0]  # convenience reference to the node
 
@@ -93,6 +149,12 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
 
         # Create a new block (BIP34 is active from genesis in Lotus V2)
         b_dup_cb = self.next_block("dup_cb")
+        # Block 61 below repeats this coinbase at height 120. A coinbase pays
+        # the subsidy of its height, which falls with it, so this one claims
+        # the subsidy of height 120, a little less than it may (a coinbase may
+        # claim less than its subsidy), for the two to be the same
+        # transaction.
+        b_dup_cb.vtx[0].vout[0].nValue = regtest_subsidy(120)
         b_dup_cb = self.update_block("dup_cb", [])
         self.send_blocks([b_dup_cb])
 
@@ -342,6 +404,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         self.log.info("Accept a block of size LEGACY_MAX_BLOCK_SIZE")
         self.move_tip(15)
         b23 = self.next_block(23, spend=out[6])
+        self.leave_fee_for_large_tx(b23, out[6])
+        b23 = self.update_block(23, [])
         tx = CTransaction()
         script_length = LEGACY_MAX_BLOCK_SIZE - len(b23.serialize()) - 74
         script_output = CScript([b"\x00" * script_length])
@@ -625,8 +689,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         # b57 - a good block with 2 txs, don't submit until end
         self.move_tip(55)
         b57 = self.next_block(57)
-        tx = self.create_and_sign_transaction(out[16], 1)
-        tx1 = self.create_tx(tx, 0, 1)
+        tx = self.create_and_sign_transaction(out[16], 10**9)
+        tx1 = self.create_paying_tx(tx)
         b57 = self.update_block(57, [tx, tx1])
 
         # b56 - copy b57, add a duplicate tx
@@ -646,11 +710,11 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         # b57p2 - a good block with 6 tx'es, don't submit until end
         self.move_tip(55)
         b57p2 = self.next_block("57p2")
-        tx = self.create_and_sign_transaction(out[16], 1)
-        tx1 = self.create_tx(tx, 0, 1)
-        tx2 = self.create_tx(tx1, 0, 1)
-        tx3 = self.create_tx(tx2, 0, 1)
-        tx4 = self.create_tx(tx3, 0, 1)
+        tx = self.create_and_sign_transaction(out[16], 10**9)
+        tx1 = self.create_paying_tx(tx)
+        tx2 = self.create_paying_tx(tx1)
+        tx3 = self.create_paying_tx(tx2)
+        tx4 = self.create_paying_tx(tx3)
         b57p2 = self.update_block("57p2", [tx, tx1, tx2, tx3, tx4])
 
         # b56p2 - copy b57p2, duplicate two non-consecutive tx's
@@ -704,7 +768,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         self.log.info("Reject a block with a transaction with outputs > inputs")
         self.move_tip(57)
         b59 = self.next_block(59)
-        tx = self.create_and_sign_transaction(out[17], 51 * COIN)
+        # one atom more than the coin holds
+        tx = self.create_and_sign_transaction(out[17], out[17].vout[0].nValue + 1)
         b59 = self.update_block(59, [tx])
         self.send_blocks(
             [b59], success=False, reject_reason="bad-txns-in-belowout", reconnect=True
@@ -807,6 +872,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         )
         self.move_tip("dup_2")
         regular_block = self.next_block("64a", spend=out[18])
+        self.leave_fee_for_large_tx(regular_block, out[18])
+        regular_block = self.update_block("64a", [])
 
         # make it a "broken_block," with non-canonical serialization
         b64a = CBrokenBlock(regular_block)
@@ -854,7 +921,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         )
         self.move_tip(64)
         b65 = self.next_block(65)
-        tx1 = self.create_and_sign_transaction(out[19], out[19].vout[0].nValue)
+        tx1 = self.create_and_sign_paying_tx(out[19])
         tx2 = self.create_and_sign_transaction(tx1, 0)
         b65 = self.update_block(65, [tx1, tx2])
         self.send_blocks([b65], True)
@@ -888,20 +955,26 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         # -> b64 (18) -> b65 (19) -> b69 (20)
         #                        \-> b68 (20)
         #
-        # b68 - coinbase with an extra 10 satoshis,
-        #       creates a tx that has 9 satoshis from out[20] go to fees
-        #       this fails because the coinbase is trying to claim 1 satoshi too much in fees
+        # The coinbase may claim half of the fees (rounded down) besides its
+        # subsidy, and a transaction must pay at least what its block's floor
+        # asks, so the fee here is a round amount far above that.
         #
-        # b69 - coinbase with extra 10 satoshis, and a tx that gives a 10 satoshi fee
+        # b68 - coinbase claiming one atom more than half the fees of a tx
+        #       that pays 1,000,000 atoms
+        #       this fails because the coinbase is trying to claim 1 atom too
+        #       much in fees
+        #
+        # b69 - coinbase claiming exactly half of the fees of that tx
         #       this succeeds
         #
+        FEE = 1_000_000
         self.log.info(
             "Reject a block trying to claim too much subsidy in the coinbase"
             " transaction"
         )
         self.move_tip(65)
-        b68 = self.next_block(68, additional_coinbase_value=10)
-        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - 9)
+        b68 = self.next_block(68, additional_coinbase_value=FEE // 2 + 1)
+        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - FEE)
         b68 = self.update_block(68, [tx])
         self.send_blocks(
             [b68], success=False, reject_reason="bad-cb-amount", reconnect=True
@@ -911,8 +984,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
             "Accept a block claiming the correct subsidy in the coinbase transaction"
         )
         self.move_tip(65)
-        b69 = self.next_block(69, additional_coinbase_value=10)
-        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - 10)
+        b69 = self.next_block(69, additional_coinbase_value=FEE // 2)
+        tx = self.create_and_sign_transaction(out[20], out[20].vout[0].nValue - FEE)
         self.update_block(69, [tx])
         self.send_blocks([b69], True)
         self.save_spendable_output()
@@ -957,8 +1030,8 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         )
         self.move_tip(69)
         b72 = self.next_block(72)
-        tx1 = self.create_and_sign_transaction(out[21], 2)
-        tx2 = self.create_and_sign_transaction(tx1, 1)
+        tx1 = self.create_and_sign_transaction(out[21], 10**9)
+        tx2 = self.create_and_sign_paying_tx(tx1)
         b72 = self.update_block(72, [tx1, tx2])  # now tip is 72
         b71 = copy.deepcopy(b72)
         # add duplicate last transaction
@@ -1054,7 +1127,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         b83 = self.next_block(83)
         op_codes = [OP_IF, OP_INVALIDOPCODE, OP_ELSE, OP_TRUE, OP_ENDIF]
         script = CScript(op_codes)
-        tx1 = self.create_and_sign_transaction(out[28], out[28].vout[0].nValue, script)
+        tx1 = self.create_and_sign_paying_tx(out[28], script)
 
         tx2 = self.create_and_sign_transaction(tx1, 0, CScript([OP_TRUE]))
         tx2.vin[0].scriptSig = CScript([OP_FALSE])
@@ -1072,10 +1145,9 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         b84 = self.next_block(84)
         tx1 = self.create_tx(out[29], 0, 0, CScript([OP_RETURN]))
         vout_offset = len(tx1.vout)
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
-        tx1.vout.append(CTxOut(0, CScript([OP_TRUE])))
+        # The transactions that spend these outputs give each of them to fees.
+        for _ in range(4):
+            tx1.vout.append(CTxOut(1_000_000, CScript([OP_TRUE])))
         self.sign_tx(tx1, out[29])
         tx2 = self.create_tx(tx1, vout_offset, 0, CScript([OP_RETURN]))
         tx2.vout.append(CTxOut(0, CScript([OP_RETURN])))
@@ -1124,6 +1196,7 @@ class FullBlockTest(BitcoinTestFramework, BlockTestMixin):
         spend = out[32]
         for i in range(89, LARGE_REORG_SIZE + 89):
             b = self.next_block(i, spend=spend)
+            self.leave_fee_for_large_tx(b, spend)
             tx = CTransaction()
             script_length = LEGACY_MAX_BLOCK_SIZE - len(b.serialize()) - 74
             script_output = CScript([b"\x00" * script_length])
