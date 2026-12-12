@@ -153,7 +153,7 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
     BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
         tip->nHeight, tip_frontier));
     ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary,
-                                       tip_frontier);
+                                       tip_frontier, tip->nBits);
     if (auto *pool = chainman.ActiveChainstate().GetMempool()) {
         LOCK(pool->cs);
         pool->ConnectBlockReset(tip->GetBlockHash(), tip->nHeight + 1,
@@ -612,6 +612,120 @@ BOOST_FIXTURE_TEST_CASE(sealedheader_work_gates, TestChain100Setup) {
     BOOST_CHECK_GT(stats.rate_limited_messages, 0U);
     BOOST_CHECK_LT(stats.sealedheader_received, received_before + 100);
 
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    peerman->FinalizeNode(config, peer);
+}
+
+// A sealed header is the only announcement a sealed-header peer gets of a new
+// block. One refused because its coinbase is too large may have announced a
+// valid block, so either way of refusing it leaves the node asking that peer
+// for headers.
+BOOST_FIXTURE_TEST_CASE(oversized_sealedheader_asks_for_headers,
+                        TestChain100Setup) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 0x1337, 0x1337,
+                                                    *m_node.addrman);
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, /*avalanche=*/nullptr, {});
+    CConnman::Options options;
+    options.m_msgproc = {peerman.get()};
+    options.nSendBufferMaxSize = 1024 * 1024;
+    connman->Init(options);
+    CAddress addr(MakeTestIp(0xa0b0c012), NODE_NONE);
+    CNode peer(/*id=*/103, /*sock=*/nullptr, addr, /*nKeyedNetGroupIn=*/0,
+               /*nLocalHostNonceIn=*/0, /*nLocalExtraEntropyIn=*/0, CAddress(),
+               /*pszDest=*/"", ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false);
+    connman->Handshake(peer, /*successfully_connected=*/true,
+                       ServiceFlags(NODE_NETWORK), ServiceFlags(NODE_NETWORK),
+                       PROTOCOL_VERSION, /*relay_txs=*/true);
+    V2PeerProtocolHandler *handler = peerman->GetV2ProtocolHandler();
+    BOOST_REQUIRE(handler != nullptr);
+
+    // Let the requests the node makes of any new peer go out first.
+    BOOST_REQUIRE(peerman->SendMessages(config, &peer));
+
+    const auto getheaders_sent = [&] {
+        size_t count = 0;
+        V1TransportDeserializer decoder(config, peer.GetId());
+        LOCK(peer.cs_vSend);
+        for (const auto &chunk : peer.vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
+                if (decoder.Complete()) {
+                    bool reject = false;
+                    const auto message =
+                        decoder.GetMessage(NodeClock::time_point{}, reject);
+                    count += message.m_type == NetMsgType::GETHEADERS;
+                }
+            }
+        }
+        peer.vSendMsg.clear();
+        return count;
+    };
+    // A refused sealed header marks the peer, and the next pass over the
+    // peer asks it for headers and clears the mark.
+    const auto expect_headers_request = [&](DataStream stream,
+                                            std::chrono::microseconds time) {
+        // Let the wait for a response to an earlier request run out.
+        SetMockTime(GetTime<std::chrono::seconds>() + 3min);
+        BOOST_REQUIRE(peerman->SendMessages(config, &peer));
+        getheaders_sent();
+        const uint64_t rejected = handler->GetStats().sealedheader_rejected;
+        BOOST_CHECK(!handler->PeerHasSealedHeaderGap(peer.GetId()));
+        std::atomic<bool> interrupt{false};
+        peerman->ProcessMessage(config, peer, NetMsgType::SEALEDHEADER, stream,
+                                NodeClock::time_point{time}, interrupt);
+        BOOST_CHECK_EQUAL(handler->GetStats().sealedheader_rejected,
+                          rejected + 1);
+        BOOST_CHECK(handler->PeerHasSealedHeaderGap(peer.GetId()));
+        SetMockTime(GetTime<std::chrono::seconds>() + 3min);
+        BOOST_REQUIRE(peerman->SendMessages(config, &peer));
+        BOOST_CHECK(!handler->PeerHasSealedHeaderGap(peer.GetId()));
+        BOOST_CHECK_EQUAL(getheaders_sent(), 1U);
+    };
+
+    // A message too long to hold a permitted coinbase, refused before it is
+    // decoded.
+    {
+        DataStream stream{};
+        stream << std::vector<uint8_t>(1 << 20, 0xaa);
+        expect_headers_request(std::move(stream), 1s);
+    }
+
+    // A message short enough to decode whose coinbase is one byte over what
+    // a sealed header may carry.
+    {
+        CBlock block;
+        const CBlockIndex *tip =
+            WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(block, *tip));
+        CMutableTransaction coinbase(*block.vtx[0]);
+        const size_t limit =
+            V2PeerProtocolHandler::MAX_SEALEDHEADER_COINBASE_BYTES;
+        coinbase.vout.emplace_back(Amount::zero(), CScript() << OP_RETURN);
+        while (::GetSerializeSize(CTransaction(coinbase)) <= limit) {
+            coinbase.vout.back().scriptPubKey << std::vector<uint8_t>(
+                std::min<size_t>(
+                    500, limit + 1 - ::GetSerializeSize(CTransaction(coinbase))),
+                0x00);
+        }
+        const SealedHeader sealed(block.GetBlockHeader(),
+                                  MakeTransactionRef(coinbase));
+        BOOST_REQUIRE(sealed.IsValid());
+        BOOST_REQUIRE_GT(::GetSerializeSize(*sealed.coinbase_tx), limit);
+        DataStream stream{};
+        stream << sealed;
+        BOOST_REQUIRE_LE(
+            stream.size(),
+            limit + V2PeerProtocolHandler::MAX_SEALEDHEADER_OTHER_BYTES);
+        expect_headers_request(std::move(stream), 2s);
+    }
+
+    SetMockTime(0);
     m_node.validation_signals->SyncWithValidationInterfaceQueue();
     peerman->FinalizeNode(config, peer);
 }
