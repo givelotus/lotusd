@@ -2691,6 +2691,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
+    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
+        // A requester with the body does not ask for it (CanFrameBlockUndo).
+        return;
+    }
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(
             undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
@@ -2698,14 +2702,12 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     }
     if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
         // Its coins are larger than the smallest, and together they do not
-        // fit one message: answered notfound, as a block no frame can carry
-        // is.
+        // fit one message.
         // TODO: send such an undo in pieces, as planned for blocks.
         LogDebug(BCLog::NET,
                  "blockundo for %s of %u bytes is too large for one message, "
-                 "notfound to peer=%d\n",
+                 "skipping the reply to peer=%d\n",
                  block_hash.ToString(), payload.size(), pfrom.GetId());
-        not_framed();
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
