@@ -8,14 +8,22 @@ add_dependencies(check check-snowstorm)
 
 set(SNOWSTORM_SPEC_ROOT "" CACHE PATH "Parent repository containing docs/lotus/snowstorm-core.md")
 if(NOT SNOWSTORM_SPEC_ROOT)
-    execute_process(COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --show-superproject-working-tree
-        OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE _snowstorm_git_result)
-    if(NOT _snowstorm_git_result EQUAL 0 OR NOT SNOWSTORM_SPEC_ROOT)
-        execute_process(COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --show-toplevel
-            OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
-            COMMAND_ERROR_IS_FATAL ANY)
+    # The specification lives in the parent repository. A build from a source
+    # archive, or on a machine without git, has neither and skips these tests.
+    find_package(Git QUIET)
+    if(Git_FOUND)
+        foreach(_snowstorm_git_query --show-superproject-working-tree --show-toplevel)
+            if(NOT SNOWSTORM_SPEC_ROOT)
+                execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" rev-parse ${_snowstorm_git_query}
+                    OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET)
+            endif()
+        endforeach()
     endif()
+endif()
+if(NOT SNOWSTORM_SPEC_ROOT)
+    message(STATUS "Skipping Snowstorm contract tests: no parent repository found (set SNOWSTORM_SPEC_ROOT to enable)")
+    return()
 endif()
 get_filename_component(SNOWSTORM_SPEC_ROOT "${SNOWSTORM_SPEC_ROOT}" REALPATH)
 if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus/snowstorm-core.md")
