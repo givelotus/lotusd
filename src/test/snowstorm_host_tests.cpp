@@ -10,6 +10,7 @@
 #include <net/snowstorm_net.h>
 #include <node/snowstorm_journal.h>
 #include <node/snowstorm_policy.h>
+#include <primitives/v2_outputs.h>
 #include <script/script.h>
 
 #include <test/util/random.h>
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <thread>
 #include <vector>
 
@@ -166,6 +168,80 @@ BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     }
     reader.join();
     BOOST_CHECK(view->root() == TransactionSetRoot(second));
+}
+
+namespace {
+//! A version 7 transaction with these inputs and one output.
+CTransactionRef NativeTx(std::vector<CTxIn> inputs) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    mtx.vin = std::move(inputs);
+    lotus::v2::BranchWitness witness;
+    witness.script = {V2_OP_TRUE};
+    for (auto &in : mtx.vin) {
+        in.vWitnesses = {witness};
+    }
+    CTxOut out(1000 * SATOSHI, CScript());
+    out.vBranches = {lotus::v2::Hash32{}};
+    out.vPaths = {{0}};
+    mtx.vout = {std::move(out)};
+    return MakeTransactionRef(std::move(mtx));
+}
+
+//! An input with these flags: 1 spends an output, 3 mints under a token.
+CTxIn NativeInput(uint8_t flags, const uint256 &txid, uint32_t n) {
+    CTxIn in{COutPoint(TxId{txid}, n)};
+    in.nFlags = flags;
+    return in;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(mint_inputs_are_not_conflict_keys) {
+    // A mint spends nothing, so two transactions minting under one reference don't
+    // conflict for it. Only the ordinary spend beside it is a key.
+    const auto mixed{NativeTx({NativeInput(3, uint256S("02"), 0), NativeInput(1, uint256::ONE, 4)})};
+    const auto body{Handle(mixed)};
+    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
+    BOOST_CHECK(body->spent_inputs()[0].txid == Bytes32Of(uint256::ONE));
+    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 4U);
+
+    // The transaction identity refuses a body of mints alone, so none reaches this
+    // path. If that ever changes, this test should say so.
+    BOOST_CHECK_THROW(NativeTx({NativeInput(3, uint256S("02"), 0)}), std::ios_base::failure);
+}
+
+BOOST_AUTO_TEST_CASE(two_mints_of_one_token_share_no_conflict_key) {
+    // The core treats two bodies as conflicting when their keys intersect. Two
+    // transactions that mint the same token and spend different coins are both
+    // valid in one block, so they must have no key in common.
+    const uint256 token{uint256S("02")};
+    const auto first{Handle(NativeTx({NativeInput(1, uint256S("0a"), 0), NativeInput(3, token, 0)}))};
+    const auto second{Handle(NativeTx({NativeInput(1, uint256S("0b"), 0), NativeInput(3, token, 0)}))};
+    BOOST_REQUIRE(first->txid() != second->txid());
+    std::vector<snowstorm::v2::OutPointKey> shared;
+    std::set_intersection(first->spent_inputs().begin(), first->spent_inputs().end(),
+                          second->spent_inputs().begin(), second->spent_inputs().end(),
+                          std::back_inserter(shared));
+    BOOST_CHECK(shared.empty());
+}
+
+BOOST_AUTO_TEST_CASE(body_spending_nothing_gets_a_key_of_its_own) {
+    // The core requires every body to spend something. A transaction with no keys
+    // takes one derived from its TxId, which can't conflict with anything else.
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vout.emplace_back(Amount::zero(), CScript() << OP_TRUE);
+    const auto tx{MakeTransactionRef(mtx)};
+    const auto body{Handle(tx)};
+    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
+    std::array<uint8_t, 32> expected;
+    CSHA256().Write(tx->GetId().begin(), 32).Finalize(expected.data());
+    BOOST_CHECK(body->spent_inputs()[0].txid == expected);
+    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 0xFFFFFFFFu);
+
+    mtx.nLockTime = 1;
+    const auto other{Handle(MakeTransactionRef(mtx))};
+    BOOST_CHECK(!(other->spent_inputs()[0] == body->spent_inputs()[0]));
 }
 
 BOOST_AUTO_TEST_CASE(tx_handle_inputs_are_sorted) {
