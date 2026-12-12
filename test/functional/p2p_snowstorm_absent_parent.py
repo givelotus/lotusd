@@ -53,6 +53,9 @@ BURSTS = 12
 
 
 class SnowstormAbsentParentTest(SnowstormMesh, BitcoinTestFramework):
+    # A mesh of 38 or more nodes: too heavy to run beside the default list.
+    extended = True
+
     def add_options(self, parser):
         parser.add_argument("--admitdelayms", type=int, default=ADMIT_DELAY_MS)
         parser.add_argument("--chains", type=int, default=CHAINS)
