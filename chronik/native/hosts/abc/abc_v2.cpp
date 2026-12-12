@@ -80,6 +80,10 @@ void NormalizeInputs(lotus::v2::Transaction &v2tx) {
     for (auto &in : v2tx.inputs) {
         in.has_coinbase_data = false;
         in.coinbase_data.clear();
+        if (in.flags == 4) {
+            // An expired spend is its outpoint and nothing else.
+            continue;
+        }
         if (in.flags != 1 && in.flags != 3) {
             in.flags = 1;
         }
@@ -171,7 +175,7 @@ ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
     tx.full_inputs.reserve(fact_inputs.size());
     for (size_t i = 0; i < fact_inputs.size(); ++i) {
         const auto &fi = fact_inputs[i];
-        if (fi.flags == 1 || fi.flags == 4) {
+        if (fi.flags == 1 || fi.flags == 4 || fi.flags == 6) {
             tx.inputs.push_back(ffi::Input{
                 .txid = fi.prev_txid,
                 .out_idx = fi.prev_index,

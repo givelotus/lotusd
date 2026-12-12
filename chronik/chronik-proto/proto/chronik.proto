@@ -133,7 +133,11 @@ message ScriptUtxo {
     map<string, PluginEntry> plugins = 12;
     // Whether this output was created by a legacy v1/v2 transaction.
     bool is_legacy = 13;
-
+    // Expiry height of this coin, from the node's record of the coin: from a
+    // block at this height on, anyone may spend it. Absent for a UTXO still
+    // in the mempool, whose expiry is set by the block that confirms it, for
+    // a coin the node no longer holds, and on nodes without coin expiry.
+    optional uint64 expiry_height = 14;
 }
 
 // UTXO, but with a script attached.
@@ -156,7 +160,11 @@ message Utxo {
     map<string, PluginEntry> plugins = 8;
     // Whether this output was created by a legacy v1/v2 transaction.
     bool is_legacy = 9;
-
+    // Expiry height of this coin, from the node's record of the coin: from a
+    // block at this height on, anyone may spend it. Absent for a UTXO still
+    // in the mempool, whose expiry is set by the block that confirms it, for
+    // a coin the node no longer holds, and on nodes without coin expiry.
+    optional uint64 expiry_height = 10;
 }
 
 // COutPoint, points to a coin being spent by an input.
@@ -193,7 +201,10 @@ message TxInput {
     map<string, PluginEntry> plugins = 9;
     // Whether this output was created by a legacy v1/v2 transaction.
     bool is_legacy = 10;
-
+    // Whether this input took the coin under the expiry rule: from a coin's
+    // expiry height on, anyone may spend it with an input that names the
+    // coin and has no script. False for a spend by the coin's own script.
+    bool expired_spend = 11;
 }
 
 // CTxOut, creates a new coin.
