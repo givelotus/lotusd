@@ -211,8 +211,6 @@ work, under this naming scheme; they are not listed here.
 | `fullnode_snapshot_sync_blocks_peeled` | gauge | | 1 | Blocks peeled back from the pivot. |
 | `fullnode_snapshot_sync_peers` | gauge | `status` (`active`, `banned`) | 2 | Fast sync swarm peers. |
 | `fullnode_block_template_build_seconds` | histogram | `stage` (`select`, `validity`, `total`) | 3 | Time to build a block template (CreateNewBlock). |
-| `fullnode_adaptive_block_size_bytes` | gauge | `figure` (`max`, `target`, `max_generated`, `ema`) | 4 | Figures of the fee controller, none of which limits a block. The consensus limit is `fullnode_block_size_limit_bytes`. |
-| `fullnode_adaptive_block_size_history_complete` | gauge | | 1 | 1 once the adaptive capacity has a complete history. |
 
 ### Chronik
 
