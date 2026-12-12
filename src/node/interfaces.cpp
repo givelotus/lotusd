@@ -805,6 +805,10 @@ namespace {
             return err == TransactionError::OK;
         }
         std::optional<Amount> relayFeeToPay(const CTransaction &tx) override {
+            // A chain interface without a node behind it prices nothing.
+            if (!m_node.chainman) {
+                return std::nullopt;
+            }
             LOCK(::cs_main);
             try {
                 return V2IndexedFeeToPay(tx, chainman().ActiveTip());
@@ -813,13 +817,16 @@ namespace {
             }
         }
         CFeeRate relayFeeRatePerKB() override {
+            if (!m_node.chainman) {
+                return CFeeRate{Amount::zero()};
+            }
             LOCK(::cs_main);
             try {
                 // 1,000 bytes cost 2,000 units.
                 const auto fee = V2IndexedFeeToPay(
                     /*linear_cost=*/2000, /*token_outputs=*/0,
                     /*coins_removed=*/0, chainman().ActiveTip());
-                return CFeeRate{fee.value_or(Amount::zero())};
+                return CFeeRate{fee};
             } catch (const std::runtime_error &) {
                 return CFeeRate{Amount::zero()};
             }
