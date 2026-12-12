@@ -751,6 +751,8 @@ private:
     std::atomic<bool> m_snowstorm_on{false};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
+    //! K, the core's Config::sample_size, from -snowstormsamplesize.
+    size_t m_sample_size{ss::SAMPLE_SIZE};
     //! For a caller that waits on the owner: when its current pass began (0 when
     //! idle), what it is doing, and the core event it is applying (-1 for none).
     std::atomic<int64_t> m_owner_pass_from{0};
@@ -1156,6 +1158,14 @@ ss::Config MakeConfig(const ArgsManager &args,
                       std::shared_ptr<const ss::CommitmentFunction> commitment) {
     ss::Config config;
     config.max_set_size = uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET));
+    // Init refuses a bad value first, so this throws only for a caller that
+    // skipped it.
+    const auto sample_size{SnowstormSampleSize(
+        args.GetIntArg("-snowstormsamplesize", DEFAULT_SNOWSTORM_SAMPLE_SIZE))};
+    if (!sample_size) {
+        throw std::invalid_argument(util::ErrorString(sample_size).original);
+    }
+    config.sample_size = *sample_size;
     config.commitment = std::move(commitment);
     config.rng_seed = FastRandomContext().rand64();
     config.auto_cut = true;
@@ -1198,11 +1208,12 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
           args.GetIntArg("-snowstormholdstepunits", int64_t(HOLD_STEP_UNITS)), 1,
           int64_t(HOLD_STEP_UNITS)))) {
     ss::Config config{MakeConfig(args, m_commitment)};
+    m_sample_size = config.sample_size;
     m_reply_window = config.max_round_duration;
     ss::Limits limits;
     if (ss::derive_limits(config.max_set_size, 1024,
                           config.max_indexed_inputs, config.max_inputs_per_body,
-                          limits) == ss::ApiError::ok) {
+                          limits, config.sample_size) == ss::ApiError::ok) {
         m_max_body_inputs = limits.max_inputs_per_body;
     }
     m_core = factory(std::move(config));
@@ -1728,7 +1739,7 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
 
 void SnowstormHost::UpdateRelayGate() {
     // On or off is fixed for a tip, so this runs only as a TipChanged goes out.
-    const bool on{m_pollable >= ss::SAMPLE_SIZE};
+    const bool on{m_pollable >= m_sample_size};
     const bool had{m_snowstorm_on.exchange(on, std::memory_order_relaxed)};
     if (!had || on || !m_exclusive) return;
     // These were left to reconciliation, which is off for the new tip. What
@@ -4892,6 +4903,7 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("silent_peers_replaced", o.silent_peers_replaced);
     host.pushKV("in_rounds", m_snowstorm_on.load());
     host.pushKV("pollable_peers", uint64_t(m_pollable));
+    host.pushKV("sample_size", uint64_t(m_sample_size));
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
@@ -5072,6 +5084,10 @@ UniValue SnowstormHost::BuildInfo() const {
 }
 
 } // namespace
+
+static_assert(DEFAULT_SNOWSTORM_SAMPLE_SIZE == ss::SAMPLE_SIZE &&
+              MIN_SNOWSTORM_SAMPLE_SIZE == ss::MIN_SAMPLE_SIZE &&
+              ss::valid_sample_size(MAX_SNOWSTORM_SAMPLE_SIZE));
 
 bool SnowstormCompiled() {
     return true;
