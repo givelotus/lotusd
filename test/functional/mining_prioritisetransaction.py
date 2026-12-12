@@ -8,6 +8,7 @@ from decimal import Decimal
 
 # FIXME: review how this test needs to be adapted w.r.t _LEGACY_MAX_BLOCK_SIZE
 from test_framework.cdefs import LEGACY_MAX_BLOCK_SIZE
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import COIN, XEC
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
@@ -229,7 +230,10 @@ class PrioritiseTransactionTest(BitcoinTestFramework):
         self.test_diamond()
 
         self.txouts = gen_return_txouts()
-        self.relayfee = self.nodes[0].getnetworkinfo()["relayfee"]
+        # What the node asks of a 1,000-byte transaction that spends one coin.
+        self.relayfee = (
+            Decimal(relay_fee(self.nodes[0], legacy_cost(1000))) / XEC
+        )
 
         utxo_count = 90
         utxos = self.wallet.send_self_transfer_multi(

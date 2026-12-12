@@ -8,7 +8,7 @@ import time
 import unittest
 from typing import Optional, Union
 
-from .currency import RpcCurrency
+from .currency import RpcCurrency, default_rpc_currency
 from .key import ECKey
 from .messages import (
     XEC,
@@ -79,6 +79,13 @@ def regtest_subsidy(height: int) -> int:
     return (
         _regtest_reserves[height - 1] >> REGTEST_BOOTSTRAP_SHIFT
     ) + REGTEST_TAIL_ATOMS
+
+
+def regtest_subsidy_amount(first: int, last: Optional[int] = None) -> Decimal:
+    """What the regtest blocks from height `first` to `last` (by default the
+    one block) issue together, in the unit the test states RPC amounts in."""
+    atoms = sum(regtest_subsidy(h) for h in range(first, (last or first) + 1))
+    return default_rpc_currency().from_atoms(atoms)
 
 MIN_BLOCKS_TO_KEEP = 288
 

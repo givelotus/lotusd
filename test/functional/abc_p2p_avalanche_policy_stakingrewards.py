@@ -12,10 +12,9 @@ from test_framework.avatools import (
     can_find_inv_in_poll,
     get_ava_p2p_interface,
 )
-from test_framework.blocktools import create_block, create_coinbase
+from test_framework.blocktools import create_block, create_coinbase, regtest_subsidy
 from test_framework.key import ECPubKey
 from test_framework.messages import (
-    XEC,
     AvalancheProofVoteResponse,
     AvalancheVote,
     AvalancheVoteError,
@@ -85,12 +84,30 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
         self.generate(node, 1)
 
-        # Get block reward
-        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
-        block_reward = sum([vout["value"] for vout in coinbase["vout"]])
-        staking_rewards_amount = int(
-            block_reward * XEC * STAKING_REWARDS_COINBASE_RATIO_PERCENT / 100
+        # A block issues a little less than the one before it, so what a
+        # coinbase may claim and what it owes the staking reward winner both
+        # depend on the block's height. The issue follows from the height
+        # alone on regtest; check the formula against the node once.
+        tip_hash = node.getbestblockhash()
+        assert_equal(
+            regtest_subsidy(node.getblockcount() + 1),
+            int(node.getblockmonetarystate(tip_hash)["next_subsidy"]),
         )
+
+        def staking_rewards_amount(height):
+            """Atoms the block at `height` owes the winner: its percentage of
+            the block's issue, rounded down."""
+            return regtest_subsidy(height) * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100
+
+        # The amounts the test pays, as functions of what the block owes.
+        def exact(owed):
+            return owed
+
+        def one_atom_short(owed):
+            return owed - 1
+
+        def nothing(owed):
+            return 0
 
         avakey = ECPubKey()
         avakey.set(bytes.fromhex(node.getavalanchekey()))
@@ -106,12 +123,13 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
             return node.isfinalblock(tip_expected)
 
         def create_cb(payout_script, amount, height):
+            amount = amount(staking_rewards_amount(height))
             # Build a coinbase with no staking reward
             cb = create_coinbase(height)
             # Keep only the block reward output
             cb.vout = cb.vout[:1]
             # Change the block reward to account for the staking reward
-            cb.vout[0].nValue = int(block_reward * XEC - amount)
+            cb.vout[0].nValue = regtest_subsidy(height) - amount
             # Add the staking reward output
             if payout_script and amount > 0:
                 cb.vout.append(
@@ -126,7 +144,8 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
         def new_block(tip, payout_script, amount, expect_accepted=None):
             # Create a new block paying to the specified payout script
-            cb = create_cb(payout_script, amount, node.getblockcount() + 1)
+            height = node.getblockcount() + 1
+            cb = create_cb(payout_script, amount, height)
             block = create_block(
                 int(tip, 16), cb, node.getblock(tip)["time"] + 1, version=4
             )
@@ -134,11 +153,9 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
             node.submitblock(ToHex(block))
 
             # Check the current tip is what we expect
+            owed = staking_rewards_amount(height)
             matches_policy = (
-                (
-                    payout_script == SCRIPT_UNSPENDABLE
-                    and amount >= staking_rewards_amount
-                )
+                (payout_script == SCRIPT_UNSPENDABLE and amount(owed) >= owed)
                 if expect_accepted is None
                 else expect_accepted
             )
@@ -176,30 +193,38 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
         new_block(
             tip,
             SCRIPT_UNSPENDABLE,
-            staking_rewards_amount - 1,
+            one_atom_short,
             expect_accepted=False,
         )
 
         # Base cases that we always want to test
         cases = [
-            (SCRIPT_UNSPENDABLE, staking_rewards_amount),
+            (SCRIPT_UNSPENDABLE, exact),
             # Another script but all else equal
-            (P2SH_OP_TRUE, staking_rewards_amount),
+            (P2SH_OP_TRUE, exact),
             # Pay no staking reward at all
-            (None, 0),
+            (None, nothing),
         ]
 
         # Add some more random cases
         for _ in range(0, 10):
             script = SCRIPT_UNSPENDABLE if random.randrange(0, 2) else P2SH_OP_TRUE
-            amount = random.randrange(0, staking_rewards_amount * 2)
-            cases.append((script, amount))
+            # Anything from nothing to twice what is owed.
+            twice_owed_fraction = random.random()
+            cases.append(
+                (
+                    script,
+                    lambda owed, fraction=twice_owed_fraction: int(
+                        2 * owed * fraction
+                    ),
+                )
+            )
 
         # Shuffle the test cases so we get varied test coverage
         random.shuffle(cases)
         for script, amount in cases:
             self.log.info(
-                f"Staking rewards test case: script: {script.hex() if script is not None else 'None'}, amount: {amount}"
+                f"Staking rewards test case: script: {script.hex() if script is not None else 'None'}, amount: {amount(staking_rewards_amount(node.getblockcount() + 1))}"
             )
             new_block(node.getbestblockhash(), script, amount)
 
@@ -209,7 +234,7 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
         reject = ""
         with node.assert_debug_log(expected_msgs=["policy-bad-staking-reward"]):
-            reject = new_block(tip, P2SH_OP_TRUE, staking_rewards_amount).hash_hex
+            reject = new_block(tip, P2SH_OP_TRUE, exact).hash_hex
 
         reject_hash = int(reject, 16)
         with node.wait_for_debug_log(
@@ -221,7 +246,7 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
             pass
 
         # Build a block on the accepted tip and the chain continues as normal
-        tip = new_block(tip, SCRIPT_UNSPENDABLE, staking_rewards_amount).hash_hex
+        tip = new_block(tip, SCRIPT_UNSPENDABLE, exact).hash_hex
         assert_equal(node.getbestblockhash(), tip)
 
         # Tip should finalize
@@ -243,12 +268,12 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
         height = node.getblockcount()
         out_of_order_block = new_unsubmitted_block(
-            tip, SCRIPT_UNSPENDABLE, staking_rewards_amount, height + 1
+            tip, SCRIPT_UNSPENDABLE, exact, height + 1
         )
         newtip = new_unsubmitted_block(
             out_of_order_block.hash_hex,
             SCRIPT_UNSPENDABLE,
-            staking_rewards_amount,
+            exact,
             height + 2,
         )
 
