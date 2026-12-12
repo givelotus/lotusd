@@ -42,6 +42,10 @@ std::string ScriptToAsmStr(const CScript &script,
                            const bool fAttemptSighashDecode = false);
 [[nodiscard]] bool DecodeHexTx(CMutableTransaction &tx,
                                const std::string &strHexTx);
+/** As DecodeHexTx; on failure, error is the decoder's reason, if any. */
+[[nodiscard]] bool DecodeHexTx(CMutableTransaction &tx,
+                               const std::string &strHexTx,
+                               std::string &error);
 [[nodiscard]] bool DecodeHexBlk(CBlock &, const std::string &strHexBlk);
 bool DecodeHexBlockHeader(CBlockHeader &, const std::string &hex_header);
 
