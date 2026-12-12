@@ -98,47 +98,81 @@ class ChronikResyncTest(BitcoinTestFramework):
         shutil.rmtree(os.path.join(datadir, self.chain, "blocks"))
         shutil.rmtree(os.path.join(datadir, self.chain, "chainstate"))
 
-        # Chronik cannot sync because the node doesn't have the old blocks anymore
-        # It needs the node's block data to undo the stale blocks.
-        init_error_msg = (
-            f"Error: Cannot rewind Chronik, it contains block {block_hashes[149]} "
-            + "that the node doesn't have. You may need to use -reindex/"
-            + "-chronikreindex, or delete indexes/chronik and restart"
+        # Chronik is ahead of the node and the node no longer has the blocks
+        # needed to undo Chronik's. Chronik sets its index aside under a name
+        # ending in the block it was on, and builds a new one from the node's
+        # chain.
+        indexes = os.path.join(datadir, self.chain, "indexes")
+        preserved = os.path.join(
+            indexes, f"chronik.before-recovery-{block_hashes[149]}"
         )
-        node.assert_start_raises_init_error(["-chronik"], init_error_msg)
-
-        # Reindexing results in the same error (different code path)
-        self.restart_node(0, ["-reindex"])
+        with node.assert_debug_log(
+            [
+                "Chronik is ahead of the recovered chain. Preserved",
+                "rebuilding from the node chain",
+            ]
+        ):
+            self.start_node(0, ["-chronik"])
+        assert os.path.isdir(preserved)
         assert_equal(node.getbestblockhash(), GENESIS_BLOCK_HASH)
+        assert_equal(
+            chronik.block(0).ok().block_info.hash[::-1].hex(), GENESIS_BLOCK_HASH
+        )
+        chronik.block(1).err(404)
 
-        node.stop_node()
-        node.assert_start_raises_init_error(["-chronik"], init_error_msg)
+        # The rebuilt index follows the node: blocks mined now are indexed,
+        # and they are the node's blocks, not the ones set aside.
+        new_hashes = self.generatetoaddress(node, 10, ADDRESS_ECREG_UNSPENDABLE)
+        for height, block_hash in enumerate(new_hashes, start=1):
+            proto_block = chronik.block(height).ok()
+            assert_equal(proto_block.block_info.hash[::-1].hex(), block_hash)
+            assert_equal(proto_block.block_info.height, height)
+            assert block_hash != block_hashes[height]
+        chronik.block(11).err(404)
 
-        # Reindexing with -chronik now works, as it wipes the Chronik data
+        # A restart finds the rebuilt index in step with the node: nothing is
+        # set aside again and the index is the same.
+        with node.assert_debug_log(
+            ["Chronik completed re-syncing with the node"],
+            unexpected_msgs=["Chronik is ahead of the recovered chain"],
+        ):
+            self.restart_node(0, ["-chronik"])
+        assert_equal(
+            sorted(os.listdir(indexes)),
+            sorted(["chronik", os.path.basename(preserved)]),
+        )
+        assert_equal(
+            chronik.block(10).ok().block_info.hash[::-1].hex(), new_hashes[-1]
+        )
+
+        # Reindexing with -chronik wipes the Chronik data and indexes again
         with node.assert_debug_log(["Wiping Chronik at "]):
             self.restart_node(0, ["-chronik", "-reindex"])
+        self.wait_until(lambda: node.getbestblockhash() == new_hashes[-1])
+        node.syncwithvalidationinterfacequeue()
         chronik.block(0).ok()
-        chronik.block(1).err(404)
+        chronik.block(10).ok()
+        chronik.block(11).err(404)
 
         # Generate 100 blocks without chronik
         self.restart_node(0, [])
         tip = self.generatetoaddress(node, 100, ADDRESS_ECREG_P2SH_OP_TRUE)[-1]
 
-        # Reindexing indexes 100 blocks
+        # Reindexing indexes all 110 blocks
         self.restart_node(0, ["-chronik", "-reindex"])
         # Wait until the node catched up, and for the validation interface to
         # drain the queue
         self.wait_until(lambda: node.getbestblockhash() == tip)
         node.syncwithvalidationinterfacequeue()
         # Chronik should catch up as well
-        chronik.block(100).ok()
+        chronik.block(110).ok()
 
         # Test -chronikreindex
         with node.assert_debug_log(["Wiping Chronik at "]):
             self.restart_node(0, ["-chronik", "-chronikreindex"])
         chronik.block(0).ok()
-        chronik.block(100).ok()
-        chronik.block(101).err(404)
+        chronik.block(110).ok()
+        chronik.block(111).err(404)
 
         # Simply restarting the node fully synced doesn't log any divergence
         with node.assert_debug_log(
