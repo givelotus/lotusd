@@ -97,9 +97,10 @@ struct RentRate {
     bool operator==(const RentRate &) const = default;
 };
 
-// The rate of a network that has no index, and the rate every indexed
-// network has at its launch state: rent_atoms_per_block atoms per block.
-constexpr RentRate FlatRentRate(const UtxoLifespanParams &params) {
+// The rent rate at the launch state, where the index is one:
+// rent_atoms_per_block atoms per block. The rate of a block follows the
+// index from there (IndexedRentPerBlock).
+constexpr RentRate LaunchRentRate(const UtxoLifespanParams &params) {
     return {static_cast<unsigned __int128>(params.rent_atoms_per_block)
             << INDEXED_RENT_SHIFT};
 }
@@ -146,14 +147,14 @@ inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
 }
 
 // For a coin record that carries no expiry height (test fixtures): the
-// expiry at the flat rate. Every coin a block or the mempool creates gets its
+// expiry at the launch rate. Every coin a block or the mempool creates gets its
 // expiry from ComputeCoinTerms and never comes this way.
 inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
                                             bool coinbase,
                                             uint64_t fee_per_output = 0) {
     return ComputeUtxoExpirationHeight(creation_height, coinbase,
                                        fee_per_output,
-                                       FlatRentRate(UtxoLifespan()));
+                                       LaunchRentRate(UtxoLifespan()));
 }
 
 // What a transaction's fee buys each coin it creates. Every coin of one
@@ -233,35 +234,24 @@ using MonetaryReserve = unsigned __int128;
 // Carried average of per-block work scaled by 2^ref_shift: LE unsigned u288.
 using ReferenceWork = std::array<uint8_t, 36>;
 
-inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 56;
-inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 92;
+inline constexpr size_t MONETARY_RECORD_BYTES = 92;
 
-// The core monetary record. Two layouts, selected by ref_work_acc:
-//   all-zero ref_work_acc (tail formula version 1, the development profile):
-//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64, 56 bytes;
-//   non-zero ref_work_acc (tail formula version 2, the launch profiles):
-//     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288,
-//     92 bytes.
-// A version 2 accumulator is never zero, so the field also names the layout.
-// The record is hashed into every state root, so it holds only what a rule
-// reads. ema_block_cost, the average of block cost the development profile's
-// burn floor reads, is in the 56-byte record alone: a version 2 state keeps
-// it zero and its record has no such field.
+// The core monetary record, 92 bytes:
+//   reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288.
+// It is hashed into every state root, so it holds only what a rule reads.
+// The reference work of a chain is never zero; a record that says so does
+// not decode.
 struct MonetaryState {
     MonetaryReserve bootstrap_reserve{};
     uint64_t tail_subsidy{};
     Hash prev_work{}; // LE unsigned u256.
-    uint64_t ema_block_cost{};
     Hash history_root{};
     ReferenceWork ref_work_acc{};
 
-    bool HasMovingReference() const noexcept {
-        return ref_work_acc != ReferenceWork{};
-    }
     bool operator==(const MonetaryState &) const noexcept = default;
 };
 
-// Encoded core record: 56 or 92 bytes, held inline.
+// Encoded core record, held inline.
 class MonetaryBytes {
 public:
     using value_type = uint8_t;
@@ -270,42 +260,29 @@ public:
     explicit MonetaryBytes(std::span<const uint8_t> bytes);
     const uint8_t *data() const noexcept { return bytes_.data(); }
     uint8_t *data() noexcept { return bytes_.data(); }
-    size_t size() const noexcept { return size_; }
+    size_t size() const noexcept { return bytes_.size(); }
     const uint8_t *begin() const noexcept { return bytes_.data(); }
-    const uint8_t *end() const noexcept { return bytes_.data() + size_; }
+    const uint8_t *end() const noexcept { return bytes_.data() + size(); }
     uint8_t operator[](size_t i) const noexcept { return bytes_[i]; }
     uint8_t &operator[](size_t i) noexcept { return bytes_[i]; }
-    void fill(uint8_t value) noexcept {
-        std::fill(bytes_.begin(), bytes_.begin() + size_, value);
-    }
-    bool operator==(const MonetaryBytes &other) const noexcept {
-        return size_ == other.size_ &&
-               std::equal(begin(), end(), other.begin());
-    }
+    void fill(uint8_t value) noexcept { bytes_.fill(value); }
+    bool operator==(const MonetaryBytes &other) const noexcept = default;
 
 private:
     friend MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
-    std::array<uint8_t, MOVING_REFERENCE_MONETARY_BYTES> bytes_{};
-    size_t size_{FIXED_REFERENCE_MONETARY_BYTES};
+    std::array<uint8_t, MONETARY_RECORD_BYTES> bytes_{};
 };
 
-inline bool IsMonetaryRecordSize(size_t size) noexcept {
-    return size == FIXED_REFERENCE_MONETARY_BYTES ||
-           size == MOVING_REFERENCE_MONETARY_BYTES;
-}
-
-// Throws std::invalid_argument when a version 1 record's reserve exceeds u64.
 MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
 // The monetary state with its header history root, as it is stored and
-// sent: the core record followed by the 32-byte root. A moving-reference
-// state always carries the root (zero at genesis), 132 bytes. A
-// fixed-reference state carries it only once it is non-zero (56 or 88
-// bytes). StateRoot does not hash these bytes: it hashes the record and the
+// sent: the core record followed by the 32-byte root (zero at genesis), 124
+// bytes. StateRoot does not hash these bytes: it hashes the record and the
 // root in two steps.
 std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
-// Accepts the committed form, and the core record (56 or 100 bytes) alone,
-// which decodes with a zero history root. DecodeMonetaryState inverts
-// EncodeCommittedMonetaryState.
+// Accepts the committed form, and the core record alone, which decodes with
+// a zero history root. DecodeMonetaryState inverts
+// EncodeCommittedMonetaryState. Throws std::invalid_argument for any other
+// length, for zero previous work and for zero reference work.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
 
 // The state root a block header commits, in two steps so that the header
@@ -315,7 +292,7 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
 //   core       = H(0x01 || utxo_root || len || record)
 //   state_root = H(0x00 || chain_id || height:u64 LE || core || history_root)
 //
-// record is the monetary record (EncodeMonetaryState: 56 or 100 bytes) and
+// record is the monetary record (EncodeMonetaryState, 92 bytes) and
 // len its length as one byte. history_root is the root of the header
 // history tree over the block's ancestors (header_history.h). The rule has
 // no exception: the genesis block has no ancestors and commits the root of
