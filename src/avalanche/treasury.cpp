@@ -195,6 +195,9 @@ bool ParseTreasuryAddressEntry(const std::string &entry, CScript &scriptOut,
     }
     const CTxDestination dest = DecodeDestination(targetStr, Params());
     if (IsValidDestination(dest)) {
+        // INHERITED-FORMAT-ONLY: the treasury payout accepts an inherited-form
+        // address where allowLegacyTransactions is set. It accepts native
+        // destinations only.
         if (std::holds_alternative<NativeDestination>(dest) ||
             !Params().GetConsensus().allowLegacyTransactions) {
             return false;
