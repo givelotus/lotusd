@@ -340,6 +340,10 @@ MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
     return out;
 }
 
+bool MonetaryStateDecodes(const MonetaryState &state) {
+    return state.prev_work != Hash{} && state.ref_work_acc != ReferenceWork{};
+}
+
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
     if (wire.size() != MONETARY_RECORD_BYTES &&
         wire.size() != MONETARY_RECORD_BYTES + 32) {
@@ -357,12 +361,11 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
         read_u64(0) | (MonetaryReserve(read_u64(8)) << 64);
     state.tail_subsidy = read_u64(16);
     std::copy_n(wire.begin() + 24, 32, state.prev_work.begin());
-    if (state.prev_work == Hash{}) {
-        throw std::invalid_argument("zero previous work");
-    }
     std::copy_n(wire.begin() + 56, 36, state.ref_work_acc.begin());
-    if (state.ref_work_acc == ReferenceWork{}) {
-        throw std::invalid_argument("zero reference work");
+    if (!MonetaryStateDecodes(state)) {
+        throw std::invalid_argument(state.prev_work == Hash{}
+                                        ? "zero previous work"
+                                        : "zero reference work");
     }
     if (wire.size() == MONETARY_RECORD_BYTES + 32) {
         std::copy_n(wire.begin() + MONETARY_RECORD_BYTES, 32,
