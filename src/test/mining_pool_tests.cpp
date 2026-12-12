@@ -26,6 +26,7 @@
 #include <lotus_v2/output.h>
 #include <node/context.h>
 #include <node/snapshot.h>
+#include <policy/block/rtt.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <rpc/protocol.h>
@@ -143,6 +144,7 @@ uint64_t FindHighHashNonce(CBlockHeader header, uint32_t nonce_prefix,
 
 struct MiningPoolTestSetup : TestChain100Setup {
     MiningPoolTestSetup() {
+        LetRealTimeTargetPass();
         m_node.args->ForceSetArg("-pooladdress", NativeAddress(coinbaseKey));
         auto pool = std::make_shared<node::MiningPoolManager>();
         pool->Configure(*m_node.args, GetConfig(),
@@ -150,6 +152,16 @@ struct MiningPoolTestSetup : TestChain100Setup {
         std::atomic_store(&m_node.mining_pool, std::move(pool));
     }
     ~MiningPoolTestSetup() { node::StopMiningPool(m_node); }
+
+    /**
+     * Move the clock to where the real time target no longer constrains a
+     * block on the tip. The pool runs with the target on, as it ships: a
+     * block found at nBits seconds after its parent is held, so a test
+     * that wants its block at once lets time pass since the last block
+     * first. (1500 seconds: the longest window, 17 blocks, stops
+     * constraining a regtest block after 1468.)
+     */
+    static void LetRealTimeTargetPass() { SetMockTime(GetTime() + 1500); }
 };
 
 BOOST_FIXTURE_TEST_SUITE(mining_pool_tests, MiningPoolTestSetup)
@@ -1075,6 +1087,10 @@ BOOST_AUTO_TEST_CASE(unpaid_shares_follow_the_chain) {
     const auto share = [&](const std::string &address, bool block) {
         PoolJob job;
         PoolWorker worker;
+        if (block) {
+            // The pool's blocks here follow one another directly.
+            LetRealTimeTargetPass();
+        }
         pool.GetMiningJobJSON(config, m_node, address, &job, &worker);
         const uint64_t nonce =
             FindShareNonce(job.header_134, worker.nonce_prefix,
@@ -1243,6 +1259,417 @@ BOOST_AUTO_TEST_CASE(unpaid_shares_follow_the_chain) {
     node::MiningPoolManager again;
     again.Configure(*m_node.args, config, path);
     BOOST_CHECK(again.GetUnpaid().unpaid == without_second);
+}
+
+/**
+ * The pool with the real time target on. The tip was received at
+ * `tip_received` and every block before it an hour earlier, so that the
+ * target depends on the time since the tip alone: on regtest it is below the
+ * proof of work limit for the first 22 seconds.
+ */
+struct MiningPoolRttSetup : MiningPoolTestSetup {
+    using PoolJob = lotus::v2::node::PoolJob;
+    using PoolWorker = lotus::v2::node::PoolWorker;
+
+    const Config &config{GetConfig()};
+    const Consensus::Params &params{config.GetChainParams().GetConsensus()};
+    std::shared_ptr<node::MiningPoolManager> pool{
+        node::GetMiningPool(m_node)};
+    int64_t tip_received;
+
+    MiningPoolRttSetup() {
+        m_node.args->ForceSetArg("-enablertt", "1");
+        LOCK(cs_main);
+        CBlockIndex *index = m_node.chainman->ActiveTip();
+        tip_received = index->GetBlockTime();
+        index->nTimeReceived = tip_received;
+        for (index = index->pprev; index; index = index->pprev) {
+            index->nTimeReceived = tip_received - 3600;
+        }
+        SetMockTime(tip_received);
+    }
+
+    const CBlockIndex *Tip() {
+        return WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    }
+
+    /**
+     * The oracle: what the node's block policy itself says of a block with
+     * this hash and header time built on the tip, were its header received
+     * at `now`. False is a block the node parks.
+     */
+    bool PolicyAllows(const BlockHash &hash, int64_t block_time, int64_t now) {
+        LOCK(cs_main);
+        CBlockIndex index;
+        index.pprev = m_node.chainman->ActiveTip();
+        index.nHeight = index.pprev->nHeight + 1;
+        index.phashBlock = &hash;
+        index.nTime = block_time;
+        index.nTimeReceived = now;
+        BlockPolicyValidationState state;
+        return RTTPolicy(params, index)(state);
+    }
+
+    //! Seconds after the tip at which the policy first allows the block.
+    int64_t AllowedAfter(const BlockHash &hash, int64_t block_time) {
+        for (int64_t after = 0; after < 60; ++after) {
+            if (PolicyAllows(hash, block_time, tip_received + after)) {
+                return after;
+            }
+        }
+        BOOST_FAIL("The policy never allows the block");
+        return 0;
+    }
+
+    struct Work {
+        std::string address;
+        PoolJob job;
+        PoolWorker worker;
+        int64_t block_time;
+    };
+
+    //! A job for a worker of its own.
+    Work NewWork() {
+        Work work;
+        CKey key;
+        key.MakeNewKey(true);
+        work.address = NativeAddress(key);
+        pool->GetMiningJobJSON(config, m_node, work.address, &work.job,
+                               &work.worker);
+        work.block_time = work.job.header_134.GetBlockTime();
+        return work;
+    }
+
+    //! A nonce of the job whose hash is a share and satisfies `wanted`.
+    std::pair<uint64_t, BlockHash>
+    NonceWhere(const Work &work,
+               const std::function<bool(const BlockHash &, bool)> &wanted) {
+        CBlockHeader header = work.job.header_134;
+        const uint64_t base = uint64_t(work.worker.nonce_prefix) << 40;
+        for (uint64_t local = 1; local < 200000; ++local) {
+            header.nNonce = base | local;
+            const BlockHash hash = header.GetHash();
+            if (HashMeetsTarget(hash, work.worker.share_target) &&
+                wanted(hash,
+                       HashMeetsTarget(hash, work.job.network_target))) {
+                return {header.nNonce, hash};
+            }
+        }
+        BOOST_FAIL("No nonce found");
+        return {0, BlockHash()};
+    }
+
+    lotus::v2::node::ShareSubmissionResult Submit(const Work &work,
+                                                  uint64_t nonce) {
+        const auto result = pool->SubmitShare(
+            config, m_node, work.job.job_id, work.address, std::nullopt, nonce);
+        BOOST_REQUIRE(result.accepted);
+        return result;
+    }
+
+    //! Whether nothing about the unpaid work or the pool's blocks changed.
+    static bool Same(const lotus::v2::node::PoolUnpaidState &a,
+                     const lotus::v2::node::PoolUnpaidState &b) {
+        return a.round == b.round && a.unpaid == b.unpaid &&
+               a.applied.size() == b.applied.size() &&
+               a.pending.size() == b.pending.size();
+    }
+
+    bool BlockHeld() {
+        return pool->GetPoolInfoJSON().find_value("block_held").get_bool();
+    }
+    uint64_t BlocksFound() {
+        return pool->GetPoolInfoJSON()
+            .find_value("blocks_found")
+            .getInt<uint64_t>();
+    }
+};
+
+// A share that is a block by nBits, found before the real time target has
+// grown to its hash, is not submitted: the node would park it. It is
+// submitted in the very second the node's policy allows it, and not before.
+BOOST_FIXTURE_TEST_CASE(rtt_block_found_too_soon_is_held_then_released,
+                        MiningPoolRttSetup) {
+    SetMockTime(tip_received + 10);
+    const CBlockIndex *parent = Tip();
+    const Work work = NewWork();
+    // A block the policy still parks five seconds from now.
+    const auto [nonce, hash] =
+        NonceWhere(work, [&](const BlockHash &h, bool block) {
+            return block &&
+                   !PolicyAllows(h, work.block_time, tip_received + 15);
+        });
+    const int64_t allowed_after = AllowedAfter(hash, work.block_time);
+    BOOST_CHECK_GT(allowed_after, 15);
+    BOOST_CHECK_LE(allowed_after, 23);
+
+    const auto result = Submit(work, nonce);
+    // The worker's share counts as any share does.
+    BOOST_CHECK(!result.block_found);
+    BOOST_CHECK_EQUAL(result.accepted_shares, 1U);
+    const auto held = pool->GetUnpaid();
+    BOOST_CHECK_GT(held.unpaid.weight, 0U);
+    // The pool has not found a block, and says one is waiting.
+    BOOST_CHECK(BlockHeld());
+    BOOST_CHECK_EQUAL(BlocksFound(), 0U);
+    BOOST_CHECK(held.pending.empty());
+    BOOST_CHECK(held.applied.empty());
+    BOOST_CHECK(Tip() == parent);
+
+    for (int64_t after = 11; after <= allowed_after; ++after) {
+        SetMockTime(tip_received + after);
+        pool->ReleaseHeldBlock(m_node);
+        if (after < allowed_after) {
+            BOOST_REQUIRE(!PolicyAllows(hash, work.block_time, GetTime()));
+            BOOST_REQUIRE(Tip() == parent);
+            BOOST_REQUIRE(BlockHeld());
+            BOOST_REQUIRE(Same(pool->GetUnpaid(), held));
+        }
+    }
+    // Released: the block is the tip, with a receive time the policy allows.
+    const CBlockIndex *tip = Tip();
+    BOOST_REQUIRE(tip->GetBlockHash() == hash);
+    BOOST_CHECK(tip->pprev == parent);
+    BOOST_CHECK_EQUAL(tip->GetHeaderReceivedTime(),
+                      tip_received + allowed_after);
+    {
+        LOCK(cs_main);
+        BlockPolicyValidationState state;
+        BOOST_CHECK(RTTPolicy(params, *tip)(state));
+    }
+    BOOST_CHECK(!BlockHeld());
+    BOOST_CHECK_EQUAL(BlocksFound(), 1U);
+    BOOST_CHECK_EQUAL(pool->GetWorkerStatsJSON(work.address)
+                          .find_value("worker_blocks_found")
+                          .getInt<uint64_t>(),
+                      1U);
+    const auto after_block = pool->GetUnpaid();
+    BOOST_REQUIRE_EQUAL(after_block.applied.size(), 1U);
+    BOOST_CHECK(after_block.applied[0].hash == hash);
+    BOOST_CHECK(after_block.pending.empty());
+    BOOST_CHECK_EQUAL(after_block.round, 1U);
+}
+
+// A block that the policy allows when it is found is submitted at once.
+BOOST_FIXTURE_TEST_CASE(rtt_block_the_policy_allows_is_submitted_at_once,
+                        MiningPoolRttSetup) {
+    SetMockTime(tip_received + 10);
+    const Work work = NewWork();
+    const auto [nonce, hash] =
+        NonceWhere(work, [&](const BlockHash &h, bool block) {
+            return block && PolicyAllows(h, work.block_time, GetTime());
+        });
+    // The target constrains at this time: most blocks by nBits fail it.
+    BOOST_CHECK(GetRTTWorkRequiredForBlock(params, Tip(), work.block_time,
+                                           GetTime())
+                    .has_value());
+    const auto result = Submit(work, nonce);
+    BOOST_CHECK(result.block_found);
+    BOOST_CHECK(result.block_hash == hash);
+    BOOST_CHECK(Tip()->GetBlockHash() == hash);
+    BOOST_CHECK(!BlockHeld());
+    BOOST_CHECK_EQUAL(BlocksFound(), 1U);
+    BOOST_CHECK_EQUAL(pool->GetUnpaid().applied.size(), 1U);
+}
+
+// Of the blocks found too soon on a tip the pool keeps the one with the
+// lowest hash, whichever came first: it is the first the target reaches.
+// Any share submitted when it does releases it.
+BOOST_FIXTURE_TEST_CASE(rtt_lowest_hash_is_held_and_a_share_releases_it,
+                        MiningPoolRttSetup) {
+    SetMockTime(tip_received + 5);
+    const CBlockIndex *parent = Tip();
+    const Work late = NewWork(), early = NewWork(), middle = NewWork(),
+               other = NewWork();
+    const auto block_allowed = [&](const Work &work, int64_t from,
+                                   int64_t until) {
+        return NonceWhere(work, [&, from, until](const BlockHash &h,
+                                                 bool block) {
+            if (!block) {
+                return false;
+            }
+            const int64_t after = AllowedAfter(h, work.block_time);
+            return from <= after && after <= until;
+        });
+    };
+    const auto [late_nonce, late_hash] = block_allowed(late, 21, 23);
+    const auto [early_nonce, early_hash] = block_allowed(early, 10, 14);
+    const auto [middle_nonce, middle_hash] = block_allowed(middle, 16, 19);
+    const int64_t early_after = AllowedAfter(early_hash, early.block_time);
+
+    for (const auto &[work, nonce] :
+         {std::pair{&late, late_nonce}, std::pair{&early, early_nonce},
+          std::pair{&middle, middle_nonce}}) {
+        BOOST_CHECK(!Submit(*work, nonce).block_found);
+        BOOST_CHECK(BlockHeld());
+        BOOST_CHECK(Tip() == parent);
+    }
+
+    // Shares that are not blocks, one a second.
+    CBlockHeader header = other.job.header_134;
+    uint64_t local = 0;
+    const auto plain_share = [&] {
+        pool->SetWorkerShareTarget(other.address, other.worker.share_target,
+                                   config);
+        while (true) {
+            header.nNonce = (uint64_t(other.worker.nonce_prefix) << 40) |
+                            ++local;
+            const BlockHash hash = header.GetHash();
+            if (HashMeetsTarget(hash, other.worker.share_target) &&
+                !HashMeetsTarget(hash, other.job.network_target)) {
+                return Submit(other, header.nNonce);
+            }
+        }
+    };
+    for (int64_t after = 6; after < early_after; ++after) {
+        SetMockTime(tip_received + after);
+        BOOST_REQUIRE(!plain_share().block_found);
+        BOOST_REQUIRE(Tip() == parent);
+        BOOST_REQUIRE(BlockHeld());
+    }
+    SetMockTime(tip_received + early_after);
+    // The share that releases the block is not the block.
+    BOOST_CHECK(!plain_share().block_found);
+    BOOST_REQUIRE(Tip()->GetBlockHash() == early_hash);
+    BOOST_CHECK(Tip()->pprev == parent);
+    BOOST_CHECK_EQUAL(BlocksFound(), 1U);
+    BOOST_CHECK_EQUAL(pool->GetWorkerStatsJSON(early.address)
+                          .find_value("worker_blocks_found")
+                          .getInt<uint64_t>(),
+                      1U);
+    // The others were never submitted: the pool knows one block.
+    BOOST_CHECK(!BlockHeld());
+    const auto unpaid = pool->GetUnpaid();
+    BOOST_CHECK_EQUAL(unpaid.applied.size(), 1U);
+    BOOST_CHECK(unpaid.pending.empty());
+    SetMockTime(tip_received + 60);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(Tip()->GetBlockHash() == early_hash);
+    LOCK(cs_main);
+    BOOST_CHECK(!m_node.chainman->m_blockman.LookupBlockIndex(late_hash));
+    BOOST_CHECK(!m_node.chainman->m_blockman.LookupBlockIndex(middle_hash));
+}
+
+// A held block is dropped when another block becomes the tip. Its shares
+// stay unpaid work, and the pool's next block pays for them.
+BOOST_FIXTURE_TEST_CASE(rtt_held_block_is_dropped_when_the_tip_changes,
+                        MiningPoolRttSetup) {
+    SetMockTime(tip_received + 10);
+    const Work work = NewWork();
+    const auto [nonce, hash] =
+        NonceWhere(work, [&](const BlockHash &h, bool block) {
+            return block &&
+                   !PolicyAllows(h, work.block_time, tip_received + 15);
+        });
+    BOOST_CHECK(!Submit(work, nonce).block_found);
+    BOOST_CHECK(BlockHeld());
+    const auto held = pool->GetUnpaid();
+    BOOST_CHECK_GT(held.unpaid.weight, 0U);
+
+    // Somebody else's block.
+    const CBlock theirs = CreateAndProcessBlock({}, CScript() << OP_TRUE);
+    BOOST_REQUIRE(Tip()->GetBlockHash() == theirs.GetHash());
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(!BlockHeld());
+    // Long after the target would have allowed it, it is still gone.
+    SetMockTime(tip_received + 200);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(Tip()->GetBlockHash() == theirs.GetHash());
+    BOOST_CHECK(
+        WITH_LOCK(cs_main,
+                  return !m_node.chainman->m_blockman.LookupBlockIndex(hash)));
+    BOOST_CHECK_EQUAL(BlocksFound(), 0U);
+    // Nothing was taken from the unpaid work and no block was recorded.
+    BOOST_CHECK(Same(pool->GetUnpaid(), held));
+    BOOST_CHECK(held.pending.empty() && held.applied.empty());
+
+    // The pool's next block pays for the dropped block's share.
+    const Work next = NewWork();
+    BOOST_REQUIRE(!next.job.work.empty());
+    BOOST_CHECK(std::any_of(next.job.work.begin(), next.job.work.end(),
+                            [&](const lotus::v2::node::PoolWork &item) {
+                                return item.payee == AddressRoot(work.address);
+                            }));
+    const auto [next_nonce, next_hash] = NonceWhere(
+        next, [&](const BlockHash &h, bool block) { return block; });
+    BOOST_CHECK(PolicyAllows(next_hash, next.block_time, GetTime()));
+    BOOST_CHECK(Submit(next, next_nonce).block_found);
+    const auto paid = pool->GetUnpaid();
+    BOOST_REQUIRE_EQUAL(paid.applied.size(), 1U);
+    BOOST_CHECK(paid.applied[0].hash == next_hash);
+    BOOST_CHECK(std::any_of(paid.applied[0].taken.begin(),
+                            paid.applied[0].taken.end(),
+                            [&](const lotus::v2::node::PoolWork &item) {
+                                return item.payee == AddressRoot(work.address);
+                            }));
+}
+
+// The pool has found a block when the active chain has it. A block the node
+// parks is not found, and takes no unpaid work, unless the chain comes to
+// have it; its record is the pending one that follows the chain.
+BOOST_FIXTURE_TEST_CASE(rtt_parked_block_is_not_a_found_block,
+                        MiningPoolRttSetup) {
+    SetMockTime(tip_received + 10);
+    const CBlockIndex *parent = Tip();
+    const Work work = NewWork();
+    const auto [nonce, hash] =
+        NonceWhere(work, [&](const BlockHash &h, bool block) {
+            return block &&
+                   !PolicyAllows(h, work.block_time, tip_received + 15);
+        });
+    BOOST_CHECK(!Submit(work, nonce).block_found);
+    const auto held = pool->GetUnpaid();
+
+    // The node has the block's header already, and has parked it: the pool
+    // is about to submit a block its node will not connect.
+    CBlockHeader header = work.job.header_134;
+    header.nNonce = nonce;
+    BOOST_REQUIRE(header.GetHash() == hash);
+    BlockValidationState state;
+    const CBlockIndex *index{nullptr};
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlockHeaders(
+        {header}, /*min_pow_checked=*/true, state, &index));
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ParkBlock(
+        state, const_cast<CBlockIndex *>(index)));
+
+    SetMockTime(tip_received + 30);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(!BlockHeld());
+    BOOST_CHECK(Tip() == parent);
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(index->nStatus.isParked());
+        BOOST_CHECK(!index->nStatus.isInvalid());
+        BOOST_CHECK(index->nStatus.hasData());
+    }
+    // Not found, and nothing paid for.
+    BOOST_CHECK_EQUAL(BlocksFound(), 0U);
+    BOOST_CHECK_EQUAL(pool->GetWorkerStatsJSON(work.address)
+                          .find_value("worker_blocks_found")
+                          .getInt<uint64_t>(),
+                      0U);
+    const auto parked = pool->GetUnpaid();
+    BOOST_CHECK(parked.unpaid == held.unpaid);
+    BOOST_CHECK_EQUAL(parked.round, 0U);
+    BOOST_CHECK(parked.applied.empty());
+    BOOST_REQUIRE_EQUAL(parked.pending.size(), 1U);
+    BOOST_CHECK(parked.pending[0].hash == hash);
+
+    // The chain comes to have it after all (as when Avalanche accepts a
+    // parked block): its work is then taken, once.
+    {
+        LOCK(cs_main);
+        m_node.chainman->ActiveChainstate().UnparkBlock(
+            const_cast<CBlockIndex *>(index));
+    }
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(state));
+    BOOST_REQUIRE(Tip() == index);
+    pool->SyncUnpaid(*m_node.chainman);
+    const auto joined = pool->GetUnpaid();
+    BOOST_CHECK(joined.pending.empty());
+    BOOST_REQUIRE_EQUAL(joined.applied.size(), 1U);
+    BOOST_CHECK(joined.applied[0].hash == hash);
+    BOOST_CHECK_EQUAL(joined.round, 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

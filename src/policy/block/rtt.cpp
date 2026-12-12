@@ -24,13 +24,9 @@ bool RTTPolicy::operator()(BlockPolicyValidationState &state) {
         return true;
     }
 
-    if (!isRTTEnabled(m_consensusParams, m_blockIndex.pprev)) {
-        return true;
-    }
-
-    auto rttWork = GetNextRTTWorkRequired(m_blockIndex.pprev,
-                                          m_blockIndex.GetHeaderReceivedTime(),
-                                          m_consensusParams);
+    auto rttWork = GetRTTWorkRequiredForBlock(
+        m_consensusParams, m_blockIndex.pprev, m_blockIndex.GetBlockTime(),
+        m_blockIndex.GetHeaderReceivedTime());
     if (!rttWork.has_value()) {
         return true;
     }
@@ -114,35 +110,48 @@ static const std::vector<double> RTT_CONSTANT_FACTOR = {
     RTT_CONSTANT_FACTOR_17,
 };
 
+RTTHeaderReceivedTimes GetRTTHeaderReceivedTimes(const CBlockIndex *pprev) {
+    RTTHeaderReceivedTimes times{};
+    for (size_t i = 1; i < times.size() && pprev; i++) {
+        times[i] = pprev->GetHeaderReceivedTime();
+        pprev = pprev->pprev;
+    }
+    return times;
+}
+
 std::optional<uint32_t>
 GetNextRTTWorkRequired(const CBlockIndex *pprev, int64_t now,
                        const Consensus::Params &consensusParams) {
+    if (!pprev) {
+        return std::nullopt;
+    }
+    return GetNextRTTWorkRequired(pprev->nBits,
+                                  GetRTTHeaderReceivedTimes(pprev), now,
+                                  consensusParams);
+}
+
+std::optional<uint32_t>
+GetNextRTTWorkRequired(uint32_t prevBits,
+                       const RTTHeaderReceivedTimes &prevHeaderReceivedTime,
+                       int64_t now, const Consensus::Params &consensusParams) {
     if (now == 0) {
         // This block has no receive time (loaded from disk), skip RTT
         return std::nullopt;
     }
 
-    const CBlockIndex *previousIndex = pprev;
-    // We loop over the past 17 blocks to gather their receive time. We don't
-    // care about the receive time of the current block so we leave it at zero.
-    std::vector<int64_t> prevHeaderReceivedTime(18, 0);
+    // We look at the receive time of the past 17 blocks. We don't care about
+    // the receive time of the current block.
     for (size_t i = 1; i < 18; i++) {
-        if (!previousIndex) {
-            return std::nullopt;
-        }
-
-        prevHeaderReceivedTime[i] = previousIndex->GetHeaderReceivedTime();
         if (prevHeaderReceivedTime[i] == 0) {
             // If the reception time is zero, this past block is read from the
-            // disk, and we have no reason to apply RTT on the current block.
+            // disk (or there is no such block), and we have no reason to
+            // apply RTT on the current block.
             return std::nullopt;
         }
-
-        previousIndex = previousIndex->pprev;
     }
 
     arith_uint256 prevTarget;
-    if (!NBitsToTarget(consensusParams, pprev->nBits, prevTarget)) {
+    if (!NBitsToTarget(consensusParams, prevBits, prevTarget)) {
         return std::nullopt;
     }
     const double prevTargetDouble = prevTarget.getdouble();
@@ -168,6 +177,26 @@ GetNextRTTWorkRequired(const CBlockIndex *pprev, int64_t now,
     }
 
     return nextTarget.GetCompact();
+}
+
+bool RTTAppliesAtBlockTime(const Consensus::Params &consensusParams,
+                           int64_t blockTime, int64_t prevBlockTime) {
+    // Special case for testnet, don't reject blocks mined with the min
+    // difficulty
+    return !consensusParams.fPowAllowMinDifficultyBlocks ||
+           blockTime <= prevBlockTime + 2 * consensusParams.nPowTargetSpacing;
+}
+
+std::optional<uint32_t>
+GetRTTWorkRequiredForBlock(const Consensus::Params &consensusParams,
+                           const CBlockIndex *pprev, int64_t blockTime,
+                           int64_t now) {
+    if (!pprev || !isRTTEnabled(consensusParams, pprev) ||
+        !RTTAppliesAtBlockTime(consensusParams, blockTime,
+                               pprev->GetBlockTime())) {
+        return std::nullopt;
+    }
+    return GetNextRTTWorkRequired(pprev, now, consensusParams);
 }
 
 bool isRTTEnabled(const Consensus::Params &params, const CBlockIndex *pprev) {
