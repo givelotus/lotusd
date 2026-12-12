@@ -26,14 +26,16 @@ struct BlockStats {
     uint64_t num_inputs{};
     /** Total number of tx output in block (including coinbase) */
     uint64_t num_outputs{};
+    // The sums are 128-bit: a block can move more atoms than 64 bits hold
+    // (one output may carry 2^62 atoms).
     /** Total number of satoshis spent by tx inputs */
-    int64_t sum_input_sats{};
+    __int128 sum_input_sats{};
     /** Block reward for this block */
-    int64_t sum_coinbase_output_sats{};
+    __int128 sum_coinbase_output_sats{};
     /** Total number of satoshis in non-coinbase tx outputs */
-    int64_t sum_normal_output_sats{};
+    __int128 sum_normal_output_sats{};
     /** Total number of satoshis burned using OP_RETURN */
-    int64_t sum_burned_sats{};
+    __int128 sum_burned_sats{};
 
     bool operator==(const BlockStats &) const = default;
 };
