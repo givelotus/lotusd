@@ -11,9 +11,28 @@
 #include <chronik/native/index/block_stats.h>
 #include <chronik/native/merkle.h>
 
+#include <string>
+
 namespace chronik::native::query {
 
 namespace {
+
+// A 128-bit sum as a decimal integer.
+std::string DecimalString(__int128 value) {
+    const bool negative = value < 0;
+    unsigned __int128 magnitude =
+        negative ? -static_cast<unsigned __int128>(value)
+                 : static_cast<unsigned __int128>(value);
+    std::string out;
+    do {
+        out.push_back(static_cast<char>('0' + int(magnitude % 10)));
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (negative) {
+        out.push_back('-');
+    }
+    return std::string(out.rbegin(), out.rend());
+}
 
 [[noreturn]] void BlockNotFound(std::string_view what) {
     throw ChronikError("404: Block not found: " + std::string(what));
@@ -33,10 +52,12 @@ proto::BlockInfo MakeBlockInfoProto(const Avalanche &avalanche,
     info.set_num_txs(block_stats.num_txs);
     info.set_num_inputs(block_stats.num_inputs);
     info.set_num_outputs(block_stats.num_outputs);
-    info.set_sum_input_sats(block_stats.sum_input_sats);
-    info.set_sum_coinbase_output_sats(block_stats.sum_coinbase_output_sats);
-    info.set_sum_normal_output_sats(block_stats.sum_normal_output_sats);
-    info.set_sum_burned_sats(block_stats.sum_burned_sats);
+    info.set_sum_input_sats(DecimalString(block_stats.sum_input_sats));
+    info.set_sum_coinbase_output_sats(
+        DecimalString(block_stats.sum_coinbase_output_sats));
+    info.set_sum_normal_output_sats(
+        DecimalString(block_stats.sum_normal_output_sats));
+    info.set_sum_burned_sats(DecimalString(block_stats.sum_burned_sats));
     return info;
 }
 

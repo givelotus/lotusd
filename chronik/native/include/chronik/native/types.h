@@ -105,6 +105,11 @@ struct TxOutput {
     bool operator==(const TxOutput &) const = default;
 };
 
+/** Native atoms of an output, with token quantities excluded. */
+inline int64_t NativeSats(const TxOutput &output) {
+    return output.has_token ? 0 : output.sats;
+}
+
 struct Coin {
     TxOutput output{};
     int32_t height{};

@@ -3,7 +3,6 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the scantxoutset rpc call."""
 
-from decimal import Decimal
 
 from test_framework.messages import XEC
 from test_framework.test_framework import BitcoinTestFramework
@@ -83,21 +82,21 @@ class ScantxoutsetTest(BitcoinTestFramework):
         self.log.info("Test if we have found the non HD unspent outputs.")
         assert_equal(
             self.nodes[0].scantxoutset("start", [f"pkh({pubk.hex()})"])["total_amount"],
-            Decimal("2000"),
+            "2000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset("start", [f"combo({pubk.hex()})"])[
                 "total_amount"
             ],
-            Decimal("2000"),
+            "2000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset("start", [f"addr({addr})"])["total_amount"],
-            Decimal("2000"),
+            "2000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset("start", [f"addr({addr})"])["total_amount"],
-            Decimal("2000"),
+            "2000.00",
         )
 
         self.log.info("Test range validation.")
@@ -161,7 +160,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0'/0h/0h)"
                 ],
             )["total_amount"],
-            Decimal("8000"),
+            "8000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -170,7 +169,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0'/0'/1h)"
                 ],
             )["total_amount"],
-            Decimal("16000"),
+            "16000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -179,7 +178,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0h/0'/1500')"
                 ],
             )["total_amount"],
-            Decimal("32000"),
+            "32000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -188,7 +187,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0h/0h/0)"
                 ],
             )["total_amount"],
-            Decimal("64000"),
+            "64000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -197,7 +196,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0'/0h/1)"
                 ],
             )["total_amount"],
-            Decimal("128000"),
+            "128000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -206,7 +205,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0h/0'/1500)"
                 ],
             )["total_amount"],
-            Decimal("256000"),
+            "256000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -218,7 +217,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("24000"),
+            "24000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -230,7 +229,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("56000"),
+            "56000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -242,7 +241,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("192000"),
+            "192000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -254,7 +253,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("448000"),
+            "448000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -263,7 +262,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/1/1/0')"
                 ],
             )["total_amount"],
-            Decimal("0512000"),
+            "512000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -272,7 +271,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/1/1/1')"
                 ],
             )["total_amount"],
-            Decimal("1024000"),
+            "1024000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -281,7 +280,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/1/1/1500h)"
                 ],
             )["total_amount"],
-            Decimal("2048000"),
+            "2048000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -290,7 +289,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/1/1/0)"
                 ],
             )["total_amount"],
-            Decimal("4096000"),
+            "4096000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -299,7 +298,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/1/1/1)"
                 ],
             )["total_amount"],
-            Decimal("8192000"),
+            "8192000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -308,7 +307,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/1/1/1500)"
                 ],
             )["total_amount"],
-            Decimal("16384000"),
+            "16384000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -317,7 +316,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tpubD6NzVbkrYhZ4WaWSyoBvQwbpLkojyoTZPRsgXELWz3Popb3qkjcJyJUGLnL4qHHoQvao8ESaAstxYSnhyswJ76uZPStJRJCTKvosUCJZL5B/1/1/0)"
                 ],
             )["total_amount"],
-            Decimal("4096000"),
+            "4096000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -326,7 +325,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo([abcdef88/1/2'/3/4h]tpubD6NzVbkrYhZ4WaWSyoBvQwbpLkojyoTZPRsgXELWz3Popb3qkjcJyJUGLnL4qHHoQvao8ESaAstxYSnhyswJ76uZPStJRJCTKvosUCJZL5B/1/1/1)"
                 ],
             )["total_amount"],
-            Decimal("8192000"),
+            "8192000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -335,7 +334,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     "combo(tpubD6NzVbkrYhZ4WaWSyoBvQwbpLkojyoTZPRsgXELWz3Popb3qkjcJyJUGLnL4qHHoQvao8ESaAstxYSnhyswJ76uZPStJRJCTKvosUCJZL5B/1/1/1500)"
                 ],
             )["total_amount"],
-            Decimal("16384000"),
+            "16384000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -347,7 +346,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("1536000"),
+            "1536000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -359,7 +358,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("3584000"),
+            "3584000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -371,7 +370,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("12288000"),
+            "12288000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -383,7 +382,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("28672000"),
+            "28672000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -395,7 +394,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("12288000"),
+            "12288000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -407,7 +406,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("28672000"),
+            "28672000.00",
         )
         assert_equal(
             self.nodes[0].scantxoutset(
@@ -419,7 +418,7 @@ class ScantxoutsetTest(BitcoinTestFramework):
                     }
                 ],
             )["total_amount"],
-            Decimal("16384000"),
+            "16384000.00",
         )
 
         # Test the reported descriptors for a few matches
