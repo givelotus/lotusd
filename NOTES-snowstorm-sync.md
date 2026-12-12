@@ -125,3 +125,14 @@ nodes on one tip, Snowstorm on, 9 pollable peers, no silent peer replaced. In on
 19:15:25.394 and node 0 at 25.404. Fix: `wait_on_tip(tip=...)`, passed by this test and by
 `feature_snowstorm_mint.py` (same pattern); the wait now logs each node's state when it fails. After: 48 of 48.
 Sample sizes in the test: all ten nodes at 9 for that step; the node at 37 comes later.
+
+## Node bug found while triaging item 5: the host was never told a peer left — fixed (4f167de11e)
+
+Staging called `snowstorm->OnPeerGone` in `PeerManagerImpl::InitializeNode`; `FinalizeNode` had no call. Departed
+peers stayed in the host's table and pollable count. The coordinator approved the one-line move in
+`src/net_processing.cpp` (outside this lane; the relay lane edits that file too) and will cherry-pick it into
+staging. Test: `p2p_snowstorm_peer_gone.py`; before "Host peers [1, 1], node 0 can poll 1; node 0 has 0
+connections", after it passes. The wait-race fix (ce2639d39e) is in staging as 8ba6a51801: drop my copy on rebase.
+This bug is why `p2p_snowstorm_silent_peers.py` (39 == 38), `feature_snowstorm_conflict_slow_join.py` (peers never
+0 after parting) and probably `p2p_snowstorm_few_peers.py` failed in the first item 5 run; rerun them.
+
