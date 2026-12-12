@@ -10,7 +10,6 @@ from test_framework.key import ECKey
 from test_framework.messages import (
     MAX_BLOCK_BASE_SIZE,
     MAX_MONEY,
-    XEC,
     COutPoint,
     CTransaction,
     CTxIn,
@@ -116,7 +115,14 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         )
 
         self.log.info("A transaction not in the mempool")
-        fee = Decimal("7.00")
+        # What the node asks for this transaction, with the tests' margin, in
+        # the display unit (100 atoms).
+        unsigned_tx_0 = node.createrawtransaction(
+            inputs=[{"txid": txid_in_block, "vout": 0, "sequence": 0xFFFFFFFD}],
+            outputs=[{node.getnewaddress(): Decimal(300_000)}],
+        )
+        fee_atoms = node.calculate_fee(FromHex(CTransaction(), unsigned_tx_0))
+        fee = Decimal(fee_atoms) / 100
         raw_tx_0 = node.signrawtransactionwithwallet(
             node.createrawtransaction(
                 inputs=[{"txid": txid_in_block, "vout": 0, "sequence": 0xFFFFFFFD}],
@@ -190,7 +196,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         node.sendrawtransaction(hexstring=tx.serialize().hex(), maxfeerate=0)
         # take original raw_tx_0
         tx = FromHex(CTransaction(), raw_tx_0)
-        tx.vout[0].nValue -= int(4 * fee * XEC)  # Set more fee
+        tx.vout[0].nValue -= 4 * fee_atoms  # Set more fee
         # skip re-signing the tx
         self.check_mempool_result(
             result_expected=[
