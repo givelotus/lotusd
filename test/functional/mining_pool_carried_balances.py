@@ -12,6 +12,7 @@ restart and follows the chain through a reorganisation.
 from mining_pool_native_payouts import native_identity
 from test_framework.messages import CBlockHeader, CTransaction, FromHex
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_greater_than
 
 WORKERS = 230
@@ -219,6 +220,23 @@ class MiningPoolCarriedBalancesTest(BitcoinTestFramework):
             # Every worker has been paid, and nothing twice: what it was
             # paid and what it is owed are what it was credited.
             assert_greater_than(self.paid[worker], 0)
+
+        self.log.info("A node does not start its pool on a damaged ledger")
+        owed = self.balances()
+        assert_greater_than(node.getpoolinfo()["ledger_creditors"], 0)
+        self.stop_node(0)
+        ledger = node.chain_path / "pool_ledger.dat"
+        saved = ledger.read_bytes()
+        for damaged in [saved[: len(saved) // 2], b"", saved[:-1] + b"\x00"]:
+            ledger.write_bytes(damaged)
+            node.assert_start_raises_init_error(
+                expected_msg="Cannot use the pool ledger",
+                match=ErrorMatch.PARTIAL_REGEX,
+            )
+            assert_equal(ledger.read_bytes(), damaged)
+        ledger.write_bytes(saved)
+        self.start_node(0)
+        assert_equal(self.balances(), owed)
 
 
 if __name__ == "__main__":

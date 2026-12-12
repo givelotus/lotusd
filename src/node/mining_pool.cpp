@@ -1105,7 +1105,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         obj.pushKV("is_newsletter_subscriber", is_sub);
         obj.pushKV("newsletter_credits_usd_cents", 0.0);
         obj.pushKV("subscription_unlocked", false);
-        try {
+        if (m_config) try {
             bool newsletter;
             const PoolPayee payee = PayeeOf(
                 ResolveWorkerPayoutLocked(key, *m_config, newsletter));
