@@ -329,11 +329,24 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     // An unknown schema version (the byte after the 8-byte magic).
     std::vector<uint8_t> meta(8 + 4 + 32, 0);
     std::memcpy(meta.data(), "UTXOTREE", 8);
-    meta[8] = 4;
+    meta[8] = 5;
     std::copy(CHAIN_A.begin(), CHAIN_A.end(), meta.begin() + 12);
     RawEdit(dir, "meta", meta_key, meta);
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
                           names_dir);
+    // A store of the schema before this one (3), whose block records do
+    // not hold the coinbase coins that wait for the next block, is refused,
+    // and the message says what to do.
+    meta[8] = 3;
+    RawEdit(dir, "meta", meta_key, meta);
+    BOOST_CHECK_EXCEPTION(
+        UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
+        [&](const UtxoTreeStoreError &e) {
+            const std::string what = e.what();
+            return names_dir(e) &&
+                   what.find("-reindex") != std::string::npos &&
+                   what.find("synchronise again") != std::string::npos;
+        });
     // A truncated schema record.
     RawEdit(dir, "meta", meta_key, std::vector<uint8_t>{'U', 'T'});
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
@@ -343,7 +356,7 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
                           names_dir);
     // Restored, the store opens again.
-    meta[8] = 3;
+    meta[8] = 4;
     RawEdit(dir, "meta", meta_key, meta);
     BOOST_CHECK_EQUAL(UtxoTreeStore(dir, CHAIN_A).NodeCount(), 2U);
 }
