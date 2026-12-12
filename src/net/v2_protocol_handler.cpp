@@ -2717,6 +2717,18 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
+    const auto not_framed{[&] {
+        m_connman.PushMessage(
+            &pfrom, NetMsg::Make(NetMsgType::NOTFOUND,
+                                 std::vector<CInv>{CInv{
+                                     MSG_BLOCK_UNDO, uint256{block_hash}}}));
+    }};
+    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
+        // A requester with the body does not ask for it (CanFrameBlockUndo);
+        // one without it learns here.
+        not_framed();
+        return;
+    }
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(
             undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
