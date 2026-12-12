@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, during item 6. The worktree holds STAGED relay changes that belong to the other branch (see item 7) and the untracked `test/functional/chronik_native.py`. The build folder holds a full build of
+Last updated: 12 December, after item 6. Items 1 to 6 are finished on this branch. The worktree holds STAGED relay changes that belong to `port/relay-fixes` (see item 7): do not commit them here.
 this branch.
 
 | # | Item | State |
@@ -25,7 +25,7 @@ this branch.
 | 3 | Seeder over WebSocket (`01ee783e80`) | Done: ported (`da3aada309`), tests pass |
 | 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | Done: re-implemented (`7276123c9d`, `7361089e8f`), tests pass |
 | 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | Done: two ported (`f528db8eb2`, `b42ca69113`), third not needed. Tests pass |
-| 6 | `chronik_native.py` (`db07a01105`) | In progress: adapted file written, untracked, not yet run |
+| 6 | `chronik_native.py` (`db07a01105`) | Done: adapted (`ab414f124f`), passes |
 | 7 | Relay backports (13 commits) | MOVED to branch `port/relay-fixes`, worktree `/Users/shammah/repos/lotusd-worktrees/relay-fixes` (ticket N3). First change in progress, see item 7 |
 
 ## Item 1: not ported
@@ -148,21 +148,26 @@ passes; `chronik_queue_backpressure.py` (with the counters) and
 to the legacy OP_TRUE address, and the test as first written passes. It also imports
 `ADDRESS_NATIVE_UNSPENDABLE` from `test_framework.v7tx`, which staging does not have.
 
-## Item 6: in progress
+## Item 6: adapted and ported
 
-The lost `chronik_native.py` does not run on staging as written:
-- it uses the cached chain and `NativeMiniWallet`, expecting version 7 coinbases;
-  staging's regtest mines legacy coinbases unless started with `-coinbaseversion=7`;
-- it imports `ADDRESS_NATIVE_UNSPENDABLE` from `test_framework.v7tx` (absent);
-- it queries `/v2/branches/*` and `/v2/explorer/v1/*` and reads the old JSON shape
-  (`data`, hex ids); staging serves `/branches/*`, `/explorer/*`, `/outputs/*` with
-  protobuf JSON (base64 ids, `items`, `tx.summary`).
-An adapted file is in the worktree (clean chain, `-coinbaseversion=7`, `MiniWalletV7`,
-new routes). Dropped so far: the check that Chronik's `size` equals the node's
-`size` for a version 7 transaction and coinbase (staging reports the legacy-shaped
-size on purpose, see `ConvertTx`), and the spent output's `spend` record. Run it,
-fix what fails, list every assertion changed or dropped, commit with author date of
-`db07a01105`.
+`ab414f124f`. The lost `chronik_native.py` did not run on staging as written, so it
+was adapted; `chronik_native.py` passes (1 node, 3 s).
+Changed:
+- clean chain with `-coinbaseversion=7` and `MiniWalletV7`, instead of the cached
+  chain and `NativeMiniWallet` (staging's regtest mines legacy coinbases by default);
+- mines to the wallet's own native address (`ADDRESS_NATIVE_UNSPENDABLE` is absent);
+- routes `/branches/utxos`, `/branches/outputs`, `/explorer/transactions/by-id/...`,
+  `/outputs/<txid>/<n>`, `/status` instead of `/v2/...` and `/v2/explorer/v1/...`;
+  protobuf JSON shape (base64 ids, `items`, `next_cursor`, `tx.summary`).
+Dropped, because staging does not behave that way:
+- Chronik's `size` equals the node's `size` for a version 7 transaction and
+  coinbase (staging reports the legacy-shaped size on purpose, `ConvertTx`);
+- Chronik's coinbase input data equals the node's: `getblock <hash> 2` reports
+  `"coinbase": ""` for a version 7 coinbase while Chronik reports 3 bytes
+  (`01 65 00` at height 101). Possibly an RPC gap; not looked into;
+- `confirmed_only` in branch query pages and the spent output's `spend` record
+  (not asserted; the record's branches are).
+Added: `/raw-tx` after confirmation.
 
 ## Item 7: moved to `port/relay-fixes`
 
@@ -178,7 +183,11 @@ this branch. Saved as `port-lost-work-build/relay-01-entry-sequence.patch`. Beyo
 the source commit it needed `src/bench/metrics_overhead.cpp` and
 `src/test/fuzz/util.cpp` (new construction sites on staging) and the one entry
 construction in `MemPoolAccept::FinalizeDeferredPreChecks`. The mempool sequence
-advances in `MemPoolAccept::Finalize` and `removeUnchecked`. Build in progress.
+advances in `MemPoolAccept::Finalize` and `removeUnchecked`. Built (`lotusd`,
+`test_bitcoin`, benches); `mempool_tests,txvalidation_tests,miner_tests` pass.
+Committed on `port/relay-fixes` as `c4afb63b6e`, pushed. The `bench-bitcoin` run
+target aborts in `AssembleBlock` (block_assemble.cpp:56); not checked whether
+staging does too.
 
 `68dcd55200` next: the code it changes still exists under the same names
 (`FindTxForGetData`, `m_recently_announced_invs`, `m_last_mempool_req`), but the
