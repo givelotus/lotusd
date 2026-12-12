@@ -57,7 +57,7 @@ static bool OutputFeeShare(const CTransaction &tx, const CTxUndo *undo,
     }
     // Only the fee share is read here; it does not depend on the rent rate.
     fee_share = CoinTermsOf(tx, uint64_t(std::max(0, height)), fee,
-                            lotus::v2::FlatRentRate(lotus::v2::UtxoLifespan()))
+                            lotus::v2::LaunchRentRate(lotus::v2::UtxoLifespan()))
                     .fee_per_output;
     return true;
 }
@@ -172,9 +172,7 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
     CBlockUndo block_undo;
     const auto intra_block_spent = IntraBlockSpent(block);
     const Amount block_subsidy{
-        pindex->pprev
-            ? GetBlockSubsidy(pindex->pprev, Params().GetConsensus())
-            : GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
+        GetBlockSubsidy(pindex->pprev, Params().GetConsensus())};
     m_total_subsidy += block_subsidy;
 
     // Ignore genesis block
@@ -565,9 +563,7 @@ bool CoinStatsIndex::ReverseBlock(const CBlock &block,
     std::pair<BlockHash, DBVal> read_out;
 
     const Amount block_subsidy{
-        pindex->pprev
-            ? GetBlockSubsidy(pindex->pprev, Params().GetConsensus())
-            : GetBlockSubsidy(pindex->nHeight, Params().GetConsensus())};
+        GetBlockSubsidy(pindex->pprev, Params().GetConsensus())};
     m_total_subsidy -= block_subsidy;
 
     // Ignore genesis block
