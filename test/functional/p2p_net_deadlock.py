@@ -32,9 +32,7 @@ class NetDeadlockTest(BitcoinTestFramework):
         # MAX_PROTOCOL_MESSAGE_LENGTH, still far above the socket buffers.
         # Each transaction pays for the size it is padded to, so that the
         # block is valid.
-        txs = [
-            wallet.create_self_transfer(target_size=999_990)["tx"] for _ in range(2)
-        ]
+        txs = [wallet.create_self_transfer(target_size=999_990)["tx"] for _ in range(2)]
         for tx in txs:
             assert_greater_than(len(tx.serialize()), 999_989)
 

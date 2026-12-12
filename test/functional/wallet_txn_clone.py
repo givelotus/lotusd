@@ -53,7 +53,9 @@ class TxnMallTest(BitcoinTestFramework):
         self.nodes[0].settxfee(2000)
 
         node0_address1 = self.nodes[0].getnewaddress()
-        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, starting_balance - 31000000)
+        node0_txid1 = self.nodes[0].sendtoaddress(
+            node0_address1, starting_balance - 31000000
+        )
         node0_tx1 = self.nodes[0].gettransaction(node0_txid1)
 
         node0_address2 = self.nodes[0].getnewaddress()
