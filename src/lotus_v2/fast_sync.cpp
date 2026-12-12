@@ -483,7 +483,8 @@ bool DecodeGetUtxoRootsRequest(const std::vector<uint8_t> &bytes,
 
 std::vector<uint8_t> EncodeUtxoRootsMessage(const UtxoRootsMessage &msg) {
     std::vector<uint8_t> out;
-    out.reserve(32 + 8 + 56 + kFastSyncShardCount * 33 + 32);
+    out.reserve(32 + 8 + MONETARY_RECORD_BYTES + kFastSyncShardCount * 33 +
+                32);
     out.insert(out.end(), msg.pivot_block_id.begin(), msg.pivot_block_id.end());
     WriteLE64(out, msg.height);
     out.insert(out.end(), msg.monetary_state.begin(), msg.monetary_state.end());
