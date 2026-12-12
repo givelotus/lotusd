@@ -18,9 +18,13 @@ Conflicts and what was chosen:
 - `src/lotus_v2/utxo_tree_store.cpp` (the only textual conflict): staging
   took schema 4 for the check at the end of every value. This change's
   record format is now schema 5; the comment lists 4 and 5. Schema 3 and 4
-  are both refused with this change's message (restart with -reindex, or
-  remove the data directory and synchronise again); staging's shorter
-  "unknown schema" wording is gone, no test or document quotes it.
+  are both refused. The store says "was written by another version of this
+  program and cannot be read by this one"; what to do (restart with
+  -reindex, or remove the data directory and synchronise again) is added
+  once, by the node, as staging does for every store it cannot use. The
+  old branch had the remedy in the store's message too, and the node
+  printed it twice. Seen on a schema-4 data directory: the node exits at
+  start with that message.
   `utxo_tree_store_tests/open_checks_chain_and_schema` now takes 6 as the
   unknown schema, 3 and 4 as the older ones, 5 as the one that opens.
 - The check and the new field: staging's check is taken by the store over
@@ -45,6 +49,20 @@ Conflicts and what was chosen:
   `AddTransactionsToOverlayBatch` kept as it is (merged cleanly).
 - `feature_utxo_tree_damage.py`, `feature_utxo_tree_crash.py`: staging's
   versions, untouched by this change.
+
+After the rebase (f981d1a3ec and the commit after it):
+
+- `test_bitcoin`, `test-avalanche`, `test_chronik_native` pass.
+- Pins: the three commands changed NO pinned value. Step 05: "0 pins
+  replaced, 0 failures seen". Step 08: the three tests pass as they are.
+  Genesis ids untouched. The `rpc_getblockstats.py --gen-test-data` command
+  rewrites the data of heights 102 and 103 every time it runs (it signs with
+  fresh wallet keys); the committed file passes the test, so it was kept.
+- `test/cache` in the source folder is a data directory cache written by
+  whatever build ran last. One written before the rebase holds a schema-4
+  store, and every test that starts from the cache then fails with "node
+  exited with status 1 during initialization" (the refusal above). Remove
+  `test/cache` after any change of store schema.
 
 ## Status
 
