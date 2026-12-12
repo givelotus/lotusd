@@ -3489,8 +3489,8 @@ BOOST_AUTO_TEST_CASE(
     //    GETUTXOROOTS is automatically re-sent to peer_bad_shard (202).
     {
         std::vector<uint8_t> tampered_roots = valid_roots_wire;
-        tampered_roots[96 + split_shard * 33] =
-            (tampered_roots[96 + split_shard * 33] == 1) ? 2 : 1;
+        // The shard's digest; its tag alone is not committed by the root.
+        tampered_roots[96 + split_shard * 33 + 1] ^= 0x01;
         DataStream ss{tampered_roots};
         cur_time += std::chrono::milliseconds{10};
         BOOST_CHECK(v2_handler->TryHandleMessage(

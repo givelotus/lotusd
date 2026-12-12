@@ -126,7 +126,7 @@ BOOST_AUTO_TEST_CASE(authenticated_coin_preserves_fee_backed_lifetime) {
     std::optional<std::string> schema;
     BOOST_REQUIRE(RawDiskStateAccess(directory, std::string("V"), &schema, {}, &error));
     BOOST_REQUIRE(schema && schema->size() > 12);
-    BOOST_CHECK_EQUAL(uint8_t((*schema)[12]), 5);
+    BOOST_CHECK_EQUAL(uint8_t((*schema)[12]), 9);
     (*schema)[12] = 1;
     BOOST_REQUIRE(RawDiskStateAccess(directory, std::nullopt, nullptr,
                                     {{"V", schema}}, &error));

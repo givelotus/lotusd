@@ -6,12 +6,11 @@
 #include <chain.h>
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
+#include <primitives/block_state_store.h>
 
 #include <algorithm>
 #include <cassert>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <core_memusage.h>
 #include <hash.h>
 #include <lotus_v2/block_cost.h>
@@ -22,6 +21,7 @@
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/tagged_hash.h>
+#include <lotus_v2/utxo_tree_cache.h>
 #include <limits>
 #include <list>
 #include <atomic>
@@ -43,13 +43,24 @@ lotus::v2::ChainId g_active_v2_chain_id{};
 // Explicit temporary construction scopes affect only their calling thread.
 thread_local const lotus::v2::ChainId *g_scoped_v2_chain_id{nullptr};
 std::mutex g_v2_utxo_mutex;
-std::mutex g_v2_state_io_mutex;
-std::string g_v2_state_persist_dir;
-uint64_t g_v2_state_directory_generation = 0;
+
+// The UTXO tree of one chain on disk, as of its last flush, and what has
+// happened in memory since.
+struct TreeStore {
+    TreeStore(const std::string &dir_in, const lotus::v2::ChainId &chain_id)
+        : dir(dir_in), store(dir_in, chain_id) {}
+    const std::string dir;
+    BlockStateStore store;
+    // Memory of the tree nodes that the states belonging to this store
+    // have created since its last flush.
+    size_t unflushed_bytes{0};
+};
+// The open stores, the first opened first. A node without a data directory
+// has none and keeps whole trees in memory.
+std::vector<std::unique_ptr<TreeStore>> g_v2_tree_stores;
 
 using lotus::v2::SmtErase;
 using lotus::v2::SmtInsert;
-using lotus::v2::SmtKeyBit;
 using lotus::v2::SmtNode;
 using lotus::v2::SmtRoot;
 
@@ -60,11 +71,14 @@ struct V2BlockStateSnapshot {
     std::vector<lotus::v2::Outpoint> erased_outpoints;
     std::vector<lotus::v2::Coin> inserted_coins;
     V2Supply circulating_supply{0};
-    bool persisted_to_disk{false};
     lotus::v2::HeaderHistoryFrontier history_frontier{};
     // Set when the parent's frontier could not be found, so no state root can
     // be computed for this block. The other fields are then meaningless.
     bool parent_history_frontier_missing{false};
+    // The store this state belongs to: the one whose stored tree its tree
+    // was derived from, and whose next flush lets go of it. A state that
+    // belongs to no store holds its whole tree in memory.
+    TreeStore *store{nullptr};
     // The block's own difficulty bits. Its child appends this block to the
     // history tree, and the leaf carries the work of these bits.
     uint32_t bits{0};
@@ -84,44 +98,48 @@ struct CandidateV2StateCacheEntry {
     V2BlockStateSnapshot snapshot{};
 };
 
-constexpr size_t kMaxCachedV2StateSnapshots = 64;
+// States that belong to no store are kept up to this number, the least
+// recently used going first. A state that belongs to a store stays until
+// that store is flushed.
+constexpr size_t kMaxStatesWithoutStore = 256;
 std::map<BlockHash, V2BlockStateSnapshot> g_v2_state_snapshots;
 std::list<BlockHash> g_v2_state_lru;
 std::map<BlockHash, std::list<BlockHash>::iterator> g_v2_state_lru_pos;
+size_t g_v2_states_without_store = 0;
 std::array<CandidateV2StateCacheEntry, 8> g_v2_candidate_cache{};
 size_t g_v2_candidate_cache_pos = 0;
 V2Supply g_latest_v2_circulating_supply = 0;
 
-bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
-                                  const V2BlockStateSnapshot &snap);
+// The genesis block's state: the empty tree. It belongs to no store and it
+// is never forgotten.
+std::optional<std::pair<BlockHash, V2BlockStateSnapshot>> g_v2_genesis_state;
 
-bool FlushV2BlockStatesToDiskLocked(std::unique_lock<std::mutex> &lock) {
-    if (g_v2_state_persist_dir.empty()) return true;
-    const std::string directory = g_v2_state_persist_dir;
-    const auto generation = g_v2_state_directory_generation;
-    std::vector<std::pair<BlockHash, V2BlockStateSnapshot>> pending;
-    for (const auto &bh : g_v2_state_lru) {
-        auto it = g_v2_state_snapshots.find(bh);
-        if (it != g_v2_state_snapshots.end() && !it->second.persisted_to_disk)
-            pending.emplace_back(bh, it->second);
-    }
-    bool all_written = true;
-    for (const auto &[bh, snapshot] : pending) {
-        if (generation != g_v2_state_directory_generation) return false;
-        const bool written = SaveV2BlockStateToDiskLocked(lock, bh, snapshot);
-        auto it = g_v2_state_snapshots.find(bh);
-        if (written && generation == g_v2_state_directory_generation &&
-            it != g_v2_state_snapshots.end() &&
-            it->second.utxo_root == snapshot.utxo_root &&
-            it->second.circulating_supply == snapshot.circulating_supply &&
-            it->second.mon_state == snapshot.mon_state &&
-            it->second.history_frontier == snapshot.history_frontier) {
-            it->second.persisted_to_disk = true;
+// What each block recorded since the last flush commits to, without its
+// tree: a flush stores these, so that the state of a block whose tree is no
+// longer in memory can still be reported, and its tree derived again from a
+// neighbour's. A record goes to the store its state belongs to; that of a
+// state that belongs to none goes to whichever store is flushed next. Kept
+// only while a store is open.
+struct UnflushedState {
+    StoredBlockState state;
+    const TreeStore *store{nullptr};
+};
+std::map<BlockHash, UnflushedState> g_v2_unflushed_states;
+
+// Takes the records that the flush of `store` is to write.
+std::vector<std::pair<BlockHash, StoredBlockState>>
+TakeUnflushedStatesLocked(const TreeStore *store) {
+    std::vector<std::pair<BlockHash, StoredBlockState>> taken;
+    for (auto it = g_v2_unflushed_states.begin();
+         it != g_v2_unflushed_states.end();) {
+        if (it->second.store == store || it->second.store == nullptr) {
+            taken.emplace_back(it->first, std::move(it->second.state));
+            it = g_v2_unflushed_states.erase(it);
         } else {
-            all_written = false;
+            ++it;
         }
     }
-    return all_written;
+    return taken;
 }
 
 void TouchV2StateLruLocked(std::unique_lock<std::mutex> &, const BlockHash &blockHash) {
@@ -131,454 +149,169 @@ void TouchV2StateLruLocked(std::unique_lock<std::mutex> &, const BlockHash &bloc
     g_v2_state_lru_pos[blockHash] = std::prev(g_v2_state_lru.end());
 }
 
-bool CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
-                             V2BlockStateSnapshot &&snap) {
-    // Make room before publication. Failed persistence must neither lose the
-    // oldest state nor permit an unbounded stream of new cached hashes.
-    const auto generation = g_v2_state_directory_generation;
-    const size_t max_entries = g_v2_state_persist_dir.empty() ? 256 : kMaxCachedV2StateSnapshots;
-    while (!g_v2_state_snapshots.count(blockHash) &&
-           g_v2_state_snapshots.size() >= max_entries) {
-        if (g_v2_state_lru.empty()) return false;
-        const BlockHash oldest = g_v2_state_lru.front();
-        const auto found = g_v2_state_snapshots.find(oldest);
-        if (found == g_v2_state_snapshots.end()) return false;
-        const V2BlockStateSnapshot snapshot = found->second;
-        const bool written = g_v2_state_persist_dir.empty() || snapshot.persisted_to_disk ||
-            SaveV2BlockStateToDiskLocked(lock, oldest, snapshot);
-        // An old eviction pass cannot walk a replacement directory/cache.
-        if (!written || generation != g_v2_state_directory_generation) return false;
-        const auto current = g_v2_state_snapshots.find(oldest);
-        if (current == g_v2_state_snapshots.end() ||
-            current->second.utxo_root != snapshot.utxo_root ||
-            current->second.circulating_supply != snapshot.circulating_supply ||
-            current->second.mon_state != snapshot.mon_state ||
-            current->second.history_frontier != snapshot.history_frontier) return false;
-        g_v2_state_snapshots.erase(current);
-        auto position = g_v2_state_lru_pos.find(oldest);
-        if (position != g_v2_state_lru_pos.end()) {
-            g_v2_state_lru.erase(position->second);
-            g_v2_state_lru_pos.erase(position);
+void ForgetBlockStateLocked(const BlockHash &blockHash) {
+    const auto held = g_v2_state_snapshots.find(blockHash);
+    if (held != g_v2_state_snapshots.end()) {
+        if (!held->second.store) {
+            --g_v2_states_without_store;
         }
+        g_v2_state_snapshots.erase(held);
+    }
+    auto position = g_v2_state_lru_pos.find(blockHash);
+    if (position != g_v2_state_lru_pos.end()) {
+        g_v2_state_lru.erase(position->second);
+        g_v2_state_lru_pos.erase(position);
+    }
+}
+
+void ClearCandidateStatesLocked() {
+    for (auto &slot : g_v2_candidate_cache) {
+        slot = CandidateV2StateCacheEntry{};
+    }
+}
+
+// Keeps a state at hand.
+void CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
+                             V2BlockStateSnapshot &&snap) {
+    ForgetBlockStateLocked(blockHash);
+    // What the block changed was needed to build the tree, not to keep it.
+    snap.erased_outpoints = {};
+    snap.inserted_coins = {};
+    if (!snap.store) {
+        ++g_v2_states_without_store;
     }
     g_v2_state_snapshots[blockHash] = std::move(snap);
     TouchV2StateLruLocked(lock, blockHash);
-    return true;
+    for (auto oldest = g_v2_state_lru.begin();
+         g_v2_states_without_store > kMaxStatesWithoutStore &&
+         oldest != g_v2_state_lru.end();) {
+        const BlockHash candidate = *oldest++;
+        if (!g_v2_state_snapshots.at(candidate).store) {
+            ForgetBlockStateLocked(candidate);
+        }
+    }
 }
-
-constexpr uint64_t kDeltaSnapshotMagic = 0xFFFFFFFFFFFFFFFEULL;
-
 
 lotus::v2::MonetaryState InitialV2MonetaryState() {
     return lotus::v2::GetInitialV2MonetaryState();
 }
 
+V2BlockStateSnapshot SnapshotOfStoredState(const StoredBlockState &stored,
+                                           TreeStore *store) {
+    V2BlockStateSnapshot snap{};
+    snap.utxo_root = stored.utxo_root;
+    snap.mon_state = stored.mon_state;
+    snap.history_frontier = stored.history_frontier;
+    snap.bits = stored.bits;
+    snap.parent_hash = stored.parent_hash;
+    snap.circulating_supply = lotus::v2::SmtTotal(snap.utxo_root);
+    snap.store = store;
+    return snap;
+}
 
-
-bool WriteV2BlockStateFile(const std::string &directory, const BlockHash &blockHash,
-                                  const V2BlockStateSnapshot &snap) {
-    if (directory.empty()) {
-        return false;
+// The state of a block that is not at hand and whose tree a store holds:
+// the block a store was last flushed at. False for any other block: its
+// tree is not stored, and that is never the empty tree, which only the
+// genesis block has. Throws V2StateCacheError when the store fails.
+bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &, const BlockHash &blockHash,
+                                    V2BlockStateSnapshot &snap) {
+    if (g_v2_genesis_state && g_v2_genesis_state->first == blockHash) {
+        snap = g_v2_genesis_state->second;
+        return true;
     }
-    std::error_code ec;
-    const std::filesystem::path dir(directory);
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return false;
-    const std::string hex_hash = blockHash.GetHex();
-    const std::filesystem::path final_path = dir / (hex_hash + ".bin");
-    const std::filesystem::path tmp_path = dir / (hex_hash + ".bin.tmp");
-
-    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        std::filesystem::create_directories(dir, ec);
-        out.open(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            return false;
-        }
-    }
-
-    // Stream block state deltas in bounded 64 KiB chunks so large blocks never
-    // allocate a massive contiguous buffer while avoiding per-field write calls.
-    constexpr size_t kStreamChunkBytes = 64 * 1024;
-    std::vector<uint8_t> buf;
-    buf.reserve(kStreamChunkBytes + 1024);
-
-    auto flush_chunk = [&]() -> bool {
-        if (buf.empty()) {
+    for (const auto &tree_store : g_v2_tree_stores) {
+        const auto &flushed = tree_store->store.Flushed();
+        if (flushed && flushed->first == blockHash) {
+            snap = SnapshotOfStoredState(flushed->second, tree_store.get());
             return true;
         }
-        out.write(reinterpret_cast<const char *>(buf.data()),
-                  static_cast<std::streamsize>(buf.size()));
-        buf.clear();
-        return static_cast<bool>(out);
-    };
-    auto append_u32_le = [&buf](uint32_t v) {
-        buf.push_back(static_cast<uint8_t>(v));
-        buf.push_back(static_cast<uint8_t>(v >> 8));
-        buf.push_back(static_cast<uint8_t>(v >> 16));
-        buf.push_back(static_cast<uint8_t>(v >> 24));
-    };
-    auto append_u64_le = [&buf](uint64_t v) {
-        for (unsigned i = 0; i < 8; ++i) {
-            buf.push_back(static_cast<uint8_t>(v >> (8 * i)));
-        }
-    };
-
-    const auto mon_bytes = lotus::v2::EncodeMonetaryState(snap.mon_state);
-    buf.insert(buf.end(), mon_bytes.begin(), mon_bytes.end());
-    append_u64_le(kDeltaSnapshotMagic);
-    buf.insert(buf.end(), snap.parent_hash.begin(),
-               snap.parent_hash.begin() + 32);
-    append_u32_le(static_cast<uint32_t>(snap.erased_outpoints.size()));
-    for (const auto &op : snap.erased_outpoints) {
-        buf.insert(buf.end(), op.tx_id.begin(), op.tx_id.end());
-        append_u32_le(op.index);
-        if (buf.size() >= kStreamChunkBytes && !flush_chunk()) {
-            out.close();
-            std::filesystem::remove(tmp_path, ec);
-            return false;
-        }
     }
-    append_u32_le(static_cast<uint32_t>(snap.inserted_coins.size()));
-    std::vector<uint8_t> encoded;
-    encoded.reserve(128);
-    for (const auto &coin : snap.inserted_coins) {
-        encoded.clear();
-        if (!lotus::v2::EncodeCoin(coin, encoded)) {
-            out.close();
-            std::filesystem::remove(tmp_path, ec);
-            return false;
-        }
-        append_u32_le(static_cast<uint32_t>(encoded.size()));
-        buf.insert(buf.end(), encoded.begin(), encoded.end());
-        if (buf.size() >= kStreamChunkBytes && !flush_chunk()) {
-            out.close();
-            std::filesystem::remove(tmp_path, ec);
-            return false;
-        }
-    }
-    const std::vector<uint8_t> frontier_bytes =
-        lotus::v2::EncodeHeaderHistoryFrontier(snap.history_frontier);
-    append_u32_le(static_cast<uint32_t>(frontier_bytes.size()));
-    buf.insert(buf.end(), frontier_bytes.begin(), frontier_bytes.end());
-    append_u32_le(snap.bits);
-    if (!flush_chunk()) {
-        out.close();
-        std::filesystem::remove(tmp_path, ec);
-        return false;
-    }
-    out.close();
-    if (!out) {
-        std::filesystem::remove(tmp_path, ec);
-        return false;
-    }
-    std::filesystem::rename(tmp_path, final_path, ec);
-    return !ec;
+    return false;
 }
 
-bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
-                                  const BlockHash &blockHash,
-                                  const V2BlockStateSnapshot &snap) {
-    // Copy immutable tree ownership and the delta before releasing the cache
-    // lock: callers may evict or replace the map entry during file I/O.
-    const V2BlockStateSnapshot snapshot = snap;
-    const std::string directory = g_v2_state_persist_dir;
-    bool written = false;
-    lock.unlock();
-    try {
-        {
-            std::lock_guard<std::mutex> io_lock(g_v2_state_io_mutex);
-            written = WriteV2BlockStateFile(directory, blockHash, snapshot);
-        }
-    } catch (...) {
-        lock.lock();
-        throw;
+// What a block commits to, as recorded when its state was derived: still in
+// memory, or stored by a flush. The tree of the result cannot be read.
+std::optional<StoredBlockState>
+FindRecordedBlockStateLocked(std::unique_lock<std::mutex> &, const BlockHash &blockHash) {
+    const auto unflushed = g_v2_unflushed_states.find(blockHash);
+    if (unflushed != g_v2_unflushed_states.end()) {
+        return unflushed->second.state;
     }
-    lock.lock();
-    return written;
+    for (const auto &tree_store : g_v2_tree_stores) {
+        if (auto stored = tree_store->store.ReadState(blockHash)) {
+            return stored;
+        }
+    }
+    return std::nullopt;
 }
 
-struct RawDiskDeltaSnapshot {
-    BlockHash block_hash{};
-    lotus::v2::MonetaryState mon_state{};
-    bool is_delta{false};
-    BlockHash parent_hash{};
-    std::vector<lotus::v2::Outpoint> erased_outpoints;
-    std::vector<lotus::v2::Coin> inserted_coins;
-    lotus::v2::HeaderHistoryFrontier history_frontier{};
-    uint32_t bits{0};
-};
-
-bool ReadHistoryFrontierTrailer(std::ifstream &in, RawDiskDeltaSnapshot &out) {
-    // Every state file ends with exactly one frontier and the block's bits.
-    // A file without them is damaged, and treating it as "no history" would
-    // commit a wrong root.
-    out.history_frontier = lotus::v2::HeaderHistoryFrontier{};
-    uint8_t frontier_len_buf[4]{};
-    if (!in.read(reinterpret_cast<char *>(frontier_len_buf), 4)) {
-        return false;
+// Keeps the state just derived for a block, in memory only. `store` is the
+// store the state belongs to, if any, and `derived_from` the tree it was
+// derived from: the nodes the new tree has and that one lacks are what the
+// store's next flush has to write, and their memory is counted until then.
+void HoldBlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
+                          uint64_t nHeight, V2BlockStateSnapshot &&snap,
+                          TreeStore *store,
+                          const std::shared_ptr<const SmtNode> &derived_from) {
+    if (g_v2_genesis_state && g_v2_genesis_state->first == blockHash) {
+        // The genesis state is the empty tree and belongs to no store.
+        snap.store = nullptr;
+        g_v2_genesis_state->second = snap;
+        CacheV2BlockStateLocked(lock, blockHash, std::move(snap));
+        return;
     }
-    uint32_t frontier_len = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        frontier_len |= uint32_t(frontier_len_buf[i]) << (8 * i);
+    snap.store = store;
+    if (store) {
+        // What the tree shares with the one it was derived from, it shares
+        // as that tree's own nodes: whoever built it (the mempool overlay,
+        // a block template) may have worked on a copy that keeps in memory
+        // what a flush has since stored.
+        size_t created = 0;
+        snap.utxo_root = lotus::v2::SmtGraft(
+            derived_from, snap.utxo_root,
+            [&](const std::shared_ptr<const SmtNode> &node) {
+                created += lotus::v2::SmtNodeMemory(*node);
+            });
+        store->unflushed_bytes += created;
     }
-    if (frontier_len < 8 ||
-        frontier_len > 8 + 64 * lotus::v2::HISTORY_NODE_BYTES) {
-        return false;
+    if (!g_v2_tree_stores.empty()) {
+        StoredBlockState recorded{snap.utxo_root, snap.mon_state,
+                                  snap.history_frontier, snap.parent_hash,
+                                  nHeight, snap.bits};
+        if (recorded.utxo_root) {
+            // The record must not keep the tree in memory.
+            recorded.utxo_root = lotus::v2::SmtUnloaded(*recorded.utxo_root);
+        }
+        g_v2_unflushed_states[blockHash] = {std::move(recorded), store};
     }
-    std::vector<uint8_t> frontier_bytes(frontier_len);
-    if (!in.read(reinterpret_cast<char *>(frontier_bytes.data()), frontier_len)) {
-        return false;
-    }
-    if (!lotus::v2::DecodeHeaderHistoryFrontier(frontier_bytes,
-                                                out.history_frontier)) {
-        return false;
-    }
-    uint8_t bits_buf[4]{};
-    if (!in.read(reinterpret_cast<char *>(bits_buf), 4)) {
-        return false;
-    }
-    out.bits = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        out.bits |= uint32_t(bits_buf[i]) << (8 * i);
-    }
-    if (in.peek() != std::ifstream::traits_type::eof()) {
-        return false;
-    }
-    const auto history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(), out.history_frontier);
-    if (!history_root) {
-        return false;
-    }
-    out.mon_state.history_root = *history_root;
-    return true;
+    CacheV2BlockStateLocked(lock, blockHash, std::move(snap));
 }
 
-bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &blockHash,
-                             RawDiskDeltaSnapshot &out) {
-    if (directory.empty()) {
-        return false;
+// Keeps the state of a block derived from its parent's (`link`). Nothing
+// is written: the state stays in memory until the store it belongs to is
+// flushed. It belongs to its parent's store; the child of a block that
+// belongs to none (the genesis block, or a state imported whole) starts in
+// the first store.
+void CommitBlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
+                              uint64_t nHeight, V2BlockStateSnapshot &&snap,
+                              const BlockHash &link) {
+    TreeStore *store =
+        g_v2_tree_stores.empty() ? nullptr : g_v2_tree_stores.front().get();
+    // Without the parent's tree at hand the whole tree counts as new.
+    std::shared_ptr<const SmtNode> parent_root;
+    V2BlockStateSnapshot parent;
+    const auto held = g_v2_state_snapshots.find(link);
+    if (held != g_v2_state_snapshots.end()) {
+        parent = held->second;
+        parent_root = parent.utxo_root;
+    } else if (LoadV2BlockStateFromDiskLocked(lock, link, parent)) {
+        parent_root = parent.utxo_root;
     }
-    const std::filesystem::path path =
-        std::filesystem::path(directory) /
-        (blockHash.GetHex() + ".bin");
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        return false;
+    if (parent.store) {
+        store = parent.store;
     }
-    out.block_hash = blockHash;
-    std::vector<uint8_t> mon_bytes(
-        lotus::v2::MonetaryRecordBytes(lotus::v2::GetDefaultV2MonetaryProfile()));
-    if (!in.read(reinterpret_cast<char *>(mon_bytes.data()),
-                 mon_bytes.size())) {
-        return false;
-    }
-    try {
-        out.mon_state = lotus::v2::DecodeMonetaryState(mon_bytes);
-    } catch (...) {
-        return false;
-    }
-    uint8_t count_buf[8]{};
-    if (!in.read(reinterpret_cast<char *>(count_buf), 8)) {
-        return false;
-    }
-    uint64_t count = 0;
-    for (unsigned i = 0; i < 8; ++i) {
-        count |= uint64_t(count_buf[i]) << (8 * i);
-    }
-    if (count == kDeltaSnapshotMagic) {
-        out.is_delta = true;
-        uint256 parent_raw;
-        if (!in.read(reinterpret_cast<char *>(parent_raw.begin()), 32)) {
-            return false;
-        }
-        out.parent_hash = BlockHash{parent_raw};
-        uint8_t erased_buf[4]{};
-        if (!in.read(reinterpret_cast<char *>(erased_buf), 4)) {
-            return false;
-        }
-        uint32_t erased_count = 0;
-        for (unsigned i = 0; i < 4; ++i) {
-            erased_count |= uint32_t(erased_buf[i]) << (8 * i);
-        }
-        if (erased_count > 1000000) {
-            return false;
-        }
-        out.erased_outpoints.clear();
-        out.erased_outpoints.reserve(erased_count);
-        for (uint32_t c = 0; c < erased_count; ++c) {
-            lotus::v2::Outpoint op{};
-            if (!in.read(reinterpret_cast<char *>(op.tx_id.data()), 32)) {
-                return false;
-            }
-            uint8_t idx_buf[4]{};
-            if (!in.read(reinterpret_cast<char *>(idx_buf), 4)) {
-                return false;
-            }
-            op.index = 0;
-            for (unsigned i = 0; i < 4; ++i) {
-                op.index |= uint32_t(idx_buf[i]) << (8 * i);
-            }
-            out.erased_outpoints.push_back(op);
-        }
-        uint8_t inserted_buf[4]{};
-        if (!in.read(reinterpret_cast<char *>(inserted_buf), 4)) {
-            return false;
-        }
-        uint32_t inserted_count = 0;
-        for (unsigned i = 0; i < 4; ++i) {
-            inserted_count |= uint32_t(inserted_buf[i]) << (8 * i);
-        }
-        if (inserted_count > 1000000) {
-            return false;
-        }
-        out.inserted_coins.clear();
-        out.inserted_coins.reserve(inserted_count);
-        for (uint32_t c = 0; c < inserted_count; ++c) {
-            uint8_t len_buf[4]{};
-            if (!in.read(reinterpret_cast<char *>(len_buf), 4)) {
-                return false;
-            }
-            uint32_t len = 0;
-            for (unsigned i = 0; i < 4; ++i) {
-                len |= uint32_t(len_buf[i]) << (8 * i);
-            }
-            if (len == 0 || len > lotus::v2::MAX_COIN_BYTES) {
-                return false;
-            }
-            std::vector<uint8_t> encoded(len);
-            if (!in.read(reinterpret_cast<char *>(encoded.data()), len)) {
-                return false;
-            }
-            lotus::v2::Coin coin;
-            if (!lotus::v2::DecodeCoinBytes(encoded, coin)) {
-                return false;
-            }
-            out.inserted_coins.push_back(std::move(coin));
-        }
-        return ReadHistoryFrontierTrailer(in, out);
-    }
-    if (count > 1000000) {
-        return false;
-    }
-    out.is_delta = false;
-    out.parent_hash = BlockHash{};
-    out.erased_outpoints.clear();
-    out.inserted_coins.clear();
-    out.inserted_coins.reserve(count);
-    for (uint64_t c = 0; c < count; ++c) {
-        uint8_t len_buf[4]{};
-        if (!in.read(reinterpret_cast<char *>(len_buf), 4)) {
-            return false;
-        }
-        uint32_t len = 0;
-        for (unsigned i = 0; i < 4; ++i) {
-            len |= uint32_t(len_buf[i]) << (8 * i);
-        }
-        if (len == 0 || len > lotus::v2::MAX_COIN_BYTES) {
-            return false;
-        }
-        std::vector<uint8_t> encoded(len);
-        if (!in.read(reinterpret_cast<char *>(encoded.data()), len)) {
-            return false;
-        }
-        lotus::v2::Coin coin;
-        if (!lotus::v2::DecodeCoinBytes(encoded, coin)) {
-            return false;
-        }
-        out.inserted_coins.push_back(std::move(coin));
-    }
-    return ReadHistoryFrontierTrailer(in, out);
-}
-
-bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
-                                    V2BlockStateSnapshot &snap) {
-    const auto generation = g_v2_state_directory_generation;
-    std::vector<RawDiskDeltaSnapshot> chain;
-    BlockHash cur = blockHash;
-    std::shared_ptr<const lotus::v2::SmtNode> base_root{};
-
-    while (!cur.IsNull()) {
-        auto it = g_v2_state_snapshots.find(cur);
-        if (it != g_v2_state_snapshots.end()) {
-            base_root = it->second.utxo_root;
-            break;
-        }
-        RawDiskDeltaSnapshot raw;
-        const std::string directory = g_v2_state_persist_dir;
-        bool read = false;
-        lock.unlock();
-        try {
-            {
-                std::lock_guard<std::mutex> io_lock(g_v2_state_io_mutex);
-                read = ReadRawDiskSnapshotFile(directory, cur, raw);
-            }
-        } catch (...) {
-            lock.lock();
-            throw;
-        }
-        lock.lock();
-        // A concurrent network/datadir reset invalidates this load, rather than
-        // publishing an old directory's tree into the new cache generation.
-        if (generation != g_v2_state_directory_generation) return false;
-        if (!read) {
-            if (chain.empty()) {
-                return false;
-            }
-            // Reached unpersisted genesis ancestor; base UTXO tree is empty.
-            base_root.reset();
-            break;
-        }
-        const bool is_delta = raw.is_delta;
-        const BlockHash next_parent = raw.parent_hash;
-        chain.push_back(std::move(raw));
-        if (!is_delta) {
-            base_root.reset();
-            break;
-        }
-        cur = next_parent;
-    }
-
-    std::shared_ptr<const lotus::v2::SmtNode> running_root = base_root;
-    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        if (!it->is_delta) {
-            running_root.reset();
-        }
-        if (it->erased_outpoints.size() + it->inserted_coins.size() >= 32) {
-            lotus::v2::SmtBatchUpdateParallel(
-                running_root, it->erased_outpoints, it->inserted_coins);
-        } else {
-            for (const auto &op : it->erased_outpoints) {
-                SmtErase(running_root, op);
-            }
-            for (const auto &coin : it->inserted_coins) {
-                SmtInsert(running_root, coin);
-            }
-        }
-        V2BlockStateSnapshot built;
-        built.utxo_root = running_root;
-        built.mon_state = it->mon_state;
-        built.history_frontier = it->history_frontier;
-        built.bits = it->bits;
-        built.parent_hash = it->parent_hash;
-        built.erased_outpoints = std::move(it->erased_outpoints);
-        built.inserted_coins = std::move(it->inserted_coins);
-        built.circulating_supply =
-            lotus::v2::SmtTotal(running_root);
-        // These states came from complete files, so their cache eviction does
-        // not need to rewrite them. Keep only the nearest bounded window: a
-        // deep rewind can then reuse its reconstructed parents instead of
-        // replaying the whole delta history again for every disconnected tip.
-        built.persisted_to_disk = true;
-        if (it + 1 == chain.rend()) {
-            snap = built;
-        }
-        if (static_cast<size_t>(chain.rend() - it) <= kMaxCachedV2StateSnapshots &&
-            !CacheV2BlockStateLocked(lock, it->block_hash, std::move(built))) {
-            throw V2StateCacheError("Unable to cache reconstructed V2 state");
-        }
-    }
-    return true;
+    HoldBlockStateLocked(lock, blockHash, nHeight, std::move(snap), store,
+                         parent_root);
 }
 
 // The issuance step this node commits in a block's state root: the parent's
@@ -778,9 +511,6 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             return state;
         }
         next_history_frontier = *next_frontier;
-        // Loading the parent may mark its snapshot persisted. This derived
-        // child has not been written and must still be persisted on eviction.
-        state.persisted_to_disk = false;
         state.history_frontier = next_history_frontier;
         parent_utxo_digest = SmtRoot(state.utxo_root);
         parent_mon_state = state.mon_state;
@@ -877,12 +607,14 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
     if (!node) {
         return;
     }
-    if (node->IsLeaf()) {
-        out.push_back(*node->coin);
+    std::shared_ptr<const SmtNode> hold;
+    const SmtNode *loaded = lotus::v2::SmtLoad(node, hold);
+    if (loaded->IsLeaf()) {
+        out.push_back(*loaded->coin);
         return;
     }
-    CollectSmtCoins(node->child[0], out);
-    CollectSmtCoins(node->child[1], out);
+    CollectSmtCoins(loaded->child[0], out);
+    CollectSmtCoins(loaded->child[1], out);
 }
 } // namespace
 
@@ -1064,24 +796,217 @@ void SetActiveV2ChainId(const lotus::v2::ChainId &chain_id) {
     g_active_v2_chain_id = chain_id;
 }
 
-void SetV2StatePersistDir(const std::string &dir_path) {
-    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-    if (g_v2_state_persist_dir != dir_path) {
-        FlushV2BlockStatesToDiskLocked(lock);
-        g_v2_state_persist_dir = dir_path;
-        ++g_v2_state_directory_generation;
-        g_v2_state_snapshots.clear();
-        g_v2_state_lru.clear();
-        g_v2_state_lru_pos.clear();
-        for (auto &slot : g_v2_candidate_cache) {
-            slot.valid = false;
+namespace {
+TreeStore *FindTreeStoreLocked(const std::string &dir) {
+    for (const auto &tree_store : g_v2_tree_stores) {
+        if (tree_store->dir == dir) {
+            return tree_store.get();
         }
+    }
+    return nullptr;
+}
+
+TreeStore &OpenTreeStoreLocked(const std::string &dir) {
+    if (TreeStore *tree_store = FindTreeStoreLocked(dir)) {
+        return *tree_store;
+    }
+    throw V2StateCacheError("utxo tree store in " + dir + " is not open");
+}
+
+// Forgets the states that belong to `store`, all but that of `keep`.
+void ForgetStatesOfStoreLocked(const TreeStore *store, const BlockHash &keep) {
+    std::vector<BlockHash> dropped;
+    for (const auto &[hash, snapshot] : g_v2_state_snapshots) {
+        if (snapshot.store == store && hash != keep) {
+            dropped.push_back(hash);
+        }
+    }
+    for (const BlockHash &hash : dropped) {
+        ForgetBlockStateLocked(hash);
+    }
+    // A candidate may be built on a state that was just forgotten.
+    ClearCandidateStatesLocked();
+}
+} // namespace
+
+void OpenBlockStateStore(const std::string &dir) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (!FindTreeStoreLocked(dir)) {
+        g_v2_tree_stores.push_back(
+            std::make_unique<TreeStore>(dir, GetActiveV2ChainId()));
     }
 }
 
-bool FlushV2BlockStatesToDisk() {
+void CloseBlockStateStore(const std::string &dir) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-    return FlushV2BlockStatesToDiskLocked(lock);
+    const TreeStore *closing = FindTreeStoreLocked(dir);
+    if (!closing) {
+        return;
+    }
+    ForgetStatesOfStoreLocked(closing, BlockHash());
+    std::erase_if(g_v2_tree_stores,
+                  [&](const auto &held) { return held.get() == closing; });
+    std::erase_if(g_v2_unflushed_states, [&](const auto &unflushed) {
+        return unflushed.second.store == closing || g_v2_tree_stores.empty();
+    });
+}
+
+BlockStateStoreInfo GetBlockStateStoreInfo(const std::string &dir) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    BlockStateStoreInfo info;
+    if (const TreeStore *tree_store = FindTreeStoreLocked(dir)) {
+        info.open = true;
+        info.states = tree_store->store.StateCount();
+        info.nodes = tree_store->store.NodeCount();
+        info.unflushed_bytes = tree_store->unflushed_bytes;
+        if (const auto &flushed = tree_store->store.Flushed()) {
+            info.flushed_block = flushed->first;
+            info.flushed_height = flushed->second.height;
+        }
+    }
+    return info;
+}
+
+BlockStateFlushResult FlushBlockStates(const std::string &dir,
+                                       const BlockHash &blockHash,
+                                       uint64_t nHeight,
+                                       uint64_t prune_below_height) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    TreeStore &tree_store = OpenTreeStoreLocked(dir);
+    V2BlockStateSnapshot snap;
+    const auto held = g_v2_state_snapshots.find(blockHash);
+    if (held != g_v2_state_snapshots.end()) {
+        snap = held->second;
+    } else if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, snap)) {
+        throw V2StateCacheError("utxo tree store: the state of block " +
+                                blockHash.GetHex() +
+                                " is not in memory, so its tree cannot be "
+                                "flushed");
+    }
+    // Records are taken off the list only once they are stored.
+    std::vector<std::pair<BlockHash, StoredBlockState>> recorded;
+    for (const auto &[hash, unflushed] : g_v2_unflushed_states) {
+        if (unflushed.store == &tree_store || unflushed.store == nullptr) {
+            recorded.emplace_back(hash, unflushed.state);
+        }
+    }
+    const BlockStateFlushResult result = tree_store.store.Flush(
+        blockHash,
+        StoredBlockState{snap.utxo_root, snap.mon_state, snap.history_frontier,
+                         snap.parent_hash, nHeight, snap.bits},
+        recorded, prune_below_height);
+    TakeUnflushedStatesLocked(&tree_store);
+    tree_store.unflushed_bytes = 0;
+    // Of the states that belong to this store only the flushed block's can
+    // still be read from it: the others may name nodes the flush deleted.
+    // The flushed block's tree is now read from the store, and the nodes
+    // that were held for it in memory are let go.
+    ForgetStatesOfStoreLocked(&tree_store, blockHash);
+    if (!(g_v2_genesis_state && g_v2_genesis_state->first == blockHash)) {
+        CacheV2BlockStateLocked(
+            lock, blockHash,
+            SnapshotOfStoredState(tree_store.store.Flushed()->second,
+                                  &tree_store));
+    }
+    return result;
+}
+
+void StoreBlockStateRecords(const std::string &dir) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    TreeStore &tree_store = OpenTreeStoreLocked(dir);
+    const auto &flushed = tree_store.store.Flushed();
+    if (!flushed) {
+        throw V2StateCacheError("utxo tree store in " + dir +
+                                " holds no tree yet, so it takes no records");
+    }
+    std::vector<std::pair<BlockHash, StoredBlockState>> recorded;
+    for (const auto &[hash, unflushed] : g_v2_unflushed_states) {
+        if (unflushed.store == &tree_store || unflushed.store == nullptr) {
+            recorded.emplace_back(hash, unflushed.state);
+        }
+    }
+    // The stored tree stays as it is: the same block, nothing to write
+    // but the records.
+    const BlockHash block = flushed->first;
+    const StoredBlockState state = flushed->second;
+    tree_store.store.Flush(block, state, recorded, 0);
+    TakeUnflushedStatesLocked(&tree_store);
+}
+
+bool GetRecordedBlockState(const BlockHash &blockHash,
+                           lotus::v2::MonetaryState &mon_state_out,
+                           lotus::v2::HeaderHistoryFrontier &frontier_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    const auto held = g_v2_state_snapshots.find(blockHash);
+    if (held != g_v2_state_snapshots.end()) {
+        mon_state_out = held->second.mon_state;
+        frontier_out = held->second.history_frontier;
+        return true;
+    }
+    if (const auto recorded = FindRecordedBlockStateLocked(lock, blockHash)) {
+        mon_state_out = recorded->mon_state;
+        frontier_out = recorded->history_frontier;
+        return true;
+    }
+    return false;
+}
+
+bool RecordParentBlockState(
+    const BlockHash &childHash, const BlockHash &parentHash,
+    uint64_t parent_height, std::span<const lotus::v2::Outpoint> created,
+    std::span<const lotus::v2::Coin> restored,
+    const lotus::v2::MonetaryState &parent_mon_state,
+    const lotus::v2::HeaderHistoryFrontier &parent_frontier,
+    uint32_t parent_bits, const lotus::v2::Hash *committed_state_root) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    V2BlockStateSnapshot child;
+    const auto held = g_v2_state_snapshots.find(childHash);
+    if (held != g_v2_state_snapshots.end()) {
+        child = held->second;
+    } else if (!LoadV2BlockStateFromDiskLocked(lock, childHash, child)) {
+        throw V2StateCacheError("utxo tree store: the state of block " +
+                                childHash.GetHex() +
+                                " is not in memory, so its parent's cannot "
+                                "be derived from it");
+    }
+    V2BlockStateSnapshot parent{};
+    parent.utxo_root = child.utxo_root;
+    if (lotus::v2::SmtBatchUpdateParallel(parent.utxo_root, created,
+                                          restored) != 0) {
+        // A coin to restore was still in the child's tree.
+        return false;
+    }
+    parent.mon_state = parent_mon_state;
+    parent.history_frontier = parent_frontier;
+    parent.bits = parent_bits;
+    if (committed_state_root &&
+        lotus::v2::StateRoot(GetActiveV2ChainId(), parent_height,
+                             lotus::v2::SmtRoot(parent.utxo_root),
+                             parent.mon_state) != *committed_state_root) {
+        return false;
+    }
+    parent.circulating_supply = lotus::v2::SmtTotal(parent.utxo_root);
+    HoldBlockStateLocked(lock, parentHash, parent_height, std::move(parent),
+                         child.store, child.utxo_root);
+    return true;
+}
+
+void DetachBlockState(const BlockHash &blockHash) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    V2BlockStateSnapshot snap;
+    const auto held = g_v2_state_snapshots.find(blockHash);
+    if (held != g_v2_state_snapshots.end()) {
+        snap = held->second;
+    } else if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, snap)) {
+        throw V2StateCacheError("utxo tree store: the state of block " +
+                                blockHash.GetHex() + " is not in memory");
+    }
+    if (!snap.store) {
+        return;
+    }
+    snap.utxo_root = lotus::v2::SmtResident(snap.utxo_root);
+    snap.store = nullptr;
+    CacheV2BlockStateLocked(lock, blockHash, std::move(snap));
 }
 
 bool GetV2BlockStateSnapshot(
@@ -1103,7 +1028,6 @@ bool GetV2BlockStateSnapshot(
     }
     V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
     if (LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded)) {
-        loaded.persisted_to_disk = true;
         utxo_root_out = loaded.utxo_root;
         mon_state_out = loaded.mon_state;
         CacheV2BlockStateLocked(lock, blockHash, std::move(loaded));
@@ -1137,8 +1061,8 @@ uint256 ComputeV2BlockStateRoot(const CBlock &block,
         const BlockHash blockHash = hdr.GetHash();
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
         const auto supply = next_state.circulating_supply;
-        if (!CacheV2BlockStateLocked(lock, blockHash, std::move(next_state)))
-            throw V2StateCacheError("Unable to persist evicted V2 state");
+        CommitBlockStateLocked(lock, blockHash, nHeight, std::move(next_state),
+                                 hashPrevBlock);
         g_latest_v2_circulating_supply = supply;
     }
     return out;
@@ -1171,8 +1095,13 @@ void RecordV2BlockState(const CBlock &block,
     }
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     const auto supply = next_state.circulating_supply;
-    if (!CacheV2BlockStateLocked(lock, blockHash, std::move(next_state)))
-        throw V2StateCacheError("Unable to persist evicted V2 state");
+    if (nHeight == 0) {
+        g_v2_genesis_state.emplace(blockHash, next_state);
+        CacheV2BlockStateLocked(lock, blockHash, std::move(next_state));
+    } else {
+        CommitBlockStateLocked(lock, blockHash, nHeight, std::move(next_state),
+                                 hashPrevBlock);
+    }
     g_latest_v2_circulating_supply = supply;
 }
 
@@ -1187,13 +1116,25 @@ V2Supply GetV2BlockCirculatingSupply(const BlockHash &blockHash) {
     }
     V2BlockStateSnapshot snap;
     if (LoadV2BlockStateFromDiskLocked(lock, blockHash, snap)) {
-        snap.persisted_to_disk = true;
         const V2Supply supply = snap.circulating_supply;
-        if (CacheV2BlockStateLocked(lock, blockHash, std::move(snap)))
-            g_latest_v2_circulating_supply = supply;
+        CacheV2BlockStateLocked(lock, blockHash, std::move(snap));
+        g_latest_v2_circulating_supply = supply;
         return supply;
     }
     return g_latest_v2_circulating_supply;
+}
+
+void ForgetBlockStatesForTest() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_snapshots.clear();
+    g_v2_state_lru.clear();
+    g_v2_state_lru_pos.clear();
+    g_v2_states_without_store = 0;
+    g_v2_unflushed_states.clear();
+    ClearCandidateStatesLocked();
+    for (const auto &tree_store : g_v2_tree_stores) {
+        tree_store->unflushed_bytes = 0;
+    }
 }
 
 void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
@@ -1205,8 +1146,7 @@ void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
         if (it != g_v2_state_snapshots.end()) snap = it->second;
         if (snap.mon_state.tail_subsidy == 0) snap.mon_state = InitialV2MonetaryState();
         snap.circulating_supply = circulating_supply;
-        if (!CacheV2BlockStateLocked(lock, blockHash, std::move(snap)))
-            throw V2StateCacheError("Unable to persist evicted V2 state");
+        CacheV2BlockStateLocked(lock, blockHash, std::move(snap));
     }
     g_latest_v2_circulating_supply = circulating_supply;
 }
@@ -1713,8 +1653,10 @@ void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
     m_state.reset();
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     const auto supply = state->circulating_supply;
-    if (!CacheV2BlockStateLocked(lock, blockHash, std::move(*state)))
-        throw V2StateCacheError("Unable to persist evicted V2 state");
+    // A block's frontier holds its ancestors: as many as its height.
+    const uint64_t height = state->history_frontier.count;
+    const BlockHash parent = state->parent_hash;
+    CommitBlockStateLocked(lock, blockHash, height, std::move(*state), parent);
     g_latest_v2_circulating_supply = supply;
 }
 
@@ -1778,8 +1720,20 @@ bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
         monetary_out = InitialV2MonetaryState();
         return true;
     }
-    std::shared_ptr<const lotus::v2::SmtNode> unused_root;
-    return GetV2BlockStateSnapshot(blockHash, unused_root, monetary_out);
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    const auto held = g_v2_state_snapshots.find(blockHash);
+    if (held != g_v2_state_snapshots.end()) {
+        monetary_out = held->second.mon_state;
+        return true;
+    }
+    // The monetary state is recorded apart from the tree, so it is known
+    // for blocks whose tree is no longer in memory.
+    if (const auto recorded = FindRecordedBlockStateLocked(lock, blockHash)) {
+        monetary_out = recorded->mon_state;
+        return true;
+    }
+    monetary_out = InitialV2MonetaryState();
+    return false;
 }
 
 bool GetV2BlockStateCoinsAndMonetary(
@@ -1800,7 +1754,6 @@ bool GetV2BlockStateCoinsAndMonetary(
         if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded)) {
             return false;
         }
-        loaded.persisted_to_disk = true;
         snapshot = loaded;
         CacheV2BlockStateLocked(lock, blockHash, std::move(loaded));
     } else {
@@ -1835,28 +1788,23 @@ bool ImportV2BlockStateCoinsAndMonetary(
         return false;
     }
     snap.mon_state.history_root = *history_root;
-    snap.inserted_coins.reserve(coins.size());
     if (coins.size() >= 32) {
         std::vector<lotus::v2::Outpoint> empty_erased;
         SmtBatchUpdateParallel(snap.utxo_root, empty_erased, coins);
-        snap.inserted_coins = coins;
     } else {
         for (const auto &coin : coins) {
             SmtInsert(snap.utxo_root, coin);
-            snap.inserted_coins.push_back(coin);
         }
     }
     snap.circulating_supply =
         lotus::v2::SmtTotal(snap.utxo_root);
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-    const auto generation = g_v2_state_directory_generation;
-    const bool persist = !g_v2_state_persist_dir.empty();
-    const bool written = !persist || SaveV2BlockStateToDiskLocked(lock, blockHash, snap);
-    if (!written || generation != g_v2_state_directory_generation)
-        return false;
-    snap.persisted_to_disk = persist;
     const auto supply = snap.circulating_supply;
-    if (!CacheV2BlockStateLocked(lock, blockHash, std::move(snap))) return false;
+    // The frontier of a block holds one entry per ancestor: its height. The
+    // tree was built from the coins, so it is whole in memory and belongs
+    // to no store until one is flushed at this block.
+    HoldBlockStateLocked(lock, blockHash, history_frontier.count,
+                         std::move(snap), nullptr, nullptr);
     if (is_tip || g_latest_v2_circulating_supply == 0)
         g_latest_v2_circulating_supply = supply;
     return true;
@@ -1922,30 +1870,24 @@ std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root
     lotus::v2::Outpoint op{};
     std::memcpy(op.tx_id.data(), outpoint.GetTxId().begin(), 32);
     op.index = outpoint.GetN();
-    const lotus::v2::Hash key = lotus::v2::OutpointKey(op);
-    std::shared_ptr<const SmtNode> node = root;
-    unsigned depth = 0;
-    while (node && !node->IsLeaf() && depth < 256) {
-        node = node->child[SmtKeyBit(key, depth++)];
-    }
-    if (!node || !node->IsLeaf() || node->key != key || !node->coin ||
-        node->coin->outpoint != op) {
+    const std::shared_ptr<const lotus::v2::Coin> coin =
+        lotus::v2::SmtFind(root, op);
+    if (!coin) {
         return std::nullopt;
     }
     if (height_out) {
-        *height_out = static_cast<uint32_t>(node->coin->creation_height);
+        *height_out = static_cast<uint32_t>(coin->creation_height);
     }
     if (coinbase_out) {
-        *coinbase_out = node->coin->coinbase;
+        *coinbase_out = coin->coinbase;
     }
     if (fee_per_output_out) {
-        *fee_per_output_out = node->coin->fee_per_output;
+        *fee_per_output_out = coin->fee_per_output;
     }
     if (expiration_height_out) {
-        *expiration_height_out =
-            lotus::v2::ComputeUtxoExpirationHeight(*node->coin);
+        *expiration_height_out = lotus::v2::ComputeUtxoExpirationHeight(*coin);
     }
-    return CTxOut::FromV2Output(node->coin->output);
+    return CTxOut::FromV2Output(coin->output);
 }
 
 lotus::v2::Header CBlockHeader::ToV2Header() const {

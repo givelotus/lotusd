@@ -408,20 +408,48 @@ Coin ParseCoin(BytesView bytes) {
             "noncanonical coin");
     return coin;
 }
-// Cardinality is only 0, 1, or many; no global coin-count representation cap.
+// A subtree as its parent records it: kind 0 (empty), 1 (one coin) or 2 (a
+// node splitting into two non-empty subtrees); its digest; and where its record
+// lives. A leaf is stored at its full key (depth 256) and a node at its split
+// depth and common prefix, so no record moves when the tree changes above it.
 struct Summary {
     uint8_t kind{};
     Hash digest{EmptyUtxoRoot()};
+    uint16_t depth{};
+    Hash prefix{};
     bool operator==(const Summary &) const = default;
+    Path Location() const { return Path{prefix, depth}; }
+    UtxoSubtree Subtree() const { return {digest, prefix, depth}; }
 };
+constexpr size_t SUMMARY_BYTES = 1 + 32 + 2 + 32;
 void PutSummary(Bytes &out, const Summary &summary) {
     Put(out, summary.kind, 1); PutHash(out, summary.digest);
+    Put(out, summary.depth, 2); PutHash(out, summary.prefix);
 }
 Summary GetSummary(Reader &r) {
-    Summary result{static_cast<uint8_t>(r.Int(1)), r.Digest()};
+    Summary result;
+    result.kind = static_cast<uint8_t>(r.Int(1));
+    result.digest = r.Digest();
+    result.depth = static_cast<uint16_t>(r.Int(2));
+    result.prefix = r.Digest();
     Require(result.kind <= 2 && (result.kind == 0) == (result.digest == EmptyUtxoRoot()),
             "invalid tree summary");
+    if (result.kind == 0) {
+        Require(result.depth == 0 && result.prefix == Hash{}, "invalid empty summary");
+    } else if (result.kind == 1) {
+        Require(result.depth == UTXO_LEAF_DEPTH, "invalid leaf summary");
+    } else {
+        Require(result.depth < UTXO_LEAF_DEPTH &&
+                    KeyPrefix(result.prefix, result.depth) == result.prefix,
+                "invalid node summary");
+    }
     return result;
+}
+// The UTXO tree root for a root summary.
+Hash RootHash(const Summary &root) {
+    if (root.kind == 0) return EmptyUtxoRoot();
+    const UtxoSubtree top = root.Subtree();
+    return UtxoTopRoot(&top);
 }
 struct Node {
     Summary summary;
@@ -435,16 +463,28 @@ Node Leaf(const Coin &coin, Bytes encoded = {}) {
     if (encoded.empty()) encoded = CoinBytes(coin);
     node.coin_bytes = std::move(encoded);
     node.coin_outpoint_key = OutpointKey(coin.outpoint);
+    node.summary.depth = UTXO_LEAF_DEPTH;
+    node.summary.prefix = node.coin_outpoint_key;
     if (!UtxoLeaf(coin, node.summary.digest)) Fail(DiskStateErrorCode::InvalidCoin, "invalid leaf");
     return node;
 }
-Node Branch(unsigned depth, const Summary &left, const Summary &right) {
+// Both children must be non-empty subtrees on their sides of bit `depth`
+// below the node's prefix.
+void CheckChildren(unsigned depth, const Hash &prefix, const Summary &left, const Summary &right) {
     Require(depth < 256, "branch depth");
-    Require((left.kind != 0 || right.kind != 0) &&
-            !(left.kind == 0 && right.kind == 1) && !(left.kind == 1 && right.kind == 0),
-            "uncollapsed branch");
+    for (unsigned bit = 0; bit < 2; ++bit) {
+        const Summary &child = bit ? right : left;
+        Require(child.kind != 0 && child.depth > depth &&
+                    KeyPrefix(child.prefix, depth) == prefix && Bit(child.prefix, depth) == bit,
+                "uncollapsed or misplaced branch child");
+    }
+}
+Node Branch(unsigned depth, const Hash &prefix, const Summary &left, const Summary &right) {
+    CheckChildren(depth, prefix, left, right);
     Node node; node.summary.kind = 2; node.children = {left, right};
-    Require(UtxoNode(depth, left.digest, right.digest, node.summary.digest), "node hash");
+    node.summary.depth = static_cast<uint16_t>(depth);
+    node.summary.prefix = prefix;
+    node.summary.digest = UtxoJoin(depth, prefix, left.Subtree(), right.Subtree());
     return node;
 }
 Bytes EncodeNode(const Node &node) {
@@ -459,25 +499,32 @@ Bytes EncodeNode(const Node &node) {
     return bytes;
 }
 Node ParseNode(BytesView bytes, const Path &path, const Summary &expected) {
-    Require(bytes.size() <= MAX_COIN_BYTES + 41, "node size");
+    Require(bytes.size() <= std::max(3 * SUMMARY_BYTES, SUMMARY_BYTES + 8 + MAX_COIN_BYTES),
+            "node size");
     Reader r{bytes};
     const Summary stored = GetSummary(r);
     Require(stored == expected && stored.kind != 0, "node/head disagreement");
+    Require(stored.Location() == path, "node path mismatch");
     Node node;
     if (stored.kind == 1) {
         const BytesView cb = r.BlobView(MAX_COIN_BYTES);
         node = Leaf(ParseCoin(cb), Bytes(cb));
-        Require(path.Contains(node.coin_outpoint_key), "leaf path mismatch");
     } else {
         auto left = GetSummary(r); auto right = GetSummary(r);
-        node = Branch(path.depth, left, right);
+        node = Branch(stored.depth, stored.prefix, left, right);
     }
     r.End(); Require(node.summary == stored, "node hash mismatch");
     return node;
 }
 struct Head { Summary root; DiskStateMetadata metadata; };
+// The format's version is the byte after the name. It changes whenever a
+// stored record changes: a database written under another version is
+// refused when it is opened ("database identity/profile/schema mismatch"),
+// never read as if it had this layout. 9: node records of the
+// prefix-compressed tree, whose root summary is 67 bytes; 10 to 12 below
+// are the same with a header index.
 Bytes Schema(const DiskStateOptions &options) {
-    Bytes bytes("LotusV2State\5", 13);
+    Bytes bytes("LotusV2State\x09", 13);
     PutHash(bytes, options.identity); PutHash(bytes, options.profile_digest); return bytes;
 }
 void CheckMetadata(const DiskStateMetadata &metadata, size_t cap) {
@@ -522,10 +569,8 @@ std::optional<Bytes> ExtractBlockBodyFromMetadata(const DiskStateMetadata &meta)
     return std::nullopt;
 }
 std::optional<std::pair<Hash, size_t>> InspectHeadBodyOffset(BytesView head_bytes) {
-    if (head_bytes.size() < 77 + 33 + 32 + 24) return std::nullopt;
-    Reader r{head_bytes, 77};
-    (void)r.Int(1);
-    (void)r.Digest();
+    if (head_bytes.size() < 77 + SUMMARY_BYTES + 32 + 24) return std::nullopt;
+    Reader r{head_bytes, 77 + SUMMARY_BYTES};
     const Hash tip = r.Digest();
     (void)r.BlobView();
     (void)r.BlobView();
@@ -556,8 +601,8 @@ Bytes CompactHeadBytes(BytesView head_bytes, size_t aux_len_pos, const DiskBlock
 }
 template <typename ReadFlatFn>
 Bytes ExpandCompactHeadBytes(BytesView stored, ReadFlatFn &&read_flat) {
-    if (stored.size() < 77 + 33 + 32 + 24) return Bytes(stored);
-    size_t at = 77 + 33 + 32;
+    if (stored.size() < 77 + SUMMARY_BYTES + 32 + 24) return Bytes(stored);
+    size_t at = 77 + SUMMARY_BYTES + 32;
     auto skip_blob = [&](BytesView &out_blob, size_t &len_pos) -> bool {
         if (8 > stored.size() - at) return false;
         len_pos = at;
@@ -597,7 +642,7 @@ Bytes ExpandCompactHeadBytes(BytesView stored, ReadFlatFn &&read_flat) {
 Bytes StorageSchema(const DiskStateOptions &options) {
     Bytes bytes = Schema(options);
     if (!options.header_index) return bytes;
-    bytes[12] = options.candidates ? 8 : options.recovery ? 7 : 6; // Explicit development format, never migrated implicitly.
+    bytes[12] = options.candidates ? 12 : options.recovery ? 11 : 10; // Explicit development format, never migrated implicitly.
     const auto &p = *options.header_index;
     PutHash(bytes, p.chain_id); PutHash(bytes, p.genesis_id); Put(bytes, p.version, 4);
     Put(bytes, p.genesis_time); Put(bytes, p.genesis_bits, 4); PutHash(bytes, p.pow_limit);
@@ -729,7 +774,8 @@ void CheckUndoCreationSize(const DiskStateOptions &options, const Head &before, 
         size += n;
     };
     auto HeadSize = [&](const Head &head) {
-        Add(166); Add(head.metadata.header.size()); Add(head.metadata.monetary.size()); Add(head.metadata.auxiliary.size());
+        // Schema, root summary, tip and the three metadata lengths.
+        Add(77 + SUMMARY_BYTES + 32 + 24); Add(head.metadata.header.size()); Add(head.metadata.monetary.size()); Add(head.metadata.auxiliary.size());
     };
     Add(24); HeadSize(before); HeadSize(after);
     for (const auto &[key, change] : changes) {
@@ -832,13 +878,13 @@ struct JournalRecord { Hash tip{}, root{}; Bytes payload; };
 Bytes EncodeJournal(const std::vector<uint8_t> &payload, const Head &head, size_t cap) {
     if (payload.empty() || payload.size() > cap)
         Fail(DiskStateErrorCode::Resource, "journal exceeds home creation cap or is empty");
-    Bytes bytes; Put(bytes, 1, 1); PutHash(bytes, head.metadata.tip); PutHash(bytes, head.root.digest);
+    Bytes bytes; Put(bytes, 1, 1); PutHash(bytes, head.metadata.tip); PutHash(bytes, RootHash(head.root));
     PutBlob(bytes, payload); return bytes;
 }
 JournalRecord ParseJournal(BytesView bytes, const Head &head, size_t cap) {
     Reader r{bytes}; Require(r.Int(1) == 1, "recovery journal version");
     JournalRecord journal; journal.tip = r.Digest(); journal.root = r.Digest(); journal.payload = r.Blob(cap); r.End();
-    Require(!journal.payload.empty() && journal.tip == head.metadata.tip && journal.root == head.root.digest,
+    Require(!journal.payload.empty() && journal.tip == head.metadata.tip && journal.root == RootHash(head.root),
             "recovery journal/checkpoint binding"); return journal;
 }
 
@@ -1372,7 +1418,7 @@ struct DiskStateStore::Impl {
         const auto parent = RawHeader(failure.ParentId()); const auto retained = RetainedHead(failure.ParentId());
         Require(parent && parent->stage == HeaderStage::Connected && retained &&
                 HeaderBytes(parent->header) == Bytes(retained->metadata.header.begin(), retained->metadata.header.end()) &&
-                retained->root.digest == failure.ParentRoot(), "failure historical parent root/header mismatch");
+                RootHash(retained->root) == failure.ParentRoot(), "failure historical parent root/header mismatch");
     }
     CandidateFailureFact ParseFailure(Reader &r) const {
         const Hash block = r.Digest(), parent = r.Digest(), profile = r.Digest(), root = r.Digest();
@@ -1387,7 +1433,7 @@ struct DiskStateStore::Impl {
         receipt.outcome = CandidateTerminalOutcome(outcome); if (failed) receipt.failure = ParseFailure(r); r.End();
         Require(receipt.identity == options.identity && receipt.profile_digest == options.profile_digest &&
                 receipt.attempt != Hash{} && receipt.source != Hash{} && receipt.target != Hash{} && receipt.source != receipt.target &&
-                receipt.stable_tip == head.metadata.tip && receipt.stable_root == head.root.digest &&
+                receipt.stable_tip == head.metadata.tip && receipt.stable_root == RootHash(head.root) &&
                 receipt.metadata_digest == LocalDigest("Lotus/v2/storage/head", EncodeHead(head, options)), "receipt checkpoint binding");
         Require((receipt.outcome == CandidateTerminalOutcome::CompletedTarget ? receipt.target : receipt.source) == receipt.stable_tip,
                 "receipt terminal identity");
@@ -1408,7 +1454,7 @@ struct DiskStateStore::Impl {
         const auto counters = Counters(); const auto receipt = Receipt(); const auto propagation = PendingPropagation();
         Require(!(journal && receipt) && !(journal && propagation) && !(receipt && propagation), "conflicting candidate writer fences");
         CandidateView view; view.identity = options.identity; view.profile_digest = options.profile_digest;
-        view.stable_tip = head.metadata.tip; view.root = head.root.digest;
+        view.stable_tip = head.metadata.tip; view.root = RootHash(head.root);
         if (active) { view.active_work = active->chain_work; view.active_max_ancestor_time = active->max_ancestor_time; }
         view.revision = counters.revision; view.invalid_epoch = counters.epoch; view.candidate_count = counters.candidates;
         view.speculative_count = counters.speculative; view.invalid_root_count = counters.roots;
@@ -1477,7 +1523,7 @@ struct DiskStateStore::Impl {
         if (update.expected_journal && update.expected_journal->size() > options.recovery->max_journal_bytes)
             Fail(DiskStateErrorCode::Resource, "expected journal exceeds creation cap");
         const auto journal = Journal(options.recovery->max_journal_bytes);
-        if (head.metadata.tip != update.expected_tip || head.root.digest != update.expected_root ||
+        if (head.metadata.tip != update.expected_tip || RootHash(head.root) != update.expected_root ||
             journal.has_value() != update.expected_journal.has_value())
             Fail(DiskStateErrorCode::UndoMismatch, "recovery checkpoint/journal fence changed");
         if (journal && (journal->payload.size() != update.expected_journal->size() ||
@@ -1785,26 +1831,23 @@ struct DiskStateTransaction::Impl {
         if (stats.pending_bytes > store->options.max_pending_bytes)
             Fail(DiskStateErrorCode::Resource, "transaction exceeds operational memory limit");
     }
-    void EnsureBranchDigestsAt(const Path &path, Summary &summary) const {
+    void EnsureBranchDigestsAt(Summary &summary) const {
         if (summary.kind != 2) return;
-        auto it = node_cache.find(path);
+        auto it = node_cache.find(summary.Location());
         if (it == node_cache.end() || !it->second.node.has_value() || !it->second.digest_dirty) {
             return;
         }
         Node &node = *it->second.node;
-        if (node.children[0].kind == 2) {
-            EnsureBranchDigestsAt(path.Child(0), node.children[0]);
-        }
-        if (node.children[1].kind == 2) {
-            EnsureBranchDigestsAt(path.Child(1), node.children[1]);
-        }
-        Require(UtxoNode(path.depth, node.children[0].digest, node.children[1].digest, node.summary.digest), "node hash");
+        EnsureBranchDigestsAt(node.children[0]);
+        EnsureBranchDigestsAt(node.children[1]);
+        node.summary.digest = UtxoJoin(node.summary.depth, node.summary.prefix,
+                                       node.children[0].Subtree(), node.children[1].Subtree());
         summary.digest = node.summary.digest;
         it->second.digest_dirty = false;
     }
     void EnsureBranchDigests() const {
         if (!has_dirty_nodes) return;
-        EnsureBranchDigestsAt(Path{}, head.root);
+        EnsureBranchDigestsAt(head.root);
     }
     void FlushNodes() const {
         if (!has_dirty_nodes) return;
@@ -1817,8 +1860,9 @@ struct DiskStateTransaction::Impl {
         }
         has_dirty_nodes = false;
     }
-    const Node &GetNode(const Path &path, const Summary &summary) const {
+    const Node &GetNode(const Summary &summary) const {
         Require(summary.kind != 0, "read empty node");
+        const Path path = summary.Location();
         const auto cit = node_cache.find(path);
         if (cit != node_cache.end()) {
             Require(cit->second.node.has_value(), "missing tree node");
@@ -1834,8 +1878,9 @@ struct DiskStateTransaction::Impl {
         auto [it, _] = node_cache.emplace(path, CachedNode{std::move(parsed), false, false, true, Bytes(*bytes)});
         return *it->second.node;
     }
-    Summary SetNode(const Path &path, Node node) {
+    Summary SetNode(Node node) {
         const Summary s = node.summary;
+        const Path path = s.Location();
         auto it = node_cache.find(path);
         if (it != node_cache.end()) {
             it->second.node = std::move(node);
@@ -1847,16 +1892,19 @@ struct DiskStateTransaction::Impl {
         has_dirty_nodes = true;
         return s;
     }
-    Summary SetBranchLazy(const Path &path, const Summary &left, const Summary &right) {
-        Require(path.depth < 256, "branch depth");
-        Require((left.kind != 0 || right.kind != 0) &&
-                !(left.kind == 0 && right.kind == 1) && !(left.kind == 1 && right.kind == 0),
-                "uncollapsed branch");
+    // The node splitting at `depth` below `prefix`, its digest computed by
+    // EnsureBranchDigests before it is read or flushed.
+    Summary SetBranchLazy(unsigned depth, const Hash &prefix, const Summary &left,
+                          const Summary &right) {
+        CheckChildren(depth, prefix, left, right);
         Node node;
         node.summary.kind = 2;
         node.summary.digest = Hash{};
+        node.summary.depth = static_cast<uint16_t>(depth);
+        node.summary.prefix = prefix;
         node.children = {left, right};
         const Summary s = node.summary;
+        const Path path = s.Location();
         auto it = node_cache.find(path);
         if (it != node_cache.end()) {
             it->second.node = std::move(node);
@@ -1886,88 +1934,71 @@ struct DiskStateTransaction::Impl {
     }
     void AuthCheckCoin(const Outpoint &outpoint, const Hash &key, bool &out_present) const {
         Usable();
-        Path path;
         Summary summary = head.root;
         out_present = false;
-        uint8_t last_sibling_kind = 0;
-        bool has_parent = false;
         while (summary.kind) {
-            const Node &node = GetNode(path, summary);
+            const Node &node = GetNode(summary);
             if (summary.kind == 1) {
                 const auto coin = ReadView(CoinKey(node.coin->outpoint));
                 Require(coin && BytesView(*coin) == node.coin_bytes, "coin/tree proof disagreement");
-                if (node.coin->outpoint == outpoint) {
-                    out_present = true;
-                } else {
-                    Require(node.coin_outpoint_key != key, "generated proof mismatch");
-                    out_present = false;
-                }
+                // A different outpoint holding the key is not this coin; an
+                // insert of it then fails in InsertAt as a duplicate.
+                out_present = node.coin->outpoint == outpoint;
                 return;
             }
-            const bool bit = Bit(key, path.depth);
-            last_sibling_kind = node.children[1 - bit].kind;
-            has_parent = true;
-            summary = node.children[bit];
-            path = path.Child(bit);
-        }
-        if (has_parent) {
-            Require(last_sibling_kind != 0, "generated proof mismatch");
+            // A key leaving the node's prefix is in none of its subtrees.
+            if (FirstDifferentBit(key, summary.prefix) < summary.depth) break;
+            summary = node.children[Bit(key, summary.depth)];
         }
         const auto raw = ReadView(CoinKey(outpoint));
         Require(!raw.has_value(), "coin membership disagreement");
     }
-    Summary Join(const Path &path, const Node &old, const Node &added) {
-        const Hash &old_key = old.coin_outpoint_key;
+    Summary InsertAt(const Summary &summary, const Node &added) {
+        if (!summary.kind) return SetNode(added);
         const Hash &key = added.coin_outpoint_key;
-        Require(key != old_key, "leaf key collision");
-        const bool old_bit = Bit(old_key, path.depth), bit = Bit(key, path.depth);
-        std::array<Summary, 2> children;
-        if (old_bit == bit) children[bit] = Join(path.Child(bit), old, added);
-        else {
-            children[old_bit] = SetNode(path.Child(old_bit), old);
-            children[bit] = SetNode(path.Child(bit), added);
+        const unsigned split = FirstDifferentBit(key, summary.prefix);
+        // A node's prefix has zero bits from its depth on, so a key can equal
+        // it and still belong below; only a leaf's key is occupied.
+        if (split == 256 && summary.kind == 1)
+            Fail(DiskStateErrorCode::Duplicate, "occupied outpoint key");
+        if (split < summary.depth) {
+            // The new key leaves this subtree's prefix: a node splits above
+            // it. The existing record stays where it is.
+            (void)GetNode(summary);
+            const Summary leaf = SetNode(added);
+            const bool bit = Bit(key, split);
+            const Hash prefix = KeyPrefix(key, split);
+            return bit ? SetBranchLazy(split, prefix, summary, leaf)
+                       : SetBranchLazy(split, prefix, leaf, summary);
         }
-        return SetBranchLazy(path, children[0], children[1]);
+        std::array<Summary, 2> children = GetNode(summary).children;
+        const bool bit = Bit(key, summary.depth);
+        children[bit] = InsertAt(children[bit], added);
+        return SetBranchLazy(summary.depth, summary.prefix, children[0], children[1]);
     }
-    Summary InsertAt(const Path &path, const Summary &summary, const Node &added) {
-        if (!summary.kind) return SetNode(path, added);
-        const Node &old_ref = GetNode(path, summary);
-        if (old_ref.summary.kind == 1) {
-            if (old_ref.coin_outpoint_key == added.coin_outpoint_key)
-                Fail(DiskStateErrorCode::Duplicate, "occupied outpoint key");
-            Node old_copy = old_ref;
-            return Join(path, old_copy, added);
-        }
-        std::array<Summary, 2> children = old_ref.children;
-        const bool bit = Bit(added.coin_outpoint_key, path.depth);
-        children[bit] = InsertAt(path.Child(bit), children[bit], added);
-        return SetBranchLazy(path, children[0], children[1]);
-    }
-    Summary EraseAt(const Path &path, const Summary &summary, const Outpoint &outpoint, const Hash &outpoint_key) {
+    Summary EraseAt(const Summary &summary, const Outpoint &outpoint, const Hash &outpoint_key) {
         if (!summary.kind) Fail(DiskStateErrorCode::Missing, "missing leaf");
-        const Node &old_ref = GetNode(path, summary);
+        const Node &old_ref = GetNode(summary);
         if (old_ref.summary.kind == 1) {
             Require(old_ref.coin->outpoint == outpoint, "coin/tree disagreement");
-            ClearNode(path);
+            ClearNode(summary.Location());
             return {};
         }
+        if (FirstDifferentBit(outpoint_key, summary.prefix) < summary.depth)
+            Fail(DiskStateErrorCode::Missing, "missing leaf");
         std::array<Summary, 2> children = old_ref.children;
-        const bool bit = Bit(outpoint_key, path.depth);
-        // Child digests are authenticated by UtxoNode, but cardinality kinds
-        // are not. Authenticate the unchanged sibling's actual record before
-        // trusting its kind to retain a branch or collapse a singleton. The
-        // changed child's returned summary is derived from validated records.
-        if (children[!bit].kind)
-            (void)GetNode(path.Child(!bit), children[!bit]);
-        children[bit] = EraseAt(path.Child(bit), children[bit], outpoint, outpoint_key);
-        const auto left = children[0].kind, right = children[1].kind;
-        if ((left == 0 && right == 1) || (left == 1 && right == 0)) {
-            const bool survivor = right == 1;
-            Node leaf = GetNode(path.Child(survivor), children[survivor]);
-            ClearNode(path.Child(survivor));
-            return SetNode(path, std::move(leaf));
+        const bool bit = Bit(outpoint_key, summary.depth);
+        // Child digests are authenticated by the node hash, but the recorded
+        // kinds and locations are checked against the child's actual record
+        // before the sibling can take this node's place.
+        (void)GetNode(children[!bit]);
+        children[bit] = EraseAt(children[bit], outpoint, outpoint_key);
+        if (!children[bit].kind) {
+            // A node left with one child is replaced by that child, unchanged.
+            ClearNode(summary.Location());
+            return children[!bit];
         }
-        return SetBranchLazy(path, children[0], children[1]);
+        return SetBranchLazy(summary.depth, summary.prefix, children[0], children[1]);
     }
     void StageFinalizedOverlay(const std::vector<Outpoint> &erased,
                                const std::vector<Coin> &inserted,
@@ -2027,7 +2058,7 @@ struct DiskStateTransaction::Impl {
             bool existing = false;
             AuthCheckCoin(outpoint, erased_keys[i], existing);
             if (!existing) Fail(DiskStateErrorCode::Missing, "missing coin");
-            head.root = EraseAt(Path{}, head.root, outpoint, erased_keys[i]);
+            head.root = EraseAt(head.root, outpoint, erased_keys[i]);
             Set(CoinKey(outpoint), std::nullopt);
         }
         for (size_t i = 0; i < total_inserted; ++i) {
@@ -2039,7 +2070,7 @@ struct DiskStateTransaction::Impl {
             AuthCheckCoin(outpoint, leaf.coin_outpoint_key, existing);
             if (existing) Fail(DiskStateErrorCode::Duplicate, "duplicate coin");
             Bytes bytes = leaf.coin_bytes;
-            head.root = InsertAt(Path{}, head.root, leaf);
+            head.root = InsertAt(head.root, leaf);
             Set(CoinKey(outpoint), std::move(bytes));
         }
     }
@@ -2065,11 +2096,12 @@ template <typename Read> void RawReadCoin(Read read, const Outpoint &outpoint, s
 }
 template <typename Read> void Prove(Read read, const Head &head, const Outpoint &query, CoinProof &out) {
     CoinProof proof;
-    Path path;
     Summary summary = head.root;
     const Hash key = OutpointKey(query);
     std::vector<std::pair<unsigned, Hash>> ancestors;
+    bool diverged = false;
     while (summary.kind) {
+        const Path path = summary.Location();
         const auto bytes = read(path.Key()); Require(bytes.has_value(), "missing proof node");
         const Node node = ParseNode(*bytes, path, summary);
         if (summary.kind == 1) {
@@ -2079,17 +2111,24 @@ template <typename Read> void Prove(Read read, const Head &head, const Outpoint 
             Require(coin && BytesView(*coin) == node.coin_bytes, "coin/tree proof disagreement");
             break;
         }
-        const bool bit = Bit(key, path.depth);
-        ancestors.emplace_back(path.depth, node.children[1 - bit].digest);
-        summary = node.children[bit]; path = path.Child(bit);
-    }
-    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
-        if (it->second != EmptyUtxoRoot()) {
-            proof.bitmap[it->first / 8] |= uint8_t(1 << (it->first % 8));
-            proof.siblings.push_back(it->second);
+        const unsigned split = FirstDifferentBit(key, summary.prefix);
+        if (split < summary.depth) {
+            UtxoDivergence(proof, split, summary.Subtree(), node.children[0].Subtree(),
+                           node.children[1].Subtree());
+            diverged = true;
+            break;
         }
+        const bool bit = Bit(key, summary.depth);
+        ancestors.emplace_back(summary.depth,
+                               UtxoSubtreeRoot(summary.depth + 1u, node.children[1 - bit].Subtree()));
+        summary = node.children[bit];
     }
-    Require(VerifyCoinProof(query, proof, head.root.digest), "generated proof mismatch");
+    if (!summary.kind && !diverged) proof.presence = ProofPresence::Empty;
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+        proof.bitmap[it->first / 8] |= uint8_t(1 << (it->first % 8));
+        proof.siblings.push_back(it->second);
+    }
+    Require(VerifyCoinProof(query, proof, RootHash(head.root)), "generated proof mismatch");
     out = std::move(proof);
 }
 template <typename Read> void AuthReadCoin(Read read, const Head &head, const Outpoint &outpoint,
@@ -2130,7 +2169,8 @@ void ValidateRetainedValue(const Bytes &key, const Value &value) {
         }
     }
 }
-template <typename Read> Node ValidateRestoredNode(Read read, const Path &path, const Summary &summary) {
+template <typename Read> Node ValidateRestoredNode(Read read, const Summary &summary) {
+    const Path path = summary.Location();
     const auto bytes = read(path.Key()); Require(bytes.has_value(), "missing restored tree node");
     Node node = ParseNode(*bytes, path, summary);
     auto CheckLeaf = [&](const Node &leaf) {
@@ -2141,32 +2181,33 @@ template <typename Read> Node ValidateRestoredNode(Read read, const Path &path, 
     };
     CheckLeaf(node);
     if (node.summary.kind == 2) {
-        // Summary kinds are not hashed: authenticate immediate child records
-        // as well as their digests before accepting restored branch metadata.
+        // Recorded kinds and locations are not all hashed: authenticate the
+        // immediate child records as well as their digests before accepting
+        // restored branch metadata.
         for (unsigned bit = 0; bit < 2; ++bit) {
-            const Path child = path.Child(bit); const auto value = read(child.Key());
-            if (!node.children[bit].kind) Require(!value, "orphan restored child");
-            else {
-                Require(value.has_value(), "missing restored child");
-                CheckLeaf(ParseNode(*value, child, node.children[bit]));
-            }
+            const Path child = node.children[bit].Location();
+            const auto value = read(child.Key());
+            Require(value.has_value(), "missing restored child");
+            CheckLeaf(ParseNode(*value, child, node.children[bit]));
         }
     }
     return node;
 }
 template <typename Read> void ValidateRestoredPath(Read read, const Head &head, const Path &target) {
-    Path path; Summary summary = head.root;
+    Summary summary = head.root;
     while (true) {
         if (!summary.kind) {
             Require(!read(target.Key()), "orphan restored node below empty subtree"); return;
         }
-        const Node node = ValidateRestoredNode(read, path, summary);
-        if (path.depth == target.depth) return;
-        if (node.summary.kind == 1) {
-            Require(!read(target.Key()), "orphan restored node below collapsed leaf"); return;
+        const Node node = ValidateRestoredNode(read, summary);
+        if (summary.Location() == target) return;
+        // The target is in this subtree only if it lies below the node and
+        // shares its prefix.
+        if (node.summary.kind == 1 || target.depth <= summary.depth ||
+            KeyPrefix(target.prefix, summary.depth) != summary.prefix) {
+            Require(!read(target.Key()), "orphan restored node outside the tree"); return;
         }
-        const bool bit = Bit(target.prefix, path.depth);
-        summary = node.children[bit]; path = path.Child(bit);
+        summary = node.children[Bit(target.prefix, summary.depth)];
     }
 }
 void AddBatch(MdbxWriteBatch &batch, const Bytes &key, const Value &value, DiskStateStats &stats) {
@@ -2344,10 +2385,11 @@ bool DiskStateStore::Open(const std::string &directory, const DiskStateOptions &
         }
         if (options.existing_only && impl->head.metadata == DiskStateMetadata{})
             Fail(DiskStateErrorCode::Missing, "existing initialized metadata required");
-        const Value node = impl->Read(Path{}.Key());
+        const Path root_path = impl->head.root.Location();
+        const Value node = impl->Read(root_path.Key());
         if (impl->head.root.kind) {
             Require(node.has_value(), "missing root node");
-            const Node root = ParseNode(*node, Path{}, impl->head.root);
+            const Node root = ParseNode(*node, root_path, impl->head.root);
             if (root.coin) {
                 const Value coin = impl->Read(CoinKey(root.coin->outpoint));
                 Require(coin && *coin == CoinBytes(*root.coin), "singleton root coin mismatch");
@@ -2376,7 +2418,7 @@ bool DiskStateStore::MatchesProfile(const Hash &identity, const Hash &digest) co
     return IsOpen() && impl_->options.identity == identity &&
            impl_->options.profile_digest == digest;
 }
-Hash DiskStateStore::Root() const { return impl_ ? impl_->head.root.digest : EmptyUtxoRoot(); }
+Hash DiskStateStore::Root() const { return impl_ ? RootHash(impl_->head.root) : EmptyUtxoRoot(); }
 DiskStateMetadata DiskStateStore::Metadata() const { return impl_ ? impl_->head.metadata : DiskStateMetadata{}; }
 bool DiskStateStore::ReadRetainedState(const Hash &id, std::optional<RetainedDiskState> &out,
                                        DiskStateError &error) const {
@@ -2384,7 +2426,7 @@ bool DiskStateStore::ReadRetainedState(const Hash &id, std::optional<RetainedDis
         if (!impl_) Fail(DiskStateErrorCode::Closed, "closed store");
         impl_->CheckCachedHead(); auto head = impl_->RetainedHead(id);
         if (!head) { out.reset(); return; }
-        out = RetainedDiskState{std::move(head->metadata), head->root.digest};
+        out = RetainedDiskState{std::move(head->metadata), RootHash(head->root)};
     });
 }
 bool DiskStateStore::ReadBlockLocation(const Hash &id, std::optional<DiskBlockLocation> &out,
@@ -2616,7 +2658,7 @@ bool DiskStateStore::FinishCandidateRecovery(const DiskRecoveryUpdate &update, c
         Require(update.expected_journal && !update.next_journal && update.next_tip == impl_->head.metadata.tip, "terminal journal clearing fence");
         CandidateTerminalReceipt receipt; receipt.identity = impl_->options.identity; receipt.profile_digest = impl_->options.profile_digest;
         receipt.attempt = claim.attempt; receipt.source = claim.source; receipt.target = claim.target; receipt.revision = claim.revision;
-        receipt.outcome = claim.outcome; receipt.failure = claim.failure; receipt.stable_tip = impl_->head.metadata.tip; receipt.stable_root = impl_->head.root.digest;
+        receipt.outcome = claim.outcome; receipt.failure = claim.failure; receipt.stable_tip = impl_->head.metadata.tip; receipt.stable_root = RootHash(impl_->head.root);
         receipt.metadata_digest = LocalDigest("Lotus/v2/storage/head", EncodeHead(impl_->head, impl_->options));
         const auto encoded = ReceiptBytes(receipt); (void)impl_->ParseReceipt(encoded);
         auto counters = impl_->Counters();
@@ -2642,7 +2684,7 @@ bool DiskStateStore::AcknowledgeCandidateReceipt(const Hash &expected_id, const 
         impl_->CheckCachedHead(); Require(!impl_->Journal(impl_->options.recovery->max_journal_bytes), "receipt acknowledgement during recovery");
         const auto receipt = impl_->Receipt();
         const Hash metadata = LocalDigest("Lotus/v2/storage/head", EncodeHead(impl_->head, impl_->options));
-        Bytes ack; Put(ack, 1, 1); PutHash(ack, expected_id); PutHash(ack, expected_tip); PutHash(ack, impl_->head.root.digest); PutHash(ack, metadata);
+        Bytes ack; Put(ack, 1, 1); PutHash(ack, expected_id); PutHash(ack, expected_tip); PutHash(ack, RootHash(impl_->head.root)); PutHash(ack, metadata);
         if (!receipt) {
             const auto acknowledged = impl_->Read("T");
             if (acknowledged) Require(acknowledged->size() == 129 && uint8_t((*acknowledged)[0]) == 1, "acknowledgement schema");
@@ -2854,7 +2896,7 @@ bool DiskStateStore::ExportCoins(std::vector<Coin> &out, DiskStateError &error) 
         for (const Coin &c : coins) {
             Require(verify_set.Insert(c), "duplicate or invalid coin in store export");
         }
-        Require(verify_set.Root() == impl_->head.root.digest, "exported coins root mismatch");
+        Require(verify_set.Root() == RootHash(impl_->head.root), "exported coins root mismatch");
         out = std::move(coins);
     });
 }
@@ -2879,7 +2921,7 @@ bool DiskStateStore::ImportFastSyncPivot(const DiskStateMetadata &pivot_metadata
         DiskStateTransaction::Impl tx(impl_);
         for (const Coin &coin : verified_coins) {
             const Bytes bytes = CoinBytes(coin);
-            tx.head.root = tx.InsertAt(Path{}, tx.head.root, Leaf(coin));
+            tx.head.root = tx.InsertAt(tx.head.root, Leaf(coin));
             tx.Set(CoinKey(coin.outpoint), bytes);
         }
         MonetaryState mon;
@@ -2889,7 +2931,7 @@ bool DiskStateStore::ImportFastSyncPivot(const DiskStateMetadata &pivot_metadata
             Fail(DiskStateErrorCode::Corruption, e.what());
         }
         tx.FlushNodes();
-        Require(StateRoot(impl_->options.identity, pivot_header.height, tx.head.root.digest, mon) ==
+        Require(StateRoot(impl_->options.identity, pivot_header.height, RootHash(tx.head.root), mon) ==
                 pivot_header.state_root,
                 "pivot state_root mismatch");
         Head next_head = tx.head;
@@ -2959,7 +3001,7 @@ bool DiskStateStore::PeelBlockStateReverse(
             bool existing = false;
             tx.AuthCheckCoin(op, key, existing);
             if (!existing) Fail(DiskStateErrorCode::Missing, "reverse peel missing created coin");
-            tx.head.root = tx.EraseAt(Path{}, tx.head.root, op, key);
+            tx.head.root = tx.EraseAt(tx.head.root, op, key);
             tx.Set(CoinKey(op), std::nullopt);
         }
         for (const Coin &coin : prior_spent_to_insert) {
@@ -2968,7 +3010,7 @@ bool DiskStateStore::PeelBlockStateReverse(
             tx.AuthCheckCoin(coin.outpoint, leaf.coin_outpoint_key, existing);
             if (existing) Fail(DiskStateErrorCode::Duplicate, "reverse peel prior spent coin already present");
             Bytes bytes = leaf.coin_bytes;
-            tx.head.root = tx.InsertAt(Path{}, tx.head.root, leaf);
+            tx.head.root = tx.InsertAt(tx.head.root, leaf);
             tx.Set(CoinKey(coin.outpoint), std::move(bytes));
         }
         for (const Coin &coin : expired_swept_to_insert) {
@@ -2977,7 +3019,7 @@ bool DiskStateStore::PeelBlockStateReverse(
             tx.AuthCheckCoin(coin.outpoint, leaf.coin_outpoint_key, existing);
             if (existing) Fail(DiskStateErrorCode::Duplicate, "reverse peel expired swept coin already present");
             Bytes bytes = leaf.coin_bytes;
-            tx.head.root = tx.InsertAt(Path{}, tx.head.root, leaf);
+            tx.head.root = tx.InsertAt(tx.head.root, leaf);
             tx.Set(CoinKey(coin.outpoint), std::move(bytes));
         }
         MonetaryState parent_mon{};
@@ -2987,7 +3029,7 @@ bool DiskStateStore::PeelBlockStateReverse(
             Fail(DiskStateErrorCode::Corruption, e.what());
         }
         tx.FlushNodes();
-        if (StateRoot(impl_->options.identity, parent_header.height, tx.head.root.digest, parent_mon) !=
+        if (StateRoot(impl_->options.identity, parent_header.height, RootHash(tx.head.root), parent_mon) !=
             parent_header.state_root) {
             Fail(DiskStateErrorCode::UndoMismatch, "reverse peel parent state_root mismatch");
         }
@@ -3253,7 +3295,7 @@ bool DiskStateStore::ProbeRecoveryUndo(const Hash &id, size_t max_bytes,
         }
         r.End();
         out = DiskRecoveryUndoInfo{uint64_t(bytes->size()), UndoFingerprint(*bytes), before.metadata.tip,
-                                  after.metadata.tip, before.root.digest, after.root.digest};
+                                  after.metadata.tip, RootHash(before.root), RootHash(after.root)};
     });
 }
 bool DiskStateStore::Begin(DiskStateTransaction &out, DiskStateError &error) {
@@ -3403,7 +3445,7 @@ bool DiskStateStore::CommitFinalizedOverlay(
 Hash DiskStateTransaction::Root() const {
     if (!impl_) return EmptyUtxoRoot();
     impl_->EnsureBranchDigests();
-    return impl_->head.root.digest;
+    return RootHash(impl_->head.root);
 }
 DiskStateStats DiskStateTransaction::Stats() const { return impl_ ? impl_->Stats() : DiskStateStats{}; }
 bool DiskStateTransaction::ReadCoin(const Outpoint &outpoint, std::optional<Coin> &out, DiskStateError &error) const {
@@ -3430,7 +3472,7 @@ bool DiskStateTransaction::Insert(const Coin &coin, DiskStateError &error) {
         impl_->AuthCheckCoin(coin.outpoint, leaf.coin_outpoint_key, existing);
         if (existing) Fail(DiskStateErrorCode::Duplicate, "duplicate coin");
         Bytes bytes = leaf.coin_bytes;
-        impl_->head.root = impl_->InsertAt(Path{}, impl_->head.root, leaf);
+        impl_->head.root = impl_->InsertAt(impl_->head.root, leaf);
         impl_->Set(CoinKey(coin.outpoint), std::move(bytes));
     });
     if (!ok && impl_ && error.code != DiskStateErrorCode::Duplicate && error.code != DiskStateErrorCode::InvalidCoin)
@@ -3445,7 +3487,7 @@ bool DiskStateTransaction::Erase(const Outpoint &outpoint, DiskStateError &error
         bool existing = false;
         impl_->AuthCheckCoin(outpoint, key, existing);
         if (!existing) Fail(DiskStateErrorCode::Missing, "missing coin");
-        impl_->head.root = impl_->EraseAt(Path{}, impl_->head.root, outpoint, key);
+        impl_->head.root = impl_->EraseAt(impl_->head.root, outpoint, key);
         impl_->Set(CoinKey(outpoint), std::nullopt);
     });
     if (!ok && impl_ && error.code != DiskStateErrorCode::Missing) impl_->failed = true;
@@ -3602,7 +3644,8 @@ bool DiskStateStore::DisconnectImpl(const Hash &expected_tip, const DiskStateMet
         // visits the changed paths and immediate siblings, never the full set.
         // ParseHead above checks framing/profile/limits; opaque metadata's
         // semantic agreement with its block belongs to the enclosing validator.
-        ValidateRestoredPath(ReadRestored, previous, Path{});
+        ValidateRestoredPath(ReadRestored, previous,
+                             previous.root.kind ? previous.root.Location() : Path{});
         for (const auto &[key, value] : restored) {
             (void)value;
             if (key[0] == 'C') {
@@ -3618,7 +3661,7 @@ bool DiskStateStore::DisconnectImpl(const Hash &expected_tip, const DiskStateMet
             } scope(impl_->active);
             DiskStateError callback_error;
             bool accepted{};
-            try { accepted = validate(previous.metadata, previous.root.digest, callback_error); }
+            try { accepted = validate(previous.metadata, RootHash(previous.root), callback_error); }
             catch (const std::bad_alloc &) { throw; }
             catch (const std::length_error &) { throw; }
             catch (const std::exception &exception) {

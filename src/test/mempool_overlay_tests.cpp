@@ -26,8 +26,10 @@
 #include <barrier>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <random>
+#include <set>
 #include <thread>
 #include <vector>
 #include <stdexcept>
@@ -65,6 +67,227 @@ CTransactionRef MakeSpendTx(const COutPoint &prevout, uint32_t salt,
 }
 
 } // namespace
+
+BOOST_AUTO_TEST_CASE(replacing_a_coin_replaces_only_its_leaf) {
+    // An interior node's key is the key of its first leaf. Replacing the coin
+    // with that key must replace the leaf, not the node above it, both in the
+    // shared tree and in an overlay arena over it.
+    using namespace lotus::v2;
+    std::vector<lotus::v2::Coin> coins(16);
+    std::shared_ptr<const SmtNode> tree;
+    for (size_t i = 0; i < coins.size(); ++i) {
+        coins[i].outpoint.tx_id[0] = static_cast<uint8_t>(i);
+        coins[i].output.value = 100 + i;
+        coins[i].output.legacy_script = std::vector<uint8_t>{OP_TRUE};
+        SmtInsert(tree, coins[i]);
+    }
+    for (const auto &coin : coins) {
+        auto changed = coin;
+        changed.output.value += 1000;
+        std::shared_ptr<const SmtNode> fresh;
+        for (const auto &other : coins) {
+            SmtInsert(fresh, other.outpoint == coin.outpoint ? changed : other);
+        }
+        auto updated = tree;
+        SmtInsert(updated, changed);
+        BOOST_CHECK(SmtRoot(updated) == SmtRoot(fresh));
+        BOOST_CHECK_EQUAL(updated->count, coins.size());
+        UtxoOverlayArena arena(tree);
+        arena.InsertCoin(changed);
+        BOOST_CHECK(SmtRoot(arena.GetSmtRoot()) == SmtRoot(fresh));
+        BOOST_CHECK_EQUAL(arena.GetSmtRoot()->count, coins.size());
+    }
+}
+
+namespace {
+// A native coin whose outpoint is (`tx_id`, `index`).
+lotus::v2::Coin OneBranchCoin(const lotus::v2::Hash &tx_id, uint32_t index,
+                              uint64_t value) {
+    lotus::v2::Coin coin;
+    coin.outpoint.tx_id = tx_id;
+    coin.outpoint.index = index;
+    coin.output.value = value;
+    lotus::v2::Hash32 branch{};
+    branch.fill(0x11);
+    coin.output.branches = {branch};
+    coin.output.paths = {{0}};
+    return coin;
+}
+
+// The root of `coins` from the scalar reference model, which rebuilds the
+// tree from the complete set.
+lotus::v2::Hash ModelRoot(const std::vector<lotus::v2::Coin> &coins) {
+    lotus::v2::UtxoSet model;
+    for (const auto &coin : coins) BOOST_REQUIRE(model.Insert(coin));
+    return model.Root();
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(replacing_a_coin_through_every_update_path) {
+    // Replacing one coin through each update path gives the model's root.
+    // Where the keys share their low four bits the root splits at depth 4 or
+    // below, so a parallel shard worker imports the replaced leaf beneath a
+    // node of the shared tree.
+    using namespace lotus::v2;
+    using lotus::v2::Coin;
+    using lotus::v2::Hash;
+    for (const unsigned shift : {0u, 4u}) {
+        std::vector<Coin> coins;
+        std::shared_ptr<const SmtNode> tree;
+        for (unsigned i = 0; i < 16; ++i) {
+            Hash tx_id{};
+            tx_id[0] = static_cast<uint8_t>(i << shift);
+            coins.push_back(OneBranchCoin(tx_id, 0, 100 + i));
+            SmtInsert(tree, coins.back());
+        }
+        BOOST_REQUIRE(SmtRoot(tree) == ModelRoot(coins));
+        for (size_t i = 0; i < coins.size(); ++i) {
+            auto expected_coins = coins;
+            expected_coins[i].output.value += 1000;
+            const Coin changed = expected_coins[i];
+            const Hash expected = ModelRoot(expected_coins);
+            const std::vector<Coin> one{changed};
+
+            auto serial = tree;
+            SmtInsert(serial, changed);
+            BOOST_CHECK(SmtRoot(serial) == expected);
+            auto batched = tree;
+            BOOST_CHECK_EQUAL(SmtBatchUpdateParallel(batched, {}, one), 0U);
+            BOOST_CHECK(SmtRoot(batched) == expected);
+            BOOST_CHECK_EQUAL(batched->count, coins.size());
+
+            UtxoOverlayArena arena(tree);
+            arena.InsertCoin(changed);
+            BOOST_CHECK(arena.RootDigest() == expected);
+            BOOST_CHECK(SmtRoot(arena.GetSmtRoot()) == expected);
+            UtxoOverlayArena parallel(tree);
+            BOOST_CHECK_EQUAL(parallel.BatchUpdateParallel({}, one), 0U);
+            BOOST_CHECK(parallel.RootDigest() == expected);
+            BOOST_CHECK(SmtRoot(parallel.GetSmtRoot()) == expected);
+            BOOST_CHECK_EQUAL(parallel.GetSmtRoot()->count, coins.size());
+            UtxoOverlayArena extra(tree);
+            BOOST_CHECK(extra.RootDigestWithExtraCoins(one) == expected);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(parallel_updates_match_the_model_with_replacements) {
+    // Random batches of erasures, insertions and replacements of existing
+    // coins, applied serially, through both parallel paths, and as extra
+    // coins, all give the model's root.
+    using namespace lotus::v2;
+    using lotus::v2::Coin;
+    using lotus::v2::Hash;
+    FastRandomContext rng(/*fDeterministic=*/true);
+    for (int round = 0; round < 40; ++round) {
+        std::vector<Coin> coins;
+        std::shared_ptr<const SmtNode> tree;
+        const size_t n = 1 + rng.randrange(48);
+        for (size_t i = 0; i < n; ++i) {
+            Hash tx_id{};
+            const uint256 r = rng.rand256();
+            std::copy(r.begin(), r.end(), tx_id.begin());
+            // Few distinct low nibbles, so most shards hold several coins.
+            tx_id[0] = static_cast<uint8_t>((tx_id[0] & 0xF0) | rng.randrange(3));
+            coins.push_back(OneBranchCoin(tx_id, 0, 100 + i));
+            SmtInsert(tree, coins.back());
+        }
+        std::vector<Outpoint> erased;
+        std::vector<Coin> inserted;
+        std::vector<Coin> after;
+        for (const auto &coin : coins) {
+            switch (rng.randrange(4)) {
+            case 0:
+                erased.push_back(coin.outpoint);
+                break;
+            case 1: {
+                Coin changed = coin;
+                changed.output.value += 1 + rng.randrange(1000);
+                inserted.push_back(changed);
+                after.push_back(changed);
+                break;
+            }
+            default:
+                after.push_back(coin);
+            }
+        }
+        for (size_t i = rng.randrange(8); i > 0; --i) {
+            Hash tx_id{};
+            const uint256 r = rng.rand256();
+            std::copy(r.begin(), r.end(), tx_id.begin());
+            tx_id[0] = static_cast<uint8_t>((tx_id[0] & 0xF0) | rng.randrange(3));
+            inserted.push_back(OneBranchCoin(tx_id, 1, 7));
+            after.push_back(inserted.back());
+        }
+        const Hash expected = ModelRoot(after);
+
+        auto serial = tree;
+        for (const auto &op : erased) SmtErase(serial, op);
+        for (const auto &coin : inserted) SmtInsert(serial, coin);
+        BOOST_CHECK(SmtRoot(serial) == expected);
+        auto batched = tree;
+        BOOST_CHECK_EQUAL(SmtBatchUpdateParallel(batched, erased, inserted), 0U);
+        BOOST_CHECK(SmtRoot(batched) == expected);
+        UtxoOverlayArena arena(tree);
+        for (const auto &op : erased) arena.EraseOutpoint(op);
+        for (const auto &coin : inserted) arena.InsertCoin(coin);
+        BOOST_CHECK(arena.RootDigest() == expected);
+        UtxoOverlayArena parallel(tree);
+        BOOST_CHECK_EQUAL(parallel.BatchUpdateParallel(erased, inserted), 0U);
+        BOOST_CHECK(parallel.RootDigest() == expected);
+        BOOST_CHECK(SmtRoot(parallel.GetSmtRoot()) == expected);
+        if (erased.empty()) {
+            UtxoOverlayArena extra(tree);
+            BOOST_CHECK(extra.RootDigestWithExtraCoins(inserted) == expected);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_different_outpoint_at_an_occupied_key_is_rejected) {
+    // Outpoint (T, 0) and (T', 1), where T' differs from T by 1 in byte 28,
+    // share one key. Inserting the second over the first changes nothing.
+    using namespace lotus::v2;
+    using lotus::v2::Coin;
+    using lotus::v2::Hash;
+    Hash tx_id{};
+    tx_id[0] = 0x10;
+    Hash other_id = tx_id;
+    other_id[28] ^= 1;
+    const Coin present = OneBranchCoin(tx_id, 0, 100);
+    const Coin colliding = OneBranchCoin(other_id, 1, 200);
+    BOOST_REQUIRE(OutpointKey(present.outpoint) == OutpointKey(colliding.outpoint));
+    std::vector<Coin> coins{present};
+    for (unsigned i = 2; i < 5; ++i) {
+        Hash id{};
+        id[0] = static_cast<uint8_t>(i << 4);
+        coins.push_back(OneBranchCoin(id, 0, 100 + i));
+    }
+    std::shared_ptr<const SmtNode> tree;
+    for (const auto &coin : coins) BOOST_REQUIRE(SmtInsert(tree, coin));
+    const Hash root = SmtRoot(tree);
+    BOOST_CHECK(root == ModelRoot(coins));
+    UtxoSet model;
+    for (const auto &coin : coins) BOOST_REQUIRE(model.Insert(coin));
+    BOOST_CHECK(!model.Insert(colliding));
+
+    const std::vector<Coin> one{colliding};
+    auto serial = tree;
+    BOOST_CHECK(!SmtInsert(serial, colliding));
+    BOOST_CHECK(SmtRoot(serial) == root);
+    BOOST_REQUIRE(SmtFind(serial, present.outpoint));
+    BOOST_CHECK(!SmtFind(serial, colliding.outpoint));
+    auto batched = tree;
+    BOOST_CHECK_EQUAL(SmtBatchUpdateParallel(batched, {}, one), 1U);
+    BOOST_CHECK(SmtRoot(batched) == root);
+    UtxoOverlayArena arena(tree);
+    BOOST_CHECK(!arena.InsertCoin(colliding));
+    BOOST_CHECK(arena.RootDigest() == root);
+    UtxoOverlayArena parallel(tree);
+    BOOST_CHECK_EQUAL(parallel.BatchUpdateParallel({}, one), 1U);
+    BOOST_CHECK(parallel.RootDigest() == root);
+    UtxoOverlayArena extra(tree);
+    BOOST_CHECK(extra.RootDigestWithExtraCoins(one) == root);
+}
 
 BOOST_AUTO_TEST_CASE(utxo_arena_reuses_imported_subtrees_and_invalidates_mutations) {
     using namespace lotus::v2;
@@ -121,34 +344,35 @@ BOOST_AUTO_TEST_CASE(utxo_arena_reuses_imported_subtrees_and_invalidates_mutatio
     BOOST_CHECK(SmtRoot(base) == original_root);
 }
 
-BOOST_AUTO_TEST_CASE(smt_borrowed_lookup_matches_owned_lookup) {
+BOOST_AUTO_TEST_CASE(smt_lookup_follows_split_depths) {
     using namespace lotus::v2;
     std::vector<lotus::v2::Coin> coins(64);
     std::shared_ptr<const SmtNode> root;
-    BOOST_CHECK(SmtFindBorrowed(nullptr, Outpoint{}) == nullptr);
+    BOOST_CHECK(SmtFind(nullptr, Outpoint{}) == nullptr);
     for (size_t i = 0; i < coins.size(); ++i) {
         auto &coin = coins[i];
-        coin.outpoint.tx_id[0] = static_cast<uint8_t>(i);
+        // Every key has bits 0 and 1 set to 0 and 1, so the root splits at
+        // depth 2: a lookup must follow each node's own split depth.
+        coin.outpoint.tx_id[0] = static_cast<uint8_t>(i * 4 + 2);
         coin.output.value = 1000 + i;
         coin.output.legacy_script = std::vector<uint8_t>{OP_TRUE};
         coin.creation_height = 10;
         coin.expiration_height = 100010;
     }
     SmtBatchUpdateParallel(root, {}, coins);
+    BOOST_REQUIRE_EQUAL(root->depth, 2U);
     for (const auto &coin : coins) {
         const auto owned = SmtFind(root, coin.outpoint);
         BOOST_REQUIRE(owned);
-        const lotus::v2::Coin *borrowed = SmtFindBorrowed(root.get(), coin.outpoint);
-        BOOST_REQUIRE(borrowed != nullptr);
-        BOOST_CHECK(borrowed == owned.get());
+        BOOST_CHECK_EQUAL(owned->output.value, coin.output.value);
     }
     Outpoint absent{};
     absent.tx_id[0] = 200;
-    BOOST_CHECK(SmtFindBorrowed(root.get(), absent) == nullptr);
+    BOOST_CHECK(SmtFind(root, absent) == nullptr);
     // The same transaction id with another index is a different coin.
     absent = coins[0].outpoint;
     absent.index = 9;
-    BOOST_CHECK(SmtFindBorrowed(root.get(), absent) == nullptr);
+    BOOST_CHECK(SmtFind(root, absent) == nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(smt_lookup_preserves_pinned_snapshot_and_returned_coin) {
@@ -1488,8 +1712,10 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
 
 BOOST_AUTO_TEST_CASE(smt_node_pure_v7) {
     // Verify SmtNode and OverlayTxEntry no longer carry dual-state script_pubkey vectors
-    // 128 bytes before the value total was widened to 128 bits, 136 with it.
-    static_assert(sizeof(lotus::v2::SmtNode) <= 136,
+    // Digest and key (64 bytes), coin and children (48), the 128-bit value
+    // total (16), and 16 for the 64-bit coin count, the minimum expiry
+    // height and the split depth.
+    static_assert(sizeof(lotus::v2::SmtNode) <= 144,
                   "SmtNode must remain compact without dual-state script_pubkey");
 
     const CTransactionRef legacy_cb = MakeCoinbaseTx(42, 500 * SATOSHI);
@@ -1570,6 +1796,165 @@ BOOST_AUTO_TEST_CASE(smt_node_pure_v7) {
     BOOST_CHECK(looked_up_cb);
     BOOST_CHECK_EQUAL(looked_up->nValue, 500 * SATOSHI);
     BOOST_CHECK(looked_up->vBranches == v7_cb.vout[0].vBranches);
+}
+
+BOOST_AUTO_TEST_CASE(lookup_v2_smt_coin_follows_split_depths) {
+    // The UTXO tree is a Patricia tree: an interior node branches on the key
+    // bit at its own split depth, not at its distance from the root.
+    // LookupV2SmtCoin (gettxout's snapshot read) must find every coin
+    // SmtFind finds, in a tree that skips depths.
+    lotus::v2::Output output;
+    output.value = 5000;
+    output.branches.emplace_back();
+    output.branches[0].fill(0x11);
+    output.paths = {{0}};
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    std::vector<COutPoint> outpoints;
+    std::mt19937_64 rng(0x5eed);
+    for (uint32_t i = 0; i < 64; ++i) {
+        lotus::v2::Hash txid{};
+        for (size_t b = 0; b < txid.size(); b += 8) {
+            const uint64_t word = rng();
+            std::memcpy(txid.data() + b, &word, 8);
+        }
+        BOOST_REQUIRE(lotus::v2::SmtInsert(
+            root, lotus::v2::Coin{{txid, i % 3}, output, 100 + i, 1700000000,
+                                  i % 2 == 0}));
+        uint256 id;
+        std::memcpy(id.begin(), txid.data(), 32);
+        outpoints.emplace_back(TxId(id), i % 3);
+    }
+
+    // The tree must skip at least one depth, or the walk is not exercised.
+    size_t skipped = 0;
+    std::vector<std::pair<const lotus::v2::SmtNode *, unsigned>> stack{
+        {root.get(), 0}};
+    while (!stack.empty()) {
+        const auto [node, expected] = stack.back();
+        stack.pop_back();
+        if (!node || node->IsLeaf()) continue;
+        skipped += node->depth != expected;
+        for (const auto &c : node->child) {
+            stack.emplace_back(c.get(), node->depth + 1);
+        }
+    }
+    BOOST_REQUIRE_GT(skipped, 0U);
+
+    size_t missed = 0;
+    for (size_t i = 0; i < outpoints.size(); ++i) {
+        lotus::v2::Outpoint op{};
+        std::memcpy(op.tx_id.data(), outpoints[i].GetTxId().begin(), 32);
+        op.index = outpoints[i].GetN();
+        BOOST_REQUIRE(lotus::v2::SmtFind(root, op));
+        uint32_t height = 0;
+        bool coinbase = false;
+        const auto found =
+            LookupV2SmtCoin(root, outpoints[i], &height, &coinbase);
+        if (!found) {
+            ++missed;
+            continue;
+        }
+        BOOST_CHECK_EQUAL(height, 100 + i);
+        BOOST_CHECK_EQUAL(coinbase, i % 2 == 0);
+        BOOST_CHECK_EQUAL(found->nValue, 5000 * SATOSHI);
+    }
+    BOOST_CHECK_EQUAL(missed, 0U);
+    // An absent outpoint whose txid is a present one's stays absent.
+    BOOST_CHECK(!LookupV2SmtCoin(root, COutPoint(outpoints[0].GetTxId(), 5),
+                                 nullptr, nullptr));
+}
+
+BOOST_AUTO_TEST_CASE(a_ground_key_prefix_adds_one_node_to_a_coin_path) {
+    // The nodes between the root and a coin are the bit depths at which some
+    // other key first leaves the coin's key. To add a node at depth d under a
+    // victim's coin an attacker needs a transaction id equal to the victim's
+    // on bits 0 .. d-1 and different at bit d: about 2^(d+1) hash trials.
+    // The test plays an attacker who has found such ids for forty depths and
+    // checks that the victim's path grows by exactly those forty nodes, that
+    // touching the coin then rehashes exactly that path, and that spending
+    // the attacker's coins restores the tree.
+    using namespace lotus::v2;
+    lotus::v2::Output output;
+    output.value = 5000;
+    output.branches.emplace_back();
+    output.branches[0].fill(0x11);
+    output.paths = {{0}};
+    std::mt19937_64 rng(0xdeed);
+    const auto random_id = [&rng] {
+        lotus::v2::Hash id{};
+        for (size_t b = 0; b < id.size(); b += 8) {
+            const uint64_t word = rng();
+            std::memcpy(id.data() + b, &word, 8);
+        }
+        return id;
+    };
+    const auto path_nodes = [](const std::shared_ptr<const SmtNode> &root,
+                               const lotus::v2::Hash &key) {
+        size_t interior = 0;
+        const SmtNode *node = root.get();
+        while (node && !node->IsLeaf()) {
+            ++interior;
+            node = node->child[SmtKeyBit(key, node->depth)].get();
+        }
+        BOOST_REQUIRE(node && node->key == key);
+        return interior;
+    };
+
+    const lotus::v2::Coin victim{{random_id(), 0}, output, 100, 1700000000,
+                                 false};
+    const lotus::v2::Hash victim_key = OutpointKey(victim.outpoint);
+    std::shared_ptr<const SmtNode> root;
+    BOOST_REQUIRE(SmtInsert(root, victim));
+    std::set<unsigned> honest_depths;
+    for (uint32_t i = 0; i < 1000; ++i) {
+        const lotus::v2::Coin other{{random_id(), 0}, output, 100, 1700000000,
+                                    false};
+        BOOST_REQUIRE(SmtInsert(root, other));
+        honest_depths.insert(
+            FirstDifferentBit(victim_key, OutpointKey(other.outpoint)));
+    }
+    // A thousand honest coins put about log2(1000) nodes above the victim.
+    BOOST_CHECK_EQUAL(path_nodes(root, victim_key), honest_depths.size());
+    BOOST_CHECK_LT(honest_depths.size(), 20U);
+    BOOST_REQUIRE_LT(*honest_depths.rbegin(), 60U);
+    const lotus::v2::Hash honest_root = SmtRoot(root);
+
+    std::vector<Outpoint> ground;
+    for (unsigned depth = 60; depth < 100; ++depth) {
+        lotus::v2::Hash id = random_id();
+        for (unsigned bit = 0; bit < depth; ++bit) {
+            const uint8_t mask = uint8_t(1u << (bit % 8));
+            id[bit / 8] = (id[bit / 8] & ~mask) | (victim_key[bit / 8] & mask);
+        }
+        id[depth / 8] = (id[depth / 8] & ~uint8_t(1u << (depth % 8))) |
+                        (~victim_key[depth / 8] & uint8_t(1u << (depth % 8)));
+        const lotus::v2::Coin coin{{id, 0}, output, 100, 1700000000, false};
+        BOOST_REQUIRE_EQUAL(
+            FirstDifferentBit(victim_key, OutpointKey(coin.outpoint)), depth);
+        BOOST_REQUIRE(SmtInsert(root, coin));
+        ground.push_back(coin.outpoint);
+    }
+    BOOST_CHECK_EQUAL(path_nodes(root, victim_key), honest_depths.size() + 40);
+
+    // Replacing the victim's coin creates one leaf and one node per path
+    // node: the nodes the new root owns alone.
+    auto touched = root;
+    lotus::v2::Coin changed = victim;
+    changed.output.value += 1;
+    BOOST_REQUIRE(SmtInsert(touched, changed));
+    const std::function<size_t(const std::shared_ptr<const SmtNode> &)>
+        created = [&](const std::shared_ptr<const SmtNode> &node) -> size_t {
+        if (!node || node.use_count() != 1) return 0;
+        if (node->IsLeaf()) return 1;
+        return 1 + created(node->child[0]) + created(node->child[1]);
+    };
+    BOOST_CHECK_EQUAL(created(touched), honest_depths.size() + 40 + 1);
+
+    for (const Outpoint &outpoint : ground) {
+        SmtErase(root, outpoint);
+    }
+    BOOST_CHECK(SmtRoot(root) == honest_root);
+    BOOST_CHECK_EQUAL(path_nodes(root, victim_key), honest_depths.size());
 }
 
 BOOST_FIXTURE_TEST_CASE(mempool_overlay_tracks_admission_removal_and_tip, TestingSetup) {

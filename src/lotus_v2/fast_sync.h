@@ -31,10 +31,11 @@ inline constexpr uint64_t kFastSyncMinBuriedBlocks = 100;
 inline constexpr size_t kFastSyncMinNetgroupConfirmations = 3;
 inline constexpr uint64_t kFastSyncPivotSafetyCushion = 10;
 
-// Cardinality tag for P02 single-leaf collapse verification (Hole 11 defense):
-// 0 = Empty (subtree_root == EmptyUtxoRoot())
-// 1 = SingleLeaf (subtree_root == UtxoLeaf(coin), collapsed without UtxoNode hashing)
-// 2 = InteriorNode (>= 2 leaves, subtree_root == UtxoNode(depth, left, right))
+// Cardinality tag of a shard subtree: 0 = empty (subtree_root ==
+// EmptyUtxoRoot()), 1 = one coin (its UtxoLeaf), 2 = two or more coins (the
+// UtxoNode where they split). The fold uses only whether a subtree is empty,
+// so tags 1 and 2 are not authenticated by the state root; a coin set
+// received for a shard is checked against the digest.
 struct ShardRootEntry {
     uint8_t cardinality_tag = 0;
     Hash subtree_root = EmptyUtxoRoot();
@@ -91,8 +92,10 @@ uint16_t OutpointPrefixBits(const Hash &outpoint_key, uint8_t prefix_depth);
 
 bool IsValidShardRootEntry(const ShardRootEntry &entry);
 
-// Folds two sibling subtrees at parent `depth` using exact P02 single-leaf collapse rules.
-bool FoldShardPair(uint8_t depth, const ShardRootEntry &left,
+// Folds the subtrees of the keys whose bits below `depth` are `prefix_bits`
+// and whose bit `depth` is 0 (left) or 1 (right). One empty side passes the
+// other up unchanged; two non-empty sides form the node splitting at `depth`.
+bool FoldShardPair(uint8_t depth, uint16_t prefix_bits, const ShardRootEntry &left,
                    const ShardRootEntry &right, ShardRootEntry &out);
 
 // Folds 256 depth-8 ShardRootEntries from depth d = 7 down to d = 0 (Hole 11 defense).
