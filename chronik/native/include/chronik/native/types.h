@@ -115,6 +115,11 @@ struct TxInput {
     uint32_t sequence{};
     /** Spent coin; Coin{} for coinbase (as Rust), nullopt if unresolved (decoded txs). */
     std::optional<Coin> coin{};
+    /**
+     * The input took the coin under the expiry rule, without its script
+     * (hosts whose coins expire).
+     */
+    bool expired_spend{};
     bool operator==(const TxInput &) const = default;
 };
 
