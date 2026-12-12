@@ -6,6 +6,7 @@
 from decimal import Decimal
 from math import ceil
 
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import XEC
 from test_framework.p2p import P2PTxInvStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -48,8 +49,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         self.restart_node(0, extra_args=self.extra_args[0])
 
         # Restarting the node resets mempool minimum feerate
-        assert_equal(node.getmempoolinfo()["minrelaytxfee"], Decimal("10"))
-        assert_equal(node.getmempoolinfo()["mempoolminfee"], Decimal("10"))
+        assert_equal(node.getmempoolinfo()["mempoolminfee"], 0)
 
         fill_mempool(self, node, self.wallet)
         current_info = node.getmempoolinfo()
@@ -165,22 +165,32 @@ class MempoolLimitTest(BitcoinTestFramework):
         # Generate coins needed to create transactions in the subtests (excluding coins used in fill_mempool).
         self.generate(miniwallet, 20)
 
-        relayfee = node.getnetworkinfo()["relayfee"]
-        self.log.info("Check that mempoolminfee is minrelaytxfee")
-        assert_equal(node.getmempoolinfo()["minrelaytxfee"], Decimal("10"))
-        assert_equal(node.getmempoolinfo()["mempoolminfee"], Decimal("10"))
+        # A node asks every transaction for its cost at the indexed rate
+        # (getfeerateinfo); nothing waives that, neither a package nor a
+        # priority. A full mempool asks more: after it evicted transactions
+        # it wants a rate per kilobyte above what the evicted ones paid, and
+        # that is what a package can pay for a parent. `low_fee` is what the
+        # node asks of one of the wallet's 100-byte transactions, the least
+        # this test can pay, and `low_rate` the rate per kilobyte it makes.
+        low_fee = Decimal(relay_fee(node, legacy_cost(100), margin=1)) / XEC
+        low_rate = low_fee * 10
+        self.log.info("Check that a mempool that evicted nothing asks no rate")
+        assert_equal(node.getmempoolinfo()["mempoolminfee"], 0)
 
         fill_mempool(self, node, self.wallet)
+        assert_greater_than(node.getmempoolinfo()["mempoolminfee"], low_rate)
 
         # Deliberately try to create a tx with a fee less than the minimum
-        # mempool fee to assert that it does not get added to the mempool
+        # mempool fee to assert that it does not get added to the mempool.
+        # It pays what the indexed rate asks, so that is not what refuses it.
         self.log.info("Create a mempool tx that will not pass mempoolminfee")
         assert_raises_rpc_error(
             -26,
             "mempool min fee not met",
             miniwallet.send_self_transfer,
             from_node=node,
-            fee_rate=relayfee,
+            fee=low_fee,
+            confirmed_only=True,
         )
 
         self.log.info(
@@ -191,13 +201,13 @@ class MempoolLimitTest(BitcoinTestFramework):
 
         # Package with 2 parents and 1 child. One parent has a high feerate due
         # to modified fees, another is below the mempool minimum feerate but
-        # bumped by the child.
-        tx_poor = miniwallet.create_self_transfer(fee_rate=relayfee)
-        tx_rich = miniwallet.create_self_transfer(fee=0, fee_rate=0)
+        # bumped by the child. Both pay the indexed fee themselves.
+        tx_poor = miniwallet.create_self_transfer(fee=low_fee, confirmed_only=True)
+        tx_rich = miniwallet.create_self_transfer(fee=low_fee, confirmed_only=True)
         # The rolling minimum after eviction depends on how many flooding
         # transactions fit in the memory limit, so the delta that makes this
         # parent pay for itself is derived from it as well.
-        rich_fee_sats = max(
+        rich_delta_sats = max(
             DEFAULT_FEE_ATOMS,
             ceil(
                 2
@@ -207,13 +217,11 @@ class MempoolLimitTest(BitcoinTestFramework):
                 / 1000
             ),
         )
-        node.prioritisetransaction(tx_rich["txid"], 0, rich_fee_sats)
+        node.prioritisetransaction(tx_rich["txid"], 0, rich_delta_sats)
         package_txns = [tx_rich, tx_poor]
         coins = [tx["new_utxo"] for tx in package_txns]
-        # DEFAULT_FEE
-        tx_child = miniwallet.create_self_transfer_multi(
-            utxos_to_spend=coins, fee_per_output=10000
-        )
+        # A first version of the child, to measure it.
+        tx_child = miniwallet.create_self_transfer_multi(utxos_to_spend=coins)
         # Slab allocation changes how many flooding transactions fit in the
         # memory limit, and therefore the rolling minimum fee after eviction.
         # Keep this a real CPFP package at the observed minimum, rather than
@@ -221,13 +229,13 @@ class MempoolLimitTest(BitcoinTestFramework):
         package_vsize = tx_poor["tx"].billable_size() + tx_child["tx"].billable_size()
         mempoolmin_feerate = node.getmempoolinfo()["mempoolminfee"]
         child_fee_sats = max(
-            DEFAULT_FEE_ATOMS,
+            int(tx_child["fee"] * XEC),
             ceil(2 * mempoolmin_feerate * package_vsize * XEC / 1000),
         )
         tx_child = miniwallet.create_self_transfer_multi(
             utxos_to_spend=coins, fee_per_output=child_fee_sats
         )
-        assert_greater_than(mempoolmin_feerate, relayfee)
+        assert_greater_than(mempoolmin_feerate, low_rate)
         assert_greater_than(
             (tx_poor["fee"] + tx_child["fee"]) * 1000 / package_vsize,
             mempoolmin_feerate,
@@ -240,15 +248,13 @@ class MempoolLimitTest(BitcoinTestFramework):
         rich_parent_result = submitpackage_result["tx-results"][tx_rich["txid"]]
         poor_parent_result = submitpackage_result["tx-results"][tx_poor["txid"]]
         child_result = submitpackage_result["tx-results"][tx_child["txid"]]
-        assert_fee_amount(
-            poor_parent_result["fees"]["base"], tx_poor["tx"].billable_size(), relayfee
-        )
-        assert_equal(rich_parent_result["fees"]["base"], 0)
+        assert_equal(poor_parent_result["fees"]["base"], low_fee)
+        assert_equal(rich_parent_result["fees"]["base"], low_fee)
         assert_equal(child_result["fees"]["base"], Decimal(child_fee_sats) / XEC)
         # The "rich" parent does not require CPFP so its effective feerate is
         # just its individual feerate.
         assert_fee_amount(
-            Decimal(rich_fee_sats) / XEC,
+            low_fee + Decimal(rich_delta_sats) / XEC,
             tx_rich["tx"].billable_size(),
             rich_parent_result["fees"]["effective-feerate"],
         )

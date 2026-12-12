@@ -4,7 +4,6 @@
 """Test fastprune mode."""
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
@@ -16,8 +15,8 @@ class FeatureFastpruneTest(BitcoinTestFramework):
     def run_test(self):
         self.log.info("ensure that large blocks don't crash or freeze in -fastprune")
         wallet = MiniWallet(self.nodes[0])
-        tx = wallet.create_self_transfer()["tx"]
-        pad_tx(tx, 0x10001)
+        # The wallet pays for the size it is asked for.
+        tx = wallet.create_self_transfer(target_size=0x10001)["tx"]
         self.generateblock(
             self.nodes[0], output="raw(55)", transactions=[tx.serialize().hex()]
         )
