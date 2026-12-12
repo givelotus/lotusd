@@ -29,6 +29,9 @@ SNOWSTORM_ARGS = MESH_ARGS + [
 
 
 class SnowstormReconciliationTest(SnowstormMesh, BitcoinTestFramework):
+    # A mesh of 38 or more nodes: too heavy to run beside the default list.
+    extended = True
+
     def set_test_params(self):
         self.num_nodes = MESH_SIZE
         self.setup_clean_chain = True
