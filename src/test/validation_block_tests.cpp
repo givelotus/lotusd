@@ -235,11 +235,19 @@ BOOST_AUTO_TEST_CASE(processnewblock_signals_ordering) {
     const CChainParams &chainParams = config.GetChainParams();
 
     // build a large-ish chain that's likely to have some forks
+    //
+    // Every block's state is recorded by hand as it is built, with no store
+    // behind it, and the node keeps 256 such states, dropping the least
+    // recently used. Building a branch needs the state of the block it
+    // starts from, and the check below reads each block's parent state
+    // back, so the chain stays under that number: BuildChain starts no
+    // block once it has 150, except one for each of the at most 100 levels
+    // it is still inside.
     std::vector<std::shared_ptr<const CBlock>> blocks;
     while (blocks.size() < 50) {
         blocks.clear();
         BuildChain(config, chainParams.GenesisBlock().GetHash(), 100, 15, 10,
-                   500, blocks);
+                   150, blocks);
     }
 
     bool ignored;
