@@ -70,14 +70,18 @@ message BlockInfo {
     uint64 num_inputs = 8;
     // Total number of tx output in block (including coinbase)
     uint64 num_outputs = 9;
+    // The four sums below are decimal integers in strings: a block can move
+    // more atoms than a 64-bit field holds (one output may carry 2^62).
     // Total number of satoshis spent by tx inputs
-    int64 sum_input_sats = 10;
+    string sum_input_sats = 15;
     // Block reward for this block
-    int64 sum_coinbase_output_sats = 11;
+    string sum_coinbase_output_sats = 16;
     // Total number of satoshis in non-coinbase tx outputs
-    int64 sum_normal_output_sats = 12;
+    string sum_normal_output_sats = 17;
     // Total number of satoshis burned using OP_RETURN
-    int64 sum_burned_sats = 13;
+    string sum_burned_sats = 18;
+    // The same sums as 64-bit integers, before they were strings.
+    reserved 10 to 13;
 }
 
 // Details about a transaction
@@ -129,7 +133,11 @@ message ScriptUtxo {
     map<string, PluginEntry> plugins = 12;
     // Whether this output was created by a legacy v1/v2 transaction.
     bool is_legacy = 13;
-
+    // Expiry height of this coin, from the node's record of the coin: from a
+    // block at this height on, anyone may spend it. Absent for a UTXO still
+    // in the mempool, whose expiry is set by the block that confirms it, for
+    // a coin the node no longer holds, and on nodes without coin expiry.
+    optional uint64 expiry_height = 14;
 }
 
 // UTXO, but with a script attached.
@@ -152,7 +160,11 @@ message Utxo {
     map<string, PluginEntry> plugins = 8;
     // Whether this output was created by a legacy v1/v2 transaction.
     bool is_legacy = 9;
-
+    // Expiry height of this coin, from the node's record of the coin: from a
+    // block at this height on, anyone may spend it. Absent for a UTXO still
+    // in the mempool, whose expiry is set by the block that confirms it, for
+    // a coin the node no longer holds, and on nodes without coin expiry.
+    optional uint64 expiry_height = 10;
 }
 
 // COutPoint, points to a coin being spent by an input.
@@ -189,7 +201,10 @@ message TxInput {
     map<string, PluginEntry> plugins = 9;
     // Whether this output was created by a legacy v1/v2 transaction.
     bool is_legacy = 10;
-
+    // Whether this input took the coin under the expiry rule: from a coin's
+    // expiry height on, anyone may spend it with an input that names the
+    // coin and has no script. False for a spend by the coin's own script.
+    bool expired_spend = 11;
 }
 
 // CTxOut, creates a new coin.

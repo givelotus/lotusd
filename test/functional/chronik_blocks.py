@@ -55,10 +55,10 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
             num_txs=1,
             num_inputs=1,
             num_outputs=1,
-            sum_input_sats=0,
-            sum_coinbase_output_sats=0,
-            sum_normal_output_sats=0,
-            sum_burned_sats=0,
+            sum_input_sats="0",
+            sum_coinbase_output_sats="0",
+            sum_normal_output_sats="0",
+            sum_burned_sats="0",
         )
         assert_equal(chronik.blocks(0, 100).ok(), pb.Blocks(blocks=[genesis_info]))
         assert_equal(chronik.blocks(0, 0).ok(), pb.Blocks(blocks=[genesis_info]))
@@ -84,10 +84,10 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
                         num_txs=1,
                         num_inputs=1,
                         num_outputs=1,
-                        sum_input_sats=0,
-                        sum_coinbase_output_sats=5000000000,
-                        sum_normal_output_sats=0,
-                        sum_burned_sats=0,
+                        sum_input_sats="0",
+                        sum_coinbase_output_sats="5000000000",
+                        sum_normal_output_sats="0",
+                        sum_burned_sats="0",
                     )
                     for height in range(8, 13)
                 ]

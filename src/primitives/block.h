@@ -578,7 +578,9 @@ std::optional<CTxOut>
 LookupV2SmtCoin(const std::shared_ptr<const lotus::v2::SmtNode> &root,
                 const COutPoint &outpoint,
                 uint32_t *height_out = nullptr,
-                bool *coinbase_out = nullptr);
+                bool *coinbase_out = nullptr,
+                uint64_t *fee_per_output_out = nullptr,
+                uint64_t *expiration_height_out = nullptr);
 
 #endif // BITCOIN_PRIMITIVES_BLOCK_H
 

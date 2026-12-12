@@ -49,6 +49,20 @@ struct NextBlockSizeLimit {
     /** Height of the tip the limit was computed on. */
     uint64_t height{};
 };
+/**
+ * How long coins live on the node's network, with what turns an expiry
+ * height into a time. A coin that is not a coinbase lives min_blocks plus the
+ * blocks its fee share pays rent for (IndexedFeeRate's rent), up to
+ * max_blocks.
+ */
+struct CoinLifespan {
+    /** Height of the node's tip. */
+    uint64_t height{};
+    /** Seconds the network aims to leave between blocks. */
+    uint32_t target_block_interval_seconds{};
+    uint64_t min_blocks{};
+    uint64_t max_blocks{};
+};
 /** Spent coins NOT resolved */
 struct DecodedTx {
     bool ok{};
@@ -132,6 +146,24 @@ public:
     /** nullopt when the node has no such rule or no chain tip. */
     virtual std::optional<NextBlockSizeLimit> GetNextBlockSizeLimit() const {
         return std::nullopt;
+    }
+    /**
+     * The node's coin lifespan rule and tip height. nullopt when the node's
+     * coins do not expire.
+     */
+    virtual std::optional<CoinLifespan> GetCoinLifespan() const {
+        return std::nullopt;
+    }
+    /**
+     * For each outpoint, the expiry height in the node's record of that
+     * coin: from a block at this height on, anyone may spend it. nullopt for an
+     * outpoint the node holds no unspent confirmed coin for, and for all of
+     * them when the node's coins do not expire. The answer has one entry per
+     * outpoint, in order, read from one view of the coin set.
+     */
+    virtual std::vector<std::optional<uint64_t>>
+    CoinExpiryHeights(std::span<const OutPoint> outpoints) const {
+        return std::vector<std::optional<uint64_t>>(outpoints.size());
     }
     /** nullopt <=> capability absent (Core/BCHN); core reports false. */
     virtual std::optional<bool>
