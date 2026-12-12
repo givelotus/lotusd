@@ -234,15 +234,19 @@ using MonetaryReserve = unsigned __int128;
 using ReferenceWork = std::array<uint8_t, 36>;
 
 inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 56;
-inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 100;
+inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 92;
 
 // The core monetary record. Two layouts, selected by ref_work_acc:
 //   all-zero ref_work_acc (tail formula version 1, the development profile):
 //     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64, 56 bytes;
-//   non-zero ref_work_acc (tail formula version 2, the moving reference):
-//     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288 ||
-//     ema:u64, 100 bytes.
+//   non-zero ref_work_acc (tail formula version 2, the launch profiles):
+//     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288,
+//     92 bytes.
 // A version 2 accumulator is never zero, so the field also names the layout.
+// The record is hashed into every state root, so it holds only what a rule
+// reads. ema_block_cost, the average of block cost the development profile's
+// burn floor reads, is in the 56-byte record alone: a version 2 state keeps
+// it zero and its record has no such field.
 struct MonetaryState {
     MonetaryReserve bootstrap_reserve{};
     uint64_t tail_subsidy{};
@@ -257,7 +261,7 @@ struct MonetaryState {
     bool operator==(const MonetaryState &) const noexcept = default;
 };
 
-// Encoded core record: 56 or 100 bytes, held inline.
+// Encoded core record: 56 or 92 bytes, held inline.
 class MonetaryBytes {
 public:
     using value_type = uint8_t;
