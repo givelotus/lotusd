@@ -40,6 +40,7 @@ void CheckProof(const IncrementalUtxoSet &incremental, const UtxoSet &scalar,
     Check(fast.bitmap == slow.bitmap, "bitmap agrees with scalar");
     Check(fast.siblings == slow.siblings, "bottom-up siblings agree with scalar");
     Check(fast.coin.has_value() == slow.coin.has_value(), "terminal coin presence agrees");
+    Check(fast.node == slow.node, "divergent terminal node agrees with scalar");
     if (fast.coin) {
         std::vector<uint8_t> fast_bytes, slow_bytes;
         Check(EncodeCoin(*fast.coin, fast_bytes) && EncodeCoin(*slow.coin, slow_bytes) &&
@@ -162,6 +163,45 @@ int main() {
             CheckProof(mixed_incremental, mixed_scalar, active[Next() % active.size()].outpoint);
         }
         CheckProof(mixed_incremental, mixed_scalar, MakeCoin(next_index + 1000).outpoint);
+    }
+    // Keys from many transactions: random txids, more outputs of a txid, and
+    // txids sharing a prefix of random length with another, so splits fall at
+    // every depth and absent keys leave a node's prefix above its split.
+    UtxoSet wide_scalar;
+    IncrementalUtxoSet wide;
+    std::vector<Coin> wide_coins;
+    auto RandomOutpoint = [&]() {
+        Outpoint point;
+        for (auto &byte : point.tx_id) byte = static_cast<uint8_t>(Next());
+        point.index = static_cast<uint32_t>(Next() >> (Next() % 64 ? 60 : 32));
+        if (!wide_coins.empty() && Next() % 3 != 0) {
+            const Outpoint &near = wide_coins[Next() % wide_coins.size()].outpoint;
+            const unsigned keep = Next() % 3 == 0 ? 32 : static_cast<unsigned>(Next() % 33);
+            std::copy_n(near.tx_id.begin(), keep, point.tx_id.begin());
+            if (keep < 32 && Next() % 2) point.tx_id[keep] ^= uint8_t(1u << (Next() % 8));
+        }
+        return point;
+    };
+    for (unsigned step = 0; step < 600; ++step) {
+        if (!wide_coins.empty() && Next() % 4 == 0) {
+            const size_t index = Next() % wide_coins.size();
+            const Outpoint spent = wide_coins[index].outpoint;
+            Check(wide_scalar.Erase(spent) && wide.Erase(spent), "wide delete");
+            wide_coins.erase(wide_coins.begin() + index);
+            CheckProof(wide, wide_scalar, spent);
+        } else {
+            Coin coin = MakeCoin(0);
+            coin.outpoint = RandomOutpoint();
+            const bool added = wide_scalar.Insert(coin);
+            Check(wide.Insert(coin) == added, "wide insert agrees on key collisions");
+            if (added) wide_coins.push_back(coin);
+        }
+        Check(wide.Root() == wide_scalar.Root() && wide.Size() == wide_coins.size(),
+              "wide root and size agree");
+        if (!wide_coins.empty()) {
+            CheckProof(wide, wide_scalar, wide_coins[Next() % wide_coins.size()].outpoint);
+        }
+        CheckProof(wide, wide_scalar, RandomOutpoint());
     }
     std::cout << "V2 incremental UTXO differential cases passed\n";
 }
