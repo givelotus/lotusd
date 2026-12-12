@@ -299,6 +299,155 @@ BOOST_AUTO_TEST_CASE(reference_vectors) {
     }
 }
 
+// The proofs of the same generator, over a chain of 37 blocks: the library
+// verifies every one, yields the sums the generator computed, builds the
+// same proofs itself, and rejects every proof marked for rejection.
+BOOST_AUTO_TEST_CASE(reference_proof_vectors) {
+    UniValue vectors;
+    BOOST_REQUIRE(vectors.read(json_tests::header_history_vectors));
+    const lotus::v2::ChainId chain_id =
+        HashFromHex(vectors["chain_id"].get_str());
+    const UniValue &proofs = vectors["proofs"];
+    const uint64_t count = proofs["count"].getInt<uint64_t>();
+    BOOST_CHECK_GE(count, 37U);
+
+    HeaderHistoryTree tree;
+    for (size_t j = 0; j < proofs["leaves"].size(); ++j) {
+        const UniValue &leaf = proofs["leaves"][j];
+        const HistoryNode node = NodeFromJson(leaf);
+        BOOST_REQUIRE(tree.Append(chain_id,
+                                  HashFromHex(leaf["block_id"].get_str()),
+                                  node.w, node.mtp));
+    }
+    BOOST_REQUIRE_EQUAL(tree.Count(), count);
+    BOOST_CHECK_EQUAL(HexStr(tree.GetRoot(chain_id)), proofs["root"].get_str());
+
+    const auto decode = [](const UniValue &entry) {
+        HeaderInclusionProof proof;
+        BOOST_REQUIRE(lotus::v2::DecodeHeaderInclusionProof(
+            ParseHex(entry["proof"].get_str()), proof));
+        return proof;
+    };
+    // The proof the node builds for the same leaf and count is the same
+    // bytes.
+    const auto same_as_built = [&](const UniValue &entry) {
+        HeaderInclusionProof built;
+        BOOST_REQUIRE(tree.BuildInclusionProofAt(
+            chain_id, entry["leaf_height"].getInt<uint64_t>(),
+            entry["total_count"].getInt<uint64_t>(), built));
+        BOOST_CHECK_EQUAL(HexStr(lotus::v2::EncodeHeaderInclusionProof(built)),
+                          entry["proof"].get_str());
+    };
+
+    BOOST_CHECK_GE(proofs["inclusion"].size(), 5U);
+    for (size_t i = 0; i < proofs["inclusion"].size(); ++i) {
+        const UniValue &want = proofs["inclusion"][i];
+        const HeaderInclusionProof proof = decode(want);
+        same_as_built(want);
+        HistoryWork prefix, total;
+        BOOST_REQUIRE(lotus::v2::VerifyHeaderInclusionProof(
+            chain_id, proof, HashFromHex(want["root"].get_str()), prefix,
+            total));
+        BOOST_CHECK_EQUAL(HexStr(prefix), want["prefix_work"].get_str());
+        BOOST_CHECK_EQUAL(HexStr(total), want["total_work"].get_str());
+    }
+
+    const UniValue &opening = proofs["opening"];
+    {
+        const lotus::v2::Hash core = HashFromHex(opening["core"].get_str());
+        const lotus::v2::Hash history_root =
+            HashFromHex(opening["history_root"].get_str());
+        const lotus::v2::Hash state_root =
+            HashFromHex(opening["state_root"].get_str());
+        const uint64_t height = opening["height"].getInt<uint64_t>();
+        BOOST_CHECK(history_root == tree.GetRootAt(chain_id, height));
+        BOOST_CHECK(lotus::v2::VerifyHistoryOpening(chain_id, height,
+                                                    state_root, core,
+                                                    history_root));
+        lotus::v2::Hash other_core = core;
+        other_core[0] ^= 1;
+        BOOST_CHECK(!lotus::v2::VerifyHistoryOpening(chain_id, height,
+                                                     state_root, other_core,
+                                                     history_root));
+        BOOST_CHECK(!lotus::v2::VerifyHistoryOpening(
+            chain_id, height, state_root, core,
+            tree.GetRootAt(chain_id, height - 1)));
+    }
+
+    BOOST_CHECK_GE(proofs["prefix"].size(), 3U);
+    for (size_t i = 0; i < proofs["prefix"].size(); ++i) {
+        const UniValue &want = proofs["prefix"][i];
+        const HeaderInclusionProof proof = decode(want);
+        same_as_built(want);
+        BOOST_REQUIRE(lotus::v2::VerifyHeaderInclusionProof(
+            chain_id, proof, HashFromHex(want["root"].get_str())));
+        const lotus::v2::Hash256 committed =
+            HashFromHex(want["committed_root"].get_str());
+        BOOST_CHECK(committed == tree.GetRootAt(chain_id, proof.leaf_height));
+        BOOST_CHECK(lotus::v2::VerifyHistoryPrefix(chain_id, proof, committed));
+        for (size_t j = 0; j < want["other_roots"].size(); ++j) {
+            BOOST_CHECK(!lotus::v2::VerifyHistoryPrefix(
+                chain_id, proof,
+                HashFromHex(want["other_roots"][j].get_str())));
+        }
+    }
+
+    BOOST_CHECK_GE(proofs["windows"].size(), 1U);
+    size_t window_levels = 0;
+    for (size_t i = 0; i < proofs["windows"].size(); ++i) {
+        const UniValue &want = proofs["windows"][i];
+        const HeaderInclusionProof leaf = decode(want);
+        same_as_built(want);
+        const lotus::v2::Hash256 root = HashFromHex(want["root"].get_str());
+        // Every level from 4 up that has a left neighbour is present.
+        uint8_t expected_level = 4;
+        for (size_t j = 0; j < want["levels"].size(); ++j, ++expected_level) {
+            const UniValue &at = want["levels"][j];
+            const UniValue &from = at["left_neighbour"];
+            HeaderNodeProof neighbour;
+            neighbour.level = static_cast<uint8_t>(from["level"].getInt<int>());
+            neighbour.index = from["index"].getInt<uint64_t>();
+            neighbour.total_count = from["total_count"].getInt<uint64_t>();
+            neighbour.node = NodeFromJson(from["node"]);
+            for (size_t k = 0; k < from["siblings"].size(); ++k) {
+                neighbour.siblings.push_back(NodeFromJson(from["siblings"][k]));
+            }
+            BOOST_CHECK_EQUAL(neighbour.level, expected_level);
+            BOOST_CHECK_EQUAL(neighbour.level, at["level"].getInt<int>());
+            HeaderNodeProof built;
+            BOOST_REQUIRE(tree.BuildNodeProofAt(
+                chain_id, neighbour.level, neighbour.index,
+                neighbour.total_count, built));
+            BOOST_CHECK(built == neighbour);
+            BOOST_CHECK(lotus::v2::VerifyHeaderNodeProof(chain_id, neighbour,
+                                                         root));
+            uint64_t begin = 0;
+            HistoryWork work;
+            BOOST_REQUIRE(lotus::v2::VerifyHistoryWindow(
+                chain_id, leaf, neighbour, neighbour.level, root, begin, work));
+            BOOST_CHECK_EQUAL(begin, at["begin"].getInt<uint64_t>());
+            BOOST_CHECK_EQUAL(HexStr(work), at["work"].get_str());
+            ++window_levels;
+        }
+        BOOST_CHECK_EQUAL(leaf.leaf_height >> expected_level, 0U);
+    }
+    BOOST_CHECK_GE(window_levels, 2U);
+
+    BOOST_CHECK_GE(proofs["must_reject"].size(), 4U);
+    for (size_t i = 0; i < proofs["must_reject"].size(); ++i) {
+        const UniValue &bad = proofs["must_reject"][i];
+        HeaderInclusionProof proof;
+        // A proof that does not even decode is rejected too.
+        const bool decoded = lotus::v2::DecodeHeaderInclusionProof(
+            ParseHex(bad["proof"].get_str()), proof);
+        BOOST_CHECK_MESSAGE(
+            !decoded || !lotus::v2::VerifyHeaderInclusionProof(
+                            chain_id, proof,
+                            HashFromHex(bad["root"].get_str())),
+            bad["why"].get_str());
+    }
+}
+
 // StateRoot is the two steps over the monetary record, and the genesis rule
 // is the same rule: the root of the empty tree is 32 zero bytes.
 BOOST_AUTO_TEST_CASE(state_root_is_core_then_history) {
