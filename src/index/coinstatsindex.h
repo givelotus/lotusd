@@ -26,16 +26,16 @@ private:
     MuHash3072 m_muhash;
     uint64_t m_transaction_output_count{0};
     uint64_t m_bogo_size{0};
-    Amount m_total_amount{Amount::zero()};
-    Amount m_total_subsidy{Amount::zero()};
-    Amount m_total_unspendable_amount{Amount::zero()};
-    Amount m_total_prevout_spent_amount{Amount::zero()};
-    Amount m_total_new_outputs_ex_coinbase_amount{Amount::zero()};
-    Amount m_total_coinbase_amount{Amount::zero()};
-    Amount m_total_unspendables_genesis_block{Amount::zero()};
-    Amount m_total_unspendables_bip30{Amount::zero()};
-    Amount m_total_unspendables_scripts{Amount::zero()};
-    Amount m_total_unspendables_unclaimed_rewards{Amount::zero()};
+    AmountTotal m_total_amount{};
+    AmountTotal m_total_subsidy{};
+    AmountTotal m_total_unspendable_amount{};
+    AmountTotal m_total_prevout_spent_amount{};
+    AmountTotal m_total_new_outputs_ex_coinbase_amount{};
+    AmountTotal m_total_coinbase_amount{};
+    AmountTotal m_total_unspendables_genesis_block{};
+    AmountTotal m_total_unspendables_bip30{};
+    AmountTotal m_total_unspendables_scripts{};
+    AmountTotal m_total_unspendables_unclaimed_rewards{};
 
     void StoreStats(const CBlockIndex *pindex);
 
