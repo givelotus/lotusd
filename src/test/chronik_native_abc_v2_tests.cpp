@@ -193,10 +193,20 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_lifecycle, TestChain100Setup) {
     ext.Resync();
     BOOST_CHECK(ext.Service()->Checkpoint() == AnchorOf(tip101));
 
-    // An unreadable env is replaced by a fresh one.
+    // A data file cut short is refused and left as it is. It is not taken
+    // for a new index and written over.
     ext.Close();
     std::filesystem::resize_file(v2_dir / "mdbx.dat", 16);
-    ext.Open(indexes, /*wipe=*/false);
+    BOOST_CHECK_EXCEPTION(
+        ext.Open(indexes, /*wipe=*/false), cn::ChronikError,
+        [](const cn::ChronikError &e) {
+            return std::string(e.what()).find("Truncated MDBX data file") !=
+                   std::string::npos;
+        });
+    BOOST_CHECK(!ext.Service());
+    BOOST_CHECK_EQUAL(std::filesystem::file_size(v2_dir / "mdbx.dat"), 16);
+    // The operator's wipe replaces it.
+    ext.Open(indexes, /*wipe=*/true);
     BOOST_CHECK(!ext.Service()->Checkpoint());
     ext.Close();
 }
@@ -300,8 +310,8 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         const V2IndexedFeeRate node_rate = WITH_LOCK(
             cs_main, return *Assert(GetV2IndexedFeeRate(chainman.ActiveTip())));
         BOOST_CHECK_EQUAL(node_rate.height, 100 + round);
-        BOOST_CHECK_GT(node_rate.atoms_per_kcu, 7'990U);
-        BOOST_CHECK_LE(node_rate.atoms_per_kcu, 8'000U);
+        BOOST_CHECK_GT(node_rate.atoms_per_kcu, 14'780U);
+        BOOST_CHECK_LE(node_rate.atoms_per_kcu, 14'800U);
 
         const std::optional<cn::IndexedFeeRate> host_rate =
             host.GetIndexedFeeRate();
@@ -318,6 +328,19 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         BOOST_CHECK_EQUAL(pb.fee_rate().atoms_per_kcu(),
                           node_rate.atoms_per_kcu);
         BOOST_CHECK_EQUAL(pb.fee_rate().height(), uint64_t(node_rate.height));
+
+        // The size limit of the next block is the node's own number.
+        const lotus::v2::BlockSizeLimitInfo node_limit{
+            WITH_LOCK(cs_main, return chainman.m_blockman.NextBlockSizeLimit(
+                                   chainman.ActiveTip()))};
+        BOOST_REQUIRE(pb.has_block_size_limit());
+        BOOST_CHECK_EQUAL(pb.block_size_limit().limit(), node_limit.limit);
+        BOOST_CHECK_EQUAL(pb.block_size_limit().median(), node_limit.median);
+        BOOST_CHECK_EQUAL(pb.block_size_limit().window(),
+                          node_limit.window_blocks);
+        BOOST_CHECK_EQUAL(pb.block_size_limit().height(),
+                          uint64_t(node_rate.height));
+        BOOST_CHECK_EQUAL(node_limit.limit, 32'000'000U);
 
         const cn::HttpResponse json = status({{"Accept", "application/json"}});
         const std::string text(json.body.begin(), json.body.end());

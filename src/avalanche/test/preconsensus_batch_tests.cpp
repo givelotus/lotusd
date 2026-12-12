@@ -201,33 +201,14 @@ BOOST_FIXTURE_TEST_CASE(avaresponse_cross_peer_ready_turn,
     BOOST_CHECK_EQUAL(nodes[6]->m_avalanche_message_fault_counter, 1);
 }
 
-BOOST_FIXTURE_TEST_CASE(avalanche_defaults_keep_upstream_unparking,
-                        BasicTestingSetup) {
-    kernel::Notifications notifications;
-    ChainstateManager::Options opts{.config = GetConfig(),
-                                    .notifications = notifications};
-    ArgsManager args;
-    args.ForceSetArg("-avalanche", "1");
-    BOOST_REQUIRE(!node::ApplyArgsManOptions(args, opts));
-    BOOST_CHECK(!opts.automatic_unparking);
-    args.ForceSetArg("-avalanche", "0");
-    BOOST_REQUIRE(!node::ApplyArgsManOptions(args, opts));
-    BOOST_CHECK(opts.automatic_unparking);
-    args.ForceSetArg("-avalanche", "1");
-    args.ForceSetArg("-automaticunparking", "1");
-    BOOST_REQUIRE(!node::ApplyArgsManOptions(args, opts));
-    BOOST_CHECK(opts.automatic_unparking);
-}
-
-// An Avalanche rejection parks the block. With Avalanche on, automatic
-// unparking is off, so the parked tip must not come back merely because
-// its own work exceeds the (zero) penalty of a fork at the tip. The batch
-// retry tests below run with these same defaults.
+// An Avalanche rejection parks the block. Work releases a parked chain only
+// when it competes with active blocks, so the parked tip, which builds on
+// the active tip and would replace nothing, must not come back merely
+// because it has more work than its parent.
 BOOST_FIXTURE_TEST_CASE(avalanche_park_is_not_undone_by_work,
                         AvalancheTestChain100Setup) {
     auto &chainman = *m_node.chainman;
     auto &chainstate = chainman.ActiveChainstate();
-    BOOST_REQUIRE(!chainman.m_options.automatic_unparking);
     CBlockIndex *tip = WITH_LOCK(cs_main, return chainman.ActiveTip());
     CBlockIndex *parent = tip->pprev;
     BlockValidationState state;
@@ -254,7 +235,7 @@ BOOST_FIXTURE_TEST_CASE(work_unparking_preserves_finalized_ancestry,
     for (int i = 0; i < 3; ++i) {
         CBlock block = CreateBlock({}, CScript() << OP_TRUE, chainstate);
         block.hashPrevBlock = parent->GetBlockHash();
-        createCoinbaseAndMerkleRoot(&block, parent, config.GetMaxBlockSize());
+        createCoinbaseAndMerkleRoot(&block, parent);
         block.nNonce = 0;
         while (!CheckProofOfWork(block.GetHash(), block.nBits,
                                 config.GetChainParams().GetConsensus())) ++block.nNonce;
@@ -354,7 +335,7 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
         BOOST_REQUIRE(otherIndex);
         CBlock descendant = f.CreateBlock({}, CScript() << OP_TRUE, chainstate);
         descendant.hashPrevBlock = other.GetHash();
-        createCoinbaseAndMerkleRoot(&descendant, otherIndex, config.GetMaxBlockSize());
+        createCoinbaseAndMerkleRoot(&descendant, otherIndex);
         descendant.nNonce = 0;
         while (!CheckProofOfWork(descendant.GetHash(), descendant.nBits,
                                 config.GetChainParams().GetConsensus())) ++descendant.nNonce;
@@ -823,7 +804,7 @@ BOOST_FIXTURE_TEST_CASE(
         BOOST_REQUIRE(parkedIndex);
         CBlock child = CreateBlock({}, CScript() << OP_TRUE, active_chainstate);
         child.hashPrevBlock = block.GetHash();
-        createCoinbaseAndMerkleRoot(&child, parkedIndex, config.GetMaxBlockSize());
+        createCoinbaseAndMerkleRoot(&child, parkedIndex);
         child.nNonce = 0;
         while (!CheckProofOfWork(child.GetHash(), child.nBits,
                                 config.GetChainParams().GetConsensus())) ++child.nNonce;

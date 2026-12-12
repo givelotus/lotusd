@@ -97,7 +97,7 @@ CBlock BuildChainTestingSetup::CreateBlock(
     for (const CMutableTransaction &tx : txns) {
         block.vtx.push_back(MakeTransactionRef(tx));
     }
-    createCoinbaseAndMerkleRoot(&block, prev, config.GetMaxBlockSize());
+    createCoinbaseAndMerkleRoot(&block, prev);
     block.nHeaderVersion = 2;
     block.nHeight = uint64_t(prev->nHeight + 1);
     block.hashStateRoot = ComputeV2BlockStateRoot(

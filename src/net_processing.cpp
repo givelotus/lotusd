@@ -197,7 +197,6 @@ static const unsigned int MAX_GETDATA_SZ = 1000;
 /**
  * Number of blocks that can be requested at any given time from a single peer.
  */
-static const int MAX_BLOCKS_IN_TRANSIT_PER_PEER = 16;
 /**
  * Default time during which a peer must stall block download progress before
  * being disconnected. The actual timeout is increased temporarily if peers are
@@ -705,6 +704,15 @@ struct Peer {
      * nonzero, the peer's other messages wait (m_tx_admission_held_msg), so
      * they are handled after its transactions, as with serial admission.
      */
+    /**
+     * The last transactions this node refused from the peer, by reject key
+     * (node::TxRejectKey), to tell a peer that sends one of them again.
+     */
+    std::array<uint256, 16> m_refused_txs GUARDED_BY(
+        NetEventsInterface::g_msgproc_mutex){};
+    size_t m_refused_txs_next GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
+        0};
+
     size_t m_tx_admission_pending
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** A non-transaction message read while transactions were pending. */
@@ -882,7 +890,7 @@ public:
     /** Implement TxRelayEpochProvider (for the Merklix handler) */
     std::optional<std::pair<uint64_t, uint64_t>>
     RelayEpochKey(const uint256 &context_id) const override {
-        const auto key{m_txrelay_index.FindEpoch(context_id)};
+        const auto key{FindKnownRelayEpoch(context_id)};
         if (!key) {
             return std::nullopt;
         }
@@ -893,7 +901,7 @@ public:
         return bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     }
     std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const override;
     void AddRelayShortIdAnnouncements(
         const CNode &node, const uint256 &epoch_id,
@@ -914,6 +922,17 @@ public:
         return m_txrelay_index.Find(context_id, short_id) ==
                txrelay::TxRelayIndex::Lookup::HAVE;
     }
+    /** NODE_NETWORK was taken out of the advertised services because the
+     * block history is incomplete (InitializeNode). */
+    std::atomic<bool> m_node_network_withheld{false};
+
+    /** Transactions from peers refused since the last report, by reason
+     * (ProcessInvalidTx). */
+    static constexpr std::chrono::seconds REFUSED_TX_REPORT_INTERVAL{60};
+    std::map<std::string, uint64_t>
+        m_refused_tx_counts GUARDED_BY(g_msgproc_mutex);
+    SteadyClock::time_point m_refused_tx_reported GUARDED_BY(g_msgproc_mutex){};
+
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
         std::span<const CTransactionRef> txs,
@@ -1613,6 +1632,35 @@ private:
 
     /** Short ids of the mempool's transactions, per epoch (chain tip) */
     txrelay::TxRelayIndex m_txrelay_index;
+
+    /**
+     * Epochs peers announced under that this node does not index: the tip of
+     * a peer that is a block ahead, behind, or on a competing block. Only the
+     * key is kept, which is all that requesting an announced transaction
+     * needs; the peer resolves the short ids against its own index.
+     */
+    static constexpr size_t MAX_PEER_RELAY_EPOCHS{4};
+    mutable Mutex m_peer_relay_epochs_mutex;
+    std::deque<txrelay::EpochKey>
+        m_peer_relay_epochs GUARDED_BY(m_peer_relay_epochs_mutex);
+    /**
+     * The relay epoch named epoch_id: one this node indexes, or one a peer
+     * announced under. An epoch is the hash of a block, so any block this
+     * node has a header for names one.
+     */
+    std::optional<txrelay::EpochKey> FindRelayEpoch(const uint256 &epoch_id);
+    /** FindRelayEpoch without learning a new one */
+    std::optional<txrelay::EpochKey>
+    FindKnownRelayEpoch(const uint256 &epoch_id) const;
+    /** Every epoch a short id request may be registered under */
+    template <typename Fn>
+    void ForEachRelayEpoch(Fn &&fn) const NO_THREAD_SAFETY_ANALYSIS {
+        m_txrelay_index.ForEachEpoch(fn);
+        LOCK(m_peer_relay_epochs_mutex);
+        for (const txrelay::EpochKey &epoch : m_peer_relay_epochs) {
+            fn(epoch);
+        }
+    }
     std::atomic<uint64_t> m_relay_peers_ready{0};
     void MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
@@ -1760,6 +1808,13 @@ private:
     BlockHash m_most_recent_block_hash GUARDED_BY(m_most_recent_block_mutex);
     std::unique_ptr<const std::map<TxId, CTransactionRef>>
         m_most_recent_block_txs GUARDED_BY(m_most_recent_block_mutex);
+    //! Whether the most recent block's compact block and sealed header fit
+    //! an unsolicited message (MAX_PROTOCOL_MESSAGE_LENGTH), decided once
+    //! per block for every peer.
+    bool m_most_recent_compact_block_fits
+        GUARDED_BY(m_most_recent_block_mutex){false};
+    bool m_most_recent_sealed_header_fits
+        GUARDED_BY(m_most_recent_block_mutex){false};
 
     // Data about the low-work headers synchronization, aggregated from all
     // peers' HeadersSyncStates.
@@ -1809,6 +1864,17 @@ private:
     void RemoveBlockRequest(const BlockHash &hash,
                             std::optional<NodeId> from_peer)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * How long one block may stay first in a peer's download queue before
+     * the peer is dropped: block_interval * (1 + 0.5 * N), N the other peers
+     * we are downloading validated blocks from.
+     */
+    std::chrono::microseconds BlockDownloadTimeout() const
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        return BlockDownloadTimeout(m_peers_downloading_from);
+    }
+    std::chrono::microseconds BlockDownloadTimeout(int downloading) const;
 
     /**
      * Mark a block as in flight
@@ -1925,6 +1991,11 @@ private:
 
     /** Number of peers from which we're downloading blocks. */
     int m_peers_downloading_from GUARDED_BY(cs_main) = 0;
+    /**
+     * m_peers_downloading_from as last written, for SendMessages' grant
+     * lifetime, which must not take cs_main on every pass.
+     */
+    std::atomic<int> m_peers_downloading_from_hint{0};
 
     void AddToCompactExtraTransactions(const CTransactionRef &tx)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
@@ -2227,11 +2298,22 @@ void PeerManagerImpl::RemoveBlockRequest(const BlockHash &hash,
         if (state.vBlocksInFlight.empty()) {
             // Last validated block on the queue for this peer was received.
             m_peers_downloading_from--;
+            m_peers_downloading_from_hint = m_peers_downloading_from;
         }
         state.m_stalling_since = 0us;
 
         range.first = mapBlocksInFlight.erase(range.first);
     }
+}
+
+std::chrono::microseconds
+PeerManagerImpl::BlockDownloadTimeout(int downloading) const {
+    const int others{std::max(0, downloading - 1)};
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::seconds{
+            m_chainparams.GetConsensus().nPowTargetSpacing} *
+        (BLOCK_DOWNLOAD_TIMEOUT_BASE +
+         BLOCK_DOWNLOAD_TIMEOUT_PER_PEER * others));
 }
 
 bool PeerManagerImpl::BlockRequested(const Config &config, NodeId nodeid,
@@ -2267,10 +2349,18 @@ bool PeerManagerImpl::BlockRequested(const Config &config, NodeId nodeid,
         // We're starting a block download (batch) from this peer.
         state->m_downloading_since = GetTime<std::chrono::microseconds>();
         m_peers_downloading_from++;
+        m_peers_downloading_from_hint = m_peers_downloading_from;
     }
 
     auto itInFlight = mapBlocksInFlight.insert(
         std::make_pair(hash, std::make_pair(nodeid, it)));
+
+    // Requests for the block from this peer admit replies up to what the
+    // block's header commits to.
+    m_connman.ForNode(nodeid, [&](CNode *pnode) {
+        pnode->m_solicited.SetBlockSize(uint256{hash}, block.nSize);
+        return true;
+    });
 
     if (pit) {
         *pit = &itInFlight->second.second;
@@ -2572,6 +2662,9 @@ void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex *> &vBlocks,
                 if (activeChain && pindex->HaveNumChainTxs()) {
                     state->pindexLastCommonBlock = pindex;
                 }
+            } else if (!CanFrameBlock(pindex->nSize)) {
+                // No peer can send it (large-block transfer design 8).
+                continue;
             } else if (!IsBlockRequested(pindex->GetBlockHash())) {
                 // The block is not already downloaded, and not yet in flight.
                 if (pindex->nHeight > nWindowEnd) {
@@ -2714,6 +2807,30 @@ void PeerManagerImpl::InitializeNode(const Config &config, CNode &node,
                                    std::forward_as_tuple(node.IsInboundConn()));
     }
     WITH_LOCK(m_tx_download_mutex, m_txdownloadman.CheckIsEmpty(nodeid));
+
+    // A node that joined from a coin set and has not yet worked back to the
+    // genesis block does not have the whole chain, so it must not tell peers
+    // it does: a new node would ask it for blocks it cannot send. It
+    // advertises NODE_NETWORK_LIMITED alone until its history is complete.
+    // Decided here, for each connection, from the chain state itself.
+    {
+        const bool partial_history{WITH_LOCK(
+            cs_main,
+            return m_chainman.ActiveChainstate().IsFastSyncActive())};
+        if (partial_history && (m_connman.GetLocalServices() & NODE_NETWORK)) {
+            m_connman.RemoveLocalServices(NODE_NETWORK);
+            m_node_network_withheld = true;
+            LogInfo("Not advertising NODE_NETWORK until block history "
+                    "reaches the genesis block\n");
+        } else if (!partial_history && m_node_network_withheld.exchange(false)) {
+            m_connman.AddLocalServices(NODE_NETWORK);
+            our_services = ServiceFlags(our_services | NODE_NETWORK);
+            LogInfo("Block history is complete: advertising NODE_NETWORK\n");
+        }
+        if (partial_history) {
+            our_services = ServiceFlags(our_services & ~NODE_NETWORK);
+        }
+    }
 
     if (NetPermissions::HasFlag(node.m_permission_flags,
                                 NetPermissionFlags::BloomFilter)) {
@@ -2966,6 +3083,7 @@ void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
         m_num_preferred_download_peers -= state->fPreferredDownload;
         m_peers_downloading_from -= (!state->vBlocksInFlight.empty());
         assert(m_peers_downloading_from >= 0);
+        m_peers_downloading_from_hint = m_peers_downloading_from;
         m_outbound_peers_with_protect_from_disconnect -=
             state->m_chain_sync.m_protect;
         assert(m_outbound_peers_with_protect_from_disconnect >= 0);
@@ -3252,6 +3370,10 @@ PeerManagerImpl::FetchBlock(const Config &config, NodeId peer_id,
     CNodeState *state = State(peer_id);
     if (state == nullptr) {
         return "Peer does not exist";
+    }
+
+    if (!CanFrameBlock(block_index.nSize)) {
+        return "Block too large for one message";
     }
 
     // Forget about all prior requests
@@ -3663,17 +3785,27 @@ void PeerManagerImpl::NewPoWValidBlock(
             return NetMsg::Make(NetMsgType::SEALEDHEADER, SealedHeader(*pblock));
         })};
 
+    // An unsolicited message must fit the peer's unsolicited bound. A block
+    // whose compact block or sealed header (which carries the coinbase) is
+    // larger is announced another way, and the peer asks for it.
+    const bool compact_fits{GetSerializeSize(*pcmpctblock) <=
+                            MAX_PROTOCOL_MESSAGE_LENGTH};
+    const bool sealed_fits{is_v2_sealed_candidate &&
+                           GetSerializeSize(SealedHeader(*pblock)) <=
+                               MAX_PROTOCOL_MESSAGE_LENGTH};
     {
         LOCK(m_most_recent_block_mutex);
         m_most_recent_block_hash = hashBlock;
         m_most_recent_block = pblock;
         m_most_recent_compact_block = pcmpctblock;
         m_most_recent_block_txs.reset();
+        m_most_recent_compact_block_fits = compact_fits;
+        m_most_recent_sealed_header_fits = sealed_fits;
     }
 
     const auto announce_views{m_v2_protocol_handler.GetPeerAnnounceViews()};
     m_connman.ForEachNode(
-        [this, pindex, &lazy_ser, &lazy_sealed_ser, is_v2_sealed_candidate,
+        [this, pindex, &lazy_ser, &lazy_sealed_ser, sealed_fits, compact_fits,
          &hashBlock, &announce_views](CNode *pnode)
             EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
                 AssertLockHeld(::cs_main);
@@ -3692,7 +3824,7 @@ void PeerManagerImpl::NewPoWValidBlock(
                 }
                 ProcessBlockAvailability(pnode->GetId());
                 CNodeState &state = *State(pnode->GetId());
-                if (is_v2_sealed_candidate &&
+                if (sealed_fits &&
                     view.sealed_header &&
                     !PeerHasHeader(&state, pindex) &&
                     (PeerHasHeader(&state, pindex->pprev) ||
@@ -3710,7 +3842,7 @@ void PeerManagerImpl::NewPoWValidBlock(
                 // If the peer has, or we announced to them the previous block
                 // already, but we don't think they have this one, go ahead and
                 // announce it.
-                if (state.m_requested_hb_cmpctblocks &&
+                if (compact_fits && state.m_requested_hb_cmpctblocks &&
                     !PeerHasHeader(&state, pindex) &&
                     PeerHasHeader(&state, pindex->pprev)) {
                     LogDebug(BCLog::NET,
@@ -3993,6 +4125,43 @@ void PeerManagerImpl::UpdateRelayEpochTo(const BlockHash &tip, int height) {
     });
 }
 
+std::optional<txrelay::EpochKey>
+PeerManagerImpl::FindKnownRelayEpoch(const uint256 &epoch_id) const {
+    if (const auto indexed{m_txrelay_index.FindEpoch(epoch_id)}) {
+        return indexed;
+    }
+    LOCK(m_peer_relay_epochs_mutex);
+    for (const txrelay::EpochKey &epoch : m_peer_relay_epochs) {
+        if (epoch.epoch_id == epoch_id) {
+            return epoch;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<txrelay::EpochKey>
+PeerManagerImpl::FindRelayEpoch(const uint256 &epoch_id) {
+    if (const auto known{FindKnownRelayEpoch(epoch_id)}) {
+        return known;
+    }
+    const CBlockIndex *index{WITH_LOCK(
+        ::cs_main,
+        return m_chainman.m_blockman.LookupBlockIndex(BlockHash{epoch_id}))};
+    if (!index) {
+        return std::nullopt;
+    }
+    const txrelay::EpochKey epoch{txrelay::MakeEpochKey(
+        index->GetBlockHash(), uint64_t(index->nHeight))};
+    LogDebug(BCLog::NET, "relay epoch %s (height %d) learned from a peer\n",
+             epoch_id.ToString(), index->nHeight);
+    LOCK(m_peer_relay_epochs_mutex);
+    m_peer_relay_epochs.push_back(epoch);
+    if (m_peer_relay_epochs.size() > MAX_PEER_RELAY_EPOCHS) {
+        m_peer_relay_epochs.pop_front();
+    }
+    return epoch;
+}
+
 uint64_t PeerManagerImpl::ShortIdFor(const Peer &peer, const TxId &txid,
                                      const txrelay::EpochKey &epoch) const {
     // NOTE: Announcement short ids use the per-epoch key shared with set
@@ -4010,7 +4179,8 @@ uint64_t PeerManagerImpl::ShortIdFor(const Peer &peer, const TxId &txid,
 }
 
 std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
-    const uint256 &context_id, const std::vector<uint64_t> &short_ids) const {
+    NodeId peer_id, const uint256 &context_id,
+    const std::vector<uint64_t> &short_ids) const {
     std::vector<TxId> txids;
     txids.reserve(short_ids.size());
     for (const uint64_t short_id : short_ids) {
@@ -4036,6 +4206,15 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
             m_mempool.RemoveUnbroadcastTx(tx->GetId());
         }
     }
+    // The peer is sent these bodies: now it knows them.
+    if (const PeerRef peer{GetPeerRef(peer_id)}) {
+        if (auto *tx_relay{peer->GetTxRelay()}) {
+            LOCK(tx_relay->m_tx_inventory_mutex);
+            for (const auto &tx : txs) {
+                tx_relay->m_tx_inventory_known_filter.insert(tx->GetId());
+            }
+        }
+    }
     return txs;
 }
 
@@ -4043,7 +4222,7 @@ std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
     NodeId peer_id, const uint256 &epoch_id,
     std::span<const CTransactionRef> txs, bool allow_unsolicited) {
     AssertLockHeld(g_msgproc_mutex);
-    const auto epoch{m_txrelay_index.FindEpoch(epoch_id)};
+    const auto epoch{FindKnownRelayEpoch(epoch_id)};
     std::vector<CTransactionRef> selected;
     if (!epoch ||
         txs.size() > lotus::v2::net::ShortTxResponse::MAX_TXS) {
@@ -4150,8 +4329,8 @@ void PeerManagerImpl::ForgetShortIdRequests(const TxId &txid) {
     if (m_shortid_request.Size() == 0) {
         return;
     }
-    m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
-                                     EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
+    ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
+                          EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
         m_shortid_request.ForgetInvId(txrelay::ShortIdRequestKey(
             epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
     });
@@ -4180,6 +4359,15 @@ void PeerManagerImpl::DrainRelayQueue() {
     WITH_LOCK(m_relay_queue_mutex, batch.swap(m_relay_queue));
     if (batch.empty()) {
         return;
+    }
+    // A transaction queued more than once in a tick (relayed, and offered
+    // again to a peer that just connected) is relayed once.
+    {
+        std::unordered_set<TxId, SaltedTxIdHasher> seen;
+        seen.reserve(batch.size());
+        std::erase_if(batch, [&](const RelayQueueEntry &entry) {
+            return !seen.insert(entry.txid).second;
+        });
     }
     if (m_opts.txrelay_shortids && !m_txrelay_index.Current()) {
         UpdateRelayEpoch();
@@ -4632,6 +4820,19 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
                      __func__, pfrom.GetId());
             return;
         }
+        // A block the message length cannot frame is not served whole,
+        // and its compact form cannot be completed by blocktxn: say so
+        // rather than send a truncated length.
+        if (!CanFrameBlock(pindex->nSize) && !inv.IsMsgSealedHeader()) {
+            LogDebug(BCLog::NET,
+                     "%s: block %s of %u bytes is too large for one message, "
+                     "notfound to peer=%i\n",
+                     __func__, hash.ToString(), pindex->nSize,
+                     pfrom.GetId());
+            MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
+                               std::vector<CInv>{inv});
+            return;
+        }
         // Disconnect node in case we have reached the outbound limit for
         // serving historical blocks.
         if (m_connman.OutboundTargetReached(true) &&
@@ -4764,8 +4965,15 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
             // else
             // no response
         } else if (inv.IsMsgSealedHeader()) {
-            MakeAndPushMessage(pfrom, NetMsgType::SEALEDHEADER,
-                               SealedHeader(*pblock));
+            // A sealed header is not a reply the peer can admit above the
+            // unsolicited bound: for a larger coinbase it fetches the block.
+            const SealedHeader sealed{*pblock};
+            if (GetSerializeSize(sealed) > MAX_PROTOCOL_MESSAGE_LENGTH) {
+                MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
+                                   std::vector<CInv>{inv});
+            } else {
+                MakeAndPushMessage(pfrom, NetMsgType::SEALEDHEADER, sealed);
+            }
         } else if (inv.IsMsgCmpctBlk()) {
             // If a peer is asking for old blocks, we're almost guaranteed they
             // won't have a useful mempool to match against a compact block, and
@@ -5046,6 +5254,16 @@ void PeerManagerImpl::SendBlockTransactions(
         }
         resp.txn[i] = block.vtx[req.indices[i]];
     }
+    if (!CanFrameBlock(block.GetSize()) ||
+        !CanFrameBlock(::GetSerializeSize(resp))) {
+        // A block not served whole (its header commits to an unframeable
+        // size; the stored path checks the same before reading it), or
+        // transactions that do not fit one message: say so rather than drop
+        // the reply (the requester would stall on it).
+        MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
+                           std::vector<CInv>{CInv{MSG_BLOCK, req.blockhash}});
+        return;
+    }
     LOCK(cs_main);
     MakeAndPushMessage(pfrom, NetMsgType::BLOCKTXN, resp);
 }
@@ -5315,7 +5533,8 @@ void PeerManagerImpl::HeadersDirectFetchBlocks(const Config &config,
         while (pindexWalk && !m_chainman.ActiveChain().Contains(pindexWalk) &&
                vToFetch.size() <= MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
             if (!pindexWalk->nStatus.hasData() &&
-                !IsBlockRequested(pindexWalk->GetBlockHash())) {
+                !IsBlockRequested(pindexWalk->GetBlockHash()) &&
+                CanFrameBlock(pindexWalk->nSize)) {
                 // We don't have this block, and it's not yet in flight.
                 vToFetch.push_back(pindexWalk);
             }
@@ -5622,6 +5841,28 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
 
     LogDebug(BCLog::MEMPOOLREJ, "%s from peer=%d was not accepted: %s\n",
              txid.ToString(), nodeid, state.ToString());
+    // At the default log level too, a node that refuses what its peers send
+    // says so: a count per reason, at most once per interval. The first
+    // refusal after a quiet interval is reported at once. A transaction whose
+    // parent is missing is not refused: it waits as an orphan.
+    if (state.GetResult() != TxValidationResult::TX_MISSING_INPUTS) {
+        ++m_refused_tx_counts[state.GetRejectReason()];
+    }
+    if (const auto now{SteadyClock::now()};
+        !m_refused_tx_counts.empty() &&
+        now - m_refused_tx_reported >= REFUSED_TX_REPORT_INTERVAL) {
+        std::string reasons;
+        uint64_t total{0};
+        for (const auto &[reason, count] : m_refused_tx_counts) {
+            reasons += strprintf("%s%s=%u", reasons.empty() ? "" : ", ",
+                                 reason, count);
+            total += count;
+        }
+        LogInfo("Refused %u transactions from peers (last from peer=%d): %s\n",
+                total, nodeid, reasons);
+        m_refused_tx_counts.clear();
+        m_refused_tx_reported = now;
+    }
 
     if (m_avalanche &&
         m_avalanche->isPreconsensusActivated(m_chainman.ActiveTip()) &&
@@ -5629,14 +5870,10 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         return std::nullopt;
     }
 
-    // A native TxId doesn't commit to witnesses, so this failure may be down to
-    // this copy's witness alone. Refusing the TxId, or dropping its announcements,
-    // would let anyone holding a transaction block its honest copies until the next
-    // tip for the price of one bad body.
-    if (ptx->nVersion == 7 &&
-        state.GetResult() != TxValidationResult::TX_PACKAGE_RECONSIDERABLE) {
-        MaybePunishNodeForTx(nodeid, state);
-        return std::nullopt;
+    if (peer && first_time_failure) {
+        peer->m_refused_txs[peer->m_refused_txs_next++ %
+                            peer->m_refused_txs.size()] =
+            node::TxRejectKey(*ptx);
     }
     const auto &[add_extra_compact_tx, unique_parents, package_to_validate] =
         m_txdownloadman.MempoolRejectedTx(ptx, state, nodeid,
@@ -5717,13 +5954,18 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // Whichever way it came, it answers this peer's announcements of its short
     // id. Other peers' stay registered until the transaction is accepted: this
     // copy may never get a verdict, or may fail where another would not.
+    const auto now{GetTime<std::chrono::microseconds>()};
+    bool solicited{
+        m_txdownloadman.GetTxRequestRef().IsRequested(pfrom.GetId(), txid, now)};
     {
         LOCK(m_shortid_request_mutex);
-        m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
-                                         EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
-            m_shortid_request.ReceivedResponse(
-                pfrom.GetId(), txrelay::ShortIdRequestKey(
-                    epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
+        ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
+                              EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
+            const uint256 key{txrelay::ShortIdRequestKey(
+                epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid))};
+            solicited |=
+                m_shortid_request.IsRequested(pfrom.GetId(), key, now);
+            m_shortid_request.ReceivedResponse(pfrom.GetId(), key);
         });
     }
     if (m_mempool.exists(txid)) {
@@ -5738,6 +5980,17 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
         }
     }
     if (!should_validate) {
+        // A peer sends a transaction once, or when asked. One that sends
+        // again, unasked, the bytes this node refused from it is not
+        // relaying. A peer the operator trusted to force relay is left to
+        // the handling of that permission below.
+        if (const PeerRef peer{GetPeerRef(pfrom.GetId())};
+            peer && !solicited && !m_mempool.exists(txid) &&
+            !pfrom.HasPermission(NetPermissionFlags::ForceRelay) &&
+            std::find(peer->m_refused_txs.begin(), peer->m_refused_txs.end(),
+                      node::TxRejectKey(tx)) != peer->m_refused_txs.end()) {
+            Misbehaving(*peer, "refused transaction sent again");
+        }
         if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
             // Always relay transactions received from peers with
             // forcerelay permission, even if they were already in the
@@ -7350,12 +7603,16 @@ void PeerManagerImpl::ProcessMessage(
         if (!m_txrelay_index.FindEpoch(epoch_id)) {
             // Perhaps the peer is on a tip we have but not yet re-keyed for.
             UpdateRelayEpoch();
-            if (!m_txrelay_index.FindEpoch(epoch_id)) {
-                LogDebug(BCLog::NET,
-                         "invshort for unknown epoch %s from peer=%d\n",
-                         epoch_id.ToString(), pfrom.GetId());
-                return;
-            }
+        }
+        // The peer may be on another tip than ours: a block ahead, behind,
+        // or on a competing block. Its announcements are requested all the
+        // same, under its epoch. Only a block this node has no header for
+        // names no epoch; the peer announces again what nobody fetched.
+        if (!FindRelayEpoch(epoch_id)) {
+            LogDebug(BCLog::NET,
+                     "invshort for unknown epoch %s from peer=%d\n",
+                     epoch_id.ToString(), pfrom.GetId());
+            return;
         }
         const auto current_time{GetTime<std::chrono::microseconds>()};
         std::vector<TxId> have;
@@ -7755,6 +8012,21 @@ void PeerManagerImpl::ProcessMessage(
                     pfrom.GetId());
                 return;
             }
+
+            if (!CanFrameBlock(pindex->nSize)) {
+                // As for getdata: its compact form cannot be completed by
+                // blocktxn, which no peer asks for (and the block is not
+                // served whole either).
+                LogDebug(BCLog::NET,
+                         "getblocktxn for block %s of %u bytes, too large for "
+                         "one message: notfound to peer=%d\n",
+                         req.blockhash.ToString(), pindex->nSize,
+                         pfrom.GetId());
+                MakeAndPushMessage(
+                    pfrom, NetMsgType::NOTFOUND,
+                    std::vector<CInv>{CInv{MSG_BLOCK, req.blockhash}});
+                return;
+            }
         }
 
         // If an old block is requested, send a block response instead of a
@@ -8066,10 +8338,15 @@ void PeerManagerImpl::ProcessMessage(
             // We want to be a bit conservative just to be extra careful about
             // DoS possibilities in compact block processing...
             if (pindex->nHeight <= m_chainman.ActiveChain().Height() + 2) {
-                if ((already_in_flight < MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK &&
-                     nodestate->vBlocksInFlight.size() <
-                         MAX_BLOCKS_IN_TRANSIT_PER_PEER) ||
-                    requested_block_from_this_peer) {
+                // A block no frame can carry is never requested, here as
+                // anywhere (CanFrameBlock): neither its missing transactions
+                // nor its body. It may still be rebuilt from the mempool
+                // below, with no round trip.
+                if (CanFrameBlock(pindex->nSize) &&
+                    ((already_in_flight < MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK &&
+                      nodestate->vBlocksInFlight.size() <
+                          MAX_BLOCKS_IN_TRANSIT_PER_PEER) ||
+                     requested_block_from_this_peer)) {
                     std::list<QueuedBlock>::iterator *queuedBlockIt = nullptr;
                     if (!BlockRequested(config, pfrom.GetId(), *pindex,
                                         &queuedBlockIt)) {
@@ -10003,6 +10280,11 @@ void PeerManagerImpl::ProcessMessage(
                     tx_invs.emplace_back(inv.hash);
                     continue;
                 }
+                if (inv.IsMsgBlockUndo()) {
+                    m_v2_protocol_handler.BlockUndoNotFound(
+                        pfrom, BlockHash{inv.hash});
+                    continue;
+                }
                 if (inv.IsMsgProof()) {
                     if (!m_avalanche) {
                         continue;
@@ -11013,6 +11295,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     const auto current_time{GetTime<std::chrono::microseconds>()};
     m_v2_protocol_handler.CheckFastSyncTimeouts(pto->GetId(), current_time);
 
+    // A request is answered within the time the peer may take to deliver
+    // the blocks in flight from it, one download timeout each, before it is
+    // dropped; past it the grant ends and the peer is bounded again by
+    // MAX_PROTOCOL_MESSAGE_LENGTH. (The peer count is read without
+    // cs_main: SendMessages takes it only when there is work.)
+    pto->m_solicited.SetDownloadTimeout(
+        BlockDownloadTimeout(m_peers_downloading_from_hint.load()));
+    pto->m_solicited.Expire(current_time);
+
     if (pto->IsAddrFetchConn() &&
         now - pto->m_connected > 10 * AVG_ADDRESS_BROADCAST_INTERVAL) {
         LogDebug(BCLog::NET,
@@ -11205,18 +11496,26 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     vHeaders.front().nHeaderVersion ==
                         lotus::v2::kHeaderVersion) {
                     std::optional<CSerializedNetMsg> cached_sealed_msg;
+                    // A sealed header above the unsolicited bound (a large
+                    // coinbase) is not sent; the header is.
+                    bool sealed_known_large{false};
                     {
                         LOCK(m_most_recent_block_mutex);
                         if (m_most_recent_block_hash ==
                                 pBestIndex->GetBlockHash() &&
                             m_most_recent_block &&
                             !m_most_recent_block->vtx.empty()) {
-                            cached_sealed_msg = NetMsg::Make(
-                                NetMsgType::SEALEDHEADER,
-                                SealedHeader(*m_most_recent_block));
+                            if (m_most_recent_sealed_header_fits) {
+                                cached_sealed_msg = NetMsg::Make(
+                                    NetMsgType::SEALEDHEADER,
+                                    SealedHeader(*m_most_recent_block));
+                            } else {
+                                sealed_known_large = true;
+                            }
                         }
                     }
-                    if (!cached_sealed_msg.has_value()) {
+                    if (!cached_sealed_msg.has_value() &&
+                        !sealed_known_large) {
                         CBlock block;
                         if (m_chainman.m_blockman.ReadBlock(block,
                                                             *pBestIndex) &&
@@ -11224,6 +11523,10 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                             cached_sealed_msg =
                                 NetMsg::Make(NetMsgType::SEALEDHEADER,
                                              SealedHeader(block));
+                            if (cached_sealed_msg->data.size() >
+                                MAX_PROTOCOL_MESSAGE_LENGTH) {
+                                cached_sealed_msg.reset();
+                            }
                         }
                     }
                     if (cached_sealed_msg.has_value()) {
@@ -11251,28 +11554,43 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                              __func__, vHeaders.front().GetHash().ToString(),
                              pto->GetId());
 
-                    std::optional<CSerializedNetMsg> cached_cmpctblock_msg;
+                    std::optional<CSerializedNetMsg> cmpctblock_msg;
+                    // Decided once per block (NewPoWValidBlock): a compact
+                    // block known too large is not built again per peer.
+                    bool cmpctblock_known_large{false};
                     {
                         LOCK(m_most_recent_block_mutex);
                         if (m_most_recent_block_hash ==
                             pBestIndex->GetBlockHash()) {
-                            cached_cmpctblock_msg =
-                                NetMsg::Make(NetMsgType::CMPCTBLOCK,
-                                             *m_most_recent_compact_block);
+                            if (m_most_recent_compact_block_fits) {
+                                cmpctblock_msg =
+                                    NetMsg::Make(NetMsgType::CMPCTBLOCK,
+                                                 *m_most_recent_compact_block);
+                            } else {
+                                cmpctblock_known_large = true;
+                            }
                         }
                     }
-                    if (cached_cmpctblock_msg.has_value()) {
-                        PushMessage(*pto,
-                                    std::move(cached_cmpctblock_msg.value()));
-                    } else {
+                    if (!cmpctblock_msg.has_value() &&
+                        !cmpctblock_known_large) {
                         CBlock block;
                         const bool ret{m_chainman.m_blockman.ReadBlock(
                             block, *pBestIndex)};
                         assert(ret);
                         CBlockHeaderAndShortTxIDs cmpctblock(
                             block, FastRandomContext().rand64());
-                        MakeAndPushMessage(*pto, NetMsgType::CMPCTBLOCK,
-                                           cmpctblock);
+                        cmpctblock_msg =
+                            NetMsg::Make(NetMsgType::CMPCTBLOCK, cmpctblock);
+                    }
+                    if (cmpctblock_msg.has_value() &&
+                        cmpctblock_msg->data.size() <=
+                            MAX_PROTOCOL_MESSAGE_LENGTH) {
+                        PushMessage(*pto, std::move(*cmpctblock_msg));
+                    } else {
+                        // Too large to send unsolicited: announce the header,
+                        // and the peer asks for the block.
+                        MakeAndPushMessage(*pto, NetMsgType::HEADERS,
+                                           vHeaders);
                     }
                     state.pindexBestHeaderSent = pBestIndex;
                 } else if (peer->m_prefers_headers) {
@@ -11432,6 +11750,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 // First send after the handshake: from now on transactions
                 // may be queued for this peer (see RelayTransaction).
                 tx_relay->m_relay_ready = true;
+                // A transaction no peer has fetched yet is offered to every
+                // new connection straight away, not at the next rebroadcast:
+                // a payment accepted while the node had no peers leaves with
+                // the first peer that connects.
+                if (m_mempool.GetUnbroadcastTxCount() > 0) {
+                    for (const TxId &txid : m_mempool.GetUnbroadcastTxs()) {
+                        RelayTransaction(txid);
+                    }
+                }
                 if (node::GetSnowstorm()) ++m_relay_peers_ready;
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
@@ -11587,14 +11914,20 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         tx_relay->m_recently_announced_invs.insert(txid);
                         vRelayTxs.emplace_back(txid, std::move(txinfo.tx));
                         ++nRelayedTransactions;
-                        tx_relay->m_tx_inventory_known_filter.insert(txid);
                         tx_relay->m_avalanche_stalled_txids.erase(txid);
                     }
                 }
 
+                // The peer knows a transaction once it has the body or its
+                // id. A short id tells it neither: a peer on another tip may
+                // be unable to read it, so that peer is marked when it asks
+                // for the body (ResolveRelayShortIds), and until then a
+                // rebroadcast announces the transaction to it again.
                 if (high_bandwidth_peer && vRelayTxs.size() >= 16) {
                     vShortTxBatch.reserve(vRelayTxs.size());
                     for (auto &entry : vRelayTxs) {
+                        tx_relay->m_tx_inventory_known_filter.insert(
+                            entry.first);
                         vShortTxBatch.push_back(std::move(entry.second));
                     }
                 } else if (const auto epoch{m_txrelay_index.Current()};
@@ -11623,6 +11956,8 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     }
                 } else {
                     for (const auto &entry : vRelayTxs) {
+                        tx_relay->m_tx_inventory_known_filter.insert(
+                            entry.first);
                         addInvAndMaybeFlush(MSG_TX, entry.first);
                     }
                     if (auto *m{node::GetNodeMetrics()}) {
@@ -11639,20 +11974,11 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         }
     }
 
-    if (!vShortTxBatch.empty()) {
-        for (size_t offset = 0; offset < vShortTxBatch.size();
-             offset += lotus::v2::net::ShortTxResponse::MAX_TXS) {
-            const size_t chunk_end = std::min(
-                offset + lotus::v2::net::ShortTxResponse::MAX_TXS,
-                vShortTxBatch.size());
-            lotus::v2::net::ShortTxResponse resp;
-            resp.scope =
-                static_cast<uint8_t>(lotus::v2::net::ReconScope::LIVE_MEMPOOL);
-            resp.context_id = uint256::ZERO;
-            resp.txs.assign(vShortTxBatch.begin() + offset,
-                            vShortTxBatch.begin() + chunk_end);
-            MakeAndPushMessage(*pto, NetMsgType::SHORTTX, resp);
-        }
+    for (const lotus::v2::net::ShortTxResponse &resp :
+         lotus::v2::net::SplitShortTxReply(
+             static_cast<uint8_t>(lotus::v2::net::ReconScope::LIVE_MEMPOOL),
+             uint256::ZERO, std::move(vShortTxBatch))) {
+        MakeAndPushMessage(*pto, NetMsgType::SHORTTX, resp);
     }
 
     if (!vInv.empty()) {
@@ -11891,7 +12217,9 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         MakeAndPushMessage(*pto, NetMsgType::GETDATA, vGetData);
     }
 
-    const auto epochs{m_txrelay_index.Epochs()};
+    std::vector<txrelay::EpochKey> epochs;
+    ForEachRelayEpoch(
+        [&](const txrelay::EpochKey &epoch) { epochs.push_back(epoch); });
     std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
     {
         LOCK(m_shortid_request_mutex);

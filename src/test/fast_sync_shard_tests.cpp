@@ -342,7 +342,8 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         out_hdr_bytes = meta.header;
         BOOST_REQUIRE(
             ParseHeader(meta.header.data(), meta.header.size(), out_hdr));
-        BOOST_REQUIRE_EQUAL(meta.monetary.size(), 56U);
+        BOOST_REQUIRE_EQUAL(meta.monetary.size(),
+                            lotus::v2::FIXED_REFERENCE_MONETARY_BYTES);
         out_mon = DecodeMonetaryState(meta.monetary);
     };
 
@@ -429,9 +430,9 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
 
     // Wire roundtrip of BlockUndoMessage.
     std::vector<uint8_t> undo_3_wire;
-    BOOST_REQUIRE(EncodeBlockUndoMessage(undo_3, undo_3_wire, error));
+    BOOST_REQUIRE(EncodeBlockUndoMessage(undo_3, undo_3.prior_spent_coins.size(), undo_3_wire, error));
     BlockUndoMessage undo_3_decoded{};
-    BOOST_REQUIRE(DecodeBlockUndoMessage(undo_3_wire, undo_3_decoded, error));
+    BOOST_REQUIRE(DecodeBlockUndoMessage(undo_3_wire, UINT64_MAX, undo_3_decoded, error));
     BOOST_CHECK(undo_3_decoded.block_id == undo_3.block_id);
     BOOST_CHECK(undo_3_decoded.parent_monetary_state ==
                 undo_3.parent_monetary_state);
@@ -926,7 +927,7 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         BOOST_CHECK(!DecodeUtxoRootsMessage({0x01, 0x02}, rmsg, error));
         auto valid_roots_wire = EncodeUtxoRootsMessage(rmsg);
         // Set invalid cardinality_tag = 3 on shard 0
-        valid_roots_wire[96] = 3;
+        valid_roots_wire[40 + lotus::v2::FIXED_REFERENCE_MONETARY_BYTES] = 3;
         BOOST_CHECK(!DecodeUtxoRootsMessage(valid_roots_wire, rmsg, error));
 
         GetUtxoShardRequest sreq{};
@@ -1058,36 +1059,35 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         BlockUndoMessage umsg{};
         umsg.prior_spent_coins.resize(1); // empty branches -> EncodeCoin fails
         std::vector<uint8_t> ubytes;
-        BOOST_CHECK(!EncodeBlockUndoMessage(umsg, ubytes, error));
+        BOOST_CHECK(!EncodeBlockUndoMessage(umsg, umsg.prior_spent_coins.size(), ubytes, error));
         umsg.prior_spent_coins[0] = MakeCoinWithIndex(0x01, 1, 1000, 10);
-        BOOST_REQUIRE(EncodeBlockUndoMessage(umsg, ubytes, error));
+        BOOST_REQUIRE(EncodeBlockUndoMessage(umsg, umsg.prior_spent_coins.size(), ubytes, error));
         // Encode & decode 65536 coins in BlockUndoMessage (exercises 4-byte WriteCompactSize/ReadCompactSize 254)
         {
             BlockUndoMessage big_umsg{};
             big_umsg.prior_spent_coins.assign(65536, umsg.prior_spent_coins[0]);
             std::vector<uint8_t> big_ubytes;
-            BOOST_REQUIRE(EncodeBlockUndoMessage(big_umsg, big_ubytes, error));
+            BOOST_REQUIRE(EncodeBlockUndoMessage(big_umsg, big_umsg.prior_spent_coins.size(), big_ubytes, error));
             BlockUndoMessage big_udecoded{};
-            BOOST_REQUIRE(DecodeBlockUndoMessage(big_ubytes, big_udecoded, error));
+            BOOST_REQUIRE(DecodeBlockUndoMessage(big_ubytes, UINT64_MAX, big_udecoded, error));
             BOOST_CHECK_EQUAL(big_udecoded.prior_spent_coins.size(), 65536U);
-            // Exceed kMaxBlockUndoCoins (1,000,000) in EncodeBlockUndoMessage (lines 1196-1198) & DecodeBlockUndoMessage (lines 1232-1234)
-            big_umsg.prior_spent_coins.resize(1000001);
-            BOOST_CHECK(!EncodeBlockUndoMessage(big_umsg, big_ubytes, error));
+            // More coins than the caller's bound.
+            BOOST_CHECK(!EncodeBlockUndoMessage(big_umsg, 65535, big_ubytes, error));
             std::vector<uint8_t> bad_count_ubytes(88, 0);
             bad_count_ubytes.insert(bad_count_ubytes.end(), {255, 0, 0, 0, 0, 1, 0, 0, 0});
-            BOOST_CHECK(!DecodeBlockUndoMessage(bad_count_ubytes, big_udecoded, error));
+            BOOST_CHECK(!DecodeBlockUndoMessage(bad_count_ubytes, UINT64_MAX, big_udecoded, error));
         }
         auto trailing_ubytes = ubytes;
         trailing_ubytes.push_back(0);
         BlockUndoMessage udecoded{};
-        BOOST_CHECK(!DecodeBlockUndoMessage(trailing_ubytes, udecoded, error));
+        BOOST_CHECK(!DecodeBlockUndoMessage(trailing_ubytes, UINT64_MAX, udecoded, error));
         auto bad_cb_ubytes = ubytes;
         bad_cb_ubytes[bad_cb_ubytes.size() - COIN_METADATA_BYTES + 16] = 2;
-        BOOST_CHECK(!DecodeBlockUndoMessage(bad_cb_ubytes, udecoded, error));
+        BOOST_CHECK(!DecodeBlockUndoMessage(bad_cb_ubytes, UINT64_MAX, udecoded, error));
         auto trunc_ubytes = ubytes;
         trunc_ubytes.pop_back();
-        BOOST_CHECK(!DecodeBlockUndoMessage(trunc_ubytes, udecoded, error));
-        BOOST_CHECK(!DecodeBlockUndoMessage({0x01, 0x02}, udecoded, error));
+        BOOST_CHECK(!DecodeBlockUndoMessage(trunc_ubytes, UINT64_MAX, udecoded, error));
+        BOOST_CHECK(!DecodeBlockUndoMessage({0x01, 0x02}, UINT64_MAX, udecoded, error));
     }
 
     // 4. VerifyUtxoRootsAgainstHeader, VerifyAndBuildUtxoShard, Export*, AssembleAndVerifyFastSyncPivot
@@ -1382,6 +1382,63 @@ BOOST_AUTO_TEST_CASE(shard_fold_passes_a_lone_side_up) {
     BOOST_REQUIRE(ExportUtxoShard(many, lotus::v2::Hash{}, 10, 0x002, sub, error));
     BOOST_REQUIRE(sub.coins.size() == 3);
     BOOST_CHECK_MESSAGE(VerifyAndBuildUtxoShard(node, 150, sub, nullptr, error), error);
+}
+
+// A block undo is bounded by the block it is for (the count its caller
+// derives from the block) and by its own bytes, not by a fixed count.
+// A block spending more than a million coins: its undo round-trips under
+// the block's own count, and a count above the block's is refused.
+BOOST_AUTO_TEST_CASE(undo_of_a_block_spending_over_a_million_coins) {
+    std::string error;
+    const lotus::v2::Coin coin = MakeCoinWithIndex(0x01, 1, 1000, 10);
+    {
+        const uint64_t spent{1'000'001};
+        BlockUndoMessage undo{};
+        undo.prior_spent_coins.assign(spent, coin);
+        undo.prior_spent_coins.back().outpoint.index = 7;
+        std::vector<uint8_t> wire;
+        BOOST_REQUIRE_MESSAGE(EncodeBlockUndoMessage(undo, spent, wire, error),
+                              error);
+        BlockUndoMessage decoded{};
+        BOOST_REQUIRE_MESSAGE(
+            DecodeBlockUndoMessage(wire, spent, decoded, error), error);
+        BOOST_CHECK_EQUAL(decoded.prior_spent_coins.size(), spent);
+        BOOST_CHECK(decoded.prior_spent_coins.back().outpoint.index == 7);
+        BOOST_CHECK(!DecodeBlockUndoMessage(wire, spent - 1, decoded, error));
+        BOOST_CHECK(!EncodeBlockUndoMessage(undo, spent - 1, wire, error));
+    }
+
+}
+
+// A declared count the payload cannot hold is refused before anything is
+// allocated for it, whatever bound the caller gives.
+BOOST_AUTO_TEST_CASE(undo_count_beyond_its_payload_is_refused) {
+    std::string error;
+    for (const std::vector<uint8_t> &count :
+         {std::vector<uint8_t>{254, 0xff, 0xff, 0xff, 0xff},
+          std::vector<uint8_t>{254, 0x40, 0x42, 0x0f, 0x00},
+          std::vector<uint8_t>{2}}) {
+        std::vector<uint8_t> wire(32 + FIXED_REFERENCE_MONETARY_BYTES, 0);
+        wire.insert(wire.end(), count.begin(), count.end());
+        // One coin record's worth, short of a second.
+        wire.resize(wire.size() + kMinBlockUndoCoinRecordBytes, 0);
+        BlockUndoMessage decoded{};
+        BOOST_CHECK(!DecodeBlockUndoMessage(
+            wire, std::numeric_limits<uint64_t>::max(), decoded, error));
+        BOOST_CHECK_EQUAL(error, "blockundo coin count exceeds its payload");
+    }
+
+}
+
+BOOST_AUTO_TEST_CASE(smallest_undo_sizes) {
+    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(0),
+                      32U + FIXED_REFERENCE_MONETARY_BYTES + 1);
+    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(253),
+                      32U + FIXED_REFERENCE_MONETARY_BYTES + 3 +
+                          253 * kMinBlockUndoCoinRecordBytes);
+    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(
+                          std::numeric_limits<uint64_t>::max()),
+                      std::numeric_limits<uint64_t>::max());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

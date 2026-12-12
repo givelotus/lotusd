@@ -11,6 +11,7 @@
 #include <chainparamsconstants.h>
 #include <consensus/amount.h>
 #include <consensus/merkle.h>
+#include <lotus_v2/address.h>
 #include <lotus_v2/commitment.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -29,35 +30,48 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
                                 (const uint8_t *)message + strlen(message));
 }
 
-static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
-                                 const CScript &genesisOutputScript,
-                                 uint64_t nTime, uint64_t nNonce,
-                                 uint32_t nBits, uint32_t nVersion,
-                                 const Amount genesisReward,
-                                 std::vector<CTransactionRef> extraTxs = {},
-                                 const BlockHash &hashPrevBlock = BlockHash()) {
-    // A V2 coinbase. Its coinbase data is the classic genesis scriptSig and
-    // its output is the V0-leaf V2 output over the classic genesis script.
-    CMutableTransaction txNew;
-    txNew.nVersion = 7;
-    txNew.vin.resize(1);
-    txNew.vin[0].nFlags = 2;
-    txNew.vin[0].fHasCoinbaseData = true;
-    txNew.vin[0].vCoinbaseData.assign(coinbaseScriptSig.begin(),
-                                      coinbaseScriptSig.end());
-    txNew.vout.push_back(V0LeafOutput(genesisReward, genesisOutputScript));
+/**
+ * The nonces that give the testnet and regtest genesis blocks their proof of
+ * work. They are the only genesis constants: each block and its id follow
+ * from CreateGenesisBlock and the network's parameters, and everything that
+ * names a genesis block reads it from the chain parameters. A change to
+ * anything a genesis block commits to needs new nonces; the unit test
+ * lotus_v2_genesis_tests/find_genesis_nonces finds them, and the tests beside
+ * it fail until they are set.
+ */
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 3502133429;
+static constexpr uint64_t REGTEST_GENESIS_NONCE = 0;
+
+/**
+ * A network's genesis block. It has no previous block and one transaction, a
+ * version 7 coinbase that names the zero parent at height 0, carries the
+ * network's message as its coinbase data and claims nothing: its one output
+ * is an empty burn. Genesis is never connected, so it creates no coins; the
+ * first coins are block 1's.
+ *
+ * The caller selects the network's chain id and monetary profile first: the
+ * transaction, the state root and the block id all commit to them.
+ */
+static CBlock CreateGenesisBlock(const char *message, uint64_t nTime,
+                                 uint64_t nNonce, uint32_t nBits) {
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 7;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout = COutPoint(TxId(), 0);
+    coinbase.vin[0].nFlags = 2;
+    coinbase.vin[0].fHasCoinbaseData = true;
+    coinbase.vin[0].vCoinbaseData = MessageBytes(message);
+    coinbase.vout.push_back(
+        V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
 
     CBlock genesis;
     genesis.SetBlockTime(nTime);
     genesis.nBits = nBits;
     genesis.nNonce = nNonce;
-    genesis.nHeaderVersion = nVersion;
+    genesis.nHeaderVersion = lotus::v2::kHeaderVersion;
     genesis.nHeight = 0;
-    genesis.vtx.push_back(MakeTransactionRef(std::move(txNew)));
-    for (auto &tx : extraTxs) {
-        genesis.vtx.push_back(std::move(tx));
-    }
-    genesis.hashPrevBlock = hashPrevBlock;
+    genesis.hashPrevBlock = BlockHash();
+    genesis.vtx.push_back(MakeTransactionRef(std::move(coinbase)));
     genesis.hashMerkleRoot = BlockMerkleRoot(genesis);
     genesis.hashStateRoot =
         ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
@@ -67,75 +81,24 @@ static CBlock CreateGenesisBlock(const CScript &coinbaseScriptSig,
 }
 
 /**
- * Build the genesis block. Note that the output of its generation transaction
- * cannot be spent since it did not originally exist in the database.
+ * Each network has one genesis target. Its compact form is the genesis
+ * block's nBits, which anchors the difficulty rule, and its work is the
+ * anchor W_g of the network's monetary profile, which the tail subsidy and
+ * the relay fee index are measured against. This is the one place that holds
+ * the two to each other; a network whose constants disagree does not build
+ * its parameters.
  */
-static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
-                                 uint32_t nBits, uint32_t nVersion,
-                                 const Amount genesisReward) {
-    const char *pszTimestamp =
-        "The Times 03/Jan/2009 Chancellor on brink of second bailout for banks";
-    const CScript genesisOutputScript =
-        CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
-                              "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
-                              "de5c384df7ba0b8d578a4c702b6bf11d5f")
-                  << OP_CHECKSIG;
-    return CreateGenesisBlock(CScript() << 486604799 << CScriptNum(4)
-                                        << MessageBytes(pszTimestamp),
-                              genesisOutputScript, nTime, nNonce, nBits,
-                              nVersion, genesisReward);
-}
-
-/**
- * PLACEHOLDER Lotus V2 genesis blocks for mainnet and testnet, so those
- * networks can start before launch. They are replaced at launch, which resets
- * both chains; nodes warn at startup while they are in use.
- *
- * - The coinbase answers Bitcoin's genesis headline and records the genesis
- *   block hash of the Lotus V1 network of the same type.
- * - A second transaction spends Bitcoin's genesis coinbase output
- *   (4a5e1e4b...a33b:0) and pays the 50 coins back to Satoshi's genesis key.
- *   Genesis transactions are never validated or added to the coin set, so it
- *   is symbolic only.
- */
-static constexpr bool V2_GENESIS_IS_PLACEHOLDER = true;
-static constexpr uint64_t MAINNET_GENESIS_NONCE = 15163857125;
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 14285648120;
-
-static CBlock CreateLotusV2GenesisBlock(
-    const char *pszTimestamp, const char *v1GenesisHash, uint64_t nTime,
-    uint64_t nNonce, uint32_t nBits,
-    const BlockHash &hashPrevBlock = BlockHash()) {
-    const CScript satoshiGenesisScript =
-        CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
-                              "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
-                              "de5c384df7ba0b8d578a4c702b6bf11d5f")
-                  << OP_CHECKSIG;
-    const BlockHash v1Genesis = *BlockHash::FromHex(v1GenesisHash);
-    const CScript coinbaseScriptSig =
-        CScript() << 486604799 << CScriptNum(4) << MessageBytes(pszTimestamp)
-                  << std::vector<uint8_t>(v1Genesis.begin(), v1Genesis.end());
-
-    // A plain version 1 (Bitcoin-format) transaction spending Bitcoin's
-    // genesis coinbase output, named by its SHA256d.
-    CMutableTransaction returnToSender;
-    returnToSender.nVersion = 1;
-    returnToSender.vin.resize(1);
-    returnToSender.vin[0].prevout =
-        COutPoint(TxId(uint256S("4a5e1e4baab89f3a32518a88c31bc87f618f76673e2c"
-                                "c77ab2127b7afdeda33b")),
-                  0);
-    returnToSender.vin[0].scriptSig =
-        CScript() << MessageBytes(
-            "Satoshi's genesis coins, spent at last. Returned to sender.");
-    returnToSender.vout.resize(1);
-    returnToSender.vout[0].nValue = 50 * COIN;
-    returnToSender.vout[0].scriptPubKey = satoshiGenesisScript;
-
-    return CreateGenesisBlock(
-        coinbaseScriptSig, satoshiGenesisScript, nTime, nNonce, nBits,
-        lotus::v2::kHeaderVersion, 50 * COIN,
-        {MakeTransactionRef(std::move(returnToSender))}, hashPrevBlock);
+static void CheckGenesisTargetIsTheWorkAnchor(
+    const CBlock &genesis, lotus::v2::MonetaryNetwork network) {
+    arith_uint256 target;
+    target.SetCompact(genesis.nBits);
+    // The work of a target: 2^256 / (target + 1).
+    const arith_uint256 work = (~target / (target + 1)) + 1;
+    const lotus::v2::Hash &anchor =
+        lotus::v2::MonetaryProfileFor(network).genesis_work;
+    uint256 anchor_le;
+    std::copy(anchor.begin(), anchor.end(), anchor_le.begin());
+    assert(work == UintToArith256(anchor_le));
 }
 
 namespace {
@@ -162,23 +125,39 @@ const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
 
 } // namespace
 
-static std::vector<std::pair<CScript, uint32_t>>
-CreateDefaultDeveloperTreasuryOutputs() {
-    // Deterministic standard P2PKH node-developer treasury payout slate
-    // (7000 bps / 70% core protocol development, 3000 bps / 30% ecosystem &
-    // infrastructure maintenance).
-    const CScript primaryDevScript =
-        CScript() << OP_DUP << OP_HASH160
-                  << ParseHex("7a4f1b2c3d4e5f60718293a4b5c6d7e8f9012345")
-                  << OP_EQUALVERIFY << OP_CHECKSIG;
-    const CScript secondaryDevScript =
-        CScript() << OP_DUP << OP_HASH160
-                  << ParseHex("c3d4e5f60718293a4b5c6d7e8f90123456789abc")
-                  << OP_EQUALVERIFY << OP_CHECKSIG;
-    return {
-        {primaryDevScript, 7000},
-        {secondaryDevScript, 3000},
-    };
+/** The native key-hash script of an x-only public key. */
+static CScript KeyPayee(const char *xonly_key_hex) {
+    const std::vector<uint8_t> xonly_key = ParseHex(xonly_key_hex);
+    assert(xonly_key.size() == 32);
+    const std::vector<uint8_t> program =
+        lotus::v2::KeyHashProgram(lotus::v2::NativeKeyHash(
+            std::span<const uint8_t, 32>(xonly_key.data(), 32)));
+    return CScript(program.begin(), program.end());
+}
+
+/**
+ * Each network's fund address: the default destination of both the treasury
+ * and the built-in pool's fee.
+ *
+ * Mainnet has none yet. The node refuses to start on mainnet until one is
+ * set (UnsetLaunchConstants).
+ *
+ * PLACEHOLDER, to be replaced before the testnet reset by a key the testnet
+ * treasury wallet holds: testnet uses the regtest test key for now.
+ *
+ * TEST ONLY: regtest pays the key the test framework owns and anyone can
+ * derive, the secp256k1 secret key 0x00...01. Coins paid to it have no value
+ * and anyone may spend them.
+ */
+static const char *const REGTEST_FUND_KEY =
+    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+static const char *const TESTNET_FUND_KEY = REGTEST_FUND_KEY;
+
+/** Point a network's two fund defaults, treasury and pool fee, at one payee. */
+static void SetDefaultFundPayee(Consensus::Params &consensus,
+                                const CScript &payee) {
+    consensus.defaultTreasuryOutputs = {{payee, 1}};
+    consensus.defaultPoolFeeScript = payee;
 }
 
 /**
@@ -206,16 +185,15 @@ public:
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The miner fund is enabled by default on mainnet.
-        consensus.enableMinerFund = true;
-
-        // The staking rewards are enabled by default on mainnet.
+        // A quarter of each coinbase goes to the staking reward winner and a
+        // quarter to the treasury.
         consensus.enableStakingRewards = true;
-
-        // Built-in default node-developer treasury payout slate on mainnet.
-        consensus.enableDefaultTreasury = true;
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        consensus.enableTreasury = true;
+        // UNSET: mainnet's fund address (SetDefaultFundPayee), the default
+        // destination of the treasury and of the pool fee.
+        m_unset_launch_constants.push_back(
+            "the fund address (the default destination of the treasury and "
+            "of the mining pool fee)");
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -252,24 +230,17 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            // Winter Solstice 2026-12-21T20:50:00Z, anchored to Bitcoin's
-            // genesis block hash.
-            const BlockHash bitcoinGenesis = *BlockHash::FromHex(
-                "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce2"
-                "6f");
-            genesis = CreateLotusV2GenesisBlock(
-                "In the beginning was the Logos",
-                "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470",
-                1797886200, MAINNET_GENESIS_NONCE, 0x1d00ffff, bitcoinGenesis);
+            // UNSET: mainnet's genesis is not final. Its target is the one
+            // the issuance constants are calibrated for, but its time and
+            // nonce are not chosen and it has no proof of work.
+            m_unset_launch_constants.push_back(
+                "the genesis block's time and nonce");
+            genesis = CreateGenesisBlock("In the beginning was the Logos",
+                                         /*nTime=*/1797886200, /*nNonce=*/0,
+                                         /*nBits=*/0x1a280830);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
-        assert(consensus.hashGenesisBlock ==
-               uint256S("000000006e8b97b8b5ce4df0fbe510bea1244d090b1841d608a94a"
-                        "947f49074b"));
-        assert(genesis.hashMerkleRoot ==
-               uint256S("30ec829e1a40114f77a2d55b34aa35b02e2c3cb2be4ea1e2b877b1"
-                        "09041b7211"));
-        m_is_placeholder_genesis = V2_GENESIS_IS_PLACEHOLDER;
+        CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
         // Lotus V2 has no DNS seeders yet. The inherited eCash seeders and
         // fixed seeds would only ever return eCash nodes.
@@ -280,7 +251,8 @@ public:
         base58Prefixes[SECRET_KEY] = std::vector<uint8_t>(1, 128);
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x88, 0xB2, 0x1E};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x88, 0xAD, 0xE4};
-        cashaddrPrefix = opts.ecash ? "ecash" : "bitcoincash";
+        // Legacy addresses do not exist on this network; nothing prints this.
+        cashaddrPrefix = "lotus";
 
         vFixedSeeds.clear();
 
@@ -317,22 +289,19 @@ public:
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
+        // Testnet's one exception to the difficulty rule: see
+        // GetNextWorkRequired.
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.fPowNoRetargeting = false;
 
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The miner fund is disabled by default on testnet.
-        consensus.enableMinerFund = false;
-
-        // The staking rewards are disabled by default on testnet.
-        consensus.enableStakingRewards = false;
-
-        // Built-in default node-developer treasury payout slate on testnet.
-        consensus.enableDefaultTreasury = false;
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        // As on mainnet: a quarter of each coinbase to the staking reward
+        // winner and a quarter to the treasury.
+        consensus.enableStakingRewards = true;
+        consensus.enableTreasury = true;
+        SetDefaultFundPayee(consensus, KeyPayee(TESTNET_FUND_KEY));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -364,20 +333,14 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            // 2026-12-05T00:00:00Z
-            genesis = CreateLotusV2GenesisBlock(
-                "05/Dec/2026 testnet: Chancellor on brink of second Lotus",
-                "00000000080a6c9633aae9d24b9acda10d7e6b028e7aa714069798d18ca7bad1",
-                1796428800, TESTNET_GENESIS_NONCE, 0x1d00ffff);
+            // 2026-12-11T00:00:00Z
+            genesis = CreateGenesisBlock(
+                "11/Dec/2026 Lotus testnet: one rule in one place",
+                /*nTime=*/1796947200, TESTNET_GENESIS_NONCE,
+                /*nBits=*/0x1d00ffff);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
-        assert(consensus.hashGenesisBlock ==
-               uint256S("00000000fb90f332c1f88e2c59bfa4aba21ee3450063c1fdfb9176be"
-                        "3c7b0214"));
-        assert(genesis.hashMerkleRoot ==
-               uint256S("115fe6433817c727964e871daefe5d7a4a1ecd3c59c4f8276e8a7c"
-                        "c7e17ab7b9"));
-        m_is_placeholder_genesis = V2_GENESIS_IS_PLACEHOLDER;
+        CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
         // Lotus V2 testnet has no DNS seeders or fixed seeds yet.
         vFixedSeeds.clear();
@@ -388,7 +351,8 @@ public:
         base58Prefixes[SECRET_KEY] = std::vector<uint8_t>(1, 239);
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x35, 0x87, 0xCF};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x35, 0x83, 0x94};
-        cashaddrPrefix = opts.ecash ? "ectest" : "bchtest";
+        // Legacy addresses do not exist on this network; nothing prints this.
+        cashaddrPrefix = "lotustest";
 
 
         fDefaultConsistencyChecks = false;
@@ -424,24 +388,19 @@ public:
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.allowNullStateRoot = true;
-        consensus.allowLegacyCoinbase = true;
+        // Short, so that tests mine past a coin's expiry.
+        consensus.utxoLifespan = lotus::v2::REGTEST_UTXO_LIFESPAN;
+        consensus.allowLegacyTransactions = true;
         consensus.fPowNoRetargeting = true;
 
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The miner fund is disabled by default on regtest.
-        consensus.enableMinerFund = false;
-
-        // The staking rewards are disabled by default on regtest.
+        // Off by default on regtest, so the inherited tests keep their
+        // one-output coinbases. Tests of the split turn both on.
         consensus.enableStakingRewards = false;
-
-        // Built-in default node-developer treasury payout slate on regtest
-        // (auto-synthesis disabled by default for regtest backward compatibility
-        // unless opted in via -avalanchedefaulttreasury=1 or -avalanchetreasuryaddress).
-        consensus.enableDefaultTreasury = false;
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        consensus.enableTreasury = false;
+        SetDefaultFundPayee(consensus, KeyPayee(REGTEST_FUND_KEY));
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");
@@ -463,6 +422,13 @@ public:
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
+        if (opts.regtest_block_size_floor) {
+            consensus.blockSizeLimit.floor = *opts.regtest_block_size_floor;
+        }
+        if (opts.regtest_block_size_window) {
+            consensus.blockSizeLimit.window = *opts.regtest_block_size_window;
+        }
+
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
         if (opts.regtest_launch_issuance) {
             // Tests only: pay and charge by the launch rule set.
@@ -472,11 +438,11 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            genesis = CreateGenesisBlock(1296688602, 4, 0x207fffff,
-                                         lotus::v2::kHeaderVersion, 50 * COIN);
+            genesis = CreateGenesisBlock("Lotus regtest", 1296688602,
+                                         REGTEST_GENESIS_NONCE, 0x207fffff);
             if (opts.regtest_launch_issuance) {
                 // The state root commits a different monetary record, so the
-                // fixed nonce no longer meets the target. At this target about
+                // fixed nonce may not meet the target. At this target about
                 // every second nonce does.
                 arith_uint256 target;
                 target.SetCompact(genesis.nBits);
@@ -486,13 +452,7 @@ public:
             }
             consensus.hashGenesisBlock = genesis.GetHash();
         }
-        assert(opts.regtest_launch_issuance ||
-               consensus.hashGenesisBlock ==
-               uint256S("0x5297d8c90656af6365bd4c2280f100b13b6fee2e9d909cd29eb"
-                        "509fa3feb7605"));
-        assert(genesis.hashMerkleRoot ==
-               uint256S("0xab7a9a3a45e6decf448edff44e2904ba8531902e11e5bc8a7bf8"
-                        "833661220aca"));
+        CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
         //! Regtest mode doesn't have any fixed seeds.
         vFixedSeeds.clear();
@@ -509,21 +469,27 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x7fb5d1b483a97df6ec47e6f1ac9040a687b4b93f828be38beac03125be953541")},
+                 AssumeutxoHash{uint256S("0x841f975dcc96633f8123e6feca9f2c691d6860f8bda0b128c3523afe03ebcf61")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x7e2886aa6f494dbbfd8e252beacec644fed975812a6a377761e86e0d5e77e3dc")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
+                 BlockHash{uint256S("0x5fe31ea48a34fbb4e7e8ed127766e94e8df47f59adfb85147dea3c90d7cdd0f3")},
+             // The last field is the chain work through the block: 111 blocks
+             // of work 2.
+             .native_monetary_state = lotus::v2::MonetaryState{
+                 0, 200, lotus::v2::Hash{2}, 436, {}, {}, lotus::v2::Hash{222}}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xd5fc6f17e5e131fa6a968cd6489d399a3dff"
-                                         "f4a58ae6e4ef3514199fae0c5f5e")},
+                 AssumeutxoHash{uint256S("0x12db8fb7eb8c4128143fdd209b681b9401f6"
+                                         "13120c50729aa37c8376beef50fc")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x64bc2e4d077f4e5c1cdd8e03df9f33a93167"
-                                    "23a200911abaa4c6ce71608e2aa5")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
+                 BlockHash{uint256S("0x3d9f359affc37e740eb3fde9d29d2384c710"
+                                    "97d73df09960919a7bd18d1ac527")},
+             // 300 blocks of work 2: 600 = 0x0258.
+             .native_monetary_state = lotus::v2::MonetaryState{
+                 0, 200, lotus::v2::Hash{2}, 583, {}, {},
+                 lotus::v2::Hash{0x58, 0x02}}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};

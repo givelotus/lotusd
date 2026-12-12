@@ -62,8 +62,13 @@ void HandCalculated() {
           "tail low rounding");
     Check(Step(state, {}, 0, 0, 4, 4, 18).state.tail_subsidy == 282,
           "tail isqrt rounding");
-    Check(Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
+    // The largest work a block can have fits the cumulative work only on a
+    // chain with none before it.
+    auto workless = state;
+    workless.chain_work = Hash{};
+    Check(Step(workless, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
               .state.tail_subsidy == 2000, "tail maximum clamp");
+
     Check(AbsoluteTail(P, 10) == 210 && AbsoluteTail(P, 9) == 200,
           "absolute rounding returns to anchor");
     auto upper = P; upper.tail_max = 300;
@@ -90,7 +95,9 @@ void HandCalculated() {
     Reject([&] { Step(State(9, 199, 9, 4)); }, "tampered cached tail");
     Reject([&] { InitializeMonetaryGenesis(P, State(9, 201, 9, 4), 0); },
            "initial anchor mismatch");
-    auto saturated = Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
+    auto saturated = Step(workless, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
+    Reject([&] { Step(saturated.state); }, "cumulative work past 2^256 - 1");
+    saturated.state.chain_work = Hash{};
     auto returned = Step(saturated.state);
     Check(returned.subsidy == 2001 && returned.state.tail_subsidy == 200,
           "lag and return from saturation");
@@ -230,14 +237,17 @@ void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
     }
     Check(value == 0, "test integer width");
 }
+// The 132-byte record: the chain's cumulative work is its last field.
 std::vector<uint8_t> MovingWire(const Int &reserve, const Int &tail,
-                                const Int &work, const Int &acc, const Int &ema) {
+                                const Int &work, const Int &acc, const Int &ema,
+                                const Int &chain_work = 0) {
     std::vector<uint8_t> wire;
     PutInt(wire, reserve, 16);
     PutInt(wire, tail, 8);
     PutInt(wire, work, 32);
     PutInt(wire, acc, 36);
     PutInt(wire, ema, 8);
+    PutInt(wire, chain_work, 32);
     return wire;
 }
 Int IntOf(std::span<const uint8_t> bytes) {
@@ -271,7 +281,7 @@ void MovingReference() {
           launch.genesis_tail == tail && launch.index_tail == 7'000'000'000ULL &&
           IntOf(launch.genesis_work) == work && launch.tail_min == 0 &&
           launch.tail_max == 0 && TailFormulaVersion(launch) == 2 &&
-          MonetaryRecordBytes(launch) == 100, "accepted mainnet constants");
+          MonetaryRecordBytes(launch) == 132, "accepted mainnet constants");
     const MonetaryProfile &testnet = MonetaryProfileFor(MonetaryNetwork::Testnet);
     Check(testnet.ref_shift == 19 && testnet.genesis_tail == tail &&
           IntOf(testnet.genesis_work) == Int("4295032833"),
@@ -281,15 +291,16 @@ void MovingReference() {
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const Int reserve = Int("42000000000000000000");
     const auto wire = EncodeMonetaryState(genesis);
-    Check(wire.size() == 100 &&
+    // The genesis state's chain work is the genesis block's own work.
+    Check(wire.size() == 132 &&
           std::vector<uint8_t>(wire.begin(), wire.end()) ==
-              MovingWire(reserve, tail, work, work << 19, Int(1) << 34),
-          "100-byte genesis record");
+              MovingWire(reserve, tail, work, work << 19, Int(1) << 34, work),
+          "132-byte genesis record");
     Check(DecodeMonetaryState({wire.begin(), wire.end()}) == genesis,
-          "100-byte record round trip");
+          "132-byte record round trip");
     Check(StateTail(launch, genesis) == tail, "T_0 is the base tail");
     Check(EncodeMonetaryState(InitialMonetaryStateFor(MonetaryNetwork::Development))
-              .size() == 56, "development record stays 56 bytes");
+              .size() == 88, "development record is 88 bytes");
     // Steady work pays the base tail at any level.
     for (const Int mult : {Int(1), Int(1000), Int(1000000000)}) {
         Check(MovingTail(launch, work * mult, (work * mult) << 19) == tail,
@@ -329,9 +340,9 @@ void MovingReference() {
           "cached tail matches the carried reference");
     // Layout and formula must agree.
     Reject([&] { StateTail(launch, State(9, 200, 9, 4)); },
-           "56-byte record under a moving-reference profile");
+           "88-byte record under a moving-reference profile");
     Reject([&] { StateTail(P, genesis); },
-           "100-byte record under the fixed-reference profile");
+           "132-byte record under the fixed-reference profile");
     Reject([&] { AbsoluteTail(launch, 9); }, "fixed formula under version 2");
     Reject([&] { MovingTail(P, 9, 9); }, "moving formula under version 1");
     auto tampered = genesis; tampered.tail_subsidy += 1;
@@ -349,39 +360,39 @@ void MovingReference() {
     // C16a: the largest subsidy must fit the per-amount limit.
     Reject([&] { GenesisMonetaryState(launch, Int(1) << 100, 1); },
            "first bootstrap payment above the per-amount limit");
-    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(100)); },
-           "zero work in a 100-byte record");
+    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(132)); },
+           "zero work in a 132-byte record");
     auto zero_acc = MovingWire(1, 1, 1, 0, 1);
     Reject([&] { DecodeMonetaryState(zero_acc); }, "zero reference work");
     auto with_history = MovingWire(1, 2, 3, 4, 5);
-    with_history.resize(132, 7);
+    with_history.resize(164, 7);
     const auto decoded = DecodeMonetaryState(with_history);
     Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
           decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
-          "132-byte record with history root");
+          "164-byte record with history root");
     // The committed form is what the state root hashes: a moving-reference
-    // state is 132 bytes whether or not its history root is zero, and the
+    // state is 164 bytes whether or not its history root is zero, and the
     // decoder inverts it.
     Check(EncodeCommittedMonetaryState(decoded) == with_history,
           "committed form round trip");
     const auto no_history = DecodeMonetaryState(MovingWire(1, 2, 3, 4, 5));
     const auto committed_zero = EncodeCommittedMonetaryState(no_history);
-    Check(committed_zero.size() == 132 &&
-              std::vector<uint8_t>(committed_zero.begin() + 100,
+    Check(committed_zero.size() == 164 &&
+              std::vector<uint8_t>(committed_zero.begin() + 132,
                                    committed_zero.end()) ==
                   std::vector<uint8_t>(32, 0) &&
               DecodeMonetaryState(committed_zero) == no_history,
           "committed form with a zero history root");
     MonetaryState fixed = State(9, 200, 9, 4);
-    Check(EncodeCommittedMonetaryState(fixed).size() == 56,
+    Check(EncodeCommittedMonetaryState(fixed).size() == 88,
           "fixed-reference committed form without a history root");
     fixed.history_root.fill(3);
-    Check(EncodeCommittedMonetaryState(fixed).size() == 88 &&
+    Check(EncodeCommittedMonetaryState(fixed).size() == 120 &&
               DecodeMonetaryState(EncodeCommittedMonetaryState(fixed)) == fixed,
           "fixed-reference committed form with a history root");
     MonetaryState too_wide = State(9, 200, 9, 4);
     too_wide.bootstrap_reserve = MonetaryReserve(1) << 64;
-    Reject([&] { EncodeMonetaryState(too_wide); }, "56-byte reserve width");
+    Reject([&] { EncodeMonetaryState(too_wide); }, "88-byte reserve width");
 }
 std::vector<uint8_t> Unhex(const std::string &text) {
     std::vector<uint8_t> out;
@@ -398,45 +409,65 @@ void SubsidyIndexRules() {
     const uint64_t anchor = 7'000ULL * ATOMS_PER_XPI;
     Check(UsesSubsidyIndex(launch) && launch.index_tail == anchor &&
           !UsesSubsidyIndex(P), "only the launch profiles index fees");
-    Check(RelayIndexAnchorFor(MonetaryNetwork::Mainnet) == work &&
-              RelayIndexAnchorFor(MonetaryNetwork::Testnet) == 131'072 &&
-              RelayIndexAnchorFor(MonetaryNetwork::RegtestLaunch) == 2,
-          "relay index anchors");
-    Reject([] { RelayIndexAnchorFor(MonetaryNetwork::Development); },
-           "the development network has no relay index anchor");
     // Block 1: S = B_0 + T_g at W_g, I about 1,773 and sqrt(I) about 42.1.
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const FeeIndex first = SubsidyIndex(launch, genesis);
     Check(first.subsidy == 10'013'580'322'265ULL + launch.genesis_tail &&
           first.work == work, "launch index");
-    // The relay rate: one integer per tip, 8,000 atoms per 1,000 cost units
+    // The relay rate: one integer per tip, 14,800 atoms per 1,000 cost units
     // at E = E_min where the subsidy per unit of work is that of block 1,
     // scaling with the square root of that ratio.
-    const uint64_t reference = RelayReferenceSubsidyFor(MonetaryNetwork::Mainnet);
+    const uint64_t reference = IndexReferenceSubsidy(launch);
     Check(reference == first.subsidy &&
-              RelayReferenceSubsidyFor(MonetaryNetwork::Testnet) == reference &&
-              RelayReferenceSubsidyFor(MonetaryNetwork::RegtestLaunch) == reference,
-          "the relay reference subsidy is what block 1 pays");
-    Reject([] { RelayReferenceSubsidyFor(MonetaryNetwork::Development); },
-           "the development network has no relay reference subsidy");
-    Check(IndexedFeeRatePerKcu(launch, genesis, work, reference) == 8'000 &&
-              IndexedFeeRatePerKcu(launch, genesis, 4 * work, reference) == 16'000 &&
-              IndexedFeeRatePerKcu(launch, genesis, work, launch.index_tail) == 336'892,
-          "relay rate at block 1, square-root scaling, and the divisor");
-    Reject([&] { IndexedFeeRatePerKcu(launch, genesis, 0, reference); },
-           "zero relay index anchor");
-    Reject([&] { IndexedFeeRatePerKcu(launch, genesis, work, 0); },
-           "zero relay reference subsidy");
-    Reject([&] { IndexedFeeRatePerKcu(P, genesis, work, reference); },
+              IndexReferenceSubsidy(MonetaryProfileFor(MonetaryNetwork::Testnet)) == reference &&
+              IndexReferenceSubsidy(MonetaryProfileFor(MonetaryNetwork::RegtestLaunch)) == reference,
+          "the reference subsidy is what block 1 pays");
+    Reject([] { IndexReferenceSubsidy(P); },
+           "the development profile has no reference subsidy");
+    // At genesis the work is the reference work, so the factor is 1.
+    Check(IndexedFeeRatePerKcu(launch, genesis) == 14'800 &&
+              IndexedDustLimit(launch, genesis) == 546 &&
+              Int(IndexedRentPerBlock(launch, genesis).per_block) == Int(1) << INDEXED_RENT_SHIFT &&
+              IndexedAmount(launch, genesis, 1000, IndexRounding::Down) == 1000,
+          "indexed amounts at block 1");
+    // A state whose reference is a quarter of its work: the tail doubles,
+    // and the factor is sqrt(S / S_ref / 4).
+    {
+        MonetaryState quarter = genesis;
+        Int acc = (work / 4) << launch.ref_shift;
+        for (auto &byte : quarter.ref_work_acc) {
+            byte = static_cast<uint8_t>((acc & 255).convert_to<unsigned>());
+            acc >>= 8;
+        }
+        quarter.tail_subsidy = StateTail(launch, quarter);
+        Check(quarter.tail_subsidy == 2 * launch.genesis_tail, "tail at four times the reference");
+        const Int s = Int(10'013'580'322'265ULL) + 2 * launch.genesis_tail;
+        const Int k = Int(RELAY_RATE_SCALE) << 34;
+        Int root = sqrt(k * k * s * (work / 4) / work / reference);
+        if (root * root < k * k * s * (work / 4) / work / reference) ++root;
+        Check(IndexedFeeRatePerKcu(launch, quarter) == (root + ((Int(1) << 32) - 1)) >> 32 &&
+                  IndexedFeeRatePerKcu(launch, quarter) == 8'084,
+              "the rate at four times the reference work");
+        Check(IndexedDustLimit(launch, quarter) == 299, "dust rounds up");
+    }
+    Reject([&] { IndexedFeeRatePerKcu(P, genesis); },
            "unindexed profile has no relay rate");
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
-    Check(IndexedRelayFee(launch, 1'000'000, 8'000, 1) ==
-                  8'000'000 + 2 * launch.dust_limit &&
-              IndexedRelayFee(launch, 1'537, 8'000, 0) == 12'296 &&
-              IndexedRelayFee(launch, 1, 1, 0) == 1 &&
-              IndexedRelayFee(launch, 0, 8'000, 2) == 4 * launch.dust_limit,
+    Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1, 0, 546) ==
+                  14'800'000 + 2 * launch.dust_limit &&
+              IndexedRelayFee(launch, 832, 14'800, 0, 0, 546) == 12'314 &&
+              IndexedRelayFee(launch, 1, 1, 0, 0, 546) == 1 &&
+              IndexedRelayFee(launch, 0, 14'800, 2, 0, 546) == 4 * launch.dust_limit,
           "relay fee");
-    Reject([&] { IndexedRelayFee(launch, 1, 0, 0); }, "the relay rate is at least 1");
+    // Each coin spent takes the dust limit off the cost part, never below
+    // zero and never off the token burn.
+    Check(IndexedRelayFee(launch, 832, 14'800, 0, 1, 546) == 12'314 - 546 &&
+              IndexedRelayFee(launch, 832, 14'800, 0, 22, 546) == 12'314 - 22 * 546 &&
+              IndexedRelayFee(launch, 832, 14'800, 0, 23, 546) == 0 &&
+              IndexedRelayFee(launch, 832, 14'800, 2, 23, 546) == 4 * launch.dust_limit &&
+              IndexedRelayFee(launch, 1, 1, 0, 1, 546) == 0,
+          "relay fee discount for coins spent");
+    Reject([&] { IndexedRelayFee(launch, 1, 0, 0, 0, 546); }, "the relay rate is at least 1");
     // A block on a launch profile owes no burn beyond half of its fees and
     // its transactions owe no byte fee, whatever the block costs.
     const auto block1 =
@@ -478,12 +509,15 @@ void FeeVectors() {
             if (op == "quote") {
                 // The relay fee of one transaction: its rate and what it owes.
                 const auto profile = Indexed(std::cin);
-                std::string tip; Int anchor; uint64_t reference, cost; unsigned tokens;
-                std::cin >> tip >> anchor >> reference >> cost >> tokens;
-                const uint64_t rate = IndexedFeeRatePerKcu(
-                    profile, DecodeMonetaryState(Unhex(tip)), anchor, reference);
+                std::string tip; uint64_t cost; unsigned tokens, coins;
+                std::cin >> tip >> cost >> tokens >> coins;
+                const MonetaryState state = DecodeMonetaryState(Unhex(tip));
+                const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
+                const uint64_t dust = IndexedDustLimit(profile, state);
                 std::cout << rate << ' '
-                          << IndexedRelayFee(profile, cost, rate, tokens) << '\n';
+                          << IndexedRelayFee(profile, cost, rate, tokens, coins, dust) << ' '
+                          << dust << ' '
+                          << Int(IndexedRentPerBlock(profile, state).per_block) << '\n';
             } else if (op == "block") {
                 const auto profile = Indexed(std::cin);
                 std::string parent_hex; Int work, enforce, account;

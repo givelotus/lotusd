@@ -251,7 +251,9 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
             o.pushKV("hex", HexStr(txin.scriptSig));
             in.pushKV("scriptSig", std::move(o));
         }
-        if (have_undo) {
+        // A token mint input (flags 3) spends no coin: its undo record is a
+        // placeholder, so it has no prevout.
+        if (have_undo && txin.nFlags != 3) {
             const Coin &prev_coin = txundo->vprevout[i];
             const CTxOut &prev_txout = prev_coin.GetTxOut();
 

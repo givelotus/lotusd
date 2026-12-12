@@ -19,6 +19,17 @@ class CChainParams;
 lotus::v2::AddressNetwork NativeAddressNetwork(const CChainParams &params);
 lotus::v2::Hash32 NativeDestinationRoot(const NativeDestination &dest);
 NativeDestination NativeKeyHashDestination(const CPubKey &pubkey);
+/**
+ * The native script a payee named by script is paid through: the key-hash
+ * program of a native key-hash address. Proofs and treasury slates name their
+ * payees this way, and a coinbase pays one with the single-branch output over
+ * that script (V0LeafOutput). Empty for every other destination: a root
+ * address names a branch, not a script, and a legacy address names no native
+ * output.
+ */
+CScript NativePayeeScript(const CTxDestination &dest);
+/** The key-hash address a native payee script pays, if it is one. */
+std::optional<NativeDestination> NativePayeeDestination(const CScript &script);
 
 CKey DecodeSecret(const std::string &str);
 CKey DecodeSecret(const std::string &str, const CChainParams &params);

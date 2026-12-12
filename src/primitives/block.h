@@ -152,6 +152,51 @@ public:
     void SetSize(uint64_t size) { nSize = size; }
 };
 
+/**
+ * The most transactions a block may hold: 33,554,432 (2^25). A block that
+ * counts more cannot be decoded, so it is invalid on every node. The bound
+ * is the block's own and does not follow MAX_SIZE, the general bound on
+ * decoded lengths. The capacity target, 100,000 transactions a second, is
+ * 12,000,000 transactions in a 120-second block.
+ */
+static constexpr uint64_t MAX_BLOCK_TRANSACTIONS{33'554'432};
+
+/**
+ * A block's transactions on the wire and on disk: their count as a
+ * CompactSize, at most MAX_BLOCK_TRANSACTIONS, then each transaction.
+ */
+struct BlockTransactionsFormatter {
+    template <typename Stream>
+    void Ser(Stream &s, const std::vector<CTransactionRef> &vtx) {
+        WriteCompactSize(s, vtx.size());
+        for (const CTransactionRef &tx : vtx) {
+            s << tx;
+        }
+    }
+
+    template <typename Stream>
+    void Unser(Stream &s, std::vector<CTransactionRef> &vtx) {
+        vtx.clear();
+        const uint64_t count{ReadCompactSize(s, /*range_check=*/false)};
+        if (count > MAX_BLOCK_TRANSACTIONS) {
+            throw std::ios_base::failure(
+                "block has more than MAX_BLOCK_TRANSACTIONS transactions");
+        }
+        // Grow in steps: a count the stream does not back cannot reserve
+        // memory for all of it.
+        size_t allocated{0};
+        while (allocated < count) {
+            allocated = size_t(std::min<uint64_t>(
+                count,
+                allocated + MAX_VECTOR_ALLOCATE / sizeof(CTransactionRef)));
+            vtx.reserve(allocated);
+            while (vtx.size() < allocated) {
+                s >> vtx.emplace_back();
+            }
+        }
+    }
+};
+
 class CBlock : public CBlockHeader {
 public:
     // network and disk
@@ -171,7 +216,8 @@ public:
     }
 
     SERIALIZE_METHODS(CBlock, obj) {
-        READWRITE(AsBase<CBlockHeader>(obj), obj.vtx);
+        READWRITE(AsBase<CBlockHeader>(obj),
+                  Using<BlockTransactionsFormatter>(obj.vtx));
     }
 
     void SetNull() {
@@ -239,20 +285,33 @@ struct Outpoint;
 struct SmtNode;
 struct MonetaryState;
 struct BlockUndoMessage;
-class UtxoOverlayArena;
 class MempoolOverlayLayer;
 class MerklixOverlayManager;
 } // namespace lotus::v2
 
+/**
+ * A block's state transition with every transaction but the coinbase applied:
+ * the first of the two steps that build a block's state (the second adds the
+ * coinbase). Block validation takes both steps at once; a miner keeps this
+ * one and takes the second for each coinbase it tries. Both run the same
+ * code, so a root built from a template is the root validation computes.
+ */
 struct V2TemplateBaseState {
+    //! The parent's UTXO tree with the non-coinbase transactions applied.
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
-    // [Patch 035 optimization] Flat arena snapshot from MerklixOverlayManager
-    // avoids exporting O(U) shared_ptr<SmtNode> trees on every mempool update.
-    std::shared_ptr<const lotus::v2::UtxoOverlayArena> utxo_arena;
+    //! The parent's monetary state.
     lotus::v2::MonetaryState mon_state{};
+    //! The frontier the block commits; meaningless if the parent's is missing.
     lotus::v2::HeaderHistoryFrontier history_frontier{};
-    lotus::v2::MonetaryInteger sum_non_cb_effective_cost{0};
+    bool parent_history_frontier_missing{false};
+    //! Effective cost of the non-coinbase transactions, with no envelope.
+    lotus::v2::MonetaryInteger non_cb_cost{0};
     size_t non_cb_tx_count{0};
+    //! The parent's coins these transactions spend, and the coins they create
+    //! and leave unspent.
+    std::vector<lotus::v2::Outpoint> erased_outpoints;
+    std::vector<lotus::v2::Coin> inserted_coins;
+    BlockHash parent_hash{};
     uint64_t height{0};
     uint64_t parent_mtp{0};
 };
@@ -373,20 +432,6 @@ void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
                                         V2Supply circulating_supply);
 uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
                                     const lotus::v2::Hash &subtree_a_root);
-uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
-    const lotus::v2::MempoolOverlayLayer &overlay,
-    uint32_t nBits,
-    uint64_t nHeight,
-    uint64_t nParentMtp,
-    bool record = false,
-    const BlockHash *pBlockHash = nullptr);
-uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
-    const lotus::v2::MempoolOverlayLayer &overlay,
-    uint32_t nBits, uint64_t nHeight, uint64_t nParentMtp,
-    bool record, const BlockHash *pBlockHash,
-    const uint256 *declared_state_root);
 bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
                              const CTransactionRef &ptx,
                              int64_t fee_sats = 0,
@@ -421,6 +466,45 @@ uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
     uint32_t nBits);
+/**
+ * The same first step, read from the mempool's overlay, which has applied
+ * each of its transactions as it arrived. The overlay applies a transaction
+ * with the code BuildV2TemplateBaseState applies it with, so for the same
+ * transactions the two return the same state; the overlay has merely done
+ * the work already.
+ */
+V2TemplateBaseState
+V2TemplateBaseStateOfOverlay(const lotus::v2::MempoolOverlayLayer &overlay);
+uint256 ComputeV2StateRootFromOverlay(
+    const CTransaction &coinbase_tx,
+    const lotus::v2::MempoolOverlayLayer &overlay, uint32_t nBits);
+
+/**
+ * A block's state, built once: its root is checked against the header and,
+ * if the block is valid, the same state is committed. StateRoot() is null if
+ * the parent's header history is unavailable.
+ */
+class V2PreparedBlockState {
+public:
+    V2PreparedBlockState() = default;
+    V2PreparedBlockState(std::shared_ptr<void> state, const uint256 &root)
+        : m_state(std::move(state)), m_root(root) {}
+    explicit operator bool() const { return m_state != nullptr; }
+    const uint256 &StateRoot() const { return m_root; }
+    //! Publish the state as that of blockHash. Throws V2StateCacheError.
+    void Commit(const BlockHash &blockHash);
+
+private:
+    std::shared_ptr<void> m_state;
+    uint256 m_root;
+};
+V2PreparedBlockState PrepareV2BlockState(const CBlock &block,
+                                         const BlockHash &hashPrevBlock,
+                                         uint64_t nHeight,
+                                         uint64_t nParentMtp);
+V2PreparedBlockState PrepareV2BlockState(V2TemplateBaseState base,
+                                         const CTransaction &coinbase_tx,
+                                         uint32_t nBits);
 bool GetV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     uint64_t nHeight,
@@ -460,31 +544,33 @@ V2BlockCost ComputeV2BlockCost(const CBlock &block,
 /**
  * L(tx), a transaction's linear cost.
  *
- * On a launch profile this is the approved cost schedule: 2 cost units per
- * wire byte, the hashes, storage reads and state keys the transaction causes,
- * and the static charge of every script it runs. It depends on the outputs
- * the transaction spends, so `spent` has one entry per input: the spent
- * output for a spend, nothing for a coinbase or mint input. Nothing is
- * returned for a transaction that cannot be priced (a spent output is
- * missing, or a script is malformed or over the per-invocation cap); such a
+ * On a launch profile it is 2 cost units for each byte the transaction
+ * travels in, plus the static charge of every script it reveals. Both are
+ * read from the transaction alone; the coins it spends play no part, so a
+ * transaction can be priced before any of them is looked up. Nothing is
+ * returned for a transaction outside the VM's width limits; such a
  * transaction is invalid.
  *
  * The development profile keeps its stand-in, the serialized size plus 64 per
- * input and output, and ignores `spent`.
+ * input and output.
  */
-std::optional<uint64_t>
-V2TransactionLinearCost(const CTransaction &tx,
-                        const lotus::v2::ResolvedCoins &spent);
+std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx);
+/**
+ * The script term of L(tx): what the transaction is charged for the scripts
+ * it reveals, its cost less 2 per byte. A block's total is limited by
+ * GetMaxBlockScriptCost. Zero on the development profile, which has no such
+ * limit. Nothing is returned for a transaction that has no cost.
+ */
+std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx);
 /** The development profile's stand-in for L(tx). */
 uint64_t V2StandInLinearCost(const CTransaction &tx);
 /**
- * The launch schedule's pricing function, which needs the script VM. The
- * validation code registers it at start-up; a program that never validates
- * does not link it. V2TransactionLinearCost remembers each price by the
- * transaction's hash, which fixes the transaction and every output it spends.
+ * The launch pricing function, which needs the script VM. The validation
+ * code registers it at start-up; a program that never validates does not
+ * link it. V2TransactionLinearCost remembers each price by the transaction's
+ * hash.
  */
-using V2TransactionCostFn = std::optional<uint64_t> (*)(
-    const CTransaction &, const lotus::v2::ResolvedCoins &);
+using V2TransactionCostFn = std::optional<uint64_t> (*)(const CTransaction &);
 void SetV2TransactionCostFunction(V2TransactionCostFn fn);
 /**
  * Looks up the output behind an outpoint, for callers that price transactions
@@ -492,9 +578,24 @@ void SetV2TransactionCostFunction(V2TransactionCostFn fn);
  */
 using V2OutputFinder =
     std::function<std::optional<lotus::v2::Output>(const lotus::v2::Outpoint &)>;
-/** The outputs `tx` spends, found with `find`, for V2TransactionLinearCost. */
-lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
-                                               const V2OutputFinder &find);
+/**
+ * A transaction's fee (TransactionFee) from the coins `find_spent` resolves
+ * its inputs to. Zero for a coinbase, and for a transaction an input of which
+ * is not found or which spends less than it creates: such a transaction is
+ * invalid and is rejected where its inputs are checked.
+ */
+Amount V2TransactionFee(const CTransaction &tx,
+                        const V2OutputFinder &find_spent);
+/**
+ * The coins a transaction creates in a block at nHeight: one for each output
+ * that CreatesCoin, all with the terms its fee buys (CoinTermsOf). Every
+ * builder of the state tree takes its new coins from here.
+ */
+std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
+                                            uint64_t nHeight,
+                                            uint64_t nParentMtp,
+                                            const Amount fee,
+                                            const lotus::v2::RentRate &rent);
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
 /**
@@ -508,6 +609,41 @@ bool V2IssuanceGovernsCoinbase();
  */
 bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
                                  lotus::v2::MonetaryState &monetary_out);
+/**
+ * The price of coin lifespan in the block built on the block with this hash
+ * at this height (lotus::v2::IndexedRentPerBlock of the monetary state that block
+ * committed). Throws std::runtime_error when this node does not hold that
+ * state.
+ */
+/**
+ * Everything needed to learn, from a later header alone, how much work a
+ * chain had accumulated at one of its blocks: that the block is an ancestor
+ * of the tip (an inclusion proof in the history root the tip's state root
+ * commits) and what the block's own state root commits.
+ */
+struct V2ChainWorkProof {
+    //! Opens the tip header's state root to its history root.
+    lotus::v2::StateOpening tip_opening;
+    lotus::v2::Hash tip_history_root{};
+    //! The block is the leaf at its height under that history root.
+    lotus::v2::HeaderInclusionProof inclusion;
+    //! The block's header, and the opening of its state root.
+    CBlockHeader header;
+    lotus::v2::StateOpening opening;
+    lotus::v2::Hash history_root{};
+};
+/**
+ * True when `proof` shows that the block it names is an ancestor of the
+ * block with header `tip`; sets the block's hash, height and the cumulative
+ * work of the chain through it. Uses only the tip header and the proof.
+ */
+bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
+                            const CBlockHeader &tip,
+                            const V2ChainWorkProof &proof, BlockHash &hash_out,
+                            uint64_t &height_out, uint256 &chain_work_out);
+
+lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
+                                    uint64_t nParentHeight);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>

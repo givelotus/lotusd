@@ -62,9 +62,12 @@ inline CTxOut OpTrueOutput(Amount value) {
 }
 
 /**
- * Whether a coinbase output pays to script: a legacy output holds script, a
- * V2 output is the V0-leaf output over it (SetCoinbaseOutputs). Used by the
- * miner fund, staking and treasury rules, which name payees by script.
+ * Whether a coinbase output pays the payee named by script. Staking proofs
+ * and treasury slates name a payee by the native script it is paid through
+ * (NativePayeeScript), and a version 7 coinbase pays it with the plain
+ * single-branch output over that script. The outputs are compared by that
+ * destination: flags, branch and path, with no token and no state. A legacy
+ * coinbase, which only regtest accepts, holds the script itself.
  */
 inline bool CoinbaseOutputPaysScript(const CTxOut &out, const CScript &script) {
     if (out.IsLegacy()) {

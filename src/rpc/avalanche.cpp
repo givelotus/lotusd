@@ -251,7 +251,7 @@ static RPCHelpMan buildavalancheproof() {
                 },
             },
             {"payoutAddress", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "A payout address"},
+             "The native key address the staking rewards are paid to"},
         },
         RPCResult{RPCResult::Type::STR_HEX, "proof",
                   "A string that is a serialized, hex-encoded proof data."},
@@ -277,8 +277,24 @@ static RPCHelpMan buildavalancheproof() {
                                    "Invalid payout address");
             }
 
+            // The payee is named by the native script its reward is paid
+            // through. Only regtest also takes a legacy address.
+            CScript payoutScript = NativePayeeScript(payoutAddress);
+            if (payoutScript.empty() &&
+                !std::holds_alternative<NativeDestination>(payoutAddress) &&
+                config.GetChainParams()
+                    .GetConsensus()
+                    .allowLegacyTransactions) {
+                payoutScript = GetScriptForDestination(payoutAddress);
+            }
+            if (payoutScript.empty()) {
+                throw JSONRPCError(
+                    RPC_INVALID_PARAMETER,
+                    "The payout address must be a native key address");
+            }
+
             avalanche::ProofBuilder pb(sequence, expiration, masterKey,
-                                       GetScriptForDestination(payoutAddress));
+                                       payoutScript);
 
             const UniValue &stakes = request.params[3].get_array();
             for (size_t i = 0; i < stakes.size(); i++) {
@@ -378,7 +394,7 @@ static RPCHelpMan decodeavalancheproof() {
                       "addresses",
                       "",
                       {
-                          {RPCResult::Type::STR, "address", "eCash address"},
+                          {RPCResult::Type::STR, "address", "Lotus address"},
                       }},
                  }},
                 {RPCResult::Type::STR_HEX, "limitedid",
@@ -754,8 +770,12 @@ static RPCHelpMan getavalancheinfo() {
                              localProof->getLimitedId().ToString());
                 local.pushKV("master", HexStr(localProof->getMaster()));
                 CTxDestination destination;
-                if (ExtractDestination(localProof->getPayoutScript(),
-                                       destination)) {
+                if (const auto native = NativePayeeDestination(
+                        localProof->getPayoutScript())) {
+                    local.pushKV("payout_address",
+                                 EncodeDestination(*native, config));
+                } else if (ExtractDestination(localProof->getPayoutScript(),
+                                              destination)) {
                     local.pushKV("payout_address",
                                  EncodeDestination(destination, config));
                 }
@@ -1028,7 +1048,7 @@ static RPCHelpMan getstakingreward() {
                       "addresses",
                       "",
                       {
-                          {RPCResult::Type::STR, "address", "eCash address"},
+                          {RPCResult::Type::STR, "address", "Lotus address"},
                       }},
                  }},
             }},
@@ -1787,7 +1807,7 @@ static RPCHelpMan getflakyproofs() {
                           "",
                           {
                               {RPCResult::Type::STR, "address",
-                               "eCash address"},
+                               "Lotus address"},
                           }},
                      }},
                 }},

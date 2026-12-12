@@ -262,9 +262,16 @@ void CheckV7TransactionFields(const CMutableTransaction &tx) {
             "version 7 transaction whose nLockTime is not its V2 lock");
     }
     for (const CTxIn &in : tx.vin) {
-        if (in.nFlags < 1 || in.nFlags > 3 || !in.scriptSig.empty()) {
+        if (in.nFlags < 1 || in.nFlags > 4 || !in.scriptSig.empty()) {
             throw std::ios_base::failure(
                 "version 7 transaction with a legacy input");
+        }
+        if (in.nFlags == 4 &&
+            (!in.vWitnesses.empty() || in.nPathIndex != 0 ||
+             in.fHasCoinbaseData || !in.vCoinbaseData.empty() ||
+             in.nSequence != CTxIn::SEQUENCE_FINAL)) {
+            throw std::ios_base::failure(
+                "version 7 expired spend with an authorization");
         }
         if (in.nFlags == 3 && in.vWitnesses.size() != 1) {
             throw std::ios_base::failure(
@@ -845,6 +852,28 @@ Amount CTransaction::GetValueOut() const {
     }
     assert(MoneyRange(nValueOut));
     return nValueOut;
+}
+
+size_t CTransaction::CoinOutputCount() const {
+    size_t count = 0;
+    for (const CTxOut &out : vout) {
+        count += out.CreatesCoin();
+    }
+    return count;
+}
+
+Amount TransactionFee(const CTransaction &tx, const Amount native_in) {
+    return native_in - tx.GetValueOut();
+}
+
+lotus::v2::CoinTerms CoinTermsOf(const CTransaction &tx, uint64_t height,
+                                 const Amount fee,
+                                 const lotus::v2::RentRate &rent) {
+    const bool coinbase = tx.IsCoinBase();
+    const uint64_t fee_atoms =
+        (coinbase || fee <= Amount::zero()) ? 0 : uint64_t(fee / SATOSHI);
+    return lotus::v2::ComputeCoinTerms(height, coinbase, fee_atoms,
+                                       tx.CoinOutputCount(), rent);
 }
 
 std::string CTransaction::ToString() const {

@@ -32,9 +32,10 @@ struct Anchor {
 };
 
 struct ServiceLimits {
-    uint32_t block_bytes = 0;
-    uint32_t transactions = 0;
-    uint32_t changes = 0;
+    //! 64-bit: a block's size has no ceiling, and the counts follow it.
+    uint64_t block_bytes = 0;
+    uint64_t transactions = 0;
+    uint64_t changes = 0;
     uint32_t roots = 0;
     uint32_t clauses = 0;
     uint32_t page_size = 0;
@@ -93,7 +94,7 @@ struct NativeTx {
     /** Block file number (blkNNNNN.dat) holding the transaction. */
     uint32_t file_num = 0;
     /** Byte offset of the serialized transaction in that file. */
-    uint32_t data_pos = 0;
+    uint64_t data_pos = 0;
 };
 
 struct NativeBlock {

@@ -357,8 +357,7 @@ TestChain100Setup::MineV2Coinbase(const std::vector<CTxOut> &outputs) {
     block.vtx[0] = MakeTransactionRef(std::move(coinbase));
     createCoinbaseAndMerkleRoot(&block,
                                 WITH_LOCK(m_node.chainman->GetMutex(),
-                                          return m_node.chainman->ActiveTip()),
-                                GetConfig().GetMaxBlockSize());
+                                          return m_node.chainman->ActiveTip()));
     const Consensus::Params &params =
         GetConfig().GetChainParams().GetConsensus();
     while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) {
@@ -404,8 +403,7 @@ TestChain100Setup::CreateBlock(const std::vector<CMutableTransaction> &txns,
 
     createCoinbaseAndMerkleRoot(&block,
                                 WITH_LOCK(m_node.chainman->GetMutex(),
-                                          return m_node.chainman->ActiveTip()),
-                                config.GetMaxBlockSize());
+                                          return m_node.chainman->ActiveTip()));
 
     const Consensus::Params &params = config.GetChainParams().GetConsensus();
     while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) {

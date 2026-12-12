@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <lotus_v2/sparse_state.h>
 #include <primitives/blockhash.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -33,6 +34,44 @@ constexpr bool ValidDeployment(BuriedDeployment dep) {
 }
 
 /**
+ * The block size rule (consensus).
+ *
+ * The largest size a block may declare is
+ *
+ *     max(floor, multiplier * median)
+ *
+ * where median is the lower median of `window` values: the sizes declared
+ * by the headers of the previous `window` blocks on the block's own chain.
+ * The window always has `window` slots. A block at a height below `window`
+ * has fewer earlier blocks than slots, and each slot before the genesis
+ * block counts as size 0. So the limit of the genesis block is the floor,
+ * and the limit cannot leave the floor before more than half of the slots
+ * hold a block: with a window of 5,040, not before height 2,521, however
+ * large the first blocks are.
+ *
+ * The lower median of n values sorted ascending is the one at index
+ * (n - 1) / 2, counting from zero with integer division: the middle one
+ * when n is odd, the smaller of the two middle ones when n is even. No
+ * average is taken, so the arithmetic is exact. The product saturates at
+ * the largest 64-bit value, which is also the largest size a header can
+ * declare.
+ *
+ * The rule reads headers only, and only those before the block, so every
+ * node computes the same limit for the same block whatever its own tip is.
+ */
+struct BlockSizeLimitParams {
+    //! The limit is never below this many bytes.
+    uint64_t floor{32'000'000};
+    //! The limit is this many times the median.
+    uint64_t multiplier{4};
+    //! How many previous blocks the median is taken over.
+    uint32_t window{5040};
+
+    friend bool operator==(const BlockSizeLimitParams &,
+                           const BlockSizeLimitParams &) = default;
+};
+
+/**
  * Parameters that influence chain consensus.
  */
 struct Params {
@@ -50,20 +89,32 @@ struct Params {
     /** Block height at which CSV (BIP68, BIP112 and BIP113) becomes active */
     int CSVHeight;
 
-    /** Enable or disable the miner fund by default */
-    bool enableMinerFund;
-
-    /** Enable or disable the staking rewards by default */
+    /** Whether a quarter of each coinbase goes to the staking reward winner. */
     bool enableStakingRewards;
 
-    /** Enable or disable the default node-developer treasury slate by default */
-    bool enableDefaultTreasury{false};
+    /**
+     * Whether a quarter of each coinbase goes to the treasury: the slate
+     * stakers voted through Avalanche, or defaultTreasuryOutputs when there
+     * is no quorum or no vote.
+     */
+    bool enableTreasury{false};
+
+    /** The block size rule. */
+    BlockSizeLimitParams blockSizeLimit;
 
     /**
-     * Built-in default node-developer treasury destinations and their relative
-     * weights (basis points or arbitrary positive weights).
+     * The network's default treasury slate: each payee, named by the native
+     * script it is paid through, with its relative weight.
      */
     std::vector<std::pair<CScript, uint32_t>> defaultTreasuryOutputs;
+
+    /**
+     * Where the built-in mining pool pays its fee unless its operator names
+     * another destination, as a native payee script. A setting of its own:
+     * the treasury's destination can change by vote and this does not. Each
+     * network sets it and the default treasury slate from one constant.
+     */
+    CScript defaultPoolFeeScript;
 
     /** Proof of work parameters */
     uint256 powLimit;
@@ -75,11 +126,18 @@ struct Params {
      */
     bool allowNullStateRoot{false};
     /**
-     * Accept a legacy coinbase (version 1 or 2, BIP34 height in scriptSig)
-     * after genesis. Regtest only: the inherited test suite mines and spends
-     * legacy coinbases. Elsewhere every coinbase after genesis is version 7.
+     * How long a coin lives before it expires (lotus_v2/sparse_state.h). A
+     * compiled value of the network, as every parameter here; SelectParams
+     * installs it for the coin lifespan functions.
      */
-    bool allowLegacyCoinbase{false};
+    lotus::v2::UtxoLifespanParams utxoLifespan{lotus::v2::MAIN_UTXO_LIFESPAN};
+    /**
+     * Accept transactions of the inherited versions 1 and 2, coinbases
+     * included, after genesis. Regtest only: the inherited test suite mines
+     * and spends legacy coins. Elsewhere every transaction is version 7, so
+     * no legacy coin can exist.
+     */
+    bool allowLegacyTransactions{false};
     bool fPowNoRetargeting;
     int64_t nDAAHalfLife;
     int64_t nPowTargetSpacing;

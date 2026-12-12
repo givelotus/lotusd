@@ -35,7 +35,6 @@ class Processor;
 } // namespace avalanche
 
 namespace lotus::v2 {
-class FeePolicyWorker;
 } // namespace lotus::v2
 
 namespace lotus::v2::node {
@@ -66,7 +65,6 @@ struct NodeContext {
     std::unique_ptr<AddrMan> addrman;
     std::unique_ptr<CConnman> connman;
     std::unique_ptr<RpcAdmissionDispatcher> rpc_admission;
-    std::unique_ptr<lotus::v2::FeePolicyWorker> fee_policy;
     std::unique_ptr<CTxMemPool> mempool;
     std::unique_ptr<PeerManager> peerman;
     std::unique_ptr<ChainstateManager> chainman;

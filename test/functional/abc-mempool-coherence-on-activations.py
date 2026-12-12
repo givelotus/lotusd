@@ -113,7 +113,6 @@ class MempoolCoherenceOnActivationsTest(BitcoinTestFramework, BlockTestMixin):
         [
             EXTRA_ARG,
             "-acceptnonstdtxn=1",
-            "-automaticunparking=1",
         ]
     ]
 

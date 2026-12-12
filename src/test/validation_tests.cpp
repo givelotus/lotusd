@@ -106,7 +106,7 @@ BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
     const CChainParams &chainparams = m_node.chainman->GetParams();
 
     // serialization format is:
-    // message start magic, size of block, block
+    // message start magic, u64 size of block, block
 
     size_t nwritten = fwrite(std::begin(chainparams.DiskMagic()),
                              CMessageHeader::MESSAGE_START_SIZE, 1, fp);
@@ -122,7 +122,7 @@ BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
 
     BOOST_CHECK(GetSerializeSize(block) > 2 * MAX_TX_SIZE);
 
-    unsigned int size = GetSerializeSize(block);
+    const uint64_t size = GetSerializeSize(block);
     AutoFile outs{fp};
     outs << size;
     outs << block;
@@ -147,7 +147,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110 = *params->AssumeutxoForHeight(110);
     BOOST_CHECK_EQUAL(
         out110.hash_serialized.ToString(),
-        "7fb5d1b483a97df6ec47e6f1ac9040a687b4b93f828be38beac03125be953541");
+        "841f975dcc96633f8123e6feca9f2c691d6860f8bda0b128c3523afe03ebcf61");
     BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
 
     const auto by_hash = params->AssumeutxoForBlockhash(out110.blockhash);
@@ -155,7 +155,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110_2 = *by_hash;
     BOOST_CHECK_EQUAL(
         out110_2.hash_serialized.ToString(),
-        "7fb5d1b483a97df6ec47e6f1ac9040a687b4b93f828be38beac03125be953541");
+        "841f975dcc96633f8123e6feca9f2c691d6860f8bda0b128c3523afe03ebcf61");
     BOOST_CHECK_EQUAL(out110_2.m_chain_tx_count, 111U);
 }
 

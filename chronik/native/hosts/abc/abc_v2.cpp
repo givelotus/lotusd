@@ -13,7 +13,6 @@
 #include <config.h>
 #include <lotus_v2/chronik_explorer.h>
 #include <lotus_v2/chronik_legacy.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/tagged_hash.h>
@@ -122,7 +121,7 @@ ffi::Binding GetV2Binding() {
 
 ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
                                 uint32_t n, uint32_t file_num,
-                                uint32_t data_pos) {
+                                uint64_t data_pos) {
     std::vector<uint8_t> fact_wire;
     std::vector<lotus::v2::ChronikFullInput> fact_inputs;
     std::vector<std::vector<uint8_t>> output_wires;
@@ -241,7 +240,7 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     out.header_wire = header_wire;
 
     uint32_t file_num = 0;
-    uint32_t block_data_pos = 0;
+    uint64_t block_data_pos = 0;
     {
         LOCK(::cs_main);
         file_num = uint32_t(bindex.nFile);
@@ -249,14 +248,13 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     }
     // Same offsets as the core Chronik index: the header and the
     // transaction count precede the first transaction.
-    size_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
-                      GetSizeOfCompactSize(block.vtx.size());
+    uint64_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
+                        GetSizeOfCompactSize(block.vtx.size());
     out.transactions.reserve(block.vtx.size());
     for (size_t n = 0; n < block.vtx.size(); ++n) {
         const CTransaction &ctx = *block.vtx[n];
         out.transactions.push_back(ConvertV2NativeTx(
-            ctx, height == 0 || n == 0, uint32_t(n), file_num,
-            uint32_t(data_pos)));
+            ctx, height == 0 || n == 0, uint32_t(n), file_num, data_pos));
         data_pos += ::GetSerializeSize(ctx);
     }
     return out;
@@ -267,25 +265,24 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
 namespace {
 
 /**
- * The consensus block-size limit (chronik.cpp get_v2_max_block_bytes): the
- * configured limit, at least the adaptive ceiling, within 32 bits.
+ * The largest block the index takes. The consensus block size limit moves
+ * with the chain (BlockManager::NextBlockSizeLimit) and the node has
+ * already applied it to every block it hands over, so the index does not
+ * keep a limit of its own: this is the bound of its 64-bit arithmetic,
+ * the same for every node and far above any block a machine can hold.
  */
-uint32_t V2MaxBlockBytes() {
-    const uint64_t limit =
-        std::max(GetConfig().GetMaxBlockSize(),
-                 lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    return uint32_t(
-        std::min<uint64_t>(limit, std::numeric_limits<uint32_t>::max()));
+uint64_t V2MaxBlockBytes() {
+    return lotus_v2::Bounds::MAX_BLOCK_BYTES;
 }
 
 /** bridge.rs v2_limits: index bounds follow the block-size limit. */
 ffi::ServiceLimits V2Limits() {
-    const uint32_t block_bytes = V2MaxBlockBytes();
+    const uint64_t block_bytes = V2MaxBlockBytes();
     const lotus_v2::Bounds bounds(block_bytes);
     return ffi::ServiceLimits{
         .block_bytes = block_bytes,
-        .transactions = uint32_t(bounds.Transactions()),
-        .changes = uint32_t(bounds.Changes()),
+        .transactions = bounds.Transactions(),
+        .changes = bounds.Changes(),
         .roots = 256,
         .clauses = lotus::v2::MAX_OUTPUT_BRANCHES,
         .page_size = 1000,
@@ -343,36 +340,44 @@ void AbcV2ServiceExtension::Open(const std::filesystem::path &indexes_dir,
     const std::filesystem::path path = indexes_dir / "chronik" / "v2_index";
     // An env is opened once per process: release any previous service first.
     SetService(nullptr);
-    std::error_code ec;
-    const bool fresh = wipe || !std::filesystem::is_regular_file(
-                                   path / "mdbx.dat", ec);
-    if (fresh && std::filesystem::exists(path, ec)) {
-        std::filesystem::remove_all(path, ec);
+    if (wipe) {
+        std::filesystem::remove_all(path);
     }
-    // Rust nests it in the legacy env's directory, which always exists there.
-    std::filesystem::create_directories(path.parent_path(), ec);
+    const auto dir_type = std::filesystem::symlink_status(path).type();
+    const bool has_directory = dir_type == std::filesystem::file_type::directory;
+    if (!has_directory && dir_type != std::filesystem::file_type::not_found) {
+        throw ChronikError("Invalid V2 index directory: " + path.string());
+    }
+    const auto data_type =
+        std::filesystem::symlink_status(path / "mdbx.dat").type();
+    const bool fresh = data_type == std::filesystem::file_type::not_found;
+    if (!fresh && data_type != std::filesystem::file_type::regular) {
+        throw ChronikError("Invalid V2 index file: " + path.string());
+    }
+    if (fresh && has_directory) {
+        // An interruption may leave an empty directory or only MDBX's lock
+        // file before it creates the database. Leave any other state visible.
+        for (const auto &entry : std::filesystem::directory_iterator(path)) {
+            if (entry.path().filename() != "mdbx.lck" ||
+                !std::filesystem::is_regular_file(entry.symlink_status())) {
+                throw ChronikError("V2 index data is missing: " + path.string());
+            }
+            std::filesystem::remove(entry.path());
+        }
+        std::filesystem::remove(path);
+    }
+    std::filesystem::create_directories(path.parent_path());
     const ffi::Binding binding = GetV2Binding();
     auto sha256 = [this](ByteView data, uint8_t out[32]) {
         m_host.Sha256(data, out);
     };
-    // An index of another schema version is refused with a reindex message;
-    // any other open failure rebuilds the index from scratch.
+    // Report open, identity and schema errors without replacing an existing index.
     const auto source = std::make_shared<AbcTxSource>(m_node);
     try {
         SetService(lotus_v2::V2Service::Open(path.string(), binding, fresh,
                                              V2Limits(), sha256, source));
-    } catch (const lotus_v2::V2SchemaError &e) {
+    } catch (const std::exception &e) {
         throw ChronikError(std::string("V2Service open failed: ") + e.what());
-    } catch (const std::exception &) {
-        std::filesystem::remove_all(path, ec);
-        try {
-            SetService(lotus_v2::V2Service::Open(path.string(), binding,
-                                                 true, V2Limits(), sha256,
-                                                 source));
-        } catch (const std::exception &e) {
-            throw ChronikError(std::string("V2Service open failed: ") +
-                               e.what());
-        }
     }
 }
 
@@ -391,63 +396,44 @@ void AbcV2ServiceExtension::Resync() {
         }
         return chainman.ActiveChain()[int(height)];
     };
-    try {
-        while (const std::optional<ffi::Anchor> cp = v2.Checkpoint()) {
-            if (cp->height <= uint64_t(tip->nHeight)) {
-                const CBlockIndex *bindex = active_at(cp->height);
-                if (bindex && HashArray(bindex->GetBlockHash()) ==
-                                  cp->block_id) {
-                    break;
-                }
-            }
-            try {
-                v2.DisconnectBlock(*cp);
-            } catch (const std::exception &) {
+    while (const std::optional<ffi::Anchor> cp = v2.Checkpoint()) {
+        if (m_host.ShutdownRequested()) {
+            return;
+        }
+        if (cp->height <= uint64_t(tip->nHeight)) {
+            const CBlockIndex *bindex = active_at(cp->height);
+            if (bindex && HashArray(bindex->GetBlockHash()) == cp->block_id) {
                 break;
             }
         }
-    } catch (const std::exception &) {
-        return;
+        v2.DisconnectBlock(*cp);
     }
-    int start_height = 0;
-    try {
-        if (const auto cp = v2.Checkpoint()) {
-            start_height = int(cp->height) + 1;
-        }
-    } catch (const std::exception &) {
-        return;
-    }
-    for (int h = start_height; h <= tip->nHeight; ++h) {
+
+    const auto checkpoint = v2.Checkpoint();
+    const int64_t start_height = checkpoint ? int64_t(checkpoint->height) + 1 : 0;
+    for (int64_t h = start_height; h <= tip->nHeight; ++h) {
         if (m_host.ShutdownRequested()) {
             return;
         }
         const CBlockIndex *bindex = active_at(uint64_t(h));
-        if (!bindex) {
-            break;
-        }
         CBlock block;
-        if (!chainman.m_blockman.ReadBlock(block, *bindex)) {
-            break;
+        if (!bindex || !chainman.m_blockman.ReadBlock(block, *bindex)) {
+            throw ChronikError(strprintf("Cannot read V2 resync block at height %d", h));
         }
-        try {
-            ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex);
-            if (h == 0) {
-                v2.InitializeGenesis(native);
-            } else {
-                v2.ConnectBlock(native);
-            }
-        } catch (const std::exception &e) {
-            Log(strprintf("Chronik V2 resync skipped at height %d: %s\n", h,
-                          e.what()));
-            break;
+        ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex);
+        if (h == 0) {
+            v2.InitializeGenesis(native);
+        } else {
+            v2.ConnectBlock(native);
         }
     }
-    try {
-        if (const auto cp = v2.Checkpoint()) {
-            v2.PublishAuthority(*cp);
-        }
-    } catch (const std::exception &) {
+
+    const auto indexed = v2.Checkpoint();
+    if (!indexed || indexed->height != uint64_t(tip->nHeight) ||
+        indexed->block_id != HashArray(tip->GetBlockHash())) {
+        throw ChronikError("V2 resync did not reach the node's active tip");
     }
+    v2.PublishAuthority(*indexed);
 }
 
 void AbcV2ServiceExtension::Connect(const Block &block, WriteTxn *) {
@@ -533,8 +519,20 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                     if (!rate) {
                         return std::nullopt;
                     }
-                    return lotus_v2::http::RelayFeeRate{rate->atoms_per_kcu,
-                                                        rate->height};
+                    return lotus_v2::http::RelayFeeRate{
+                        rate->atoms_per_kcu, rate->height,
+                        rate->dust_limit_atoms,
+                        rate->rent_atoms_per_block_q32};
+                },
+                [this]() -> std::optional<lotus_v2::http::BlockSizeLimit> {
+                    const std::optional<NextBlockSizeLimit> limit =
+                        m_host.GetNextBlockSizeLimit();
+                    if (!limit) {
+                        return std::nullopt;
+                    }
+                    return lotus_v2::http::BlockSizeLimit{
+                        limit->limit, limit->median, limit->window,
+                        limit->height};
                 });
         });
 }

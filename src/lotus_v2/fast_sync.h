@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -22,6 +23,23 @@ inline constexpr size_t kFastSyncShardCount = 256;
 inline constexpr uint8_t kMinUtxoShardPrefixDepth = 8;
 inline constexpr uint8_t kMaxUtxoShardPrefixDepth = 16;
 inline constexpr size_t kMaxUtxoShardLeaves = 4096;
+// The smallest coin record a blockundo message can hold: a one-byte length
+// and the shortest coin its framing admits (an outpoint, an output length
+// of zero, and the metadata suffix). A declared count is checked
+// against it before anything is allocated.
+inline constexpr size_t kMinBlockUndoCoinRecordBytes =
+    1 + OUTPOINT_BYTES + 1 + COIN_METADATA_BYTES;
+// The smallest blockundo message that spends this many coins: its id, the
+// shortest parent monetary record, the count and the coins (saturating).
+constexpr uint64_t MinBlockUndoMessageBytes(uint64_t prior_spent_coins) {
+    constexpr uint64_t fixed{sizeof(Hash) + FIXED_REFERENCE_MONETARY_BYTES};
+    const uint64_t count{CompactSizeLength(prior_spent_coins)};
+    const uint64_t max{std::numeric_limits<uint64_t>::max()};
+    if (prior_spent_coins > (max - fixed - count) / kMinBlockUndoCoinRecordBytes) {
+        return max;
+    }
+    return fixed + count + prior_spent_coins * kMinBlockUndoCoinRecordBytes;
+}
 inline constexpr uint64_t kFastSyncMinBuriedBlocks = 100;
 inline constexpr size_t kFastSyncMinNetgroupConfirmations = 3;
 inline constexpr uint64_t kFastSyncPivotSafetyCushion = 10;
@@ -189,9 +207,6 @@ struct BlockUndoMessage {
     // block input order. Intra-block spends (I_h^intra) are omitted and
     // reconstructed locally from B_h.
     std::vector<Coin> prior_spent_coins;
-    // C17a expired UTXOs deterministically swept at block height h (in canonical
-    // (expiration_height, OutpointKey) order).
-    std::vector<Coin> expired_swept_coins;
 };
 
 std::vector<uint8_t> EncodeGetBlockUndoRequest(const GetBlockUndoRequest &req);
@@ -199,12 +214,20 @@ bool DecodeGetBlockUndoRequest(const std::vector<uint8_t> &bytes,
                                GetBlockUndoRequest &out,
                                std::string &error);
 
+// max_prior_spent_coins bounds the spent coins: the caller derives it from
+// the block the undo is for (the coins its inputs spend when its body is at
+// hand, otherwise what its committed size can hold). No fixed count limits
+// it. The decoder also refuses a count its payload cannot hold
+// (kMinBlockUndoCoinRecordBytes each) before allocating for it; the exact
+// count is checked against the block when it is peeled.
 bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
+                            uint64_t max_prior_spent_coins,
                             std::vector<uint8_t> &out,
                             std::string &error);
 // monetary_bytes is the core record size of the chain's monetary profile
 // (MonetaryRecordBytes): the message has no length field for it.
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
+                            uint64_t max_prior_spent_coins,
                             BlockUndoMessage &out,
                             std::string &error,
                             size_t monetary_bytes = FIXED_REFERENCE_MONETARY_BYTES);

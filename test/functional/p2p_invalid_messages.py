@@ -134,8 +134,8 @@ class InvalidMessagesTest(BitcoinTestFramework):
             ]
         ):
             msg = conn.build_message(msg_unrecognized(str_data="d"))
-            # Checksum is after start bytes (4B), message type (12B), len (4B)
-            cut_len = 4 + 12 + 4
+            # Checksum is after start bytes (4B), message type (12B), len (8B)
+            cut_len = 4 + 12 + 8
             # modify checksum
             msg = msg[:cut_len] + b"\xff" * 4 + msg[cut_len + 4 :]
             conn.send_raw_message(msg)
@@ -328,7 +328,7 @@ class InvalidMessagesTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
-            + [f"-excessiveblocksize={block_size}", f"-blockmaxsize={block_size}"],
+            + [f"-regtestblocksizefloor={block_size}", f"-blockmaxsize={block_size}"],
         )
 
         self.test_not_oversized_msg(msg_type, MAX_PROTOCOL_MESSAGE_LENGTH - 1)
@@ -358,49 +358,42 @@ class InvalidMessagesTest(BitcoinTestFramework):
         self.restart_node(0)
 
     def test_oversized_block_msg(self):
-        self.log.info("Test that block messages are limited to 2 * excessiveblocksize")
+        self.log.info(
+            "Test that an unsolicited block message has the fixed message "
+            "bound, whatever the block size settings"
+        )
 
-        def test_oversized_block_msg(size):
+        def test_oversized_block_msg(size, check_log=True):
             msg = msg_unrecognized(str_data="b" * (size - 5))
             msg.msgtype = b"block"
             assert len(msg.serialize()) == size
 
             self.log.info(f"Test block message of size {size} disconnects peer")
             conn = self.nodes[0].add_p2p_connection(P2PDataStore())
-            with self.nodes[0].assert_debug_log(
-                [f"Header error: Size too large (block, {size} bytes)"]
-            ):
+            if check_log:
+                with self.nodes[0].assert_debug_log(
+                    [f"Header error: Size too large (block, {size} bytes)"]
+                ):
+                    conn.send_raw_message(conn.build_message(msg))
+                    conn.wait_for_disconnect()
+            else:
                 conn.send_raw_message(conn.build_message(msg))
                 conn.wait_for_disconnect()
             self.nodes[0].disconnect_p2ps()
 
-        # Test default
-        test_oversized_block_msg(DEFAULT_MAX_BLOCK_SIZE + 256 * 1024 + 1)
-        self.test_not_oversized_msg(b"block", DEFAULT_MAX_BLOCK_SIZE + 256 * 1024)
+        # Large replies come only when solicited: nothing was asked for here.
+        test_oversized_block_msg(MAX_PROTOCOL_MESSAGE_LENGTH + 1)
+        # A WebSocket transport may refuse this one before the P2P header is
+        # read; either way the peer is disconnected.
+        test_oversized_block_msg(DEFAULT_MAX_BLOCK_SIZE + 256 * 1024, check_log=False)
+        self.test_not_oversized_msg(b"block", MAX_PROTOCOL_MESSAGE_LENGTH)
 
-        # Test largest block that is smaller than max protocol message size
-        size = int(MAX_PROTOCOL_MESSAGE_LENGTH / 2 - 1)
-        self.restart_node(
-            0,
-            extra_args=self.extra_args[0]
-            # blockmaxsize must be lowered for the node to start
-            + [f"-excessiveblocksize={size}", f"-blockmaxsize={size}"],
-        )
-        test_oversized_block_msg(size + 256 * 1024 + 1)
-        self.test_not_oversized_msg(b"block", size + 256 * 1024)
-
-        # Test barely larger than minimum block size
-        size = int(LEGACY_MAX_BLOCK_SIZE + 1)
-        self.restart_node(
-            0,
-            extra_args=self.extra_args[0]
-            # blockmaxsize must be lowered for the node to start
-            + [f"-excessiveblocksize={size}", f"-blockmaxsize={size}"],
-        )
-        test_oversized_block_msg(size + 256 * 1024 + 1)
-        self.test_not_oversized_msg(b"block", size + 256 * 1024)
-
-        self.restart_node(0)
+        # The block size settings don't move the bound.
+        size = 4 * DEFAULT_MAX_BLOCK_SIZE
+        self.restart_node(0, extra_args=self.extra_args[0] + [f"-regtestblocksizefloor={size}"])
+        test_oversized_block_msg(MAX_PROTOCOL_MESSAGE_LENGTH + 1)
+        self.test_not_oversized_msg(b"block", MAX_PROTOCOL_MESSAGE_LENGTH)
+        self.restart_node(0, extra_args=self.extra_args[0])
 
     def test_invalid_pow_headers_msg(self):
         self.log.info(

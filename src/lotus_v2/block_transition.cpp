@@ -428,7 +428,7 @@ namespace {
                     if (n > cursor) {
                         bool touches_batch_spent = false;
                         for (const Input &input : tx.inputs) {
-                            if (input.flags == 1 &&
+                            if (input.SpendsCoin() &&
                                 batch_spent.contains(
                                     Outpoint{input.prev_txid,
                                              input.prev_index})) {
@@ -473,7 +473,7 @@ namespace {
                                 "coinbase is not an ordinary transaction";
                             break;
                         }
-                        if (input.flags != 1) continue;
+                        if (!input.SpendsCoin()) continue;
                         const Outpoint outpoint{input.prev_txid,
                                                 input.prev_index};
                         if (!seen.insert(outpoint).second) {
@@ -673,11 +673,11 @@ namespace {
                         item.effects.native_fee > __uint128_t(UINT64_MAX)
                             ? UINT64_MAX
                             : static_cast<uint64_t>(item.effects.native_fee);
-                    const uint64_t fee_per_output =
-                        ComputeTxFeePerSpendableOutput(fee_u64,
-                                                       spendable_outputs);
-                    const uint64_t exp_height = ComputeUtxoExpirationHeight(
-                        claimed.height, false, fee_per_output);
+                    const CoinTerms terms = ComputeCoinTerms(
+                        claimed.height, false, fee_u64, spendable_outputs,
+                        op.rent);
+                    const uint64_t fee_per_output = terms.fee_per_output;
+                    const uint64_t exp_height = terms.expiration_height;
                     for (size_t j = 0; j < tx.outputs.size(); ++j) {
                         if (tx.outputs[j].IsBurn()) continue;
                         const Outpoint outpoint{item.identities.txid,
@@ -746,7 +746,7 @@ namespace {
             staged.monetary =
                 AdvanceMonetary(mp, parent.monetary, child_work, accounted,
                                 cb_outputs, cb_burn, coinbase_bytes, frames,
-                                staged.account_cost, staged.enforce_cost, 0, 0);
+                                staged.account_cost, staged.enforce_cost);
         } catch (const std::invalid_argument &exception) {
             error = exception.what();
             return Result::Invalid;

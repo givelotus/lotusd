@@ -6,6 +6,7 @@ Tests for Bitcoin ABC mining RPCs
 """
 
 from test_framework.address import SCRIPT_UNSPENDABLE_HEX
+from test_framework.avatools import get_ava_p2p_interface
 from test_framework.cdefs import (
     BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO,
     DEFAULT_MAX_BLOCK_SIZE,
@@ -13,85 +14,67 @@ from test_framework.cdefs import (
 from test_framework.messages import XEC
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than_or_equal
+from test_framework.util import assert_equal
 
-MINER_FUND_ADDR = "ecregtest:prfhcnyqnl5cgrnmlfmms675w93ld7mvvq9jcw0zsn"
-MINER_FUND_LEGACY_ADDR = "2NCXTUCFd1Q3EteVpVVDTrBBoKqvMPAoeEn"
-
-MINER_FUND_RATIO = 32
 # V2 pays 25% of the coinbase to staking rewards (v2/042).
 STAKING_REWARD_RATIO = 25
 
 
 class AbcMiningRPCTest(BitcoinTestFramework):
     num_nodes = 2
-    extra_args = [
-        [
-            "-enableminerfund",
-        ],
-        [
-            "-enableminerfund",
-            "-usecashaddr=0",
-        ],
-    ]
+    extra_args = [[], ["-usecashaddr=0"]]
 
     # Don't connect the nodes
     topology = "none"
 
-    def run_for_node(self, node, minerFundAddress):
+    def run_for_node(self, node):
         # Connect to a peer so getblocktemplate will return results
         # (getblocktemplate has a sanity check that ensures it's connected to a
         # network).
         node.add_p2p_connection(P2PInterface())
 
-        # Assert the results of getblocktemplate have expected values. Keys not
-        # in 'expected' are not checked.
-        def assert_getblocktemplate(expected):
-            # Always test these values in addition to those passed in
-            expected = {
-                **expected,
-                **{
-                    "sigchecklimit": (
-                        DEFAULT_MAX_BLOCK_SIZE // BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO
-                    ),
-                },
-            }
-
-            blockTemplate = node.getblocktemplate()
-            for key, value in expected.items():
-                assert_equal(blockTemplate[key], value)
-
-        def get_best_coinbase():
-            return node.getblock(node.getbestblockhash(), 2)["tx"][0]
-
-        coinbase = get_best_coinbase()
-        assert_greater_than_or_equal(len(coinbase["vout"]), 2)
-        block_reward = sum([vout["value"] for vout in coinbase["vout"]])
+        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
+        block_reward = sum(vout["value"] for vout in coinbase["vout"])
 
         assert_equal(node.getmempoolinfo()["size"], 0)
-        assert_getblocktemplate(
-            {
-                "coinbasetxn": {
-                    "minerfund": {
-                        "addresses": [minerFundAddress],
-                        "minimumvalue": (block_reward * MINER_FUND_RATIO // 100 * XEC),
-                    },
-                },
-                # Although the coinbase value need not necessarily be the same as
-                # the last block due to halvings and fees, we know this to be true
-                # since we are not crossing a halving boundary and there are no
-                # transactions in the mempool.
-                "coinbasevalue": block_reward * XEC,
-            }
+        gbt = node.getblocktemplate()
+        assert_equal(
+            gbt["sigchecklimit"],
+            DEFAULT_MAX_BLOCK_SIZE // BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO,
         )
+        # Lotus has no miner fund: the template's coinbase is the miner's.
+        assert "minerfund" not in gbt
+        assert "minerfund" not in gbt["coinbasetxn"]
+        # The subsidy is flat on regtest and the mempool is empty, so the
+        # template's coinbase may claim what the last one did.
+        assert_equal(gbt["coinbasevalue"], block_reward * XEC)
 
     def test_simplified_gbt(self):
-        self.restart_node(
-            0, extra_args=["-enableminerfund", "-avalanchestakingrewards"]
-        )
+        # A staking reward is only paid once the node has a quorum.
+        quorum_args = [
+            "-avalanchestakingrewards",
+            "-avaproofstakeutxodustthreshold=100",
+            "-avaproofstakeutxoconfirmations=1",
+            "-avacooldown=0",
+            "-avaminquorumstake=0",
+            "-avaminavaproofsnodecount=0",
+            "-persistavapeers=0",
+        ]
+
+        def build_quorum(node):
+            for _ in range(16):
+                get_ava_p2p_interface(self, node)
+            self.wait_until(lambda: node.getavalancheinfo()["ready_to_poll"])
+
+        self.restart_node(0, extra_args=quorum_args)
 
         node = self.nodes[0]
         node.add_p2p_connection(P2PInterface())
+
+        # Without a quorum the miner keeps the stakers' share.
+        node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
+        assert "stakingrewards" not in node.getblocktemplate()["coinbasetxn"]
+        build_quorum(node)
 
         # Force a staking reward winner so we have an block template output
         node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
@@ -99,34 +82,26 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         gbt = node.getblocktemplate()
         assert "minerfund" not in gbt
         assert "stakingrewards" not in gbt
-        assert "minerfund" in gbt["coinbasetxn"]
+        assert "minerfund" not in gbt["coinbasetxn"]
         assert "stakingrewards" in gbt["coinbasetxn"]
 
         self.restart_node(
             0,
-            extra_args=["-enableminerfund", "-avalanchestakingrewards", "-simplegbt"],
+            extra_args=quorum_args + ["-simplegbt"],
         )
 
         node.add_p2p_connection(P2PInterface())
+        build_quorum(node)
 
         node.setstakingreward(node.getbestblockhash(), SCRIPT_UNSPENDABLE_HEX)
 
         gbt = node.getblocktemplate()
-        assert "minerfund" in gbt
+        assert "minerfund" not in gbt
         assert "stakingrewards" in gbt
-        assert "minerfund" not in gbt["coinbasetxn"]
         assert "stakingrewards" not in gbt["coinbasetxn"]
 
         coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
         block_reward = sum([vout["value"] for vout in coinbase["vout"]])
-
-        assert_equal(
-            gbt["minerfund"]["script"],
-            node.validateaddress(MINER_FUND_ADDR)["scriptPubKey"],
-        )
-        assert_equal(
-            gbt["minerfund"]["amount"], block_reward * MINER_FUND_RATIO // 100 * XEC
-        )
 
         assert_equal(gbt["stakingrewards"]["script"], SCRIPT_UNSPENDABLE_HEX)
         assert_equal(
@@ -135,14 +110,8 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         )
 
     def run_test(self):
-        self.run_for_node(
-            self.nodes[0],
-            MINER_FUND_ADDR,
-        )
-        self.run_for_node(
-            self.nodes[1],
-            MINER_FUND_LEGACY_ADDR,
-        )
+        self.run_for_node(self.nodes[0])
+        self.run_for_node(self.nodes[1])
         self.test_simplified_gbt()
 
 

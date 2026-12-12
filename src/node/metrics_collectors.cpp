@@ -9,7 +9,6 @@
 #include <avalanche/processor.h>
 #include <banman.h>
 #include <feerate.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
 #include <node/context.h>
@@ -94,24 +93,6 @@ namespace {
         }));
     }
 
-    void AddAdaptiveCapacityCollector(NodeMetrics &m) {
-        g_collectors.push_back(m.registry.AddCollector([&m] {
-            // The controller's own mutex, briefly
-            const auto &c{lotus::v2::GetGlobalFeeHysteresisController()};
-            using A = AdaptiveLimit;
-            m.adaptive_block_size.Set(double(c.GetAdaptiveMaxBlockSize()),
-                                      size_t(A::MAX));
-            m.adaptive_block_size.Set(double(c.GetAdaptiveTargetBlockSize()),
-                                      size_t(A::TARGET));
-            m.adaptive_block_size.Set(
-                double(c.GetAdaptiveMaxGeneratedBlockSize()),
-                size_t(A::MAX_GENERATED));
-            m.adaptive_block_size.Set(double(c.GetEmaBlockSizeBytes()),
-                                      size_t(A::EMA));
-            m.adaptive_block_size_history_complete.Set(
-                c.HasCompleteAdaptiveHistory() ? 1 : 0);
-        }));
-    }
     void AddPeersCollector(NodeMetrics &m, const AddrMan *addrman,
                            BanMan *banman) {
         g_collectors.push_back(m.registry.AddCollector([&m, addrman, banman] {
@@ -148,7 +129,6 @@ void StartNodeMetricsCollectors(NodeContext &node) {
             AddSnapshotSyncCollector(*m, *v2);
         }
     }
-    AddAdaptiveCapacityCollector(*m);
     AddPeersCollector(*m, node.addrman.get(), node.banman.get());
 }
 

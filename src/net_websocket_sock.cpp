@@ -67,7 +67,7 @@ WebSocketSock::WebSocketSock(Sock &&sock, WebSocketCodec::Role role,
                              std::unique_ptr<WebSocketByteLayer> layer,
                              std::vector<uint8_t> initial_wire_bytes)
     : Sock{std::move(sock)}, m_info{std::move(info)}, m_layer{std::move(layer)},
-      m_codec{role, m_info->compression},
+      m_codec{role, m_info->compression, m_info->receive_budget},
       m_rx_wire{std::move(initial_wire_bytes)} {
     // Never block a CConnman thread: MSG_DONTWAIT may be unavailable (it is
     // then defined as 0 by compat.h), so make the socket itself
@@ -118,7 +118,7 @@ bool WebSocketSock::CoalescedReadyLocked() const {
     // P2P_V2: only whole messages can be sent.
     constexpr size_t PREFIX{WebSocketCodec::V2_LENGTH_SIZE};
     return m_coalesce.size() >= PREFIX &&
-           m_coalesce.size() - PREFIX >= ReadLE32(m_coalesce.data());
+           m_coalesce.size() - PREFIX >= ReadLE64(m_coalesce.data());
 }
 
 void WebSocketSock::EncodeCoalescedLocked() const {
@@ -140,7 +140,7 @@ void WebSocketSock::EncodeCoalescedLocked() const {
     constexpr size_t PREFIX{WebSocketCodec::V2_LENGTH_SIZE};
     size_t pos{0};
     while (m_coalesce.size() - pos >= PREFIX) {
-        const uint32_t len{ReadLE32(m_coalesce.data() + pos)};
+        const uint64_t len{ReadLE64(m_coalesce.data() + pos)};
         if (m_coalesce.size() - pos - PREFIX < len) {
             break;
         }
@@ -186,12 +186,12 @@ void WebSocketSock::QueueLocked(Span<const uint8_t> bytes) const {
             }
             m_out_header_have = 0;
             const bool split{std::exchange(m_out_header_split, false)};
-            m_out_body_left = ReadLE32(m_out_header.data() +
+            m_out_body_left = ReadLE64(m_out_header.data() +
                                        CMessageHeader::MESSAGE_SIZE_OFFSET);
             const uint64_t total{HEADER + m_out_body_left};
             const size_t threshold{g_p2p_compress_once_threshold.load()};
             if (!split && threshold != 0 && total >= threshold &&
-                total <= GetP2PWebSocketMessageSizeLimit() &&
+                total <= GetP2PMessageFramingLimit() &&
                 std::memcmp(m_out_header.data() +
                                 CMessageHeader::MESSAGE_START_SIZE,
                             BLOCK_COMMAND, sizeof(BLOCK_COMMAND)) == 0) {
@@ -340,6 +340,9 @@ bool WebSocketSock::FillLocked() const {
     const size_t plain_before{m_rx_plain.size()};
     const auto result{m_codec.Decode(m_rx_wire, m_rx_plain, reply)};
     m_rx_wire.erase(m_rx_wire.begin(), m_rx_wire.begin() + result.consumed);
+    if (m_rx_wire.empty()) {
+        ClearReceiveBuffer(m_rx_wire);
+    }
     AddCounters(*m_info, 0, m_rx_plain.size() - plain_before, 0,
                 m_codec.WireBytesRecv() - m_wire_recv_reported);
     m_wire_recv_reported = m_codec.WireBytesRecv();
@@ -371,7 +374,7 @@ bool WebSocketSock::FillLocked() const {
 ssize_t WebSocketSock::Recv(void *buf, size_t len, int flags) const {
     LOCK(m_mutex);
     if (m_rx_offset == m_rx_plain.size()) {
-        m_rx_plain.clear();
+        ClearReceiveBuffer(m_rx_plain);
         m_rx_offset = 0;
         if (!m_failed && !FillLocked()) {
             UpdateFlagsLocked();

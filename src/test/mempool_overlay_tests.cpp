@@ -694,7 +694,7 @@ BOOST_AUTO_TEST_CASE(mempool_overlay_layer_matches_full_block_state_root) {
     const uint256 expected_state_root = ComputeV2BlockStateRoot(
         block2, base_hash, next_height, parent_mtp, /*record=*/false);
     const uint256 fast_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, spec_overlay, block2.nBits, next_height, parent_mtp);
+        *cb2, spec_overlay, block2.nBits);
     BOOST_CHECK_EQUAL(fast_state_root, expected_state_root);
 }
 
@@ -930,7 +930,8 @@ BOOST_FIXTURE_TEST_CASE(txmempool_speculative_merklix_overlay, TestingSetup) {
     const uint256 expected_state =
         ComputeV2BlockStateRoot(b2, b1_hash, 2, 1000, false);
     const uint256 overlay_state =
-        ComputeV2StateRootFromOverlay(*b2.vtx[0], spec, b2.nBits, 2, 1000);
+        ComputeV2StateRootFromOverlay(
+        *b2.vtx[0], spec, b2.nBits);
     BOOST_CHECK_EQUAL(overlay_state, expected_state);
 
     // Exercise arena Reserve, UtxoOverlayArena(root) constructor,
@@ -1593,9 +1594,9 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
 
     const CTransactionRef cb2 = MakeCoinbaseTx(next_height);
     const uint256 serial_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, serial_spec, 0x207fffff, next_height, parent_mtp);
+        *cb2, serial_spec, 0x207fffff);
     const uint256 batch_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, batch_spec, 0x207fffff, next_height, parent_mtp);
+        *cb2, batch_spec, 0x207fffff);
     BOOST_CHECK_EQUAL(batch_state_root, serial_state_root);
 
     // Verify CTxMemPool ScopedSnapshotDefer coalesces addUnchecked into a single
@@ -1619,7 +1620,7 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
         BOOST_CHECK(pool_spec.GetUtxoRootDigest() ==
                     serial_spec.GetUtxoRootDigest());
         const uint256 pool_state_root = ComputeV2StateRootFromOverlay(
-            *cb2, pool_spec, 0x207fffff, next_height, parent_mtp);
+        *cb2, pool_spec, 0x207fffff);
         BOOST_CHECK_EQUAL(pool_state_root, serial_state_root);
     }
 

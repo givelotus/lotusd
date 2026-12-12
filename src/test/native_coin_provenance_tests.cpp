@@ -88,14 +88,12 @@ BOOST_AUTO_TEST_CASE(authenticated_coin_preserves_fee_backed_lifetime) {
     BOOST_CHECK_EQUAL(decoded.coins[0].expiration_height, different_expiry.expiration_height);
     BlockUndoMessage undo;
     undo.prior_spent_coins = {paid};
-    undo.expired_swept_coins = {different_expiry};
-    BOOST_REQUIRE(EncodeBlockUndoMessage(undo, wire, error));
+    BOOST_REQUIRE(EncodeBlockUndoMessage(undo, undo.prior_spent_coins.size(), wire, error));
     BlockUndoMessage decoded_undo;
-    BOOST_REQUIRE(DecodeBlockUndoMessage(wire, decoded_undo, error));
+    BOOST_REQUIRE(DecodeBlockUndoMessage(wire, UINT64_MAX, decoded_undo, error));
     BOOST_CHECK_EQUAL(decoded_undo.prior_spent_coins[0].expiration_height, paid.expiration_height);
-    BOOST_CHECK_EQUAL(decoded_undo.expired_swept_coins[0].expiration_height, different_expiry.expiration_height);
-    wire.back() ^= 1; // Redundant expired-coin fee must agree with committed data.
-    BOOST_CHECK(!DecodeBlockUndoMessage(wire, decoded_undo, error));
+    wire.push_back(0); // Nothing follows the spent coins.
+    BOOST_CHECK(!DecodeBlockUndoMessage(wire, UINT64_MAX, decoded_undo, error));
     DevelopmentUtxoView snapshot_view;
     snapshot_view.emplace(different_expiry.outpoint, different_expiry);
     MonetaryState monetary{};
@@ -204,11 +202,6 @@ BOOST_AUTO_TEST_CASE(chainstate_and_spent_undo_preserve_authenticated_lifetime) 
         BOOST_REQUIRE(coin);
         check_lifetime(*coin);
     }
-    ExpiredCoinUndo expired{outpoint, changed};
-    record << expired;
-    ExpiredCoinUndo restored_expired;
-    record >> restored_expired;
-    check_lifetime(restored_expired.coin);
     BOOST_CHECK(record.empty());
 
     lotus::v2::Output native;

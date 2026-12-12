@@ -260,16 +260,6 @@ void CheckSameTree(const SmtNodePtr &resident, const SmtNodePtr &lazy,
     for (int n = 0; n < 16; ++n) {
         BOOST_CHECK(!lotus::v2::SmtFind(lazy, RandomCoin(rng).outpoint));
     }
-    for (const uint64_t height : {1999U, 2100U, 2500U, 3100U}) {
-        for (const size_t cap : {size_t{7}, size_t{100000}}) {
-            const auto a = lotus::v2::SmtCollectExpired(resident, height, cap);
-            const auto b = lotus::v2::SmtCollectExpired(lazy, height, cap);
-            BOOST_REQUIRE_EQUAL(a.size(), b.size());
-            for (size_t k = 0; k < a.size(); ++k) {
-                BOOST_CHECK(a[k].outpoint == b[k].outpoint);
-            }
-        }
-    }
 }
 
 // Changes one byte of a stored node's value behind the store's back, or

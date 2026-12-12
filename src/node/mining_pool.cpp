@@ -27,9 +27,10 @@
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/address.h>
-#include <minerfund.h>
 #include <node/context.h>
+#include <lotus_v2/node_profile.h>
 #include <node/miner.h>
+#include <primitives/v2_outputs.h>
 #include <node/snapshot.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
@@ -124,12 +125,8 @@ void MiningPoolManager::Configure(const ArgsManager &args,
     if (m_next_job_id != 1 || !m_workers.empty()) {
         throw std::logic_error("Mining pool configuration is frozen after first use");
     }
-    m_operator_fee_bps = ParseOperatorFeePercent(args.GetArg("-poolfeepercent", "0"));
-    m_treasury_rewards = args.GetBoolArg(
-        "-avalanchetreasury", args.GetBoolArg("-avalanchestakingrewards", true));
-    m_staking_rewards = args.GetBoolArg(
-        "-avalanchestakingrewards",
-        config.GetChainParams().GetConsensus().enableStakingRewards);
+    m_operator_fee_bps = ParseOperatorFeePercent(
+        args.GetArg("-poolfeepercent", DEFAULT_POOL_FEE_PERCENT));
     m_initial_share_target =
         GetInitialShareTarget(config.GetChainParams().GetConsensus());
     m_enabled = args.GetBoolArg("-miningpool", DEFAULT_MINING_POOL_ENABLED);
@@ -155,6 +152,31 @@ void MiningPoolManager::Configure(const ArgsManager &args,
         output.paths = {{0}};
         m_fallback_payout = CTxOut::FromV2Output(output);
         m_payout_error.clear();
+    }
+    // The fee goes to the operator's -poolfeeaddress, or to the network's
+    // fund payee. That default equals the treasury's default destination but
+    // is read here once: a treasury vote never moves the pool's fee.
+    m_fee_payout.reset();
+    m_fee_address = args.GetArg("-poolfeeaddress", "");
+    const CScript &default_fee_script =
+        config.GetChainParams().GetConsensus().defaultPoolFeeScript;
+    if (!m_fee_address.empty()) {
+        const auto fee_address = DecodeAddress(m_fee_address, error);
+        if (fee_address && fee_address->network == network) {
+            Output output;
+            output.branches = {fee_address->BranchRoot()};
+            output.paths = {{0}};
+            m_fee_payout = CTxOut::FromV2Output(output);
+        }
+    } else if (!default_fee_script.empty()) {
+        m_fee_payout = V0LeafOutput(Amount::zero(), default_fee_script);
+        if (const auto dest = NativePayeeDestination(default_fee_script)) {
+            m_fee_address = EncodeDestination(*dest, config);
+        }
+    }
+    if (m_operator_fee_bps != 0 && !m_fee_payout && m_payout_error.empty()) {
+        m_fallback_payout.reset();
+        m_payout_error = "The pool fee needs a native -poolfeeaddress for this network";
     }
     m_configured = true;
 }
@@ -464,10 +486,11 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     snap->EnsureMiningTemplate();
     const ::node::MiningTemplateSnapshot &tmpl = snap->mining_template;
     tmpl.EnsureRoots();
-    // The const query avoids quorum initialization side effects. It may take
-    // Avalanche locks, so run it outside both cs_main and the pool mutex.
-    const bool quorum_established = node.avalanche &&
-        static_cast<const avalanche::Processor &>(*node.avalanche).isQuorumEstablished();
+    // Who the coinbase pays besides the pool. The lookup may take Avalanche
+    // locks, so run it outside both cs_main and the pool mutex.
+    const ::node::CoinbasePayees payees = ::node::GetCoinbasePayees(
+        node.avalanche.get(), consensusParams, tmpl.prev_block_hash,
+        int(tmpl.next_height) - 1);
 
     const int64_t adjustedTime =
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
@@ -485,29 +508,22 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
 
     const Amount blockReward = tmpl.block_reward;
-    const auto minerFundWhitelist = GetMinerFundWhitelist(consensusParams);
-    const Amount minerFundAmount =
-        !minerFundWhitelist.empty()
-            ? GetMinerFundAmount(consensusParams, blockReward, nullptr)
-            : Amount::zero();
 
-    std::vector<CScript> stakingRewardsPayoutScripts;
-    Amount stakingRewardsAmount = Amount::zero();
-    if (node.avalanche && m_staking_rewards) {
-        if (node.avalanche->getStakingRewardWinners(
-                tmpl.prev_block_hash, stakingRewardsPayoutScripts) &&
-            !stakingRewardsPayoutScripts.empty()) {
-            stakingRewardsAmount = GetStakingRewardsAmount(blockReward);
-        } else {
-            stakingRewardsPayoutScripts.clear();
-        }
+    // The staker and the treasury take their shares first. The pool splits
+    // the miner's share between its workers and its operator.
+    const ::node::CoinbaseShares shares =
+        ::node::SplitCoinbaseClaim(payees, blockReward);
+    const Amount minerSlice = shares.miner;
+
+    // The pool's fee is a share of the miners' part of the coinbase. A fee
+    // too small for an output to carry stays with the workers, as does every
+    // rounding remainder.
+    const Amount dust = payees.dustLimit;
+    Amount operatorCommission =
+        OperatorCommission(minerSlice, m_operator_fee_bps);
+    if (operatorCommission < dust) {
+        operatorCommission = Amount::zero();
     }
-
-    const Amount minerSlice =
-        std::max(Amount::zero(),
-                 blockReward - minerFundAmount - stakingRewardsAmount);
-
-    const Amount operatorCommission = OperatorCommission(minerSlice, m_operator_fee_bps);
     const Amount workerReward = minerSlice - operatorCommission;
 
     // Aggregate PPLNS payout weights by native policy in order of appearance
@@ -534,18 +550,14 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     CMutableTransaction coinbaseTx = ::node::CreateCoinbaseShell(
         7, tmpl.prev_block_hash, int(tmpl.next_height));
 
-    // Required legacy payee policies have no specified native destination.
-    // Fail closed instead of translating their scripts into native bytecode.
-    bool treasury_required = false;
-    if (quorum_established && m_treasury_rewards) {
-        std::vector<CTxOut> winner_outputs;
-        treasury_required = node.avalanche->getTreasuryRewardWinner(
-            tmpl.prev_block_hash, winner_outputs) && !winner_outputs.empty();
-    }
-    if (minerFundAmount > Amount::zero() || stakingRewardsAmount > Amount::zero() ||
-        treasury_required)
-        throw std::runtime_error("Native pool required-payee destination policy is unavailable");
+    // No output may hold less than the dust limit: a payout that small goes
+    // to the first worker paid instead.
+    Amount belowDust = Amount::zero();
     auto add_payout = [&](Amount value, CTxOut recipient) {
+        if (value < dust) {
+            belowDust += value;
+            return;
+        }
         recipient.nValue = value;
         coinbaseTx.vout.push_back(std::move(recipient));
     };
@@ -578,8 +590,28 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         }
     }
 
-    if (operatorCommission > Amount::zero()) add_payout(operatorCommission, fallback);
-    if (coinbaseTx.vout.empty()) add_payout(Amount::zero(), fallback);
+    if (belowDust > Amount::zero()) {
+        if (coinbaseTx.vout.empty()) {
+            add_payout(belowDust, fallback);
+        } else {
+            coinbaseTx.vout[0].nValue += belowDust;
+        }
+    }
+    if (operatorCommission > Amount::zero()) {
+        add_payout(operatorCommission, *m_fee_payout);
+    }
+    if (shares.staking > Amount::zero()) {
+        coinbaseTx.vout.push_back(
+            V0LeafOutput(shares.staking, *payees.staking));
+    }
+    for (const CTxOut &out : shares.treasury) {
+        coinbaseTx.vout.push_back(V0LeafOutput(out.nValue, out.scriptPubKey));
+    }
+    if (coinbaseTx.vout.empty()) {
+        // Nothing to pay: a coinbase still needs an output.
+        coinbaseTx.vout.push_back(
+            V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+    }
     ::node::SetCoinbaseOutputs(coinbaseTx, coinbaseTx.vout);
     const std::vector<CTxOut> payouts = coinbaseTx.vout;
     ::node::PadCoinbaseToMinSize(coinbaseTx);
@@ -647,7 +679,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.block_size = blocksize;
     job_slot.block_reward = blockReward;
     job_slot.operator_fee_bps = m_operator_fee_bps;
-    job_slot.operator_address = m_operator_fee_bps ? m_pool_address_arg : "";
+    job_slot.operator_address = m_operator_fee_bps ? m_fee_address : "";
     job_slot.operator_commission = operatorCommission;
     job_slot.worker_reward = workerReward;
     job_slot.block_sealed = false;
@@ -908,7 +940,7 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
     obj.pushKV("payout_error", m_payout_error);
     obj.pushKV("pool_address", m_pool_address_arg);
     obj.pushKV("operator_fee_bps", m_operator_fee_bps);
-    obj.pushKV("operator_address", m_operator_fee_bps ? m_pool_address_arg : "");
+    obj.pushKV("operator_address", m_operator_fee_bps ? m_fee_address : "");
     obj.pushKV("active_operations", static_cast<uint64_t>(m_active_operations));
     obj.pushKV("active_workers", static_cast<uint64_t>(m_workers.size()));
     obj.pushKV("pool_hashrate", pool_hashrate);

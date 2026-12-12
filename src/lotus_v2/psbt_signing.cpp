@@ -38,7 +38,6 @@ namespace {
             return Fail(error,
                         "native PSBT ChainID differs from trusted chain");
         }
-        if (!ValidateOrdinaryProfile(context.profile, error)) return false;
         prepared.coins.reserve(prepared.data.inputs.size());
         for (const auto &input : prepared.data.inputs) {
             if (!input.coin)
@@ -91,9 +90,6 @@ namespace {
                 prepared.tx.inputs[i].witnesses[w].arguments = args->second;
             }
         }
-        if (!CheckOrdinaryLocks(prepared.tx, prepared.coins, context.profile,
-                                error))
-            return false;
         if (!PrepareSigningContext(prepared.tx, context.profile.transaction,
                                    context.chain_id, prepared.resolved,
                                    prepared.signing, error))
@@ -159,7 +155,7 @@ namespace {
             // placeholder signatures above have their final sizes, and the
             // static script charges do not depend on their bytes.
             __uint128_t indexed = 0;
-            if (!NativePsbtIndexedFee(projected, prepared.resolved, context,
+            if (!NativePsbtIndexedFee(projected, context,
                                       indexed, error))
                 return false;
             // The indexed fee already includes the token burn.
@@ -221,34 +217,53 @@ namespace {
     }
 } // namespace
 
-bool NativePsbtIndexedFee(const Transaction &shaped,
-                          const ResolvedCoins &resolved,
-                          const NativePsbtContext &context, __uint128_t &fee,
-                          std::string &error) {
-    if (!context.indexed_fee) {
+namespace {
+bool PriceNativePsbt(
+    const Transaction &shaped, const NativePsbtContext &context,
+    const std::function<__uint128_t(uint64_t, size_t, size_t)> &price,
+    __uint128_t &fee, std::string &error) {
+    if (!price) {
         error = "native PSBT context has no indexed fee";
         return false;
     }
     size_t token_outputs = 0;
     for (const auto &output : shaped.outputs)
         token_outputs += output.HasToken();
+    // Inputs that spend a coin: the owner's spend and the expired spend.
+    size_t coins_spent = 0;
+    for (const auto &input : shaped.inputs)
+        coins_spent += input.SpendsCoin();
     VmCostUnits invocation = 0;
     uint64_t linear = 0;
     try {
-        if (!TransactionStaticInvocationCost(
-                shaped, context.profile.transaction, resolved,
-                context.profile.vm, context.profile.vm_cost,
-                SCHEDULED_LEGACY_INPUT_CHARGE, invocation, error))
+        std::vector<uint8_t> wire;
+        if (!EncodeTransaction(shaped, context.profile.transaction, wire,
+                               error) ||
+            !TransactionStaticInvocationCost(
+                shaped, context.profile.transaction, context.profile.vm,
+                context.profile.vm_cost, invocation, error))
             return false;
-        linear = ScheduledTransactionLinearCost(
-            shaped, context.profile.transaction, resolved, invocation,
-            ApprovedCostSchedule);
+        linear = TransactionLinearCost(wire.size(), invocation);
     } catch (const std::invalid_argument &failure) {
         error = failure.what();
         return false;
     }
-    fee = context.indexed_fee(linear, token_outputs);
+    fee = price(linear, token_outputs, coins_spent);
     return true;
+}
+} // namespace
+
+bool NativePsbtIndexedFee(const Transaction &shaped,
+                          const NativePsbtContext &context, __uint128_t &fee,
+                          std::string &error) {
+    return PriceNativePsbt(shaped, context, context.indexed_fee, fee, error);
+}
+
+bool NativePsbtIndexedFeeToPay(const Transaction &shaped,
+                               const NativePsbtContext &context,
+                               __uint128_t &fee, std::string &error) {
+    return PriceNativePsbt(shaped, context, context.indexed_fee_to_pay, fee,
+                           error);
 }
 
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
@@ -377,13 +392,9 @@ bool FinalizeNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
             }
         }
     }
-    DevelopmentUtxoView view;
-    for (const auto &coin : prepared.coins)
-        view.emplace(coin.outpoint, coin);
-    OrdinaryCandidateEffects effects;
-    if (!CheckOrdinaryCandidate(final_tx, context.profile, context.chain_id,
-                                view, effects, error))
-        return false;
+    // Whether the transaction is valid to spend its coins now is not decided
+    // here: the caller asks the node's mempool acceptance (the RPCs do, with
+    // ValidateNativePsbtNode), which is the one place those rules live.
     IdentityDigests original, final_ids;
     if (!ComputeIdentities(prepared.data.tx_template,
                            context.profile.transaction, context.chain_id,

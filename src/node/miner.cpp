@@ -11,6 +11,7 @@
 
 #include <avalanche/avalanche.h>
 #include <avalanche/processor.h>
+#include <avalanche/treasury.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <coins.h>
@@ -24,7 +25,7 @@
 #include <feerate.h>
 #include <logging.h>
 #include <logging/values.h>
-#include <minerfund.h>
+#include <lotus_v2/node_profile.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
 #include <policy/policy.h>
@@ -137,6 +138,67 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script) {
     }
 }
 
+CoinbasePayees GetCoinbasePayees(const avalanche::Processor *avalanche,
+                                 const Consensus::Params &params,
+                                 const BlockHash &prev_block,
+                                 int prev_height) {
+    CoinbasePayees payees;
+    payees.dustLimit =
+        int64_t(V2DustLimitAfter(prev_block, uint64_t(prev_height))) * SATOSHI;
+    std::vector<CScript> winners;
+    if (avalanche != nullptr && avalanche->isQuorumEstablished() &&
+        gArgs.GetBoolArg("-avalanchestakingrewards",
+                         params.enableStakingRewards) &&
+        avalanche->getStakingRewardWinners(prev_block, winners) &&
+        !winners.empty()) {
+        payees.staking = winners[0];
+    }
+    payees.treasurySlate = GetTreasurySlate(avalanche, params, prev_block);
+    return payees;
+}
+
+CoinbaseShares SplitCoinbaseClaim(const CoinbasePayees &payees, Amount claim) {
+    const Amount dust = payees.dustLimit;
+    CoinbaseShares shares;
+    if (payees.staking) {
+        const Amount staking = GetStakingRewardsAmount(claim);
+        shares.staking = staking < dust ? Amount::zero() : staking;
+    }
+    shares.treasury = avalanche::ScaleTreasuryOutputs(
+        payees.treasurySlate, GetTreasuryRewardsAmount(claim), dust);
+    shares.miner = claim - shares.staking;
+    for (const CTxOut &out : shares.treasury) {
+        shares.miner -= out.nValue;
+    }
+    return shares;
+}
+
+void PayCoinbaseShares(CMutableTransaction &coinbase,
+                       const CTxOut &miner_payout,
+                       const CoinbasePayees &payees,
+                       const CoinbaseShares &shares) {
+    const bool native = coinbase.nVersion == 7;
+    const auto payeeOutput = [native](Amount value, const CScript &script) {
+        return native ? V0LeafOutput(value, script) : CTxOut(value, script);
+    };
+    std::vector<CTxOut> outputs;
+    outputs.push_back(miner_payout);
+    outputs[0].nValue = shares.miner;
+    if (native && shares.miner < payees.dustLimit) {
+        // Too little for a spendable output to carry: claim nothing for the
+        // miner. A coinbase still needs an output, so it holds an empty burn.
+        outputs[0] = V0LeafOutput(Amount::zero(), CScript() << OP_RETURN);
+    }
+    if (shares.staking > Amount::zero()) {
+        outputs.push_back(payeeOutput(shares.staking, *payees.staking));
+    }
+    for (const CTxOut &out : shares.treasury) {
+        outputs.push_back(payeeOutput(out.nValue, out.scriptPubKey));
+    }
+    SetCoinbaseOutputs(coinbase, outputs);
+    PadCoinbaseToMinSize(coinbase);
+}
+
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase) {
     const uint64_t size = ::GetSerializeSize(coinbase);
     if (size >= MIN_TX_SIZE) {
@@ -214,12 +276,14 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 if (const HeldEntry *held{mempool.FindHeld(PoolKey::Of(*tx))}) {
                     if (fitter.isBelowBlockMinFeeRate(CFeeRate(
                             held->fee, tx->GetTotalSize())) ||
-                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks) ||
+                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks,
+                                           BlockFitter::ScriptCost(*tx)) ||
                         !CheckTx(*tx)) {
                         usable = false;
                         break;
                     }
-                    fitter.addTx(tx->GetTotalSize(), held->sig_checks, held->fee);
+                    fitter.addTx(tx->GetTotalSize(), held->sig_checks,
+                                 BlockFitter::ScriptCost(*tx), held->fee);
                     selected.emplace_back(tx, held->fee, held->sig_checks);
                     members.insert(tx->GetId());
                     continue;
@@ -227,13 +291,14 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 if (it == mempool.mapTx.end() ||
                     (*it)->GetTx().GetHash() != tx->GetHash() ||
                     fitter.isBelowBlockMinFeeRate((*it)->GetModifiedFeeRate()) ||
-                    !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks()) ||
+                    !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks(),
+                                       BlockFitter::ScriptCost(*tx)) ||
                     !CheckTx(*tx)) {
                     usable = false;
                     break;
                 }
                 fitter.addTx(tx->GetTotalSize(), (*it)->GetSigChecks(),
-                             (*it)->GetFee());
+                             BlockFitter::ScriptCost(*tx), (*it)->GetFee());
                 selected.emplace_back(tx, (*it)->GetFee(), (*it)->GetSigChecks());
                 members.insert(tx->GetId());
             }
@@ -299,6 +364,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     LOCK(::cs_main);
     CBlockIndex *pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
+    blockFitter.setBlockSizeLimit(
+        m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit);
     nHeight = pindexPrev->nHeight + 1;
 
     const Consensus::Params &consensusParams = chainParams.GetConsensus();
@@ -374,11 +441,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                     overlay_fitter.isBelowBlockMinFeeRate(
                         (*entry)->GetModifiedFeeRate()) ||
                     !overlay_fitter.testTxFits(tx->GetTotalSize(),
-                                              oentry.sigchecks) ||
+                                              oentry.sigchecks,
+                                              BlockFitter::ScriptCost(*tx)) ||
                     !CheckTx(*tx)) {
                     return false;
                 }
                 overlay_fitter.addTx(tx->GetTotalSize(), oentry.sigchecks,
+                                    BlockFitter::ScriptCost(*tx),
                                     oentry.fee_sats * SATOSHI);
             }
             selected_overlay.emplace(layer);
@@ -390,7 +459,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                 const Amount fee = oentry.fee_sats * SATOSHI;
                 pblocktemplate->entries.emplace_back(tx, fee,
                                                      oentry.sigchecks);
-                blockFitter.addTx(tx->GetTotalSize(), oentry.sigchecks, fee);
+                blockFitter.addTx(tx->GetTotalSize(), oentry.sigchecks,
+                                  BlockFitter::ScriptCost(*tx), fee);
             }
             return true;
         };
@@ -462,66 +532,23 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     // bootstrap payment plus the tail of the parent's state.
     const Amount blockSubsidy = GetBlockSubsidy(pindexPrev, consensusParams);
     if (!IsCoinbaseVersion(coinbase_version) ||
-        (coinbase_version != 7 && !consensusParams.allowLegacyCoinbase)) {
+        (coinbase_version != 7 && !consensusParams.allowLegacyTransactions)) {
         throw std::runtime_error(strprintf(
             "%s: coinbase version %u is not allowed on this network",
             __func__, coinbase_version));
     }
     CMutableTransaction coinbaseTx = CreateCoinbaseShell(
         coinbase_version, pindexPrev->GetBlockHash(), nHeight);
-    coinbaseTx.vout.resize(1);
-    coinbaseTx.vout[0] = payout;
-    coinbaseTx.vout[0].nValue = blockFitter.nFees + blockSubsidy;
-
-    const Amount blockReward = coinbaseTx.vout[0].nValue;
-
-    const auto whitelisted = GetMinerFundWhitelist(consensusParams);
-    if (!whitelisted.empty()) {
-        const Amount fund =
-            GetMinerFundAmount(consensusParams, blockReward, pindexPrev);
-        coinbaseTx.vout[0].nValue -= fund;
-        coinbaseTx.vout.emplace_back(
-            fund, GetScriptForDestination(*whitelisted.begin()));
-    }
-
-    if (m_avalanche && m_avalanche->isQuorumEstablished()) {
-        std::vector<CScript> stakingRewardsPayoutScripts;
-        if (IsStakingRewardsActivated(consensusParams, pindexPrev) &&
-            m_avalanche->getStakingRewardWinners(pindexPrev->GetBlockHash(),
-                                                 stakingRewardsPayoutScripts)) {
-            const Amount stakingRewards = GetStakingRewardsAmount(blockSubsidy);
-            coinbaseTx.vout[0].nValue -= stakingRewards;
-            coinbaseTx.vout.emplace_back(stakingRewards,
-                                         stakingRewardsPayoutScripts[0]);
-        }
-
-        std::vector<CTxOut> treasuryOutputs;
-        if (IsTreasuryActivated(consensusParams, pindexPrev) &&
-            m_avalanche->getTreasuryRewardWinner(pindexPrev->GetBlockHash(),
-                                                 treasuryOutputs) &&
-            !treasuryOutputs.empty()) {
-            const Amount treasuryRewards =
-                GetTreasuryRewardsAmount(blockSubsidy);
-            Amount totalTreasuryOut = Amount::zero();
-            for (const auto &out : treasuryOutputs) {
-                totalTreasuryOut += out.nValue;
-            }
-            if (totalTreasuryOut < treasuryRewards) {
-                treasuryOutputs[0].nValue +=
-                    (treasuryRewards - totalTreasuryOut);
-                totalTreasuryOut = treasuryRewards;
-            }
-            coinbaseTx.vout[0].nValue -= totalTreasuryOut;
-            for (const auto &out : treasuryOutputs) {
-                coinbaseTx.vout.push_back(out);
-            }
-        }
-    }
-
-    SetCoinbaseOutputs(coinbaseTx, std::vector<CTxOut>(coinbaseTx.vout));
-
-    // Make sure the coinbase is big enough.
-    PadCoinbaseToMinSize(coinbaseTx);
+    // The coinbase claims the subsidy and the fees, and the claim is split
+    // between the miner, the staking reward winner and the treasury. The
+    // payees fix the coinbase's outputs before the claim is known, because
+    // an output's size doesn't depend on its value.
+    const CoinbasePayees payees = GetCoinbasePayees(
+        m_avalanche, consensusParams, pindexPrev->GetBlockHash(),
+        pindexPrev->nHeight);
+    Amount coinbaseClaim = blockFitter.nFees + blockSubsidy;
+    PayCoinbaseShares(coinbaseTx, payout, payees,
+                      SplitCoinbaseClaim(payees, coinbaseClaim));
 
     if (V2IssuanceGovernsCoinbase()) {
         // The coinbase may not collect every fee: half of the fees burn.
@@ -547,20 +574,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         // of them pays, so no selection of transactions, from an overlay or
         // from the mempool, can leave the template without a valid coinbase.
         // The block's cost is therefore not computed here.
-        //
-        // No cleaning bounty is claimed. Block validation counts the expired
-        // coins it removes in the coins cache of the block being connected,
-        // which is not the set this node could predict, and a claim above
-        // the count a validating node arrives at is an invalid block.
-        // Claiming none is valid whatever that count is.
         lotus::v2::MonetaryInteger max_claim = 0;
         try {
             max_claim = lotus::v2::CoinbaseAllowanceFor(
                             profile, parent_state, accounting,
                             GetSerializeSize(coinbaseTx),
                             /*tx_frame_prefix_bytes=*/0,
-                            /*enforce_block_cost=*/0,
-                            /*expired_swept_count=*/0)
+                            /*enforce_block_cost=*/0)
                             .max_claim;
         } catch (const std::invalid_argument &failure) {
             // Only a transaction that is itself invalid in a block (a fee
@@ -569,26 +589,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                 "%s: template holds an invalid transaction: %s", __func__,
                 failure.what()));
         }
-        lotus::v2::MonetaryInteger others = 0;
-        for (size_t i = 1; i < coinbaseTx.vout.size(); ++i) {
-            if ((coinbaseTx.vout[i].nFlags & 0x01) == 0) {
-                others += coinbaseTx.vout[i].nValue / SATOSHI;
-            }
-        }
-        if (max_claim < others || max_claim - others > MAX_MONEY / SATOSHI) {
+        if (max_claim > MAX_MONEY / SATOSHI) {
             throw std::runtime_error(strprintf(
-                "%s: coinbase allowance does not cover the reward outputs",
-                __func__));
+                "%s: coinbase allowance is out of range", __func__));
         }
-        coinbaseTx.vout[0].nValue =
-            (max_claim - others).convert_to<int64_t>() * SATOSHI;
-        // A native output's script is the encoding of the whole output, its
-        // value included, so it follows the new amount.
-        if (!coinbaseTx.vout[0].IsLegacy() &&
-            !coinbaseTx.vout[0].scriptPubKey.empty()) {
-            coinbaseTx.vout[0].scriptPubKey =
-                CTxOut::V2ScriptPubKey(coinbaseTx.vout[0].ToV2Output());
-        }
+        coinbaseClaim = max_claim.convert_to<int64_t>() * SATOSHI;
+        PayCoinbaseShares(coinbaseTx, payout, payees,
+                          SplitCoinbaseClaim(payees, coinbaseClaim));
     }
 
     pblocktemplate->entries[0].tx = MakeTransactionRef(coinbaseTx);
@@ -610,8 +617,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
     if (use_speculative_overlay && selected_overlay.has_value()) {
         pblock->hashStateRoot = ComputeV2StateRootFromOverlay(
-            *pblock->vtx[0], *selected_overlay, pblock->nBits, uint64_t(nHeight),
-            uint64_t(pindexPrev->GetMedianTimePast()), false);
+            *pblock->vtx[0], *selected_overlay, pblock->nBits);
     } else {
         pblock->hashStateRoot = ComputeV2BlockStateRoot(
             *pblock, pindexPrev->GetBlockHash(), uint64_t(nHeight),
@@ -620,16 +626,11 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblocktemplate->entries[0].sigChecks = 0;
 
     BlockValidationState state;
-    const uint64_t validity_max_block_size =
-        use_speculative_overlay
-            ? std::max<uint64_t>(blockFitter.getMaxGeneratedBlockSize(),
-                                 nSerializeSize)
-            : blockFitter.getMaxGeneratedBlockSize();
     if (test_block_validity &&
         !TestBlockValidity(
             state, chainParams, m_chainstate, *pblock, pindexPrev,
             GetAdjustedTime,
-            BlockValidationOptions(validity_max_block_size)
+            BlockValidationOptions()
                 .withCheckPoW(false)
                 .withCheckMerkleRoot(false))) {
         if (m_used_policy_overlay) {
@@ -672,6 +673,7 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
                                          entry->GetSigChecks());
 
     blockFitter.addTx(entry->GetTxSize(), entry->GetSigChecks(),
+                      BlockFitter::ScriptCost(entry->GetTx()),
                       entry->GetFee());
 
     if (fPrintPriority) {
@@ -774,7 +776,8 @@ void BlockAssembler::addTxs(const CTxMemPool &mempool, bool avoid_policy_inputs)
 
         // Check whether the tx will exceed the block limits.
         if (!blockFitter.testTxFits(entry->GetTxSize(),
-                                    entry->GetSigChecks())) {
+                                    entry->GetSigChecks(),
+                                    BlockFitter::ScriptCost(entry->GetTx()))) {
             ++nConsecutiveFailed;
             if (nConsecutiveFailed > MAX_CONSECUTIVE_FAILURES &&
                 blockFitter.nBlockSize >

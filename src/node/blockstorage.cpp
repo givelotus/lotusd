@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/blockstorage.h>
-#include <lotus_v2/fee_hysteresis.h>
 
 #include <avalanche/processor.h>
 #include <blockindexcomparators.h>
@@ -11,6 +10,7 @@
 #include <common/system.h>
 #include <config.h>
 #include <consensus/validation.h>
+#include <crypto/common.h>
 #include <flatfile.h>
 #include <hash.h>
 #include <kernel/chain.h>
@@ -36,6 +36,7 @@
 
 #ifndef WIN32
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -459,7 +460,61 @@ void BlockManager::WriteBlockIndexDB() {
 
     int max_blockfile =
         WITH_LOCK(cs_LastBlockFile, return this->MaxBlockfileNum());
-    m_block_tree_db->WriteBatchSync(vFiles, max_blockfile, vBlocks);
+    m_block_tree_db->WriteBatchSync(
+        vFiles, max_blockfile, vBlocks,
+        m_dirty_finalized_block ? &m_finalized_block : nullptr);
+    m_dirty_finalized_block = false;
+}
+
+void BlockManager::SetFinalizedBlock(const std::optional<BlockHash> &hash) {
+    AssertLockHeld(::cs_main);
+    if (m_finalized_block != hash) {
+        m_finalized_block = hash;
+        m_dirty_finalized_block = true;
+    }
+}
+
+bool BlockManager::HasOldBlockRecords() const {
+    const fs::path path{GetBlockPosFilename(FlatFilePos{0, 0})};
+    AutoFile file{fsbridge::fopen(path, "rb")};
+    if (file.IsNull()) {
+        return false;
+    }
+    std::FILE *f{file.Get()};
+    if (std::fseek(f, 0, SEEK_END) != 0) {
+        return false;
+    }
+    const long end{std::ftell(f)};
+    std::array<uint8_t, 12> head{};
+    if (end < long(head.size()) || std::fseek(f, 0, SEEK_SET) != 0 ||
+        std::fread(head.data(), 1, head.size(), f) != head.size()) {
+        return false;
+    }
+    const auto &magic{GetParams().DiskMagic()};
+    if (!std::equal(magic.begin(), magic.end(), head.begin())) {
+        return false;
+    }
+    const uint64_t size{uint64_t(end)};
+    // A record ends at the end of the file, at the next record's magic, or
+    // where the file's zero-filled preallocation begins.
+    const auto ends_at{[&](uint64_t pos) {
+        if (pos == size) {
+            return true;
+        }
+        std::array<uint8_t, 4> next{};
+        if (pos > size - next.size() || std::fseek(f, long(pos), SEEK_SET) != 0 ||
+            std::fread(next.data(), 1, next.size(), f) != next.size()) {
+            return false;
+        }
+        return std::equal(magic.begin(), magic.end(), next.begin()) ||
+               next == std::array<uint8_t, 4>{};
+    }};
+    const uint64_t length64{ReadLE64(head.data() + 4)};
+    const uint64_t length32{ReadLE32(head.data() + 4)};
+    const bool current{length64 <= size - BLOCK_SERIALIZATION_HEADER_SIZE &&
+                       ends_at(BLOCK_SERIALIZATION_HEADER_SIZE + length64)};
+    const bool old{length32 <= size - 8 && ends_at(8 + length32)};
+    return old && !current;
 }
 
 bool BlockManager::LoadBlockIndexDB(
@@ -467,7 +522,18 @@ bool BlockManager::LoadBlockIndexDB(
     if (!LoadBlockIndex(snapshot_blockhash)) {
         return false;
     }
+    if (HasOldBlockRecords()) {
+        LogError("%s: the block files use the old 8-byte record header, "
+                 "which this version does not read. Remove the blocks "
+                 "directory and sync again.\n",
+                 __func__);
+        return false;
+    }
     int max_blockfile_num{0};
+
+    if (BlockHash finalized; m_block_tree_db->ReadFinalizedBlock(finalized)) {
+        m_finalized_block = finalized;
+    }
 
     // Load block file info
     m_block_tree_db->ReadLastBlockFile(max_blockfile_num);
@@ -909,7 +975,7 @@ fs::path BlockManager::GetUndoPosFilename(const FlatFilePos &pos) const {
     return UndoFileSeq().FileName(pos);
 }
 
-FlatFilePos BlockManager::FindNextBlockPos(unsigned int nAddSize,
+FlatFilePos BlockManager::FindNextBlockPos(uint64_t nAddSize,
                                            unsigned int nHeight,
                                            uint64_t nTime) {
     LOCK(cs_LastBlockFile);
@@ -934,21 +1000,18 @@ FlatFilePos BlockManager::FindNextBlockPos(unsigned int nAddSize,
     }
 
     bool finalize_undo = false;
-    unsigned int max_blockfile_size{MAX_BLOCKFILE_SIZE};
+    uint64_t max_blockfile_size{MAX_BLOCKFILE_SIZE};
     // Use smaller blockfiles in test-only -fastprune mode - but avoid
     // the possibility of having a block not fit into the block file.
     if (m_opts.fast_prune) {
         max_blockfile_size = 0x10000; // 64kiB
-        if (nAddSize >= max_blockfile_size) {
-            // dynamically adjust the blockfile size to be larger than the
-            // added size
-            max_blockfile_size = nAddSize + 1;
-        }
     }
-    // TODO: we will also need to dynamically adjust the blockfile size
-    //   or raise MAX_BLOCKFILE_SIZE when we reach block sizes larger than
-    //   128 MiB
-    assert(nAddSize < max_blockfile_size);
+    // A block larger than a block file is valid: consensus does not cap block
+    // size. It gets a file of its own, which may exceed the usual maximum, and
+    // the next block starts a new file.
+    if (nAddSize >= max_blockfile_size) {
+        max_blockfile_size = nAddSize + 1;
+    }
 
     while (m_blockfile_info[nFile].nSize + nAddSize >= max_blockfile_size) {
         // when the undo file is keeping up with the block file, we want to
@@ -1028,7 +1091,7 @@ void BlockManager::UpdateBlockInfo(const CBlock &block, unsigned int nHeight,
     }
 
     // Update the file information with the current block.
-    const unsigned int added_size = ::GetSerializeSize(block);
+    const uint64_t added_size = ::GetSerializeSize(block);
     const int nFile = pos.nFile;
     if (static_cast<int>(m_blockfile_info.size()) <= nFile) {
         m_blockfile_info.resize(nFile + 1);
@@ -1040,7 +1103,7 @@ void BlockManager::UpdateBlockInfo(const CBlock &block, unsigned int nHeight,
 }
 
 bool BlockManager::FindUndoPos(BlockValidationState &state, int nFile,
-                               FlatFilePos &pos, unsigned int nAddSize) {
+                               FlatFilePos &pos, uint64_t nAddSize) {
     pos.nFile = nFile;
 
     LOCK(cs_LastBlockFile);
@@ -1112,8 +1175,7 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
             undo_stream << blockundo;
         }
         const auto &payload = prepared ? prepared->payload : undo_stream;
-        const unsigned int blockundo_size{
-            static_cast<unsigned int>(payload.size())};
+        const uint64_t blockundo_size{payload.size()};
         if (!FindUndoPos(state, block.nFile, pos,
                          blockundo_size + UNDO_DATA_DISK_OVERHEAD)) {
             LogErrorEvent(BCLog::ALL, "undo_position_failed",
@@ -1175,10 +1237,10 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
                 m_cached_undo_pos = pos.nPos;
             }
 
-            uint8_t header[8];
+            uint8_t header[BLOCK_SERIALIZATION_HEADER_SIZE];
             const auto &magic = GetParams().DiskMagic();
             std::memcpy(header, magic.data(), 4);
-            WriteLE32(header + 4, blockundo_size);
+            WriteLE64(header + 4, blockundo_size);
 
             const bool write_ok =
                 (std::fwrite(header, 1, sizeof(header), m_cached_undo_fp) ==
@@ -1278,13 +1340,14 @@ bool BlockManager::ReadBlock(CBlock &block, const CBlockIndex &index) const {
 bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
                                 const FlatFilePos &pos) const {
     FlatFilePos hpos = pos;
-    // If nPos is less than 8 the pos is null and we don't have the block data
-    // Return early to prevent undefined behavior of unsigned int underflow
-    if (hpos.nPos < 8) {
+    // A position inside the record header is null: there is no block data.
+    // Return early to prevent unsigned underflow.
+    if (hpos.nPos < BLOCK_SERIALIZATION_HEADER_SIZE) {
         LogError("%s: OpenBlockFile failed for %s\n", __func__, pos.ToString());
         return false;
     }
-    hpos.nPos -= 8; // Seek back 8 bytes for meta header
+    // Seek back to the record header.
+    hpos.nPos -= BLOCK_SERIALIZATION_HEADER_SIZE;
 
 #ifndef WIN32
     if (auto fd_holder = GetCachedBlockReadFd(hpos.nFile)) {
@@ -1292,7 +1355,7 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
         constexpr size_t INITIAL_READ = 64 * 1024;
         uint8_t stack_buf[INITIAL_READ];
         size_t got = 0;
-        while (got < 8) {
+        while (got < BLOCK_SERIALIZATION_HEADER_SIZE) {
             const ssize_t n = ::pread(fd, stack_buf + got, INITIAL_READ - got,
                                       static_cast<off_t>(hpos.nPos) + got);
             if (n < 0) {
@@ -1311,7 +1374,7 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
 
         CMessageHeader::MessageMagic blk_start;
         std::memcpy(blk_start.data(), stack_buf, 4);
-        const unsigned int blk_size = ReadLE32(stack_buf + 4);
+        const uint64_t blk_size = ReadLE64(stack_buf + 4);
 
         if (blk_start != GetParams().DiskMagic()) {
             LogError("%s: Block magic mismatch for %s: %s versus expected %s\n",
@@ -1320,26 +1383,30 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
             return false;
         }
 
-        const uint64_t max_blk_size =
-            lotus::v2::GetBlockPayloadLimit(GetConfig());
-        if (blk_size > max_blk_size) {
-            LogError("%s: Block data is larger than maximum deserialization "
-                     "size for %s: %s versus %s\n",
-                     __func__, pos.ToString(), blk_size, max_blk_size);
+        // The record must fit in its file. This bounds the allocation below
+        // by what is on disk, not by any block-size setting.
+        struct stat file_stat;
+        if (::fstat(fd, &file_stat) != 0 || file_stat.st_size < 0 ||
+            pos.nPos > uint64_t(file_stat.st_size) ||
+            blk_size > uint64_t(file_stat.st_size) - pos.nPos) {
+            LogError("%s: Block data of %s bytes does not fit in its file "
+                     "for %s\n",
+                     __func__, blk_size, pos.ToString());
             return false;
         }
 
         block.resize(blk_size);
-        const size_t avail_body = got - 8;
+        const size_t avail_body = got - BLOCK_SERIALIZATION_HEADER_SIZE;
         const size_t copy_now = std::min<size_t>(avail_body, blk_size);
         if (copy_now > 0) {
-            std::memcpy(block.data(), stack_buf + 8, copy_now);
+            std::memcpy(block.data(),
+                        stack_buf + BLOCK_SERIALIZATION_HEADER_SIZE, copy_now);
         }
         size_t body_read = copy_now;
         while (body_read < blk_size) {
             const ssize_t n = ::pread(
                 fd, block.data() + body_read, blk_size - body_read,
-                static_cast<off_t>(hpos.nPos) + 8 + static_cast<off_t>(body_read));
+                static_cast<off_t>(pos.nPos) + static_cast<off_t>(body_read));
             if (n < 0) {
                 if (errno == EINTR) continue;
                 LogError("%s: Read from block file failed for %s\n", __func__,
@@ -1375,9 +1442,9 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
 
     try {
         CMessageHeader::MessageMagic blk_start;
-        unsigned int blk_size;
+        uint64_t blk_size;
 
-        std::array<uint8_t, 8> metadata;
+        std::array<uint8_t, BLOCK_SERIALIZATION_HEADER_SIZE> metadata;
         filein.read(MakeWritableByteSpan(metadata));
         SpanReader{metadata} >> blk_start >> blk_size;
 
@@ -1388,12 +1455,15 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
             return false;
         }
 
-        const uint64_t max_blk_size =
-            lotus::v2::GetBlockPayloadLimit(GetConfig());
-        if (blk_size > max_blk_size) {
-            LogError("%s: Block data is larger than maximum deserialization "
-                     "size for %s: %s versus %s\n",
-                     __func__, pos.ToString(), blk_size, max_blk_size);
+        // The record must fit in its file. This bounds the allocation below
+        // by what is on disk, not by any block-size setting.
+        std::error_code ec;
+        const uint64_t file_size{
+            fs::file_size(GetBlockPosFilename(pos), ec)};
+        if (ec || pos.nPos > file_size || blk_size > file_size - pos.nPos) {
+            LogError("%s: Block data of %s bytes does not fit in its file "
+                     "for %s\n",
+                     __func__, blk_size, pos.ToString());
             return false;
         }
 
@@ -1457,8 +1527,7 @@ bool BlockManager::ReadTxUndoFromDisk(CTxUndo &tx_undo,
 }
 
 FlatFilePos BlockManager::WriteBlock(const CBlock &block, int nHeight) {
-    const unsigned int block_size{
-        static_cast<unsigned int>(GetSerializeSize(block))};
+    const uint64_t block_size{GetSerializeSize(block)};
     FlatFilePos pos{
         FindNextBlockPos(block_size + BLOCK_SERIALIZATION_HEADER_SIZE, nHeight,
                          block.GetBlockTime())};
@@ -1508,6 +1577,13 @@ void ImportBlocks(ChainstateManager &chainman,
 
         // -reindex
         if (!chainman.m_blockman.m_blockfiles_indexed) {
+            if (chainman.m_blockman.HasOldBlockRecords()) {
+                chainman.GetNotifications().fatalError(
+                    "The block files use the old 8-byte record header, which "
+                    "this version does not read. Remove the blocks directory "
+                    "and sync again.");
+                return;
+            }
             int nFile = 0;
             // Map of disk positions for blocks with unknown parent (only used
             // for reindex);  parent hash -> child disk position, multiple

@@ -18,7 +18,6 @@
 #include <crypto/sha256.h>
 #include <feerate.h>
 #include <logging.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/blockstorage.h>
 #include <node/coin.h>
 #include <node/context.h>
@@ -77,7 +76,7 @@ private:
  */
 template <typename T>
 bool ReadCached(hosts::FlatFileReadCache &cache, hosts::FlatFileKind kind,
-                uint32_t file_num, uint32_t pos, T &obj) {
+                uint32_t file_num, uint64_t pos, T &obj) {
     std::shared_ptr<const hosts::CachedFlatFile> file =
         cache.Acquire(kind, file_num);
     if (!file) {
@@ -368,8 +367,8 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         BlockTx btx;
         btx.tx = std::make_shared<const Tx>(
             ConvertTx(!has_undo, tx, spent_coins));
-        btx.data_pos = uint32_t(data_pos);
-        btx.undo_pos = uint32_t(has_undo ? undo_pos : 0);
+        btx.data_pos = data_pos;
+        btx.undo_pos = has_undo ? undo_pos : 0;
         out.txs.push_back(std::move(btx));
 
         data_pos += ::GetSerializeSize(tx);
@@ -540,8 +539,8 @@ Block AbcHost::LoadBlock(const BlockInfo &info) const {
     return ConvertBlock(block, *undo, *pindex);
 }
 
-Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
-                   uint32_t undo_pos) const {
+Tx AbcHost::LoadTx(uint32_t file_num, uint64_t data_pos,
+                   uint64_t undo_pos) const {
     CMutableTransaction tx;
     CTxUndo txundo{};
     const bool is_coinbase = undo_pos == 0;
@@ -562,7 +561,7 @@ Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
     return ConvertTx(is_coinbase, CTransaction(std::move(tx)), txundo.vprevout);
 }
 
-Bytes AbcHost::LoadRawTx(uint32_t file_num, uint32_t data_pos) const {
+Bytes AbcHost::LoadRawTx(uint32_t file_num, uint64_t data_pos) const {
     CMutableTransaction tx;
     if (!ReadCached(*m_file_cache, hosts::FlatFileKind::BLOCK, file_num,
                     data_pos, tx) &&
@@ -709,7 +708,7 @@ BroadcastResult AbcHost::Broadcast(std::span<const uint8_t> raw,
         TransactionError error = node::BroadcastTransaction(
             m_node, tx_ref, err_str, max_fee_sats * Amount::satoshi(),
             /*relay=*/true, /*wait_callback=*/false,
-            /*rpc_fee_hysteresis=*/false, /*use_rpc_admission_queue=*/false,
+            /*use_rpc_admission_queue=*/false,
             DEFAULT_MAX_INDEXED_FEE_MULTIPLE);
         if (error != TransactionError::OK) {
             bilingual_str tx_error_msg = TransactionErrorString(error);
@@ -754,38 +753,15 @@ int64_t AbcHost::EstimateFeeRateSatsPerKb() const {
     if (!m_node.mempool) {
         return -1;
     }
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const lotus::v2::FeeRateInfo fee_info =
-        lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(now_ms);
-    const int64_t hysteresis_rate =
-        fee_info.rpc_admission_feerate_per_kcu >
-                fee_info.consensus_floor_per_kcu
-            ? static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.recommended_sdk_feerate_per_kcu, INT64_MAX))
-            : static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.rpc_admission_feerate_per_kcu, INT64_MAX));
-    const Amount fee_rate_sats_per_k =
-        m_node.mempool->estimateFee().GetFeePerK();
-    return std::max<int64_t>(fee_rate_sats_per_k / Amount::satoshi(),
-                             hysteresis_rate);
+    return m_node.mempool->estimateFee().GetFeePerK() / Amount::satoshi();
 }
 
 int64_t AbcHost::MinRelayFeeRateSatsPerKb() const {
     if (!m_node.mempool) {
         return -1;
     }
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const uint64_t rpc_rate_per_kcu =
-        lotus::v2::GetGlobalFeeHysteresisController().GetRpcAdmissionRatePerKCu(
-            now_ms);
-    const int64_t base_relay =
-        m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
-        Amount::satoshi();
-    return std::max<int64_t>(
-        base_relay,
-        static_cast<int64_t>(std::min<uint64_t>(rpc_rate_per_kcu, INT64_MAX)));
+    return m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
+           Amount::satoshi();
 }
 
 std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
@@ -799,11 +775,29 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
         if (!rate) {
             return std::nullopt;
         }
-        return IndexedFeeRate{rate->atoms_per_kcu, uint64_t(rate->height)};
+        return IndexedFeeRate{
+            rate->atoms_per_kcu, uint64_t(rate->height),
+            rate->dust_limit_atoms,
+            lotus::v2::MonetaryInteger(rate->rent.per_block).str()};
     } catch (const std::runtime_error &) {
         // The tip cannot be priced: report no rate.
         return std::nullopt;
     }
+}
+
+std::optional<NextBlockSizeLimit> AbcHost::GetNextBlockSizeLimit() const {
+    if (!m_node.chainman) {
+        return std::nullopt;
+    }
+    LOCK(cs_main);
+    const CBlockIndex *tip{m_node.chainman->ActiveTip()};
+    if (!tip) {
+        return std::nullopt;
+    }
+    const lotus::v2::BlockSizeLimitInfo info{
+        m_node.chainman->m_blockman.NextBlockSizeLimit(tip)};
+    return NextBlockSizeLimit{info.limit, info.median, info.window_blocks,
+                              uint64_t(tip->nHeight)};
 }
 
 std::optional<bool>

@@ -6,6 +6,7 @@
 #define BITCOIN_NET_V2_PROTOCOL_HANDLER_H
 
 #include <blockencodings.h>
+#include <flatfile.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/fast_sync.h>
 #include <net.h>
@@ -125,6 +126,17 @@ struct ShortTxResponse {
     }
 };
 
+/**
+ * The shorttx messages that carry `txs`, in order: each holds at most
+ * ShortTxResponse::MAX_TXS transactions and serializes to at most
+ * MAX_PROTOCOL_MESSAGE_LENGTH bytes, the most a peer accepts. Every sender
+ * of shorttx uses this. A transaction that does not fit a message by itself
+ * is left out.
+ */
+std::vector<ShortTxResponse> SplitShortTxReply(uint8_t scope,
+                                               const uint256 &context_id,
+                                               std::vector<CTransactionRef> txs);
+
 /** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
  * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
  */
@@ -214,9 +226,10 @@ public:
     RelayEpochKey(const uint256 &context_id) const = 0;
     /** Short ids are truncated to this mask (all ones except in tests) */
     virtual uint64_t RelayShortIdMask() const = 0;
-    /** The mempool transactions with these short ids in this epoch */
+    /** The mempool transactions with these short ids in this epoch, which
+     * peer_id asked for and is about to be sent */
     virtual std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const = 0;
     /** Whether we have a transaction with this short id in this epoch */
     virtual bool HaveRelayShortId(const uint256 &context_id,
@@ -373,6 +386,11 @@ public:
 
     /** Requested historical bodies must be accepted by ABC before undo replay. */
     bool IsFastSyncBlockRequested(const BlockHash &hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A peer answered notfound for this block's undo: it cannot send it
+     * in one message. If it is the undo in flight from that peer, ask the
+     * next peer at once, with no penalty. */
+    void BlockUndoNotFound(CNode &pfrom, const BlockHash &hash)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void BlockDataReceived(const BlockHash &hash)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -532,6 +550,19 @@ public:
     bool CheckPeerShardRateLimit(NodeId peer_id,
                                  std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * Answers to getutxoroots and getblockundo that were already built.
+     * Building one reads the whole coin set of its block, and the answer
+     * depends on nothing but the block, so it is built once and kept: the
+     * newest MAX_SERVED_REPLIES, within MAX_SERVED_REPLY_BYTES in total.
+     * SendServedReply sends a kept answer and says whether there was one.
+     */
+    bool SendServedReply(CNode &pfrom, const char *msg_type,
+                         const BlockHash &block)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void KeepServedReply(const char *msg_type, const BlockHash &block,
+                         const std::vector<uint8_t> &payload)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool CheckPeerRelayRateLimit(NodeId peer_id,
                                  std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -579,7 +610,14 @@ private:
         uint64_t blocks_peeled{0};
         uint64_t max_peel_blocks{DEFAULT_MAX_PEEL_BLOCKS};
         BlockHash undo_in_flight_hash{};
+        //! The size undo_in_flight_hash's header commits to
+        uint64_t undo_in_flight_size{0};
+        std::optional<uint64_t> undo_in_flight_spent;
         NodeId undo_in_flight_peer{-1};
+        //! Peers that answered notfound for the undo of undo_missed_hash:
+        //! not asked for it again, and not at fault.
+        BlockHash undo_missed_hash{};
+        std::set<NodeId> undo_missed_peers;
         std::optional<lotus::v2::BlockUndoMessage> pending_undo_for_block{};
         NodeId pending_undo_peer{-1};
         bool need_peel_block{false};
@@ -595,9 +633,30 @@ private:
     void HandleSwarmPeerFailureLocked(NodeId peer_id,
                                       std::optional<ShardKey> failed_shard)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    bool RequestNextReversePeelBlockLocked(int target_height,
-                                           const BlockHash &target_hash)
+    /** target_size: the size target_hash's header commits to, which bounds
+     * the undo and block replies (0 if unknown); spent_coins: the coins its
+     * inputs spend, when its body is at hand, which bounds the undo more
+     * tightly. */
+    bool RequestNextReversePeelBlockLocked(
+        int target_height, const BlockHash &target_hash, uint64_t target_size,
+        std::optional<uint64_t> spent_coins) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Note, for a peer this node asks about the block, the size its header
+     * commits to (and the coins it spends, if known): they bound the replies
+     * (SolicitedReplies). */
+    void NoteBlockSizeLocked(NodeId peer_id, const BlockHash &hash,
+                             uint64_t size,
+                             std::optional<uint64_t> spent_coins = std::nullopt)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Where a block's body is stored, if it is (null otherwise). */
+    static FlatFilePos StoredBlockPos(const CBlockIndex *pindex)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** The earlier coins the inputs of the block stored at pos spend,
+     * exactly the count its undo carries, or nothing if it cannot be read
+     * (or is not that block). Reads and deserializes the block, so never
+     * under cs_main. */
+    std::optional<uint64_t> SpentCoinsAt(const FlatFilePos &pos,
+                                         const BlockHash &hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
 
     ChainstateManager &m_chainman;
     CTxMemPool &m_mempool;
@@ -683,6 +742,15 @@ private:
     std::unordered_set<NodeId> m_sealed_header_gaps GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
         m_peer_shard_windows GUARDED_BY(m_mutex);
+    static constexpr size_t MAX_SERVED_REPLIES = 8;
+    static constexpr size_t MAX_SERVED_REPLY_BYTES = 4 * 1024 * 1024;
+    struct ServedReply {
+        const char *msg_type;
+        BlockHash block;
+        std::shared_ptr<const std::vector<uint8_t>> payload;
+    };
+    //! Newest first.
+    std::deque<ServedReply> m_served_replies GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
         m_peer_relay_windows GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, BlockHash>

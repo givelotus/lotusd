@@ -49,6 +49,7 @@
 #include <validationinterface.h>
 #include <warnings.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -188,7 +189,7 @@ UniValue blockToJSON(BlockManager &blockman, const CBlock &block,
                      TxVerbosity verbosity) {
     UniValue result = blockheaderToJSON(tip, blockindex);
 
-    result.pushKV("size", (int)::GetSerializeSize(block));
+    result.pushKV("size", uint64_t{::GetSerializeSize(block)});
     UniValue txs(UniValue::VARR);
     switch (verbosity) {
         case TxVerbosity::SHOW_TXID:
@@ -1013,9 +1014,6 @@ static RPCHelpMan gettxoutsetinfo() {
                    "Coinbase subsidy amount of this block"},
                   {RPCResult::Type::STR_AMOUNT, "new_outputs_ex_coinbase",
                    "Total amount of new outputs created by this block"},
-                  {RPCResult::Type::STR_AMOUNT, "cleaning_bounty",
-                   "Native daemon cleaning bounty, additional to subsidy and "
-                   "fees"},
                   {RPCResult::Type::STR_AMOUNT, "unspendable",
                    "Total amount of unspendable outputs created in this block"},
                   {RPCResult::Type::OBJ,
@@ -1030,8 +1028,6 @@ static RPCHelpMan gettxoutsetinfo() {
                        {RPCResult::Type::STR_AMOUNT, "scripts",
                         "Amounts sent to scripts that are unspendable (for "
                         "example OP_RETURN outputs)"},
-                       {RPCResult::Type::STR_AMOUNT, "expired",
-                        "Native existing outputs burned by the expiry sweep"},
                        {RPCResult::Type::STR_AMOUNT, "unclaimed_rewards",
                         "Fee rewards that miners did not claim in their "
                         "coinbase transaction"},
@@ -1170,9 +1166,6 @@ static RPCHelpMan gettxoutsetinfo() {
                         "new_outputs_ex_coinbase",
                         stats.total_new_outputs_ex_coinbase_amount -
                             prev_stats.total_new_outputs_ex_coinbase_amount);
-                    block_info.pushKV("cleaning_bounty",
-                                      stats.total_cleaning_bounty -
-                                          prev_stats.total_cleaning_bounty);
                     block_info.pushKV("unspendable",
                                       stats.total_unspendable_amount -
                                           prev_stats.total_unspendable_amount);
@@ -1188,9 +1181,6 @@ static RPCHelpMan gettxoutsetinfo() {
                     unspendables.pushKV(
                         "scripts", stats.total_unspendables_scripts -
                                        prev_stats.total_unspendables_scripts);
-                    unspendables.pushKV(
-                        "expired", stats.total_unspendables_expired -
-                                       prev_stats.total_unspendables_expired);
                     unspendables.pushKV(
                         "unclaimed_rewards",
                         stats.total_unspendables_unclaimed_rewards -
@@ -1247,8 +1237,8 @@ RPCHelpMan gettxout() {
                           "The type, eg pubkeyhash"},
                          {RPCResult::Type::ARR,
                           "addresses",
-                          "array of eCash addresses",
-                          {{RPCResult::Type::STR, "address", "eCash address"}}},
+                          "array of Lotus addresses",
+                          {{RPCResult::Type::STR, "address", "Lotus address"}}},
                      }},
                     {RPCResult::Type::STR_HEX, "stateRoot", /*optional=*/true,
                      "V2 HAS_STATE output state root (only if present)"},
@@ -1450,6 +1440,18 @@ RPCHelpMan getblockchaininfo() {
                  "The block time expressed in " + UNIX_EPOCH_TIME},
                 {RPCResult::Type::NUM_TIME, "mediantime",
                  "The median block time expressed in " + UNIX_EPOCH_TIME},
+                {RPCResult::Type::NUM, "block_size_limit",
+                 "The largest size, in bytes, the next block may declare. "
+                 "Every node enforces it: it is 4 times block_size_median, "
+                 "and never below 32000000"},
+                {RPCResult::Type::NUM, "block_size_median",
+                 "The median, in bytes, of the 5040 sizes the limit is "
+                 "computed from: those of the last 5040 blocks, with 0 for "
+                 "each one a chain younger than 5040 blocks lacks (the "
+                 "lower of the two middle sizes)"},
+                {RPCResult::Type::NUM, "block_size_window",
+                 "How many of those 5040 sizes are sizes of blocks: 5040, "
+                 "or the chain's length while it is shorter"},
                 {RPCResult::Type::NUM, "verificationprogress",
                  "estimate of verification progress [0..1]"},
                 {RPCResult::Type::BOOL, "initialblockdownload",
@@ -1509,6 +1511,10 @@ RPCHelpMan getblockchaininfo() {
             obj.pushKV("difficulty", snap.difficulty);
             obj.pushKV("time", snap.time);
             obj.pushKV("mediantime", snap.mediantime);
+            obj.pushKV("block_size_limit", snap.next_block_size_limit.limit);
+            obj.pushKV("block_size_median", snap.next_block_size_limit.median);
+            obj.pushKV("block_size_window",
+                       snap.next_block_size_limit.window_blocks);
             obj.pushKV("verificationprogress", snap.verification_progress);
             obj.pushKV("initialblockdownload", snap.initial_block_download);
             obj.pushKV("chainwork", snap.chainwork.GetHex());
@@ -2322,7 +2328,8 @@ static RPCHelpMan getblockstats() {
                 SetHasKeys(stats, "total_size", "avgtxsize", "mintxsize",
                            "maxtxsize");
 
-            const int64_t blockMaxSize = config.GetMaxBlockSize();
+            // Larger than any transaction: no minimum seen yet.
+            const int64_t blockMaxSize = std::numeric_limits<int64_t>::max();
             Amount maxfee = Amount::zero();
             Amount maxfeerate = Amount::zero();
             Amount minfee = MAX_MONEY;
@@ -2330,6 +2337,7 @@ static RPCHelpMan getblockstats() {
             Amount total_out = Amount::zero();
             Amount totalfee = Amount::zero();
             int64_t inputs = 0;
+            int64_t spent_coins = 0;
             int64_t maxtxsize = 0;
             int64_t mintxsize = blockMaxSize;
             int64_t outputs = 0;
@@ -2357,6 +2365,10 @@ static RPCHelpMan getblockstats() {
 
                 // Don't count coinbase's fake input
                 inputs += tx->vin.size();
+                // Nor a token mint input, which spends no coin.
+                spent_coins += std::count_if(
+                    tx->vin.begin(), tx->vin.end(),
+                    [](const CTxIn &in) { return in.nFlags != 3; });
                 // Don't count coinbase reward
                 total_out += tx_total_out;
 
@@ -2374,8 +2386,14 @@ static RPCHelpMan getblockstats() {
                 if (loop_inputs) {
                     Amount tx_total_in = Amount::zero();
                     const auto &txundo = blockUndo.vtxundo.at(i - 1);
-                    for (const Coin &coin : txundo.vprevout) {
-                        const CTxOut &prevoutput = coin.GetTxOut();
+                    for (size_t j = 0; j < txundo.vprevout.size(); ++j) {
+                        // A token mint input spends no coin; its undo record
+                        // is a placeholder that leaves the UTXO set as is.
+                        if (tx->vin[j].nFlags == 3) {
+                            continue;
+                        }
+                        const CTxOut &prevoutput =
+                            txundo.vprevout[j].GetTxOut();
 
                         tx_total_in += prevoutput.nValue;
                         utxo_size_inc -=
@@ -2454,7 +2472,7 @@ static RPCHelpMan getblockstats() {
             ret_all.pushKV("total_size", total_size);
             ret_all.pushKV("totalfee", totalfee);
             ret_all.pushKV("txs", (int64_t)block.vtx.size());
-            ret_all.pushKV("utxo_increase", outputs - inputs);
+            ret_all.pushKV("utxo_increase", outputs - spent_coins);
             ret_all.pushKV("utxo_size_inc", utxo_size_inc);
 
             if (do_all) {
@@ -3639,6 +3657,9 @@ static RPCHelpMan peelfastsyncblock() {
             }
 
             const BlockHash block_hash(ParseHashV(request.params[0], "blockhash"));
+            // The most coins the block's inputs can spend; the peel checks
+            // the exact count.
+            uint64_t max_spent{0};
             {
                 LOCK(cs_main);
                 const CBlockIndex *pindex =
@@ -3656,6 +3677,7 @@ static RPCHelpMan peelfastsyncblock() {
                                   pindex->nHeight,
                                   active_chainstate.GetEarliestVerifiedHeight()));
                 }
+                max_spent = pindex->nSize / MIN_SPENDING_INPUT_BYTES;
             }
 
             if (!IsHex(request.params[1].get_str())) {
@@ -3667,7 +3689,7 @@ static RPCHelpMan peelfastsyncblock() {
             lotus::v2::BlockUndoMessage undo_msg{};
             std::string err;
             if (!lotus::v2::DecodeBlockUndoMessage(
-                    undo_bytes, undo_msg, err,
+                    undo_bytes, max_spent, undo_msg, err,
                     lotus::v2::MonetaryRecordBytes(
                         lotus::v2::GetDefaultV2MonetaryProfile()))) {
                 throw JSONRPCError(

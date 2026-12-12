@@ -68,6 +68,9 @@ PrepareBlock(const Config &config, const NodeContext &node,
     block->nHeaderVersion = 2;
     block->nHeight = uint64_t(pindexPrev->nHeight + 1);
     block->SetBlockTime(pindexPrev->GetMedianTimePast() + 1);
+    // Testnet's required target depends on the block's own time.
+    block->nBits =
+        GetNextWorkRequired(pindexPrev, block.get(), config.GetChainParams());
     block->hashMerkleRoot = BlockMerkleRoot(*block);
     block->hashStateRoot = ComputeV2BlockStateRoot(
         *block, block->hashPrevBlock, block->nHeight,
@@ -85,15 +88,15 @@ std::shared_ptr<CBlock> PrepareBlock(const Config &config,
     return PrepareBlock(config, node, coinbase_scriptPubKey, assembler_options);
 }
 
-static std::vector<uint8_t>
-getExcessiveBlockSizeSig(uint64_t nExcessiveBlockSize) {
-    std::string cbmsg = "/EB" + getSubVersionEB(nExcessiveBlockSize) + "/";
-    std::vector<uint8_t> vec(cbmsg.begin(), cbmsg.end());
-    return vec;
+//! Bytes that follow the height in a test coinbase script. They mean
+//! nothing; they are kept so the blocks the tests build do not change.
+static std::vector<uint8_t> CoinbaseScriptFiller() {
+    const std::string filler{"/EB32.0/"};
+    return {filler.begin(), filler.end()};
 }
 
-void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev,
-                                 uint64_t nExcessiveBlockSize) {
+void createCoinbaseAndMerkleRoot(CBlock *pblock,
+                                 const CBlockIndex *pindexPrev) {
     static uint256 hashPrevBlock;
     if (hashPrevBlock != pblock->hashPrevBlock) {
         hashPrevBlock = pblock->hashPrevBlock;
@@ -105,9 +108,7 @@ void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev,
     CMutableTransaction shell = node::CreateCoinbaseShell(
         tx_coinbase.nVersion, pindexPrev->GetBlockHash(), nHeight);
     node::SetCoinbaseScript(shell,
-                            CScript{} << nHeight
-                                      << getExcessiveBlockSizeSig(
-                                             nExcessiveBlockSize));
+                            CScript{} << nHeight << CoinbaseScriptFiller());
     tx_coinbase.vin = shell.vin;
     node::PadCoinbaseToMinSize(tx_coinbase);
 

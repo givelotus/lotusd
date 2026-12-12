@@ -5,7 +5,7 @@ Usage: check_reference.py NATIVE_TEST_EXE PATH_TO_lotus-v2-reference
 The reference source is supplied explicitly; no source is copied into this tree.
 
 Covers tail formula version 2 (the moving reference for work): the carried
-average, the tail, the 100-byte MonetaryState record and one issuance step of a
+average, the tail, the MonetaryState record and one issuance step of a
 coinbase-only block, and StateRoot over that record. Every row is computed by the reference model and by the
 native test executable's --moving-vectors mode, and must agree exactly.
 
@@ -26,10 +26,10 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
-from lotus_v2_reference.block import empty_utxo_root, state_root  # noqa: E402
+from lotus_v2_reference.block import empty_utxo_root, state_root, tagged  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
     FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, moving_tail, next_reference,
-    indexed_fee_rate, relay_fee, subsidy_index)
+    indexed_dust_limit, indexed_fee_rate, indexed_rent_per_block, relay_fee, subsidy_index)
 
 U256 = (1 << 256) - 1
 XPI = 10**6
@@ -51,6 +51,46 @@ def attempt(fn):
         return str(fn())
     except (ValueError, OverflowError):
         return "ERR"
+
+
+# ---- ADAPTATION: the node's record carries chain work, the reference's not --
+# The node's moving-reference record is 132 bytes: the 100 bytes the reference
+# model writes, then chain_work:u256, the work of the chain up to and
+# including the block (the parent's chain work plus the block's work). The
+# state root above height zero is taken over that record followed by the
+# history root (164 bytes, a 238-byte preimage); at height zero it is taken
+# without chain_work, as the reference does. No fee, rent, dust or issuance
+# rule reads chain_work.
+#
+# The reference model has no such field yet. Until it does, this script fills
+# the gap in the open, and every row is still compared in full:
+#   - a record handed to the node is the reference's with chain work zero;
+#   - a record the node returns must be the reference's 100 bytes followed
+#     by the chain work the rule above gives, which is computed here;
+#   - a state root above height zero is computed here over the node's
+#     preimage with the reference's hash function.
+# Remove these three helpers, and use the reference's own to_bytes() and
+# state_root(), once the reference's MonetaryState has chain_work.
+def node_parent_record(state):
+    """The reference state as the node's record, on a chain with no work yet."""
+    return state.to_bytes().hex() + bytes(32).hex()
+
+
+def node_child_record(reference_hex, chain_work):
+    """What the node must return for a state the reference computed."""
+    if chain_work > U256:
+        raise ValueError("chain work width")
+    return reference_hex + chain_work.to_bytes(32, "little").hex()
+
+
+def node_state_root(chain, height, utxo, state, history):
+    if height == 0:
+        return state_root(chain, height, utxo, state, history)
+    if len(history) != 32:
+        raise ValueError("header history root")
+    record = bytes.fromhex(node_parent_record(state)) + history
+    return tagged("Lotus/v2/state", bytes([0]) + chain + height.to_bytes(8, "little") + utxo +
+                  bytes([len(record)]) + record)
 
 
 rows, expected = [], []
@@ -79,7 +119,7 @@ def add_next(acc, work, k=K_REF):
 
 def add_record(reserve, tail, work, acc, ema):
     add(("enc", reserve, tail, work, acc, ema),
-        attempt(lambda: MonetaryState(reserve, tail, work, ema, acc).to_bytes().hex()))
+        attempt(lambda: node_parent_record(MonetaryState(reserve, tail, work, ema, acc))))
 
 
 def step(p, state, work):
@@ -97,7 +137,8 @@ def step(p, state, work):
 def add_step(p, state, work):
     def run():
         result = step(p, state, work)
-        return f"{result.state.to_bytes().hex()} {result.bootstrap_issued} {result.subsidy}"
+        return (f"{node_child_record(result.state.to_bytes().hex(), work)} "
+                f"{result.bootstrap_issued} {result.subsidy}")
     add(("adv", p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, state.bootstrap_reserve,
          state.tail_subsidy, state.prev_work, state.ref_work_acc, state.ema_block_cost, work),
         attempt(run))
@@ -125,7 +166,7 @@ for k in (1, 2, 19, 31, 32, 33, 0):
     add_tail(W_G * 3, (W_G << k) if k else W_G, k=k)
     add_next(W_G << k, W_G * 3, k=k)
 
-# The 100-byte record.
+# The record: the reference's 100 bytes, and the node's chain work after it.
 add_record(R_0, T_G, W_G, GENESIS_ACC, E_MIN)
 add_record((1 << 128) - 1, (1 << 64) - 1, U256, (1 << 288) - 1, (1 << 64) - 1)
 add_record(0, 0, 1, 1, 0)
@@ -133,11 +174,11 @@ add_record(1, 1, 0, 1, 1)          # zero work
 add_record(1, 1, 1, 0, 1)          # zero reference
 add_record(1 << 64, 7, 1 << 255, 1 << 287, 9)
 
-# StateRoot over the 100-byte record (P02), at genesis and at random.
+# StateRoot over the record (P02), at genesis and at random.
 def add_root(chain, height, utxo, state, history=bytes(32)):
     add(("root", chain.hex(), height, utxo.hex(), history.hex(), state.bootstrap_reserve,
          state.tail_subsidy, state.prev_work, state.ref_work_acc, state.ema_block_cost),
-        attempt(lambda: state_root(chain, height, utxo, state, history).hex()))
+        attempt(lambda: node_state_root(chain, height, utxo, state, history).hex()))
 
 
 add_root(bytes(32), 0, empty_utxo_root(), MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC))
@@ -198,7 +239,7 @@ print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} ac
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
-assert shared["schema"] == "lotus/fee-vectors/3", shared["schema"]
+assert shared["schema"] == "lotus/fee-vectors/5", shared["schema"]
 vp = shared["profile"]
 VP = Profile(boot_shift=vp["boot_shift"], tx_knee_shift=vp["tx_knee_shift"], ema_shift=vp["ema_shift"],
              ema_min=int(vp["ema_min"]), linear_shift=vp["linear_shift"], quad_shift=vp["quad_shift"],
@@ -217,13 +258,16 @@ def args(p):
     return (p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, p.fee_index_tail)
 
 
-def quote_line(p, tip, anchor, reference, cost, tokens):
-    """The relay fee of one transaction: the rate at `tip` and the fee owed."""
+def quote_line(p, tip, cost, tokens, coins):
+    """The relay fee of one transaction: the rate at `tip` and the fee owed,
+    then the dust limit and the rent per block read from the same state."""
     def run():
-        rate = indexed_fee_rate(p, tip, anchor, reference)
-        return f"{rate} {relay_fee(p, cost, rate, tokens)}"
+        rate = indexed_fee_rate(p, tip)
+        dust = indexed_dust_limit(p, tip)
+        return (f"{rate} {relay_fee(p, cost, rate, tokens, coins, dust)} "
+                f"{dust} {indexed_rent_per_block(p, tip)}")
     want = attempt(run)
-    add(("quote", *args(p), tip.to_bytes().hex(), anchor, reference, cost, tokens), want)
+    add(("quote", *args(p), node_parent_record(tip), cost, tokens, coins), want)
     return want
 
 
@@ -233,7 +277,7 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
     flat = [field for tx in txs for field in (tx.native_inputs, tx.native_outputs,
                                               tx.serialized_bytes, tx.token_outputs,
                                               tx.explicit_native_burn)]
-    row = ("block", *args(p), parent.to_bytes().hex(), work, enforce, account, payout, cb_burn,
+    row = ("block", *args(p), node_parent_record(parent), work, enforce, account, payout, cb_burn,
            cb_bytes, prefix, len(txs), *flat)
     try:
         result = advance(p, parent, work=work, transactions=tuple(txs),
@@ -245,7 +289,8 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
         return None
     assert result.required_underclaim == 0, "an indexed profile requires no underclaim"
     add(row, " ".join(map(str, (
-        result.state.to_bytes().hex(), result.bootstrap_issued, result.subsidy, result.total_fees,
+        node_child_record(result.state.to_bytes().hex(), work), result.bootstrap_issued,
+        result.subsidy, result.total_fees,
         result.token_burn, result.burned_fees, result.required_underclaim,
         result.actual_underclaim, result.spendable_supply_delta))))
     return result
@@ -258,10 +303,10 @@ for vector in shared["vectors"]:
     assert cu_state.ema_block_cost == ema, vector["name"]
     # Relay policy: the committed vector, the reference function and the node agree.
     profile = PROFILES[vector["network"]]
-    quoted = quote_line(profile, cu_state, int(inputs["relay_index_anchor"]),
-                        int(inputs["relay_reference_subsidy"]),
-                        cost["transaction_cost_cu"], vector["token_outputs"])
-    assert quoted == f'{vector["rate_per_kcu"]} {vector["relay_fee_atoms"]}', vector["name"]
+    quoted = quote_line(profile, cu_state, cost["transaction_cost_cu"], vector["token_outputs"],
+                        vector["coins_spent"])
+    assert quoted.split()[:2] == [vector["rate_per_kcu"], vector["relay_fee_atoms"]], vector["name"]
+    assert quoted.split()[2:] == [inputs["dust_limit_atoms"], inputs["rent_per_block_q32"]], vector["name"]
     if profile != VP:  # the block rows below are on the mainnet constants
         continue
     # Consensus: the block holding the transaction alone. Its coinbase claims
@@ -355,11 +400,10 @@ for _ in range(1500):
     block_line(p, parent, rng.randrange(1, 1 << rng.choice((8, 51, 128))), enforce, account,
                payout, rng.randrange(0, 2) * rng.randrange(0, payout + 1),
                rng.randrange(60, 400), rng.randrange(1, 12), txs)
-    # A relay quote on each state, at an anchor of any width.
+    # A relay quote on each state.
     for tip in (parent, other):
-        quote_line(p, tip, rng.randrange(0, 1 << rng.choice((1, 17, 51, 100, 128, 130))),
-                   rng.randrange(0, 1 << rng.choice((1, 33, 44, 64))),
-                   rng.randrange(0, 1 << rng.choice((12, 18, 30, 36, 64))), rng.randrange(0, 4))
+        quote_line(p, tip, rng.randrange(0, 1 << rng.choice((12, 18, 30, 36, 64))),
+                   rng.randrange(0, 4), rng.randrange(0, 1 << rng.choice((0, 1, 3, 8, 16))))
 
 result = subprocess.run([sys.argv[1], "--fee-vectors"], input="\n".join(rows) + "\n",
                         text=True, capture_output=True, check=True)

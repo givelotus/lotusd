@@ -43,7 +43,6 @@
 #include <kernel/caches.h>
 #include <logging.h>
 #include <logging/values.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <mapport.h>
 #include <mempool_args.h>
 #include <net.h>
@@ -451,9 +450,6 @@ void Shutdown(NodeContext &node) {
     }
     node.kernel.reset();
     node.mempool.reset();
-    // Producers have stopped and pool teardown completed; drain the
-    // final local policy samples before joining its node-owned worker.
-    node.fee_policy.reset();
     node.chainman.reset();
     node.validation_signals.reset();
     node.scheduler.reset();
@@ -552,9 +548,7 @@ void SetupServerArgs(NodeContext &node) {
         "-forcecompactdb",
         "-maxaddrtosend",
         "-parkdeepreorg",
-        "-automaticunparking",
         "-replayprotectionactivationtime",
-        "-enableminerfund",
         "-chronikallowpause",
         "-chronikcors",
         // GUI args. These will be overwritten by SetupUIArgs for the GUI
@@ -600,6 +594,18 @@ void SetupServerArgs(NodeContext &node) {
                    "launch issuance rules (moving-reference tail, 100-byte "
                    "monetary state, subsidy-indexed fee floors) instead of the "
                    "development profile. The chain has its own genesis block.",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-regtestblocksizefloor=<n>",
+                   "Regtest only: the floor of the block size limit, in "
+                   "bytes, in place of 32000000. Every node of a test network "
+                   "must be given the same value.",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-regtestblocksizewindow=<n>",
+                   "Regtest only: how many previous blocks the block size "
+                   "limit takes its median over, in place of 5040. Every node "
+                   "of a test network must be given the same value.",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastprune",
@@ -701,11 +707,6 @@ void SetupServerArgs(NodeContext &node) {
         "Disable unsolicited shorttx frames in regtest tests (default: 0)",
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::DEBUG_TEST);
-    argsman.AddArg(
-        "-adaptiveblocksize",
-        "Scale max generated and excessive block size elastically with "
-        "EMA block size and mempool backlog up to 1 GB (default: 1)",
-        ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-snapsync",
         "Enable Tachyon SnapSync 256-shard UTXO fast sync and reverse block "
@@ -1394,7 +1395,10 @@ void SetupServerArgs(NodeContext &node) {
         "-maxconnections=<n>",
         strprintf("Maintain at most <n> connections to peers. The effective "
                   "limit depends on system limitations and might be lower than "
-                  "the specified value (default: %u)",
+                  "the specified value (default: %d with Snowstorm, of which "
+                  "%d are outbound; %u without)",
+                  node::SNOWSTORM_MAX_CONNECTIONS,
+                  node::SNOWSTORM_OUTBOUND_TARGET,
                   DEFAULT_MAX_PEER_CONNECTIONS),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-maxreceivebuffer=<n>",
@@ -1673,12 +1677,6 @@ void SetupServerArgs(NodeContext &node) {
             "testnet/regtest only; ", defaultChainParams->RequireStandard()),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::NODE_RELAY);
-    argsman.AddArg("-excessiveblocksize=<n>",
-                   strprintf("Do not accept blocks larger than this limit, in "
-                             "bytes (default: %d)",
-                             DEFAULT_MAX_BLOCK_SIZE),
-                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
-                   OptionsCategory::NODE_RELAY);
     const auto ticker = Currency::getTicker();
     argsman.AddArg(
         "-dustrelayfee=<amt>",
@@ -1738,8 +1736,10 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
 
     argsman.AddArg("-blockmaxsize=<n>",
-                   strprintf("Set maximum block size in bytes (default: %d)",
-                             DEFAULT_MAX_GENERATED_BLOCK_SIZE),
+                   "The largest block this node builds, in bytes "
+                   "(default: the block size limit, which is the most the "
+                   "network accepts for the next block; see "
+                   "getmininginfo). A larger value builds to the limit.",
                    ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
         "-blockmintxfee=<amt>",
@@ -1775,9 +1775,17 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
         "-poolfeepercent=<percent>",
-        "Operator commission from the built-in pool miner reward after required "
-        "payees: exact percent 0..100 with at most two decimals (default: 0). "
-        "Requires an explicit native -pooladdress, also used for fallback payouts",
+        strprintf("Fee the built-in pool takes from the miners' share of each "
+                  "coinbase, after the staking reward and the treasury: exact "
+                  "percent 0..100 with at most two decimals (default: %s). "
+                  "Paid to -poolfeeaddress",
+                  lotus::v2::node::DEFAULT_POOL_FEE_PERCENT),
+        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg(
+        "-poolfeeaddress=<addr>",
+        "Native Lotus address the built-in pool pays its fee to (default: the "
+        "network's fund address, which is also the treasury's default "
+        "destination; a treasury vote does not change it)",
         ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
         "-poolpplnswindow=<n>",
@@ -2094,28 +2102,35 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchetreasury",
-        strprintf("Enable the avalanche treasury feature (default: %u, "
-                  "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableStakingRewards,
-                  testnetChainParams->GetConsensus().enableStakingRewards,
-                  regtestChainParams->GetConsensus().enableStakingRewards),
+        strprintf("Pay a quarter of each coinbase to the treasury: the slate "
+                  "stakers voted, or the network's default slate (default: "
+                  "%u, testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus().enableTreasury,
+                  testnetChainParams->GetConsensus().enableTreasury,
+                  regtestChainParams->GetConsensus().enableTreasury),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchedefaulttreasury",
         strprintf("Enable the built-in default node-developer treasury payout "
                   "slate when no contender has been finalized (default: %u, "
                   "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableDefaultTreasury,
-                  testnetChainParams->GetConsensus().enableDefaultTreasury,
-                  regtestChainParams->GetConsensus().enableDefaultTreasury),
+                  !defaultChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !testnetChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !regtestChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty()),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalancheusedefaulttreasury",
         strprintf("Alias for -avalanchedefaulttreasury (default: %u, "
                   "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableDefaultTreasury,
-                  testnetChainParams->GetConsensus().enableDefaultTreasury,
-                  regtestChainParams->GetConsensus().enableDefaultTreasury),
+                  !defaultChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !testnetChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty(),
+                  !regtestChainParams->GetConsensus()
+                       .defaultTreasuryOutputs.empty()),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchetreasuryaddress=<addr[:weight]>",
@@ -2510,13 +2525,6 @@ void InitParameterInteraction(ArgsManager &args) {
             .Field(BCLog::LogField::ConfigEnabled, true);
         }
     }
-
-    // If avalanche is set, soft set all the feature flags accordingly.
-    if (args.IsArgSet("-avalanche")) {
-        const bool fAvalanche =
-            args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED);
-        args.SoftSetBoolArg("-automaticunparking", !fAvalanche);
-    }
 }
 
 /**
@@ -2680,23 +2688,34 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                               section.m_file, section.m_line, section.m_name);
     }
 
-    if (chainparams.GetChainType() == ChainType::MAIN) {
-        return InitError(Untranslated(
-            "Lotus mainnet has not launched. Its genesis block and consensus "
-            "parameters are not final, so this node does not start on "
-            "mainnet. Use -testnet for the public test network or -regtest "
-            "for local testing."));
+    // The one launch refusal: a network that still lacks a launch constant
+    // does not start, and says everything it lacks at once.
+    if (const auto &unset = chainparams.UnsetLaunchConstants();
+        !unset.empty()) {
+        return InitError(Untranslated(strprintf(
+            "Lotus %snet has not launched, so this node does not start on "
+            "it. Not yet set: %s. Use -testnet for the public test network "
+            "or -regtest for local testing.",
+            chainparams.GetChainTypeString(), Join(unset, "; "))));
     }
     if (args.GetBoolArg("-regtestlaunchissuance", false) &&
         chainparams.GetChainType() != ChainType::REGTEST) {
         return InitError(
             Untranslated("-regtestlaunchissuance applies to regtest only."));
     }
-
-    if (chainparams.IsPlaceholderGenesis()) {
-        warnings += Untranslated(
-            "This network uses a placeholder Lotus V2 genesis block. Its "
-            "chain will be discarded when Lotus V2 launches.\n");
+    for (const char *arg :
+         {"-regtestblocksizefloor", "-regtestblocksizewindow"}) {
+        if (!args.IsArgSet(arg)) {
+            continue;
+        }
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(Untranslated(
+                strprintf("%s applies to regtest only.", arg)));
+        }
+        if (args.GetIntArg(arg, 0) < 1) {
+            return InitError(
+                Untranslated(strprintf("%s must be at least 1.", arg)));
+        }
     }
 
     if (!warnings.empty()) {
@@ -2794,8 +2813,15 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
 
     // Make sure enough file descriptors are available
     int nBind = std::max(nUserBind, size_t(1));
-    nUserMaxConnections =
-        args.GetIntArg("-maxconnections", DEFAULT_MAX_PEER_CONNECTIONS);
+    // Snowstorm is on by default, and a Snowstorm node has its own default
+    // limit. An explicit -maxconnections wins.
+    const bool snowstorm_limits{
+        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        node::SnowstormCompiled()};
+    nUserMaxConnections = args.GetIntArg(
+        "-maxconnections",
+        snowstorm_limits ? node::SNOWSTORM_MAX_CONNECTIONS
+                         : int(DEFAULT_MAX_PEER_CONNECTIONS));
     nMaxConnections = std::max(nUserMaxConnections, 0);
 
     // -maxavalancheoutbound takes precedence over -maxconnections
@@ -2859,25 +2885,8 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     init::SetLoggingCategories(args);
     init::SetLoggingLevel(args);
 
-    // Configure excessive block size.
-    const int64_t nProposedExcessiveBlockSize =
-        args.GetIntArg("-excessiveblocksize", DEFAULT_MAX_BLOCK_SIZE);
-    if (nProposedExcessiveBlockSize <= 0 ||
-        !config.SetMaxBlockSize(nProposedExcessiveBlockSize)) {
-        return InitError(
-            _("Excessive block size must be > 1,000,000 bytes (1MB)"));
-    }
-
-    // Check blockmaxsize does not exceed maximum accepted block size.
-    const int64_t nProposedMaxGeneratedBlockSize =
-        args.GetIntArg("-blockmaxsize", DEFAULT_MAX_GENERATED_BLOCK_SIZE);
-    if (nProposedMaxGeneratedBlockSize <= 0) {
+    if (args.GetIntArg("-blockmaxsize", 1) <= 0) {
         return InitError(_("Max generated block size must be greater than 0"));
-    }
-    if (uint64_t(nProposedMaxGeneratedBlockSize) > config.GetMaxBlockSize()) {
-        return InitError(_("Max generated block size (blockmaxsize) cannot "
-                           "exceed the excessive block size "
-                           "(excessiveblocksize)"));
     }
 
     nConnectTimeout = args.GetIntArg("-timeout", DEFAULT_CONNECT_TIMEOUT);
@@ -2910,7 +2919,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
             return InitError(Untranslated(
                 "-coinbaseversion must be 1, 2 or 7."));
         }
-        if (v != 7 && !chainparams.GetConsensus().allowLegacyCoinbase) {
+        if (v != 7 && !chainparams.GetConsensus().allowLegacyTransactions) {
             return InitError(Untranslated(
                 "-coinbaseversion=1 and -coinbaseversion=2 are allowed only "
                 "on regtest."));
@@ -3571,15 +3580,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     const bool do_reindex_chainstate{
         args.GetBoolArg("-reindex-chainstate", false)};
 
-    node.fee_policy = std::make_unique<lotus::v2::FeePolicyWorker>(
-        lotus::v2::GetGlobalFeeHysteresisController());
-    node.fee_policy->Start();
-
     for (bool fLoaded = false; !fLoaded && !ShutdownRequested();) {
         node.mempool = std::make_unique<CTxMemPool>(config, mempool_opts);
-        node.mempool->fee_policy_worker = node.fee_policy.get();
-        node.fee_policy->RecordBacklog(
-            0, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
 
         node.chainman = std::make_unique<ChainstateManager>(
             node.kernel->interrupt, chainman_opts, blockman_opts);
@@ -3818,6 +3820,12 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         if (!chronik::Start(args, config, node, fReindexChronik)) {
             return false;
         }
+        // The indexer keeps block finality in memory and learns it from
+        // this signal; tell it what was final when the node stopped.
+        if (const CBlockIndex *finalized =
+                node.chainman->GetAvalancheFinalizedTip()) {
+            node.validation_signals->BlockFinalized(finalized);
+        }
     }
 #endif
 
@@ -3966,7 +3974,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             .Field(BCLog::LogField::Count, chainman.BlockIndex().size());
         chain_active_height = chainman.ActiveChain().Height();
         if (const CBlockIndex *tip{chainman.ActiveChain().Tip()}) {
-            node::SetTipMetrics(tip->nHeight, tip->GetBlockTime());
+            const auto size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(tip)};
+            node::SetTipMetrics(tip->nHeight, tip->GetBlockTime(),
+                                size_limit.limit, size_limit.median);
         }
         if (auto *metrics{node::GetNodeMetrics()}) {
             metrics->initial_block_download.Set(
@@ -4006,10 +4017,33 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     connOptions.m_max_outbound_full_relay = std::min(
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
+    if (node.snowstorm) {
+        // Each poll samples 37 outbound peers, and Snowstorm is off below 37,
+        // so outbound peers are what it needs. Inbound ones are bounded by them.
+        connOptions.m_max_outbound_full_relay =
+            node::SnowstormOutboundFullRelay(
+                connOptions.nMaxConnections,
+                connOptions.m_max_avalanche_outbound,
+                MAX_BLOCK_RELAY_ONLY_CONNECTIONS);
+        connOptions.m_inbound_over_outbound =
+            node::SNOWSTORM_INBOUND_OVER_OUTBOUND;
+    }
     connOptions.m_max_outbound_block_relay = std::min(
         MAX_BLOCK_RELAY_ONLY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound -
             connOptions.m_max_outbound_full_relay);
+    if (node.snowstorm) {
+        LogInfo("Snowstorm: aiming for %d outbound connections (%d full "
+                "relay, %d block relay only, %d Avalanche); inbound "
+                "connections may exceed outbound ones by %d\n",
+                connOptions.m_max_outbound_full_relay +
+                    connOptions.m_max_outbound_block_relay +
+                    connOptions.m_max_avalanche_outbound,
+                connOptions.m_max_outbound_full_relay,
+                connOptions.m_max_outbound_block_relay,
+                connOptions.m_max_avalanche_outbound,
+                connOptions.m_inbound_over_outbound);
+    }
     connOptions.nMaxAddnode = MAX_ADDNODE_CONNECTIONS;
     connOptions.nMaxFeeler = MAX_FEELER_CONNECTIONS;
     connOptions.uiInterface = &uiInterface;

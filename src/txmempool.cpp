@@ -12,10 +12,10 @@
 #include <config.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
+#include <lotus_v2/node_profile.h>
 #include <consensus/validation.h>
 #include <logging.h>
 #include <logging/values.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <policy/fees.h>
@@ -277,9 +277,10 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
         }
 
         if (auto removed_tx = finalizedTxs.remove(txid)) {
-            m_finalizedTxsFitter.removeTxUnchecked(removed_tx->GetTxSize(),
-                                                   removed_tx->GetSigChecks(),
-                                                   removed_tx->GetFee());
+            m_finalizedTxsFitter.removeTxUnchecked(
+                removed_tx->GetTxSize(), removed_tx->GetSigChecks(),
+                node::BlockFitter::ScriptCost(removed_tx->GetTx()),
+                removed_tx->GetFee());
         }
     }
 
@@ -447,8 +448,10 @@ void CTxMemPool::removeForFinalizedBlock(
         // We don't need to proceed to all the checks that happen during
         // finalization here so we only recompute the size and sigchecks.
         if (finalizedTxs.insert(entry)) {
-            m_finalizedTxsFitter.addTx(entry->GetTxSize(),
-                                       entry->GetSigChecks(), entry->GetFee());
+            m_finalizedTxsFitter.addTx(
+                entry->GetTxSize(), entry->GetSigChecks(),
+                node::BlockFitter::ScriptCost(entry->GetTx()),
+                entry->GetFee());
         }
     }
 
@@ -589,6 +592,30 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
     }
 }
 
+void CTxMemPool::RemoveBelowDustLimit(uint64_t dust_limit) {
+    AssertLockHeld(cs);
+    const uint64_t previous = std::exchange(m_dust_limit, dust_limit);
+    if (dust_limit <= previous || mapTx.empty()) {
+        // Every entry was admitted at a limit at least this high.
+        return;
+    }
+    setEntries below;
+    for (txiter it = mapTx.begin(); it != mapTx.end(); ++it) {
+        TxValidationState state;
+        if (!CheckNativeOutputMinimum((*it)->GetTx(), dust_limit, state)) {
+            CalculateDescendants(it, below);
+        }
+    }
+    if (!below.empty()) {
+        LogDebug(BCLog::MEMPOOL,
+                 "Removing %u transactions: the dust limit rose from %u to "
+                 "%u atoms and an output of theirs or of an ancestor is "
+                 "below it\n",
+                 below.size(), previous, dust_limit);
+        RemoveStaged(below, MemPoolRemovalReason::REORG);
+    }
+}
+
 void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
                                    uint64_t next_height,
                                    uint64_t next_mtp) {
@@ -599,6 +626,14 @@ void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
     GetV2BlockStateSnapshot(new_tip_hash, utxo_root, mon_state);
+    // The pool holds what the next block may include, and the next block's
+    // dust limit comes from the new tip's state.
+    try {
+        RemoveBelowDustLimit(lotus::v2::IndexedDustLimit(
+            NodeV2MonetaryProfile(), mon_state));
+    } catch (const std::invalid_argument &) {
+        // A state the profile does not derive has no limit to apply.
+    }
     if (mapTx.empty()) {
         m_pending_overlay_adds.clear();
         m_pending_overlay_removes.clear();
@@ -722,6 +757,10 @@ void CTxMemPool::check(const CCoinsViewCache &active_coins_tip,
 
         CTxMemPoolEntry::Parents setParentCheck;
         for (const CTxIn &txin : tx.vin) {
+            // A mint input creates tokens; it spends no coin.
+            if (txin.nFlags == 3) {
+                continue;
+            }
             // Check that every mempool transaction's inputs refer to available
             // coins, or other mempool tx's.
             txiter parentIt = mapTx.find(txin.prevout.GetTxId());
@@ -892,6 +931,7 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
     // them.
     uint64_t sumOfTxSize{0};
     uint64_t sumOfTxSigChecks{0};
+    uint64_t sumOfTxScriptCost{0};
     for (txiter ancestor_it : setAncestors) {
         const CTxMemPoolEntryRef &entry = *ancestor_it;
 
@@ -964,9 +1004,15 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
 
         sumOfTxSize += entry->GetTxSize();
         sumOfTxSigChecks += entry->GetSigChecks();
+        const uint64_t cost = node::BlockFitter::ScriptCost(entry->GetTx());
+        sumOfTxScriptCost =
+            cost > std::numeric_limits<uint64_t>::max() - sumOfTxScriptCost
+                ? std::numeric_limits<uint64_t>::max()
+                : sumOfTxScriptCost + cost;
     }
 
-    if (!m_finalizedTxsFitter.testTxFits(sumOfTxSize, sumOfTxSigChecks)) {
+    if (!m_finalizedTxsFitter.testTxFits(sumOfTxSize, sumOfTxSigChecks,
+                                         sumOfTxScriptCost)) {
         LogEvent(
             BCLog::AVALANCHE, "avalanche_finalized_tx_delayed_block_fit",
             "Delay storing finalized tx {txid} as it won't fit in the next block")
@@ -980,9 +1026,10 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
     // At this stage the set of ancestors is free of already finalized txs
     for (txiter ancestor_it : setAncestors) {
         if (finalizedTxs.insert(*ancestor_it)) {
-            m_finalizedTxsFitter.addTx((*ancestor_it)->GetTxSize(),
-                                       (*ancestor_it)->GetSigChecks(),
-                                       (*ancestor_it)->GetFee());
+            m_finalizedTxsFitter.addTx(
+                (*ancestor_it)->GetTxSize(), (*ancestor_it)->GetSigChecks(),
+                node::BlockFitter::ScriptCost((*ancestor_it)->GetTx()),
+                (*ancestor_it)->GetFee());
 
             finalizedTxIds.push_back((*ancestor_it)->GetTx().GetId());
 
@@ -1011,8 +1058,9 @@ bool CTxMemPool::isWorthPolling(const CTransactionRef &tx) const {
         // it's already full of finalized txs.
         return !m_finalizedTxsFitter.isBelowBlockMinFeeRate(
                    entry->GetModifiedFeeRate()) &&
-               m_finalizedTxsFitter.testTxFits(entry->GetTxSize(),
-                                               entry->GetSigChecks());
+               m_finalizedTxsFitter.testTxFits(
+                   entry->GetTxSize(), entry->GetSigChecks(),
+                   node::BlockFitter::ScriptCost(entry->GetTx()));
     }
 
     // Otherwise check if it's in the conflicting pool. If we reach this point
@@ -1039,21 +1087,13 @@ TxMempoolInfo CTxMemPool::info(const TxId &txid) const {
 }
 
 CFeeRate CTxMemPool::estimateFee() const {
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const uint64_t rpc_rate_per_kcu =
-        lotus::v2::GetGlobalFeeHysteresisController().GetRpcAdmissionRatePerKCu(
-            now_ms);
-    const CFeeRate hysteresis_feerate(
-        Amount(static_cast<int64_t>(rpc_rate_per_kcu) * SATOSHI));
-
     LOCK(cs);
 
     // minerPolicy uses recent blocks to figure out a reasonable fee.  This
     // may disagree with the rollingMinimumFeerate under certain scenarios
     // where the mempool  increases rapidly, or blocks are being mined which
     // do not contain propagated transactions.
-    return std::max({m_opts.min_relay_feerate, GetMinFee(), hysteresis_feerate});
+    return std::max(m_opts.min_relay_feerate, GetMinFee());
 }
 
 void CTxMemPool::PrioritiseTransaction(const TxId &txid,

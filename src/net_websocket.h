@@ -5,6 +5,7 @@
 #ifndef BITCOIN_NET_WEBSOCKET_H
 #define BITCOIN_NET_WEBSOCKET_H
 
+#include <net_receive_budget.h>
 #include <netaddress.h>
 #include <util/sock.h>
 #include <util/threadinterrupt.h>
@@ -22,7 +23,7 @@
 /**
  * P2P over WebSocket (/p2p/ws).
  *
- * The unchanged 24-byte-header P2P wire format is carried in binary WebSocket
+ * The 28-byte-header P2P wire format is carried in binary WebSocket
  * messages. CConnman sees an ordinary stream socket: one end of a local
  * socketpair whose other end is pumped to/from the WebSocket by the HTTP
  * server's I/O threads. This header has no Boost/OpenSSL/zstd dependency so
@@ -73,10 +74,13 @@ enum class P2PWebSocketCompression : uint8_t {
 
 std::string P2PWebSocketCompressionName(P2PWebSocketCompression c);
 
-/** Current bounded plain WebSocket message size, including P2P framing.
- * Re-evaluated for existing peers when configured/adaptive block limits change.
+/**
+ * Largest plain P2P message a transport frames, envelope included: what the
+ * 64-bit message length allows. Bounds what this node sends. What a peer may
+ * send is its own P2PReceiveBudget.
  */
-uint64_t GetP2PWebSocketMessageSizeLimit();
+uint64_t GetP2PMessageFramingLimit();
+
 
 /**
  * Shared between a CNode and the WebSocket bridge feeding it. The bridge
@@ -105,6 +109,10 @@ struct WebSocketTransportInfo {
     //! The peer's key matched a configured pin (outbound) or a
     //! -p2pwebsocketpeer entry (inbound)
     bool pinned{false};
+    //! Bounds what this peer may send; its node's SolicitedReplies sets it.
+    //! Chosen before the transport starts, not replaced after.
+    std::shared_ptr<P2PReceiveBudget> receive_budget{
+        std::make_shared<P2PReceiveBudget>()};
 };
 
 /** Node-wide totals over all P2P WebSocket connections */

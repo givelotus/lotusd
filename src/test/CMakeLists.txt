@@ -30,6 +30,7 @@ endfunction()
 
 gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
+	data/block_size_vectors.json
 	data/blockfilters.json
 	data/fee_vectors.json
 	data/key_io_valid.json
@@ -175,6 +176,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		bip32_tests.cpp
 		bitmanip_tests.cpp
 		blockchain_tests.cpp
+		block_size_limit_tests.cpp
 		blockcheck_tests.cpp
 		blockprefetch_tests.cpp
 		blockencodings_tests.cpp
@@ -184,6 +186,10 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		blockindex_tests.cpp
 		blockmanager_tests.cpp
 		v2_candidate_state_tests.cpp
+		v2_chain_work_tests.cpp
+		v2_coin_rent_tests.cpp
+		v2_fee_definition_tests.cpp
+		v2_state_transition_tests.cpp
 		blockstatus_tests.cpp
 		blockstorage_tests.cpp
 		bloom_tests.cpp
@@ -231,6 +237,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		headers_sync_chainwork_tests.cpp
 		httpserver_tests.cpp
 		indexed_fee_tests.cpp
+		lotus_v2_static_cost_bound_tests.cpp
 		interfaces_tests.cpp
 		inv_tests.cpp
 		key_io_tests.cpp
@@ -250,7 +257,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		metrics_tests.cpp
 		merkleblock_tests.cpp
 		miner_tests.cpp
-		minerfund_tests.cpp
 		mining_pool_tests.cpp
 		monolith_opcodes_tests.cpp
 		multisig_tests.cpp
@@ -264,7 +270,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		outside_mempool_tests.cpp
 		pcp_tests.cpp
 		pmt_tests.cpp
-		policy_block_tests.cpp
 		policy_fee_tests.cpp
 		policyestimator_tests.cpp
 		pool_tests.cpp
@@ -302,7 +307,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		sigcache_sharding_tests.cpp
 		schnorr_batch_api_tests.cpp
 		utxo_fast_filter_tests.cpp
-		fee_hysteresis_tests.cpp
 		sigencoding_tests.cpp
 		sighash_tests.cpp
 		sighashtype_tests.cpp

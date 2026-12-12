@@ -5,6 +5,7 @@
 #ifndef CHRONIK_NATIVE_CORE_INDEXER_INDEXER_ERRORS_H
 #define CHRONIK_NATIVE_CORE_INDEXER_INDEXER_ERRORS_H
 
+#include <chronik/native/error.h>
 #include <chronik/native/types.h>
 
 #include <cstdint>
@@ -22,6 +23,15 @@ namespace chronik::native::indexer_errors {
 std::string CreateDirFailed(const std::filesystem::path &path);
 /** "Cannot rewind Chronik, it contains block {0} that the node doesn't ..." */
 std::string CannotRewindChronik(const BlockHash &hash);
+
+/** The indexed chain extends the node's persisted tip with a stale tip
+ * that is absent from the node's block index. */
+class MissingAheadBlock final : public ChronikError {
+public:
+    const BlockHash block_hash;
+    explicit MissingAheadBlock(const BlockHash &hash)
+        : ChronikError(CannotRewindChronik(hash)), block_hash(hash) {}
+};
 /** "Inconsistent DB: Block {missing} doesn't exist, but {exists} does" */
 std::string BlocksBelowMissing(int32_t missing, int32_t exists);
 /** "Inconsistent DB: Tx with tx_num {0} doesn't exist" */

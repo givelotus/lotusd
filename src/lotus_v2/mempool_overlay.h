@@ -114,13 +114,6 @@ size_t SmtBatchUpdateParallel(
 std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
                                     const Outpoint &outpoint);
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root);
-std::vector<Coin> SmtCollectExpired(
-    const std::shared_ptr<const SmtNode> &root, uint64_t block_height,
-    size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
-ExpirySweepResult SmtSweepExpired(
-    std::shared_ptr<const SmtNode> &root, uint64_t block_height,
-    uint64_t total_block_fees_atoms = 0,
-    size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
 
 /**
  * Contiguous arena node for the radix-256 Transaction Commitment Subtree A

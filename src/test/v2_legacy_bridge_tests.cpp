@@ -316,7 +316,9 @@ BOOST_AUTO_TEST_CASE(batch_admission_rejects_wrong_pubkey_hash) {
     BOOST_CHECK_EQUAL(BatchReason(honest), "valid");
 }
 
-BOOST_AUTO_TEST_CASE(batch_admission_rejects_expired_coin) {
+// Expiry takes nothing from a coin's owner: until someone spends the coin,
+// the owner's signature spends it, however long ago it expired.
+BOOST_AUTO_TEST_CASE(batch_admission_accepts_owner_spend_of_expired_coin) {
     const auto [prevout, coin] = FundP2PKH(key);
     CMutableTransaction mtx = Spend(prevout, coin, key.GetPubKey());
     SignBridge(mtx, 0, {coin}, key, 0);
@@ -330,7 +332,7 @@ BOOST_AUTO_TEST_CASE(batch_admission_rejects_expired_coin) {
                          /*nFeePerOutputIn=*/0, /*nExpirationHeightIn=*/1),
                     /*possible_overwrite=*/false);
     }
-    BOOST_CHECK_EQUAL(BatchReason(mtx), "bad-txns-input-expired");
+    BOOST_CHECK_EQUAL(BatchReason(mtx), "valid");
 }
 
 // A value that CTxOut can't hold would decode negative and serialize as zero,

@@ -16,6 +16,7 @@
 #include <consensus/validation.h>
 #include <lotus_v2/deferred_checks.h>
 #include <lotus_v2/lock.h>
+#include <lotus_v2/node_profile.h>
 #include <primitives/transaction.h>
 #include <script/script_flags.h>
 #include <util/check.h>
@@ -70,8 +71,11 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
                              "bad-txns-undersize");
     }
 
-    // Restrict version to 1, 2, and V2 (7)
-    if (tx.nVersion != 1 && tx.nVersion != 2 && tx.nVersion != 7) {
+    // A transaction is version 7. Regtest also accepts the inherited
+    // versions 1 and 2 (allowLegacyTransactions).
+    if (tx.nVersion != 7 &&
+        !(params.allowLegacyTransactions &&
+          (tx.nVersion == 1 || tx.nVersion == 2))) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-version");
     }
@@ -79,10 +83,42 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
     return true;
 }
 
+bool CheckNativeOutputMinimum(const CTransaction &tx, uint64_t dust_limit,
+                              TxValidationState &state) {
+    if (tx.nVersion != 7) {
+        return true;
+    }
+    for (const CTxOut &out : tx.vout) {
+        if ((out.nFlags & 0x03) == 0 &&
+            uint64_t(out.nValue / SATOSHI) < dust_limit) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-vout-dust");
+        }
+    }
+    return true;
+}
+
 bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state) {
     AssertLockHeld(cs_main);
+
+    // The next block's dust limit comes from the tip's committed state. A
+    // network without an index has one limit whatever the tip.
+    const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
+    uint64_t dust_limit = profile.dust_limit;
+    try {
+        if (lotus::v2::UsesSubsidyIndex(profile)) {
+            dust_limit = V2DustLimitAfter(active_chain_tip.GetBlockHash(),
+                                          uint64_t(active_chain_tip.nHeight));
+        }
+    } catch (const std::runtime_error &failure) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "dust-limit-unavailable", failure.what());
+    }
+    if (!CheckNativeOutputMinimum(tx, dust_limit, state)) {
+        return false;
+    }
 
     // ContextualCheckTransactionForCurrentBlock() uses
     // active_chain_tip.Height()+1 to evaluate nLockTime because when
@@ -258,7 +294,7 @@ bool FinishTxConservation(const CTransaction &tx,
     }
 
     // Tally transaction fees
-    const Amount txfee_aux = nValueIn - value_out;
+    const Amount txfee_aux = TransactionFee(tx, nValueIn);
     if (!MoneyRange(txfee_aux)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-fee-outofrange");
@@ -339,6 +375,27 @@ static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
     return true;
 }
 
+/**
+ * The one rule of coin expiry. A coin whose expiry height is E may be spent
+ * by anyone, with an expired-spend input and no script, in a block of height
+ * E or more; an expired-spend input in an earlier block is invalid. Expiry
+ * takes nothing from the coin's owner: a script spend is valid at any height
+ * for as long as the coin is unspent.
+ */
+static bool CheckExpiredSpend(const CTxIn &in, const Coin &coin,
+                              int nSpendHeight, TxValidationState &state) {
+    if (!in.IsExpiredSpend() ||
+        (nSpendHeight >= 0 &&
+         coin.IsExpired(static_cast<uint64_t>(nSpendHeight)))) {
+        return true;
+    }
+    return state.Invalid(
+        TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-input-not-expired",
+        strprintf("expired spend at height %d of a coin that expires at %llu",
+                  nSpendHeight,
+                  static_cast<unsigned long long>(coin.GetExpirationHeight())));
+}
+
 bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
                    const CCoinsViewCache &inputs, int nSpendHeight,
                    Amount &txfee) {
@@ -369,17 +426,8 @@ bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
                           nSpendHeight - coin.GetHeight()));
         }
 
-        // C17a: Reject spending expired UTXOs (spend height >= expiration height)
-        if (nSpendHeight >= 0 &&
-            coin.IsExpired(static_cast<uint64_t>(nSpendHeight))) {
-            return state.Invalid(
-                TxValidationResult::TX_CONSENSUS, "bad-txns-input-expired",
-                strprintf("tried to spend expired coin at height %d (expired at %llu)",
-                          nSpendHeight,
-                          static_cast<unsigned long long>(coin.GetExpirationHeight())));
-        }
-
-        if (!CheckSpentCoin(tx, in, coin, state)) {
+        if (!CheckExpiredSpend(in, coin, nSpendHeight, state) ||
+            !CheckSpentCoin(tx, in, coin, state)) {
             return false;
         }
 
@@ -456,17 +504,8 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
                           nSpendHeight - coin.GetHeight()));
         }
 
-        // C17a: Reject spending expired UTXOs (spend height >= expiration height)
-        if (nSpendHeight >= 0 &&
-            coin.IsExpired(static_cast<uint64_t>(nSpendHeight))) {
-            return state.Invalid(
-                TxValidationResult::TX_CONSENSUS, "bad-txns-input-expired",
-                strprintf("tried to spend expired coin at height %d (expired at %llu)",
-                          nSpendHeight,
-                          static_cast<unsigned long long>(coin.GetExpirationHeight())));
-        }
-
-        if (!CheckSpentCoin(tx, tx.vin[i], coin, state)) {
+        if (!CheckExpiredSpend(tx.vin[i], coin, nSpendHeight, state) ||
+            !CheckSpentCoin(tx, tx.vin[i], coin, state)) {
             return false;
         }
 

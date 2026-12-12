@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chain.h>
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
 #include <primitives/block_state_store.h>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <core_memusage.h>
 #include <hash.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <stdexcept>
 #include <lotus_v2/commitment.h>
@@ -34,8 +36,7 @@
 #include <unordered_set>
 
 namespace {
-uint64_t LinearCostOrStandIn(const CTransaction &tx,
-                             const V2OutputFinder &find);
+uint64_t LinearCostOrStandIn(const CTransaction &tx);
 lotus::v2::MonetaryInteger EnvelopeCost(uint64_t count);
 // Startup-selected process domain, immutable while node worker threads run.
 lotus::v2::ChainId g_active_v2_chain_id{};
@@ -344,20 +345,13 @@ lotus::v2::MonetaryState
 AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
                                uint32_t nBits,
                                const lotus::v2::MonetaryInteger &block_cost) {
-    lotus::v2::Hash pow_limit{};
-    pow_limit.fill(0xff);
-    lotus::v2::Hash target_hash{};
-    lotus::v2::MonetaryInteger work = 2;
-    if (lotus::v2::DecodeTarget(nBits, pow_limit, target_hash)) {
-        lotus::v2::MonetaryInteger target_int = 0;
-        for (size_t i = target_hash.size(); i > 0; --i) {
-            target_int <<= 8;
-            target_int += target_hash[i - 1];
-        }
-        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
-        if (work == 0) {
-            work = 1;
-        }
+    // The block's work, from the one function chain selection uses, so that
+    // the chain work the state commits is the chain work blocks are chosen
+    // by. A target no header may carry has no work; the monetary rules need
+    // some, and such a block is never connected.
+    lotus::v2::MonetaryInteger work("0x" + GetBlockProof(nBits).GetHex());
+    if (work == 0) {
+        work = 2;
     }
     return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
 }
@@ -368,7 +362,7 @@ bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
            a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
            a.ema_block_cost == b.ema_block_cost &&
            a.ref_work_acc == b.ref_work_acc &&
-           a.history_root == b.history_root;
+           a.history_root == b.history_root && a.chain_work == b.chain_work;
 }
 
 /**
@@ -399,6 +393,62 @@ std::optional<lotus::v2::HeaderHistoryFrontier> NextHistoryFrontierFromParent(
     return lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), parent,
                                              parent_hash_v2);
 }
+
+} // namespace
+
+Amount V2TransactionFee(const CTransaction &tx,
+                        const V2OutputFinder &find_spent) {
+    if (tx.IsCoinBase()) {
+        return Amount::zero();
+    }
+    Amount native_in = Amount::zero();
+    for (const CTxIn &txin : tx.vin) {
+        if (txin.nFlags == 3) {
+            continue;
+        }
+        lotus::v2::Outpoint op{};
+        std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
+        op.index = txin.prevout.GetN();
+        const std::optional<lotus::v2::Output> spent = find_spent(op);
+        if (!spent) {
+            return Amount::zero();
+        }
+        if (!spent->HasToken()) {
+            native_in += int64_t(spent->value) * SATOSHI;
+        }
+    }
+    return std::max(Amount::zero(), TransactionFee(tx, native_in));
+}
+
+std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
+                                            uint64_t nHeight,
+                                            uint64_t nParentMtp,
+                                            const Amount fee,
+                                            const lotus::v2::RentRate &rent) {
+    const lotus::v2::CoinTerms terms = CoinTermsOf(tx, nHeight, fee, rent);
+    lotus::v2::Hash txid{};
+    std::memcpy(txid.data(), tx.GetId().begin(), 32);
+    std::vector<lotus::v2::Coin> coins;
+    coins.reserve(tx.vout.size());
+    for (size_t j = 0; j < tx.vout.size(); ++j) {
+        if (!tx.vout[j].CreatesCoin()) {
+            continue;
+        }
+        coins.push_back(lotus::v2::Coin{{txid, static_cast<uint32_t>(j)},
+                                        tx.vout[j].ToV2Output(),
+                                        nHeight,
+                                        nParentMtp,
+                                        tx.IsCoinBase(),
+                                        terms.fee_per_output,
+                                        terms.expiration_height});
+    }
+    return coins;
+}
+
+namespace {
+V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
+                                        const CTransaction *coinbase_tx,
+                                        uint32_t nBits);
 
 V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
                                            const BlockHash &hashPrevBlock,
@@ -465,177 +515,20 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         }
     }
 
-    std::vector<uint64_t> tx_linear_costs;
-    tx_linear_costs.reserve(block.vtx.size());
-    std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher>
-        block_spent;
-    block_spent.reserve(block.vtx.size() * 2);
-    std::vector<lotus::v2::Outpoint> ordered_spent;
-    ordered_spent.reserve(block.vtx.size() * 2);
-    std::unordered_map<lotus::v2::Outpoint, lotus::v2::Coin,
-                       lotus::v2::OutpointHasher>
-        block_created;
-    block_created.reserve(block.vtx.size() * 2);
-    std::vector<lotus::v2::Coin> ordered_created;
-    ordered_created.reserve(block.vtx.size() * 2);
-
-    // CTOR may place a child before its parent. Fee lookup must include all
-    // block-created values, while the coalesced state update stays unchanged.
-    for (const auto &transaction : block.vtx) {
-        lotus::v2::Hash id{};
-        std::copy_n(transaction->GetId().begin(), 32, id.begin());
-        for (size_t index = 0; index < transaction->vout.size(); ++index) {
-            if (transaction->vout[index].scriptPubKey.IsUnspendable()) continue;
-            const auto output = transaction->vout[index].ToV2Output();
-            if (!output.IsBurn()) {
-                const lotus::v2::Outpoint outpoint{id, uint32_t(index)};
-                block_created.emplace(outpoint, lotus::v2::Coin{outpoint, output});
-            }
-        }
+    // One construction for every caller: the non-coinbase transactions
+    // applied to the parent's tree, then the coinbase and the rest of the
+    // block's transition. A template takes the same two steps apart.
+    const std::span<const CTransactionRef> non_coinbase =
+        block.vtx.empty() ? std::span<const CTransactionRef>{}
+                          : std::span<const CTransactionRef>{block.vtx}.subspan(1);
+    V2TemplateBaseState base = BuildV2TemplateBaseState(
+        non_coinbase, hashPrevBlock, nHeight, nParentMtp);
+    state = FinishV2BlockState(
+        std::move(base), block.vtx.empty() ? nullptr : block.vtx[0].get(),
+        block.nBits);
+    if (state.parent_history_frontier_missing) {
+        return state;
     }
-    // Prices each transaction against the coins it spends: one created
-    // earlier in this block (in any order, as above) or one in the parent's
-    // tree.
-    const V2OutputFinder find_spent =
-        [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        const auto created = block_created.find(op);
-        if (created != block_created.end()) {
-            return created->second.output;
-        }
-        if (auto found = lotus::v2::SmtFind(state.utxo_root, op)) {
-            return found->output;
-        }
-        return std::nullopt;
-    };
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
-        tx_linear_costs.push_back(LinearCostOrStandIn(tx, find_spent));
-        uint64_t resolved_in_value = 0;
-        bool all_inputs_resolved = !tx.IsCoinBase();
-        if (!tx.IsCoinBase()) {
-            for (const auto &txin : tx.vin) {
-                if (txin.nFlags != 3) {
-                    lotus::v2::Outpoint op{};
-                    std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(),
-                                32);
-                    op.index = txin.prevout.GetN();
-                    if (all_inputs_resolved) {
-                        auto it_bc = block_created.find(op);
-                        if (it_bc != block_created.end()) {
-                            if (!it_bc->second.output.HasToken()) {
-                                resolved_in_value += it_bc->second.output.value;
-                            }
-                        } else if (auto found =
-                                       lotus::v2::SmtFind(state.utxo_root, op)) {
-                            if (!found->output.HasToken()) {
-                                resolved_in_value += found->output.value;
-                            }
-                        } else {
-                            all_inputs_resolved = false;
-                        }
-                    }
-                    block_spent.insert(op);
-                    ordered_spent.push_back(op);
-                }
-            }
-        }
-        size_t spendable_outputs = 0;
-        uint64_t native_out_value = 0;
-        for (size_t j = 0; j < tx.vout.size(); ++j) {
-            if (tx.vout[j].scriptPubKey.IsUnspendable()) {
-                continue;
-            }
-            const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
-            if (!v2out.HasToken()) {
-                native_out_value += v2out.value;
-            }
-            if (!v2out.IsBurn()) {
-                ++spendable_outputs;
-            }
-        }
-        const uint64_t tx_fee_atoms =
-            (all_inputs_resolved && resolved_in_value >= native_out_value)
-                ? (resolved_in_value - native_out_value)
-                : 0;
-        const uint64_t fee_per_output =
-            tx.IsCoinBase() ? 0
-                            : lotus::v2::ComputeTxFeePerSpendableOutput(
-                                  tx_fee_atoms, spendable_outputs);
-        const uint64_t exp_height = lotus::v2::ComputeUtxoExpirationHeight(
-            nHeight, tx.IsCoinBase(), fee_per_output);
-
-        lotus::v2::Hash txid{};
-        std::memcpy(txid.data(), tx.GetId().begin(), 32);
-        for (size_t j = 0; j < tx.vout.size(); ++j) {
-            if (tx.vout[j].scriptPubKey.IsUnspendable()) {
-                continue;
-            }
-            const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
-            if (!v2out.IsBurn()) {
-                lotus::v2::Coin coin{
-                    {txid, static_cast<uint32_t>(j)},
-                    v2out,
-                    nHeight,
-                    nParentMtp,
-                    tx.IsCoinBase(),
-                    fee_per_output,
-                    exp_height};
-                block_created[coin.outpoint] = coin;
-                ordered_created.push_back(std::move(coin));
-            }
-        }
-    }
-
-    // Apply base-chain erasures first, then surviving block creations so that
-    // intra-block CTOR parent-child spends (even when child TxId < parent TxId)
-    // elide cleanly and produce identical UTXO roots to topological execution.
-    for (const auto &op : ordered_spent) {
-        if (block_created.find(op) == block_created.end()) {
-            state.erased_outpoints.push_back(op);
-        }
-    }
-    for (auto &coin : ordered_created) {
-        if (block_spent.find(coin.outpoint) == block_spent.end()) {
-            state.inserted_coins.push_back(std::move(coin));
-        }
-    }
-    if (state.erased_outpoints.size() + state.inserted_coins.size() >= 32) {
-        lotus::v2::SmtBatchUpdateParallel(state.utxo_root,
-                                          state.erased_outpoints,
-                                          state.inserted_coins);
-    } else {
-        for (const auto &op : state.erased_outpoints) {
-            SmtErase(state.utxo_root, op);
-        }
-        for (const auto &coin : state.inserted_coins) {
-            SmtInsert(state.utxo_root, coin);
-        }
-    }
-
-    // C17a deterministic block-level expiry sweep (capped at MAX_EXPIRY_SWEEPS_PER_BLOCK).
-    if (state.utxo_root &&
-        state.utxo_root->min_expiration_height <= nHeight) {
-        const auto expired_coins =
-            lotus::v2::SmtCollectExpired(state.utxo_root, nHeight);
-        for (const auto &exp_coin : expired_coins) {
-            SmtErase(state.utxo_root, exp_coin.outpoint);
-            state.erased_outpoints.push_back(exp_coin.outpoint);
-        }
-    }
-
-    // A launch profile charges nothing for the header or block framing: the
-    // block's cost is the sum of its transactions' costs. The development
-    // profile keeps its stand-in envelope.
-    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        EnvelopeCost(block.vtx.size()), tx_linear_costs,
-        lotus::v2::GetDefaultV2MonetaryProfile());
-    state.mon_state = AdvanceV2MonetaryStateForBlock(state.mon_state,
-                                                     block.nBits, block_cost);
-    state.history_frontier = next_history_frontier;
-    state.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(), state.history_frontier);
-    state.circulating_supply =
-        lotus::v2::SmtTotal(state.utxo_root);
 
     {
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
@@ -658,65 +551,41 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     return state;
 }
 
-void ExtractOverlayTxData(
-    const CTransaction &tx,
-    uint64_t nHeight,
-    uint64_t nParentMtp,
-    int64_t fee_sats,
-    lotus::v2::Hash &tx_id,
-    lotus::v2::Hash &tx_hash,
-    uint64_t &linear_cost,
-    std::vector<lotus::v2::Outpoint> &spent_outpoints,
-    std::vector<lotus::v2::Coin> &created_coins,
-    const V2OutputFinder &find_spent) {
-    std::memcpy(tx_id.data(), tx.GetId().begin(), 32);
-    std::memcpy(tx_hash.data(), tx.GetHash().begin(), 32);
-    linear_cost = LinearCostOrStandIn(tx, find_spent);
+// What one transaction does to the state a block commits: the coins it
+// spends, the coins it creates (with the fee share and expiry its fee buys)
+// and what it adds to the block's cost. A block's state is these effects for
+// each of its transactions, applied to the parent's state; the mempool's
+// overlay applies the same effects as each transaction arrives. The result
+// does not depend on the order the transactions are applied in: the tree is
+// the parent's coins less every coin spent plus every coin created and not
+// spent, and the cost is a sum.
+struct V2TransactionEffects {
+    uint64_t linear_cost{0};
+    std::vector<lotus::v2::Outpoint> spent;
+    std::vector<lotus::v2::Coin> created;
+};
 
-    spent_outpoints.clear();
+V2TransactionEffects V2EffectsOf(const CTransaction &tx, uint64_t nHeight,
+                                 uint64_t nParentMtp,
+                                 const lotus::v2::RentRate &rent,
+                                 const V2OutputFinder &find_spent) {
+    V2TransactionEffects effects;
+    effects.linear_cost = LinearCostOrStandIn(tx);
     if (!tx.IsCoinBase()) {
-        spent_outpoints.reserve(tx.vin.size());
+        effects.spent.reserve(tx.vin.size());
         for (const auto &txin : tx.vin) {
             if (txin.nFlags != 3) {
                 lotus::v2::Outpoint op{};
                 std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(),
                             32);
                 op.index = txin.prevout.GetN();
-                spent_outpoints.push_back(op);
+                effects.spent.push_back(op);
             }
         }
     }
-
-    created_coins.clear();
-    created_coins.reserve(tx.vout.size());
-    size_t spendable_outputs = 0;
-    for (const auto &output : tx.vout) {
-        if (!output.scriptPubKey.IsUnspendable() &&
-            !output.ToV2Output().IsBurn()) ++spendable_outputs;
-    }
-    const uint64_t fee_share = tx.IsCoinBase() ? 0 :
-        lotus::v2::ComputeTxFeePerSpendableOutput(
-            fee_sats > 0 ? static_cast<uint64_t>(fee_sats) : 0,
-            spendable_outputs);
-    const uint64_t exp_height = lotus::v2::ComputeUtxoExpirationHeight(
-        nHeight, tx.IsCoinBase(), fee_share);
-    for (size_t j = 0; j < tx.vout.size(); ++j) {
-        if (tx.vout[j].scriptPubKey.IsUnspendable()) {
-            continue;
-        }
-        const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
-        if (!v2out.IsBurn()) {
-            lotus::v2::Coin coin{
-                {tx_id, static_cast<uint32_t>(j)},
-                v2out,
-                nHeight,
-                nParentMtp,
-                tx.IsCoinBase(),
-                fee_share,
-                exp_height};
-            created_coins.push_back(std::move(coin));
-        }
-    }
+    effects.created = V2CreatedCoins(tx, nHeight, nParentMtp,
+                                     V2TransactionFee(tx, find_spent), rent);
+    return effects;
 }
 
 void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
@@ -734,6 +603,23 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
     CollectSmtCoins(loaded->child[1], out);
 }
 } // namespace
+
+// Declared in chain.h. It is defined here because the state a block commits
+// needs it, and this file is part of the consensus library.
+arith_uint256 GetBlockProof(uint32_t nBits) {
+    arith_uint256 bnTarget;
+    bool fNegative;
+    bool fOverflow;
+    bnTarget.SetCompact(nBits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || bnTarget == 0) {
+        return 0;
+    }
+    // We need to compute 2**256 / (bnTarget+1), but we can't represent 2**256
+    // as it's too large for an arith_uint256. However, as 2**256 is at least as
+    // large as bnTarget+1, it is equal to ((2**256 - bnTarget - 1) /
+    // (bnTarget+1)) + 1, or ~bnTarget / (bnTarget+1) + 1.
+    return (~bnTarget / (bnTarget + 1)) + 1;
+}
 
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits) {
     lotus::v2::Hash pow_limit{};
@@ -765,9 +651,8 @@ uint64_t V2StandInLinearCost(const CTransaction &tx) {
 
 namespace {
 std::atomic<V2TransactionCostFn> g_v2_tx_cost_fn{nullptr};
-// Prices by transaction hash. The hash fixes the transaction, its witnesses
-// and, through its outpoints, every output it spends, so a price never
-// changes. Bounded: dropped whole when full, then refilled on demand.
+// Prices by transaction hash. The hash fixes the transaction and its
+// witnesses, which are all a price is read from, so a price never changes. Bounded: dropped whole when full, then refilled on demand.
 std::mutex g_v2_tx_cost_cache_mutex;
 std::map<uint256, uint64_t> g_v2_tx_cost_cache;
 constexpr size_t V2_TX_COST_CACHE_ENTRIES = size_t{1} << 19;
@@ -777,9 +662,7 @@ void SetV2TransactionCostFunction(V2TransactionCostFn fn) {
     g_v2_tx_cost_fn.store(fn);
 }
 
-std::optional<uint64_t>
-V2TransactionLinearCost(const CTransaction &tx,
-                        const lotus::v2::ResolvedCoins &spent) {
+std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
     if (!V2IssuanceGovernsCoinbase()) {
         return V2StandInLinearCost(tx);
     }
@@ -796,7 +679,7 @@ V2TransactionLinearCost(const CTransaction &tx,
         throw std::logic_error(
             "the launch cost schedule is not linked into this program");
     }
-    const std::optional<uint64_t> cost = fn(tx, spent);
+    const std::optional<uint64_t> cost = fn(tx);
     if (cost) {
         std::lock_guard<std::mutex> lock(g_v2_tx_cost_cache_mutex);
         if (g_v2_tx_cost_cache.size() >= V2_TX_COST_CACHE_ENTRIES) {
@@ -807,37 +690,30 @@ V2TransactionLinearCost(const CTransaction &tx,
     return cost;
 }
 
-lotus::v2::ResolvedCoins V2ResolveSpentOutputs(const CTransaction &tx,
-                                               const V2OutputFinder &find) {
-    lotus::v2::ResolvedCoins spent(tx.vin.size());
-    if (tx.IsCoinBase()) {
-        return spent;
+std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx) {
+    if (!V2IssuanceGovernsCoinbase()) {
+        return 0;
     }
-    for (size_t i = 0; i < tx.vin.size(); ++i) {
-        const CTxIn &txin = tx.vin[i];
-        if (!txin.IsLegacy() && txin.nFlags != 1) {
-            continue;
-        }
-        lotus::v2::Outpoint op{};
-        std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
-        op.index = txin.prevout.GetN();
-        spent[i] = find(op);
+    const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
+    if (!linear) {
+        return std::nullopt;
     }
-    return spent;
+    // L(tx) is the byte charge plus the script charge, so it is never less
+    // than the byte charge.
+    return *linear -
+           lotus::v2::WIRE_BYTE_COST * uint64_t(::GetSerializeSize(tx));
 }
 
 namespace {
 // A transaction's cost where the caller builds state from a block or a
-// template. One that cannot be priced is invalid and is rejected where the
-// block or the transaction is validated; the stand-in only keeps the
-// arithmetic here defined for it.
-uint64_t LinearCostOrStandIn(const CTransaction &tx,
-                             const V2OutputFinder &find) {
+// template. One with no price (it is outside the VM's width limits) is
+// invalid and is rejected where the block or the transaction is validated;
+// the stand-in only keeps the arithmetic here defined for it.
+uint64_t LinearCostOrStandIn(const CTransaction &tx) {
     if (!V2IssuanceGovernsCoinbase()) {
         return V2StandInLinearCost(tx);
     }
-    return V2TransactionLinearCost(tx, V2ResolveSpentOutputs(tx, find))
-        .value_or(V2StandInLinearCost(tx));
+    return V2TransactionLinearCost(tx).value_or(V2StandInLinearCost(tx));
 }
 // Header and framing cost of a block of `count` transactions: nothing on a
 // launch profile, the stand-in on the development profile.
@@ -1266,111 +1142,6 @@ uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
     return out;
 }
 
-uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
-    const lotus::v2::MempoolOverlayLayer &overlay,
-    uint32_t nBits, uint64_t nHeight, uint64_t nParentMtp,
-    bool record, const BlockHash *pBlockHash) {
-    return ComputeV2StateRootFromOverlay(coinbase_tx, overlay, nBits, nHeight,
-                                       nParentMtp, record, pBlockHash, nullptr);
-}
-
-uint256 ComputeV2StateRootFromOverlay(
-    const CTransaction &coinbase_tx,
-    const lotus::v2::MempoolOverlayLayer &overlay,
-    uint32_t nBits,
-    uint64_t nHeight,
-    uint64_t nParentMtp,
-    bool record,
-    const BlockHash *pBlockHash,
-    const uint256 *declared_state_root) {
-    if (nHeight == 0) {
-        const lotus::v2::Hash utxo_root = lotus::v2::EmptyUtxoRoot();
-        const lotus::v2::MonetaryState mon_state = InitialV2MonetaryState();
-        const lotus::v2::Hash sroot = lotus::v2::StateRoot(
-            GetActiveV2ChainId(), 0, utxo_root, mon_state);
-        uint256 out;
-        std::memcpy(out.begin(), sroot.data(), 32);
-        return out;
-    }
-
-    lotus::v2::Hash cb_txid{};
-    std::memcpy(cb_txid.data(), coinbase_tx.GetId().begin(), 32);
-    std::shared_ptr<const SmtNode> final_utxo_root = overlay.GetUtxoRoot();
-    std::vector<lotus::v2::Coin> cb_coins;
-    for (size_t j = 0; j < coinbase_tx.vout.size(); ++j) {
-        if (coinbase_tx.vout[j].scriptPubKey.IsUnspendable()) {
-            continue;
-        }
-        const lotus::v2::Output v2out = coinbase_tx.vout[j].ToV2Output();
-        if (!v2out.IsBurn()) {
-            lotus::v2::Coin coin{
-                {cb_txid, static_cast<uint32_t>(j)},
-                v2out,
-                nHeight,
-                nParentMtp,
-                true};
-            SmtInsert(final_utxo_root, coin);
-            if (record) {
-                cb_coins.push_back(std::move(coin));
-            }
-        }
-    }
-    const lotus::v2::Hash utxo_digest = SmtRoot(final_utxo_root);
-
-    const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx, {});
-    const uint64_t cb_eff_cost = lotus::v2::TransactionEffectiveCost(
-        cb_linear_cost, lotus::v2::GetDefaultV2MonetaryProfile());
-    const lotus::v2::MonetaryInteger envelope_cost =
-        EnvelopeCost(1 + overlay.GetTxCount());
-    const lotus::v2::MonetaryInteger block_cost =
-        envelope_cost + lotus::v2::MonetaryInteger(cb_eff_cost) +
-        lotus::v2::MonetaryInteger(overlay.GetSumNonCbEffectiveCost());
-
-    uint256 parent_raw;
-    std::memcpy(parent_raw.begin(), overlay.GetParentBlockId().data(), 32);
-    const BlockHash parent_block_hash{parent_raw};
-    const auto next_history_frontier =
-        GetV2NextBlockHistoryFrontier(parent_block_hash, nHeight);
-    if (!next_history_frontier) {
-        return uint256{};
-    }
-
-    lotus::v2::MonetaryState next_mon_state =
-        AdvanceV2MonetaryStateForBlock(overlay.GetBaseMonetaryState(), nBits,
-                                       block_cost);
-    next_mon_state.history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(), *next_history_frontier);
-
-    const lotus::v2::Hash sroot = lotus::v2::StateRoot(
-        GetActiveV2ChainId(), nHeight, utxo_digest, next_mon_state);
-    uint256 out;
-    std::memcpy(out.begin(), sroot.data(), 32);
-
-    if (record && pBlockHash != nullptr && declared_state_root != nullptr &&
-        *declared_state_root == out) {
-        V2BlockStateSnapshot next_state;
-        next_state.utxo_root = std::move(final_utxo_root);
-        next_state.mon_state = next_mon_state;
-        next_state.history_frontier = *next_history_frontier;
-        next_state.parent_hash = parent_block_hash;
-        next_state.erased_outpoints = overlay.GetNetErasedOutpoints();
-        next_state.inserted_coins = overlay.GetNetInsertedCoins();
-        for (auto &c : cb_coins) {
-            next_state.inserted_coins.push_back(std::move(c));
-        }
-        next_state.circulating_supply =
-            lotus::v2::SmtTotal(next_state.utxo_root);
-        std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-        const auto supply = next_state.circulating_supply;
-        CommitBlockStateLocked(lock, *pBlockHash, nHeight, std::move(next_state),
-                                 parent_block_hash);
-        g_latest_v2_circulating_supply = supply;
-    }
-
-    return out;
-}
-
 namespace {
 //! Retained-body charge for pinned reconciliation views; matches the former
 //! full-mempool snapshot capture charge max(serialized, recursive usage).
@@ -1391,9 +1162,8 @@ bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
     }
     lotus::v2::Hash tx_id{};
     lotus::v2::Hash tx_hash{};
-    uint64_t linear_cost = 0;
-    std::vector<lotus::v2::Outpoint> spent;
-    std::vector<lotus::v2::Coin> created;
+    std::memcpy(tx_id.data(), ptx->GetId().begin(), 32);
+    std::memcpy(tx_hash.data(), ptx->GetHash().begin(), 32);
     // The coins this transaction spends are in the overlay it joins.
     const V2OutputFinder find_spent =
         [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
@@ -1402,12 +1172,12 @@ bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
         }
         return std::nullopt;
     };
-    ExtractOverlayTxData(*ptx, overlay.GetHeight(), overlay.GetParentMtp(),
-                         fee_sats, tx_id, tx_hash, linear_cost, spent, created,
-                         find_spent);
-    return overlay.AddTransaction(tx_id, tx_hash, linear_cost, spent, created,
-                                  fee_sats, sigchecks, ptx,
-                                  OverlayPayloadBytes(ptx));
+    const V2TransactionEffects effects = V2EffectsOf(
+        *ptx, overlay.GetHeight(), overlay.GetParentMtp(),
+        lotus::v2::IndexedRentPerBlock(overlay.GetBaseMonetaryState()), find_spent);
+    return overlay.AddTransaction(tx_id, tx_hash, effects.linear_cost,
+                                  effects.spent, effects.created, fee_sats,
+                                  sigchecks, ptx, OverlayPayloadBytes(ptx));
 }
 
 bool AddTransactionToOverlay(lotus::v2::MerklixOverlayManager &manager,
@@ -1433,29 +1203,23 @@ size_t AddTransactionsToOverlayBatch(
     const uint64_t nParentMtp = overlay.GetParentMtp();
     std::vector<lotus::v2::OverlayTxEntry> entries(txs.size());
 
-    // A transaction is priced against the coins it spends. Its price is
-    // normally remembered from when it was admitted; otherwise its coins are
+    // A transaction's fee and cost come from the coins it spends, which are
     // in the overlay or are outputs of another transaction of this batch.
     // Both lookups only read, so the workers below share them.
     std::unordered_map<lotus::v2::Outpoint, lotus::v2::Output,
                        lotus::v2::OutpointHasher>
         batch_created;
-    std::shared_ptr<const SmtNode> overlay_root;
-    if (V2IssuanceGovernsCoinbase()) {
-        overlay_root = overlay.GetUtxoRoot();
-        for (const auto &[ptx, fee_sats, sigchecks] : txs) {
-            if (!ptx || ptx->IsCoinBase()) {
-                continue;
-            }
-            lotus::v2::Hash id{};
-            std::memcpy(id.data(), ptx->GetId().begin(), 32);
-            for (size_t j = 0; j < ptx->vout.size(); ++j) {
-                if (ptx->vout[j].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                batch_created.emplace(
-                    lotus::v2::Outpoint{id, uint32_t(j)},
-                    ptx->vout[j].ToV2Output());
+    const std::shared_ptr<const SmtNode> overlay_root = overlay.GetUtxoRoot();
+    for (const auto &[ptx, fee_sats, sigchecks] : txs) {
+        if (!ptx || ptx->IsCoinBase()) {
+            continue;
+        }
+        lotus::v2::Hash id{};
+        std::memcpy(id.data(), ptx->GetId().begin(), 32);
+        for (size_t j = 0; j < ptx->vout.size(); ++j) {
+            if (ptx->vout[j].CreatesCoin()) {
+                batch_created.emplace(lotus::v2::Outpoint{id, uint32_t(j)},
+                                      ptx->vout[j].ToV2Output());
             }
         }
     }
@@ -1471,6 +1235,8 @@ size_t AddTransactionsToOverlayBatch(
         return std::nullopt;
     };
 
+    const lotus::v2::RentRate rent =
+        lotus::v2::IndexedRentPerBlock(overlay.GetBaseMonetaryState());
     auto extract_range = [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             const auto &[ptx, fee_sats, sigchecks] = txs[i];
@@ -1478,9 +1244,13 @@ size_t AddTransactionsToOverlayBatch(
                 continue;
             }
             auto &e = entries[i];
-            ExtractOverlayTxData(*ptx, nHeight, nParentMtp, fee_sats, e.tx_id, e.tx_hash,
-                                 e.linear_cost, e.spent_outpoints,
-                                 e.created_coins, find_spent);
+            std::memcpy(e.tx_id.data(), ptx->GetId().begin(), 32);
+            std::memcpy(e.tx_hash.data(), ptx->GetHash().begin(), 32);
+            V2TransactionEffects effects =
+                V2EffectsOf(*ptx, nHeight, nParentMtp, rent, find_spent);
+            e.linear_cost = effects.linear_cost;
+            e.spent_outpoints = std::move(effects.spent);
+            e.created_coins = std::move(effects.created);
             e.fee_sats = fee_sats;
             e.sigchecks = sigchecks;
             e.tx_ref = ptx;
@@ -1576,16 +1346,17 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     uint64_t nParentMtp) {
     V2TemplateBaseState base{};
     base.mon_state = InitialV2MonetaryState();
+    base.parent_hash = hashPrevBlock;
     base.height = nHeight;
     base.parent_mtp = nParentMtp;
     base.non_cb_tx_count = non_coinbase_txs.size();
     if (nHeight == 0) {
         return base;
     }
-    if (!hashPrevBlock.IsNull()) {
+    {
         std::optional<lotus::v2::HeaderHistoryFrontier> parent_frontier;
-        {
-            std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+        std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+        if (!hashPrevBlock.IsNull()) {
             auto it = g_v2_state_snapshots.find(hashPrevBlock);
             if (it != g_v2_state_snapshots.end()) {
                 base.utxo_root = it->second.utxo_root;
@@ -1593,43 +1364,55 @@ V2TemplateBaseState BuildV2TemplateBaseState(
                 parent_frontier = it->second.history_frontier;
             } else {
                 V2BlockStateSnapshot disk_state{};
-                if (LoadV2BlockStateFromDiskLocked(lock, hashPrevBlock, disk_state)) {
+                if (LoadV2BlockStateFromDiskLocked(lock, hashPrevBlock,
+                                                   disk_state)) {
                     base.utxo_root = disk_state.utxo_root;
                     base.mon_state = disk_state.mon_state;
                     parent_frontier = disk_state.history_frontier;
-                    CacheV2BlockStateLocked(lock, hashPrevBlock, std::move(disk_state));
+                    CacheV2BlockStateLocked(lock, hashPrevBlock,
+                                            std::move(disk_state));
                 }
             }
         }
-        // A missing frontier stays empty here, and the count check in
-        // ComputeV2StateRootFromTemplate refuses to produce a root from it.
-        base.history_frontier =
-            NextHistoryFrontierFromParent(hashPrevBlock, nHeight, parent_frontier)
-                .value_or(lotus::v2::HeaderHistoryFrontier{});
+        const auto next_frontier = NextHistoryFrontierFromParent(
+            hashPrevBlock, nHeight, parent_frontier);
+        if (!next_frontier) {
+            base.parent_history_frontier_missing = true;
+            return base;
+        }
+        base.history_frontier = *next_frontier;
     }
-    // Each transaction is priced against the coins it spends: outputs of
-    // another transaction of the template, or coins still in the tree when
-    // its turn comes (only its own inputs are erased after it is priced).
+
+    std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher>
+        block_spent;
+    block_spent.reserve(non_coinbase_txs.size() * 2);
+    std::vector<lotus::v2::Outpoint> ordered_spent;
+    ordered_spent.reserve(non_coinbase_txs.size() * 2);
     std::unordered_map<lotus::v2::Outpoint, lotus::v2::Output,
                        lotus::v2::OutpointHasher>
-        template_created;
-    if (V2IssuanceGovernsCoinbase()) {
-        for (const auto &ptx : non_coinbase_txs) {
-            lotus::v2::Hash id{};
-            std::memcpy(id.data(), ptx->GetId().begin(), 32);
-            for (size_t j = 0; j < ptx->vout.size(); ++j) {
-                if (ptx->vout[j].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                template_created.emplace(lotus::v2::Outpoint{id, uint32_t(j)},
-                                         ptx->vout[j].ToV2Output());
+        block_created;
+    block_created.reserve(non_coinbase_txs.size() * 2);
+    std::vector<lotus::v2::Coin> ordered_created;
+    ordered_created.reserve(non_coinbase_txs.size() * 2);
+
+    // CTOR may place a child before its parent, so the fee and cost lookups
+    // see every output of the block from the start.
+    for (const auto &ptx : non_coinbase_txs) {
+        lotus::v2::Hash id{};
+        std::memcpy(id.data(), ptx->GetId().begin(), 32);
+        for (size_t j = 0; j < ptx->vout.size(); ++j) {
+            if (ptx->vout[j].CreatesCoin()) {
+                block_created.emplace(lotus::v2::Outpoint{id, uint32_t(j)},
+                                      ptx->vout[j].ToV2Output());
             }
         }
     }
+    // A transaction's fee and cost come from the coins it spends: outputs of
+    // this block, in any order, or coins of the parent's tree.
     const V2OutputFinder find_spent =
         [&](const lotus::v2::Outpoint &op) -> std::optional<lotus::v2::Output> {
-        const auto created = template_created.find(op);
-        if (created != template_created.end()) {
+        const auto created = block_created.find(op);
+        if (created != block_created.end()) {
             return created->second;
         }
         if (auto found = lotus::v2::SmtFind(base.utxo_root, op)) {
@@ -1637,120 +1420,302 @@ V2TemplateBaseState BuildV2TemplateBaseState(
         }
         return std::nullopt;
     };
+    std::vector<uint64_t> linear_costs;
+    linear_costs.reserve(non_coinbase_txs.size());
+    // No rate is derived for a block with no transaction to price.
+    const lotus::v2::RentRate rent =
+        non_coinbase_txs.empty()
+            ? lotus::v2::RentRate{}
+            : lotus::v2::IndexedRentPerBlock(base.mon_state);
     for (const auto &ptx : non_coinbase_txs) {
-        const CTransaction &tx = *ptx;
-        const uint64_t linear_cost = LinearCostOrStandIn(tx, find_spent);
-        base.sum_non_cb_effective_cost +=
-            lotus::v2::TransactionEffectiveCost(linear_cost,
-                                                lotus::v2::GetDefaultV2MonetaryProfile());
-        if (!tx.IsCoinBase()) {
-            for (const auto &txin : tx.vin) {
-                if (txin.nFlags != 3) {
-                    lotus::v2::Outpoint op{};
-                    std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(),
-                                32);
-                    op.index = txin.prevout.GetN();
-                    SmtErase(base.utxo_root, op);
-                }
-            }
+        V2TransactionEffects effects =
+            V2EffectsOf(*ptx, nHeight, nParentMtp, rent, find_spent);
+        linear_costs.push_back(effects.linear_cost);
+        for (const lotus::v2::Outpoint &op : effects.spent) {
+            block_spent.insert(op);
+            ordered_spent.push_back(op);
         }
-        lotus::v2::Hash txid{};
-        std::memcpy(txid.data(), tx.GetId().begin(), 32);
-        for (size_t j = 0; j < tx.vout.size(); ++j) {
-            if (tx.vout[j].scriptPubKey.IsUnspendable()) {
-                continue;
-            }
-            const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
-            if (!v2out.IsBurn()) {
-                lotus::v2::Coin coin{
-                    {txid, static_cast<uint32_t>(j)},
-                    v2out,
-                    nHeight,
-                    nParentMtp,
-                    tx.IsCoinBase()};
-                SmtInsert(base.utxo_root, coin);
-            }
+        for (lotus::v2::Coin &coin : effects.created) {
+            ordered_created.push_back(std::move(coin));
+        }
+    }
+    base.non_cb_cost = lotus::v2::BlockEffectiveCost(
+        0, linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
+
+    // Erase the parent's coins the block spends, then insert the coins it
+    // creates and does not itself spend. A coin created and spent inside the
+    // block never enters the tree, whichever of the two comes first in CTOR.
+    for (const auto &op : ordered_spent) {
+        if (block_created.find(op) == block_created.end()) {
+            base.erased_outpoints.push_back(op);
+        }
+    }
+    for (auto &coin : ordered_created) {
+        if (block_spent.find(coin.outpoint) == block_spent.end()) {
+            base.inserted_coins.push_back(std::move(coin));
+        }
+    }
+    if (base.erased_outpoints.size() + base.inserted_coins.size() >= 32) {
+        lotus::v2::SmtBatchUpdateParallel(base.utxo_root, base.erased_outpoints,
+                                          base.inserted_coins);
+    } else {
+        for (const auto &op : base.erased_outpoints) {
+            SmtErase(base.utxo_root, op);
+        }
+        for (const auto &coin : base.inserted_coins) {
+            SmtInsert(base.utxo_root, coin);
         }
     }
     return base;
 }
 
+namespace {
+V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
+                                        const CTransaction *coinbase_tx,
+                                        uint32_t nBits) {
+    V2BlockStateSnapshot state{{}, InitialV2MonetaryState(), base.parent_hash,
+                               {}, {}, 0};
+    if (base.height == 0) {
+        return state;
+    }
+    if (base.parent_history_frontier_missing) {
+        state.parent_history_frontier_missing = true;
+        return state;
+    }
+    state.utxo_root = std::move(base.utxo_root);
+    state.erased_outpoints = std::move(base.erased_outpoints);
+    state.inserted_coins = std::move(base.inserted_coins);
+    state.history_frontier = base.history_frontier;
+
+    // The coinbase's coins. They are immature, so no transaction of the
+    // block spends one.
+    std::vector<uint64_t> coinbase_cost;
+    if (coinbase_tx != nullptr) {
+        for (lotus::v2::Coin &coin :
+             V2CreatedCoins(*coinbase_tx, base.height, base.parent_mtp,
+                            Amount::zero(),
+                            lotus::v2::IndexedRentPerBlock(base.mon_state))) {
+            SmtInsert(state.utxo_root, coin);
+            state.inserted_coins.push_back(std::move(coin));
+        }
+        coinbase_cost.push_back(LinearCostOrStandIn(*coinbase_tx));
+    }
+
+    // A launch profile charges nothing for the header or block framing: the
+    // block's cost is the sum of its transactions' costs. The development
+    // profile keeps its stand-in envelope. The cost is a sum, so adding the
+    // coinbase's to the others' is the cost of the whole block.
+    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
+        EnvelopeCost(base.non_cb_tx_count + coinbase_cost.size()) +
+            base.non_cb_cost,
+        coinbase_cost, lotus::v2::GetDefaultV2MonetaryProfile());
+    state.mon_state =
+        AdvanceV2MonetaryStateForBlock(base.mon_state, nBits, block_cost);
+    state.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
+        GetActiveV2ChainId(), state.history_frontier);
+    state.circulating_supply = lotus::v2::SmtTotal(state.utxo_root);
+    return state;
+}
+} // namespace
+
 uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
     uint32_t nBits) {
-    lotus::v2::MonetaryState mon_state = base_state.mon_state;
-    lotus::v2::Hash utxo_root_hash{};
-    if (base_state.height > 0) {
-        // Block H commits exactly H ancestors.
-        if (base_state.history_frontier.count != base_state.height) {
-            return uint256{};
-        }
-        lotus::v2::Hash txid{};
-        std::memcpy(txid.data(), coinbase_tx.GetId().begin(), 32);
-        if (base_state.utxo_arena) {
-            std::vector<lotus::v2::Coin> cb_coins;
-            cb_coins.reserve(coinbase_tx.vout.size());
-            for (size_t j = 0; j < coinbase_tx.vout.size(); ++j) {
-                if (coinbase_tx.vout[j].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                const lotus::v2::Output v2out =
-                    coinbase_tx.vout[j].ToV2Output();
-                if (!v2out.IsBurn()) {
-                    cb_coins.push_back(lotus::v2::Coin{
-                        {txid, static_cast<uint32_t>(j)},
-                        v2out,
-                        base_state.height,
-                        base_state.parent_mtp,
-                        true});
-                }
-            }
-            utxo_root_hash =
-                base_state.utxo_arena->RootDigestWithExtraCoins(cb_coins);
-        } else {
-            std::shared_ptr<const SmtNode> utxo_root = base_state.utxo_root;
-            for (size_t j = 0; j < coinbase_tx.vout.size(); ++j) {
-                if (coinbase_tx.vout[j].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                const lotus::v2::Output v2out =
-                    coinbase_tx.vout[j].ToV2Output();
-                if (!v2out.IsBurn()) {
-                    lotus::v2::Coin coin{
-                        {txid, static_cast<uint32_t>(j)},
-                        v2out,
-                        base_state.height,
-                        base_state.parent_mtp,
-                        true};
-                    SmtInsert(utxo_root, coin);
-                }
-            }
-            utxo_root_hash = SmtRoot(utxo_root);
-        }
-        const uint64_t cb_linear_cost = LinearCostOrStandIn(coinbase_tx, {});
-        const lotus::v2::MonetaryInteger cb_effective_cost =
-            lotus::v2::TransactionEffectiveCost(cb_linear_cost,
-                                                lotus::v2::GetDefaultV2MonetaryProfile());
-        const lotus::v2::MonetaryInteger envelope_cost =
-            EnvelopeCost(1 + base_state.non_cb_tx_count);
-        const lotus::v2::MonetaryInteger block_cost =
-            envelope_cost + cb_effective_cost +
-            base_state.sum_non_cb_effective_cost;
-
-        mon_state = AdvanceV2MonetaryStateForBlock(mon_state, nBits, block_cost);
-        mon_state.history_root = lotus::v2::HeaderHistoryRoot(
-            GetActiveV2ChainId(), base_state.history_frontier);
-    } else {
-        utxo_root_hash = base_state.utxo_arena
-                             ? base_state.utxo_arena->RootDigest()
-                             : SmtRoot(base_state.utxo_root);
+    // A template's frontier covers exactly the ancestors of its height.
+    if (base_state.height != 0 &&
+        base_state.history_frontier.count != base_state.height) {
+        return uint256{};
+    }
+    const V2BlockStateSnapshot state =
+        FinishV2BlockState(base_state, &coinbase_tx, nBits);
+    if (state.parent_history_frontier_missing) {
+        return uint256{};
     }
     const lotus::v2::Hash sroot = lotus::v2::StateRoot(
-        GetActiveV2ChainId(), base_state.height, utxo_root_hash, mon_state);
+        GetActiveV2ChainId(), base_state.height, SmtRoot(state.utxo_root),
+        state.mon_state);
     uint256 out;
     std::memcpy(out.begin(), sroot.data(), 32);
     return out;
+}
+
+V2TemplateBaseState
+V2TemplateBaseStateOfOverlay(const lotus::v2::MempoolOverlayLayer &overlay) {
+    V2TemplateBaseState base{};
+    uint256 parent_raw;
+    std::memcpy(parent_raw.begin(), overlay.GetParentBlockId().data(), 32);
+    base.parent_hash = BlockHash{parent_raw};
+    base.height = overlay.GetHeight();
+    base.parent_mtp = overlay.GetParentMtp();
+    base.mon_state = overlay.GetBaseMonetaryState();
+    base.non_cb_tx_count = overlay.GetTxCount();
+    if (base.height == 0) {
+        return base;
+    }
+    const auto frontier =
+        GetV2NextBlockHistoryFrontier(base.parent_hash, base.height);
+    if (!frontier) {
+        base.parent_history_frontier_missing = true;
+        return base;
+    }
+    base.history_frontier = *frontier;
+    base.utxo_root = overlay.GetUtxoRoot();
+    base.non_cb_cost =
+        lotus::v2::MonetaryInteger(overlay.GetSumNonCbEffectiveCost());
+    base.erased_outpoints = overlay.GetNetErasedOutpoints();
+    base.inserted_coins = overlay.GetNetInsertedCoins();
+    return base;
+}
+
+uint256 ComputeV2StateRootFromOverlay(
+    const CTransaction &coinbase_tx,
+    const lotus::v2::MempoolOverlayLayer &overlay, uint32_t nBits) {
+    return ComputeV2StateRootFromTemplate(V2TemplateBaseStateOfOverlay(overlay),
+                                          coinbase_tx, nBits);
+}
+
+namespace {
+V2PreparedBlockState MakePrepared(V2BlockStateSnapshot state,
+                                  uint64_t nHeight) {
+    uint256 root;
+    if (!state.parent_history_frontier_missing) {
+        const lotus::v2::Hash sroot = lotus::v2::StateRoot(
+            GetActiveV2ChainId(), nHeight, SmtRoot(state.utxo_root),
+            state.mon_state);
+        std::memcpy(root.begin(), sroot.data(), 32);
+    }
+    return V2PreparedBlockState(
+        std::make_shared<V2BlockStateSnapshot>(std::move(state)), root);
+}
+} // namespace
+
+V2PreparedBlockState PrepareV2BlockState(const CBlock &block,
+                                         const BlockHash &hashPrevBlock,
+                                         uint64_t nHeight,
+                                         uint64_t nParentMtp) {
+    return MakePrepared(
+        BuildNextV2BlockState(block, hashPrevBlock, nHeight, nParentMtp),
+        nHeight);
+}
+
+V2PreparedBlockState PrepareV2BlockState(V2TemplateBaseState base,
+                                         const CTransaction &coinbase_tx,
+                                         uint32_t nBits) {
+    const uint64_t height = base.height;
+    return MakePrepared(FinishV2BlockState(std::move(base), &coinbase_tx, nBits),
+                        height);
+}
+
+void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
+    auto state = std::static_pointer_cast<V2BlockStateSnapshot>(m_state);
+    if (!state || state->parent_history_frontier_missing) {
+        throw V2StateCacheError("Parent header history frontier is unavailable");
+    }
+    m_state.reset();
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    const auto supply = state->circulating_supply;
+    // A block's frontier holds its ancestors: as many as its height.
+    const uint64_t height = state->history_frontier.count;
+    const BlockHash parent = state->parent_hash;
+    CommitBlockStateLocked(lock, blockHash, height, std::move(*state), parent);
+    g_latest_v2_circulating_supply = supply;
+}
+
+bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
+                            const CBlockHeader &tip,
+                            const V2ChainWorkProof &proof, BlockHash &hash_out,
+                            uint64_t &height_out, uint256 &chain_work_out) {
+    const auto root_of = [](const CBlockHeader &header) {
+        lotus::v2::Hash root{};
+        std::memcpy(root.data(), header.hashStateRoot.begin(), 32);
+        return root;
+    };
+    const uint64_t tip_height = uint64_t(tip.nHeight);
+    const uint64_t height = uint64_t(proof.header.nHeight);
+    lotus::v2::Hash unused{}, work{};
+    // The tip's state root commits its history root, which covers every
+    // ancestor: tip_height leaves, heights 0 to tip_height - 1.
+    if (tip.nHeight <= 0 || proof.header.nHeight <= 0 ||
+        height >= tip_height ||
+        !lotus::v2::VerifyStateOpening(chain_id, tip_height, root_of(tip),
+                                       proof.tip_opening,
+                                       proof.tip_history_root, unused)) {
+        return false;
+    }
+    const BlockHash hash = proof.header.GetHash();
+    lotus::v2::Hash leaf{};
+    std::memcpy(leaf.data(), hash.begin(), 32);
+    if (proof.inclusion.leaf_height != height ||
+        proof.inclusion.total_count != tip_height ||
+        proof.inclusion.block_hash != leaf ||
+        !lotus::v2::VerifyHeaderInclusionProof(chain_id, proof.inclusion,
+                                               proof.tip_history_root)) {
+        return false;
+    }
+    if (!lotus::v2::VerifyStateOpening(chain_id, height,
+                                       root_of(proof.header), proof.opening,
+                                       proof.history_root, work)) {
+        return false;
+    }
+    hash_out = hash;
+    height_out = height;
+    std::memcpy(chain_work_out.begin(), work.data(), 32);
+    return true;
+}
+
+lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
+                                    uint64_t nParentHeight) {
+    lotus::v2::MonetaryState parent{};
+    if (!GetV2CommittedMonetaryState(parentHash, nParentHeight, parent)) {
+        throw std::runtime_error(
+            "monetary state to price coin lifespan is unavailable");
+    }
+    try {
+        return lotus::v2::IndexedRentPerBlock(parent);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
+}
+
+uint64_t V2DustLimitAfter(const BlockHash &parentHash,
+                          uint64_t nParentHeight) {
+    const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
+    if (!lotus::v2::UsesSubsidyIndex(profile)) {
+        return profile.dust_limit;
+    }
+    // Asked for every transaction that enters the mempool: remember the
+    // last few parents.
+    static std::mutex cache_mutex;
+    static std::map<BlockHash, uint64_t> cache;
+    static const lotus::v2::MonetaryProfile *cache_profile = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (cache_profile != &profile) {
+            cache.clear();
+            cache_profile = &profile;
+        }
+        if (const auto found = cache.find(parentHash); found != cache.end()) {
+            return found->second;
+        }
+    }
+    lotus::v2::MonetaryState parent{};
+    if (!GetV2CommittedMonetaryState(parentHash, nParentHeight, parent)) {
+        throw std::runtime_error(
+            "monetary state to derive the dust limit is unavailable");
+    }
+    uint64_t limit;
+    try {
+        limit = lotus::v2::IndexedDustLimit(profile, parent);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (cache.size() >= 64) {
+        cache.clear();
+    }
+    cache.emplace(parentHash, limit);
+    return limit;
 }
 
 bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
@@ -1849,28 +1814,14 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     if (tx_linear_costs.size() != block.vtx.size()) {
         throw std::invalid_argument("one linear cost per transaction");
     }
-    lotus::v2::Hash pow_limit{};
-    pow_limit.fill(0xff);
-    lotus::v2::Hash target_hash{};
-    lotus::v2::MonetaryInteger work = 2;
-    if (lotus::v2::DecodeTarget(block.nBits, pow_limit, target_hash)) {
-        lotus::v2::MonetaryInteger target_int = 0;
-        for (size_t i = target_hash.size(); i > 0; --i) {
-            target_int <<= 8;
-            target_int += target_hash[i - 1];
-        }
-        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
-        if (work == 0) {
-            work = 1;
-        }
-    }
     // A launch profile charges nothing for the header or block framing: the
     // block's cost is the sum of its transactions' costs. The development
     // profile keeps its stand-in envelope.
     const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
         EnvelopeCost(block.vtx.size()), tx_linear_costs,
         lotus::v2::GetDefaultV2MonetaryProfile());
-    return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
+    return AdvanceV2MonetaryStateForBlock(parent_mon_state, block.nBits,
+                                          block_cost);
 }
 
 std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,

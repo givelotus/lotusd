@@ -44,6 +44,20 @@ struct ConnmanTestMsg : public CConnman {
         return GenerateWaitSockets(nodes);
     }
     void SocketHandlerForTest() { SocketHandler(); }
+    void AcceptForTest(std::unique_ptr<Sock> sock, const CAddress &addr) {
+        CreateNodeFromAcceptedSocket(std::move(sock), NetPermissionFlags::None,
+                                     CAddress{}, addr);
+    }
+    void EvictInboundOverOutboundForTest() { EvictInboundOverOutbound(); }
+    //! Connections not marked for disconnection, in one direction
+    int CountLiveForTest(bool inbound) {
+        LOCK(m_nodes_mutex);
+        int count{0};
+        for (const CNode *node : m_nodes) {
+            count += !node->fDisconnect && node->IsInboundConn() == inbound;
+        }
+        return count;
+    }
 
     void ProcessMessagesOnce(CNode &node)
         EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {

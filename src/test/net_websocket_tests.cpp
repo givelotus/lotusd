@@ -5,6 +5,7 @@
 #include <crypto/common.h>
 #include <config.h>
 #include <hash.h>
+#include <net.h>
 #include <net_websocket_codec.h>
 #include <net_websocket_sock.h>
 #include <net_websocket_tls.h>
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <future>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -42,9 +44,16 @@ namespace {
 using Role = WebSocketCodec::Role;
 using C = P2PWebSocketCompression;
 
+//! The receive budget of the peer these tests' transports talk to.
+const std::shared_ptr<P2PReceiveBudget> &TestBudget() {
+    static const auto budget{std::make_shared<P2PReceiveBudget>()};
+    return budget;
+}
+
 std::shared_ptr<WebSocketTransportInfo> Info(C compression) {
     auto info{std::make_shared<WebSocketTransportInfo>()};
     info->compression = compression;
+    info->receive_budget = TestBudget();
     return info;
 }
 
@@ -56,6 +65,24 @@ void BigBuffers(const int (&sv)[2]) {
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
     }
 }
+
+//! While one exists, this node awaits a reply from the test peer, so an
+//! incoming message may be as large as a reply (TestBudget()). Without one
+//! the bound is MAX_PROTOCOL_MESSAGE_LENGTH.
+struct OutstandingReply {
+    SolicitedReplies replies;
+    OutstandingReply() {
+        replies.UseBudget(TestBudget());
+        // A block as large as the frame, so its reply may be.
+        replies.SetBlockSize(uint256::ONE, MAX_SOLICITED_PAYLOAD_LENGTH);
+        DataStream ss{};
+        ss << std::vector<CInv>{CInv{MSG_BLOCK, uint256::ONE}};
+        replies.OnSend(NetMsgType::GETDATA, MakeUCharSpan(ss));
+    }
+    ~OutstandingReply() {
+        replies.Release(SolicitedReplyKind::BLOCK, uint256::ONE);
+    }
+};
 
 /** A connected client/server WebSocketSock pair over a socketpair */
 struct Pair {
@@ -249,7 +276,7 @@ BOOST_AUTO_TEST_CASE(legacy_dictionary_token_keeps_v1_bytes) {
     std::vector<uint8_t> compressed, plain, reply;
     legacy_peer.CompressFrame(payload, compressed);
     const auto wire{Frame(0x82, compressed, false)};
-    WebSocketCodec receiver{Role::CLIENT, C::ZSTD_DICT};
+    WebSocketCodec receiver{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
     const auto result{receiver.Decode(wire, plain, reply)};
     BOOST_REQUIRE(!result.error);
     BOOST_CHECK_EQUAL(result.consumed, wire.size());
@@ -257,6 +284,8 @@ BOOST_AUTO_TEST_CASE(legacy_dictionary_token_keeps_v1_bytes) {
 }
 
 BOOST_AUTO_TEST_CASE(roundtrip_all_modes_and_sizes) {
+    // Messages above 2 MiB: as if a reply were outstanding.
+    OutstandingReply outstanding;
     FastRandomContext rng{/*fDeterministic=*/true};
     for (const C mode : {C::NONE, C::ZSTD, C::ZSTD_DICT}) {
         Pair p{mode};
@@ -285,10 +314,10 @@ BOOST_AUTO_TEST_CASE(roundtrip_all_modes_and_sizes) {
 
 #ifdef MSG_MORE
 namespace {
-/** A p2p-v2 message as CConnman writes it: [LE32 length][id][payload] */
+/** A p2p-v2 message as CConnman writes it: [LE64 length][id][payload] */
 std::vector<uint8_t> V2Local(uint8_t id, const std::vector<uint8_t> &payload) {
-    std::vector<uint8_t> out(4);
-    WriteLE32(out.data(), uint32_t(1 + payload.size()));
+    std::vector<uint8_t> out(8);
+    WriteLE64(out.data(), uint64_t{1 + payload.size()});
     out.push_back(id);
     out.insert(out.end(), payload.begin(), payload.end());
     return out;
@@ -338,11 +367,11 @@ BOOST_AUTO_TEST_CASE(p2p_v2_compression_flag) {
     const auto result{client.Decode(wire, plain, reply)};
     BOOST_REQUIRE(!result.error);
     BOOST_CHECK_EQUAL(result.consumed, wire.size());
-    std::vector<uint8_t> expected(4);
-    WriteLE32(expected.data(), small.size());
+    std::vector<uint8_t> expected(8);
+    WriteLE64(expected.data(), small.size());
     expected.insert(expected.end(), small.begin(), small.end());
-    expected.resize(expected.size() + 4);
-    WriteLE32(expected.data() + expected.size() - 4, large.size());
+    expected.resize(expected.size() + 8);
+    WriteLE64(expected.data() + expected.size() - 8, large.size());
     expected.insert(expected.end(), large.begin(), large.end());
     BOOST_CHECK(plain == expected);
 
@@ -481,7 +510,7 @@ BOOST_AUTO_TEST_CASE(back_pressure) {
 }
 
 BOOST_AUTO_TEST_CASE(codec_complete_frame_detection) {
-    WebSocketCodec client{Role::CLIENT, C::NONE};
+    WebSocketCodec client{Role::CLIENT, C::NONE, TestBudget()};
     std::vector<uint8_t> wire;
     const std::vector<uint8_t> payload(300, 1);
     client.EncodeMessage(payload, wire);
@@ -541,6 +570,8 @@ struct TlsPair {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(tls_roundtrip_all_modes_and_sizes) {
+    // Messages above 2 MiB: as if a reply were outstanding.
+    OutstandingReply outstanding;
     FastRandomContext rng{/*fDeterministic=*/true};
     for (const C mode : {C::NONE, C::ZSTD_DICT}) {
         TlsPair p{mode};
@@ -606,7 +637,7 @@ BOOST_AUTO_TEST_CASE(read_waiting_for_send_resumes_on_flush) {
     WriteBlockedReadLayer &l{*layer};
     WebSocketSock server{SOCKET(sv[0]), Role::SERVER, Info(C::NONE),
                          std::move(layer)};
-    WebSocketCodec client{Role::CLIENT, C::NONE};
+    WebSocketCodec client{Role::CLIENT, C::NONE, TestBudget()};
     const std::vector<uint8_t> payload(100, 4);
     client.EncodeMessage(payload, l.wire);
 
@@ -741,8 +772,8 @@ BOOST_AUTO_TEST_CASE(independent_frames_preserve_stream_history) {
     std::vector<uint8_t> expected;
     for (const auto *p : {&small, &large, &small}) {
         const auto begin = expected.size();
-        expected.resize(begin + 4);
-        WriteLE32(expected.data() + begin, p->size());
+        expected.resize(begin + 8);
+        WriteLE64(expected.data() + begin, p->size());
         expected.insert(expected.end(), p->begin(), p->end());
     }
     BOOST_CHECK(plain == expected);
@@ -752,7 +783,7 @@ BOOST_AUTO_TEST_CASE(independent_frames_preserve_stream_history) {
     std::vector<uint8_t> independent;
     encoder.EncodeMessage(large, independent);
     BOOST_REQUIRE(!alone.Decode(independent, plain, reply).error);
-    BOOST_CHECK_EQUAL(plain.size(), large.size() + 4);
+    BOOST_CHECK_EQUAL(plain.size(), large.size() + 8);
 }
 
 BOOST_AUTO_TEST_CASE(independent_thresholds_and_control) {
@@ -904,11 +935,6 @@ BOOST_AUTO_TEST_CASE(independent_block_cache_concurrent_single_compression) {
 }
 
 namespace {
-struct RestoreBlockLimit {
-    Config &config{const_cast<Config &>(GetConfig())};
-    const uint64_t original{config.GetMaxBlockSize()};
-    ~RestoreBlockLimit() { config.SetMaxBlockSize(original); }
-};
 
 std::vector<uint8_t> ClientFrameHeader(uint64_t bytes) {
     std::vector<uint8_t> wire{0x82, 0xff};
@@ -919,13 +945,13 @@ std::vector<uint8_t> ClientFrameHeader(uint64_t bytes) {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(configured_large_message_roundtrip) {
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(100000000));
+    std::optional<OutstandingReply> outstanding;
+    outstanding.emplace();
     // Exceeds the old64MiB cap without approaching the configured cap.
     const std::vector<uint8_t> payload(65 * 1024 * 1024, 0x5a);
     for (C compression : {C::NONE, C::ZSTD, C::ZSTD_DICT}) {
-        WebSocketCodec client{Role::CLIENT, compression};
-        WebSocketCodec server{Role::SERVER, compression};
+        WebSocketCodec client{Role::CLIENT, compression, TestBudget()};
+        WebSocketCodec server{Role::SERVER, compression, TestBudget()};
         std::vector<uint8_t> wire, plain, reply;
         client.EncodeMessage(payload, wire);
         BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
@@ -933,21 +959,21 @@ BOOST_AUTO_TEST_CASE(configured_large_message_roundtrip) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(message_limit_tracks_configuration_without_body_allocation) {
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(100000000));
-    WebSocketCodec server{Role::SERVER, C::NONE};
-    const uint64_t large{GetP2PWebSocketMessageSizeLimit()};
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
-    const uint64_t small{GetP2PWebSocketMessageSizeLimit()};
+BOOST_AUTO_TEST_CASE(message_limit_tracks_outstanding_requests_without_body_allocation) {
+    std::optional<OutstandingReply> outstanding;
+    outstanding.emplace();
+    WebSocketCodec server{Role::SERVER, C::NONE, TestBudget()};
+    const uint64_t large{TestBudget()->MessageLimit()};
+    outstanding.reset();
+    const uint64_t small{TestBudget()->MessageLimit()};
     BOOST_CHECK_LT(small, large);
     std::vector<uint8_t> plain, reply;
     auto result{server.Decode(ClientFrameHeader(small + 1), plain, reply)};
     BOOST_REQUIRE(result.error);
     BOOST_CHECK_EQUAL(*result.error, "message too large");
     BOOST_CHECK(plain.empty());
-    // Restore a larger configured cap on the same already-established codec.
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(100000000));
+    // A request opens the larger bound on the same established codec.
+    outstanding.emplace();
     result = server.Decode(ClientFrameHeader(small + 1), plain, reply);
     BOOST_CHECK(!result.error);
     BOOST_CHECK_EQUAL(result.consumed, 0U); // Header accepted; no body supplied.
@@ -955,11 +981,10 @@ BOOST_AUTO_TEST_CASE(message_limit_tracks_configuration_without_body_allocation)
 }
 
 BOOST_AUTO_TEST_CASE(compressed_output_is_bounded_by_plain_limit) {
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
-    const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
-    WebSocketCodec client{Role::CLIENT, C::ZSTD_DICT};
-    WebSocketCodec server{Role::SERVER, C::ZSTD_DICT};
+    // No request is outstanding: the unsolicited bound applies.
+    const uint64_t limit{TestBudget()->MessageLimit()};
+    WebSocketCodec client{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
+    WebSocketCodec server{Role::SERVER, C::ZSTD_DICT, TestBudget()};
     std::vector<uint8_t> wire, plain, reply;
     client.EncodeMessage(std::vector<uint8_t>(limit + 1, 0x00), wire);
     BOOST_CHECK_LT(wire.size(), 100000U);
@@ -977,46 +1002,45 @@ BOOST_AUTO_TEST_CASE(native_compression_follows_plain_message_budget) {
         size_t value;
         ~RestoreThreshold() { g_p2p_compress_once_threshold.store(value); }
     } restore_threshold{previous_threshold};
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(100000000));
+    std::optional<OutstandingReply> outstanding;
+    outstanding.emplace();
     const std::vector<uint8_t> payload(65 * 1024 * 1024, 0x5a);
-    WebSocketCodec client{Role::CLIENT, C::P2P_V2};
-    WebSocketCodec server{Role::SERVER, C::P2P_V2};
+    WebSocketCodec client{Role::CLIENT, C::P2P_V2, TestBudget()};
+    WebSocketCodec server{Role::SERVER, C::P2P_V2, TestBudget()};
     std::vector<uint8_t> wire, plain, reply;
     client.EncodeMessage(payload, wire);
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
-    BOOST_REQUIRE_EQUAL(plain.size(), payload.size() + 4);
-    BOOST_CHECK_EQUAL(ReadLE32(plain.data()), payload.size());
-    BOOST_CHECK(std::equal(payload.begin(), payload.end(), plain.begin() + 4));
+    BOOST_REQUIRE_EQUAL(plain.size(), payload.size() + 8);
+    BOOST_CHECK_EQUAL(ReadLE64(plain.data()), payload.size());
+    BOOST_CHECK(std::equal(payload.begin(), payload.end(), plain.begin() + 8));
 
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
-    WebSocketCodec raw_server{Role::SERVER, C::P2P_V2};
+    outstanding.reset();
+    WebSocketCodec raw_server{Role::SERVER, C::P2P_V2, TestBudget()};
     std::vector<uint8_t> raw_plain, raw_reply;
     const auto raw_result{raw_server.Decode(
-        ClientFrameHeader(GetP2PWebSocketMessageSizeLimit() + 1),
+        ClientFrameHeader(TestBudget()->MessageLimit() + 1),
         raw_plain, raw_reply)};
     BOOST_REQUIRE(raw_result.error);
     BOOST_CHECK_EQUAL(*raw_result.error, "message too large");
     BOOST_CHECK(raw_plain.empty());
-    WebSocketCodec large_client{Role::CLIENT, C::P2P_V2};
-    WebSocketCodec small_server{Role::SERVER, C::P2P_V2};
+    WebSocketCodec large_client{Role::CLIENT, C::P2P_V2, TestBudget()};
+    WebSocketCodec small_server{Role::SERVER, C::P2P_V2, TestBudget()};
     wire.clear(); plain.clear(); reply.clear();
-    const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
+    const uint64_t limit{TestBudget()->MessageLimit()};
     large_client.EncodeMessage(std::vector<uint8_t>(limit + 1, 0x00), wire);
     const auto result{small_server.Decode(wire, plain, reply)};
     BOOST_REQUIRE(result.error);
     BOOST_CHECK(result.error->find("decompressed message too large") != std::string::npos);
-    BOOST_CHECK_LE(plain.size(), limit + 4);
+    BOOST_CHECK_LE(plain.size(), limit + 8);
 }
 
 BOOST_AUTO_TEST_CASE(incompressible_stream_wire_overhead_is_allowed) {
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
-    const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
+    // No request is outstanding: the unsolicited bound applies.
+    const uint64_t limit{TestBudget()->MessageLimit()};
     FastRandomContext rng{true};
     const auto payload{rng.randbytes(limit)};
-    WebSocketCodec client{Role::CLIENT, C::ZSTD};
-    WebSocketCodec server{Role::SERVER, C::ZSTD};
+    WebSocketCodec client{Role::CLIENT, C::ZSTD, TestBudget()};
+    WebSocketCodec server{Role::SERVER, C::ZSTD, TestBudget()};
     std::vector<uint8_t> wire, plain, reply;
     client.EncodeMessage(payload, wire);
     BOOST_CHECK_GT(wire.size(), payload.size());
@@ -1124,8 +1148,8 @@ BOOST_AUTO_TEST_CASE(independent_frames_keep_stream_history) {
     const auto block{MakeBlockMessage(rng, 200000)};
     const auto block_bytes{block.Bytes()};
     const std::vector<uint8_t> small(4096, 0x71);
-    WebSocketCodec encoder{Role::SERVER, C::ZSTD_DICT};
-    WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT};
+    WebSocketCodec encoder{Role::SERVER, C::ZSTD_DICT, TestBudget()};
+    WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
     std::vector<uint8_t> wire, plain, reply;
     encoder.EncodeMessage(small, wire);
     const size_t first{wire.size()};
@@ -1140,16 +1164,16 @@ BOOST_AUTO_TEST_CASE(independent_frames_keep_stream_history) {
     BOOST_CHECK(plain == expected);
     BOOST_CHECK_EQUAL(decoder.IndependentFramesRecv(), 1U);
     // The frame alone decodes for a brand-new peer: no stream history.
-    WebSocketCodec fresh_encoder{Role::SERVER, C::ZSTD_DICT};
-    WebSocketCodec fresh{Role::CLIENT, C::ZSTD_DICT};
+    WebSocketCodec fresh_encoder{Role::SERVER, C::ZSTD_DICT, TestBudget()};
+    WebSocketCodec fresh{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
     wire.clear();
     plain.clear();
     fresh_encoder.EncodeIndependent(frame, wire);
     BOOST_REQUIRE(!fresh.Decode(wire, plain, reply).error);
     BOOST_CHECK(plain == block_bytes);
     // A client (masked) can send them too.
-    WebSocketCodec client{Role::CLIENT, C::ZSTD_DICT};
-    WebSocketCodec server{Role::SERVER, C::ZSTD_DICT};
+    WebSocketCodec client{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
+    WebSocketCodec server{Role::SERVER, C::ZSTD_DICT, TestBudget()};
     wire.clear();
     plain.clear();
     client.EncodeIndependent(frame, wire);
@@ -1161,12 +1185,12 @@ BOOST_AUTO_TEST_CASE(independent_frames_rejected_without_zstd) {
     FastRandomContext rng{true};
     const auto block{MakeBlockMessage(rng, 70000)};
     const auto frame{CompressP2PIndependent(block.header, block.payload)};
-    WebSocketCodec sender{Role::SERVER, C::ZSTD_DICT};
+    WebSocketCodec sender{Role::SERVER, C::ZSTD_DICT, TestBudget()};
     std::vector<uint8_t> wire;
     sender.EncodeIndependent(frame, wire);
     // Uncompressed connections have no RSV bits at all.
     {
-        WebSocketCodec decoder{Role::CLIENT, C::NONE};
+        WebSocketCodec decoder{Role::CLIENT, C::NONE, TestBudget()};
         std::vector<uint8_t> plain, reply;
         const auto result{decoder.Decode(wire, plain, reply)};
         BOOST_REQUIRE(result.error);
@@ -1175,7 +1199,7 @@ BOOST_AUTO_TEST_CASE(independent_frames_rejected_without_zstd) {
     }
     // p2p-zstd (no stream dictionary) decodes them too.
     {
-        WebSocketCodec decoder{Role::CLIENT, C::ZSTD};
+        WebSocketCodec decoder{Role::CLIENT, C::ZSTD, TestBudget()};
         std::vector<uint8_t> plain, reply;
         BOOST_REQUIRE(!decoder.Decode(wire, plain, reply).error);
         BOOST_CHECK(plain == block.Bytes());
@@ -1185,7 +1209,7 @@ BOOST_AUTO_TEST_CASE(independent_frames_rejected_without_zstd) {
     for (const uint8_t first :
          {uint8_t(0xc2), uint8_t(0x92), uint8_t(0xe2), uint8_t(0x22),
           uint8_t(0xa1), uint8_t(0xa9), uint8_t(0xa8)}) {
-        WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT};
+        WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
         std::vector<uint8_t> plain, reply;
         BOOST_CHECK(
             decoder.Decode(std::vector<uint8_t>{first, 1, 0}, plain, reply)
@@ -1193,7 +1217,7 @@ BOOST_AUTO_TEST_CASE(independent_frames_rejected_without_zstd) {
     }
     {
         // A fragmented message cannot continue with an RSV2 frame.
-        WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT};
+        WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
         std::vector<uint8_t> plain, reply;
         BOOST_CHECK(decoder
                         .Decode(std::vector<uint8_t>{0x02, 1, 0, 0xa0, 1, 0},
@@ -1282,8 +1306,8 @@ BOOST_AUTO_TEST_CASE(independent_frame_strict_validation) {
         expect_reject(frame, 4 * 1024 * 1024);
     }
     // Over the wire, a bad frame is a fatal decode error.
-    WebSocketCodec sender{Role::SERVER, C::ZSTD_DICT};
-    WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT};
+    WebSocketCodec sender{Role::SERVER, C::ZSTD_DICT, TestBudget()};
+    WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
     std::vector<uint8_t> wire, plain, reply;
     bad = original;
     bad.push_back(0);
@@ -1294,11 +1318,10 @@ BOOST_AUTO_TEST_CASE(independent_frame_strict_validation) {
 }
 
 BOOST_AUTO_TEST_CASE(independent_frame_message_limit) {
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
-    const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
-    WebSocketCodec sender{Role::SERVER, C::ZSTD_DICT};
-    WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT};
+    // No request is outstanding: the unsolicited bound applies.
+    const uint64_t limit{TestBudget()->MessageLimit()};
+    WebSocketCodec sender{Role::SERVER, C::ZSTD_DICT, TestBudget()};
+    WebSocketCodec decoder{Role::CLIENT, C::ZSTD_DICT, TestBudget()};
     // Incompressible: the frame is larger than its content, and accepted.
     FastRandomContext rng{true};
     const auto random{rng.randbytes<uint8_t>(limit - 24)};
@@ -1318,6 +1341,54 @@ BOOST_AUTO_TEST_CASE(independent_frame_message_limit) {
     BOOST_REQUIRE(result.error);
     BOOST_CHECK(result.error->find("content size") != std::string::npos);
     BOOST_CHECK(plain.empty());
+}
+
+//! A zstd frame that declares `declared` content bytes in its header but
+//! carries one raw byte: what a peer can send to make a decoder that trusts
+//! the header allocate `declared` bytes.
+std::vector<uint8_t> LyingZstdFrame(uint32_t declared) {
+    std::vector<uint8_t> f{0x28, 0xB5, 0x2F, 0xFD,
+                           // 4-byte content size, not single segment
+                           0x80,
+                           // window 2^(10 + 10) = 1 MiB
+                           0x50};
+    for (int i = 0; i < 4; ++i) {
+        f.push_back(uint8_t(declared >> (8 * i)));
+    }
+    // Last block, raw, one byte.
+    f.insert(f.end(), {0x09, 0x00, 0x00, 0x42});
+    return f;
+}
+
+// A frame's declared content size is only a claim: decoding allocates what
+// the frame really produces.
+BOOST_AUTO_TEST_CASE(independent_frame_declared_size_is_not_preallocated) {
+    const uint32_t declared{MAX_PROTOCOL_MESSAGE_LENGTH};
+    // The format and dictionary envelope of a real independent frame.
+    const auto real{CompressP2PIndependent(std::vector<uint8_t>(24, 0),
+                                           std::vector<uint8_t>(8, 0))};
+    std::vector<uint8_t> frame(real.begin(),
+                               real.begin() + P2P_INDEPENDENT_ENVELOPE);
+    const auto lying{LyingZstdFrame(declared)};
+    frame.insert(frame.end(), lying.begin(), lying.end());
+    std::vector<uint8_t> out;
+    // The header checks pass; decoding finds the content short of its
+    // claim.
+    BOOST_CHECK_EXCEPTION(
+        DecompressP2PIndependent(frame, out, declared), std::runtime_error,
+        [](const std::runtime_error &e) {
+            const std::string what{e.what()};
+            BOOST_TEST_MESSAGE("lying frame: " << what);
+            for (const char *early : {"unsupported", "not a zstd frame",
+                                      "trailing", "content size", "window"}) {
+                if (what.find(early) != std::string::npos) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    BOOST_CHECK(out.empty());
+    BOOST_CHECK_LT(out.capacity(), declared / 2);
 }
 
 BOOST_AUTO_TEST_CASE(block_frame_cache_bounds_and_identity) {
@@ -1426,6 +1497,8 @@ BOOST_AUTO_TEST_CASE(block_frame_cache_concurrent_single_compression) {
 }
 
 BOOST_AUTO_TEST_CASE(mixed_peers_receive_identical_streams) {
+    // Messages above 2 MiB: as if a reply were outstanding.
+    OutstandingReply outstanding;
     RestoreThreshold restore;
     g_p2p_compress_once_threshold = DEFAULT_P2P_COMPRESS_ONCE_THRESHOLD;
     FastRandomContext rng{true};
@@ -1479,7 +1552,8 @@ BOOST_AUTO_TEST_CASE(independent_frames_follow_unusual_send_patterns) {
         const auto bytes{block.Bytes()};
         size_t off{0};
         for (const size_t piece :
-             {size_t(24), size_t(100000), bytes.size() - 100024}) {
+             {CMessageHeader::HEADER_SIZE, size_t(100000),
+              bytes.size() - 100000 - CMessageHeader::HEADER_SIZE}) {
             BOOST_REQUIRE_EQUAL(p.server->Send(bytes.data() + off, piece, 0),
                                 ssize_t(piece));
             off += piece;
@@ -1533,35 +1607,35 @@ BOOST_AUTO_TEST_CASE(independent_compression_follows_configured_message_budget) 
         size_t value;
         ~RestoreThreshold() { g_p2p_compress_once_threshold.store(value); }
     } restore_threshold{previous_threshold};
-    RestoreBlockLimit restore;
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(100000000));
-    WebSocketCodec client{Role::CLIENT, C::P2P_V2};
-    WebSocketCodec server{Role::SERVER, C::P2P_V2};
+    std::optional<OutstandingReply> outstanding;
+    outstanding.emplace();
+    WebSocketCodec client{Role::CLIENT, C::P2P_V2, TestBudget()};
+    WebSocketCodec server{Role::SERVER, C::P2P_V2, TestBudget()};
     std::vector<uint8_t> wire, plain, reply;
     const std::vector<uint8_t> large(65 * 1024 * 1024, 0x5a);
     client.EncodeMessage(large, wire);
     BOOST_REQUIRE_EQUAL(wire[0] & 0x70, 0x20);
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
-    BOOST_CHECK_EQUAL(plain.size(), large.size() + 4);
-    BOOST_CHECK(std::equal(large.begin(), large.end(), plain.begin() + 4));
+    BOOST_CHECK_EQUAL(plain.size(), large.size() + 8);
+    BOOST_CHECK(std::equal(large.begin(), large.end(), plain.begin() + 8));
 
-    BOOST_REQUIRE(restore.config.SetMaxBlockSize(32 * 1000000));
-    const uint64_t limit{GetP2PWebSocketMessageSizeLimit()};
+    outstanding.reset();
+    const uint64_t limit{TestBudget()->MessageLimit()};
     FastRandomContext rng{true};
     const auto random = rng.randbytes(limit);
     wire.clear(); plain.clear(); reply.clear();
     client.EncodeMessage(random, wire);
     BOOST_CHECK_GT(wire.size(), random.size());
     BOOST_REQUIRE(!server.Decode(wire, plain, reply).error);
-    BOOST_CHECK_EQUAL(plain.size(), random.size() + 4);
-    BOOST_CHECK(std::equal(random.begin(), random.end(), plain.begin() + 4));
+    BOOST_CHECK_EQUAL(plain.size(), random.size() + 8);
+    BOOST_CHECK(std::equal(random.begin(), random.end(), plain.begin() + 8));
 
     wire.clear(); plain.clear(); reply.clear();
     client.EncodeMessage(std::vector<uint8_t>(limit + 1, 0x00), wire);
     const auto result = server.Decode(wire, plain, reply);
     BOOST_REQUIRE(result.error);
     BOOST_CHECK(result.error->find("content size") != std::string::npos);
-    BOOST_CHECK_LE(plain.size(), 4U);
+    BOOST_CHECK_LE(plain.size(), WebSocketCodec::V2_LENGTH_SIZE);
 }
 
 BOOST_AUTO_TEST_CASE(independent_cache_bounds_allocated_capacity) {

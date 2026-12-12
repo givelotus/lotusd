@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace lotus::v2 {
@@ -41,12 +42,28 @@ constexpr size_t MAX_NATIVE_STATELESS_COIN_BYTES =
 static_assert(MAX_NATIVE_COIN_BYTES == 298);
 static_assert(MAX_NATIVE_COIN_BYTES <= MAX_COIN_BYTES);
 
-// C17a Deterministic Fee-Backed UTXO Expiry & Fee-Capped Cleaning Crew constants.
-constexpr uint64_t UTXO_MIN_LIFESPAN_BLOCKS = 131400;      // ~3 months at 1-min blocks
-constexpr uint64_t UTXO_MAX_LIFESPAN_BLOCKS = 21024000;    // ~40 years at 1-min blocks (ordinary cap & coinbase lifespan)
-constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-8 XPI) per block of lifespan extension
-constexpr size_t MAX_EXPIRY_SWEEPS_PER_BLOCK = 1024;       // Hard cap on expired UTXO sweeps per block
-constexpr uint64_t CLEANING_CREW_BASE_REWARD_ATOMS = 2000; // 2,000 atoms per swept expired UTXO (capped by block fees)
+// A coin's lifespan, per network. An ordinary coin lives min_blocks plus one
+// block for every rent_atoms_per_block atoms of its creating transaction's
+// fee share, up to max_blocks; a coinbase coin lives max_blocks. The values
+// are fixed for a network when it is compiled, like its other consensus
+// parameters, and no option changes them.
+struct UtxoLifespanParams {
+    uint64_t min_blocks;
+    uint64_t max_blocks;
+    uint64_t rent_atoms_per_block;
+    bool operator==(const UtxoLifespanParams &) const = default;
+};
+// Mainnet and testnet, whose blocks are 120 seconds apart: at least 262,980
+// blocks (365.25 days), at most 21,024,000 blocks (29,200 days, about 80
+// years), and one more block for each atom of fee share.
+inline constexpr UtxoLifespanParams MAIN_UTXO_LIFESPAN{262980, 21024000, 1};
+// Regtest: short enough for a test to mine past a coin's expiry.
+inline constexpr UtxoLifespanParams REGTEST_UTXO_LIFESPAN{1000, 21024000, 1};
+// The lifespan parameters of the selected network (mainnet's until one is
+// selected). SetUtxoLifespan throws std::invalid_argument unless
+// 1 <= min_blocks <= max_blocks and rent_atoms_per_block >= 1.
+const UtxoLifespanParams &UtxoLifespan() noexcept;
+void SetUtxoLifespan(const UtxoLifespanParams &params);
 
 struct Outpoint {
     Hash tx_id{};
@@ -79,33 +96,103 @@ constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
                : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
-                                             uint64_t fee_per_output = 0) {
-    if (coinbase) {
-        return UTXO_MAX_LIFESPAN_BLOCKS;
-    }
-    const uint64_t extension = fee_per_output / UTXO_RENT_ATOMS_PER_BLOCK;
-    if (extension >= UTXO_MAX_LIFESPAN_BLOCKS - UTXO_MIN_LIFESPAN_BLOCKS) {
-        return UTXO_MAX_LIFESPAN_BLOCKS;
-    }
-    return UTXO_MIN_LIFESPAN_BLOCKS + extension;
+// Rent: what a coin pays for each block of lifespan beyond the minimum, in
+// atoms times 2^INDEXED_RENT_SHIFT, so the rate keeps 32 bits below one atom
+// and does not round to zero as the index falls. It is derived from the
+// committed monetary state of the parent of the block that creates the coin
+// (IndexedRentPerBlock in monetary.h), so it follows the chain's index; a
+// coin's expiry is fixed when the coin is created and later rates do not
+// move it. A rate too large for 128 bits is held at the largest value, which
+// buys no block for any 64-bit fee share, as the exact rate would.
+inline constexpr uint32_t INDEXED_RENT_SHIFT = 32;
+struct RentRate {
+    unsigned __int128 per_block{};
+    bool operator==(const RentRate &) const = default;
+};
+
+// The rate of a network that has no index, and the rate every indexed
+// network has at its launch state: rent_atoms_per_block atoms per block.
+constexpr RentRate FlatRentRate(const UtxoLifespanParams &params) {
+    return {static_cast<unsigned __int128>(params.rent_atoms_per_block)
+            << INDEXED_RENT_SHIFT};
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
-                                               bool coinbase,
-                                               uint64_t fee_per_output = 0) {
-    const uint64_t lifespan = ComputeUtxoLifespanBlocks(coinbase, fee_per_output);
+// Blocks of lifespan that `atoms` buy one coin at that rent:
+//   floor(atoms * 2^INDEXED_RENT_SHIFT / rate.per_block),
+// rounded down, UINT64_MAX when it does not fit. Exact for every 64-bit
+// amount. Throws std::invalid_argument for a zero rate.
+constexpr uint64_t IndexedRentLifetime(uint64_t atoms, const RentRate &rate) {
+    using Wide = unsigned __int128;
+    if (rate.per_block == 0) {
+        throw std::invalid_argument("zero rent rate");
+    }
+    const Wide blocks = (Wide(atoms) << INDEXED_RENT_SHIFT) / rate.per_block;
+    return blocks > std::numeric_limits<uint64_t>::max()
+               ? std::numeric_limits<uint64_t>::max()
+               : static_cast<uint64_t>(blocks);
+}
+
+constexpr uint64_t ComputeUtxoLifespanBlocks(const UtxoLifespanParams &params,
+                                             bool coinbase,
+                                             uint64_t fee_per_output,
+                                             const RentRate &rate) {
+    if (coinbase) {
+        return params.max_blocks;
+    }
+    const uint64_t extension = IndexedRentLifetime(fee_per_output, rate);
+    if (extension >= params.max_blocks - params.min_blocks) {
+        return params.max_blocks;
+    }
+    return params.min_blocks + extension;
+}
+
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+                                            bool coinbase,
+                                            uint64_t fee_per_output,
+                                            const RentRate &rate) {
+    const uint64_t lifespan = ComputeUtxoLifespanBlocks(
+        UtxoLifespan(), coinbase, fee_per_output, rate);
     if (creation_height > std::numeric_limits<uint64_t>::max() - lifespan) {
         return std::numeric_limits<uint64_t>::max();
     }
     return creation_height + lifespan;
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
-    return ComputeUtxoLifespanBlocks(coin.coinbase, coin.fee_per_output);
+// For a coin record that carries no expiry height (test fixtures): the
+// expiry at the flat rate. Every coin a block or the mempool creates gets its
+// expiry from ComputeCoinTerms and never comes this way.
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+                                            bool coinbase,
+                                            uint64_t fee_per_output = 0) {
+    return ComputeUtxoExpirationHeight(creation_height, coinbase,
+                                       fee_per_output,
+                                       FlatRentRate(UtxoLifespan()));
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
+// What a transaction's fee buys each coin it creates. Every coin of one
+// transaction gets the same terms.
+struct CoinTerms {
+    uint64_t fee_per_output{};
+    uint64_t expiration_height{};
+};
+
+// The one place a new coin's fee share and expiration height are computed.
+// fee_atoms is the creating transaction's fee: its native inputs less all of
+// its native outputs, burn outputs included among the outputs, so burned
+// value buys no lifespan. coin_count is the number of coins the transaction
+// creates (its outputs that are not burns). A coinbase pays no fee. rate is
+// the rent rate of the block that creates the coin.
+inline CoinTerms ComputeCoinTerms(uint64_t creation_height, bool coinbase,
+                                  uint64_t fee_atoms, size_t coin_count,
+                                  const RentRate &rate) {
+    const uint64_t fee_per_output =
+        coinbase ? 0 : ComputeTxFeePerSpendableOutput(fee_atoms, coin_count);
+    return {fee_per_output,
+            ComputeUtxoExpirationHeight(creation_height, coinbase,
+                                        fee_per_output, rate)};
+}
+
+inline uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
     if (coin.expiration_height != 0) {
         return coin.expiration_height;
     }
@@ -113,24 +200,9 @@ constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
                                        coin.fee_per_output);
 }
 
-constexpr bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
+inline bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
     return block_height >= ComputeUtxoExpirationHeight(coin);
 }
-
-constexpr uint64_t ComputeCleaningCrewBounty(size_t swept_count,
-                                             uint64_t total_block_fees_atoms) {
-    const uint64_t capped_count = std::min<uint64_t>(
-        static_cast<uint64_t>(swept_count), MAX_EXPIRY_SWEEPS_PER_BLOCK);
-    const uint64_t uncapped = capped_count * CLEANING_CREW_BASE_REWARD_ATOMS;
-    return std::min(uncapped, total_block_fees_atoms / 2);
-}
-
-struct ExpirySweepResult {
-    std::vector<Coin> swept_coins;
-    uint64_t swept_count{};
-    uint64_t burned_value_atoms{};
-    uint64_t cleaning_crew_bounty_atoms{};
-};
 
 // Coin output grammar is checked by the P01 Output codec. Burn outputs reject.
 bool EncodeCoin(const Coin &coin, std::vector<uint8_t> &encoded);
@@ -207,12 +279,6 @@ public:
     bool Insert(const Coin &coin); // Reject duplicate outpoint or occupied key.
     bool Erase(const Outpoint &outpoint);
     const Coin *Find(const Outpoint &outpoint) const;
-    std::vector<Coin> CollectExpiredCoins(
-        uint64_t block_height,
-        size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK) const;
-    ExpirySweepResult SweepExpired(
-        uint64_t block_height, uint64_t total_block_fees_atoms = 0,
-        size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
     Hash Root() const;
     CoinProof Prove(const Outpoint &query) const;
     size_t Size() const { return coins_.size(); }
@@ -228,16 +294,22 @@ using MonetaryReserve = unsigned __int128;
 // Carried average of per-block work scaled by 2^ref_shift: LE unsigned u288.
 using ReferenceWork = std::array<uint8_t, 36>;
 
-inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 56;
-inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 100;
+inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 88;
+inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 132;
 
 // The core monetary record. Two layouts, selected by ref_work_acc:
 //   all-zero ref_work_acc (tail formula version 1, the development profile):
-//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64, 56 bytes;
+//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64 ||
+//     chain_work:u256, 88 bytes;
 //   non-zero ref_work_acc (tail formula version 2, the moving reference):
 //     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288 ||
-//     ema:u64, 100 bytes.
+//     ema:u64 || chain_work:u256, 132 bytes.
 // A version 2 accumulator is never zero, so the field also names the layout.
+//
+// chain_work is the cumulative work of the chain through this block
+// inclusive: the parent's chain_work plus this block's own work
+// floor(2^256 / (target + 1)), a 256-bit unsigned integer, little-endian.
+// The genesis state's is the genesis block's own work.
 struct MonetaryState {
     MonetaryReserve bootstrap_reserve{};
     uint64_t tail_subsidy{};
@@ -245,6 +317,7 @@ struct MonetaryState {
     uint64_t ema_block_cost{};
     Hash history_root{};
     ReferenceWork ref_work_acc{};
+    Hash chain_work{}; // LE unsigned u256.
 
     bool HasMovingReference() const noexcept {
         return ref_work_acc != ReferenceWork{};
@@ -297,6 +370,26 @@ std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
 // which decodes with a zero history root. DecodeMonetaryState inverts
 // EncodeCommittedMonetaryState.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
+// An opening of a state root to what it commits about the chain, without
+// the coin set: the coin tree's root and the monetary record. Together with
+// the chain id, the height and the claimed history root they are the whole
+// preimage of the state root, so the opening has one shape and one size: 32
+// bytes plus the record, 164 bytes on a network whose record is 132 bytes
+// (120 on the development network). The record's last 32 bytes are the
+// cumulative chain work.
+struct StateOpening {
+    Hash utxo_root{};
+    MonetaryBytes record{};
+};
+// True when a block at `height` (above zero) whose header carries
+// `state_root` commits `history_root` and the returned cumulative chain work
+// (little-endian u256).
+bool VerifyStateOpening(const ChainId &chain_id, uint64_t height,
+                        const Hash &state_root, const StateOpening &opening,
+                        const Hash &history_root, Hash &chain_work_out);
+StateOpening MakeStateOpening(const Hash &utxo_root,
+                              const MonetaryState &state);
+
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state);
 

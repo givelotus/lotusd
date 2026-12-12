@@ -76,7 +76,7 @@ Bytes SerializeSerBlock(const SerBlock &block) {
     w.U32(block.n_bits);
     w.I64(block.timestamp);
     w.U32(block.file_num);
-    w.U32(block.data_pos);
+    w.U64(block.data_pos);
     return out;
 }
 
@@ -88,7 +88,7 @@ SerBlock DeserializeSerBlock(ByteView bytes) {
             block.n_bits = r.U32();
             block.timestamp = r.I64();
             block.file_num = r.U32();
-            block.data_pos = r.U32();
+            block.data_pos = r.U64();
             return block;
         });
 }

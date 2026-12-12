@@ -65,10 +65,6 @@ class Chainstate;
 class ChainstateManager;
 class ValidationSignals;
 class Config;
-namespace lotus::v2 {
-class FeePolicyWorker;
-} // namespace lotus::v2
-
 namespace Consensus {
 struct Params;
 } // namespace Consensus
@@ -337,9 +333,6 @@ private:
     std::unique_ptr<TxConflicting> m_conflicting GUARDED_BY(cs_conflicting);
 
 public:
-    // Installed before producer threads start; cleared after they stop. Owned
-    // by NodeContext and outlives this pool (including partial init teardown).
-    lotus::v2::FeePolicyWorker *fee_policy_worker{nullptr};
 
     // public only for testing
     static const int ROLLING_FEE_HALFLIFE = 60 * 60 * 12;
@@ -646,6 +639,16 @@ public:
         return totalTxSize;
     }
 
+    /**
+     * The block size limit of the next block (the block size rule): the
+     * finalized transactions are kept to what one such block can hold.
+     * Validation sets it when the tip changes.
+     */
+    void SetBlockSizeLimit(uint64_t block_size_limit) {
+        LOCK(cs);
+        m_finalizedTxsFitter.setBlockSizeLimit(block_size_limit);
+    }
+
     uint64_t GetFinalizedTxCount() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
         AssertLockHeld(cs);
         return m_finalizedTxsFitter.nBlockTx;
@@ -899,6 +902,15 @@ public:
     void ConnectBlockReset(const BlockHash &tip_hash,
                            uint64_t next_height, uint64_t parent_mtp)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /**
+     * Tell the pool the dust limit of the next block (V2DustLimitAfter the
+     * tip). A transaction's outputs are judged against the limit of the
+     * block that includes it, so when the limit rises, every transaction
+     * with a native output below the new limit is removed, with its
+     * descendants. ConnectBlockReset calls this at every change of tip.
+     */
+    void RemoveBelowDustLimit(uint64_t dust_limit)
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     double GetRollingMinimumFeeRate() const EXCLUSIVE_LOCKS_REQUIRED(cs) { return rollingMinimumFeeRate; }
     int64_t GetLastRollingFeeUpdate() const EXCLUSIVE_LOCKS_REQUIRED(cs) { return lastRollingFeeUpdate; }
@@ -972,6 +984,8 @@ private:
         m_pending_overlay_adds GUARDED_BY(cs);
     mutable std::vector<TxId> m_pending_overlay_removes GUARDED_BY(cs);
     mutable std::atomic<bool> m_overlay_warm{false};
+    //! The dust limit last given to RemoveBelowDustLimit.
+    uint64_t m_dust_limit GUARDED_BY(cs){0};
     /** Set ancestor state for an entry */
     void UpdateEntryForAncestors(txiter it, const setEntries *setAncestors)
         EXCLUSIVE_LOCKS_REQUIRED(cs);

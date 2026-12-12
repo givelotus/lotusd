@@ -133,18 +133,13 @@ extern const std::vector<std::string> CHECKLEVEL_DOC;
 
 class BlockValidationOptions {
 private:
-    uint64_t excessiveBlockSize;
     bool checkPoW : 1;
     bool checkMerkleRoot : 1;
 
 public:
     // Do full validation by default
-    explicit BlockValidationOptions(const Config &config);
-    explicit BlockValidationOptions(uint64_t _excessiveBlockSize,
-                                    bool _checkPow = true,
-                                    bool _checkMerkleRoot = true)
-        : excessiveBlockSize(_excessiveBlockSize), checkPoW(_checkPow),
-          checkMerkleRoot(_checkMerkleRoot) {}
+    BlockValidationOptions() : checkPoW(true), checkMerkleRoot(true) {}
+    explicit BlockValidationOptions(const Config &) : BlockValidationOptions() {}
 
     BlockValidationOptions withCheckPoW(bool _checkPoW = true) const {
         BlockValidationOptions ret = *this;
@@ -161,7 +156,6 @@ public:
 
     bool shouldValidatePoW() const { return checkPoW; }
     bool shouldValidateMerkleRoot() const { return checkMerkleRoot; }
-    uint64_t getExcessiveBlockSize() const { return excessiveBlockSize; }
 };
 
 Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
@@ -178,46 +172,88 @@ Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
 lotus::v2::MonetaryOrdinaryTx V2OrdinaryAccounting(const CTransaction &tx,
                                                    Amount txfee);
 
-/** Relay fee rate of a profile whose fees follow the subsidy index. */
+/**
+ * How many tips the relay fee rate is taken over. The rate of one block
+ * follows that block's work, so it can move by a unit at any tip. 10 blocks
+ * (20 minutes at the target spacing) covers the reorganisations seen in
+ * ordinary running and the time between building and sending a payment,
+ * while the rate moves by well under one percent across it.
+ */
+static constexpr int V2_INDEXED_FEE_WINDOW{10};
+
+/** Relay fee rates of a profile whose fees follow the subsidy index. */
 struct V2IndexedFeeRate {
-    //! Atoms per 1,000 cost units.
+    //! Atoms per 1,000 cost units that wallets are told to pay: the highest
+    //! rate of the last V2_INDEXED_FEE_WINDOW blocks ending at the tip.
     uint64_t atoms_per_kcu{0};
-    //! Height of the tip the rate was computed on.
+    //! Height of the tip the rates were computed on.
     int height{0};
+    //! Atoms per 1,000 cost units this node accepts: the lowest rate of the
+    //! same blocks.
+    uint64_t accepted_atoms_per_kcu{0};
+    //! The two consensus amounts that follow the same index, for the block
+    //! built on that tip: its dust limit in atoms (V2DustLimitAfter) and
+    //! its rent rate (V2RentRateAfter). They are published with the rate
+    //! and are read from the same tip. The dust limit is also what each
+    //! coin a transaction spends takes off the fee wallets are told to pay.
+    uint64_t dust_limit_atoms{0};
+    lotus::v2::RentRate rent{};
+    //! What each coin spent takes off the fee this node accepts: the
+    //! highest dust limit of the same blocks as the rates.
+    uint64_t accepted_dust_limit_atoms{0};
 };
 /**
- * Rate this node asks of a transaction entering the block built on `tip`
- * (lotus::v2::IndexedFeeRatePerKcu with the network's relay index anchor and
- * reference subsidy). It is derived once per tip and remembered. nullopt on
- * a profile with fixed floors. Throws std::runtime_error when the node does
- * not hold the monetary state of `tip` itself.
+ * The relay fee rates at `tip`, each block's rate being
+ * lotus::v2::IndexedFeeRatePerKcu of the state that block committed. This is
+ * the one place that selects a rate: the node
+ * publishes the highest of the window and admits, relays, reloads and takes
+ * back after a reorganisation at the lowest, so a fee computed from a
+ * published rate is accepted for the next V2_INDEXED_FEE_WINDOW - 1 blocks.
+ * The discount for coins spent is selected the same way round: the node
+ * publishes the tip's dust limit and accepts the highest of the window.
+ * nullopt on a profile with fixed floors. Throws std::runtime_error when the
+ * node does not hold the monetary state of `tip` itself; older blocks whose
+ * state it does not hold are left out of the window.
  */
 std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
  * fees follow the subsidy index:
- *   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000)
- * with rate from GetV2IndexedFeeRate(tip) and C_tx the transaction's cost. It
- * is relay policy only: a block may hold a transaction that pays less.
- * spent_coins is the coin each input spends. nullopt on a profile with fixed
+ *   2 * DUST_LIMIT * token_outputs
+ *     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent)
+ * with rate and dust_limit the accepted ones of GetV2IndexedFeeRate(tip),
+ * C_tx the transaction's cost and coins_spent the number of its inputs that
+ * spend a coin (see lotus::v2::IndexedRelayFee). It is relay policy only: a
+ * block may hold a transaction that pays less.
+ * The fee is read from the transaction alone, so it is known before any coin
+ * the transaction spends is looked up. nullopt on a profile with fixed
  * floors, where the relay fee rate alone applies. Throws std::runtime_error
  * when the transaction or the tip cannot be priced.
  */
 std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins,
                                         const CBlockIndex *tip);
+/**
+ * Consensus: whether the scripts of `block` are charged, in total, no more
+ * than GetMaxBlockScriptCost(max_block_size). The charges are read from the
+ * transactions alone (V2TransactionScriptCost), so this needs no coin and
+ * runs no script. Always true on the development profile, which has no such
+ * budget.
+ */
+bool V2BlockScriptCostWithinBudget(const CBlock &block,
+                                   uint64_t max_block_size);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
+                                        size_t coins_spent,
                                         const CBlockIndex *tip);
 /**
- * The outputs `tx` spends, for V2TransactionLinearCost, from the coin spent
- * by each input (the order and length of tx.vin; entries of coinbase and mint
- * inputs are ignored).
+ * Fee a wallet pays for a transaction of this cost: the same formula at the
+ * published rate and dust limit of GetV2IndexedFeeRate(tip).
  */
-lotus::v2::ResolvedCoins V2SpentOutputs(const CTransaction &tx,
-                                        const std::vector<Coin> &spent_coins);
-
+std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
+                                        size_t token_outputs,
+                                        size_t coins_spent,
+                                        const CBlockIndex *tip);
 class CBlockUndo;
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.
@@ -234,7 +270,7 @@ struct V2IssuanceResult {
  * Issuance rules of a profile that pays by the committed monetary state:
  * every ordinary transaction pays at least its token-output burn, half of the
  * remaining fees burn, and the coinbase claims no more than the subsidy of
- * the parent state plus the unburned fees and the cleaning bounty. No rule
+ * the parent state plus the unburned half of the fees. No rule
  * here depends on what the block's transactions cost or on a fee rate: a
  * block may hold a transaction that pays nothing.
  *
@@ -249,8 +285,7 @@ V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs,
-    size_t swept_count, const lotus::v2::MonetaryInteger &swept_atoms);
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs);
 
 bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
@@ -429,7 +464,6 @@ inline constexpr uint32_t DEFAULT_MAX_INDEXED_FEE_MULTIPLE{100};
 struct MempoolAdmissionLimits {
     //! Largest fee accepted; zero for no limit.
     Amount max_fee{Amount::zero()};
-    bool rpc_fee_hysteresis{false};
     /**
      * Where the node requires an indexed fee of the transaction
      * (V2IndexedRelayFee), accept up to this multiple of it and ignore
@@ -566,7 +600,8 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
  */
 PackageMempoolAcceptResult
 ProcessNewPackage(Chainstate &active_chainstate, CTxMemPool &pool,
-                  const Package &txns, bool test_accept)
+                  const Package &txns, bool test_accept,
+                  const MempoolAdmissionLimits &limits = {})
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /** Maximum number of transactions in a testrawtxbatch / submitrawtxbatch call. */
@@ -1253,6 +1288,23 @@ protected:
         GUARDED_BY(cs_avalancheFinalizedBlockIndex) = nullptr;
 
     /**
+     * A block voted final while it was not on the active chain. It is not
+     * final yet and constrains nothing; it is marked final when it becomes
+     * part of the active chain (ActivateBestChain). A vote is not kept
+     * across a restart; the recorded finalized block is, when start-up finds
+     * it off the active chain.
+     */
+    const CBlockIndex *m_avalanchePendingFinalizedBlockIndex
+        GUARDED_BY(cs_avalancheFinalizedBlockIndex) = nullptr;
+
+    //! Changes the finalized block: in memory, and in the record written
+    //! with the block index.
+    void SetAvalancheFinalizedBlock(const CBlockIndex *pindex, bool announce)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
+    void ApplyPendingAvalancheFinalization()
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
+
+    /**
      * Filter to prevent parking a block due to block policies more than once.
      * After first application of block policies, Avalanche voting will
      * determine the final acceptance state. Rare false positives will be
@@ -1566,7 +1618,9 @@ public:
                                      !cs_avalancheFinalizedBlockIndex);
 
     /**
-     * Mark a block as finalized by avalanche.
+     * Mark a block as finalized by avalanche. A block that is not on the
+     * active chain is not marked: it is remembered, and marked when it
+     * becomes active. Returns whether the block is final now.
      */
     bool AvalancheFinalizeBlock(CBlockIndex *pindex,
                                 avalanche::Processor &avalanche)
@@ -1577,6 +1631,15 @@ public:
      */
     void ClearAvalancheFinalizedBlock()
         EXCLUSIVE_LOCKS_REQUIRED(!cs_avalancheFinalizedBlockIndex);
+
+    /**
+     * At start-up, once the active chain is loaded and before any chain is
+     * selected: take the finalized block from the record kept with the
+     * block index. If that block is unknown or not on the active chain, the
+     * highest of its ancestors on the active chain is final instead.
+     */
+    void RestoreAvalancheFinalizedBlock()
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
 
     /**
      * Checks if a block is finalized by avalanche voting.
@@ -1724,7 +1787,7 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, !cs_avalancheFinalizedBlockIndex);
     CBlockIndex *
     FindMostWorkChain(std::vector<const CBlockIndex *> &blocksToReconcile,
-                      bool fAutoUnpark)
+                      const avalanche::Processor *avalanche)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, !cs_avalancheFinalizedBlockIndex);
 
     bool RollforwardBlock(const CBlockIndex *pindex, CCoinsViewCache &inputs)
@@ -1750,8 +1813,7 @@ private:
     /**
      * Check warning conditions and do some notifications on new chain tip set.
      */
-    void UpdateTip(const CBlockIndex *pindexNew,
-                   bool sync_fee_hysteresis = true)
+    void UpdateTip(const CBlockIndex *pindexNew)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     NodeClock::time_point m_next_write{NodeClock::time_point::max()};
@@ -2273,7 +2335,9 @@ public:
     bool AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
                      BlockValidationState &state, bool fRequested,
                      const FlatFilePos *dbp, bool *fNewBlock,
-                     bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+                     bool min_pow_checked,
+                     const avalanche::Processor *avalanche = nullptr)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     void ReceivedBlockTransactions(const CBlock &block, CBlockIndex *pindexNew,
                                    const FlatFilePos &pos)

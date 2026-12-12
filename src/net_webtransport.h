@@ -38,7 +38,7 @@
 //! Default request path of the extended CONNECT (-p2pwebtransportpath)
 static const char *const P2P_WEBTRANSPORT_PATH = "/p2p/wt";
 //! wt-protocol tokens (draft-ietf-webtrans-http3 §3.3): P2P framing inside
-//! the class streams. This tier speaks p2p-v1 (24-byte message headers).
+//! the class streams. This tier speaks p2p-v1 (28-byte message headers).
 static const char *const P2P_WT_PROTOCOL_V1 = "p2p-v1";
 //! Port of a wt:// URL without one
 static constexpr uint16_t DEFAULT_WEBTRANSPORT_URL_PORT = 443;

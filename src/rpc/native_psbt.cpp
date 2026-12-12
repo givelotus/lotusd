@@ -311,22 +311,45 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
             return CoinReadResult::Found;
         },
         SmtRoot(root), false, {}};
+    try {
+        context.native_output_minimum = V2DustLimitAfter(
+            tip->GetBlockHash(), uint64_t(tip->nHeight));
+    } catch (const std::runtime_error &failure) {
+        throw JSONRPCError(RPC_MISC_ERROR, failure.what());
+    }
     if (V2IssuanceGovernsCoinbase()) {
-        // Price the signed transaction as mempool admission will.
-        context.indexed_fee = [tip](uint64_t linear_cost,
-                                    size_t token_outputs) -> __uint128_t {
-            try {
-                const auto fee =
-                    V2IndexedRelayFee(linear_cost, token_outputs, tip);
-                return fee ? __uint128_t(*fee / SATOSHI) : 0;
-            } catch (const std::runtime_error &) {
-                // Unpriceable: refuse rather than sign below the floor.
-                return ~__uint128_t{0};
-            }
+        // Check a signed transaction against the floor mempool admission
+        // applies, and fund one at the published rate, which admission
+        // accepts for the blocks that follow (GetV2IndexedFeeRate).
+        const auto price = [tip](auto fee_of) {
+            return [tip, fee_of](uint64_t linear_cost, size_t token_outputs,
+                                 size_t coins_spent) -> __uint128_t {
+                try {
+                    const auto fee =
+                        fee_of(linear_cost, token_outputs, coins_spent, tip);
+                    return fee ? __uint128_t(*fee / SATOSHI) : 0;
+                } catch (const std::runtime_error &) {
+                    // Unpriceable: refuse rather than sign below the floor.
+                    return ~__uint128_t{0};
+                }
+            };
         };
+        context.indexed_fee = price(
+            [](uint64_t linear_cost, size_t token_outputs, size_t coins_spent,
+               const CBlockIndex *at) {
+                return V2IndexedRelayFee(linear_cost, token_outputs,
+                                         coins_spent, at);
+            });
+        context.indexed_fee_to_pay = price(
+            [](uint64_t linear_cost, size_t token_outputs, size_t coins_spent,
+               const CBlockIndex *at) {
+                return V2IndexedFeeToPay(linear_cost, token_outputs,
+                                         coins_spent, at);
+            });
         try {
             if (!GetV2IndexedFeeRate(tip)) {
                 context.indexed_fee = nullptr;
+                context.indexed_fee_to_pay = nullptr;
             }
         } catch (const std::runtime_error &) {
             // Unpriceable: keep the callback, which refuses.
@@ -337,24 +360,21 @@ NativePsbtContext NativePsbtNodeContext(const JSONRPCRequest &request) {
 
 bool ValidateNativePsbtNode(const JSONRPCRequest &request,
                             const Transaction &tx, std::string &error) {
+    // A finalized transaction is good if the mempool would take it, and
+    // that is asked of the mempool itself: a trial run of the acceptance
+    // every transaction goes through, so the two cannot disagree.
     auto &chainman = EnsureAnyChainman(request.context);
-    LOCK(cs_main);
-    const CTransaction native(CMutableTransaction::FromV2Transaction(tx));
-    TxValidationState state;
-    Amount fee;
-    auto &view = chainman.ActiveChainstate().CoinsTip();
-    int sigchecks = 0;
-    const PrecomputedTransactionData txdata(native);
-    if (!CheckRegularTransaction(native, state) ||
-        !Consensus::CheckTxInputs(native, state, view,
-                                  chainman.ActiveChain().Height() + 1, fee) ||
-        !CheckInputScripts(native, state, view, STANDARD_SCRIPT_VERIFY_FLAGS,
-                           false, false, txdata, chainman.m_validation_cache,
-                           sigchecks)) {
-        error = state.ToString();
-        return false;
+    const CTransactionRef native{
+        MakeTransactionRef(CMutableTransaction::FromV2Transaction(tx))};
+    const MempoolAcceptResult result{WITH_LOCK(
+        cs_main,
+        return chainman.ProcessTransaction(native, /*test_accept=*/true))};
+    if (result.m_result_type == MempoolAcceptResult::ResultType::VALID ||
+        result.m_state.GetRejectReason() == "txn-already-in-mempool") {
+        return true;
     }
-    return true;
+    error = result.m_state.ToString();
+    return false;
 }
 
 UniValue DecodeNativePsbtRPC(const JSONRPCRequest &request) {

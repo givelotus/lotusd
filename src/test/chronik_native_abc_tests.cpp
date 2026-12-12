@@ -43,7 +43,6 @@
 #include <consensus/validation.h>
 #include <crypto/sha256.h>
 #include <feerate.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/transaction.h>
 #include <primitives/v2_outputs.h>
@@ -311,22 +310,26 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
     expectedGenesisTx.txid = ToHash(genesisBlock.vtx[0]->GetId());
     expectedGenesisTx.version = int32_t(genesisBlock.vtx[0]->nVersion);
     expectedGenesisTx.inputs = {{
-        .prev_out = {.txid = {}, .out_idx = 0xffff'ffff},
+        // The genesis coinbase names the zero parent at height 0.
+        .prev_out = {.txid = {}, .out_idx = genesisInput.prevout.GetN()},
         .script = ToBytes(genesisInputScript),
         .sequence = 0xffff'ffff,
         // Like the bridge: an empty (not absent) coin for coinbase inputs
         .coin = cn::Coin{},
     }};
     expectedGenesisTx.outputs = {{
-        .sats = 5000000000,
+        // It claims nothing.
+        .sats = genesisBlock.vtx[0]->vout[0].nValue / SATOSHI,
         .script = ToBytes(genesisBlock.vtx[0]->vout[0].scriptPubKey),
     }};
     expectedGenesisTx.locktime = 0;
     expectedGenesisTx.wire_size =
         ExpectedWireSize(*genesisBlock.vtx[0], expectedGenesisTx);
 
-    // 8 magic bytes in block file, +header +1 compact size
-    const uint32_t genesisTxDataPos = 8 + HeaderSize() + 1;
+    // The block record header (magic and u64 length), +header +1 compact
+    // size
+    const uint32_t genesisTxDataPos =
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 1;
     cn::Block expectedGenesisBlock;
     expectedGenesisBlock.info = {
         .hash = ToHash(genesisBlock.GetHash()),
@@ -335,7 +338,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
         .n_bits = 0x207fffff,
         .timestamp = 1296688602,
         .file_num = 0,
-        .data_pos = 8,
+        .data_pos = node::BLOCK_SERIALIZATION_HEADER_SIZE,
         .undo_pos = 0, // genesis has no undo data
         .size = ::GetSerializeSize(genesisBlock),
     };
@@ -682,7 +685,10 @@ BOOST_FIXTURE_TEST_CASE(test_load_tx_bad, TestChain100Setup) {
                       "Reading tx data from disk failed");
     CheckRuntimeError([&] { host.LoadTx(0, 0x7fffffff, 0); },
                       "Reading tx data from disk failed");
-    const uint32_t genesisCbDataPos = 8 + HeaderSize() + 1;
+    // The block record header (magic and u64 length), the header and the
+    // 1-byte transaction count
+    const uint32_t genesisCbDataPos =
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 1;
     CheckRuntimeError([&] { host.LoadTx(0, genesisCbDataPos, 0x7fffffff); },
                       "Reading tx undo data from disk failed");
     // sanity check
@@ -993,7 +999,7 @@ BOOST_FIXTURE_TEST_CASE(test_get_block_info, TestChain100Setup) {
         .n_bits = genesis.nBits,
         .timestamp = genesis.GetBlockTime(),
         .file_num = 0,
-        .data_pos = 8,
+        .data_pos = node::BLOCK_SERIALIZATION_HEADER_SIZE,
         .undo_pos = 0,
         .size = 0, // not known from the index alone
     };
@@ -1126,11 +1132,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
     {
         LOCK(cs_main);
         const CTransaction draft = spend(coins[0], 1000 * SATOSHI);
-        const std::vector<Coin> spent{
-            chainman.ActiveChainstate().CoinsTip().AccessCoin(
-                draft.vin[0].prevout)};
-        required =
-            *Assert(V2IndexedRelayFee(draft, spent, chainman.ActiveTip()));
+        required = *Assert(V2IndexedRelayFee(draft, chainman.ActiveTip()));
         rate = Assert(GetV2IndexedFeeRate(chainman.ActiveTip()))->atoms_per_kcu;
     }
     const std::optional<cn::IndexedFeeRate> published =
@@ -1286,24 +1288,22 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     uint64_t linear;
     {
         LOCK(cs_main);
-        const std::vector<Coin> spent{
-            chainstate.CoinsTip().AccessCoin(draft->vin[0].prevout)};
-        required = *Assert(V2IndexedRelayFee(*draft, spent, tip));
-        linear = *Assert(
-            V2TransactionLinearCost(*draft, V2SpentOutputs(*draft, spent)));
+        required = *Assert(V2IndexedRelayFee(*draft, tip));
+        linear = *Assert(V2TransactionLinearCost(*draft));
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
     std::vector<std::pair<std::string, uint64_t>> fees;
-    // What a wallet computes from the published rate and the cost.
+    // What a wallet computes from the published rate and the cost, less
+    // the dust limit for the one coin the transaction spends.
     const uint64_t cost = lotus::v2::TransactionEffectiveCost(
         linear, lotus::v2::GetDefaultV2MonetaryProfile());
     fees.emplace_back("cost at the published rate",
-                      (cost * hosted->atoms_per_kcu + 999) / 1000);
+                      (cost * hosted->atoms_per_kcu + 999) / 1000 - 546);
     {
         LOCK(cs_main);
         fees.emplace_back(
             "fee from the linear cost",
-            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, tip)) / SATOSHI));
+            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 1, tip)) / SATOSHI));
     }
     // The PSBT review and the wallet's funding price through this callback.
     {
@@ -1313,7 +1313,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
             rpc::NativePsbtNodeContext(request);
         BOOST_REQUIRE(context.indexed_fee);
         fees.emplace_back("native PSBT context",
-                          uint64_t(context.indexed_fee(linear, 0)));
+                          uint64_t(context.indexed_fee(linear, 0, 1)));
     }
     // Each admission path refuses one atom less, and says what it wanted.
     const CTransactionRef cheap = spend(required - SATOSHI);
@@ -1372,7 +1372,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     BOOST_CHECK_EQUAL(fees.size(), 11U);
 
     // --- The cap: 100 times that fee, wherever a fee is capped.
-    const MempoolAdmissionLimits capped{Amount::zero(), false,
+    const MempoolAdmissionLimits capped{Amount::zero(),
                                         DEFAULT_MAX_INDEXED_FEE_MULTIPLE};
     const Amount most = 100 * required;
     BOOST_CHECK(*MaxAdmissionFee(capped, required) == most);
@@ -1397,7 +1397,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
         std::string error;
         BOOST_CHECK(node::BroadcastTransaction(
                         m_node, dear, error, Amount::zero(), false, false,
-                        false, false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
+                        false, DEFAULT_MAX_INDEXED_FEE_MULTIPLE) ==
                     node::TransactionError::MAX_FEE_EXCEEDED);
     }
     BOOST_CHECK(!host.Broadcast(Serialized(*dear), host.CalcMaxFee(1000)).ok);
@@ -1540,35 +1540,13 @@ BOOST_FIXTURE_TEST_CASE(test_host_fees, TestChain100Setup) {
             node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFee(size) / SATOSHI);
     }
 
-    // EstimateFeeRateSatsPerKb / MinRelayFeeRateSatsPerKb: same formulas as
-    // ChronikBridge::estimate_fee_rate_sats_per_kb / min_relay_fee...; time is
-    // frozen so the hysteresis controller is queried at the same instant.
-    SetMockTime(GetTime() + 1);
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    const lotus::v2::FeeRateInfo fee_info =
-        lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(now_ms);
-    const int64_t hysteresis_rate =
-        fee_info.rpc_admission_feerate_per_kcu >
-                fee_info.consensus_floor_per_kcu
-            ? static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.recommended_sdk_feerate_per_kcu, INT64_MAX))
-            : static_cast<int64_t>(std::min<uint64_t>(
-                  fee_info.rpc_admission_feerate_per_kcu, INT64_MAX));
-    const int64_t mempool_estimate =
-        m_node.mempool->estimateFee().GetFeePerK() / SATOSHI;
+    // EstimateFeeRateSatsPerKb / MinRelayFeeRateSatsPerKb report the
+    // mempool's own values and nothing else.
     BOOST_CHECK_EQUAL(host.EstimateFeeRateSatsPerKb(),
-                      std::max(mempool_estimate, hysteresis_rate));
-    const int64_t base_relay =
-        m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() / SATOSHI;
-    const int64_t rpc_rate = static_cast<int64_t>(std::min<uint64_t>(
-        lotus::v2::GetGlobalFeeHysteresisController()
-            .GetRpcAdmissionRatePerKCu(now_ms),
-        INT64_MAX));
+                      m_node.mempool->estimateFee().GetFeePerK() / SATOSHI);
     BOOST_CHECK_EQUAL(host.MinRelayFeeRateSatsPerKb(),
-                      std::max(base_relay, rpc_rate));
-    BOOST_CHECK_GE(host.MinRelayFeeRateSatsPerKb(), base_relay);
-    SetMockTime(0);
+                      m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
+                          SATOSHI);
 
     // MempoolFeeRate: modified fee rate and virtual size of a mempool tx
     CScript anyoneScript = CScript() << OP_1;

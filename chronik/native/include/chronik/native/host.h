@@ -31,6 +31,21 @@ struct IndexedFeeRate {
     uint64_t atoms_per_kcu{};
     /** Height of the tip the rate was computed on. */
     uint64_t height{};
+    /** Dust limit of the block built on that tip, in atoms. */
+    uint64_t dust_limit_atoms{};
+    /** Rent rate of that block: atoms per block times 2^32, in decimal. */
+    std::string rent_atoms_per_block_q32;
+};
+/** The consensus size limit of the block that follows the tip. */
+struct NextBlockSizeLimit {
+    /** Largest size in bytes the next block may declare. */
+    uint64_t limit{};
+    /** Median declared size of the window, in bytes. */
+    uint64_t median{};
+    /** How many of the window's slots hold a block. */
+    uint32_t window{};
+    /** Height of the tip the limit was computed on. */
+    uint64_t height{};
 };
 /** Spent coins NOT resolved */
 struct DecodedTx {
@@ -85,9 +100,9 @@ public:
      * CompactSize(n_tx), witness-aware sizes).
      */
     virtual Block LoadBlock(const BlockInfo &) const = 0;
-    virtual Tx LoadTx(uint32_t file_num, uint32_t data_pos,
-                      uint32_t undo_pos) const = 0;
-    virtual Bytes LoadRawTx(uint32_t file_num, uint32_t data_pos) const = 0;
+    virtual Tx LoadTx(uint32_t file_num, uint64_t data_pos,
+                      uint64_t undo_pos) const = 0;
+    virtual Bytes LoadRawTx(uint32_t file_num, uint64_t data_pos) const = 0;
 
     // ---- mempool / relay ----
     /** Accepts trailing bytes, like Rust TxMut::deser */
@@ -104,10 +119,16 @@ public:
     virtual int64_t MinRelayFeeRateSatsPerKb() const = 0;
     /**
      * The rate the node's mempool asks: a transaction of cost C_tx with n
-     * token outputs owes 1092 * n + ceil(C_tx * rate / 1000) atoms. nullopt
+     * token outputs that spends m coins owes
+     * 1092 * n + max(0, ceil(C_tx * rate / 1000) - dust * m) atoms, dust
+     * being the node's indexed dust limit (546 at launch). nullopt
      * when the node has no such rate or cannot price.
      */
     virtual std::optional<IndexedFeeRate> GetIndexedFeeRate() const {
+        return std::nullopt;
+    }
+    /** nullopt when the node has no such rule or no chain tip. */
+    virtual std::optional<NextBlockSizeLimit> GetNextBlockSizeLimit() const {
         return std::nullopt;
     }
     /** nullopt <=> capability absent (Core/BCHN); core reports false. */

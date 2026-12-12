@@ -16,7 +16,6 @@
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
-#include <minerfund.h>
 #include <node/blockfitter.h>
 #include <pow/pow.h>
 #include <policy/policy.h>
@@ -248,48 +247,6 @@ void MinerTestingSetup::TestPackageSelection(
         BOOST_CHECK(txn->GetId() != freeTxId);
         BOOST_CHECK(txn->GetId() != highFeeDecendantTxId);
     }
-}
-
-static void TestCoinbaseMessageEB(uint64_t eb, std::string cbmsg,
-                                  const CTxMemPool &mempool,
-                                  const ChainstateManager &chainman) {
-    GlobalConfig config;
-    config.SetMaxBlockSize(eb);
-
-    CScript scriptPubKey =
-        CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
-                              "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
-                              "de5c384df7ba0b8d578a4c702b6bf11d5f")
-                  << OP_CHECKSIG;
-
-    std::unique_ptr<CBlockTemplate> pblocktemplate =
-        BlockAssembler{config, chainman.ActiveChainstate(), &mempool}
-            .CreateNewBlock(V0LeafOutput(Amount::zero(), scriptPubKey));
-
-    CBlock *pblock = &pblocktemplate->block;
-
-    CBlockIndex *active_chain_tip =
-        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
-    createCoinbaseAndMerkleRoot(pblock, active_chain_tip,
-                                config.GetMaxBlockSize());
-
-    unsigned int nHeight = active_chain_tip->nHeight + 1;
-    std::vector<uint8_t> vec(cbmsg.begin(), cbmsg.end());
-    BOOST_CHECK(node::GetCoinbaseScript(*pblock->vtx[0]) ==
-                (CScript() << nHeight << vec));
-}
-
-// Coinbase scriptSig has to contains the correct EB value
-// converted to MB, rounded down to the first decimal
-BOOST_AUTO_TEST_CASE(CheckCoinbase_EB) {
-    TestCoinbaseMessageEB(1000001, "/EB1.0/", *m_node.mempool,
-                          *m_node.chainman);
-    TestCoinbaseMessageEB(2000000, "/EB2.0/", *m_node.mempool,
-                          *m_node.chainman);
-    TestCoinbaseMessageEB(8000000, "/EB8.0/", *m_node.mempool,
-                          *m_node.chainman);
-    TestCoinbaseMessageEB(8320000, "/EB8.3/", *m_node.mempool,
-                          *m_node.chainman);
 }
 
 void MinerTestingSetup::TestBasicMining(
@@ -808,18 +765,6 @@ void MinerTestingSetup::TestPrioritisedMining(
 
 // NOTE: These tests rely on CreateNewBlock doing its own self-validation!
 void MinerTestingSetup::CreateNewBlock_validity() {
-    struct RestoreMinerFundArg {
-        bool was_set = gArgs.IsArgSet("-enableminerfund");
-        std::string value = gArgs.GetArg("-enableminerfund", "");
-        ~RestoreMinerFundArg() {
-            if (was_set) {
-                gArgs.ForceSetArg("-enableminerfund", value);
-            } else {
-                gArgs.ClearForcedArg("-enableminerfund");
-            }
-        }
-    } restore_miner_fund;
-    gArgs.ForceSetArg("-enableminerfund", "0");
     // Note that by default, these tests run with size accounting enabled.
     GlobalConfig config;
     const CChainParams &chainparams = config.GetChainParams();
@@ -844,8 +789,7 @@ void MinerTestingSetup::CreateNewBlock_validity() {
             CMutableTransaction coinbase(*block.vtx[0]);
             coinbase.vout[0].scriptPubKey = CScript();
             block.vtx[0] = MakeTransactionRef(std::move(coinbase));
-            createCoinbaseAndMerkleRoot(&block, m_node.chainman->ActiveTip(),
-                                        config.GetMaxBlockSize());
+            createCoinbaseAndMerkleRoot(&block, m_node.chainman->ActiveTip());
             if (i == 0) {
                 baseheight = m_node.chainman->ActiveHeight();
             }
@@ -922,26 +866,15 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
     const CTxMemPool &mempool = *m_node.mempool;
     Chainstate &active_chainstate = m_node.chainman->ActiveChainstate();
 
-    // Test around historical 1MB (plus one byte because that's mandatory)
-    config.SetMaxBlockSize(ONE_MEGABYTE + 1);
+    // A fitter starts from the chain's floor and keeps COINBASE_RESERVED_SIZE
+    // bytes below it. -blockmaxsize asks for less and never gets more.
     CheckBlockMaxSize(config, mempool, active_chainstate, 0, 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate, 1000, 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate, 1001, 1001);
     CheckBlockMaxSize(config, mempool, active_chainstate, 12345, 12345);
-
-    CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE - 1001,
-                      ONE_MEGABYTE - 1001);
-    CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE - 1000,
-                      ONE_MEGABYTE - 1000);
-    CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE - 999,
-                      ONE_MEGABYTE - 999);
     CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE,
-                      ONE_MEGABYTE - 999);
+                      ONE_MEGABYTE);
 
-    // Test around default cap
-    config.SetMaxBlockSize(DEFAULT_MAX_BLOCK_SIZE);
-
-    // Now we can use the default max block size.
     CheckBlockMaxSize(config, mempool, active_chainstate,
                       DEFAULT_MAX_BLOCK_SIZE - 1001,
                       DEFAULT_MAX_BLOCK_SIZE - 1001);
@@ -953,15 +886,30 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
                       DEFAULT_MAX_BLOCK_SIZE - 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate,
                       DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE - 1000);
+    CheckBlockMaxSize(config, mempool, active_chainstate,
+                      100 * DEFAULT_MAX_BLOCK_SIZE,
+                      DEFAULT_MAX_BLOCK_SIZE - 1000);
 
-    // If the parameter is not specified, we use
-    // DEFAULT_MAX_GENERATED_BLOCK_SIZE
+    // Without -blockmaxsize a block is built up to the limit.
     {
         gArgs.ClearForcedArg("-blockmaxsize");
         BlockAssembler ba{config, m_node.chainman->ActiveChainstate(),
                           m_node.mempool.get()};
         BOOST_CHECK_EQUAL(ba.GetMaxGeneratedBlockSize(),
-                          DEFAULT_MAX_GENERATED_BLOCK_SIZE);
+                          DEFAULT_MAX_BLOCK_SIZE - 1000);
+    }
+
+    // The limit is the one of the block being built.
+    {
+        node::BlockFitter fitter{config};
+        fitter.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
+        BOOST_CHECK_EQUAL(fitter.getMaxGeneratedBlockSize(),
+                          4 * DEFAULT_MAX_BLOCK_SIZE - 1000);
+        gArgs.ForceSetArg("-blockmaxsize", "5000000");
+        node::BlockFitter small{config};
+        small.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
+        BOOST_CHECK_EQUAL(small.getMaxGeneratedBlockSize(), 5'000'000U);
+        gArgs.ClearForcedArg("-blockmaxsize");
     }
 }
 
@@ -1129,11 +1077,11 @@ std::string ValidateWithCoinbaseVersion(node::NodeContext &node,
         PrepareBlock(GetConfig(), node, CScript() << OP_TRUE);
     LOCK(cs_main);
     CBlockIndex *tip = node.chainman->ActiveTip();
-    // The same payees: the block pays OP_TRUE and the miner fund.
+    // The same payees: the miner's OP_TRUE and the default treasury slate.
     std::vector<CScript> payees{CScript() << OP_TRUE};
-    for (const CTxDestination &dest :
-         GetMinerFundWhitelist(node.chainman->GetConsensus())) {
-        payees.push_back(GetScriptForDestination(dest));
+    for (const auto &[script, weight] :
+         node.chainman->GetConsensus().defaultTreasuryOutputs) {
+        payees.push_back(script);
     }
     std::vector<CTxOut> outputs;
     for (const CTxOut &out : block->vtx[0]->vout) {
@@ -1169,10 +1117,12 @@ std::string ValidateWithCoinbaseVersion(node::NodeContext &node,
 BOOST_FIXTURE_TEST_CASE(legacy_coinbase_rejected_off_regtest,
                         TestNetMinerSetup) {
     BOOST_CHECK_EQUAL(ValidateWithCoinbaseVersion(m_node, 7), "valid");
+    // A legacy coinbase is a legacy transaction, and no transaction but a
+    // version 7 one is valid here.
     BOOST_CHECK_EQUAL(ValidateWithCoinbaseVersion(m_node, 2),
-                      "bad-cb-version");
+                      "bad-txns-version");
     BOOST_CHECK_EQUAL(ValidateWithCoinbaseVersion(m_node, 1),
-                      "bad-cb-version");
+                      "bad-txns-version");
     node::BlockAssembler::Options options;
     options.coinbase_version = 2;
     BOOST_CHECK_THROW(PrepareBlock(GetConfig(), m_node, CScript() << OP_TRUE,
@@ -1347,7 +1297,7 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
     const uint256 ov_merkle =
         ComputeV2TxRootFromSubtreeA(*block.vtx[0], spec.GetSubtreeARoot());
     const uint256 ov_state = ComputeV2StateRootFromOverlay(
-        *block.vtx[0], spec, block.nBits, nextHeight, nextMtp, false);
+        *block.vtx[0], spec, block.nBits);
     const auto t_ov1 = SteadyClock::now();
     const double overlay_roots_ms = Ticks<MillisecondsDouble>(t_ov1 - t_ov0);
 
@@ -1368,6 +1318,21 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
         "From-Scratch Roots: %.3f ms (%.1fx speedup)",
         create_new_block_ms, overlay_roots_ms, full_roots_ms,
         overlay_roots_ms > 0.0 ? (full_roots_ms / overlay_roots_ms) : 0.0));
+}
+
+// Lotus V2 pays no miner fund: on mainnet, with no Avalanche payees, the
+// template's coinbase pays the miner alone.
+BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
+    BOOST_REQUIRE(Params().GetChainType() == ChainType::MAIN);
+    const CScript minerScript = CScript() << OP_TRUE;
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(V0LeafOutput(Amount::zero(), minerScript));
+    BOOST_REQUIRE(tmpl);
+    const CTransaction &coinbase = *tmpl->block.vtx[0];
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    BOOST_CHECK(CoinbaseOutputPaysScript(coinbase.vout[0], minerScript));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

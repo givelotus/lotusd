@@ -663,7 +663,11 @@ BOOST_AUTO_TEST_CASE(pplns_multi_worker_coinbase_splitting_and_block_discovery) 
     BOOST_CHECK_GT(satsA, 0);
     BOOST_CHECK_GT(satsB, 0);
     BOOST_CHECK_EQUAL(satsA, 3 * satsB);
-    BOOST_CHECK_EQUAL(satsA + satsB, totalPayout);
+    // The rest is the pool's default fee.
+    const int64_t fee = node::MiningPoolManager::OperatorCommission(
+                            totalPayout * SATOSHI, 500) /
+                        SATOSHI;
+    BOOST_CHECK_EQUAL(satsA + satsB + fee, totalPayout);
 
     // 5. Full block discovery: solve a network-target nonce on split_job and submit
     CBlockHeader split_hdr;

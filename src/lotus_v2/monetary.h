@@ -38,8 +38,8 @@ struct MonetaryProfile {
     // the subsidy paid per unit of work, and a block owes no byte charge and
     // no burn floor: its coinbase claims the subsidy plus half of the fees.
     // 0 leaves the profile on the fixed floors (the development profile).
-    // Its value does not price relay: the relay rate is measured against the
-    // network's relay reference subsidy (RelayReferenceSubsidyFor).
+    // Its value does not price anything: indexed amounts are measured
+    // against IndexReferenceSubsidy.
     uint64_t index_tail{0};
 };
 
@@ -61,16 +61,13 @@ struct MonetaryTransition {
     MonetaryInteger required_underclaim{};
     MonetaryInteger actual_underclaim{};
     MonetaryInteger spendable_supply_delta{}; // signed mathematical amount
-    size_t expired_swept_count{};
-    MonetaryInteger expired_burned_atoms{};
-    MonetaryInteger cleaning_crew_bounty{};
     MonetaryInteger burned_total{};
 };
 
 // What a coinbase of a given size may pay in a block.
 struct CoinbaseAllowance {
     uint64_t subsidy{};                    // S = B + T
-    MonetaryInteger entitlement{};         // S + floor(G / 2) + bounty
+    MonetaryInteger entitlement{};         // S + floor(G / 2)
     MonetaryInteger required_underclaim{}; // 0; development: max(K, R - BurnedFees)
     MonetaryInteger max_claim{};           // entitlement - required_underclaim
 };
@@ -121,6 +118,17 @@ MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 // RegtestLaunch is the launch rule set at regtest's trivial genesis target. It
 // exists so tests can mine a chain that pays and charges as the launch
 // networks do; no public network uses it.
+// The dust limit constant (profile.dust_limit) is behind two rules.
+// C14c: a spendable native output of a block holds at least the dust limit
+// of that block, which follows the chain's index from this constant
+// (IndexedDustLimit below).
+// C14a: a transaction burns TokenOutputBurn for the token outputs it creates,
+// twice the constant for each. The burn does not follow the index.
+inline MonetaryInteger TokenOutputBurn(const MonetaryProfile &profile,
+                                       const MonetaryInteger &token_outputs) {
+    return MonetaryInteger(2) * profile.dust_limit * token_outputs;
+}
+
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
 inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
@@ -166,47 +174,104 @@ uint64_t BootstrapPayment(const MonetaryProfile &, MonetaryReserve reserve);
 // Throws when parent's cached tail is not the one the profile derives.
 FeeIndex SubsidyIndex(const MonetaryProfile &, const MonetaryState &parent);
 
+// The index. Three amounts follow it: the relay fee rate, the rent a coin
+// pays for each block it stays in the set, and the dust limit. Each is a
+// constant, set at launch, times one factor read from the parent block's
+// committed monetary state:
+//
+//   factor = sqrt( (S / S_ref) * (R / W) )
+//
+// S is the subsidy the next block pays and W the parent's own work
+// (SubsidyIndex). R is the reference work, the average of per-block work
+// carried over 2^k_ref blocks (ref_work_acc >> k_ref): the same reference
+// the tail subsidy is paid against, T = T_g * sqrt(W / R). S_ref is
+// IndexReferenceSubsidy. S / W is XPI issued per unit of work. The chain
+// cannot know the energy of a unit of work, so it measures against its own
+// recent past: S_ref / R is what the same ratio would be at the launch
+// subsidy and the average work. At genesis S = S_ref and R = W, so the
+// factor is 1 and every indexed amount is its launch constant.
+//
+// Because R follows W, a lasting change in work per block moves the factor
+// only until the average catches up, about 2^k_ref blocks. Hardware that
+// does a hundred times the work for the same energy does not make every
+// indexed amount ten times cheaper for good.
+//
+// Every input is the profile or the parent's state, so every node computes
+// the same integers: rent and the dust limit can be consensus rules.
+
+// S_ref: the subsidy of a launch network's first block, the first bootstrap
+// payment plus the genesis tail. 12,413,580.322265 XPI on the launch
+// profiles. Throws for a profile without a subsidy index.
+uint64_t IndexReferenceSubsidy(const MonetaryProfile &);
+
+enum class IndexRounding { Down, Up };
+// amount * factor, as one exact integer expression:
+//   N      = floor(floor(amount^2 * S * R / W) / S_ref)
+//   result = isqrt(N), or the least integer whose square is at least N.
+// `amount` carries whatever fixed-point scale the caller wants in the
+// result, and is at most 2^128. This is the only place the index is
+// computed. Throws std::invalid_argument for a profile without a subsidy
+// index or a moving reference, or a state the profile does not derive.
+MonetaryInteger IndexedAmount(const MonetaryProfile &,
+                              const MonetaryState &parent,
+                              const MonetaryInteger &amount, IndexRounding);
+
+// The scale of the relay fee rate. At launch conditions (E = E_min = 2^34,
+// S_linear = 32, factor 1) the rate is RELAY_RATE_SCALE * 4 atoms per 1,000
+// cost units: 14,800, which asks 12,314 atoms (about 0.0123 XPI) of the
+// standard 287-byte payment of 832 cost units. Relay policy, not consensus.
+// It is a price, 0.0037 XPI, so it is written in XPI: 3,700 at 1,000,000
+// atoms to the XPI.
+inline constexpr uint64_t RELAY_RATE_SCALE = 37 * ATOMS_PER_XPI / 10'000;
+static_assert(RELAY_RATE_SCALE == 3700);
+
 // Relay and wallet fee policy of P05. It is not consensus: no block is invalid
 // for what its transactions paid. A node asks this fee before it accepts or
 // relays a transaction, and publishes the rate it is computed from.
-
-// The relay index of a tip is I = S * A / (S_ref * W): the subsidy the next
-// block pays per unit of the tip's work, relative to a reference subsidy
-// S_ref per anchor work A. It reads 1 at launch conditions. A and S_ref are
-// relay policy, deliberately not fields of MonetaryProfile: block validation,
-// issuance and the validation profile digest never read them, so nodes with
-// different values still agree on every block. The profile's index_tail does
-// not price relay.
-
-// Relay index anchor A of a network: the per-block work the index is measured
-// against. Throws for the development network, which has no subsidy index.
-MonetaryInteger RelayIndexAnchorFor(MonetaryNetwork network);
-
-// Relay reference subsidy S_ref of a network: the subsidy of its first block,
-// the first bootstrap payment plus the genesis tail, derived from the
-// network's profile and initial state. 12,413,580.322265 XPI on the launch
-// profiles. Throws for the development network.
-uint64_t RelayReferenceSubsidyFor(MonetaryNetwork network);
-
+//
 // Fee rate, in atoms per 1,000 cost units, for a transaction entering the
 // block built on `tip`:
-//   K    = 2000 * max(E, E_min)
-//   N    = floor(floor(K^2 * S * A / W) / S_ref)
-//   rate = max(1, ceil(ceil_isqrt(N) / 2^S_linear))
-// E is tip.ema_block_cost; S and W are SubsidyIndex(profile, tip), the
-// subsidy of the next block and the tip's own work; A is `anchor` and S_ref
-// is `reference_subsidy`. At E = E_min, S = S_ref and W = A the rate is
-// 8,000. Throws std::invalid_argument for a profile without an index or a
-// state the profile does not derive.
-uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip,
-                              const MonetaryInteger &anchor,
-                              uint64_t reference_subsidy);
+//   K    = RELAY_RATE_SCALE * max(E, E_min)
+//   rate = max(1, ceil(IndexedAmount(tip, K, Up) / 2^S_linear))
+// E is tip.ema_block_cost. At E = E_min and factor 1 the rate is 14,800.
+uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &, const MonetaryState &tip);
+
+// Consensus. The dust limit for outputs of the block built on `parent`, in
+// atoms: the least a spendable native output of that block may hold.
+//   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
+// Rounded up, never zero. 546 atoms at launch. A profile without a subsidy
+// index has nothing to follow: its limit is profile.dust_limit.
+uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
+
+// Consensus. Rent: what one coin pays for each block of lifespan beyond the
+// network's minimum, for coins created in the block built on `parent`, as a
+// RentRate (atoms times 2^INDEXED_RENT_SHIFT):
+//   max(1, IndexedAmount(parent, rent_atoms_per_block << 32, Up)).
+// Rounded up. 1 atom per block (2^32) at launch; rent_atoms_per_block is
+// the network's lifespan parameter. A profile without a subsidy index pays
+// that flat rate. A coin lives min_blocks + IndexedRentLifetime(fee share,
+// rate) blocks, at most max_blocks (ComputeCoinTerms), and its expiry is
+// fixed when it is created. This is the one call every builder of a coin
+// record makes for the rate.
+RentRate IndexedRentPerBlock(const MonetaryProfile &,
+                             const MonetaryState &parent);
+// The same, for the active network's profile.
+RentRate IndexedRentPerBlock(const MonetaryState &parent);
 
 // The fee a transaction of cost C_tx owes at that rate:
-//   2 * DUST_LIMIT * token_outputs + ceil(C_tx * rate / 1000).
+//   2 * DUST_LIMIT * token_outputs
+//     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent).
+// coins_spent is the number of inputs that spend a coin; a coinbase input and
+// a mint input spend none. Each coin spent takes dust_limit off what the
+// transaction owes for its cost, never below zero, so a transaction that
+// removes coins from the set pays less. dust_limit is IndexedDustLimit of
+// the state the rate was read from; this is the only place it enters the
+// fee. The token burn is a consensus rule on the profile's fixed DUST_LIMIT
+// and is not discounted.
 MonetaryInteger IndexedRelayFee(const MonetaryProfile &,
                                 uint64_t transaction_cost,
-                                uint64_t rate_per_kcu, uint64_t token_outputs);
+                                uint64_t rate_per_kcu, uint64_t token_outputs,
+                                uint64_t coins_spent, uint64_t dust_limit);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
@@ -245,9 +310,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0);
+    const MonetaryInteger &enforce_block_cost);
 
 // The state a block leaves for its child. It depends only on the parent state,
 // the block's work and its accounting cost, so a node can commit it before the
@@ -256,6 +319,15 @@ MonetaryState NextMonetaryState(const MonetaryProfile &profile,
                                 const MonetaryState &parent,
                                 const MonetaryInteger &work,
                                 const MonetaryInteger &account_block_cost);
+// What a block's coinbase is entitled to: the subsidy plus the half of the
+// fees that does not burn, the fees counted after each transaction's token
+// burn is taken out of them. Nothing else enters it. This is the one
+// definition: the block rule (AdvanceMonetary), a template's claim and the
+// coinbase split all start from it. Throws when the fees are below the token
+// burn, which no valid block's are.
+MonetaryInteger CoinbaseEntitlement(uint64_t subsidy,
+                                    const MonetaryInteger &fees,
+                                    const MonetaryInteger &token_burn);
 // The most a coinbase of coinbase_bytes may pay over these transactions.
 // Throws as AdvanceMonetary does. On the development profile that includes a
 // required burn above the entitlement; on a launch profile nothing is
@@ -264,7 +336,7 @@ CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count = 0);
+    const MonetaryInteger &enforce_block_cost);
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const MonetaryInteger &work,
@@ -272,14 +344,11 @@ inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    size_t expired_swept_count = 0,
-    const MonetaryInteger &expired_burned_atoms = 0) {
+    const MonetaryInteger &enforce_block_cost) {
     return AdvanceMonetary(profile, parent, work, transactions,
                            coinbase_native_outputs, coinbase_native_burn,
                            coinbase_bytes, tx_frame_prefix_bytes,
-                           account_block_cost, enforce_block_cost,
-                           expired_swept_count, expired_burned_atoms);
+                           account_block_cost, enforce_block_cost);
 }
 
 } // namespace lotus::v2

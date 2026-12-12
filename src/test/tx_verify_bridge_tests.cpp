@@ -8,19 +8,23 @@
 
 #include <chainparams.h>
 #include <coins.h>
+#include <common/args.h>
 #include <config.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
-#include <minerfund.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/node_profile.h>
+#include <lotus_v2/transaction.h>
 #include <node/miner.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
 #include <addresstype.h>
 #include <script/solver.h>
 #include <timedata.h>
+#include <util/chaintype.h>
 #include <validation.h>
 
 #include <test/util/mining.h>
@@ -196,6 +200,99 @@ BOOST_AUTO_TEST_CASE(legacy_tx_has_the_v2_caps) {
 }
 
 // A9: a legacy coinbase starts its scriptSig with the BIP34 height.
+// Only version 7 is a transaction on mainnet and testnet. Regtest also takes
+// the inherited versions 1 and 2, for the inherited tests.
+BOOST_AUTO_TEST_CASE(only_regtest_accepts_legacy_versions) {
+    const CMutableTransaction legacy =
+        LegacySpend(COutPoint(m_coinbase_txns[0]->GetId(), 0), COIN);
+    for (const ChainType type :
+         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
+        const auto params = CreateChainParams(ArgsManager{}, type);
+        const bool legacy_allowed = type == ChainType::REGTEST;
+        BOOST_CHECK_EQUAL(params->GetConsensus().allowLegacyTransactions,
+                          legacy_allowed);
+        for (const int32_t version : {1, 2}) {
+            CMutableTransaction mtx = legacy;
+            mtx.nVersion = version;
+            TxValidationState state;
+            BOOST_CHECK_EQUAL(
+                ContextualCheckTransaction(params->GetConsensus(),
+                                           CTransaction(mtx), state, 200, 0),
+                legacy_allowed);
+            if (!legacy_allowed) {
+                BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-version");
+            }
+        }
+    }
+}
+
+// A spendable native output holds at least the dust limit of its block. A
+// burn output may hold nothing and a token output is priced by the token
+// burn, which is twice the constant the dust limit starts from.
+BOOST_AUTO_TEST_CASE(native_output_minimum) {
+    const lotus::v2::MonetaryProfile &launch =
+        lotus::v2::MonetaryProfileFor(lotus::v2::MonetaryNetwork::Mainnet);
+    BOOST_CHECK_EQUAL(
+        lotus::v2::IndexedDustLimit(
+            launch, lotus::v2::InitialMonetaryStateFor(
+                        lotus::v2::MonetaryNetwork::Mainnet)),
+        546U);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 1) == 1092);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 3) == 3 * 1092);
+
+    // The limit of the block built on the tip, and a limit a different
+    // parent state would give: the check takes whatever its block's is.
+    const CBlockIndex *tip =
+        WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+    const uint64_t at_tip =
+        V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    BOOST_CHECK_EQUAL(at_tip, NodeV2MonetaryProfile().dust_limit);
+    for (const uint64_t minimum : {at_tip, uint64_t{2000}}) {
+    BOOST_REQUIRE_GT(minimum, 1U);
+    const auto reason = [&](uint8_t flags, uint64_t value) {
+        lotus::v2::Transaction tx;
+        lotus::v2::Input input;
+        input.prev_txid.fill(0x11);
+        input.sequence = CTxIn::SEQUENCE_FINAL;
+        input.flags = 1;
+        input.witnesses.push_back({{0x51}, {}, {}});
+        tx.inputs.push_back(input);
+        lotus::v2::Output output;
+        output.flags = flags;
+        output.value = value;
+        output.branches.push_back(lotus::v2::Hash32{});
+        output.branches[0].fill(0x33);
+        if ((flags & 0x02) == 0) {
+            output.paths.push_back({0});
+        }
+        if ((flags & 0x01) != 0) {
+            output.token_id.fill(0x44);
+        }
+        // Padding outputs keep the transaction above the minimum size.
+        lotus::v2::Output padding = output;
+        padding.flags = 0;
+        padding.value = minimum;
+        padding.token_id = {};
+        padding.paths = {{0}};
+        tx.outputs = {output, padding, padding};
+        TxValidationState state;
+        return CheckNativeOutputMinimum(
+                   CTransaction(CMutableTransaction::FromV2Transaction(tx)),
+                   minimum, state)
+                   ? std::string("valid")
+                   : state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(reason(0, 0), "bad-txns-vout-dust");
+    BOOST_CHECK_EQUAL(reason(0, 1), "bad-txns-vout-dust");
+    BOOST_CHECK_EQUAL(reason(0, minimum - 1), "bad-txns-vout-dust");
+    BOOST_CHECK_EQUAL(reason(0, minimum), "valid");
+    // A burn output may hold nothing.
+    BOOST_CHECK_EQUAL(reason(2, 0), "valid");
+    // A token output holds a token amount, not native value.
+    BOOST_CHECK_EQUAL(reason(1, 1), "valid");
+    }
+}
+
 BOOST_AUTO_TEST_CASE(legacy_coinbase_bip34_height) {
     CBlock block =
         CreateBlock({}, kOpTrue, m_node.chainman->ActiveChainstate());
@@ -230,39 +327,6 @@ BOOST_AUTO_TEST_CASE(legacy_coinbase_bip30_duplicate) {
         m_node.chainman->ActiveChainstate().CoinsTip().SpendCoin(dup);
     }
     BOOST_CHECK_EQUAL(BlockReason(*m_node.chainman, block), "valid");
-}
-
-// The miner fund (mainnet whitelist) is paid by a legacy output holding the
-// fund's script in a legacy coinbase, or by the V0-leaf V2 output over that
-// script in a V2 coinbase.
-BOOST_AUTO_TEST_CASE(miner_fund_paid_by_legacy_or_v2_output) {
-    const auto main_params = CreateChainParams(*m_node.args, ChainType::MAIN);
-    const Consensus::Params &params = main_params->GetConsensus();
-    const auto whitelist = GetMinerFundWhitelist(params);
-    BOOST_REQUIRE_EQUAL(whitelist.size(), 1U);
-    const CScript fund = GetScriptForDestination(*whitelist.begin());
-    const Amount reward = 100 * COIN;
-    const Amount required = GetMinerFundAmount(params, reward, nullptr);
-    BOOST_REQUIRE(required > Amount::zero());
-
-    const std::vector<CTxOut> legacy{CTxOut(reward - required, kOpTrue),
-                                     CTxOut(required, fund)};
-    BOOST_CHECK(CheckMinerFund(params, legacy, reward, nullptr));
-    const std::vector<CTxOut> v2{V0LeafOutput(reward - required, kOpTrue),
-                                 V0LeafOutput(required, fund)};
-    BOOST_CHECK(CheckMinerFund(params, v2, reward, nullptr));
-
-    // Too little, or paid to another script, does not count.
-    const std::vector<CTxOut> short_legacy{
-        CTxOut(required - SATOSHI, fund)};
-    BOOST_CHECK(!CheckMinerFund(params, short_legacy, reward, nullptr));
-    const std::vector<CTxOut> other_v2{V0LeafOutput(required, kOpTrue)};
-    BOOST_CHECK(!CheckMinerFund(params, other_v2, reward, nullptr));
-    // A legacy output whose script is the V2 encoding of the fund output is
-    // not the fund's script.
-    const std::vector<CTxOut> lookalike{
-        CTxOut(required, V0LeafOutput(required, fund).scriptPubKey)};
-    BOOST_CHECK(!CheckMinerFund(params, lookalike, reward, nullptr));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

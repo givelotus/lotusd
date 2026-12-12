@@ -26,9 +26,7 @@
 #include <core_io.h>
 #include <key_io.h>
 #include <lotus_v2/commitment.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/snapshot.h>
-#include <minerfund.h>
 #include <net.h>
 #include <node/context.h>
 #include <node/miner.h>
@@ -225,7 +223,7 @@ MiningRpcOptions(const UniValue &coinbase_version,
         }
         options.coinbase_version = uint32_t(v);
     }
-    if (options.coinbase_version != 7 && !params.allowLegacyCoinbase) {
+    if (options.coinbase_version != 7 && !params.allowLegacyTransactions) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
                            strprintf("coinbase version %u is not allowed on "
                                      "this network",
@@ -778,6 +776,18 @@ static RPCHelpMan getmininginfo() {
                  "The number of block transactions of the last assembled block "
                  "(only present if a block was ever assembled)"},
                 {RPCResult::Type::NUM, "difficulty", "The current difficulty"},
+                {RPCResult::Type::NUM, "block_size_limit",
+                 "The largest size, in bytes, the next block may declare. "
+                 "Every node enforces it: it is 4 times block_size_median, "
+                 "and never below 32000000"},
+                {RPCResult::Type::NUM, "block_size_median",
+                 "The median, in bytes, of the 5040 sizes the limit is "
+                 "computed from: those of the last 5040 blocks, with 0 for "
+                 "each one a chain younger than 5040 blocks lacks (the "
+                 "lower of the two middle sizes)"},
+                {RPCResult::Type::NUM, "block_size_window",
+                 "How many of those 5040 sizes are sizes of blocks: 5040, "
+                 "or the chain's length while it is shorter"},
                 {RPCResult::Type::NUM, "networkhashps",
                  "The network hashes per second"},
                 {RPCResult::Type::NUM, "pooledtx", "The size of the mempool"},
@@ -834,6 +844,11 @@ static RPCHelpMan getmininginfo() {
             }
             obj.pushKV("difficulty",
                        GetDifficulty(*CHECK_NONFATAL(active_chain.Tip())));
+            const lotus::v2::BlockSizeLimitInfo size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(active_chain.Tip())};
+            obj.pushKV("block_size_limit", size_limit.limit);
+            obj.pushKV("block_size_median", size_limit.median);
+            obj.pushKV("block_size_window", size_limit.window_blocks);
             obj.pushKV("networkhashps",
                        getnetworkhashps().HandleRequest(config, request));
             obj.pushKV("pooledtx", uint64_t(mempool.size()));
@@ -1131,25 +1146,6 @@ static RPCHelpMan getblocktemplate() {
                      "information for coinbase transaction",
                      {
                          {RPCResult::Type::OBJ,
-                          "minerfund",
-                          "information related to the coinbase miner fund."
-                          "This will NOT be set if -simplegbt is enabled",
-                          {
-
-                              {RPCResult::Type::ARR,
-                               "addresses",
-                               "List of valid addresses for the miner fund "
-                               "output",
-                               {
-                                   {RPCResult::Type::ELISION, "", ""},
-                               }},
-
-                              {RPCResult::Type::STR_AMOUNT, "minimumvalue",
-                               "The minimum value the miner fund output must "
-                               "pay"},
-
-                          }},
-                         {RPCResult::Type::OBJ,
                           "stakingrewards",
                           "information related to the coinbase staking reward "
                           "output, only set if the -avalanchestakingrewards "
@@ -1175,7 +1171,7 @@ static RPCHelpMan getblocktemplate() {
                                     "",
                                     {
                                         {RPCResult::Type::STR, "address",
-                                         "eCash address"},
+                                         "Lotus address"},
                                     }},
                                }},
                               {RPCResult::Type::STR_AMOUNT, "minimumvalue",
@@ -1200,8 +1196,12 @@ static RPCHelpMan getblocktemplate() {
                     {RPCResult::Type::STR_HEX, "noncerange",
                      "A range of valid nonces"},
                     {RPCResult::Type::NUM, "sigchecklimit",
-                     "limit of sigChecks in blocks"},
-                    {RPCResult::Type::NUM, "sizelimit", "limit of block size"},
+                     "The most signature checks this block may do: one for "
+                     "every 141 bytes of sizelimit"},
+                    {RPCResult::Type::NUM, "sizelimit",
+                     "The block size limit for this block, in bytes: the "
+                     "largest size its header may declare (consensus). It "
+                     "is the block_size_limit of getmininginfo"},
                     {RPCResult::Type::NUM_TIME, "curtime",
                      "current timestamp in " + UNIX_EPOCH_TIME},
                     {RPCResult::Type::STR, "bits",
@@ -1232,19 +1232,6 @@ static RPCHelpMan getblocktemplate() {
                           "The node local time in " + UNIX_EPOCH_TIME},
                          {RPCResult::Type::STR_HEX, "nexttarget",
                           "The real-time target in compact format"},
-                     }},
-                    {RPCResult::Type::OBJ,
-                     "minerfund",
-                     "information related to the coinbase miner fund."
-                     "This will ONLY be set if -simplegbt is enabled",
-                     {
-                         {RPCResult::Type::STR_HEX, "script",
-                          "The scriptpubkey for the miner fund output in "
-                          "hex format"},
-                         {RPCResult::Type::STR_AMOUNT, "amount",
-                          "The minimum value the miner fund output must "
-                          "pay in satoshis"},
-
                      }},
                     {RPCResult::Type::OBJ,
                      "stakingrewards",
@@ -1538,50 +1525,21 @@ static RPCHelpMan getblocktemplate() {
                 CMutableTransaction coinbaseTx = node::CreateCoinbaseShell(
                     gbt_options.coinbase_version, tmpl.prev_block_hash,
                     int(tmpl.next_height));
-                coinbaseTx.vout.resize(1);
-                coinbaseTx.vout[0] = coinbase_output;
-                coinbaseTx.vout[0].nValue = coinbasevalue;
 
-                const auto minerFundWhitelist =
-                    GetMinerFundWhitelist(consensusParams);
-                const Amount minerFundAmount =
-                    !minerFundWhitelist.empty()
-                        ? GetMinerFundAmount(consensusParams, coinbasevalue,
-                                             nullptr)
-                        : Amount::zero();
-                const int64_t minerFundMinValue =
-                    int64_t(minerFundAmount / SATOSHI);
-                if (!minerFundWhitelist.empty()) {
-                    coinbaseTx.vout[0].nValue -= minerFundAmount;
-                    coinbaseTx.vout.emplace_back(
-                        minerFundAmount,
-                        GetScriptForDestination(*minerFundWhitelist.begin()));
-                }
-
+                // The claim is split between the miner, the staking reward
+                // winner and the treasury, as in a block this node builds.
+                const node::CoinbasePayees payees = node::GetCoinbasePayees(
+                    node.avalanche.get(), consensusParams,
+                    tmpl.prev_block_hash, int(tmpl.next_height) - 1);
+                const node::CoinbaseShares shares =
+                    node::SplitCoinbaseClaim(payees, coinbasevalue);
+                node::PayCoinbaseShares(coinbaseTx, coinbase_output, payees,
+                                        shares);
                 std::vector<CScript> stakingRewardsPayoutScripts;
-                const Amount stakingRewardsAmountVal =
-                    GetStakingRewardsAmount(coinbasevalue);
-                const int64_t stakingRewardsAmount =
-                    stakingRewardsAmountVal / SATOSHI;
-                if (node.avalanche &&
-                    gArgs.GetBoolArg("-avalanchestakingrewards",
-                                     consensusParams.enableStakingRewards)) {
-                    if (node.avalanche->getStakingRewardWinners(
-                            tmpl.prev_block_hash,
-                            stakingRewardsPayoutScripts) &&
-                        !stakingRewardsPayoutScripts.empty()) {
-                        coinbaseTx.vout[0].nValue -= stakingRewardsAmountVal;
-                        coinbaseTx.vout.emplace_back(
-                            stakingRewardsAmountVal,
-                            stakingRewardsPayoutScripts[0]);
-                    } else {
-                        stakingRewardsPayoutScripts.clear();
-                    }
+                if (shares.staking > Amount::zero()) {
+                    stakingRewardsPayoutScripts.push_back(*payees.staking);
                 }
-
-                node::SetCoinbaseOutputs(coinbaseTx,
-                                         std::vector<CTxOut>(coinbaseTx.vout));
-                node::PadCoinbaseToMinSize(coinbaseTx);
+                const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
                 const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
                 const CTransaction coinbaseConst(coinbaseTx);
 
@@ -1693,15 +1651,6 @@ static RPCHelpMan getblocktemplate() {
                 UniValue coinbasetxn(UniValue::VOBJ);
 
                 if (simplifyGbt) {
-                    UniValue minerFund(UniValue::VOBJ);
-                    if (!minerFundWhitelist.empty()) {
-                        minerFund.pushKV("script",
-                                         HexStr(GetScriptForDestination(
-                                             *minerFundWhitelist.begin())));
-                        minerFund.pushKV("amount", minerFundMinValue);
-                    }
-                    result.pushKV("minerfund", std::move(minerFund));
-
                     if (!stakingRewardsPayoutScripts.empty()) {
                         UniValue stakingRewards(UniValue::VOBJ);
                         stakingRewards.pushKV(
@@ -1711,16 +1660,6 @@ static RPCHelpMan getblocktemplate() {
                                       std::move(stakingRewards));
                     }
                 } else {
-                    UniValue minerFund(UniValue::VOBJ);
-                    UniValue minerFundList(UniValue::VARR);
-                    for (const auto &fundDestination : minerFundWhitelist) {
-                        minerFundList.push_back(
-                            EncodeDestination(fundDestination, config));
-                    }
-                    minerFund.pushKV("addresses", std::move(minerFundList));
-                    minerFund.pushKV("minimumvalue", minerFundMinValue);
-                    coinbasetxn.pushKV("minerfund", std::move(minerFund));
-
                     if (!stakingRewardsPayoutScripts.empty()) {
                         UniValue stakingRewards(UniValue::VOBJ);
                         UniValue stakingRewardsPayoutScriptObj(UniValue::VOBJ);
@@ -1772,9 +1711,9 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("mutable", std::move(aMutable));
                 result.pushKV("noncerange", "00000000ffffffff");
                 const uint64_t sigCheckLimit =
-                    GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE);
+                    GetMaxBlockSigChecksCount(tmpl.block_size_limit);
                 result.pushKV("sigchecklimit", sigCheckLimit);
-                result.pushKV("sizelimit", DEFAULT_MAX_BLOCK_SIZE);
+                result.pushKV("sizelimit", tmpl.block_size_limit);
                 result.pushKV("curtime", curtime);
                 result.pushKV("bits", strprintf("%08x", nBits));
                 result.pushKV("height", int64_t(tmpl.next_height));
@@ -1938,37 +1877,19 @@ static RPCHelpMan getblocktemplate() {
             UniValue aux(UniValue::VOBJ);
             UniValue coinbasetxn(UniValue::VOBJ);
 
-            // Compute the miner fund parameters
-            const auto minerFundWhitelist =
-                GetMinerFundWhitelist(consensusParams);
-            int64_t minerFundMinValue =
-                int64_t(GetMinerFundAmount(consensusParams, coinbasevalue,
-                                           pindexPrev) /
-                        SATOSHI);
-
             // Compute the staking reward parameters
             std::vector<CScript> stakingRewardsPayoutScripts;
-            int64_t stakingRewardsAmount =
-                GetStakingRewardsAmount(coinbasevalue) / SATOSHI;
-            if (node.avalanche &&
-                IsStakingRewardsActivated(consensusParams, pindexPrev)) {
-                if (!node.avalanche->getStakingRewardWinners(
-                        pindexPrev->GetBlockHash(),
-                        stakingRewardsPayoutScripts)) {
-                    stakingRewardsPayoutScripts.clear();
-                }
+            const node::CoinbasePayees payees = node::GetCoinbasePayees(
+                node.avalanche.get(), consensusParams,
+                pindexPrev->GetBlockHash(), pindexPrev->nHeight);
+            const node::CoinbaseShares shares =
+                node::SplitCoinbaseClaim(payees, coinbasevalue);
+            if (shares.staking > Amount::zero()) {
+                stakingRewardsPayoutScripts.push_back(*payees.staking);
             }
+            const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
 
             if (simplifyGbt) {
-                UniValue minerFund(UniValue::VOBJ);
-                if (!minerFundWhitelist.empty()) {
-                    minerFund.pushKV("script",
-                                     HexStr(GetScriptForDestination(
-                                         *minerFundWhitelist.begin())));
-                    minerFund.pushKV("amount", minerFundMinValue);
-                }
-                result.pushKV("minerfund", std::move(minerFund));
-
                 if (!stakingRewardsPayoutScripts.empty()) {
                     UniValue stakingRewards(UniValue::VOBJ);
                     stakingRewards.pushKV(
@@ -1977,18 +1898,6 @@ static RPCHelpMan getblocktemplate() {
                     result.pushKV("stakingrewards", std::move(stakingRewards));
                 }
             } else {
-                UniValue minerFund(UniValue::VOBJ);
-                UniValue minerFundList(UniValue::VARR);
-                for (const auto &fundDestination : minerFundWhitelist) {
-                    minerFundList.push_back(
-                        EncodeDestination(fundDestination, config));
-                }
-
-                minerFund.pushKV("addresses", std::move(minerFundList));
-                minerFund.pushKV("minimumvalue", minerFundMinValue);
-
-                coinbasetxn.pushKV("minerfund", std::move(minerFund));
-
                 if (!stakingRewardsPayoutScripts.empty()) {
                     UniValue stakingRewards(UniValue::VOBJ);
                     UniValue stakingRewardsPayoutScriptObj(UniValue::VOBJ);
@@ -2052,10 +1961,11 @@ static RPCHelpMan getblocktemplate() {
                           int64_t(pindexPrev->GetMedianTimePast()) + 1);
             result.pushKV("mutable", std::move(aMutable));
             result.pushKV("noncerange", "00000000ffffffff");
-            const uint64_t sigCheckLimit =
-                GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE);
-            result.pushKV("sigchecklimit", sigCheckLimit);
-            result.pushKV("sizelimit", DEFAULT_MAX_BLOCK_SIZE);
+            const uint64_t size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
+            result.pushKV("sigchecklimit",
+                          GetMaxBlockSigChecksCount(size_limit));
+            result.pushKV("sizelimit", size_limit);
             result.pushKV("curtime", pblock->GetBlockTime());
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
             result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
@@ -2516,17 +2426,17 @@ static RPCHelpMan estimatesmartfee() {
     return RPCHelpMan{
         "estimatesmartfee",
         "Estimates the approximate fee per kilobyte needed for a transaction "
-        "to be admitted and mined, incorporating live mempool congestion, "
-        "adaptive block size targets, and three-tier fee hysteresis.\n",
+        "to be admitted by this node's mempool. On a network whose relay "
+        "fee follows the subsidy index the fee a transaction owes is set "
+        "by its cost, not its size: see getfeerateinfo.\n",
         {
             {"conf_target", RPCArg::Type::NUM, RPCArg::Default{1},
              "Confirmation target in blocks (1 - 1008)"},
             {"estimate_mode", RPCArg::Type::STR,
              RPCArg::Default{"CONSERVATIVE"},
              "The fee estimate mode.\n"
-             "                   Whether to return the exact RPC admission "
-             "floor (\"ECONOMICAL\") or include the +5% SDK anti-bounce "
-             "cushion (\"CONSERVATIVE\" / \"UNSET\")."},
+             "                   Accepted for compatibility; every mode "
+             "returns the same estimate."},
         },
         RPCResult{
             RPCResult::Type::OBJ,
@@ -2537,13 +2447,6 @@ static RPCHelpMan estimatesmartfee() {
                  "estimate fee rate in " + Currency::getTicker() + "/kB"},
                 {RPCResult::Type::NUM, "feerate_sats_per_kb",
                  "estimate fee rate in satoshis per kB"},
-                {RPCResult::Type::NUM, "rpc_admission_feerate_per_kcu",
-                 "Tier 1 local RPC admission fee rate in satoshis per 1,000 CU"},
-                {RPCResult::Type::NUM, "recommended_sdk_feerate_per_kcu",
-                 "Recommended wallet/SDK fee rate in satoshis per 1,000 CU "
-                 "(+5% anti-bounce cushion)"},
-                {RPCResult::Type::NUM, "p2p_relay_feerate_per_kcu",
-                 "Tier 2 P2P relay hysteresis fee rate in satoshis per 1,000 CU"},
                 {RPCResult::Type::NUM, "blocks",
                  "block number where estimate was found"},
             }},
@@ -2562,14 +2465,10 @@ static RPCHelpMan estimatesmartfee() {
                 }
             }
 
-            bool economical = false;
             if (!request.params[1].isNull()) {
                 const std::string mode = ToUpper(request.params[1].get_str());
-                if (mode == "ECONOMICAL") {
-                    economical = true;
-                } else if (mode == "CONSERVATIVE" || mode == "UNSET") {
-                    economical = false;
-                } else {
+                if (mode != "ECONOMICAL" && mode != "CONSERVATIVE" &&
+                    mode != "UNSET") {
                     throw JSONRPCError(
                         RPC_INVALID_PARAMETER,
                         "Invalid estimate_mode parameter, must be one of: "
@@ -2578,31 +2477,13 @@ static RPCHelpMan estimatesmartfee() {
             }
 
             const CTxMemPool &mempool = EnsureAnyMemPool(request.context);
-            const int64_t now_ms =
-                TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-            const lotus::v2::FeeRateInfo info =
-                lotus::v2::GetGlobalFeeHysteresisController().GetFeeRateInfo(
-                    now_ms);
-
-            const uint64_t target_hysteresis_sats_per_kb =
-                economical ? info.rpc_admission_feerate_per_kcu
-                           : info.recommended_sdk_feerate_per_kcu;
-            const CFeeRate hysteresis_feerate(Amount(
-                static_cast<int64_t>(target_hysteresis_sats_per_kb) * SATOSHI));
-            const CFeeRate final_feerate =
-                std::max(mempool.estimateFee(), hysteresis_feerate);
+            const CFeeRate final_feerate = mempool.estimateFee();
             const uint64_t feerate_sats_per_kb = static_cast<uint64_t>(
                 std::max<int64_t>(0, final_feerate.GetFeePerK() / SATOSHI));
 
             UniValue ret(UniValue::VOBJ);
             ret.pushKV("feerate", final_feerate.GetFeePerK());
             ret.pushKV("feerate_sats_per_kb", feerate_sats_per_kb);
-            ret.pushKV("rpc_admission_feerate_per_kcu",
-                       info.rpc_admission_feerate_per_kcu);
-            ret.pushKV("recommended_sdk_feerate_per_kcu",
-                       info.recommended_sdk_feerate_per_kcu);
-            ret.pushKV("p2p_relay_feerate_per_kcu",
-                       info.p2p_relay_feerate_per_kcu);
             ret.pushKV("blocks", conf_target);
             return ret;
         },
