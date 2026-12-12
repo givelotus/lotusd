@@ -14,7 +14,7 @@ import test_framework.messages
 from test_framework import p2p
 from test_framework.avatools import create_coinbase_stakes, generate_stake_blocks
 from test_framework.key import ECKey
-from test_framework.messages import NODE_NETWORK
+from test_framework.messages import NODE_NETWORK, msg_feefilter
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -51,12 +51,10 @@ class NetTest(BitcoinTestFramework):
         [
             "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
-            "-minrelaytxfee=10",
         ],
         [
             "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
-            "-minrelaytxfee=5",
         ],
     ]
     supports_cli = False
@@ -150,8 +148,23 @@ class NetTest(BitcoinTestFramework):
         # other node
         assert_equal(peer_info[0][0]["addrbind"], peer_info[1][0]["addr"])
         assert_equal(peer_info[1][0]["addrbind"], peer_info[0][0]["addr"])
-        assert_equal(peer_info[0][0]["minfeefilter"], Decimal("5.00"))
-        assert_equal(peer_info[1][0]["minfeefilter"], Decimal("10.00"))
+        # minfeefilter is the fee filter the peer last sent. A node has no
+        # fee rate per kilobyte to announce (it prices transactions by their
+        # cost, at the rate getfeerateinfo reports) and sends a filter only
+        # after its mempool evicted transactions, so the two nodes report
+        # none for each other.
+        assert_equal(peer_info[0][0]["minfeefilter"], Decimal("0.00"))
+        assert_equal(peer_info[1][0]["minfeefilter"], Decimal("0.00"))
+        # A filter a peer does send is reported: 500 atoms per kilobyte,
+        # which is 5 XEC.
+        filter_peer = self.nodes[0].add_p2p_connection(P2PInterface())
+        filter_peer.send_and_ping(msg_feefilter(500))
+        assert_equal(
+            self.nodes[0].getpeerinfo()[-1]["minfeefilter"], Decimal("5.00")
+        )
+        filter_peer.peer_disconnect()
+        filter_peer.wait_for_disconnect()
+        self.wait_until(lambda: len(self.nodes[0].getpeerinfo()) == 2)
         # check the `servicesnames` field
         for info in peer_info:
             assert_net_servicesnames(
