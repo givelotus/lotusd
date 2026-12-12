@@ -302,10 +302,11 @@ BOOST_AUTO_TEST_CASE(floor_and_overflow) {
 BOOST_AUTO_TEST_CASE(block_transaction_count_bound) {
     static_assert(MAX_BLOCK_TRANSACTIONS == 33'554'432);
     static_assert(MAX_BLOCK_TRANSACTIONS >= 12'000'000);
-    const auto decode{[](uint64_t count) {
+    // The count is a u32 after the header.
+    const auto decode{[](uint32_t count) {
         DataStream stream{};
         stream << CBlockHeader{};
-        WriteCompactSize(stream, count);
+        ser_writedata32(stream, count);
         CBlock block;
         try {
             stream >> block;
@@ -317,11 +318,12 @@ BOOST_AUTO_TEST_CASE(block_transaction_count_bound) {
     BOOST_CHECK(decode(MAX_BLOCK_TRANSACTIONS + 1)
                     .find("more than MAX_BLOCK_TRANSACTIONS") !=
                 std::string::npos);
-    BOOST_CHECK(decode(uint64_t{1} << 32)
+    BOOST_CHECK(decode(std::numeric_limits<uint32_t>::max())
                     .find("more than MAX_BLOCK_TRANSACTIONS") !=
                 std::string::npos);
     // Within the bound the count is taken and the stream then runs out.
-    for (const uint64_t count : {uint64_t{12'000'000}, MAX_BLOCK_TRANSACTIONS}) {
+    for (const uint32_t count :
+         {uint32_t{12'000'000}, uint32_t{MAX_BLOCK_TRANSACTIONS}}) {
         const std::string error{decode(count)};
         BOOST_CHECK(!error.empty());
         BOOST_CHECK(error.find("MAX_BLOCK_TRANSACTIONS") == std::string::npos);
