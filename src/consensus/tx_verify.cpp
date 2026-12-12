@@ -98,6 +98,19 @@ bool CheckNativeOutputMinimum(const CTransaction &tx, uint64_t dust_limit,
     return true;
 }
 
+Amount TokenOutputBurn(const CTransaction &tx, uint64_t dust_limit) {
+    uint64_t token_outputs = 0;
+    for (const CTxOut &out : tx.vout) {
+        token_outputs += (out.nFlags & 0x01) != 0;
+    }
+    const lotus::v2::MonetaryInteger burn =
+        lotus::v2::TokenOutputBurn(dust_limit, token_outputs);
+    if (burn > MAX_MONEY / SATOSHI) {
+        return MAX_MONEY;
+    }
+    return burn.convert_to<int64_t>() * SATOSHI;
+}
+
 bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state) {
