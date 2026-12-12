@@ -254,6 +254,15 @@ private:
     std::set<int> m_dirty_fileinfo;
 
     /**
+     * The block last finalized by Avalanche votes, as it is or will be on
+     * disk: read with the block index, written with it (WriteBlockIndexDB)
+     * when it changed. The chainstate owns the meaning; see
+     * Chainstate::RestoreAvalancheFinalizedBlock.
+     */
+    std::optional<BlockHash> m_finalized_block GUARDED_BY(::cs_main);
+    bool m_dirty_finalized_block GUARDED_BY(::cs_main){false};
+
+    /**
      * Map from external index name to oldest block that must not be pruned.
      *
      * @note Internally, only blocks at height
@@ -347,6 +356,14 @@ public:
     std::unique_ptr<CBlockTreeDB> m_block_tree_db GUARDED_BY(::cs_main);
 
     void WriteBlockIndexDB() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    /** Record the finalized block (nullopt: none) for the next write. */
+    void SetFinalizedBlock(const std::optional<BlockHash> &hash)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    const std::optional<BlockHash> &GetFinalizedBlock() const
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        return m_finalized_block;
+    }
     bool LoadBlockIndexDB(const std::optional<BlockHash> &snapshot_blockhash)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
