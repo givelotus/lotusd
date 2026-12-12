@@ -5,6 +5,7 @@
 """Default MiniWallet spends legacy coins; NativeMiniWallet spends V2 coins."""
 
 from test_framework.currency import RpcCurrency
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -26,7 +27,9 @@ class WalletTransactionFamiliesTest(BitcoinTestFramework):
         probe.vin = [CTxIn(COutPoint(0, 0))]
         probe.vout = [CTxOut(10000, b"\x51")]
         expected_size = probe.billable_size() + 107
-        assert_equal(node.calculate_fee(probe), expected_size)
+        assert_equal(
+            node.calculate_fee(probe), relay_fee(node, legacy_cost(expected_size))
+        )
         wallets = [
             (MiniWallet(node), 2, 1),
             (MiniWallet(node, mode=MiniWalletMode.RAW_P2PK), 2, 1),
@@ -55,10 +58,13 @@ class WalletTransactionFamiliesTest(BitcoinTestFramework):
                 1,
             )
             transfer = wallet.send_self_transfer(from_node=node, utxo_to_spend=utxo)
-            # All four families retain the old 300000 atoms/kB default.
+            # All four families pay by default what the node asks for the
+            # transaction at its indexed rate, with the tests' margin.
             assert_equal(
                 currency.to_atoms(transfer["fee"]),
-                len(transfer["tx"].serialize()) * 300,
+                wallet.default_fee(
+                    len(transfer["tx"].serialize()), len(transfer["tx"].vin)
+                ),
             )
             assert_equal(
                 currency.to_atoms(
