@@ -8,16 +8,16 @@ has more work and is one the quorum rejects. A node that syncs from nothing
 has no quorum and knows nothing of what was voted, so it follows the chain
 with the most work, the rejected one, and mines on it.
 
-Once it has a quorum it polls the blocks it connected. The quorum's members
-answer as nodes that hold the rejected chain parked, so the node parks every
-block of that chain, which leaves the quorum's chain as the one with the most
-work. The node switches to it, finalizes its tip, and from there no amount of
-work brings the rejected chain back.
+Once it has a quorum it polls the blocks it connected. A vote alone does not
+move it: while the quorum has only voted the tip of its own chain final, the
+node stays where it is and remembers the vote. When the quorum's members
+also answer as nodes that hold the rejected chain parked, the node parks
+that chain, which leaves the quorum's chain as the one with
+the most work. It switches, and the block voted final earlier is final at
+once. From there no amount of work brings the rejected chain back.
 
-Finality and the quorum are not kept across a restart. Until the node has a
-quorum again the work rule applies: the rejected chain stays parked at twice
-the work of the quorum's chain and is released one block later. The quorum
-then brings the node back as before, and the next block it accepts is final.
+Finality is kept across a restart. With no quorum yet, the rejected chain
+stays parked at three times the work. The operator can still release it.
 """
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
@@ -127,8 +127,9 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         return quorum
 
     def answer_polls(self, quorum):
-        """Vote as a node on the quorum's chain that holds every other block
-        it has heard of parked."""
+        """Vote as a node on the quorum's chain. With self.reject_others it
+        holds every other block it has heard of parked; without, it has not
+        heard of them."""
         for peer in quorum:
             poll = peer.get_avapoll_if_available()
             if poll is None:
@@ -139,8 +140,10 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
                     vote = AvalancheVoteError.UNKNOWN
                 elif uint256_hex(inv.hash) in self.quorum_chain:
                     vote = AvalancheVoteError.ACCEPTED
-                else:
+                elif self.reject_others:
                     vote = AvalancheVoteError.PARKED
+                else:
+                    vote = AvalancheVoteError.UNKNOWN
                 votes.append(AvalancheVote(vote, inv.hash))
             peer.send_avaresponse(poll.round, votes, peer.delegated_privkey)
 
@@ -159,23 +162,22 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         self.wait_until(arrived)
         return path
 
-    def finalize(self, node, quorum, blockhash):
-        def finalized():
-            self.answer_polls(quorum)
-            return node.isfinalblock(blockhash)
-
-        self.wait_until(finalized)
-
     def run_test(self):
         source, fresh = self.nodes
 
-        self.log.info("One node builds the shared history and both chains")
+        self.log.info("A node syncs the shared history from nothing")
         shared = self.generate(source, 120, sync_fun=self.no_op)
         self.identities = [
             self.make_identity(source, blockhash)
             for blockhash in shared[-QUORUM_NODE_COUNT:]
         ]
         fork_height = source.getblockcount()
+        assert_equal(fresh.getblockcount(), 0)
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        self.disconnect_nodes(0, 1)
+
+        self.log.info("The two chains: the quorum's 4 blocks, and 6 it rejects")
         quorum_blocks = self.generate(source, 4, sync_fun=self.no_op)
         quorum_tip = quorum_blocks[-1]
         raw_quorum_blocks = [source.getblock(h, 0) for h in quorum_blocks]
@@ -183,8 +185,7 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
             source.getblockhash(height) for height in range(fork_height + 5)
         }
         assert quorum_tip in self.quorum_chain
-        # The rejected chain: 6 blocks in place of the quorum's 4, paying
-        # another address so that they are different blocks.
+        # The rejected chain pays another address so that its blocks differ.
         source.invalidateblock(quorum_blocks[0])
         rejected = self.generatetoaddress(
             source, 6, ADDRESS_ECREG_UNSPENDABLE, sync_fun=self.no_op
@@ -192,43 +193,61 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         source.reconsiderblock(quorum_blocks[0])
         assert_equal(source.getbestblockhash(), rejected[-1])
 
-        self.log.info("A node syncing from nothing follows the most work")
-        assert_equal(fresh.getblockcount(), 0)
-        self.connect_nodes(0, 1)
-        self.wait_until(lambda: fresh.getbestblockhash() == rejected[-1])
-        # Its other peers send it the quorum's chain too. It has less work.
+        self.log.info("With no quorum the node follows the most work")
+        # It hears of the quorum's chain first, then of the heavier one.
         for raw in raw_quorum_blocks:
             fresh.submitblock(raw)
-        assert_equal(fresh.getbestblockhash(), rejected[-1])
-        assert self.tip_status(fresh, quorum_tip) in ("valid-fork", "valid-headers")
+        assert_equal(fresh.getbestblockhash(), quorum_tip)
+        self.connect_nodes(0, 1)
+        self.wait_until(lambda: fresh.getbestblockhash() == rejected[-1])
         for tip in fresh.getchaintips():
             assert tip["status"] != "parked", tip
 
-        self.log.info("With no quorum yet it mines on that chain")
+        self.log.info("And mines on it")
         self.assert_no_quorum(fresh)
         mined = self.generate(fresh, 1, sync_fun=self.no_op)[0]
         assert_equal(fresh.getblock(mined)["previousblockhash"], rejected[-1])
         rejected.append(mined)
         self.wait_until(lambda: source.getbestblockhash() == mined)
 
-        self.log.info("With a quorum, votes take it off that chain")
+        self.log.info("A vote that a block is final does not move the node")
+        # The quorum's members vote for their chain and have not heard of
+        # the other. Their tip is voted final while this node is elsewhere.
+        self.reject_others = False
         quorum = self.connect_quorum(fresh)
+        not_active = (
+            "The block to mark finalized by avalanche is not on the active "
+            f"chain: {quorum_tip}"
+        )
+
+        def voted_final():
+            self.answer_polls(quorum)
+            with open(fresh.debug_log_path, encoding="utf-8") as log:
+                return not_active in log.read()
+
+        self.wait_until(voted_final)
+        assert_equal(fresh.getbestblockhash(), rejected[-1])
+        assert not fresh.isfinalblock(quorum_tip)
+        assert not fresh.isfinalblock(rejected[-1])
+
+        self.log.info("Votes against the other chain take the node off it")
+        self.reject_others = True
         path = self.follow_votes_to(fresh, quorum, quorum_tip)
         heights = [fresh.getblockheader(h)["height"] for h in path]
         self.log.info(f"Tips seen on the way, by height: {heights}")
-        # It left the rejected chain and arrived on the quorum's tip without
-        # going below the block the two chains share.
         assert_equal(path[0], rejected[-1])
-        assert_equal(path[-1], quorum_tip)
         assert min(heights) >= fork_height, heights
         assert_equal(self.tip_status(fresh, rejected[-1]), "parked")
         with open(fresh.debug_log_path, encoding="utf-8") as log:
             text = log.read()
-        for blockhash in rejected:
-            assert f"Avalanche rejected block {blockhash}" in text, blockhash
+        # Rejecting one block parks it and all that follows it, so the node
+        # need not be told about each.
+        assert any(f"Avalanche rejected block {h}" in text for h in rejected)
+        assert_equal(fresh.getblockheader(rejected[0])["confirmations"], -1)
 
-        self.log.info("It finalizes the quorum's tip")
-        self.finalize(fresh, quorum, quorum_tip)
+        self.log.info("The block voted final earlier is final on arrival")
+        # No further vote is needed, and none is answered here.
+        assert fresh.isfinalblock(quorum_tip)
         assert_equal(fresh.getblockchaininfo()["finalized_blockhash"], quorum_tip)
 
         self.log.info("More work on the rejected chain changes nothing now")
@@ -242,37 +261,37 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         assert_equal(len(rejected), 8)
         assert_equal(fresh.getbestblockhash(), quorum_tip)
 
-        self.log.info("A restart forgets finality and the quorum, not the parks")
+        self.log.info("A restart keeps what was final, with no quorum yet")
         fresh.disconnect_p2ps()
         self.restart_node(1)
-        self.connect_nodes(0, 1)
         self.assert_no_quorum(fresh)
         assert_equal(fresh.getbestblockhash(), quorum_tip)
+        assert_equal(fresh.getblockchaininfo()["finalized_blockhash"], quorum_tip)
+        # Three times the work: far past what the work rule asks.
+        with fresh.assert_debug_log(
+            ["because it forks prior to the avalanche finalized chaintip"],
+            unexpected_msgs=["as it has accumulated enough PoW"],
+        ):
+            self.connect_nodes(0, 1)
+            rejected += self.generate(source, 4, sync_fun=self.no_op)
+            self.wait_until(lambda: self.tip_status(fresh, rejected[-1]) == "parked")
+        assert_equal(len(rejected), 12)
+        assert_equal(fresh.getbestblockhash(), quorum_tip)
+
+        self.log.info("And a second restart")
+        self.restart_node(1)
+        assert_equal(fresh.getbestblockhash(), quorum_tip)
+        assert_equal(fresh.getblockchaininfo()["finalized_blockhash"], quorum_tip)
         assert_equal(self.tip_status(fresh, rejected[-1]), "parked")
 
-        self.log.info("Until the quorum is back, work decides")
-        # Present behaviour, shown so that it is not a surprise: with no
-        # quorum and no memory of what was final, one block more than twice
-        # the work releases the rejected chain.
-        with fresh.assert_debug_log(["as it has accumulated enough PoW"]):
-            rejected += self.generate(source, 1, sync_fun=self.no_op)
-            self.wait_until(lambda: fresh.getbestblockhash() == rejected[-1])
-
-        self.log.info("The quorum brings it back")
-        quorum = self.connect_quorum(fresh)
-        self.follow_votes_to(fresh, quorum, quorum_tip)
-        assert_equal(self.tip_status(fresh, rejected[-1]), "parked")
-        # This time the quorum's tip was voted final while the node was
-        # still on the other chain. A block that is not on the active chain
-        # is not recorded as final, and it is not polled again, so what
-        # makes the chain final here is the next block.
-        self.disconnect_nodes(0, 1)
-        next_block = self.generate(fresh, 1, sync_fun=self.no_op)[0]
-        assert_equal(fresh.getblock(next_block)["previousblockhash"], quorum_tip)
-        self.quorum_chain.add(next_block)
-        self.finalize(fresh, quorum, next_block)
-        assert fresh.isfinalblock(quorum_tip)
-
+        self.log.info("The operator can still release the other chain")
+        fresh.unparkblock(rejected[-1])
+        assert_equal(fresh.getbestblockhash(), rejected[-1])
+        assert fresh.getblockchaininfo()["finalized_blockhash"] != quorum_tip
+        # That choice is kept too.
+        self.restart_node(1)
+        assert_equal(fresh.getbestblockhash(), rejected[-1])
+        assert fresh.getblockchaininfo()["finalized_blockhash"] != quorum_tip
 
 if __name__ == "__main__":
     ResyncFollowsQuorumTest().main()

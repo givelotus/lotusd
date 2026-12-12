@@ -5695,8 +5695,17 @@ void Chainstate::InvalidChainFound(CBlockIndex *pindexNew) {
     // If the invalid chain found is supposed to be finalized, we need to move
     // back the finalization point.
     if (IsBlockAvalancheFinalized(pindexNew)) {
+        SetAvalancheFinalizedBlock(pindexNew->pprev, /*announce=*/false);
+    }
+    {
+        // A block voted final that this block would have to precede can no
+        // longer become active.
         LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = pindexNew->pprev;
+        if (m_avalanchePendingFinalizedBlockIndex &&
+            m_avalanchePendingFinalizedBlockIndex->GetAncestor(
+                pindexNew->nHeight) == pindexNew) {
+            m_avalanchePendingFinalizedBlockIndex = nullptr;
+        }
     }
 
     LogInfoEvent(BCLog::ALL, "chain_invalid_block",
@@ -9435,6 +9444,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
             // randomly have it cause a problem in a race.
             m_chainman.CheckBlockIndex();
             SyncHeaderHistoryTreeToChain();
+            ApplyPendingAvalancheFinalization();
 
             if (blocks_connected) {
                 const CBlockIndex *pindexFork = m_chain.FindFork(starting_tip);
@@ -10015,6 +10025,35 @@ void Chainstate::UnparkBlock(CBlockIndex *pindex) {
     return UnparkBlockImpl(pindex, false);
 }
 
+void Chainstate::SetAvalancheFinalizedBlock(const CBlockIndex *pindex,
+                                            bool announce) {
+    AssertLockHeld(::cs_main);
+    AssertLockNotHeld(cs_avalancheFinalizedBlockIndex);
+    {
+        LOCK(cs_avalancheFinalizedBlockIndex);
+        m_avalancheFinalizedBlockIndex = pindex;
+        // A remembered block that is final now is no longer waiting, and
+        // clearing finality forgets it.
+        if (m_avalanchePendingFinalizedBlockIndex &&
+            (!pindex ||
+             pindex->GetAncestor(
+                 m_avalanchePendingFinalizedBlockIndex->nHeight) ==
+                 m_avalanchePendingFinalizedBlockIndex)) {
+            m_avalanchePendingFinalizedBlockIndex = nullptr;
+        }
+    }
+    // Only the active chainstate's finality is kept: it is written with the
+    // next block index flush.
+    if (this == &m_chainman.ActiveChainstate()) {
+        m_blockman.SetFinalizedBlock(
+            pindex ? std::optional<BlockHash>{pindex->GetBlockHash()}
+                   : std::nullopt);
+    }
+    if (announce) {
+        node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    }
+}
+
 bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
                                         avalanche::Processor &avalanche) {
     AssertLockHeld(::cs_main);
@@ -10025,6 +10064,18 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
     }
 
     if (!m_chain.Contains(pindex)) {
+        // The vote does not move this node to another chain. It is kept so
+        // that the block is final as soon as the node's own chain selection
+        // makes it active; the block is not polled again.
+        if (!pindex->nStatus.isInvalid()) {
+            LOCK(cs_avalancheFinalizedBlockIndex);
+            // A vote for a block below the one remembered adds nothing.
+            if (!m_avalanchePendingFinalizedBlockIndex ||
+                m_avalanchePendingFinalizedBlockIndex->GetAncestor(
+                    pindex->nHeight) != pindex) {
+                m_avalanchePendingFinalizedBlockIndex = pindex;
+            }
+        }
         LogEvent(
             BCLog::AVALANCHE, "avalanche_finalized_block_not_active",
             "The block to mark finalized by avalanche is not on the active chain: {block_hash}")
@@ -10036,11 +10087,7 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
         return true;
     }
 
-    {
-        LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = pindex;
-    }
-    node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    SetAvalancheFinalizedBlock(pindex, /*announce=*/true);
 
     if (m_chainman.m_options.signals) {
         m_chainman.m_options.signals->BlockFinalized(pindex);
@@ -10049,13 +10096,71 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
     return true;
 }
 
-void Chainstate::ClearAvalancheFinalizedBlock() {
-    {
-        LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = nullptr;
+void Chainstate::ApplyPendingAvalancheFinalization() {
+    AssertLockHeld(::cs_main);
+    const CBlockIndex *pending =
+        WITH_LOCK(cs_avalancheFinalizedBlockIndex,
+                  return m_avalanchePendingFinalizedBlockIndex);
+    if (!pending || !m_chain.Contains(pending)) {
+        return;
     }
+    if (!IsBlockAvalancheFinalized(pending)) {
+        LogInfoEvent(
+            BCLog::ALL, "avalanche_finalized_block_now_active",
+            "Block {block_hash} was voted final before it was on the active chain and is marked final now.")
+            .Field(BCLog::LogField::BlockHash, pending->GetBlockHash());
+        SetAvalancheFinalizedBlock(pending, /*announce=*/true);
+        if (m_chainman.m_options.signals) {
+            m_chainman.m_options.signals->BlockFinalized(pending);
+        }
+    }
+    LOCK(cs_avalancheFinalizedBlockIndex);
+    m_avalanchePendingFinalizedBlockIndex = nullptr;
+}
+
+void Chainstate::ClearAvalancheFinalizedBlock() {
     LOCK(::cs_main);
-    node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    // Also forgets a block that was waiting to become final.
+    SetAvalancheFinalizedBlock(nullptr, /*announce=*/true);
+}
+
+void Chainstate::RestoreAvalancheFinalizedBlock() {
+    AssertLockHeld(::cs_main);
+    const std::optional<BlockHash> stored = m_blockman.GetFinalizedBlock();
+    if (!stored) {
+        return;
+    }
+    // The record is written with the block index, which can be ahead of the
+    // chainstate after an unclean stop, and an operator can rebuild either.
+    // Whatever is found, finality is only ever claimed for a block of the
+    // active chain, and never for more than the record said.
+    const CBlockIndex *pindex = m_blockman.LookupBlockIndex(*stored);
+    const CBlockIndex *final_block =
+        pindex && m_chain.Tip() ? m_chain.FindFork(pindex) : nullptr;
+    if (final_block && final_block->nHeight == 0) {
+        final_block = nullptr;
+    }
+    if (final_block == pindex) {
+        LogInfoEvent(BCLog::ALL, "avalanche_finalized_block_restored",
+                     "Restored finalized block {block_hash}.")
+            .Field(BCLog::LogField::BlockHash, *stored);
+    } else {
+        LogInfoEvent(
+            BCLog::ALL, "avalanche_finalized_block_restore_fallback",
+            "The recorded finalized block {block_hash} is not on the active chain; finality resumes from {reason}.")
+            .Field(BCLog::LogField::BlockHash, *stored)
+            .Field(BCLog::LogField::Reason,
+                   final_block ? final_block->GetBlockHash().ToString()
+                               : std::string("nothing"));
+    }
+    // The record itself is left as it is: the recorded block is final again
+    // once it is back on the active chain, in this run or a later one.
+    LOCK(cs_avalancheFinalizedBlockIndex);
+    m_avalancheFinalizedBlockIndex = final_block;
+    m_avalanchePendingFinalizedBlockIndex =
+        pindex && final_block != pindex && !pindex->nStatus.isInvalid()
+            ? pindex
+            : nullptr;
 }
 
 bool Chainstate::IsBlockAvalancheFinalized(const CBlockIndex *pindex) const {

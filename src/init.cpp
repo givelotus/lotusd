@@ -3831,6 +3831,12 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         if (!chronik::Start(args, config, node, fReindexChronik)) {
             return false;
         }
+        // The indexer keeps block finality in memory and learns it from
+        // this signal; tell it what was final when the node stopped.
+        if (const CBlockIndex *finalized =
+                node.chainman->GetAvalancheFinalizedTip()) {
+            node.validation_signals->BlockFinalized(finalized);
+        }
     }
 #endif
 
