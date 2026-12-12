@@ -8,7 +8,6 @@
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <feerate.h>
-#include <flatfile.h>
 #include <lotus_v2/block_size_limit.h>
 #include <lotus_v2/header.h>
 #include <primitives/block.h>
@@ -30,7 +29,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 class ChainstateManager;
@@ -56,49 +54,6 @@ struct MempoolEntrySnapshot {
     std::vector<TxId> depends;
     std::vector<TxId> spentby;
     bool unbroadcast{false};
-};
-
-/**
- * Snapshot of a single active-chain block header and disk location for
- * lock-free getblockhash, getblockheader, and getrawtransaction.
- */
-struct BlockHeaderSnapshot {
-    BlockHash hash{};
-    CBlockHeader header{};
-    int height{0};
-    uint64_t size{0};
-    int64_t time{0};
-    int64_t mediantime{0};
-    double difficulty{0.0};
-    uint256 chainwork{};
-    unsigned int nTx{0};
-    FlatFilePos data_pos{};
-    bool has_data{false};
-};
-
-/**
- * Immutable active-chain header index shared across mempool snapshots in O(1)
- * and updated when the active chain tip changes.
- */
-struct ActiveChainSnapshot {
-    std::vector<BlockHeaderSnapshot> by_height;
-    std::unordered_map<BlockHash, int, SaltedBlockHashHasher> height_by_hash;
-
-    const BlockHeaderSnapshot *FindByHeight(int height) const noexcept {
-        if (height < 0 ||
-            static_cast<size_t>(height) >= by_height.size()) {
-            return nullptr;
-        }
-        return &by_height[static_cast<size_t>(height)];
-    }
-
-    const BlockHeaderSnapshot *FindByHash(const BlockHash &hash) const noexcept {
-        const auto it = height_by_hash.find(hash);
-        if (it == height_by_hash.end()) {
-            return nullptr;
-        }
-        return FindByHeight(it->second);
-    }
 };
 
 // Use 1024-slot chunks rather than the transaction allocator's larger default.
@@ -220,7 +175,6 @@ struct ChainAndMempoolSnapshot {
     // Rules captured with the published tip, never inferred from mutable state.
     std::optional<uint32_t> next_script_flags;
     std::array<int64_t, 18> prev_header_received_time{};
-    std::shared_ptr<const ActiveChainSnapshot> active_chain;
     bool has_utxo_snapshot{false};
     std::shared_ptr<const lotus::v2::SmtNode> tip_utxo_root;
     lotus::v2::MonetaryState tip_mon_state{};
