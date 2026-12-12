@@ -171,7 +171,7 @@ class V2LegacyBridgeTest(BitcoinTestFramework):
         pad_tx(legacy)
         assert_raises_rpc_error(
             -26,
-            "bad-txns-legacy-spends-v2-coin",
+            "bad-txns-legacy-spends-native-coin",
             node.sendrawtransaction,
             legacy.serialize().hex(),
         )
@@ -187,7 +187,7 @@ class V2LegacyBridgeTest(BitcoinTestFramework):
         sign_p2pkh_bridge(tx, [LegacyCoin(amount, p2pk)], 0, k1, 0)
         assert_raises_rpc_error(
             -26,
-            "bad-txns-v2-legacy-coin-template",
+            "bad-txns-native-legacy-coin-template",
             node.sendrawtransaction,
             tx.serialize().hex(),
         )
