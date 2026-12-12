@@ -144,6 +144,20 @@ struct CBlockTemplate {
 };
 
 /** Generate a new block, without valid proof-of-work */
+/**
+ * On a network with a fee floor: which of these transactions, each with its
+ * fee, a block can hold together, given its parent's monetary state, its
+ * size limit and its dust limit. Adding a transaction to a block raises what
+ * every transaction in it owes, so the choice is made on the whole set
+ * (lotus::v2::SelectAtFeeFloor); a transaction that spends an output of one
+ * left out is left out too. Every flag is true on a network without the
+ * floor. Every assembler of this node selects through this one function.
+ */
+std::vector<bool> SelectForFeeFloor(
+    const lotus::v2::MonetaryState &parent, uint64_t block_size_limit,
+    uint64_t dust_limit,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs);
+
 class BlockAssembler {
 private:
     BlockFitter blockFitter;
@@ -225,6 +239,17 @@ private:
 
     /// Check the transaction for finality, etc before adding to block
     bool CheckTx(const CTransaction &tx) const;
+
+    /**
+     * SelectForFeeFloor for a block built on pindexPrev.
+     */
+    std::vector<bool> SelectAtFeeFloor(
+        const CBlockIndex *pindexPrev,
+        const std::vector<std::pair<const CTransaction *, Amount>> &txs) const;
+    /**
+     * Drop from the template the transactions SelectForFeeFloor leaves out.
+     */
+    void TrimToFeeFloor(const CBlockIndex *pindexPrev);
     /**
      * Fill the template from the newest usable overlay the mempool's policy
      * gives. A member in neither the live pool nor the held set, or with
