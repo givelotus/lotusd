@@ -32,6 +32,7 @@ gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
 	data/block_size_vectors.json
 	data/blockfilters.json
+	data/checkmultisig_vectors.json
 	data/fee_vectors.json
 	data/header_history_vectors.json
 	data/key_io_valid.json
@@ -198,6 +199,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		checkdatasig_tests.cpp
 		checkpoints_tests.cpp
 		lotus_v2_address_tests.cpp
+		vm_checkmultisig_tests.cpp
 		lotus_v2_genesis_tests.cpp
 		lotus_v2_header_history_tests.cpp
 		checkqueue_tests.cpp
