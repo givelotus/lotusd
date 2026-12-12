@@ -440,6 +440,121 @@ BOOST_FIXTURE_TEST_CASE(block_finalized, TestChain100Setup) {
     }
 }
 
+// Finality is recorded with the block index and taken from that record at
+// start-up, and a block voted final while off the active chain becomes final
+// when it is active.
+BOOST_FIXTURE_TEST_CASE(finalized_block_record, TestChain100Setup) {
+    bilingual_str error;
+    auto avalanche = avalanche::Processor::MakeProcessor(
+        *m_node.args, *m_node.chain, m_node.connman.get(), *m_node.chainman,
+        m_node.mempool.get(), *m_node.scheduler, error);
+    ChainstateManager &chainman = *m_node.chainman;
+    Chainstate &chainstate = chainman.ActiveChainstate();
+    node::BlockManager &blockman = chainman.m_blockman;
+
+    CBlockIndex *tip = WITH_LOCK(::cs_main, return chainman.ActiveTip());
+    CBlockIndex *parent = tip->pprev;
+    const auto record = [&] {
+        return WITH_LOCK(::cs_main, return blockman.GetFinalizedBlock());
+    };
+    // What a restart does: only the record survives.
+    const auto restart_with = [&](const std::optional<BlockHash> &stored) {
+        chainstate.ClearAvalancheFinalizedBlock();
+        LOCK(::cs_main);
+        blockman.SetFinalizedBlock(stored);
+        chainstate.RestoreAvalancheFinalizedBlock();
+    };
+
+    BOOST_CHECK(!record());
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK(chainstate.AvalancheFinalizeBlock(parent, *avalanche));
+    }
+    BOOST_CHECK(record() == parent->GetBlockHash());
+
+    // The recorded block is on the active chain: it is final again.
+    restart_with(tip->GetBlockHash());
+    BOOST_CHECK(chainstate.IsBlockAvalancheFinalized(tip));
+    BOOST_CHECK(record() == tip->GetBlockHash());
+
+    // A record naming a block this node does not know finalizes nothing.
+    restart_with(BlockHash{uint256::ONE});
+    BOOST_CHECK(!chainstate.IsBlockAvalancheFinalized(parent));
+    BOOST_CHECK(chainman.GetAvalancheFinalizedTip() == nullptr);
+
+    // The operator clearing finality clears the record.
+    chainstate.ClearAvalancheFinalizedBlock();
+    BOOST_CHECK(!record());
+
+    // The recorded block is known but off the active chain: the highest of
+    // its ancestors on the active chain is final, and the block itself is
+    // final when the node's chain selection brings it back.
+    BlockValidationState state;
+    BOOST_REQUIRE(chainstate.ParkBlock(state, tip));
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainman.ActiveTip()) == parent);
+    restart_with(tip->GetBlockHash());
+    BOOST_CHECK(chainstate.IsBlockAvalancheFinalized(parent));
+    BOOST_CHECK(!chainstate.IsBlockAvalancheFinalized(tip));
+    BOOST_CHECK(record() == tip->GetBlockHash());
+    {
+        LOCK(::cs_main);
+        chainstate.UnparkBlock(tip);
+    }
+    BOOST_REQUIRE(chainstate.ActivateBestChain(state));
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainman.ActiveTip()) == tip);
+    BOOST_CHECK(chainstate.IsBlockAvalancheFinalized(tip));
+
+    // A vote for a block that is off the active chain finalizes nothing and
+    // does not make the block active.
+    chainstate.ClearAvalancheFinalizedBlock();
+    BOOST_REQUIRE(chainstate.ParkBlock(state, tip));
+    BOOST_REQUIRE(chainstate.ParkBlock(state, parent));
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK(!chainstate.AvalancheFinalizeBlock(tip, *avalanche));
+        // A later vote for a block below it does not replace it.
+        BOOST_CHECK(!chainstate.AvalancheFinalizeBlock(parent, *avalanche));
+        BOOST_CHECK(chainman.ActiveTip() == parent->pprev);
+    }
+    BOOST_CHECK(chainman.GetAvalancheFinalizedTip() == nullptr);
+    BOOST_CHECK(!record());
+    // It is final as soon as it is active.
+    {
+        LOCK(::cs_main);
+        chainstate.UnparkBlock(tip);
+    }
+    BOOST_REQUIRE(chainstate.ActivateBestChain(state));
+    BOOST_CHECK(chainstate.IsBlockAvalancheFinalized(tip));
+    BOOST_CHECK(record() == tip->GetBlockHash());
+
+    // A vote for a block the operator then invalidates is forgotten, and
+    // invalidating a final block moves finality, and the record, below it.
+    chainstate.ClearAvalancheFinalizedBlock();
+    BOOST_REQUIRE(chainstate.ParkBlock(state, tip));
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK(!chainstate.AvalancheFinalizeBlock(tip, *avalanche));
+    }
+    BOOST_REQUIRE(chainstate.InvalidateBlock(state, tip));
+    {
+        LOCK(::cs_main);
+        chainstate.ResetBlockFailureFlags(tip);
+        chainstate.UnparkBlock(tip);
+        BOOST_CHECK(chainstate.AvalancheFinalizeBlock(parent, *avalanche));
+    }
+    BOOST_REQUIRE(chainstate.ActivateBestChain(state));
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainman.ActiveTip()) == tip);
+    BOOST_CHECK(!chainstate.IsBlockAvalancheFinalized(tip));
+    BOOST_CHECK(record() == parent->GetBlockHash());
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK(chainstate.AvalancheFinalizeBlock(tip, *avalanche));
+    }
+    BOOST_REQUIRE(chainstate.InvalidateBlock(state, tip));
+    BOOST_CHECK(chainman.GetAvalancheFinalizedTip() == parent);
+    BOOST_CHECK(record() == parent->GetBlockHash());
+}
+
 BOOST_FIXTURE_TEST_CASE(block_invalidated, TestChain100Setup) {
     uint32_t callCount = 0;
     const CBlockIndex *calledIndex;
