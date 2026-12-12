@@ -575,7 +575,7 @@ V2Db::V2Db(const std::filesystem::path &path, const Binding &binding,
     : m_db(std::make_unique<V2Env>(path)), m_binding(binding),
       m_bounds(bounds), m_source(std::move(source)) {
     const Bytes identity = Identity(binding);
-    const auto existing = m_db->Get(Str("v2-binding"));
+    const auto existing = m_db->Get(Str("binding"));
     if (existing) {
         uint32_t version = 0;
         Binding stored;
@@ -598,7 +598,7 @@ V2Db::V2Db(const std::filesystem::path &path, const Binding &binding,
         ThrowInvalid("nonempty foreign database");
     }
     V2WriteBatch batch;
-    batch.Put(StrBytes("v2-binding"), identity);
+    batch.Put(StrBytes("binding"), identity);
     WriteBatch(*m_db, batch, m_bounds);
 }
 
