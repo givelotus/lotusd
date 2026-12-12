@@ -178,8 +178,6 @@ public:
     struct ChainOptions {
         bool ecash{true};
         bool fastprune{false};
-        //! Regtest only: use the launch issuance and fee rules.
-        bool regtest_launch_issuance{false};
         //! Regtest only: the floor and the window of the block size rule,
         //! so that tests can move the limit with small blocks.
         std::optional<uint64_t> regtest_block_size_floor;
