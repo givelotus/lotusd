@@ -198,7 +198,11 @@ TeamCity, on the disposable branch `staging/relay-fixes`:
   conflict, onto staging `a949a9cbec`; the test fix is already in staging as
   `5a7c238998`. Local on it: builds, whole `test_bitcoin` passes, 19 relay,
   short-id, avalanche and stalled-chain functional tests pass. TeamCity 7661
-  runs on it. `port/relay-fixes` (`eca9a6ae62`) is the older copy of the same
+  on it: `test_bitcoin`, `test_chronik_native` and 453 functional tests passed;
+  one failed, `feature_utxo_tree_damage.py` in `start_and_follow` (an RPC to a
+  node started on a deliberately damaged store answered "utxo tree store is
+  corrupt"). The same test failed in the same function on staging alone in
+  run 7654; it has no relay code in it. `port/relay-fixes` (`eca9a6ae62`) is the older copy of the same
   commits and is no longer needed once `-2` is merged.
 - This worktree no longer holds staged relay changes (discarded; the tree is
   recorded in `port-lost-work-build/last-staged-tree.txt`).
