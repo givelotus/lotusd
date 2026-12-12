@@ -34,9 +34,13 @@ static bool CheckTransactionCommon(const CTransaction &tx,
                              "bad-txns-v2-too-many-outputs");
     }
 
-    // No size limit of its own: the transaction cost prices size, the caps
-    // above and the per-input witness bounds bound a transaction's shape,
-    // and a transaction can never be larger than the block that holds it.
+    // The block reader refuses a frame above MAX_TX_SIZE, so no block can
+    // hold a larger transaction; this is the same rule for a transaction
+    // that arrives any other way.
+    if (tx.GetTotalSize() > MAX_TX_SIZE) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-oversize");
+    }
 
     // Check for negative or overflow output values (see CVE-2010-5139)
     Amount nValueOut = Amount::zero();
