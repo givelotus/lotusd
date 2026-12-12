@@ -24,6 +24,7 @@ from test_framework.util import (
     assert_greater_than,
     assert_raises_rpc_error,
     find_vout_for_address,
+    matured_coinbase_value,
     sync_txindex,
 )
 
@@ -610,7 +611,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             self.sync_all()
             assert_equal(
                 self.nodes[0].getbalance(),
-                bal + Decimal("50000000.00") + Decimal("2190000.00"),
+                bal + matured_coinbase_value(self.nodes[0]) + Decimal("2190000.00"),
             )  # block reward + tx
 
             rawTxBlock = self.nodes[0].getblock(self.nodes[0].getbestblockhash())
@@ -684,7 +685,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             # block reward + tx
             assert_equal(
                 self.nodes[0].getbalance(),
-                bal + Decimal("50000000.00") + Decimal("2190000.00"),
+                bal + matured_coinbase_value(self.nodes[0]) + Decimal("2190000.00"),
             )
 
             # Sanity checks on verbose getrawtransaction output
