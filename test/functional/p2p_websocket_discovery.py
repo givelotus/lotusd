@@ -8,7 +8,7 @@
   -externaldomain (a NET_WSS address) over ADDRv2 through a TCP peer and
   then dials it on its own over wss://, without any -addnode.
 - node2/node3 peer with node0 over wss://, and node4 uses ws:// on node0's
-  RPC port (all p2p-v2).
+  RPC port (all p2p-lotus).
 """
 
 import os
@@ -81,8 +81,8 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
         assert_equal(auto["addr"], f"localhost:{p2p_port(PUBLIC_PORT_INDEX)}")
 
         self.log.info("Non-default modes node to node, and ws:// on the RPC port")
-        # (Lotus v2 peers all speak p2p-v2.)
-        expected = {2: ("wss", "p2p-v2"), 3: ("wss", "p2p-v2"), 4: ("ws", "p2p-v2")}
+        # (Lotus v2 peers all speak p2p-lotus.)
+        expected = {2: ("wss", "p2p-lotus"), 3: ("wss", "p2p-lotus"), 4: ("ws", "p2p-lotus")}
         for n, (transport, compression) in expected.items():
             self.wait_until(lambda n=n: len(self.ws_peers(n)) == 1)
             peer = self.ws_peers(n)[0]

@@ -131,7 +131,7 @@ connection, serving `/p2p/ws` (and the other public endpoints) to anyone:
   WebSocket peers; peers on `ws://` (onion, private addresses) present no
   certificate and are dropped.
 - I2P is not supported.
-- Peers speak only the `p2p-v2` subprotocol (other offers are refused with
+- Peers speak only the `p2p-lotus` subprotocol (other offers are refused with
   HTTP 400). Each P2P message is one WebSocket message: a 1-byte message
   id (or `0`, a length byte and the name for types without an id), then the
   payload; the WebSocket message carries its length. There is no network
@@ -141,13 +141,13 @@ connection, serving `/p2p/ws` (and the other public endpoints) to anyone:
   dictionary, marked by the frame's RSV1 bit; smaller ones are sent plain.
   Ids index an append-only table (`g_p2p_v2_message_types` in
   `src/protocol.cpp`); new message types are added at the end, never
-  renumbered. `getpeerinfo` reports the compression as `p2p-v2`, and
+  renumbered. `getpeerinfo` reports the compression as `p2p-lotus`, and
   `bytes*_per_msg` counts 5 bytes of header per message (the length the node
   tracks, plus the id) instead of v1's 24.
 
 ### Native compression dictionary
 
-Lotus `p2p-v2` uses the immutable raw-content `P2P_ZSTD_DICT_V2` from
+Lotus `p2p-lotus` uses the immutable raw-content `P2P_ZSTD_DICT_V2` from
 `src/net_zstd_dict_v2_data.h`. Its version is 2; all native encoders and
 decoders must use those exact bytes. It was trained on captured native V7
 transaction witnesses, 134-byte headers, blocks, compact blocks and address
@@ -503,7 +503,7 @@ rpcallowip=10.20.0.0/16            # RPC only via your permissioned balancer
 See [`contrib/censorship/`](../contrib/censorship/). Both provide a local
 SOCKS5 proxy for `-proxy`.
 
-## Independent p2p-v2 frames (compress-once)
+## Independent p2p-lotus frames (compress-once)
 
 This extension is V2 only. RSV1 (`0x40`) retains its existing connection-history
 zstd meaning. RSV2 (`0x20`) marks an independent compressed message. RSV2 is

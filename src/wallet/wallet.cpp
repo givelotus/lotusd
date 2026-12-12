@@ -2896,7 +2896,7 @@ MakeWalletDatabase(const std::string &name, const DatabaseOptions &options,
     // A future V2 wallet adapter must pass the approved V2 chain/profile
     // digest.
     if (storage_options.wallet_profile.empty()) {
-        storage_options.wallet_profile = "lotus-v2-wallet-storage-development";
+        storage_options.wallet_profile = "lotus-wallet-storage-development";
     }
     return MakeDatabase(wallet_path, storage_options, status, error_string);
 }

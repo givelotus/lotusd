@@ -1331,7 +1331,7 @@ class ParityChain(BitcoinTestFramework):
             "token_ids": sorted(set(t for t in self.token_ids if t)) if self.tokens else [],
             "lokad_ids": lokads,
             # Lotus V2: branch roots / asset IDs of the native output frames,
-            # for the "v2-branch"/"taproot"/"v2-asset" WS subscriptions.
+            # for the "branch"/"taproot"/"asset" WS subscriptions.
             "v2_branches": sorted(v2_branches),
             # Lotus V2: query the unified bare-root confirmed-index routes.
             "v2": bool(self.v2),

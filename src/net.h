@@ -390,7 +390,7 @@ public:
  * §8: only a reply to a request may exceed MAX_PROTOCOL_MESSAGE_LENGTH.
  *
  * Every transport frames a message with a 64-bit length (the message
- * header, the p2p-v2 length prefix, WebSocket frames, the WebTransport
+ * header, the p2p-lotus length prefix, WebSocket frames, the WebTransport
  * frame), so this is no limit in practice: a reply about a block is bounded
  * by the size its header declares, which the block size rule bounds.
  */
@@ -783,7 +783,7 @@ public:
 };
 
 /**
- * Lotus v2 P2P over WebSocket ("p2p-v2"). Between CConnman and the
+ * Lotus v2 P2P over WebSocket ("p2p-lotus"). Between CConnman and the
  * WebSocketSock each message is [8-byte LE length][id][payload], where id is
  * a 1-byte message id or 0, a 1-byte name length and the name (see
  * GetP2PV2MessageId). There is no network magic and no checksum: TLS (or Tor)

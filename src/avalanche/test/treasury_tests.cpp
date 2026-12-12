@@ -48,7 +48,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_id_and_inv, BasicTestingSetup) {
     const std::vector<CTxOut> outputs1{CTxOut(65 * COIN, script1)};
     const std::vector<CTxOut> outputs2{CTxOut(65 * COIN, script2)};
 
-    // Deterministic BLAKE3 keyed hash ("lotus.v2.ava.treasury_contender")
+    // Deterministic BLAKE3 keyed hash ("lotus.ava.treasury_contender")
     const TreasuryContenderId id1a(prevHash1, outputs1);
     const TreasuryContenderId id1b(prevHash1, outputs1);
     BOOST_CHECK(id1a == id1b);

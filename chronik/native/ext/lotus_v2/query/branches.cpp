@@ -82,7 +82,7 @@ bool BranchFilter::Matches(const Output &output) const {
 Hash32 BranchFilter::Digest(QueryKind kind, const Limits &limits,
                             const Sha256Fn &sha256) const {
     const BranchFilter f = Canonicalize(limits);
-    static constexpr std::string_view tag{"LotusV2BranchQuery\0v1", 21};
+    static constexpr std::string_view tag{"LotusBranchQuery\0v1", 19};
     Bytes bytes(tag.begin(), tag.end());
     bytes.push_back(kind.utxos ? 0 : kind.include_burn ? 2 : 1);
     auto push_u64 = [&](uint64_t v) {

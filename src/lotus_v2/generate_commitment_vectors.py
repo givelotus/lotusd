@@ -9,7 +9,7 @@ import blake3
 
 
 def h(domain, value):
-    return blake3.blake3(b"Lotus/v2/" + domain.encode() + b"\0" + value).digest()
+    return blake3.blake3(b"Lotus/" + domain.encode() + b"\0" + value).digest()
 
 
 def cs(n):

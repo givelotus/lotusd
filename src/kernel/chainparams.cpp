@@ -131,25 +131,17 @@ static void CheckGenesisTargetIsTheWorkAnchor(
 
 namespace {
 /**
- * Lotus V2 chain ids. Block ids, state roots and proof of work all commit to
- * the chain id, so blocks, headers and work from one network are never valid
- * on another. Each id is SHA256 of the network's name ("Lotus V2 mainnet",
- * "Lotus V2 testnet"). Regtest keeps the all-zero id that its fixtures were
- * generated with.
+ * Chain ids. Block ids, state roots and proof of work all commit to the
+ * chain id, so blocks, headers and work from one network are never valid on
+ * another. Each id is computed from the network's name alone
+ * (lotus::v2::ChainIdFromName); chainparams_tests pins the results.
  */
-lotus::v2::ChainId ChainIdFromHex(const char *hex) {
-    lotus::v2::ChainId id{};
-    const std::vector<uint8_t> bytes = ParseHex(hex);
-    assert(bytes.size() == id.size());
-    std::copy(bytes.begin(), bytes.end(), id.begin());
-    return id;
-}
-
-const lotus::v2::ChainId V2_MAINNET_CHAIN_ID = ChainIdFromHex(
-    "960da6d7e4c6f4fe0b639f08e7c344a2c654610aed4b3377149666406a0d1597");
-const lotus::v2::ChainId V2_TESTNET_CHAIN_ID = ChainIdFromHex(
-    "5f5e904cc5dfab62a8b62ee22551bca02e47a6d92d0de1f73c150e906bc3851b");
-const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
+const lotus::v2::ChainId V2_MAINNET_CHAIN_ID =
+    lotus::v2::ChainIdFromName("Lotus mainnet");
+const lotus::v2::ChainId V2_TESTNET_CHAIN_ID =
+    lotus::v2::ChainIdFromName("Lotus testnet");
+const lotus::v2::ChainId V2_REGTEST_CHAIN_ID =
+    lotus::v2::ChainIdFromName("Lotus regtest");
 
 } // namespace
 

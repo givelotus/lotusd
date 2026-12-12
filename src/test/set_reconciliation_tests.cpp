@@ -15,7 +15,7 @@
 
 BOOST_FIXTURE_TEST_SUITE(set_reconciliation_tests, BasicTestingSetup)
 
-// The epoch SipHash key has a domain of its own, "Lotus/v2/recon/sipkey":
+// The epoch SipHash key has a domain of its own, "Lotus/recon/sipkey":
 // BLAKE3(tag || 00 || prev_block_id || LE64(epoch) || parent_overlay_id),
 // k0 and k1 its first two little-endian words. It is not a branch hash.
 BOOST_AUTO_TEST_CASE(epoch_siphash_key_has_its_own_domain) {
@@ -38,7 +38,7 @@ BOOST_AUTO_TEST_CASE(epoch_siphash_key_has_its_own_domain) {
         }
         return std::make_pair(k0, k1);
     };
-    constexpr std::string_view tag{"Lotus/v2/recon/sipkey"};
+    constexpr std::string_view tag{"Lotus/recon/sipkey"};
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
     blake3_hasher_update(&hasher, tag.data(), tag.size());
@@ -74,4 +74,3 @@ BOOST_AUTO_TEST_CASE(siphash_short_txid_and_bch_degree2_reconciliation) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
-

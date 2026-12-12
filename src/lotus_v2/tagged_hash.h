@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace lotus::v2 {
@@ -32,7 +33,7 @@ enum class HashDomain {
     OutpointKey,
     Utxo,
     State,
-    // Domain tag: "HEADER_HISTORY" ("Lotus/v2/header/history")
+    // Domain tag: "HEADER_HISTORY" ("Lotus/header/history")
     HeaderHistory,
     PreconsensusBatch,
     ContractState,
@@ -46,11 +47,18 @@ enum class HashDomain {
     // Non-consensus per-epoch SipHash key of mempool set reconciliation
     // (DeriveEpochSipHashKey).
     ReconSipKey,
+    // A network's chain id, from its name (ChainIdFromName).
+    Chain,
 };
 
 // Hardware-accelerated BIP-340 style tagged SHA-256:
 // SHA256(SHA256(tag) || SHA256(tag) || payload).
 Hash TaggedHash(HashDomain domain, std::span<const uint8_t> payload);
+
+// The chain id of the network called `name` ("Lotus mainnet", ...):
+// TaggedHash(Chain, ASCII(name)). A chain id is chosen from the name alone,
+// before the genesis block exists, so nothing it commits to can depend on it.
+ChainId ChainIdFromName(std::string_view name);
 
 // STATEHASH digest over item_1..item_k (item_1 first, i.e. deepest on the
 // stack): TaggedHash(ContractState, CS(k) || for each item CS(len) || item),

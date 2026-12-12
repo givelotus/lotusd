@@ -168,9 +168,9 @@ void GroupSubsKind::TxMembers(const Tx &tx, const SubsAux &,
 void LegacyGroupsExtension::RegisterWsScriptTypes(SubscriptionHub &hub) {
     const size_t branch = hub.AddGroup(std::make_unique<GroupSubsKind>(m_branch));
     const size_t asset = hub.AddGroup(std::make_unique<GroupSubsKind>(m_asset));
-    hub.AddWsScriptType({"v2-branch", 32, branch, "V2 branch"});
-    hub.AddWsScriptType({"taproot", 32, branch, "V2 branch"});
-    hub.AddWsScriptType({"v2-asset", 32, asset, "V2 asset"});
+    hub.AddWsScriptType({"branch", 32, branch, "branch"});
+    hub.AddWsScriptType({"taproot", 32, branch, "branch"});
+    hub.AddWsScriptType({"asset", 32, asset, "asset"});
 }
 
 } // namespace chronik::native::lotus_v2

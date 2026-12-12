@@ -607,7 +607,7 @@ private:
  * the core script group (Rust: a ws.rs WsSubType added by a tier).
  */
 struct WsScriptType {
-    /** WsSubScript.script_type, e.g. "v2-branch". */
+    /** WsSubScript.script_type, e.g. "branch". */
     std::string script_type;
     /** Required payload size; the payload is the group member. */
     size_t payload_size = 0;
@@ -758,7 +758,7 @@ private:
  * Registration interface handed to Extension::RegisterWsScriptTypes during
  * indexer startup, before any subscription exists: extensions add their own
  * subscription groups and the WsSub script types they serve (e.g. Lotus V2's
- * "v2-branch"). Not to be used after startup.
+ * "branch"). Not to be used after startup.
  */
 class SubscriptionHub {
 public:

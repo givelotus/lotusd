@@ -24,7 +24,7 @@
  * Each direction is a single zstd frame that never ends: every message is
  * compressed with ZSTD_e_flush, so it can be decoded as soon as it arrives,
  * while later messages still reference earlier ones (a warm sliding window
- * across the whole connection). Lotus p2p-v2 streams start primed with
+ * across the whole connection). Lotus p2p-lotus streams start primed with
  * P2P_ZSTD_DICT_V2, trained on native message bodies without v1 framing.
  */
 
@@ -35,13 +35,13 @@ static constexpr int P2P_ZSTD_WINDOW_LOG = 17;
 //! Largest window accepted from a peer (bounds decoder memory to ~1 MiB)
 static constexpr int P2P_ZSTD_MAX_WINDOW_LOG = 20;
 
-//! p2p-v2 fixes the dictionary at version 2; legacy V1 bytes remain immutable.
+//! p2p-lotus fixes the dictionary at version 2; legacy V1 bytes remain immutable.
 inline constexpr uint32_t P2P_ZSTD_DICT_VERSION = 2;
 inline Span<const uint8_t> GetP2PZstdDictionaryBytes() {
     return {P2P_ZSTD_DICT_V2, sizeof(P2P_ZSTD_DICT_V2)};
 }
 
-/** Dictionary shared by all p2p-v2 compressors (created once). */
+/** Dictionary shared by all p2p-lotus compressors (created once). */
 inline const ZSTD_CDict *GetP2PZstdCDict(uint32_t version = P2P_ZSTD_DICT_VERSION) {
     if (version == 1) {
         static const std::unique_ptr<ZSTD_CDict, size_t (*)(ZSTD_CDict *)> legacy{
@@ -59,7 +59,7 @@ inline const ZSTD_CDict *GetP2PZstdCDict(uint32_t version = P2P_ZSTD_DICT_VERSIO
     return cdict.get();
 }
 
-/** Dictionary shared by all p2p-v2 decompressors (created once). */
+/** Dictionary shared by all p2p-lotus decompressors (created once). */
 inline const ZSTD_DDict *GetP2PZstdDDict(uint32_t version = P2P_ZSTD_DICT_VERSION) {
     if (version == 1) {
         static const std::unique_ptr<ZSTD_DDict, size_t (*)(ZSTD_DDict *)> legacy{

@@ -299,8 +299,8 @@ BOOST_AUTO_TEST_CASE(p2pkh_bridge_wrong_pubkey_hash) {
     const auto [prevout, coin] = FundP2PKH(key);
     CMutableTransaction mtx = Spend(prevout, coin, other.GetPubKey());
     SignBridge(mtx, 0, {coin}, other, 0);
-    BOOST_CHECK_EQUAL(BlockReason({mtx}), "bad-txns-v2-legacy-p2pkh");
-    BOOST_CHECK_EQUAL(MempoolReason(mtx), "bad-txns-v2-legacy-p2pkh");
+    BOOST_CHECK_EQUAL(BlockReason({mtx}), "bad-txns-native-legacy-p2pkh");
+    BOOST_CHECK_EQUAL(MempoolReason(mtx), "bad-txns-native-legacy-p2pkh");
 }
 
 // Batch admission applies the same spent-coin rules as single admission, so a
@@ -309,7 +309,7 @@ BOOST_AUTO_TEST_CASE(batch_admission_rejects_wrong_pubkey_hash) {
     const auto [prevout, coin] = FundP2PKH(key);
     CMutableTransaction mtx = Spend(prevout, coin, other.GetPubKey());
     SignBridge(mtx, 0, {coin}, other, 0);
-    BOOST_CHECK_EQUAL(BatchReason(mtx), "bad-txns-v2-legacy-p2pkh");
+    BOOST_CHECK_EQUAL(BatchReason(mtx), "bad-txns-native-legacy-p2pkh");
 
     CMutableTransaction honest = Spend(prevout, coin, key.GetPubKey());
     SignBridge(honest, 0, {coin}, key, 0);
@@ -434,7 +434,7 @@ BOOST_AUTO_TEST_CASE(p2pkh_bridge_witness_shape) {
         SignBridge(mtx, 0, {coin}, key, 0);
         edit(mtx);
         BOOST_CHECK_EQUAL(BlockReason({mtx}),
-                          "bad-txns-v2-legacy-coin-witness");
+                          "bad-txns-native-legacy-coin-witness");
     };
     expect([](CMutableTransaction &m) { m.vin[0].nPathIndex = 1; });
     expect([](CMutableTransaction &m) {
@@ -463,7 +463,7 @@ BOOST_AUTO_TEST_CASE(p2pkh_bridge_rejects_uncompressed_key) {
     CMutableTransaction mtx = Spend(prevout, coin, uncompressed.GetPubKey());
     BOOST_REQUIRE_EQUAL(mtx.vin[0].vWitnesses[0].arguments[1].size(), 65U);
     SignBridge(mtx, 0, {coin}, uncompressed, 0);
-    BOOST_CHECK_EQUAL(BlockReason({mtx}), "bad-txns-v2-legacy-coin-witness");
+    BOOST_CHECK_EQUAL(BlockReason({mtx}), "bad-txns-native-legacy-coin-witness");
 }
 
 // A5: only P2PKH and P2SH coins are bridge-spendable; other legacy scripts
@@ -481,7 +481,7 @@ BOOST_AUTO_TEST_CASE(bridge_rejects_non_template_coins) {
         CMutableTransaction mtx = Spend(prevout, coin, pub);
         SignBridge(mtx, 0, {coin}, key, 0);
         BOOST_CHECK_EQUAL(BlockReason({mtx}),
-                          "bad-txns-v2-legacy-coin-template");
+                          "bad-txns-native-legacy-coin-template");
     }
 }
 
@@ -659,12 +659,12 @@ BOOST_AUTO_TEST_CASE(p2sh_bridge_wrong_redeem_hash) {
     const auto [prevout, coin] = FundP2SH(redeem);
     const CMutableTransaction mtx =
         SpendP2SH(prevout, coin, CScript() << OP_2, {});
-    BOOST_CHECK_EQUAL(BlockReason({mtx}), "bad-txns-v2-legacy-p2sh-hash");
+    BOOST_CHECK_EQUAL(BlockReason({mtx}), "bad-txns-native-legacy-p2sh-hash");
     // Shape rules apply to P2SH as to P2PKH.
     CMutableTransaction siblings = SpendP2SH(prevout, coin, redeem, {});
     siblings.vin[0].vWitnesses[0].siblings.emplace_back();
     BOOST_CHECK_EQUAL(BlockReason({siblings}),
-                      "bad-txns-v2-legacy-coin-witness");
+                      "bad-txns-native-legacy-coin-witness");
     BOOST_CHECK_EQUAL(BlockReason({SpendP2SH(prevout, coin, redeem, {})}),
                       "valid");
 }
