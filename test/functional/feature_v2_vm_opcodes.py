@@ -170,7 +170,7 @@ def approved_opcode_costs():
     signature checks and Merkle steps are the APPROVED_* constants of
     src/lotus_v2/vm_cost.inc). An opcode the table does not name pays 1 to
     dispatch, 1 per operand byte to release and 1 per result byte to copy."""
-    costs = {op: (1, 1, 1, 0) for op in range(256)}
+    costs = dict.fromkeys(range(256), (1, 1, 1, 0))
     # Numeric, additive.
     for op in (0x98, 0x99, 0x9A, 0x9B, 0x9E, 0x9F, 0xAD, 0xAE):
         costs[op] = (2, 20, 20, 0)
