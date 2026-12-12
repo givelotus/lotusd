@@ -149,6 +149,9 @@ struct Params {
      * and spends legacy coins. Elsewhere every transaction is version 7, so
      * no legacy coin can exist.
      */
+    // INHERITED-FORMAT-ONLY: the consensus switch that admits version 1 and 2
+    // transactions, set on regtest only. It is deleted with the inherited
+    // format.
     bool allowLegacyTransactions{false};
     bool fPowNoRetargeting;
     int64_t nDAAHalfLife;
