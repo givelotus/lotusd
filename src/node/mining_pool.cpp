@@ -611,6 +611,15 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const std::vector<CTxOut> payouts = coinbaseTx.vout;
     ::node::PadCoinbaseToMinSize(coinbaseTx);
     uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
+    if (V2IssuanceGovernsCoinbase() &&
+        coinbaseSize > lotus::v2::MAX_COINBASE_BYTES) {
+        // A block with this coinbase is invalid: say so instead of handing
+        // out work on it.
+        throw std::runtime_error(strprintf(
+            "coinbase of %d bytes with %d payout outputs is over the maximum "
+            "coinbase size of %d bytes",
+            coinbaseSize, payouts.size(), lotus::v2::MAX_COINBASE_BYTES));
+    }
 
     CTransactionRef coinbaseRef = MakeTransactionRef(std::move(coinbaseTx));
 

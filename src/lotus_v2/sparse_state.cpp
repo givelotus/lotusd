@@ -349,9 +349,12 @@ MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
     PutLE(b, 8, high, 8);
     PutLE(b, 16, state.tail_subsidy, 8);
     std::copy(state.prev_work.begin(), state.prev_work.end(), b.begin() + 24);
+    if (state.ema_block_cost != 0) {
+        throw std::invalid_argument(
+            "the 92-byte record holds no average of block cost");
+    }
     std::copy(state.ref_work_acc.begin(), state.ref_work_acc.end(),
               b.begin() + 56);
-    PutLE(b, 92, state.ema_block_cost, 8);
     out.size_ = MOVING_REFERENCE_MONETARY_BYTES;
     return out;
 }
@@ -389,7 +392,9 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
             throw std::invalid_argument("zero reference work");
         }
     }
-    state.ema_block_cost = read_u64(core - 8);
+    if (!moving) {
+        state.ema_block_cost = read_u64(core - 8);
+    }
     if (wire.size() == core + 32) {
         std::copy_n(wire.begin() + core, 32, state.history_root.begin());
     }

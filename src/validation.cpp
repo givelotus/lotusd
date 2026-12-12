@@ -47,6 +47,7 @@
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <lotus_v2/block_size_limit.h>
 #include <lotus_v2/node_profile.h>
 #include <lotus_v2/block_cost.h>
 #include <lotus_v2/fast_sync.h>
@@ -2228,7 +2229,9 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // On a profile whose relay fee follows the subsidy index, a transaction
     // must pay its token burn plus its cost at the lowest rate of the last
     // V2_INDEXED_FEE_WINDOW tips (GetV2IndexedFeeRate). This is relay
-    // policy, not consensus: a block may hold a transaction that pays less.
+    // policy: four times the fee floor a block as full as recent blocks
+    // would enforce. The floor a block does enforce is fixed by that block's
+    // own transactions, and the block assembler selects for it.
     // Nothing bypasses it here: a transaction returned by a reorganisation
     // or reloaded from disk is priced the same way, and a fee delta does not
     // count toward it.
@@ -4536,13 +4539,33 @@ static lotus::v2::RentRate RentRateOfBlock(const CBlockIndex *pindex) {
                            uint64_t(pindex->pprev->nHeight));
 }
 
+uint64_t V2RecentBlockCost(const CBlockIndex &index) {
+    uint64_t bytes = 0;
+    const CBlockIndex *block = &index;
+    for (int i = 0; i < V2_RECENT_FULLNESS_BLOCKS && block != nullptr;
+         ++i, block = block->pprev) {
+        bytes += block->nSize;
+    }
+    return 2 * (bytes / V2_RECENT_FULLNESS_BLOCKS);
+}
+
+namespace {
+/** What one block fixes for the transactions that would enter the next. */
+struct BlockRelayRate {
+    uint64_t rate;
+    uint64_t floor;
+    uint64_t recent_block_cost;
+    uint64_t block_cost_capacity;
+};
+} // namespace
+
 /**
  * The relay fee rate of one block: what a transaction entering the block
  * built on it would be asked if that block alone decided. Derived once per
  * block and remembered. Throws std::runtime_error when the node does not
  * hold the block's monetary state.
  */
-static uint64_t V2BlockIndexedFeeRate(const CBlockIndex &index) {
+static BlockRelayRate V2BlockIndexedFeeRate(const CBlockIndex &index) {
     const lotus::v2::MonetaryProfile &profile =
         lotus::v2::GetDefaultV2MonetaryProfile();
     const lotus::v2::MonetaryNetwork network =
@@ -4550,7 +4573,7 @@ static uint64_t V2BlockIndexedFeeRate(const CBlockIndex &index) {
     static Mutex cache_mutex;
     static lotus::v2::MonetaryNetwork cache_network GUARDED_BY(cache_mutex){
         network};
-    static std::map<BlockHash, uint64_t> cache GUARDED_BY(cache_mutex);
+    static std::map<BlockHash, BlockRelayRate> cache GUARDED_BY(cache_mutex);
     const BlockHash hash = index.GetBlockHash();
     {
         LOCK(cache_mutex);
@@ -4566,9 +4589,18 @@ static uint64_t V2BlockIndexedFeeRate(const CBlockIndex &index) {
     if (!GetV2CommittedMonetaryState(hash, uint64_t(index.nHeight), state)) {
         throw std::runtime_error("monetary state to price fees is unavailable");
     }
-    uint64_t rate;
+    // The size limit of the block built on this one, from the one rule
+    // (BlockManager::NextBlockSizeLimit gives the same number).
+    const uint64_t size_limit =
+        lotus::v2::ComputeNextBlockSizeLimit(
+            &index, Params().GetConsensus().blockSizeLimit)
+            .limit;
+    BlockRelayRate rate{0, 0, V2RecentBlockCost(index), 2 * size_limit};
     try {
-        rate = lotus::v2::IndexedFeeRatePerKcu(profile, state);
+        const lotus::v2::RelayRates rates = lotus::v2::IndexedRelayRates(
+            profile, state, size_limit, rate.recent_block_cost);
+        rate.rate = rates.rate_per_kcu;
+        rate.floor = rates.floor_per_kcu;
     } catch (const std::invalid_argument &failure) {
         throw std::runtime_error(failure.what());
     }
@@ -4599,8 +4631,13 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     // limit and the node accepts the highest of the window.
     V2IndexedFeeRate rates;
     rates.height = tip->nHeight;
-    rates.atoms_per_kcu = V2BlockIndexedFeeRate(*tip);
+    const BlockRelayRate at_tip = V2BlockIndexedFeeRate(*tip);
+    rates.atoms_per_kcu = at_tip.rate;
     rates.accepted_atoms_per_kcu = rates.atoms_per_kcu;
+    rates.floor_atoms_per_kcu = at_tip.floor;
+    rates.accepted_floor_atoms_per_kcu = at_tip.floor;
+    rates.recent_block_cost = at_tip.recent_block_cost;
+    rates.block_cost_capacity = at_tip.block_cost_capacity;
     rates.dust_limit_atoms =
         V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
     rates.rent = V2RentRateAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
@@ -4608,9 +4645,11 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     const CBlockIndex *index = tip->pprev;
     for (int i = 1; i < V2_INDEXED_FEE_WINDOW && index != nullptr;
          ++i, index = index->pprev) {
-        uint64_t rate, dust;
+        uint64_t rate, floor, dust;
         try {
-            rate = V2BlockIndexedFeeRate(*index);
+            const BlockRelayRate at = V2BlockIndexedFeeRate(*index);
+            rate = at.rate;
+            floor = at.floor;
             dust = V2DustLimitAfter(index->GetBlockHash(),
                                     uint64_t(index->nHeight));
         } catch (const std::runtime_error &) {
@@ -4621,6 +4660,9 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
         rates.atoms_per_kcu = std::max(rates.atoms_per_kcu, rate);
         rates.accepted_atoms_per_kcu =
             std::min(rates.accepted_atoms_per_kcu, rate);
+        rates.floor_atoms_per_kcu = std::max(rates.floor_atoms_per_kcu, floor);
+        rates.accepted_floor_atoms_per_kcu =
+            std::min(rates.accepted_floor_atoms_per_kcu, floor);
         rates.accepted_dust_limit_atoms =
             std::max(rates.accepted_dust_limit_atoms, dust);
     }
@@ -4666,11 +4708,12 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
  */
 static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
                                  size_t coins_removed, uint64_t atoms_per_kcu,
+                                 uint64_t floor_per_kcu,
                                  uint64_t burn_dust_limit,
                                  uint64_t discount_dust_limit) {
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
-            linear_cost, atoms_per_kcu,
+            linear_cost, atoms_per_kcu, floor_per_kcu,
             lotus::v2::TokenOutputBurn(burn_dust_limit, token_outputs),
             coins_removed, discount_dust_limit);
         if (fee > MAX_MONEY / SATOSHI) {
@@ -4692,6 +4735,7 @@ std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
     }
     return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_removed,
                               rate->accepted_atoms_per_kcu,
+                              rate->accepted_floor_atoms_per_kcu,
                               rate->dust_limit_atoms,
                               rate->accepted_dust_limit_atoms);
 }
@@ -4705,8 +4749,8 @@ std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
         return std::nullopt;
     }
     return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_removed,
-                              rate->atoms_per_kcu, rate->dust_limit_atoms,
-                              rate->dust_limit_atoms);
+                              rate->atoms_per_kcu, rate->floor_atoms_per_kcu,
+                              rate->dust_limit_atoms, rate->dust_limit_atoms);
 }
 
 std::optional<Amount>
@@ -4736,7 +4780,8 @@ V2IssuanceResult CheckV2BlockIssuance(
     const CBlock &block, const CBlockIndex *pindexPrev,
     const lotus::v2::MonetaryState *known_parent,
     const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs) {
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs,
+    uint64_t block_size_limit) {
     V2IssuanceResult result;
     if (!V2IssuanceGovernsCoinbase()) {
         return result;
@@ -4760,7 +4805,8 @@ V2IssuanceResult CheckV2BlockIssuance(
                                             parent)) {
         return local_fault("parent monetary state is unavailable");
     }
-    if (tx_linear_costs.size() != block.vtx.size()) {
+    if (tx_linear_costs.size() != block.vtx.size() ||
+        transactions.size() + 1 != block.vtx.size()) {
         return local_fault("block transactions were not all priced");
     }
     std::vector<uint64_t> linear;
@@ -4775,9 +4821,14 @@ V2IssuanceResult CheckV2BlockIssuance(
         linear.push_back(*cost);
     }
     try {
-        // The block's cost only feeds the average the state carries: no
-        // rule compares it, or any fee, with what the block burns.
+        // The block's cost, envelope included, feeds the average the state
+        // carries.
         const V2BlockCost cost = ComputeV2BlockCost(block, linear);
+        // What the fee floor is charged on: each transaction's own cost.
+        std::vector<lotus::v2::MonetaryOrdinaryTx> priced = transactions;
+        for (size_t i = 0; i < priced.size(); ++i) {
+            priced[i].cost = linear[i + 1];
+        }
         lotus::v2::MonetaryInteger claimed = 0, burned = 0;
         for (const CTxOut &out : block.vtx[0]->vout) {
             if ((out.nFlags & 0x01) != 0) {
@@ -4790,9 +4841,10 @@ V2IssuanceResult CheckV2BlockIssuance(
         }
         const lotus::v2::MonetaryTransition transition =
             lotus::v2::AdvanceMonetary(
-                profile, parent, V2WorkFromBits(block.nBits), transactions,
+                profile, parent, V2WorkFromBits(block.nBits), priced,
                 claimed, burned, cost.coinbase_bytes,
-                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block);
+                /*tx_frame_prefix_bytes=*/0, cost.block, cost.block,
+                block_size_limit);
         result.subsidy = int64_t(transition.subsidy) * SATOSHI;
     } catch (const std::invalid_argument &failure) {
         const std::string why = failure.what();
@@ -4800,6 +4852,10 @@ V2IssuanceResult CheckV2BlockIssuance(
         result.debug = why;
         if (why == "ordinary fee floor") {
             result.reject_reason = "bad-txns-fee-floor";
+        } else if (why == "transaction fee below the floor") {
+            result.reject_reason = "bad-txns-fee-below-floor";
+        } else if (why == "coinbase size") {
+            result.reject_reason = "bad-cb-size";
         } else if (why == "coinbase overclaim" ||
                    why == "insufficient entitlement" ||
                    why == "coinbase explicit burn exceeds outputs") {
@@ -5414,7 +5470,7 @@ bool Chainstate::PeelFastSyncBlock(
             nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
             block, pindex->pprev, &parent_mon_state, issuance_txs,
-            peeled_costs);
+            peeled_costs, m_blockman.NextBlockSizeLimit(pindex->pprev).limit);
         if (issuance.local_fault || issuance.invalid) {
             err_out = "Issuance rules failed on peeled block: " +
                       issuance.debug;
@@ -7353,7 +7409,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         // the blocks above its pivot in full. The development profile keeps
         // the inherited limit.
         const V2IssuanceResult issuance = CheckV2BlockIssuance(
-            block, pindex->pprev, nullptr, issuance_txs, issuance_costs);
+            block, pindex->pprev, nullptr, issuance_txs, issuance_costs,
+            m_blockman.NextBlockSizeLimit(pindex->pprev).limit);
         if (issuance.local_fault) {
             return state.Error(issuance.debug);
         }
