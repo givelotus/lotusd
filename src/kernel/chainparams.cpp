@@ -517,10 +517,10 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xf2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f")},
+                 AssumeutxoHash{uint256S("0x491845b6923047afaa7d6524941983f02773c99acd9889b4d5a5ad56f53e1911")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x1faed04c8bcf307db66810f13af7d9f870e0adc2b7f04586e773055493c5e4e1")},
+                 BlockHash{uint256S("0x5a53a5d92b21e0c450be3d57f1524d86a6ff36115df330b6506511d14ef6f48e")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
