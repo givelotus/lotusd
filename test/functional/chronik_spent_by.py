@@ -37,7 +37,11 @@ class ChronikSpentByTest(BitcoinTestFramework):
         cointx, coinvalue = self.mine_mature_coin(node)
         tip = node.getbestblockhash()
 
-        send_values = [coinvalue - 10000, 1000, 1000, 1000]
+        # The three small outputs are each spent later as the whole fee of a
+        # transaction, so each is many times the relay fee of a small
+        # transaction (some thousands of atoms at the quiet regtest rate).
+        # This transaction pays 100,000 itself.
+        send_values = [coinvalue - 400000, 100000, 100000, 100000]
         send_redeem_scripts = [bytes([i + 0x52]) for i in range(len(send_values))]
         send_script_hashes = [hash160(script) for script in send_redeem_scripts]
         send_scripts = [
