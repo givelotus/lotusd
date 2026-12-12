@@ -113,7 +113,7 @@ FUZZ_TARGET(v2_sealedheader) {
             ov.monetary.bootstrap_reserve = fdp.ConsumeIntegral<uint64_t>();
             ov.monetary.tail_subsidy = fdp.ConsumeIntegral<uint64_t>();
             ov.monetary.prev_work = ConsumeHash(fdp);
-            ov.monetary.ema_block_cost = fdp.ConsumeIntegral<uint64_t>();
+            ov.monetary.ref_work_acc[0] = fdp.ConsumeIntegral<uint8_t>();
             ov.total_body_bytes = fdp.ConsumeIntegralInRange<uint64_t>(0, 1'000'000);
         }
 
