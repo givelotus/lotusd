@@ -1364,7 +1364,7 @@ BOOST_AUTO_TEST_CASE(serialized_storage_rejects_like_mutable) {
 
 // Immutable version 7 outputs expose exactly the script representation
 // reconstructed from their wire fields, locally and on a peer. A version 7
-// output whose scriptPubKey is not its V2 encoding has no serialization (T1:
+// output whose scriptPubKey is not its native encoding has no serialization (T1:
 // the legacy-wrapped compatibility wire, which kept such scripts literal, is
 // gone).
 BOOST_AUTO_TEST_CASE(native_pure_output_local_and_peer_legacy_spend_agree) {
@@ -1888,11 +1888,11 @@ BOOST_AUTO_TEST_CASE(v2_input_output_count_caps) {
     TxValidationState state;
     BOOST_CHECK(CheckRegularTransaction(make(256, 256), state));
     BOOST_CHECK(!CheckRegularTransaction(make(257, 1), state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-v2-too-many-inputs");
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-inputs");
     state = TxValidationState{};
     BOOST_CHECK(!CheckRegularTransaction(make(1, 257), state));
     BOOST_CHECK_EQUAL(state.GetRejectReason(),
-                      "bad-txns-v2-too-many-outputs");
+                      "bad-txns-too-many-outputs");
 }
 
 // The 256-output cap is a validation rule, not part of identity: a 257-output
@@ -1990,7 +1990,7 @@ BOOST_AUTO_TEST_CASE(v2_over_cap_identity_comes_from_bytes) {
     TxValidationState state;
     BOOST_CHECK(!CheckRegularTransaction(tx, state));
     BOOST_CHECK_EQUAL(state.GetRejectReason(),
-                      "bad-txns-v2-too-many-outputs");
+                      "bad-txns-too-many-outputs");
 }
 
 static uint256 Sha256dOf(const CMutableTransaction &mtx) {
@@ -2018,7 +2018,7 @@ BOOST_AUTO_TEST_CASE(legacy_transaction_identity_and_caps) {
     BOOST_CHECK(uint256(tx.GetId()) == Sha256dOf(mtx));
     TxValidationState state;
     BOOST_CHECK(!CheckRegularTransaction(tx, state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-v2-too-many-outputs");
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-outputs");
 
     CMutableTransaction empty;
     empty.vout.emplace_back(Amount::zero(), CScript());
@@ -2257,7 +2257,7 @@ BOOST_AUTO_TEST_CASE(transaction_refuses_mixed_legacy_and_v2_fields) {
         mtx.nLockTime = 5;
         refuses(mtx);
     }
-    // A legacy transaction with a V2 input, a V2 output or a V2 lock.
+    // A legacy transaction with a native input, a V2 output or a V2 lock.
     {
         CMutableTransaction legacy;
         legacy.vin.emplace_back(COutPoint(TxId(uint256S("11")), 0));
@@ -2532,6 +2532,42 @@ BOOST_AUTO_TEST_CASE(native_transaction_retains_its_exact_wire_bytes) {
     check(MakeTransactionRef(mtx));
     CMutableTransaction scanned;
     check(MakeTransactionRef(ScanTransactionWire(raw, &scanned)));
+}
+
+// A version 7 transaction states its input and output counts in 16 bits
+// each, ahead of the inputs and outputs themselves. The decoder must not set
+// memory aside for the stated count: sixteen bytes can claim 65,535 of each,
+// and at most MAX_V2_TX_INPUTS and MAX_V2_TX_OUTPUTS are ever valid.
+BOOST_AUTO_TEST_CASE(v2_decode_does_not_reserve_the_stated_counts) {
+    // Version 7, no lock, 65,535 inputs and outputs, and then nothing.
+    DataStream header{ParseHex("07000000" "0000000000000000" "ffff" "ffff")};
+    CMutableTransaction claimed;
+    BOOST_CHECK_THROW(header >> claimed, std::ios_base::failure);
+    BOOST_CHECK_LE(claimed.vin.capacity(), MAX_V2_TX_INPUTS);
+
+    // One real input and output, with the output count raised to 65,535.
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    mtx.vin.emplace_back(COutPoint(TxId(uint256S("11")), 0));
+    mtx.vin.back().nFlags = 1;
+    mtx.vin.back().nSequence = CTxIn::SEQUENCE_FINAL;
+    lotus::v2::BranchWitness witness;
+    witness.script = {0x4e};
+    mtx.vin.back().vWitnesses = {witness};
+    lotus::v2::Output output;
+    output.value = 1000;
+    output.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+    output.paths = {{0}};
+    mtx.vout.push_back(CTxOut::FromV2Output(output));
+    DataStream stream{};
+    stream << mtx;
+    BOOST_REQUIRE(stream.size() > 16);
+    stream[14] = std::byte{0xff};
+    stream[15] = std::byte{0xff};
+    CMutableTransaction decoded;
+    BOOST_CHECK_THROW(stream >> decoded, std::ios_base::failure);
+    BOOST_CHECK_EQUAL(decoded.vout.size(), 1U);
+    BOOST_CHECK_LE(decoded.vout.capacity(), MAX_V2_TX_OUTPUTS);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
