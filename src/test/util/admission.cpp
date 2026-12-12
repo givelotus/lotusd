@@ -14,8 +14,9 @@
 
 namespace admission_test {
 
-static constexpr Amount FEE_PER_INPUT = 400 * SATOSHI;
-static constexpr Amount FEE_BASE = 300 * SATOSHI;
+static constexpr Amount FEE_PER_INPUT = 8000 * SATOSHI;
+static constexpr Amount FEE_PER_OUTPUT = 1100 * SATOSHI;
+static constexpr Amount FEE_BASE = 1000 * SATOSHI;
 
 Wallet MakeWallet() {
     Wallet wallet;
@@ -66,7 +67,8 @@ void FundWallet(TestChain100Setup &setup, Wallet &wallet, size_t count,
         n_txs += (count - MAX_V2_TX_OUTPUTS + wallet_per_continuing - 1) /
                  wallet_per_continuing;
     }
-    const Amount fee_each = 10000 * SATOSHI;
+    // Enough for the largest funding transaction at the block fee floor.
+    const Amount fee_each = 1000000 * SATOSHI;
     const Amount total_fee = int64_t(n_txs) * fee_each;
     Assert(coinbase_value > total_fee);
     const Amount per_output = (coinbase_value - total_fee) / int64_t(count);
@@ -143,6 +145,7 @@ CTransactionRef SignedSpend(const Wallet &wallet,
         amounts.push_back(in.amount);
     }
     const Amount fee = FEE_BASE + int64_t(inputs.size()) * FEE_PER_INPUT +
+                       int64_t(n_outputs) * FEE_PER_OUTPUT +
                        int64_t(salt) * SATOSHI;
     const Amount per_output = (total - fee) / int64_t(n_outputs);
     for (size_t i = 0; i < n_outputs; ++i) {
