@@ -197,7 +197,7 @@ add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
     ordinary_validation.cpp
     monetary.cpp block.cpp block_wire.cpp block_cost.cpp header_context.cpp
-    asert_candidate.cpp block_transition.cpp block_assembler.cpp
+    asert_candidate.cpp block_transition.cpp
     chronik_explorer.cpp disk_state.cpp candidate_store.cpp
     disk_block.cpp development_chain.cpp disk_body.cpp chain_index.cpp
     header_admission.cpp fast_sync.cpp)
@@ -248,19 +248,11 @@ add_custom_target(check-lotus-v2-development-chain
     COMMAND $<TARGET_FILE:test_lotus_v2_development_chain>
     DEPENDS test_lotus_v2_development_chain)
 
-# Explicit recovery-capable homes; one durable transition per coordinator step.
-add_library(lotus_v2_reorg_recovery STATIC reorg_recovery.cpp)
-target_link_libraries(lotus_v2_reorg_recovery PUBLIC lotus_v2_validation)
 add_executable(test_lotus_v2_reorg_storage test_reorg_storage.cpp)
 target_link_libraries(test_lotus_v2_reorg_storage PRIVATE lotus_v2_validation)
-add_executable(test_lotus_v2_reorg_recovery
-    test_reorg_recovery.cpp)
-target_link_libraries(test_lotus_v2_reorg_recovery PRIVATE
-    lotus_v2_reorg_recovery)
 add_custom_target(check-lotus-v2-reorg
     COMMAND $<TARGET_FILE:test_lotus_v2_reorg_storage>
-    COMMAND $<TARGET_FILE:test_lotus_v2_reorg_recovery>
-    DEPENDS test_lotus_v2_reorg_storage test_lotus_v2_reorg_recovery)
+    DEPENDS test_lotus_v2_reorg_storage)
 
 # Explicit V4 candidate inventory and durable receipt storage checks.
 add_executable(test_lotus_v2_candidate_store test_candidate_store.cpp)
@@ -268,71 +260,6 @@ target_link_libraries(test_lotus_v2_candidate_store PRIVATE lotus_v2_validation)
 add_custom_target(check-lotus-v2-candidate-store
     COMMAND $<TARGET_FILE:test_lotus_v2_candidate_store>
     DEPENDS test_lotus_v2_candidate_store)
-
-# Bounded candidate selection; choices remain unvalidated recovery attempts.
-add_library(lotus_v2_candidate_selection STATIC candidate_selection.cpp)
-target_link_libraries(lotus_v2_candidate_selection PUBLIC lotus_v2_validation)
-add_executable(test_lotus_v2_candidate_selection test_candidate_selection.cpp)
-target_link_libraries(test_lotus_v2_candidate_selection PRIVATE lotus_v2_candidate_selection)
-add_custom_target(check-lotus-v2-candidate-selection
-    COMMAND $<TARGET_FILE:test_lotus_v2_candidate_selection>
-    DEPENDS test_lotus_v2_candidate_selection)
-
-# Volatile authenticated candidate bytes; retention is not block acceptance.
-add_library(lotus_v2_candidate_body_pool STATIC candidate_body_pool.cpp)
-target_link_libraries(lotus_v2_candidate_body_pool PUBLIC lotus_v2_validation)
-add_executable(test_lotus_v2_candidate_body_pool test_candidate_body_pool.cpp)
-target_link_libraries(test_lotus_v2_candidate_body_pool PRIVATE lotus_v2_candidate_body_pool)
-# Replaces the global allocation functions to inject allocation failures.
-set_target_properties(test_lotus_v2_candidate_body_pool PROPERTIES NO_JEMALLOC ON)
-add_custom_target(check-lotus-v2-candidate-body-pool
-    COMMAND $<TARGET_FILE:test_lotus_v2_candidate_body_pool>
-    DEPENDS test_lotus_v2_candidate_body_pool)
-
-# Single-owner V4 chain coordination, with no socket or profile defaults.
-add_library(lotus_v2_development_runtime STATIC development_runtime.cpp chronik_sync.cpp)
-target_link_libraries(lotus_v2_development_runtime PUBLIC
-    lotus_v2_reorg_recovery lotus_v2_candidate_selection lotus_v2_candidate_body_pool)
-add_executable(test_lotus_v2_development_runtime test_development_runtime.cpp)
-target_link_libraries(test_lotus_v2_development_runtime PRIVATE lotus_v2_development_runtime)
-add_custom_target(check-lotus-v2-development-runtime
-    COMMAND $<TARGET_FILE:test_lotus_v2_development_runtime>
-    DEPENDS test_lotus_v2_development_runtime)
-
-# Preview always aborts; mined templates still require ordinary full validation.
-add_executable(test_lotus_v2_block_preview test_block_preview.cpp)
-target_link_libraries(test_lotus_v2_block_preview PRIVATE lotus_v2_validation lotus_v2_transaction_pool)
-add_custom_target(check-lotus-v2-block-preview
-    COMMAND $<TARGET_FILE:test_lotus_v2_block_preview>
-    DEPENDS test_lotus_v2_block_preview)
-
-add_executable(test_lotus_v2_block_assembler test_block_assembler.cpp block_assembler.cpp)
-target_compile_definitions(test_lotus_v2_block_assembler PRIVATE LOTUS_V2_BLOCK_ASSEMBLER_TEST_INSTRUMENTATION)
-target_link_libraries(test_lotus_v2_block_assembler PRIVATE lotus_v2_development_runtime)
-add_custom_target(check-lotus-v2-block-assembler
-    COMMAND $<TARGET_FILE:test_lotus_v2_block_assembler>
-    DEPENDS test_lotus_v2_block_assembler)
-
-# Transaction policy and its separately checkpointed active-chain history.
-add_library(lotus_v2_transaction_pool STATIC transaction_pool.cpp)
-target_link_libraries(lotus_v2_transaction_pool PUBLIC lotus_v2_validation)
-add_library(lotus_v2_pool_coordinator STATIC
-    pool_coordinator.cpp transaction_history.cpp)
-target_link_libraries(lotus_v2_pool_coordinator PUBLIC
-    lotus_v2_transaction_pool lotus_v2_development_runtime)
-
-add_executable(test_lotus_v2_transaction_pool test_transaction_pool.cpp)
-target_link_libraries(test_lotus_v2_transaction_pool PRIVATE lotus_v2_transaction_pool)
-add_executable(test_lotus_v2_pool_coordinator test_pool_coordinator.cpp)
-target_link_libraries(test_lotus_v2_pool_coordinator PRIVATE lotus_v2_pool_coordinator)
-add_custom_target(check-lotus-v2-transactions
-    COMMAND $<TARGET_FILE:test_lotus_v2_transaction_pool>
-    COMMAND $<TARGET_FILE:test_lotus_v2_pool_coordinator>
-    DEPENDS test_lotus_v2_transaction_pool test_lotus_v2_pool_coordinator)
-
-add_executable(test_lotus_v2_avalanche_runtime test_avalanche_runtime.cpp)
-target_link_libraries(test_lotus_v2_avalanche_runtime PRIVATE
-    lotus_v2_development_runtime)
 
 # Standalone lotus_v2 component and integration test executables wired into the
 # main build and registered as CTest targets.
@@ -386,20 +313,6 @@ target_link_libraries(test_lotus_v2_vm_simulation PRIVATE lotus_v2_validation)
 add_executable(test_lotus_v2_deferred_checks test_deferred_checks.cpp)
 target_link_libraries(test_lotus_v2_deferred_checks PRIVATE lotus_v2_header)
 
-add_executable(test_lotus_v2_chronik_explorer test_chronik_explorer.cpp)
-target_link_libraries(test_lotus_v2_chronik_explorer PRIVATE lotus_v2_development_runtime)
-
-add_executable(test_lotus_v2_chronik_sync test_chronik_sync.cpp)
-target_link_libraries(test_lotus_v2_chronik_sync PRIVATE lotus_v2_development_runtime)
-
-add_executable(test_lotus_v2_candidate_facade
-    avalanche_candidate_facade_test/test_candidate_facade.cpp)
-target_link_libraries(test_lotus_v2_candidate_facade PRIVATE lotus_v2_development_runtime)
-
-add_executable(test_lotus_v2_update_batch
-    avalanche_update_batch_test/test_update_batch.cpp)
-target_link_libraries(test_lotus_v2_update_batch PRIVATE lotus_v2_development_runtime)
-
 enable_testing()
 foreach(_lotus_v2_test_target
     test_lotus_v2_header
@@ -414,16 +327,7 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_chain_index
     test_lotus_v2_development_chain
     test_lotus_v2_reorg_storage
-    test_lotus_v2_reorg_recovery
     test_lotus_v2_candidate_store
-    test_lotus_v2_candidate_selection
-    test_lotus_v2_candidate_body_pool
-    test_lotus_v2_development_runtime
-    test_lotus_v2_block_preview
-    test_lotus_v2_block_assembler
-    test_lotus_v2_transaction_pool
-    test_lotus_v2_pool_coordinator
-    test_lotus_v2_avalanche_runtime
     test_lotus_v2_asert_candidate
     test_lotus_v2_block
     test_lotus_v2_block_checksig
@@ -438,10 +342,6 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_vm
     test_lotus_v2_vm_simulation
     test_lotus_v2_deferred_checks
-    test_lotus_v2_chronik_explorer
-    test_lotus_v2_chronik_sync
-    test_lotus_v2_candidate_facade
-    test_lotus_v2_update_batch
 )
     string(REGEX REPLACE "^test_" "" _lotus_v2_base_name "${_lotus_v2_test_target}")
     add_test(NAME ${_lotus_v2_base_name}_test COMMAND ${_lotus_v2_test_target})
