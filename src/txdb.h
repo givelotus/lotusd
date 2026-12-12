@@ -133,9 +133,14 @@ private:
 class CBlockTreeDB : public CDBWrapper {
 public:
     explicit CBlockTreeDB(const DBParams &params);
+    //! Writes file and block index entries in one synced batch. With
+    //! finalized_block, the same batch also sets the finalized block record
+    //! (a hash) or erases it (nullopt); nullptr leaves the record as it is.
     void WriteBatchSync(
         const std::vector<std::pair<int, const CBlockFileInfo *>> &fileInfo,
-        int nLastFile, const std::vector<const CBlockIndex *> &blockinfo);
+        int nLastFile, const std::vector<const CBlockIndex *> &blockinfo,
+        const std::optional<BlockHash> *finalized_block = nullptr);
+    bool ReadFinalizedBlock(BlockHash &hash);
     bool ReadBlockFileInfo(int nFile, CBlockFileInfo &info);
     bool ReadLastBlockFile(int &nFile);
     void WriteReindexing(bool fReindexing);

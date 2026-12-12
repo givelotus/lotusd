@@ -459,7 +459,18 @@ void BlockManager::WriteBlockIndexDB() {
 
     int max_blockfile =
         WITH_LOCK(cs_LastBlockFile, return this->MaxBlockfileNum());
-    m_block_tree_db->WriteBatchSync(vFiles, max_blockfile, vBlocks);
+    m_block_tree_db->WriteBatchSync(
+        vFiles, max_blockfile, vBlocks,
+        m_dirty_finalized_block ? &m_finalized_block : nullptr);
+    m_dirty_finalized_block = false;
+}
+
+void BlockManager::SetFinalizedBlock(const std::optional<BlockHash> &hash) {
+    AssertLockHeld(::cs_main);
+    if (m_finalized_block != hash) {
+        m_finalized_block = hash;
+        m_dirty_finalized_block = true;
+    }
 }
 
 bool BlockManager::LoadBlockIndexDB(
@@ -468,6 +479,10 @@ bool BlockManager::LoadBlockIndexDB(
         return false;
     }
     int max_blockfile_num{0};
+
+    if (BlockHash finalized; m_block_tree_db->ReadFinalizedBlock(finalized)) {
+        m_finalized_block = finalized;
+    }
 
     // Load block file info
     m_block_tree_db->ReadLastBlockFile(max_blockfile_num);
