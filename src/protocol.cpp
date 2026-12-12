@@ -75,14 +75,6 @@ const char *UTXOSHARD = "utxoshard";
 const char *GETBLOCKUNDO = "getblockundo";
 const char *BLOCKUNDO = "blockundo";
 
-bool IsBlockLike(const std::string &strCommand) {
-    return strCommand == NetMsgType::BLOCK ||
-           strCommand == NetMsgType::CMPCTBLOCK ||
-           strCommand == NetMsgType::BLOCKTXN ||
-           strCommand == NetMsgType::SEALEDBLOCK ||
-           strCommand == NetMsgType::UTXOSHARD ||
-           strCommand == NetMsgType::BLOCKUNDO;
-}
 }; // namespace NetMsgType
 
 /**
