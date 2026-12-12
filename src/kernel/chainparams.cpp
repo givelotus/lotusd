@@ -453,8 +453,8 @@ public:
         // one-output coinbases. Tests of the split turn both on.
         consensus.enableStakingRewards = false;
         consensus.enableTreasury = false;
-        // Sized for the 5,000 XPI coinbase that halves every 150 blocks,
-        // so that a test can stake what it mines.
+        // Small next to a regtest block reward, so that a test can stake
+        // what it mines.
         consensus.avalancheStakeDust = 100 * COIN;
         consensus.avalancheStakeMaturity = 2016;
         consensus.avalancheMinQuorumStake = 10'000 * COIN;
@@ -527,12 +527,12 @@ public:
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x5227e95231e7192bb21ac5d0458e05cb3455"
-                                         "44f1395e58ad2d390779c4c635dc")},
+                 AssumeutxoHash{uint256S("0x650fed6ad70e9ad82193236b41a6dd5ac5c1"
+                                         "a4c66e29795437eba5b002112efe")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x5b2e7cbba52ddae845b1a1ab4deb1acbaa16"
-                                    "14049e571d4b2602f10a5c151680")},
+                 BlockHash{uint256S("0x106d5e73ab34e582e4c839d7e494c8ff7ceb"
+                                    "99be0331b3a598407a3bfd5133d2")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
