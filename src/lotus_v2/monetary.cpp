@@ -34,6 +34,8 @@ void ValidateProfile(const MonetaryProfile &p) {
     const Int genesis_work = WorkInteger(p.genesis_work);
     Require(genesis_work != 0, "zero genesis work anchor");
     Require(p.min_fee_per_kb == 1000, "P05 byte fee rate");
+    // Only a profile without an index tail has the block burn floor.
+    Require(p.index_tail != 0 || p.ema_min > 0, "zero minimum EMA");
     if (p.ref_shift == 0) {
         Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
         Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
@@ -44,7 +46,12 @@ void ValidateProfile(const MonetaryProfile &p) {
     Require(p.genesis_tail > 0, "zero genesis tail anchor");
     // W_g < 2^128 keeps the P05 subsidy-index radicands inside u384.
     Require(genesis_work <= U128, "genesis work anchor width");
-    Require(p.ema_min > 0, "zero minimum EMA");
+    // The 92-byte record carries no average of block cost, so a profile on
+    // it has no rule that reads one.
+    Require(p.index_tail != 0, "a moving-reference profile has an index tail");
+    Require(p.ema_shift == 0 && p.ema_min == 0 && p.linear_shift == 0 &&
+                p.quad_shift == 0,
+            "a launch profile has no burn floor constants");
 }
 Int WorkInteger(const Hash &work) {
     Int value = 0;
@@ -138,15 +145,12 @@ constexpr Hash WorkAnchor(uint64_t work) {
 
 // Issuance constants accepted on 2026-12-05 (P06, tail formula version 2):
 // k_boot 22, T_g 2,400,000 XPI, k_ref 19, subsidy-index anchor 7,000 XPI,
-// with 1 XPI = 10^6 atoms. The resource fields are the P05 values. W_g is the
-// per-block work of each network's genesis target.
+// with 1 XPI = 10^6 atoms. W_g is the per-block work of each network's
+// genesis target. The burn floor's four constants stay zero: no launch rule
+// reads them.
 constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
     MonetaryProfile profile{};
     profile.boot_shift = 22;
-    profile.ema_shift = 10;
-    profile.ema_min = LAUNCH_INITIAL_EMA_COST;
-    profile.linear_shift = 32;
-    profile.quad_shift = 32;
     profile.dust_limit = ATOMS_PER_XPI / 100; // 0.01 XPI
     profile.min_fee_per_kb = 1000;
     profile.genesis_tail = 2'400'000ULL * ATOMS_PER_XPI;
@@ -404,8 +408,7 @@ MonetaryState InitialMonetaryStateFor(MonetaryNetwork network) {
     // R_0 = 42,000,000,000,000 XPI: above 2^64 atoms, hence the u128 field.
     const MonetaryInteger reserve =
         MonetaryInteger(LAUNCH_BOOTSTRAP_RESERVE_XPI) * ATOMS_PER_XPI;
-    return GenesisMonetaryState(MonetaryProfileFor(network), reserve,
-                                LAUNCH_INITIAL_EMA_COST);
+    return GenesisMonetaryState(MonetaryProfileFor(network), reserve);
 }
 
 MonetaryNetwork GetActiveMonetaryNetwork() noexcept {
@@ -504,6 +507,8 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
     state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
     state.tail_subsidy = profile.genesis_tail;
     state.prev_work = profile.genesis_work;
+    Require(profile.ref_shift == 0 || ema_block_cost == 0,
+            "the 92-byte record holds no average of block cost");
     state.ema_block_cost = ema_block_cost;
     if (profile.ref_shift != 0) {
         state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
@@ -580,9 +585,12 @@ MonetaryState StateStep(const MonetaryProfile &profile,
         tail = MovingTail(profile, work, next);
         acc = ReferenceBytes(next);
     }
-    const uint64_t ema = AsU64(Int(parent.ema_block_cost) -
-        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
-        (account_block_cost >> profile.ema_shift), "next EMA width");
+    // The average of block cost, which only the development profile's burn
+    // floor reads, is kept only in its 56-byte record.
+    const uint64_t ema = profile.ref_shift != 0 ? 0 : AsU64(
+        Int(parent.ema_block_cost) -
+            ShiftU64(parent.ema_block_cost, profile.ema_shift) +
+            (account_block_cost >> profile.ema_shift), "next EMA width");
     // history_root stays zero: only the caller holds the block's history
     // frontier and must set it. Copying the parent's root would hide a
     // forgotten update.
