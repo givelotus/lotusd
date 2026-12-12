@@ -1045,4 +1045,64 @@ BOOST_AUTO_TEST_CASE(lazy_native_snapshot_pins_old_generation_after_live_pool_cl
     BOOST_CHECK_EQUAL(old->mempool_entries.size(), 65U);
 }
 
+// The publisher keeps the latest snapshot and nothing older, and a snapshot
+// holds nothing per block, so what the publisher holds does not grow with the
+// chain. It once kept 1,024 snapshots, each with its own copy of every header.
+BOOST_AUTO_TEST_CASE(publisher_holds_one_snapshot_however_long_the_chain) {
+    auto &publisher = node::GetGlobalSnapshotPublisher();
+    for (int block = 0; block < 3000; ++block) {
+        std::weak_ptr<const node::ChainAndMempoolSnapshot> before =
+            publisher.Load();
+        SetMockTime(GetTime() + 1);
+        const CBlock mined = MineNativeBlock();
+        const auto latest = publisher.Load();
+        BOOST_REQUIRE(latest->best_block_hash == mined.GetHash());
+        // Nothing but a reader keeps an earlier snapshot alive.
+        BOOST_REQUIRE(before.expired());
+        // The publisher's reference and this one.
+        BOOST_REQUIRE_EQUAL(latest.use_count(), 2);
+    }
+}
+
+// A reader that holds a snapshot keeps reading the chain it was published
+// for, whatever the node does to its tip afterwards.
+BOOST_AUTO_TEST_CASE(held_snapshot_reads_its_own_chain_across_a_reorg) {
+    auto &publisher = node::GetGlobalSnapshotPublisher();
+    MineNativeBlock();
+    const CBlock replaced = MineNativeBlock();
+    const auto held = publisher.Load();
+    const int height = held->height;
+    const int64_t time = held->time;
+    const uint256 chainwork = held->chainwork;
+    BOOST_REQUIRE(held->best_block_hash == replaced.GetHash());
+
+    BlockValidationState state;
+    CBlockIndex *index = WITH_LOCK(
+        cs_main,
+        return m_node.chainman->m_blockman.LookupBlockIndex(replaced.GetHash()));
+    BOOST_REQUIRE(
+        m_node.chainman->ActiveChainstate().InvalidateBlock(state, index));
+    const auto after_disconnect = publisher.Load();
+    BOOST_CHECK_EQUAL(after_disconnect->height, height - 1);
+    BOOST_CHECK(after_disconnect->best_block_hash == replaced.hashPrevBlock);
+
+    SetMockTime(GetTime() + 1);
+    const CBlock first = MineNativeBlock();
+    SetMockTime(GetTime() + 1);
+    const CBlock second = MineNativeBlock();
+    const auto after_reorg = publisher.Load();
+    BOOST_CHECK_EQUAL(after_reorg->height, height + 1);
+    BOOST_CHECK(after_reorg->best_block_hash == second.GetHash());
+    BOOST_CHECK(first.GetHash() != replaced.GetHash());
+
+    // The snapshot taken before the reorg has not changed.
+    BOOST_CHECK(held->best_block_hash == replaced.GetHash());
+    BOOST_CHECK_EQUAL(held->height, height);
+    BOOST_CHECK_EQUAL(held->time, time);
+    BOOST_CHECK(held->chainwork == chainwork);
+    // The one between is unchanged too.
+    BOOST_CHECK_EQUAL(after_disconnect->height, height - 1);
+    BOOST_CHECK(after_disconnect->best_block_hash == replaced.hashPrevBlock);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
