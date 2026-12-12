@@ -163,7 +163,8 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
  * Subsidy of the block built on pindexPrev. On a profile that pays by the
  * committed monetary state this is the bootstrap payment plus the tail of the
  * parent's state (zero if this node does not hold that state); otherwise the
- * inherited schedule by height.
+ * inherited schedule by height. Zero for the genesis block (no parent), which
+ * issues nothing.
  */
 Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
                        const Consensus::Params &consensusParams);

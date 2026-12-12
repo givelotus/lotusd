@@ -46,8 +46,7 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         self._test_index_rejects_hash_serialized()
         self._test_init_index_after_reorg()
 
-    def block_sanity_check(self, block_info):
-        block_subsidy = 50_000_000
+    def block_sanity_check(self, block_info, block_subsidy=50_000_000):
         assert_equal(
             Decimal(block_info["prevout_spent"]) + block_subsidy,
             Decimal(block_info["new_outputs_ex_coinbase"])
@@ -140,29 +139,31 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         self.log.info("Test gettxoutsetinfo() with index and verbose flag")
 
         for hash_option in index_hash_options:
-            # Genesis block is unspendable
+            # The genesis block issues nothing, so nothing of it is
+            # unspendable.
             res4 = index_node.gettxoutsetinfo(hash_option, 0)
-            assert_equal(res4["total_unspendable_amount"], total(50_000_000))
+            assert_equal(res4["total_unspendable_amount"], total(0))
             assert_equal(
                 res4["block_info"],
                 {
-                    "unspendable": total(50_000_000),
+                    "unspendable": total(0),
                     "prevout_spent": total(0),
                     "new_outputs_ex_coinbase": total(0),
                     "coinbase": total(0),
                     "unspendables": {
-                        "genesis_block": total(50_000_000),
+                        "genesis_block": total(0),
                         "bip30": total(0),
                         "scripts": total(0),
                         "unclaimed_rewards": total(0),
                     },
                 },
             )
-            self.block_sanity_check(res4["block_info"])
+            # The genesis block has no subsidy.
+            self.block_sanity_check(res4["block_info"], block_subsidy=0)
 
             # Test an older block height that included a normal tx
             res5 = index_node.gettxoutsetinfo(hash_option, 102)
-            assert_equal(res5["total_unspendable_amount"], total(50_000_000))
+            assert_equal(res5["total_unspendable_amount"], total(0))
             assert_equal(
                 res5["block_info"],
                 {
@@ -211,7 +212,7 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         for hash_option in index_hash_options:
             # Check all amounts were registered correctly
             res6 = index_node.gettxoutsetinfo(hash_option, 108)
-            assert_equal(res6["total_unspendable_amount"], total(Decimal("70990000.00")))
+            assert_equal(res6["total_unspendable_amount"], total(Decimal("20990000.00")))
             assert_equal(
                 res6["block_info"],
                 {
@@ -244,7 +245,7 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
         for hash_option in index_hash_options:
             res7 = index_node.gettxoutsetinfo(hash_option, 109)
-            assert_equal(res7["total_unspendable_amount"], total(Decimal("80990000.00")))
+            assert_equal(res7["total_unspendable_amount"], total(Decimal("30990000.00")))
             assert_equal(
                 res7["block_info"],
                 {
