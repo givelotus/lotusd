@@ -15,8 +15,8 @@ from test_framework.blocktools import COINBASE_MATURITY, create_block, create_co
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import coin_atoms
 from test_framework.txtools import pad_tx
+from test_framework.util import coin_atoms
 
 
 class ChronikMempoolConflicts(BitcoinTestFramework):
