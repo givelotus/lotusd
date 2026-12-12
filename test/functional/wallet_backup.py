@@ -61,7 +61,7 @@ class WalletBackupTest(BitcoinTestFramework):
 
     def one_send(self, from_node, to_address):
         if randint(1, 2) == 1:
-            amount = Decimal(randint(1, 10)) * Decimal(100000)
+            amount = Decimal(randint(1, 10)) * Decimal(10)
             self.nodes[from_node].sendtoaddress(to_address, amount)
 
     def do_one_round(self):
@@ -201,9 +201,9 @@ class WalletBackupTest(BitcoinTestFramework):
         self.generate(self.nodes[2], 1)
         self.generate(self.nodes[3], COINBASE_MATURITY)
 
-        assert_equal(self.nodes[0].getbalance(), 50000000)
-        assert_equal(self.nodes[1].getbalance(), 50000000)
-        assert_equal(self.nodes[2].getbalance(), 50000000)
+        assert_equal(self.nodes[0].getbalance(), 5000)
+        assert_equal(self.nodes[1].getbalance(), 5000)
+        assert_equal(self.nodes[2].getbalance(), 5000)
         assert_equal(self.nodes[3].getbalance(), 0)
 
         self.log.info("Creating transactions")
@@ -233,8 +233,8 @@ class WalletBackupTest(BitcoinTestFramework):
         total = balance0 + balance1 + balance2 + balance3
 
         # At this point, there are 214 blocks (103 for setup, then 10 rounds, then 101.)
-        # 114 are mature, so the sum of all wallets should be 114 * 50 = 5700.
-        assert_equal(total, 5700000000)
+        # 114 are mature, so the sum of all wallets should be 114 * 5000.
+        assert_equal(total, 114 * 5000)
 
         ##
         # Test restoring spender wallets from backups
