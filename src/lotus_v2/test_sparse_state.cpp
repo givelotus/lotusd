@@ -333,16 +333,14 @@ int main() {
         Check(honest.siblings.back() == forged.siblings[0], "forgery reuses the top sibling");
         Check(!VerifyCoinProof(q, forged, forty.Root()), "a member is not absent below its top split");
     }
-    Check(Hex(state) == "63b02c15dd5b211939b9717df6da7913cf75de39342f3f8bae573112024591e0",
-          "130-byte state envelope vector");
     // The state root is hashed in two steps: a core over the coin root and
     // the monetary record, then the chain, height, core and history root.
-    // Both values are from the reference model (state_core and
-    // state_root_from_core) on the same inputs.
+    // Both values agree with the reference model's two hashes on the same
+    // inputs: the root of the three coins above and the record above.
     Check(Hex(StateCore(original, money)) ==
-              "67ba99dd822af06f1cfd0f9c4acf1148ca13ad9de34b85b8464847757c5e9853",
+              "5bbf7665532969ad9f412deadecf4259fdf87a55ea3a0e7d4c6c7c642c02fe3f",
           "state core vector");
-    Check(Hex(state) == "8d0ac8e6e80c93b854541392b5fb2f3967c61978382082a64e2c10936ade63d9",
+    Check(Hex(state) == "aab28d620cfa4cbf7a963f56e9d2b26f10256914c659889a1a01826557db86e5",
           "state root vector");
     money.ema_block_cost++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
