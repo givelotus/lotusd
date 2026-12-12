@@ -176,10 +176,10 @@ BOOST_AUTO_TEST_CASE(a_stale_ancestor_cant_revive_a_coin_the_chain_spent) {
                         chained.m_state.GetRejectReason());
 }
 
-BOOST_AUTO_TEST_CASE(the_fee_floor_is_the_static_minimum_relay_fee) {
-    MockMempoolMinFee(CFeeRate(10000 * SATOSHI));
-    // About 2.6 sat/B: above the minimum relay fee, below the pool's minimum.
-    const auto tx{Spend(m_coinbase_txns[4], 500 * SATOSHI, false)};
+BOOST_AUTO_TEST_CASE(the_fee_floor_is_the_indexed_relay_fee) {
+    MockMempoolMinFee(CFeeRate(100000 * SATOSHI));
+    // Above the indexed relay fee, below the pool's own rolling minimum.
+    const auto tx{Spend(m_coinbase_txns[4], 10000 * SATOSHI, false)};
     const auto ordinary{Accept(tx)};
     BOOST_CHECK(ordinary.m_result_type == Result::INVALID);
     BOOST_CHECK_EQUAL(ordinary.m_state.GetRejectReason(),
@@ -188,7 +188,7 @@ BOOST_AUTO_TEST_CASE(the_fee_floor_is_the_static_minimum_relay_fee) {
     BOOST_CHECK_MESSAGE(outside.m_result_type == Result::VALID,
                         outside.m_state.GetRejectReason());
 
-    // Below the static floor is refused there too.
+    // Below the indexed relay fee is refused there too.
     const auto free_tx{Spend(m_coinbase_txns[5], 10 * SATOSHI, false)};
     BOOST_CHECK(Outside(free_tx).m_result_type == Result::INVALID);
 }

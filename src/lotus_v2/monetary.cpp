@@ -33,25 +33,12 @@ const Int U288 = (Int(1) << 288) - 1;
 void ValidateProfile(const MonetaryProfile &p) {
     const Int genesis_work = WorkInteger(p.genesis_work);
     Require(genesis_work != 0, "zero genesis work anchor");
-    Require(p.min_fee_per_kb == 1000, "P05 byte fee rate");
-    // Only a profile without an index tail has the block burn floor.
-    Require(p.index_tail != 0 || p.ema_min > 0, "zero minimum EMA");
-    if (p.ref_shift == 0) {
-        Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
-        Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
-        return;
-    }
-    Require(p.ref_shift <= MAX_REF_SHIFT, "reference shift range");
-    Require(p.tail_min == 0 && p.tail_max == 0, "moving-reference tail has no bounds");
+    Require(p.ref_shift != 0 && p.ref_shift <= MAX_REF_SHIFT,
+            "reference shift range");
     Require(p.genesis_tail > 0, "zero genesis tail anchor");
     // W_g < 2^128 keeps the P05 subsidy-index radicands inside u384.
     Require(genesis_work <= U128, "genesis work anchor width");
-    // The 92-byte record carries no average of block cost, so a profile on
-    // it has no rule that reads one.
-    Require(p.index_tail != 0, "a moving-reference profile has an index tail");
-    Require(p.ema_shift == 0 && p.ema_min == 0 && p.linear_shift == 0 &&
-                p.quad_shift == 0,
-            "a launch profile has no burn floor constants");
+    Require(p.index_tail != 0, "zero index tail anchor");
 }
 Int WorkInteger(const Hash &work) {
     Int value = 0;
@@ -73,11 +60,9 @@ Hash WorkBytes(const Int &work) {
 }
 Int Isqrt(const Int &n);
 void ValidateState(const MonetaryProfile &p, const MonetaryState &s) {
+    (void)p;
     Require(WorkInteger(s.prev_work) != 0, "zero previous work");
-    Require(s.HasMovingReference() == (p.ref_shift != 0),
-            "monetary record layout does not match the tail formula");
-    Require(p.ref_shift != 0 || s.bootstrap_reserve <= UINT64_MAX,
-            "fixed-reference reserve width");
+    Require(s.ref_work_acc != ReferenceWork{}, "zero reference work");
 }
 Int ReserveInteger(MonetaryReserve reserve) {
     return (Int(static_cast<uint64_t>(reserve >> 64)) << 64) +
@@ -98,19 +83,12 @@ ReferenceWork ReferenceBytes(const Int &acc) {
     }
     return bytes;
 }
-uint64_t ShiftU64(uint64_t value, uint32_t shift) {
-    return shift >= 64 ? 0 : value >> shift;
-}
 void ValidateIndex(const FeeIndex &index) {
     Range(index.work, U256, "index work width");
     Require(index.work != 0, "zero index work");
 }
 Int CeilIsqrt(const Int &radicand);
 Int CeilDiv(const Int &a, const Int &b) { return (a + b - 1) / b; }
-uint64_t ByteFee(uint64_t bytes, const MonetaryProfile &p) {
-    return AsU64((Int(bytes) * p.min_fee_per_kb + 999) / 1000,
-                 "byte fee width");
-}
 Int Sum(const std::vector<Int> &values, const Int &maximum,
         const char *message) {
     Int sum = 0;
@@ -131,10 +109,6 @@ Int Isqrt(const Int &n) {
     }
 }
 
-// Regtest and the unit tests: tail formula version 1 with toy anchors.
-constexpr MonetaryProfile kDevelopmentMonetaryProfile{
-    2, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
-
 constexpr Hash WorkAnchor(uint64_t work) {
     Hash bytes{};
     for (size_t i = 0; i < 8; ++i) {
@@ -143,16 +117,14 @@ constexpr Hash WorkAnchor(uint64_t work) {
     return bytes;
 }
 
-// Issuance constants accepted on 2026-12-05 (P06, tail formula version 2):
-// k_boot 22, T_g 2,400,000 XPI, k_ref 19, subsidy-index anchor 7,000 XPI,
-// with 1 XPI = 10^6 atoms. W_g is the per-block work of each network's
-// genesis target. The burn floor's four constants stay zero: no launch rule
-// reads them.
+// Issuance constants accepted on 2026-12-05 (P06): k_boot 22, T_g 2,400,000
+// XPI, k_ref 19, subsidy-index anchor 7,000 XPI, with 1 XPI = 10^6 atoms.
+// W_g is the per-block work of each network's genesis target, and the only
+// constant that differs between networks.
 constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
     MonetaryProfile profile{};
     profile.boot_shift = 22;
     profile.dust_limit = ATOMS_PER_XPI / 100; // 0.01 XPI
-    profile.min_fee_per_kb = 1000;
     profile.genesis_tail = 2'400'000ULL * ATOMS_PER_XPI;
     profile.genesis_work = WorkAnchor(genesis_work);
     profile.ref_shift = 19;
@@ -170,12 +142,14 @@ constexpr MonetaryProfile kMainnetMonetaryProfile =
 constexpr MonetaryProfile kTestnetMonetaryProfile =
     LaunchMonetaryProfile(858'993'459ULL);
 
-// Tests only: the same rules at regtest's genesis target, 0x207fffff.
-constexpr MonetaryProfile kRegtestLaunchMonetaryProfile =
-    LaunchMonetaryProfile(2);
+// Regtest: the same rules at its genesis target, 0x207fffff, which any
+// hash meets half of the time.
+constexpr MonetaryProfile kRegtestMonetaryProfile = LaunchMonetaryProfile(2);
 
+// Until a network is selected, which only a test that selects none leaves
+// so, the rules are anchored to regtest.
 std::atomic<MonetaryNetwork> g_active_monetary_network{
-    MonetaryNetwork::Development};
+    MonetaryNetwork::Regtest};
 thread_local const MonetaryNetwork *g_scoped_monetary_network{nullptr};
 Int CeilIsqrt(const Int &radicand) {
     const Int root = Isqrt(radicand);
@@ -201,7 +175,6 @@ FeeIndex SubsidyIndex(const MonetaryProfile &profile,
 
 uint64_t IndexReferenceSubsidy(const MonetaryProfile &profile) {
     ValidateProfile(profile);
-    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
     // What block 1 pays: the first bootstrap payment plus the genesis tail.
     const MonetaryReserve reserve =
         MonetaryReserve(LAUNCH_BOOTSTRAP_RESERVE_XPI) * ATOMS_PER_XPI;
@@ -214,8 +187,6 @@ MonetaryInteger IndexedAmount(const MonetaryProfile &profile,
                               const MonetaryInteger &amount,
                               IndexRounding rounding) {
     ValidateProfile(profile);
-    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
-    Require(profile.ref_shift != 0, "the index needs a moving reference");
     Range(amount, U128, "indexed amount width");
     const FeeIndex index = SubsidyIndex(profile, parent);
     ValidateIndex(index);
@@ -242,10 +213,6 @@ RelayRates IndexedRelayRates(const MonetaryProfile &profile,
 
 uint64_t FeeFloorBaseRate(const MonetaryProfile &profile,
                           const MonetaryState &parent) {
-    Require(UsesSubsidyIndex(profile), "profile has no subsidy index");
-    if (profile.ref_shift == 0) {
-        return FEE_FLOOR_BASE_PER_KCU;
-    }
     return std::max<uint64_t>(
         1, AsU64(IndexedAmount(profile, parent, FEE_FLOOR_BASE_PER_KCU,
                                IndexRounding::Up),
@@ -339,11 +306,6 @@ std::vector<bool> SelectAtFeeFloor(
 
 uint64_t IndexedDustLimit(const MonetaryProfile &profile,
                           const MonetaryState &parent) {
-    // A profile with no index, or with no moving reference to measure the
-    // index against, has the one constant.
-    if (!UsesSubsidyIndex(profile) || profile.ref_shift == 0) {
-        return profile.dust_limit;
-    }
     return std::max<uint64_t>(
         1, AsU64(IndexedAmount(profile, parent, profile.dust_limit,
                                IndexRounding::Up),
@@ -352,12 +314,9 @@ uint64_t IndexedDustLimit(const MonetaryProfile &profile,
 
 RentRate IndexedRentPerBlock(const MonetaryProfile &profile,
                              const MonetaryState &parent) {
-    const RentRate flat = FlatRentRate(UtxoLifespan());
-    if (!UsesSubsidyIndex(profile)) {
-        return flat;
-    }
     const Int rent = std::max<Int>(
-        1, IndexedAmount(profile, parent, Int(flat.per_block),
+        1, IndexedAmount(profile, parent,
+                         Int(LaunchRentRate(UtxoLifespan()).per_block),
                          IndexRounding::Up));
     return {rent > U128 ? ~static_cast<unsigned __int128>(0)
                         : rent.convert_to<unsigned __int128>()};
@@ -393,18 +352,13 @@ const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
             return kMainnetMonetaryProfile;
         case MonetaryNetwork::Testnet:
             return kTestnetMonetaryProfile;
-        case MonetaryNetwork::RegtestLaunch:
-            return kRegtestLaunchMonetaryProfile;
-        case MonetaryNetwork::Development:
+        case MonetaryNetwork::Regtest:
             break;
     }
-    return kDevelopmentMonetaryProfile;
+    return kRegtestMonetaryProfile;
 }
 
 MonetaryState InitialMonetaryStateFor(MonetaryNetwork network) {
-    if (network == MonetaryNetwork::Development) {
-        return GenesisMonetaryState(kDevelopmentMonetaryProfile, 9, 4);
-    }
     // R_0 = 42,000,000,000,000 XPI: above 2^64 atoms, hence the u128 field.
     const MonetaryInteger reserve =
         MonetaryInteger(LAUNCH_BOOTSTRAP_RESERVE_XPI) * ATOMS_PER_XPI;
@@ -443,22 +397,10 @@ MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc) {
     return value;
 }
 
-uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &work) {
-    ValidateProfile(profile);
-    Require(profile.ref_shift == 0, "fixed-reference tail under a moving-reference profile");
-    Range(work, U256, "work width");
-    Require(work != 0, "zero work");
-    Int numerator = Int(profile.genesis_tail) * profile.genesis_tail * work;
-    Range(numerator, U384, "tail numerator width");
-    Int raw = Isqrt(numerator / WorkInteger(profile.genesis_work));
-    return AsU64(std::min(Int(profile.tail_max), std::max(Int(profile.tail_min), raw)), "tail width");
-}
-
 MonetaryInteger NextReference(const MonetaryProfile &profile,
                               const MonetaryInteger &acc,
                               const MonetaryInteger &work) {
     ValidateProfile(profile);
-    Require(profile.ref_shift != 0, "moving reference needs a reference shift");
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
     Range(acc, U288, "reference work width");
@@ -470,7 +412,6 @@ MonetaryInteger NextReference(const MonetaryProfile &profile,
 uint64_t MovingTail(const MonetaryProfile &profile, const MonetaryInteger &work,
                     const MonetaryInteger &acc) {
     ValidateProfile(profile);
-    Require(profile.ref_shift != 0, "moving tail needs a reference shift");
     Range(work, U256, "work width");
     Range(acc, U288, "reference work width");
     const Int reference = acc >> profile.ref_shift;
@@ -482,7 +423,6 @@ uint64_t MovingTail(const MonetaryProfile &profile, const MonetaryInteger &work,
 
 MonetaryInteger TailCeiling(const MonetaryProfile &profile) {
     ValidateProfile(profile);
-    Require(profile.ref_shift != 0, "tail ceiling needs a reference shift");
     return Isqrt((Int(profile.genesis_tail) * profile.genesis_tail)
                  << profile.ref_shift);
 }
@@ -490,30 +430,19 @@ MonetaryInteger TailCeiling(const MonetaryProfile &profile) {
 uint64_t StateTail(const MonetaryProfile &profile, const MonetaryState &state) {
     ValidateProfile(profile);
     ValidateState(profile, state);
-    if (profile.ref_shift == 0) {
-        return AbsoluteTail(profile, WorkInteger(state.prev_work));
-    }
     return MovingTail(profile, WorkInteger(state.prev_work),
                       ReferenceWorkInteger(state.ref_work_acc));
 }
 
 MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
-                                   const MonetaryInteger &bootstrap_reserve,
-                                   uint64_t ema_block_cost) {
+                                   const MonetaryInteger &bootstrap_reserve) {
     ValidateProfile(profile);
     MonetaryState state{};
-    Range(bootstrap_reserve, profile.ref_shift == 0 ? U64 : U128,
-          "bootstrap reserve width");
     state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
     state.tail_subsidy = profile.genesis_tail;
     state.prev_work = profile.genesis_work;
-    Require(profile.ref_shift == 0 || ema_block_cost == 0,
-            "the 92-byte record holds no average of block cost");
-    state.ema_block_cost = ema_block_cost;
-    if (profile.ref_shift != 0) {
-        state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
-                                            << profile.ref_shift);
-    }
+    state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
+                                        << profile.ref_shift);
     return InitializeMonetaryGenesis(profile, state, 0);
 }
 
@@ -524,11 +453,6 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
     ValidateState(profile, initial);
     Require(coinbase_native_value == 0, "genesis native issuance");
     Require(initial.tail_subsidy == profile.genesis_tail && initial.prev_work == profile.genesis_work, "genesis anchor mismatch");
-    if (profile.ref_shift == 0) {
-        Require(initial.tail_subsidy >= profile.tail_min &&
-                initial.tail_subsidy <= profile.tail_max, "initial tail bounds");
-        return initial; // Genesis does not advance R, T, W or E.
-    }
     Require(ReferenceWorkInteger(initial.ref_work_acc) ==
                 WorkInteger(profile.genesis_work) << profile.ref_shift,
             "genesis reference work mismatch");
@@ -541,75 +465,37 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
     return initial;
 }
 
-MonetaryInteger BlockEffectiveCost(
-    const MonetaryInteger &envelope_cost,
-    const std::vector<uint64_t> &transaction_linear_costs,
-    const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    Range(envelope_cost, U128, "envelope cost width");
-    Int result = envelope_cost;
-    for (uint64_t linear : transaction_linear_costs) {
-        result += linear;
-        Range(result, U128, "block cost width");
-    }
-    return result;
-}
-
-MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
-                                  uint64_t ema, const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    Range(block_cost, U128, "block cost width");
-    return ((block_cost * std::max(ema, profile.ema_min)) >> profile.linear_shift) +
-           ((block_cost * block_cost) >> profile.quad_shift);
-}
-
 namespace {
 // The part of an issuance step that the next block inherits. It depends on
-// the parent state, the block's work and its accounting cost, and on nothing a
-// transaction or the coinbase claims.
+// the parent state and the block's work, and on nothing a transaction or the
+// coinbase claims.
 MonetaryState StateStep(const MonetaryProfile &profile,
-                        const MonetaryState &parent, const Int &work,
-                        const Int &account_block_cost) {
+                        const MonetaryState &parent, const Int &work) {
     const uint64_t bootstrap =
         BootstrapPayment(profile, parent.bootstrap_reserve);
     const MonetaryReserve reserve = parent.bootstrap_reserve - bootstrap;
-    ReferenceWork acc{};
-    uint64_t tail = 0;
-    if (profile.ref_shift == 0) {
-        tail = AbsoluteTail(profile, work);
-    } else {
-        // The block's own work enters the average before it sets the next
-        // tail; that order is what bounds the tail.
-        const Int next = NextReference(
-            profile, ReferenceWorkInteger(parent.ref_work_acc), work);
-        tail = MovingTail(profile, work, next);
-        acc = ReferenceBytes(next);
-    }
-    // The average of block cost, which only the development profile's burn
-    // floor reads, is kept only in its 56-byte record.
-    const uint64_t ema = profile.ref_shift != 0 ? 0 : AsU64(
-        Int(parent.ema_block_cost) -
-            ShiftU64(parent.ema_block_cost, profile.ema_shift) +
-            (account_block_cost >> profile.ema_shift), "next EMA width");
+    // The block's own work enters the average before it sets the next tail;
+    // that order is what bounds the tail.
+    const Int next = NextReference(
+        profile, ReferenceWorkInteger(parent.ref_work_acc), work);
+    const uint64_t tail = MovingTail(profile, work, next);
     // history_root stays zero: only the caller holds the block's history
     // frontier and must set it. Copying the parent's root would hide a
     // forgotten update.
-    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc};
+    return {reserve, tail, WorkBytes(work), Hash{}, ReferenceBytes(next)};
 }
 } // namespace
 
 MonetaryState NextMonetaryState(const MonetaryProfile &profile,
                                 const MonetaryState &parent,
-                                const MonetaryInteger &work,
-                                const MonetaryInteger &account_block_cost) {
+                                const MonetaryInteger &work) {
     ValidateProfile(profile);
     ValidateState(profile, parent);
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
-    Range(account_block_cost, U128, "account block cost width");
     Require(parent.tail_subsidy == StateTail(profile, parent),
             "parent cached tail mismatch");
-    return StateStep(profile, parent, work, account_block_cost);
+    return StateStep(profile, parent, work);
 }
 
 MonetaryInteger CoinbaseEntitlement(uint64_t subsidy,
@@ -622,17 +508,14 @@ MonetaryInteger CoinbaseEntitlement(uint64_t subsidy,
 CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
-    uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit) {
+    uint64_t coinbase_bytes, uint64_t block_size_limit) {
     // A block that claims nothing passes every claim check, so its transition
-    // carries the entitlement and the required underclaim of any coinbase of
-    // this size. Work does not enter either.
+    // carries what any coinbase of this size may claim. Work does not enter
+    // it.
     const MonetaryTransition t = AdvanceMonetary(
         profile, parent, 1, transactions, 0, 0, coinbase_bytes,
-        tx_frame_prefix_bytes, enforce_block_cost, enforce_block_cost,
         block_size_limit);
-    return {t.subsidy, t.actual_underclaim, t.required_underclaim,
-            t.actual_underclaim - t.required_underclaim};
+    return {t.subsidy, t.actual_underclaim};
 }
 
 MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
@@ -640,19 +523,11 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
-    uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit) {
+    uint64_t block_size_limit) {
     ValidateProfile(profile);
     ValidateState(profile, parent);
-    const bool indexed = UsesSubsidyIndex(profile);
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
-    Range(account_block_cost, U128, "account block cost width");
-    Range(enforce_block_cost, U128, "enforce block cost width");
-    Require(enforce_block_cost >= account_block_cost, "enforcement below accounting");
-    Require(profile.ref_shift != 0 ||
-            (parent.tail_subsidy >= profile.tail_min &&
-             parent.tail_subsidy <= profile.tail_max), "parent tail bounds");
     const uint64_t paid_tail = StateTail(profile, parent);
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
     // The dust limit of this block, the unit of its token burns.
@@ -661,7 +536,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     // transactions, that each of them meets. A block of the coinbase alone
     // has no transaction to ask it of.
     std::optional<FeeFloor> fee_floor;
-    if (indexed && !transactions.empty()) {
+    if (!transactions.empty()) {
         Int block_cost = 0;
         for (const auto &tx : transactions) {
             block_cost += tx.cost;
@@ -683,13 +558,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Int tx_fee = tx.native_inputs - tx.native_outputs;
         Int token_burn = TokenOutputBurn(dust_limit, tx.token_outputs);
         Range(token_burn, U128, "token burn width");
-        // On an indexed profile a transaction in a block owes only its
-        // token burn: the byte fee is what a node asks before it relays.
-        const uint64_t byte_floor =
-            indexed ? 0 : ByteFee(tx.serialized_bytes, profile);
-        Require(tx_fee >= byte_floor && tx_fee >= token_burn,
-                "ordinary fee floor");
-        Require(!fee_floor || fee_floor->Meets(tx.cost, tx_fee - token_burn),
+        Require(tx_fee >= token_burn, "ordinary fee floor");
+        Require(fee_floor->Meets(tx.cost, tx_fee - token_burn),
                 "transaction fee below the floor");
         fees.push_back(tx_fee);
         token_burns.push_back(token_burn);
@@ -700,36 +570,21 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Int remaining = fee - token_burn;
     // Half of the fees left after the token burn is burned; the coinbase
     // may claim the other half. Nothing else enters the claim: in
-    // particular it does not depend on which coins the block spends.
+    // particular it does not depend on which coins the block spends, and a
+    // block owes no charge for its coinbase, header or framing.
     Int burned_fees = remaining - remaining / 2;
     const uint64_t bootstrap = BootstrapPayment(profile, parent.bootstrap_reserve);
     uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
     Int entitlement = CoinbaseEntitlement(subsidy, fee, token_burn);
     Range(entitlement, U128, "coinbase entitlement width");
-    uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
-    uint64_t charged_bytes = AsU64(Int(coinbase_bytes) + overhead, "coinbase charge bytes");
-    // An indexed profile requires no burn of a block beyond the burned half
-    // of its fees: no charge on the coinbase, header or framing, and no floor
-    // that follows the block's cost. A block is never invalid for what its
-    // transactions cost or paid. The fixed-floor development profile is
-    // frozen with its original charge K and its floor.
-    Require(!indexed || coinbase_bytes <= MAX_COINBASE_BYTES,
-            "coinbase size");
-    Int k = indexed ? Int(0) : Int(ByteFee(charged_bytes, profile));
-    Int floor = indexed
-        ? Int(0)
-        : RequiredBlockBurn(enforce_block_cost, parent.ema_block_cost, profile);
-    Int burn_shortfall = floor - burned_fees;
-    Int required = std::max(k, std::max(Int(0), burn_shortfall));
-    Require(required <= entitlement, "insufficient entitlement");
+    Require(coinbase_bytes <= MAX_COINBASE_BYTES, "coinbase size");
     Range(coinbase_native_outputs, U128, "coinbase outputs width");
     Range(coinbase_native_burn, U128, "coinbase burn width");
     Require(coinbase_native_burn <= coinbase_native_outputs,
             "coinbase explicit burn exceeds outputs");
-    Require(coinbase_native_outputs <= entitlement - required, "coinbase overclaim");
+    Require(coinbase_native_outputs <= entitlement, "coinbase overclaim");
     Int underclaim = entitlement - coinbase_native_outputs;
-    const MonetaryState next_state =
-        StateStep(profile, parent, work, account_block_cost);
+    const MonetaryState next_state = StateStep(profile, parent, work);
     explicit_burns.insert(explicit_burns.begin(), coinbase_native_burn);
     Int explicit_burn = Sum(explicit_burns, U128, "total explicit burn width");
     Int burned_total = token_burn + burned_fees + explicit_burn;
@@ -741,7 +596,6 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             fee,
             token_burn,
             burned_fees,
-            required,
             underclaim,
             delta,
             burned_total};

@@ -45,7 +45,7 @@ MonetaryState MakeTestMonetaryState() {
     m.bootstrap_reserve = 500000000;
     m.tail_subsidy = 94;
     m.prev_work[0] = 2;
-    m.ema_block_cost = 4000;
+    m.ref_work_acc[0] = 4;
     return m;
 }
 
@@ -336,7 +336,7 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         auto valid_roots_wire = EncodeUtxoRootsMessage(rmsg);
         // Set invalid cardinality_tag = 3 on shard 0, which follows the
         // block id, the height and the monetary record.
-        valid_roots_wire[32 + 8 + rmsg.monetary_state.size()] = 3;
+        valid_roots_wire[32 + 8 + lotus::v2::MONETARY_RECORD_BYTES] = 3;
         BOOST_CHECK(!DecodeUtxoRootsMessage(valid_roots_wire, rmsg, error));
 
         GetUtxoShardRequest sreq{};
@@ -762,7 +762,7 @@ BOOST_AUTO_TEST_CASE(undo_count_beyond_its_payload_is_refused) {
          {std::vector<uint8_t>{254, 0xff, 0xff, 0xff, 0xff},
           std::vector<uint8_t>{254, 0x40, 0x42, 0x0f, 0x00},
           std::vector<uint8_t>{2}}) {
-        std::vector<uint8_t> wire(32 + FIXED_REFERENCE_MONETARY_BYTES, 0);
+        std::vector<uint8_t> wire(32 + MONETARY_RECORD_BYTES, 0);
         wire.insert(wire.end(), count.begin(), count.end());
         // One coin record's worth, short of a second.
         wire.resize(wire.size() + kMinBlockUndoCoinRecordBytes, 0);

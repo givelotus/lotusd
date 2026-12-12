@@ -1152,8 +1152,8 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_indexed_fee,
     {
         LOCK(cs_main);
         const CTransaction draft = spend(coins[0], 1000 * SATOSHI);
-        required = *Assert(V2IndexedRelayFee(draft, chainman.ActiveTip()));
-        rate = Assert(GetV2IndexedFeeRate(chainman.ActiveTip()))->atoms_per_kcu;
+        required = V2IndexedRelayFee(draft, chainman.ActiveTip());
+        rate = GetV2IndexedFeeRate(chainman.ActiveTip()).atoms_per_kcu;
     }
     const std::optional<cn::IndexedFeeRate> published =
         host.GetIndexedFeeRate();
@@ -1270,7 +1270,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     // --- The rate: one number for this tip, wherever it is read.
     const CBlockIndex *tip = WITH_LOCK(cs_main, return chainman.ActiveTip());
     const uint64_t rate = WITH_LOCK(
-        cs_main, return Assert(GetV2IndexedFeeRate(tip))->atoms_per_kcu);
+        cs_main, return GetV2IndexedFeeRate(tip).atoms_per_kcu);
     std::vector<std::pair<std::string, uint64_t>> rates;
     const UniValue info = rpc("getfeerateinfo", UniValue(UniValue::VARR));
     rates.emplace_back(
@@ -1308,7 +1308,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     uint64_t linear;
     {
         LOCK(cs_main);
-        required = *Assert(V2IndexedRelayFee(*draft, tip));
+        required = V2IndexedRelayFee(*draft, tip);
         linear = *Assert(V2TransactionLinearCost(*draft));
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
@@ -1323,7 +1323,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
         LOCK(cs_main);
         fees.emplace_back(
             "fee from the linear cost",
-            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 0, tip)) / SATOSHI));
+            uint64_t(V2IndexedRelayFee(linear, 0, 0, tip) / SATOSHI));
     }
     // The PSBT review and the wallet's funding price through this callback.
     {
@@ -1497,6 +1497,24 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_tx, TestChain100Setup) {
         CScript() << std::vector(anyoneScript.begin(), anyoneScript.end());
 
     {
+        // Failed broadcast from excessive fee. The fee the node requires
+        // follows the subsidy, so the node allows a hundred times that fee
+        // and no fixed maximum of the caller's stands in for it.
+        const Amount required = WITH_LOCK(
+            cs_main,
+            return V2IndexedRelayFee(CTransaction(tx), chainman.ActiveTip()));
+        CMutableTransaction dear{tx};
+        dear.vout[0].nValue =
+            coinTx->vout[0].nValue - (100 * required + SATOSHI);
+        const cn::BroadcastResult result =
+            host.Broadcast(Serialized(CTransaction(dear)), 9999);
+        BOOST_CHECK(!result.ok);
+        BOOST_CHECK_EQUAL(result.error,
+                          "Fee exceeds maximum configured by user "
+                          "(e.g. -maxtxfee, maxfeerate)");
+    }
+
+    {
         // Successful broadcast
         const cn::Bytes raw_tx = Serialized(CTransaction(tx));
         cn::BroadcastResult result = host.Broadcast(raw_tx, 10000);
@@ -1550,13 +1568,10 @@ BOOST_FIXTURE_TEST_CASE(test_host_fees, TestChain100Setup) {
             node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFee(size) / SATOSHI);
     }
 
-    // EstimateFeeRateSatsPerKb / MinRelayFeeRateSatsPerKb report the
-    // mempool's own values and nothing else.
+    // EstimateFeeRateSatsPerKb reports the mempool's own value and nothing
+    // else.
     BOOST_CHECK_EQUAL(host.EstimateFeeRateSatsPerKb(),
                       m_node.mempool->estimateFee().GetFeePerK() / SATOSHI);
-    BOOST_CHECK_EQUAL(host.MinRelayFeeRateSatsPerKb(),
-                      m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
-                          SATOSHI);
 
     // MempoolFeeRate: modified fee rate and virtual size of a mempool tx
     CScript anyoneScript = CScript() << OP_1;

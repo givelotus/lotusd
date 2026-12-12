@@ -322,48 +322,27 @@ bool VerifyCoinProof(const Outpoint &query, const CoinProof &proof,
 }
 
 MonetaryBytes::MonetaryBytes(std::span<const uint8_t> bytes) {
-    if (!IsMonetaryRecordSize(bytes.size())) {
+    if (bytes.size() != MONETARY_RECORD_BYTES) {
         throw std::invalid_argument("MonetaryState length");
     }
     std::copy(bytes.begin(), bytes.end(), bytes_.begin());
-    size_ = bytes.size();
 }
 
 MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
     MonetaryBytes out;
     auto &b = out.bytes_;
-    const uint64_t low = static_cast<uint64_t>(state.bootstrap_reserve);
-    const uint64_t high = static_cast<uint64_t>(state.bootstrap_reserve >> 64);
-    if (!state.HasMovingReference()) {
-        if (high != 0) {
-            throw std::invalid_argument("fixed-reference reserve width");
-        }
-        PutLE(b, 0, low, 8);
-        PutLE(b, 8, state.tail_subsidy, 8);
-        std::copy(state.prev_work.begin(), state.prev_work.end(), b.begin() + 16);
-        PutLE(b, 48, state.ema_block_cost, 8);
-        out.size_ = FIXED_REFERENCE_MONETARY_BYTES;
-        return out;
-    }
-    PutLE(b, 0, low, 8);
-    PutLE(b, 8, high, 8);
+    PutLE(b, 0, static_cast<uint64_t>(state.bootstrap_reserve), 8);
+    PutLE(b, 8, static_cast<uint64_t>(state.bootstrap_reserve >> 64), 8);
     PutLE(b, 16, state.tail_subsidy, 8);
     std::copy(state.prev_work.begin(), state.prev_work.end(), b.begin() + 24);
-    if (state.ema_block_cost != 0) {
-        throw std::invalid_argument(
-            "the 92-byte record holds no average of block cost");
-    }
     std::copy(state.ref_work_acc.begin(), state.ref_work_acc.end(),
               b.begin() + 56);
-    out.size_ = MOVING_REFERENCE_MONETARY_BYTES;
     return out;
 }
 
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
-    const bool moving = wire.size() == MOVING_REFERENCE_MONETARY_BYTES ||
-                        wire.size() == MOVING_REFERENCE_MONETARY_BYTES + 32;
-    if (!moving && wire.size() != FIXED_REFERENCE_MONETARY_BYTES &&
-        wire.size() != FIXED_REFERENCE_MONETARY_BYTES + 32) {
+    if (wire.size() != MONETARY_RECORD_BYTES &&
+        wire.size() != MONETARY_RECORD_BYTES + 32) {
         throw std::invalid_argument("MonetaryState length");
     }
     auto read_u64 = [&](size_t offset) -> uint64_t {
@@ -374,29 +353,20 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
         return value;
     };
     MonetaryState state{};
-    const size_t work_at = moving ? 24 : 16;
-    const size_t core = moving ? MOVING_REFERENCE_MONETARY_BYTES
-                               : FIXED_REFERENCE_MONETARY_BYTES;
-    state.bootstrap_reserve = read_u64(0);
-    if (moving) {
-        state.bootstrap_reserve |= MonetaryReserve(read_u64(8)) << 64;
-    }
-    state.tail_subsidy = read_u64(work_at - 8);
-    std::copy_n(wire.begin() + work_at, 32, state.prev_work.begin());
+    state.bootstrap_reserve =
+        read_u64(0) | (MonetaryReserve(read_u64(8)) << 64);
+    state.tail_subsidy = read_u64(16);
+    std::copy_n(wire.begin() + 24, 32, state.prev_work.begin());
     if (state.prev_work == Hash{}) {
         throw std::invalid_argument("zero previous work");
     }
-    if (moving) {
-        std::copy_n(wire.begin() + 56, 36, state.ref_work_acc.begin());
-        if (!state.HasMovingReference()) {
-            throw std::invalid_argument("zero reference work");
-        }
+    std::copy_n(wire.begin() + 56, 36, state.ref_work_acc.begin());
+    if (state.ref_work_acc == ReferenceWork{}) {
+        throw std::invalid_argument("zero reference work");
     }
-    if (!moving) {
-        state.ema_block_cost = read_u64(core - 8);
-    }
-    if (wire.size() == core + 32) {
-        std::copy_n(wire.begin() + core, 32, state.history_root.begin());
+    if (wire.size() == MONETARY_RECORD_BYTES + 32) {
+        std::copy_n(wire.begin() + MONETARY_RECORD_BYTES, 32,
+                    state.history_root.begin());
     }
     return state;
 }
@@ -404,23 +374,18 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
 std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state) {
     const auto record = EncodeMonetaryState(state);
     std::vector<uint8_t> out(record.begin(), record.end());
-    if (state.HasMovingReference() || state.history_root != Hash{}) {
-        out.insert(out.end(), state.history_root.begin(),
-                   state.history_root.end());
-    }
+    out.insert(out.end(), state.history_root.begin(), state.history_root.end());
     return out;
 }
 
 Hash StateCore(const Hash &utxo_root, const MonetaryState &state) {
     const MonetaryBytes record = EncodeMonetaryState(state);
-    std::array<uint8_t, 34 + MOVING_REFERENCE_MONETARY_BYTES> input{};
+    std::array<uint8_t, 34 + MONETARY_RECORD_BYTES> input{};
     input[0] = 0x01;
     std::copy(utxo_root.begin(), utxo_root.end(), input.begin() + 1);
     input[33] = static_cast<uint8_t>(record.size()); // CompactSize, below 0xfd.
     std::copy(record.begin(), record.end(), input.begin() + 34);
-    return TaggedHash(HashDomain::State,
-                      std::span<const uint8_t>(input.data(),
-                                               34 + record.size()));
+    return TaggedHash(HashDomain::State, input);
 }
 
 Hash StateRootFromCore(const ChainId &chain_id, uint64_t height,

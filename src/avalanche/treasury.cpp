@@ -660,22 +660,18 @@ bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
             if (begin != end && begin->GetTotalValue() > Amount::zero()) {
                 totalTreasuryReward = begin->GetTotalValue();
             } else {
-                // Where issuance follows the committed monetary state, the
-                // subsidy of the block being built is the one its parent's
-                // state pays; elsewhere the height schedule applies.
-                Amount subsidy = GetBlockSubsidy(1, Params().GetConsensus());
+                // The subsidy of the block being built is the one its
+                // parent's committed monetary state pays.
+                Amount subsidy = Amount::zero();
                 lotus::v2::MonetaryState parent_state;
-                if (V2IssuanceGovernsCoinbase()) {
-                    subsidy = Amount::zero();
-                    if (GetV2CommittedMonetaryState(prevblockhash, 1,
-                                                    parent_state)) {
-                        subsidy = int64_t(lotus::v2::SubsidyIndex(
-                                              lotus::v2::
-                                                  GetDefaultV2MonetaryProfile(),
-                                              parent_state)
-                                              .subsidy) *
-                                  SATOSHI;
-                    }
+                if (GetV2CommittedMonetaryState(prevblockhash, 1,
+                                                parent_state)) {
+                    subsidy =
+                        int64_t(lotus::v2::SubsidyIndex(
+                                    lotus::v2::GetDefaultV2MonetaryProfile(),
+                                    parent_state)
+                                    .subsidy) *
+                        SATOSHI;
                 }
                 totalTreasuryReward = GetTreasuryRewardsAmount(subsidy);
             }

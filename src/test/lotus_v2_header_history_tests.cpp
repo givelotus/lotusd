@@ -455,7 +455,7 @@ BOOST_AUTO_TEST_CASE(state_root_is_core_then_history) {
     lotus::v2::MonetaryState state{};
     state.tail_subsidy = 200;
     state.prev_work = lotus::v2::Hash{2};
-    state.ema_block_cost = 436;
+    state.ref_work_acc[0] = 4;
     const lotus::v2::Hash utxo_root{9};
     const lotus::v2::Hash core = lotus::v2::StateCore(utxo_root, state);
     const lotus::v2::Hash genesis =
