@@ -14,6 +14,11 @@ struct ChronikWitness {
     ChronikWireRange arguments_table;
     uint32_t arguments_count{};
 };
+// The selector an input has in Chronik's index: 1 spend, 2 coinbase and 3
+// mint as on the wire; 4 and 5 are the spend and the coinbase of a legacy
+// (version 1 or 2) transaction; 6 is an expired spend, which is kind 4 on
+// the wire.
+inline constexpr uint8_t CHRONIK_EXPIRED_SPEND = 6;
 struct ChronikFullInput {
     Hash32 prev_txid{};
     uint32_t prev_index{}, sequence{};
