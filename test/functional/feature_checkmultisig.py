@@ -75,9 +75,7 @@ class CheckMultisigTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
-        self.extra_args = [
-            ["-regtestlaunchissuance", "-acceptnonstdtxn=0", "-coinbaseversion=7"]
-        ]
+        self.extra_args = [["-acceptnonstdtxn=0", "-coinbaseversion=7"]]
 
     def setup_network(self):
         # Where Chronik is built, the node also indexes: the last step checks
