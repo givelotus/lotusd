@@ -131,6 +131,9 @@ class WalletNativeKeyBackupTest(BitcoinTestFramework):
         node.rpc.generatetoaddress(1, miner)
         node.createwallet("fromdump", descriptors=False, blank=True)
         fromdump = node.get_wallet_rpc("fromdump")
+        # The first dump lacks the keys the wallet has made since.
+        dump = os.path.join(self.options.tmpdir, "origin.second.dump")
+        origin.dumpwallet(dump)
         fromdump.importwallet(dump)
         assert_equal(fromdump.getaddressinfo(address)["labels"], ["savings"])
         assert address in fromdump.getaddressesbylabel("savings")
