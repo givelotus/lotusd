@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, after item 3. The build folder holds a full build of
+Last updated: 12 December, during item 4 (uncommitted work in the worktree, see item 4). The build folder holds a full build of
 this branch.
 
 | # | Item | State |
@@ -88,13 +88,42 @@ Findings:
 - Left alone: `.gitignore` still lists `src/bitcoin-seeder`; `contrib/aur` still
   names the old binary.
 
-## Item 4: findings so far
+## Item 4: in progress, uncommitted in the worktree
 
-Staging sets finality "unknown" in
-`chronik/native/ext/lotus_v2/http/explorer_routes.cpp` (lines 764 and 1463) and the
-capability false (line 1786). `d68540b90c` touches 6 files including
-`src/node/snapshot.{h,cpp}`; `1bdabfebda` touches `src/validation.cpp` and
-`src/test/validation_block_tests.cpp`. Not yet tried.
+Neither commit applies: staging rewrote the explorer routes from JSON to protobuf
+(`lotus_index.proto`) and reworked finality (`f775933be7`, 11 December:
+`SetAvalancheFinalizedBlock(pindex, announce)`). Both are re-implemented.
+
+Part 1 (`d68540b90c`, author date `Thu Nov 19 13:17:42 2026 -0800`), files:
+`chronik/native/ext/lotus_v2/http/{explorer_routes.cpp,v2_http.h,test/v2_explorer_http_tests.cpp}`,
+`chronik/native/hosts/abc/abc_v2.cpp`, `src/node/snapshot.{h,cpp}`.
+- `ChainAndMempoolSnapshot::avalanche_finalized_height` (applied as written).
+- `NodeSources::chain_finality` (new member, set by the host only when the node runs
+  Avalanche); `FinalizedHeight()` and `Context::Finality()` in the routes; block and
+  transaction detail report "finalized" or "unknown"; the capability is true when
+  the source exists; a boundary that moves during a request answers 503.
+- The snapshot token is version 2 and carries the boundary (340 hex characters, was
+  322), so a pinned token goes stale (409) when finality changes; a version 1 token
+  answers 409, not 400.
+- Not carried over: `is_final` on block and transaction summaries. The protobuf
+  summaries have no such field and none was added.
+- Three unit tests rewritten for protobuf. `test_chronik_native
+  --run_test=lotus_v2_explorer_http_tests`: 16 cases pass.
+
+Part 2 (`1bdabfebda`, author date `Thu Nov 19 13:36:43 2026 -0800`), files
+`src/validation.cpp`, `src/test/validation_block_tests.cpp`.
+- Staging's `InvalidChainFound` calls
+  `SetAvalancheFinalizedBlock(pindexNew->pprev, /*announce=*/false)`. The port passes
+  `this == &m_chainman.ActiveChainstate()` instead, so the snapshot is republished.
+- Being checked now: that `validation_block_tests/avalanche_finalization_bad_state`
+  (with the ported assertions) fails without the fix. For that run
+  `src/validation.cpp` in the worktree is TEMPORARILY the staging version; the fixed
+  file is saved as `port-lost-work-build/validation.cpp.item4`. Copy it back over
+  `src/validation.cpp` before committing part 2.
+
+Commit the two parts separately, by path. No functional test covers finality through
+Chronik's explorer routes yet; consider adding an assertion to an avalanche Chronik
+test if one fits.
 
 ## Item 7: what each commit is (from the commit messages; nothing applied yet)
 
