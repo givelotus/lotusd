@@ -154,13 +154,16 @@ Generated RandomTx(std::mt19937_64 &rng, std::vector<Spendable> &pool,
 
 // One state transition, however it is reached. The mempool's overlay applies
 // a transaction as it arrives; a block applies its transactions in the
-// block's order; a template applies them and takes the coinbase later. All
-// three run the same per-transaction function and the same finishing
-// function, so for the same set of transactions they commit the same root,
-// whatever order the transactions arrived in.
+// block's order; a template applies them and never looks at the coinbase,
+// whose coins enter the tree with the next block. All three start from the
+// same tree (the parent's with the parent's coinbase coins) and run the same
+// per-transaction function, so for the same set of transactions they commit
+// the same root, whatever order the transactions arrived in and whatever
+// the coinbase pays.
 void CheckEveryPathCommitsTheSameRoot(TestChain100Setup &chain) {
     // The parent is the tip of a real chain; its coins are the chain's
-    // coinbase outputs.
+    // coinbase outputs. The block is built on the parent's tree with the
+    // parent's own coinbase coins.
     const CBlockIndex *tip = WITH_LOCK(
         chain.m_node.chainman->GetMutex(), return chain.m_node.chainman->ActiveTip());
     const BlockHash base_hash = tip->GetBlockHash();
@@ -168,7 +171,7 @@ void CheckEveryPathCommitsTheSameRoot(TestChain100Setup &chain) {
     const uint64_t NEXT_MTP = uint64_t(tip->GetMedianTimePast());
     std::shared_ptr<const lotus::v2::SmtNode> base_root;
     lotus::v2::MonetaryState base_money{};
-    BOOST_REQUIRE(GetV2BlockStateSnapshot(base_hash, base_root, base_money));
+    BOOST_REQUIRE(GetV2ChildBaseState(base_hash, base_root, base_money));
     lotus::v2::Hash base_id{};
     std::memcpy(base_id.data(), base_hash.begin(), 32);
 
@@ -235,11 +238,9 @@ void CheckEveryPathCommitsTheSameRoot(TestChain100Setup &chain) {
             block, base_hash, NEXT_HEIGHT, NEXT_MTP, false);
         BOOST_REQUIRE(!from_block.IsNull());
         BOOST_CHECK_EQUAL(
-            ComputeV2StateRootFromOverlay(*block.vtx[0], spec, block.nBits),
-            from_block);
+            ComputeV2StateRootFromOverlay(spec, block.nBits), from_block);
         BOOST_CHECK_EQUAL(
-            ComputeV2StateRootFromOverlay(*block.vtx[0],
-                                          batched.GetSpeculativeOverlay(),
+            ComputeV2StateRootFromOverlay(batched.GetSpeculativeOverlay(),
                                           block.nBits),
             from_block);
         BOOST_CHECK_EQUAL(
@@ -247,17 +248,21 @@ void CheckEveryPathCommitsTheSameRoot(TestChain100Setup &chain) {
                 BuildV2TemplateBaseState(
                     std::span<const CTransactionRef>{block.vtx}.subspan(1),
                     base_hash, NEXT_HEIGHT, NEXT_MTP),
-                *block.vtx[0], block.nBits),
+                block.nBits),
             from_block);
 
-        // A different coinbase on the same overlay is a different root, and
-        // still the block's.
+        // A block with the same transactions and a coinbase of other
+        // outputs, another size and another cost commits the same root.
         CBlock other = block;
         other.vtx[0] = Coinbase(1, uint8_t(seed + 200));
-        BOOST_CHECK_EQUAL(
-            ComputeV2StateRootFromOverlay(*other.vtx[0], spec, other.nBits),
-            ComputeV2BlockStateRoot(other, base_hash, NEXT_HEIGHT, NEXT_MTP,
-                                    false));
+        other.hashMerkleRoot = BlockMerkleRoot(other);
+        BOOST_CHECK(other.hashMerkleRoot != block.hashMerkleRoot);
+        BOOST_CHECK(GetSerializeSize(*other.vtx[0]) !=
+                    GetSerializeSize(*block.vtx[0]));
+        BOOST_CHECK_EQUAL(ComputeV2BlockStateRoot(other, base_hash,
+                                                  NEXT_HEIGHT, NEXT_MTP,
+                                                  false),
+                          from_block);
     }
 }
 
