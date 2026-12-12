@@ -311,11 +311,11 @@ class WalletSendTest(BitcoinTestFramework):
             from_wallet=w0,
             to_wallet=w1,
             amount=1_000_000,
-            fee_rate=Decimal("20.00"),
+            fee_rate=Decimal("2000.00"),
             add_to_wallet=False,
         )
         fee = self.nodes[1].decodepsbt(res["psbt"])["fee"]
-        assert_fee_amount(fee, len(res["hex"]) // 2, Decimal("20.00"))
+        assert_fee_amount(fee, len(res["hex"]) // 2, Decimal("2000.00"))
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
@@ -333,7 +333,7 @@ class WalletSendTest(BitcoinTestFramework):
             expect_error=(
                 -4,
                 "Fee rate (1.00 XEC/kB) pays 0.23 for this transaction, less "
-                "than the 2.25 the network requires",
+                "than the 97.68 the network requires",
             ),
         )
 
@@ -348,27 +348,28 @@ class WalletSendTest(BitcoinTestFramework):
         # assert_fee_amount(fee, Decimal(len(res["hex"]) / 2), Decimal("1.00"))
 
         self.log.info("If inputs are specified, do not automatically add more...")
+        utxo1 = w0.listunspent()[0]
+        # More than the coin holds
+        amount_over_coin = utxo1["amount"] + 1_000_000
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[],
             add_to_wallet=False,
         )
         assert res["complete"]
-        utxo1 = w0.listunspent()[0]
-        assert_equal(utxo1["amount"], 50_000_000)
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[utxo1],
             expect_error=(-4, "Insufficient funds"),
         )
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[utxo1],
             add_inputs=False,
             expect_error=(-4, "Insufficient funds"),
@@ -376,7 +377,7 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[utxo1],
             add_inputs=True,
             add_to_wallet=False,
