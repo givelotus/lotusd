@@ -6,6 +6,7 @@
 import struct
 import time
 import unittest
+from decimal import Decimal
 from typing import Optional, Union
 
 from .currency import RpcCurrency, default_rpc_currency
