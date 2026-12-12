@@ -838,13 +838,6 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         return;
     }
 
-    // No peer can send a block the frame cannot carry: do not ask.
-    if (!CanFrameBlock(sealed.header.GetSize())) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_rejected;
-        return;
-    }
     // Fast-path candidate overlay missed: fall back to requesting
     // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
     // The request is recorded as a block in flight from this peer. Otherwise
@@ -1845,35 +1838,16 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
 
     m_swarm.pending_peel_block.reset();
     m_swarm.pending_peel_undo.reset();
-    if ((m_swarm.need_peel_block && !CanFrameBlock(target_size)) ||
-        (spent_coins && !CanFrameBlockUndo(*spent_coins))) {
-        // No peer can send the body, or its undo: the peel cannot go on, and
-        // no peer is at fault.
-        // TODO: fetch such an undo in pieces
-        // (docs/lotus-v2/research/plans/lotus-v2-large-block-transfer.md).
-        m_swarm.undo_in_flight_hash = BlockHash{};
-        m_swarm.undo_in_flight_peer = -1;
-        m_swarm.state = FastSyncSwarmState::FAILED;
-        return false;
-    }
-
     lotus::v2::GetBlockUndoRequest req{};
     std::memcpy(req.block_id.data(), target_hash.begin(), 32);
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeGetBlockUndoRequest(req);
-    if (target_hash != m_swarm.undo_missed_hash) {
-        m_swarm.undo_missed_hash = target_hash;
-        m_swarm.undo_missed_peers.clear();
-    }
-    // Each healthy peer at most once; one that missed this undo not at all.
+    // Each healthy peer at most once.
     for (size_t tries{m_swarm.healthy_peers.size()};
          tries > 0 && !m_swarm.healthy_peers.empty(); --tries) {
         const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
         const NodeId peer_id = m_swarm.healthy_peers[idx];
         ++m_swarm.rr_cursor;
-        if (m_swarm.undo_missed_peers.contains(peer_id)) {
-            continue;
-        }
         NoteBlockSizeLocked(peer_id, target_hash, target_size, spent_coins);
         if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETBLOCKUNDO,
                                        Span{payload})) {
@@ -1903,30 +1877,11 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
         m_swarm.healthy_peers.erase(m_swarm.healthy_peers.begin() +
                                     static_cast<std::ptrdiff_t>(idx));
     }
-    // No peer left to ask: every one failed, or answered that it cannot
-    // send this undo in one message (no fault of theirs).
+    // No peer left to ask: every one failed.
     m_swarm.undo_in_flight_hash = BlockHash{};
     m_swarm.undo_in_flight_peer = -1;
     m_swarm.state = FastSyncSwarmState::FAILED;
     return false;
-}
-
-void V2PeerProtocolHandler::BlockUndoNotFound(CNode &pfrom,
-                                              const BlockHash &hash) {
-    LOCK(m_mutex);
-    if (m_swarm.state != FastSyncSwarmState::PIVOT_ACTIVE_PEELING ||
-        hash != m_swarm.undo_in_flight_hash ||
-        pfrom.GetId() != m_swarm.undo_in_flight_peer) {
-        return;
-    }
-    // An ordinary miss: this peer is not asked for it again, and the next
-    // is asked now rather than after the request deadline.
-    pfrom.m_solicited.Release(SolicitedReplyKind::BLOCK_UNDO, uint256{hash});
-    m_swarm.request_deadlines.erase(pfrom.GetId());
-    m_swarm.undo_missed_peers.insert(pfrom.GetId());
-    RequestNextReversePeelBlockLocked(/*target_height=*/1, hash,
-                                      m_swarm.undo_in_flight_size,
-                                      m_swarm.undo_in_flight_spent);
 }
 
 void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
@@ -2723,33 +2678,9 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
-    const auto not_framed{[&] {
-        m_connman.PushMessage(
-            &pfrom, NetMsg::Make(NetMsgType::NOTFOUND,
-                                 std::vector<CInv>{CInv{
-                                     MSG_BLOCK_UNDO, uint256{block_hash}}}));
-    }};
-    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
-        // A requester with the body does not ask for it (CanFrameBlockUndo);
-        // one without it learns here.
-        not_framed();
-        return;
-    }
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(
             undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
-        return;
-    }
-    if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
-        // Its coins are larger than the smallest, and together they do not
-        // fit one message: answered notfound, as a block no frame can carry
-        // is.
-        // TODO: send such an undo in pieces, as planned for blocks.
-        LogDebug(BCLog::NET,
-                 "blockundo for %s of %u bytes is too large for one message, "
-                 "notfound to peer=%d\n",
-                 block_hash.ToString(), payload.size(), pfrom.GetId());
-        not_framed();
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
