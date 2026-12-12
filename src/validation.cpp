@@ -11839,7 +11839,9 @@ bool Chainstate::EnsureBlockState(const CBlockIndex *target,
     const bool to_coins_tip =
         !dir.empty() && CanFlushToDisk() &&
         target->GetBlockHash() == CoinsTip().GetBestBlock();
-    const auto follow = [&](const CBlockIndex *source) {
+    // Called below, in this function, which holds cs_main.
+    const auto follow = [&](const CBlockIndex *source)
+                            EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
         if (source) {
             // Back to the fork, one block at a time.
             const CBlockIndex *index = source;

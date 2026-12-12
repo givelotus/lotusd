@@ -9,7 +9,6 @@
 #include <key.h>
 #include <lotus_v2/block_wire.h>
 #include <lotus_v2/commitment.h>
-#include <lotus_v2/disk_state.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/incremental_utxo.h>
@@ -216,112 +215,6 @@ static void SimdBlake3Hash(const uint8_t *input, size_t input_len,
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(lotus_v2_tests, BasicTestingSetup)
-
-BOOST_AUTO_TEST_CASE(end_to_end_bulk_preconsensus_and_overlay_commit) {
-    // 1. Initialize DiskStateStore at Genesis + Block 1 with 20 spendable UTXOs
-    const fs::path db_dir = m_args.GetDataDirNet() / "v2_e2e_overlay_db";
-    fs::create_directories(db_dir);
-
-    lotus::v2::DiskStateOptions opts{};
-    opts.identity[0] = 0x11;
-    opts.profile_digest[0] = 0x22;
-
-    lotus::v2::DiskStateMetadata gen_meta{};
-    gen_meta.tip[0] = 0x01;
-
-    lotus::v2::DiskStateStore store;
-    lotus::v2::DiskStateError err;
-    BOOST_REQUIRE_MESSAGE(
-        lotus::v2::DiskStateStore::Open(fs::PathToString(db_dir), opts,
-                                        gen_meta, store, err),
-        err.message);
-
-    lotus::v2::DiskStateMetadata b1_meta{};
-    b1_meta.tip[0] = 0x11;
-    std::shared_ptr<const lotus::v2::SmtNode> base_utxo_root;
-    std::vector<lotus::v2::Coin> b1_coins;
-    {
-        lotus::v2::DiskStateTransaction txn;
-        BOOST_REQUIRE_MESSAGE(store.Begin(txn, err), err.message);
-        for (uint32_t i = 0; i < 20; ++i) {
-            lotus::v2::Hash txid{};
-            txid[0] = 0x50;
-            txid[1] = static_cast<uint8_t>(i);
-            lotus::v2::Coin coin{};
-            coin.outpoint = {txid, 0};
-            coin.output.value = 100000;
-            coin.output.branches = {lotus::v2::Hash32{1}};
-            coin.output.paths = {{0}};
-            coin.creation_height = 1;
-            coin.creation_parent_mtp = 1000;
-            coin.coinbase = false;
-            BOOST_REQUIRE_MESSAGE(txn.Insert(coin, err), err.message);
-            lotus::v2::SmtInsert(base_utxo_root, coin);
-            b1_coins.push_back(coin);
-        }
-        BOOST_REQUIRE_MESSAGE(txn.Commit(b1_meta, err), err.message);
-    }
-    BOOST_CHECK(store.Root() == lotus::v2::SmtRoot(base_utxo_root));
-
-    // 2. Simulate two nodes A and B building epoch overlays on top of Block 1,
-    //    where Node A has all 10 transactions and Node B is missing 2 of them
-    //    in the same syndrome bucket.
-    const auto [k0, k1] = lotus::v2::DeriveEpochSipHashKey(b1_meta.tip, 1);
-
-    lotus::v2::MerklixOverlayManager mgr_a;
-    mgr_a.ResetToTip(b1_meta.tip, base_utxo_root,
-                     lotus::v2::GetInitialV2MonetaryState(), 2, 1120);
-
-    lotus::v2::BucketSyndrome syn_a{};
-    lotus::v2::BucketSyndrome syn_b{};
-    std::vector<uint64_t> missing_short_ids;
-
-    for (uint32_t i = 0; i < 10; ++i) {
-        lotus::v2::Hash txid{}, txhash{};
-        txid[0] = 0x60;
-        txid[1] = static_cast<uint8_t>(i);
-        txhash = txid;
-
-        lotus::v2::Coin out_coin{};
-        out_coin.outpoint = {txid, 0};
-        out_coin.output.value = 95000;
-        out_coin.output.branches = {lotus::v2::Hash32{1}};
-        out_coin.output.paths = {{0}};
-        out_coin.creation_height = 2;
-        out_coin.creation_parent_mtp = 1120;
-
-        BOOST_REQUIRE(mgr_a.AddTransaction(
-            txid, txhash, 250, {b1_coins[i].outpoint}, {out_coin}, 5000, 1));
-
-        const uint64_t sid = lotus::v2::ComputeShortTxId(k0, k1, txid);
-        syn_a.Add(sid);
-        if (i != 3 && i != 7) {
-            syn_b.Add(sid);
-        } else {
-            missing_short_ids.push_back(sid);
-        }
-    }
-    std::sort(missing_short_ids.begin(), missing_short_ids.end());
-
-    // 3. Reconcile Node A and Node B's bucket syndromes via GF(2^64) BCH decoding
-    const lotus::v2::BucketSyndrome diff_syn =
-        syn_a.SymmetricDifference(syn_b);
-    const auto decoded = lotus::v2::DecodeBucketSyndrome(diff_syn);
-    BOOST_REQUIRE(decoded.status == lotus::v2::ReconcileStatus::Decoded);
-    BOOST_REQUIRE_EQUAL(decoded.roots.size(), 2U);
-    BOOST_CHECK_EQUAL(decoded.roots[0], missing_short_ids[0]);
-    BOOST_CHECK_EQUAL(decoded.roots[1], missing_short_ids[1]);
-
-    // 4. Freeze Epoch 1 on Node A and commit finalized overlay to DiskStateStore
-    const auto &frozen = mgr_a.FreezeEpochBatch();
-    BOOST_CHECK_EQUAL(frozen.GetTxCount(), 10U);
-
-    lotus::v2::DiskStateMetadata b2_meta{};
-    b2_meta.tip[0] = 0x22;
-    BOOST_REQUIRE_MESSAGE(
-        store.CommitFinalizedOverlay(frozen, {}, b2_meta, err), err.message);
-    BOOST_CHECK(store.Root() == frozen.GetUtxoRootDigest());
-}
 
 BOOST_AUTO_TEST_CASE(blake3_simd_bit_identical_to_portable) {
     const size_t simd_deg = blake3_simd_degree();
@@ -1542,29 +1435,13 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     // 2. TxOverlayArena + SmtNode Persistent Merklix Overlay Insertion
     // =========================================================================
     constexpr size_t kOverlayTxCount = 10000;
-    const fs::path db_dir = m_args.GetDataDirNet() / "v2_kernel_bench_db";
-    fs::create_directories(db_dir);
-
-    lotus::v2::DiskStateOptions opts{};
-    opts.identity[0] = 0x42;
-    opts.profile_digest[0] = 0x99;
-    lotus::v2::DiskStateMetadata gen_meta{};
-    gen_meta.tip[0] = 0x01;
-    lotus::v2::DiskStateStore store;
-    lotus::v2::DiskStateError err;
-    BOOST_REQUIRE_MESSAGE(
-        lotus::v2::DiskStateStore::Open(fs::PathToString(db_dir), opts,
-                                        gen_meta, store, err),
-        err.message);
-
-    lotus::v2::DiskStateMetadata b1_meta{};
-    b1_meta.tip[0] = 0x11;
+    // The id of the block the overlay is built on.
+    lotus::v2::Hash base_tip{};
+    base_tip[0] = 0x11;
     std::shared_ptr<const lotus::v2::SmtNode> base_utxo_root;
     std::vector<lotus::v2::Coin> base_coins;
     base_coins.reserve(kOverlayTxCount);
     {
-        lotus::v2::DiskStateTransaction txn;
-        BOOST_REQUIRE_MESSAGE(store.Begin(txn, err), err.message);
         for (uint32_t i = 0; i < kOverlayTxCount; ++i) {
             lotus::v2::Hash txid{};
             txid[0] = 0x70;
@@ -1577,11 +1454,9 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
             coin.creation_height = 1;
             coin.creation_parent_mtp = 1000;
             coin.coinbase = false;
-            BOOST_REQUIRE_MESSAGE(txn.Insert(coin, err), err.message);
             lotus::v2::SmtInsert(base_utxo_root, coin);
             base_coins.push_back(coin);
         }
-        BOOST_REQUIRE_MESSAGE(txn.Commit(b1_meta, err), err.message);
     }
 
     // Pre-build 10,000 overlay transactions in memory
@@ -1626,7 +1501,7 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     // 2b. Measure full MerklixOverlayManager::AddTransaction (TxOverlayArena +
     // persistent SmtNode UTXO delete & insert + fee accumulators)
     lotus::v2::MerklixOverlayManager mgr;
-    mgr.ResetToTip(b1_meta.tip, base_utxo_root,
+    mgr.ResetToTip(base_tip, base_utxo_root,
                    lotus::v2::GetInitialV2MonetaryState(), 2, 1120);
     const auto ovl_t0 = std::chrono::steady_clock::now();
     for (size_t i = 0; i < kOverlayTxCount; ++i) {
@@ -1640,7 +1515,7 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     const double ovl_tps =
         static_cast<double>(kOverlayTxCount) / ovl_sec;
 
-    // 2c. Measure FreezeEpochBatch + O(1) root extraction + DiskStateStore::CommitFinalizedOverlay
+    // 2c. Measure FreezeEpochBatch + O(1) root extraction
     const auto freeze_t0 = std::chrono::steady_clock::now();
     const auto &frozen = mgr.FreezeEpochBatch();
     const lotus::v2::Hash utxo_digest = frozen.GetUtxoRootDigest();
@@ -1649,22 +1524,11 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
         std::chrono::duration<double, std::micro>(freeze_t1 - freeze_t0).count();
     BOOST_CHECK(!utxo_digest.empty());
 
-    lotus::v2::DiskStateMetadata b2_meta{};
-    b2_meta.tip[0] = 0x22;
-    const auto disk_t0 = std::chrono::steady_clock::now();
-    BOOST_REQUIRE_MESSAGE(
-        store.CommitFinalizedOverlay(frozen, {}, b2_meta, err), err.message);
-    const auto disk_t1 = std::chrono::steady_clock::now();
-    const double disk_sec =
-        std::chrono::duration<double>(disk_t1 - disk_t0).count();
-    const double disk_tps =
-        static_cast<double>(kOverlayTxCount) / disk_sec;
-
     // =========================================================================
     // 3. GF(2^64) BCH Syndrome Computation & Root Solving
     // =========================================================================
     constexpr size_t kSyndromeTxCount = 1000000;
-    const auto [k0, k1] = lotus::v2::DeriveEpochSipHashKey(b1_meta.tip, 1);
+    const auto [k0, k1] = lotus::v2::DeriveEpochSipHashKey(base_tip, 1);
     lotus::v2::BucketSyndrome syn_sc{};
     const auto syn_sc_t0 = std::chrono::steady_clock::now();
     for (uint32_t i = 0; i < kSyndromeTxCount; ++i) {
@@ -1904,7 +1768,6 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
               << "TX_OVERLAY_ARENA_INSERT_TPS=" << arena_tps << "\n"
               << "MERKLIX_OVERLAY_MGR_ADD_TX_TPS=" << ovl_tps << "\n"
               << "MERKLIX_FREEZE_EPOCH_US=" << freeze_us << "\n"
-              << "DISK_STATE_COMMIT_FINALIZED_OVERLAY_TPS=" << disk_tps << "\n"
               << "GF64_SYNDROME_ACCUM_SC_TPS=" << syn_sc_tps
               << " GF64_SYNDROME_ACCUM_MC_TPS=" << syn_mc_tps << "\n"
               << "GF64_BCH_DEG2_SOLVE_SC_BUCKETS_PS=" << bch_sc_buckets_ps

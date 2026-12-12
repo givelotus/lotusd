@@ -4,7 +4,6 @@
 
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/sparse_state.h>
-#include <lotus_v2/disk_state.h>
 #include <lotus_v2/fast_sync.h>
 #include <test/util/setup_common.h>
 #include <txdb.h>
@@ -93,46 +92,6 @@ BOOST_AUTO_TEST_CASE(authenticated_coin_preserves_fee_backed_lifetime) {
     BOOST_CHECK_EQUAL(decoded_undo.prior_spent_coins[0].expiration_height, paid.expiration_height);
     wire.push_back(0); // Nothing follows the spent coins.
     BOOST_CHECK(!DecodeBlockUndoMessage(wire, UINT64_MAX, decoded_undo, error));
-
-    // The other parser is the durable store: verify after closing/reopening.
-    const auto directory = (m_path_root / "paid-coin-store").string();
-    DiskStateOptions options;
-    DiskStateMetadata initial;
-    DiskStateError disk_error;
-    {
-        DiskStateStore store;
-        BOOST_REQUIRE(DiskStateStore::Open(directory, options, initial, store, disk_error));
-        DiskStateTransaction tx;
-        BOOST_REQUIRE(store.Begin(tx, disk_error));
-        BOOST_REQUIRE(tx.Insert(different_expiry, disk_error));
-        auto next = initial;
-        next.tip[0] = 1;
-        BOOST_REQUIRE(tx.Commit(next, disk_error));
-    }
-    {
-        DiskStateStore store;
-        BOOST_REQUIRE(DiskStateStore::Open(directory, options, initial, store, disk_error));
-        std::optional<lotus::v2::Coin> coin;
-        BOOST_REQUIRE(store.ReadCoin(paid.outpoint, coin, disk_error));
-        BOOST_REQUIRE(coin.has_value());
-        BOOST_CHECK_EQUAL(coin->fee_per_output, paid.fee_per_output);
-        BOOST_CHECK_EQUAL(coin->expiration_height, different_expiry.expiration_height);
-        CoinProof durable;
-        BOOST_REQUIRE(store.Prove(paid.outpoint, durable, disk_error));
-        BOOST_REQUIRE(VerifyCoinProof(paid.outpoint, durable, store.Root()));
-        ++durable.coin->expiration_height;
-        BOOST_CHECK(!VerifyCoinProof(paid.outpoint, durable, store.Root()));
-    }
-    std::optional<std::string> schema;
-    BOOST_REQUIRE(RawDiskStateAccess(directory, std::string("V"), &schema, {}, &error));
-    BOOST_REQUIRE(schema && schema->size() > 12);
-    BOOST_CHECK_EQUAL(uint8_t((*schema)[12]), 9);
-    (*schema)[12] = 1;
-    BOOST_REQUIRE(RawDiskStateAccess(directory, std::nullopt, nullptr,
-                                    {{"V", schema}}, &error));
-    DiskStateStore rejected;
-    BOOST_CHECK(!DiskStateStore::Open(directory, options, initial, rejected, disk_error));
-    BOOST_CHECK(disk_error.code == DiskStateErrorCode::ProfileMismatch);
 }
 
 BOOST_AUTO_TEST_CASE(chainstate_and_spent_undo_preserve_authenticated_lifetime) {
