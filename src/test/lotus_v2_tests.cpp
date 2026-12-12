@@ -14,7 +14,6 @@
 #include <lotus_v2/incremental_utxo.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/monetary.h>
-#include <lotus_v2/ordinary_validation.h>
 #include <lotus_v2/set_reconciliation.h>
 #include <lotus_v2/signing.h>
 #include <lotus_v2/sparse_state.h>
@@ -2506,9 +2505,6 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
         BOOST_CHECK(!lotus::v2::IsUtxoExpired(coin, 131409ULL));
         BOOST_CHECK(lotus::v2::IsUtxoExpired(coin, 131410ULL));
 
-        lotus::v2::DevelopmentUtxoView dev_view;
-        dev_view.emplace(coin.outpoint, coin);
-
         auto make_tx = [&](uint8_t kind) {
             lotus::v2::Transaction tx{};
             lotus::v2::Input in{};
@@ -2554,47 +2550,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
         BOOST_CHECK(!lotus::v2::EncodeTransaction(
             with_witness, lotus::v2::DefaultTxProfile, tx_wire, codec_error));
 
-        lotus::v2::OrdinaryCandidateProfile ord_profile{
-            lotus::v2::DefaultTxProfile,
-            lotus::v2::VmProfile{512, 8, 8192, 32, 32, 65536, 16, 100000},
-            lotus::v2::VmCostProfile{},
-            131409ULL,
-            2000ULL,
-            2ULL,
-            100ULL,
-            10000000ULL};
-        ord_profile.vm_cost.max_invocation_cost = 1000000;
-        ord_profile.vm_cost.structural_byte_cost = 1;
-        for (auto &opcode : ord_profile.vm_cost.opcode) {
-            opcode = {1, 1, 1};
-        }
-        const lotus::v2::ChainId chain_id = GetActiveV2ChainId();
-        lotus::v2::OrdinaryCandidateEffects effects{};
-        std::string ord_err;
-
-        // One block before expiry: the owner may spend, a stranger may not.
-        ord_profile.candidate_height = 131409ULL;
-        BOOST_CHECK(lotus::v2::CheckOrdinaryCandidate(
-            owner_tx, ord_profile, chain_id, dev_view, effects, ord_err));
-        BOOST_CHECK(!lotus::v2::CheckOrdinaryCandidate(
-            anyone_tx, ord_profile, chain_id, dev_view, effects, ord_err));
-        BOOST_CHECK_EQUAL(ord_err, "bad-txns-input-not-expired");
-
-        // At the expiry height: both may. The stranger's transaction takes
-        // the coin's whole value in, like any spend: 49,000 out, 1,000 fee.
-        ord_profile.candidate_height = 131410ULL;
-        BOOST_CHECK_MESSAGE(lotus::v2::CheckOrdinaryCandidate(
-                                owner_tx, ord_profile, chain_id, dev_view,
-                                effects, ord_err),
-                            ord_err);
-        BOOST_CHECK_MESSAGE(lotus::v2::CheckOrdinaryCandidate(
-                                anyone_tx, ord_profile, chain_id, dev_view,
-                                effects, ord_err),
-                            ord_err);
-        BOOST_REQUIRE_EQUAL(effects.created.size(), 1U);
-        BOOST_CHECK_EQUAL(effects.created[0].fee_per_output, 1000ULL);
-
-        // The same rule in Consensus::CheckTxInputs.
+        // The rule in Consensus::CheckTxInputs.
         CCoinsView coins_dummy;
         CCoinsViewCache cache(&coins_dummy);
         const COutPoint native_op(TxId(uint256::ONE), 0);

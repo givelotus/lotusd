@@ -169,7 +169,6 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
-    ordinary_validation.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
     asert_candidate.cpp
     chronik_explorer.cpp disk_state.cpp
@@ -236,9 +235,6 @@ target_link_libraries(lotus_v2_scheduled_cost_runner PRIVATE lotus_v2_validation
 add_executable(lotus_v2_vm_cost_runner vm_test/runner.cpp)
 target_link_libraries(lotus_v2_vm_cost_runner PRIVATE lotus_v2_validation)
 
-add_executable(test_lotus_v2_ordinary_validation test_ordinary_validation.cpp)
-target_link_libraries(test_lotus_v2_ordinary_validation PRIVATE lotus_v2_validation)
-
 add_executable(test_lotus_v2_output test_output.cpp)
 target_link_libraries(test_lotus_v2_output PRIVATE lotus_v2_validation)
 
@@ -271,7 +267,6 @@ foreach(_lotus_v2_test_target
     test_lotus_v2_candidate_store
     test_lotus_v2_asert_candidate
     test_lotus_v2_monetary
-    test_lotus_v2_ordinary_validation
     test_lotus_v2_output
     test_lotus_v2_signing
     test_lotus_v2_transaction

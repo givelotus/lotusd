@@ -461,52 +461,6 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
            ((block_cost * block_cost) >> profile.quad_shift);
 }
 
-MonetaryOrdinaryTx AccountValidatedOrdinary(
-    const Transaction &tx, const OrdinaryCandidateEffects &effects,
-    const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes) {
-    ValidateProfile(profile);
-    uint64_t wire_size = 0;
-    if (precomputed_wire_bytes != nullptr) {
-        wire_size = *precomputed_wire_bytes;
-    } else {
-        std::vector<uint8_t> wire;
-        std::string error;
-        Require(EncodeTransaction(tx, tx_profile, wire, error),
-                "ordinary framing");
-        wire_size = static_cast<uint64_t>(wire.size());
-    }
-    Require(!tx.inputs.empty() && tx.inputs.front().flags != 2,
-            "coinbase is not ordinary");
-    uint32_t tokens = 0;
-    Int explicit_burn = 0;
-    Int total_outputs = 0;
-    for (const Output &output : tx.outputs) {
-        tokens += output.HasToken() ? 1 : 0;
-        if (!output.HasToken()) {
-            total_outputs += output.value;
-            if (output.IsBurn()) explicit_burn += output.value;
-        }
-    }
-    Range(total_outputs, U128, "native output sum width");
-    Range(explicit_burn, U128, "explicit native burn width");
-    Require(tokens <= 65535, "token output count");
-    Int fee = effects.native_fee;
-    Range(fee, U128, "native fee width");
-    Int native_inputs = fee + total_outputs;
-    Range(native_inputs, U128, "native input sum width");
-    Int token_burn = TokenOutputBurn(profile, tokens);
-    Range(token_burn, U128, "token burn width");
-    Require(Int(effects.token_output_burn_floor) == token_burn,
-            "ordinary token floor mismatch");
-    // On an indexed profile the byte fee is relay policy, not a block rule.
-    const uint64_t byte_floor =
-        UsesSubsidyIndex(profile) ? 0 : ByteFee(wire_size, profile);
-    Require(fee >= byte_floor && fee >= token_burn, "ordinary fee floor");
-    return {native_inputs, total_outputs, wire_size,
-            static_cast<uint16_t>(tokens), explicit_burn};
-}
-
 namespace {
 // The part of an issuance step that the next block inherits. It depends on
 // the parent state, the block's work and its accounting cost, and on nothing a

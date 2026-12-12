@@ -160,75 +160,6 @@ void HandCalculated() {
           "large profile shift");
     Check(Step(state).state.bootstrap_reserve == 7, "original profile intact");
 }
-void NativeTransactionAdapter() {
-    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
-    Transaction tx;
-    Input spend;
-    spend.prev_txid[0] = 1;
-    spend.sequence = UINT32_MAX;
-    spend.flags = 1;
-    spend.witnesses = {BranchWitness{{0x51}, {}, {}}};
-    tx.inputs.push_back(spend);
-    Output burned;
-    burned.flags = 2;
-    burned.value = 17;
-    burned.branches = {Hash32{}};
-    tx.outputs.push_back(burned);
-    OrdinaryCandidateEffects effects;
-    effects.native_fee = 1000;
-    auto accounted = AccountValidatedOrdinary(tx, effects, tx_profile, P);
-    std::vector<uint8_t> wire;
-    std::string error;
-    Check(EncodeTransaction(tx, tx_profile, wire, error), "adapter fixture encode");
-    Check(accounted.serialized_bytes == wire.size() &&
-          accounted.native_inputs == 1017 && accounted.native_outputs == 17 &&
-          accounted.token_outputs == 0 &&
-          accounted.explicit_native_burn == 17,
-          "native transaction adapter derives framing and burn outputs");
-    effects.native_fee = wire.size() - 1;
-    Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
-           "adapter byte fee floor");
-    effects.native_fee = 1000;
-    effects.token_output_burn_floor = 1;
-    Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
-           "adapter token floor mismatch");
-    tx.inputs[0].flags = 2;
-    tx.inputs[0].witnesses.clear();
-    effects.token_output_burn_floor = 0;
-    Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
-           "adapter rejects coinbase");
-}
-void MixedTokenBurnAdapter() {
-    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
-    Transaction tx;
-    Input spend;
-    spend.prev_txid[0] = 1;
-    spend.sequence = UINT32_MAX;
-    spend.flags = 1;
-    spend.witnesses = {BranchWitness{{0x4e}, {}, {}}};
-    tx.inputs = {spend};
-    Output native;
-    native.flags = 2;
-    native.value = 17;
-    native.branches = {Hash32{}};
-    Output token = native;
-    token.flags = 3;
-    token.value = 999999;
-    token.token_id[0] = 3;
-    tx.outputs = {native, token};
-    OrdinaryCandidateEffects effects;
-    effects.native_fee = 1000;
-    effects.token_output_burn_floor = 2 * P.dust_limit;
-    const auto record = AccountValidatedOrdinary(tx, effects, tx_profile, P);
-    Check(record.native_inputs == 1017 && record.native_outputs == 17 &&
-              record.explicit_native_burn == 17 && record.token_outputs == 1,
-          "token amounts never enter native accounting");
-    const auto state = State(9, 200, 9, 4);
-    const auto result =
-        AdvanceMonetary(P, state, 9, {record}, 0, 0, 0, 0, 0, 0);
-    Check(result.spendable_supply_delta == -1017,
-          "token burn does not destroy native token units");
-}
 // Test-side little-endian writer, independent of the codec under test.
 void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
     for (size_t i = 0; i < width; ++i) {
@@ -646,8 +577,6 @@ int main(int argc, char **argv) {
         HandCalculated();
         MovingReference();
         SubsidyIndexRules();
-        NativeTransactionAdapter();
-        MixedTokenBurnAdapter();
         std::cout << "monetary arithmetic checks passed\n";
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
