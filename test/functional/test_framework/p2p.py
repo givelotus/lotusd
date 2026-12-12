@@ -104,12 +104,12 @@ logger = logging.getLogger("TestFramework.p2p")
 # Lotus v2 nodes have no raw TCP P2P.
 P2P_TRANSPORT = os.environ.get("TEST_P2P_TRANSPORT", "websocket")
 # Bytes a node counts per message on top of the payload (getpeerinfo's
-# bytes*_per_msg): the v1 header, or p2p-v2's length and id.
+# bytes*_per_msg): the v1 header, or p2p-lotus's length and id.
 P2P_MSG_OVERHEAD = 8 + 1 if P2P_TRANSPORT == "websocket" else MESSAGE_HEADER_SIZE
 
 
 def p2p_msg_overhead(msgtype):
-    """P2P_MSG_OVERHEAD for any message type: p2p-v2 sends types without an
+    """P2P_MSG_OVERHEAD for any message type: p2p-lotus sends types without an
     id as 0, a length and the name."""
     from .ws_transport import P2P_V2_IDS
 
@@ -283,7 +283,7 @@ class P2PConnection(asyncio.Protocol):
                 host=self.dstaddr,
                 port=self.dstport,
                 path=self.ws_path,
-                # Lotus v2 nodes speak p2p-v2 only.
+                # Lotus v2 nodes speak p2p-lotus only.
                 v2_magic=self.magic_bytes,
             )
             if self.ws.client:
