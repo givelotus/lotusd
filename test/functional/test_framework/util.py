@@ -584,7 +584,6 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
             # regtest section of the file.
             assert chain_name_conf_section == "regtest"
             f.write("ecash=1\n")
-        f.write(f"fallbackfee={currency.from_atoms(20000)}\n")
         f.write("server=1\n")
         f.write("keypool=1\n")
         f.write("discover=0\n")

@@ -74,6 +74,30 @@ int64_t CalculateMaximumSignedTxSize(const CTransaction &tx,
     return CalculateMaximumSignedTxSize(tx, wallet, txouts, use_max_sig);
 }
 
+/**
+ * `tx` with every input signed by placeholders of full size: the transaction
+ * the fee is priced on. Null when the wallet does not know an input or
+ * cannot sign it.
+ */
+static CTransactionRef PlaceholderSigned(const CTransaction &tx,
+                                         const CWallet &wallet,
+                                         bool use_max_sig) {
+    std::vector<CTxOut> txouts;
+    for (const CTxIn &input : tx.vin) {
+        const auto mi = wallet.mapWallet.find(input.prevout.GetTxId());
+        if (mi == wallet.mapWallet.end() ||
+            input.prevout.GetN() >= mi->second.tx->vout.size()) {
+            return nullptr;
+        }
+        txouts.emplace_back(mi->second.tx->vout[input.prevout.GetN()]);
+    }
+    CMutableTransaction signed_tx(tx);
+    if (!wallet.DummySignTx(signed_tx, txouts, use_max_sig)) {
+        return nullptr;
+    }
+    return MakeTransactionRef(std::move(signed_tx));
+}
+
 void AvailableCoins(const CWallet &wallet, std::vector<COutput> &vCoins,
                     const CCoinControl *coinControl,
                     const Amount nMinimumAmount, const Amount nMaximumAmount,
@@ -440,7 +464,7 @@ bool SelectCoinsMinConf(const CWallet &wallet, const Amount nTargetValue,
         // Get long term estimate
         CCoinControl temp;
         temp.m_confirm_target = 1008;
-        CFeeRate long_term_feerate = GetMinimumFeeRate(wallet, temp);
+        CFeeRate long_term_feerate = GetCoinSelectionFeeRate(wallet, temp);
 
         // Get the feerate for effective value.
         // When subtracting the fee from the outputs, we want the effective
@@ -714,17 +738,9 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         coin_selection_params.change_output_size =
             GetSerializeSize(change_prototype_txout);
 
-        // Get the fee rate to use effective values in coin selection
-        CFeeRate nFeeRateNeeded = GetMinimumFeeRate(wallet, coin_control);
-        // Do not, ever, assume that it's fine to change the fee rate if the
-        // user has explicitly provided one
-        if (coin_control.m_feerate &&
-            nFeeRateNeeded > *coin_control.m_feerate) {
-            return util::Error{strprintf(
-                _("Fee rate (%s) is lower than the minimum fee "
-                  "rate setting (%s)"),
-                coin_control.m_feerate->ToString(), nFeeRateNeeded.ToString())};
-        }
+        // A rate for comparing coins during selection. What the transaction
+        // pays is priced below, on the transaction itself.
+        CFeeRate nFeeRateNeeded = GetCoinSelectionFeeRate(wallet, coin_control);
 
         nFeeRet = Amount::zero();
         bool pick_new_inputs = true;
@@ -868,14 +884,19 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 txNew.vin.push_back(CTxIn(coin.outpoint, CScript()));
             }
 
-            CTransaction txNewConst(txNew);
-            int nBytes = CalculateMaximumSignedTxSize(
-                txNewConst, &wallet, coin_control.fAllowWatchOnly);
-            if (nBytes < 0) {
+            // The fee is the one the node asks of this transaction, read
+            // from the transaction as it will be sent: this loop repeats
+            // until the transaction pays the fee of its own final shape.
+            const CTransactionRef priced = PlaceholderSigned(
+                CTransaction(txNew), wallet, coin_control.fAllowWatchOnly);
+            if (!priced) {
                 return util::Error{_("Signing transaction failed")};
             }
-
-            Amount nFeeNeeded = GetMinimumFee(wallet, nBytes, coin_control);
+            const auto fee_needed = GetWalletFee(wallet, *priced, coin_control);
+            if (!fee_needed) {
+                return util::Error{util::ErrorString(fee_needed)};
+            }
+            const Amount nFeeNeeded = *fee_needed;
 
             if (nFeeRet >= nFeeNeeded) {
                 // Reduce fee to only the needed amount if possible. This
@@ -890,12 +911,14 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 // once.
                 if (nChangePosInOut == -1 && nSubtractFeeFromAmount == 0 &&
                     pick_new_inputs) {
-                    // Add 2 as a buffer in case increasing # of outputs changes
-                    // compact size
-                    unsigned int tx_size_with_change =
-                        nBytes + coin_selection_params.change_output_size + 2;
-                    Amount fee_needed_with_change = GetMinimumFee(
-                        wallet, tx_size_with_change, coin_control);
+                    CMutableTransaction with_change(*priced);
+                    with_change.vout.push_back(change_prototype_txout);
+                    const auto change_fee = GetWalletFee(
+                        wallet, CTransaction(with_change), coin_control);
+                    if (!change_fee) {
+                        return util::Error{util::ErrorString(change_fee)};
+                    }
+                    const Amount fee_needed_with_change = *change_fee;
                     Amount minimum_value_for_change = GetDustThreshold(
                         change_prototype_txout, wallet.chain().relayDustFee());
                     if (nFeeRet >=

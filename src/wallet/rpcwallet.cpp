@@ -2342,10 +2342,12 @@ static RPCHelpMan listlockunspent() {
 static RPCHelpMan settxfee() {
     return RPCHelpMan{
         "settxfee",
-        "Set the transaction fee per kB for this wallet. Overrides the "
-        "global -paytxfee command line parameter.\n"
-        "Can be deactivated by passing 0 as the fee. In that case automatic "
-        "fee selection will be used by default.\n",
+        "Set a fee rate per kB for this wallet to pay when it comes to more "
+        "than the fee the network requires. Overrides the global -paytxfee "
+        "command line parameter. The wallet never pays less than the network "
+        "requires.\n"
+        "Can be deactivated by passing 0 as the fee. In that case the wallet "
+        "pays what the network requires.\n",
         {
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO,
              "The transaction fee in " + Currency::getTicker() + "/kB"},
@@ -2369,16 +2371,6 @@ static RPCHelpMan settxfee() {
             CFeeRate max_tx_fee_rate(pwallet->m_default_max_tx_fee, 1000);
             if (tx_fee_rate == CFeeRate(Amount::zero())) {
                 // automatic selection
-            } else if (tx_fee_rate < pwallet->chain().relayMinFee()) {
-                throw JSONRPCError(
-                    RPC_INVALID_PARAMETER,
-                    strprintf("txfee cannot be less than min relay tx fee (%s)",
-                              pwallet->chain().relayMinFee().ToString()));
-            } else if (tx_fee_rate < pwallet->m_min_fee) {
-                throw JSONRPCError(
-                    RPC_INVALID_PARAMETER,
-                    strprintf("txfee cannot be less than wallet min fee (%s)",
-                              pwallet->m_min_fee.ToString()));
             } else if (tx_fee_rate > max_tx_fee_rate) {
                 throw JSONRPCError(
                     RPC_INVALID_PARAMETER,
