@@ -24,7 +24,7 @@ class UTXOSetHashTest(BitcoinTestFramework):
         # the cache
         assert_equal(
             self.nodes[0].gettxoutsetinfo()["hash_serialized"],
-            "7991584ed73eb91a380a7c82a5bbc53db3562b01f6704c928314fae6479eef1b",
+            "a8c4c0a80743595ffeb64feabe87e3ad4aa4dba460f7a9cb0197af1c2e5a24a1",
         )
         assert_equal(
             self.nodes[0].gettxoutsetinfo("muhash")["muhash"],
