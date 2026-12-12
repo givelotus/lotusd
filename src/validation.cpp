@@ -1858,10 +1858,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         return false;
     }
 
-    const bool is_v2_native_tx =
-        std::any_of(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) {
-            return in.nFlags != 0 && !in.vWitnesses.empty();
-        });
+    // The inherited standardness rules judge inherited script forms. A
+    // version 7 transaction has none: its inputs are of the native kinds and
+    // its limits are consensus rules. The version decides, not the presence
+    // of a witness, which an expired spend does not carry.
+    const bool is_v2_native_tx = tx.nVersion == 7;
 
     // Rather not work on nonstandard transactions (unless -testnet)
     std::string reason;
@@ -2052,10 +2053,7 @@ bool MemPoolAccept::PreChecksBatch(
         return false;
     }
 
-    const bool is_v2_native_tx =
-        std::any_of(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) {
-            return in.nFlags != 0 && !in.vWitnesses.empty();
-        });
+    const bool is_v2_native_tx = tx.nVersion == 7;
 
     std::string reason;
     if (m_pool.m_opts.require_standard && !is_v2_native_tx &&
