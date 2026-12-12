@@ -13,7 +13,7 @@ from test_framework.script import OP_0, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, assert_fee_amount, assert_raises_rpc_error
-from test_framework.wallet import DEFAULT_FEE, MiniWallet
+from test_framework.wallet import MiniWallet
 
 
 class RPCPackagesTest(BitcoinTestFramework):
@@ -55,13 +55,19 @@ class RPCPackagesTest(BitcoinTestFramework):
         # blocks generated for inputs
         self.generate(self.wallet, COINBASE_MATURITY + 120)
 
+        # What the node asks of the wallet's 100-byte transaction, with the
+        # tests' margin, in the display unit (100 atoms), and the same as a
+        # rate per kilobyte.
+        self.tx_fee = Decimal(self.wallet.default_fee(100)) / 100
+        self.tx_fee_rate = self.tx_fee * 10
+
         self.log.info("Create some transactions")
         # Create some transactions that can be reused throughout the test.
         # Never submit these to mempool.
         self.independent_txns_hex = []
         self.independent_txns_testres = []
         for _ in range(3):
-            tx_hex = self.wallet.create_self_transfer(fee_rate=Decimal("100"))["hex"]
+            tx_hex = self.wallet.create_self_transfer()["hex"]
             testres = node.testmempoolaccept([tx_hex])
             assert testres[0]["allowed"]
             self.independent_txns_hex.append(tx_hex)
@@ -127,7 +133,7 @@ class RPCPackagesTest(BitcoinTestFramework):
         )
         tx_bad_sig_hex = node.createrawtransaction(
             [{"txid": coin["txid"], "vout": coin["vout"]}],
-            {address: coin["amount"] - Decimal("100.00")},
+            {address: coin["amount"] - Decimal("500.00")},
         )
         tx_bad_sig = FromHex(CTransaction(), tx_bad_sig_hex)
         pad_tx(tx_bad_sig)
@@ -172,6 +178,7 @@ class RPCPackagesTest(BitcoinTestFramework):
                     "txid": tx_high_fee["txid"],
                     "allowed": False,
                     "reject-reason": "max-fee-exceeded",
+                    "reject-details": "max-fee-exceeded",
                 }
             ],
         )
@@ -284,7 +291,7 @@ class RPCPackagesTest(BitcoinTestFramework):
                 package_hex.append(parent_tx["hex"])
 
             child_tx = self.wallet.create_self_transfer_multi(
-                utxos_to_spend=parent_coins, fee_per_output=4000
+                utxos_to_spend=parent_coins
             )
 
             for _ in range(10):
@@ -309,9 +316,11 @@ class RPCPackagesTest(BitcoinTestFramework):
         coin = self.wallet.get_utxo()
 
         # tx1 and tx2 share the same inputs
-        tx1 = self.wallet.create_self_transfer(utxo_to_spend=coin, fee_rate=DEFAULT_FEE)
+        tx1 = self.wallet.create_self_transfer(
+            utxo_to_spend=coin, fee_rate=self.tx_fee_rate
+        )
         tx2 = self.wallet.create_self_transfer(
-            utxo_to_spend=coin, fee_rate=2 * DEFAULT_FEE
+            utxo_to_spend=coin, fee_rate=2 * self.tx_fee_rate
         )
 
         # Ensure tx1 and tx2 are valid by themselves
@@ -369,14 +378,14 @@ class RPCPackagesTest(BitcoinTestFramework):
         package_txns = []
         presubmitted_txids = set()
         for _ in range(num_parents):
-            parent_tx = self.wallet.create_self_transfer(fee=DEFAULT_FEE)
+            parent_tx = self.wallet.create_self_transfer(fee=self.tx_fee)
             package_txns.append(parent_tx)
             if partial_submit and random.choice([True, False]):
                 txid = node.sendrawtransaction(parent_tx["hex"])
                 presubmitted_txids.add(txid)
 
         child_tx = self.wallet.create_self_transfer_multi(
-            utxos_to_spend=[tx["new_utxo"] for tx in package_txns], fee_per_output=10000
+            utxos_to_spend=[tx["new_utxo"] for tx in package_txns]
         )
         package_txns.append(child_tx)
 
@@ -394,10 +403,10 @@ class RPCPackagesTest(BitcoinTestFramework):
             assert (txid := tx.txid_hex) in submitpackage_result["tx-results"]
             tx_result = submitpackage_result["tx-results"][txid]
             assert_equal(tx_result["vsize"], tx.billable_size())
-            assert_equal(tx_result["fees"]["base"], DEFAULT_FEE)
+            assert_equal(tx_result["fees"]["base"], package_txn["fee"])
             if txid not in presubmitted_txids:
                 assert_fee_amount(
-                    DEFAULT_FEE,
+                    package_txn["fee"],
                     tx.billable_size(),
                     tx_result["fees"]["effective-feerate"],
                 )

@@ -129,7 +129,7 @@ class NativeReceiveTest(BitcoinTestFramework):
         )
         tx.vout = [
             v2_txout(
-                coinbase.vout[0].nValue - 10_000,
+                coinbase.vout[0].nValue - 100_000,
                 lotus_v2_branch_leaf(recipient_program),
             )
         ]

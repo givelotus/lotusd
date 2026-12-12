@@ -203,6 +203,8 @@ def approved_opcode_costs():
             # One charge per signature check: a BIP340 check is 210.
             0xBB: (210, 0, 0, 0),  # CHECKSIG
             0xBC: (210, 0, 0, 0),  # CHECKSIGVERIFY
+            # CHECKMULTISIG pays the same for each of its m signatures.
+            0xC4: (210, 0, 0, 0),
             # CHECKDATASIG is priced by its selector; the entry holds the
             # costliest (Ed25519, 49,400).
             0xBD: (49400, 0, 0, 0),

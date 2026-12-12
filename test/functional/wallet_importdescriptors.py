@@ -548,8 +548,14 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         test_address(wpriv, address, solvable=True, ismine=True)
         txid = w0.sendtoaddress(address, 49999996.00)
         self.generatetoaddress(self.nodes[0], 6, w0.getnewaddress())
+        # The payment has a change output, at either position.
+        [vout] = [
+            detail["vout"]
+            for detail in w0.gettransaction(txid)["details"]
+            if detail["category"] == "send" and detail["address"] == address
+        ]
         tx = wpriv.createrawtransaction(
-            [{"txid": txid, "vout": 0}], {w0.getnewaddress(): 49999000}
+            [{"txid": txid, "vout": vout}], {w0.getnewaddress(): 49999000}
         )
         signed_tx = wpriv.signrawtransactionwithwallet(tx)
         w1.sendrawtransaction(signed_tx["hex"])

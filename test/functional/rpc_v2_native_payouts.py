@@ -133,7 +133,7 @@ class NativePayoutTest(BitcoinTestFramework):
         coin = coinbase.vout[0]
         tx = new_v7_tx()
         tx.vin = [v7_input(COutPoint(int(cbid, 16), 0), program, [b"", xonly])]
-        tx.vout = [v2_op_true_txout(coin.nValue - 10_000)]
+        tx.vout = [v2_op_true_txout(coin.nValue - 100_000)]
         digest = signing_message(tx, [coin_of(coin)], 0, 0)
         signature = bip340_sign(secret, digest)
         wrong = bip340_sign((2).to_bytes(32, "big"), digest)

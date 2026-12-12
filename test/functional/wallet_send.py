@@ -311,11 +311,11 @@ class WalletSendTest(BitcoinTestFramework):
             from_wallet=w0,
             to_wallet=w1,
             amount=1_000_000,
-            fee_rate=Decimal("20.00"),
+            fee_rate=Decimal("2000.00"),
             add_to_wallet=False,
         )
         fee = self.nodes[1].decodepsbt(res["psbt"])["fee"]
-        assert_fee_amount(fee, len(res["hex"]) // 2, Decimal("20.00"))
+        assert_fee_amount(fee, len(res["hex"]) // 2, Decimal("2000.00"))
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
@@ -323,7 +323,8 @@ class WalletSendTest(BitcoinTestFramework):
             fee_rate=-1,
             expect_error=(-3, "Amount out of range"),
         )
-        # Fee rate of 0.1 satoshi per byte should throw an error
+        # A fee rate given with the request that pays less than the network
+        # requires of the transaction is refused, never raised.
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
@@ -331,10 +332,8 @@ class WalletSendTest(BitcoinTestFramework):
             fee_rate=Decimal("1.00"),
             expect_error=(
                 -4,
-                (
-                    "Fee rate (1.00 XEC/kB) is lower than the minimum fee rate setting"
-                    " (10.00 XEC/kB)"
-                ),
+                "Fee rate (1.00 XEC/kB) pays 0.23 for this transaction, less "
+                "than the 97.68 the network requires",
             ),
         )
 
@@ -349,27 +348,28 @@ class WalletSendTest(BitcoinTestFramework):
         # assert_fee_amount(fee, Decimal(len(res["hex"]) / 2), Decimal("1.00"))
 
         self.log.info("If inputs are specified, do not automatically add more...")
+        utxo1 = w0.listunspent()[0]
+        # More than the coin holds
+        amount_over_coin = utxo1["amount"] + 1_000_000
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[],
             add_to_wallet=False,
         )
         assert res["complete"]
-        utxo1 = w0.listunspent()[0]
-        assert_equal(utxo1["amount"], 50_000_000)
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[utxo1],
             expect_error=(-4, "Insufficient funds"),
         )
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[utxo1],
             add_inputs=False,
             expect_error=(-4, "Insufficient funds"),
@@ -377,7 +377,7 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=amount_over_coin,
             inputs=[utxo1],
             add_inputs=True,
             add_to_wallet=False,
@@ -419,26 +419,32 @@ class WalletSendTest(BitcoinTestFramework):
 
         self.log.info("Set lock time...")
         height = self.nodes[0].getblockchaininfo()["blocks"]
+        # A transaction that is not final yet is refused by the mempool, so
+        # the send fails and the wallet records nothing.
+        self.test_send(
+            from_wallet=w0,
+            to_wallet=w1,
+            amount=1_000_000,
+            locktime=height + 1,
+            expect_error=(-26, "bad-txns-nonfinal"),
+        )
+        # Built without sending, it is refused now and final a block later.
         res = self.test_send(
-            from_wallet=w0, to_wallet=w1, amount=1_000_000, locktime=height + 1
+            from_wallet=w0,
+            to_wallet=w1,
+            amount=1_000_000,
+            locktime=height + 1,
+            add_to_wallet=False,
         )
         assert res["complete"]
-        assert res["txid"]
-        txid = res["txid"]
-        # Although the wallet finishes the transaction, it can't be added to
-        # the mempool yet:
-        tx_hex = self.nodes[0].gettransaction(res["txid"])["hex"]
+        tx_hex = res["hex"]
         res = self.nodes[0].testmempoolaccept([tx_hex])
         assert not res[0]["allowed"]
         assert_equal(res[0]["reject-reason"], "bad-txns-nonfinal")
-        # It shouldn't be confirmed in the next block
         self.generate(self.nodes[0], 1)
-        assert_equal(self.nodes[0].gettransaction(txid)["confirmations"], 0)
-        # The mempool should allow it now:
         res = self.nodes[0].testmempoolaccept([tx_hex])
         assert res[0]["allowed"]
-        # Don't wait for wallet to add it to the mempool:
-        res = self.nodes[0].sendrawtransaction(tx_hex)
+        txid = self.nodes[0].sendrawtransaction(tx_hex)
         self.generate(self.nodes[0], 1)
         assert_equal(self.nodes[0].gettransaction(txid)["confirmations"], 1)
 

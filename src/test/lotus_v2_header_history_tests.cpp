@@ -12,6 +12,7 @@
 #include <timedata.h>
 #include <txdb.h>
 #include <primitives/block.h>
+#include <primitives/block_state_store.h>
 #include <test/data/header_history_vectors.json.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
@@ -1190,16 +1191,15 @@ BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
     std::filesystem::remove_all(dir);
 }
 
-// The reader refuses a monetary record with no previous work or no reference
-// work. The importer and the writer refuse the same states, so no state file
-// exists that cannot be loaded.
+// The store's reader refuses a monetary record with no previous work or no
+// reference work. The importer and the store's writer refuse the same
+// states, so no record is stored that cannot be read back.
 BOOST_AUTO_TEST_CASE(state_that_does_not_decode_is_not_imported_or_written) {
     const auto dir = std::filesystem::temp_directory_path() /
         ("lotus-undecodable-state-" +
          std::to_string(std::chrono::steady_clock::now()
                             .time_since_epoch()
                             .count()));
-    SetV2StatePersistDir(dir.string());
     lotus::v2::HeaderHistoryFrontier frontier{};
     frontier = lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), frontier,
                                                  lotus::v2::Hash256{7}, Work(2),
@@ -1215,39 +1215,59 @@ BOOST_AUTO_TEST_CASE(state_that_does_not_decode_is_not_imported_or_written) {
     lotus::v2::MonetaryState no_previous_work = good;
     no_previous_work.prev_work = lotus::v2::Hash{};
 
-    uint8_t n = 0x21;
-    for (const auto &bad : {no_reference_work, no_previous_work}) {
-        // The reader's rule and the writer's are one function.
-        BOOST_CHECK(!lotus::v2::MonetaryStateDecodes(bad));
-        const auto record = lotus::v2::EncodeMonetaryState(bad);
-        BOOST_CHECK_THROW(lotus::v2::DecodeMonetaryState(std::vector<uint8_t>(
-                              record.begin(), record.end())),
-                          std::invalid_argument);
+    const auto stored = [&](const lotus::v2::MonetaryState &monetary) {
+        return StoredBlockState{nullptr, monetary, frontier, BlockHash{}, 5,
+                                0x207fffff};
+    };
+    const BlockHash good_hash{uint256{0x20}};
+    {
+        BlockStateStore store(dir.string(), GetActiveV2ChainId());
+        uint8_t n = 0x21;
+        for (const auto &bad : {no_reference_work, no_previous_work}) {
+            // The reader's rule and the writer's are one function.
+            BOOST_CHECK(!lotus::v2::MonetaryStateDecodes(bad));
+            const auto record = lotus::v2::EncodeMonetaryState(bad);
+            BOOST_CHECK_THROW(
+                lotus::v2::DecodeMonetaryState(
+                    std::vector<uint8_t>(record.begin(), record.end())),
+                std::invalid_argument);
 
-        const BlockHash hash{uint256{n++}};
-        BOOST_CHECK(!ImportV2BlockStateCoinsAndMonetary(hash, {}, bad, frontier,
-                                                        0x207fffff));
-        BOOST_CHECK(FlushV2BlockStatesToDisk());
-        BOOST_CHECK(!std::filesystem::exists(dir / (hash.GetHex() + ".bin")));
-        std::shared_ptr<const lotus::v2::SmtNode> root;
-        lotus::v2::MonetaryState loaded{};
-        BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, loaded));
+            const BlockHash hash{uint256{n++}};
+            // The importer refuses it, and holds nothing for the block.
+            BOOST_CHECK(!ImportV2BlockStateCoinsAndMonetary(
+                hash, {}, bad, frontier, 0x207fffff));
+            std::shared_ptr<const lotus::v2::SmtNode> root;
+            lotus::v2::MonetaryState held{};
+            BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, held));
+
+            // The store refuses it as the flushed block's state, and as a
+            // record written beside another block's, and writes nothing.
+            BOOST_CHECK_THROW(store.Flush(hash, stored(bad), {}, 0),
+                              lotus::v2::UtxoTreeStoreError);
+            const std::vector<std::pair<BlockHash, StoredBlockState>> beside{
+                {hash, stored(bad)}};
+            BOOST_CHECK_THROW(
+                store.Flush(good_hash, stored(good), beside, 0),
+                lotus::v2::UtxoTreeStoreError);
+            BOOST_CHECK(!store.Flushed());
+            BOOST_CHECK(!store.ReadState(hash));
+            BOOST_CHECK(!store.ReadState(good_hash));
+            BOOST_CHECK_EQUAL(store.StateCount(), 0U);
+        }
+        // The same call with a state that decodes is stored.
+        store.Flush(good_hash, stored(good), {}, 0);
+        BOOST_CHECK_EQUAL(store.StateCount(), 1U);
     }
-
-    // The same call with a state that decodes is stored and read back.
-    const BlockHash hash{uint256{n}};
-    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, good, frontier,
-                                                     0x207fffff));
-    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
-    BOOST_CHECK(std::filesystem::exists(dir / (hash.GetHex() + ".bin")));
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(dir.string());
-    std::shared_ptr<const lotus::v2::SmtNode> root;
-    lotus::v2::MonetaryState loaded{};
-    BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, loaded));
-    BOOST_CHECK(loaded.ref_work_acc == good.ref_work_acc);
-
-    SetV2StatePersistDir("");
+    {
+        // And it is read back by a store opened anew.
+        BlockStateStore store(dir.string(), GetActiveV2ChainId());
+        BOOST_REQUIRE(store.Flushed());
+        BOOST_CHECK(store.Flushed()->first == good_hash);
+        const auto read = store.ReadState(good_hash);
+        BOOST_REQUIRE(read);
+        BOOST_CHECK(read->mon_state.ref_work_acc == good.ref_work_acc);
+        BOOST_CHECK(read->mon_state.prev_work == good.prev_work);
+    }
     std::filesystem::remove_all(dir);
 }
 

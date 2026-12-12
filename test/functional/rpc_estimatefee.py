@@ -34,6 +34,9 @@ class EstimateFeeTest(BitcoinTestFramework):
             assert default_node.getfeerateinfo()["indexed_feerate_per_kcu"] > 0
 
             # Check the reasonableness of settxfee
+            # A rate below what the network requires is no error to set:
+            # the wallet pays the larger of the two for each transaction.
+            assert diff_tx_fee_node.settxfee(Decimal("5.00"))
             assert_raises_rpc_error(
                 -8,
                 "txfee cannot be more than wallet max tx fee",
