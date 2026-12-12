@@ -4,7 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A damaged UTXO tree store never makes a node run with a wrong tree.
 
-While a node is stopped its store (<datadir>/utxo_tree/mdbx.dat) is damaged
+While a node is stopped its store (<datadir>/chainstate/utxo_tree/mdbx.dat) is damaged
 in many ways: single bytes flipped all over the used part of the file, the
 record of a coin that is about to be spent altered, the file truncated,
 emptied, replaced by an older copy of itself, its lock file removed. The node
@@ -39,9 +39,14 @@ from test_framework.test_node import FailedToStartError
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
-LOADED = "UTXO tree store: state of tip"
+LOADED = "UTXO tree store: tree of tip block"
 REBUILDING = re.compile(
-    r"UTXO tree store: no state for tip \w+ \(height \d+\); rebuilding (\d+) block states"
+    r"UTXO tree store: no stored tree; deriving the tree of tip block \w+ "
+    r"\(height \d+\) from the blocks"
+)
+BEHIND = re.compile(
+    r"UTXO tree store: tree is at block \w+ \(height (\d+)\), the coins at "
+    r"block \w+ \(height (\d+)\); deriving the tree of the tip"
 )
 REFUSAL = "The UTXO tree store cannot be used"
 PAGE = 4096
@@ -59,7 +64,9 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.rpc_timeout = 120
 
     def store_dir(self):
-        return os.path.join(self.victim.datadir, self.chain, "utxo_tree")
+        return os.path.join(
+            self.victim.datadir, self.chain, "chainstate", "utxo_tree"
+        )
 
     def store_file(self):
         return os.path.join(self.store_dir(), "mdbx.dat")
@@ -153,7 +160,9 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             code, stderr = self.take_exit()
             said = self.log_since(offset)
             assert code > 0, f"the node crashed (exit code {code}) instead of stopping"
-            assert "utxo tree" in said, "the node stopped without naming the store"
+            assert "utxo tree" in said.lower(), (
+                "the node stopped without naming the store"
+            )
             assert "A fatal internal error occurred" in stderr, stderr
             return STOPPED
         self.stop_node(0)
@@ -299,10 +308,10 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         offset = os.path.getsize(self.victim.debug_log_path)
         roll_back()
         assert_equal(self.start_and_follow(), CORRECT)
-        rebuilt = REBUILDING.search(self.log_since(offset))
-        assert rebuilt, "the node did not notice its store is behind its chain"
-        assert_equal(int(rebuilt.group(1)), 7)
-        self.log.info("  older copy: 7 block states derived again, then " + CORRECT)
+        behind = BEHIND.search(self.log_since(offset))
+        assert behind, "the node did not notice its store is behind its chain"
+        assert_equal(int(behind.group(2)) - int(behind.group(1)), 7)
+        self.log.info("  older copy: brought forward over 7 blocks, then " + CORRECT)
 
         self.log.info("The lock file removed")
         os.remove(os.path.join(self.store_dir(), "mdbx.lck"))
@@ -310,6 +319,7 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert_equal(self.start_and_follow(), CORRECT)
         said = self.log_since(offset)
         assert LOADED in said and not REBUILDING.search(said)
+        assert not BEHIND.search(said)
         self.log.info("  no lock file: " + CORRECT)
 
         self.log.info("What the damage led to:")

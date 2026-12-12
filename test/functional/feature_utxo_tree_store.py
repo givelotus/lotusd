@@ -4,9 +4,12 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """The UTXO tree lives in its own store and a node resumes from it.
 
-A node keeps the UTXO tree of the blocks it has connected in
-<datadir>/utxo_tree. This test checks that
+A node keeps the UTXO tree of one block, the block its chain state was last
+flushed at, in <datadir>/chainstate/utxo_tree. Connecting a block writes
+nothing there; the flush that writes the coins writes the tree. This test
+checks that
 
+- blocks connected between two flushes leave the store's file untouched;
 - after a restart the node reads the tree of its tip from the store, without
   going through the blocks again, and the blocks it then mines are accepted by
   a peer that kept running;
@@ -25,9 +28,9 @@ from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
-LOADED = "UTXO tree store: state of tip"
-REBUILDING = "UTXO tree store: no state for tip"
-REBUILT = "UTXO tree store: rebuilt"
+LOADED = "UTXO tree store: tree of tip block"
+REBUILDING = "UTXO tree store: no stored tree; deriving the tree of tip block"
+REBUILT = "UTXO tree store: tree brought to tip block"
 
 
 class UtxoTreeStoreTest(BitcoinTestFramework):
@@ -37,7 +40,7 @@ class UtxoTreeStoreTest(BitcoinTestFramework):
         self.extra_args = [["-avalanche=0", "-snapsync=0"]] * 2
 
     def store_dir(self, node):
-        return os.path.join(node.datadir, self.chain, "utxo_tree")
+        return os.path.join(node.datadir, self.chain, "chainstate", "utxo_tree")
 
     def mine_with_transactions(self, miner, wallet, blocks=3, transactions=5):
         """Blocks that spend and create coins, so each changes the tree."""
@@ -55,6 +58,20 @@ class UtxoTreeStoreTest(BitcoinTestFramework):
         wallet = MiniWallet(node)
         self.generate(wallet, 120)
         self.mine_with_transactions(node, wallet)
+
+        self.log.info("Connecting blocks does not write to the store")
+        store_file = os.path.join(self.store_dir(node), "mdbx.dat")
+        node.gettxoutsetinfo()  # flushes the chain state, and the tree with it
+        before = os.stat(store_file)
+        with open(store_file, "rb") as store:
+            content = store.read()
+        self.mine_with_transactions(node, wallet)
+        with open(store_file, "rb") as store:
+            assert store.read() == content
+        assert_equal(os.stat(store_file).st_mtime_ns, before.st_mtime_ns)
+        node.gettxoutsetinfo()
+        with open(store_file, "rb") as store:
+            assert store.read() != content
 
         self.log.info("A restarted node resumes from the store")
         tip = node.getbestblockhash()
@@ -80,8 +97,8 @@ class UtxoTreeStoreTest(BitcoinTestFramework):
         shutil.rmtree(self.store_dir(node))
         with node.assert_debug_log(
             [
-                f"{REBUILDING} {tip} (height {height}); rebuilding {height} block states",
-                f"{REBUILT} {height} block states up to tip {tip}",
+                f"{REBUILDING} {tip} (height {height}) from the blocks",
+                f"{REBUILT} {tip} (height {height})",
             ],
             timeout=60,
         ):
@@ -104,7 +121,6 @@ class UtxoTreeStoreTest(BitcoinTestFramework):
         self.log.info("A node with a damaged store refuses to start")
         tip = node.getbestblockhash()
         self.stop_node(0)
-        store_file = os.path.join(self.store_dir(node), "mdbx.dat")
         size = os.path.getsize(store_file)
         with open(store_file, "r+b") as store:
             store.write(b"\xa5" * min(size, 1 << 20))

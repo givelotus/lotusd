@@ -2017,6 +2017,16 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
             return;
         }
+        // The tree of a block below the tip is derived from the tip's on
+        // request. The node keeps what that takes for the last
+        // BLOCK_STATE_RETENTION blocks.
+        std::string state_error;
+        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION ||
+            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
+                                                            state_error)) {
+            return;
+        }
         hdr = pindex->GetBlockHeader();
         height = static_cast<uint64_t>(pindex->nHeight);
     }
@@ -2193,6 +2203,16 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         const CBlockIndex *pindex =
             m_chainman.m_blockman.LookupBlockIndex(block_hash);
         if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
+            return;
+        }
+        // The tree of a block below the tip is derived from the tip's on
+        // request. The node keeps what that takes for the last
+        // BLOCK_STATE_RETENTION blocks.
+        std::string state_error;
+        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION ||
+            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
+                                                            state_error)) {
             return;
         }
         height = static_cast<uint64_t>(pindex->nHeight);
@@ -2394,6 +2414,16 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             return;
         }
         if (!m_chainman.m_blockman.ReadBlock(block, *pindex)) {
+            return;
+        }
+        // The tree of a block below the tip is derived from the tip's on
+        // request. The node keeps what that takes for the last
+        // BLOCK_STATE_RETENTION blocks.
+        std::string state_error;
+        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION ||
+            !m_chainman.ActiveChainstate().EnsureBlockState(pindex->pprev,
+                                                            state_error)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();

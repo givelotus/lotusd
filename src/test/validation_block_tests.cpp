@@ -34,8 +34,6 @@ using node::BlockAssembler;
 namespace validation_block_tests {
 struct MinerTestingSetup : public TestingSetup {
     MinerTestingSetup();
-    ~MinerTestingSetup() { SetV2StatePersistDir(""); }
-
     std::map<BlockHash, int> m_block_heights;
     std::map<BlockHash, uint64_t> m_block_times;
     std::map<BlockHash, BlockHash> m_block_parents;
@@ -109,9 +107,6 @@ struct TestSubscriber final : public CValidationInterface {
 // Disable reorg protection for this test.
 MinerTestingSetup::MinerTestingSetup()
     : TestingSetup(ChainType::REGTEST, {"-parkdeepreorg=0"}) {
-    // Random branch construction can exceed the bounded native snapshot cache.
-    // Persist evicted ancestors in this fixture's isolated temporary directory.
-    SetV2StatePersistDir(fs::PathToString(m_path_root / "native-branch-states"));
     const CBlock &genesis = Params().GenesisBlock();
     m_block_heights.emplace(genesis.GetHash(), 0);
     m_block_times.emplace(genesis.GetHash(), genesis.GetBlockTime());

@@ -769,7 +769,7 @@ def main():
         )
         # The store of block states and UTXO tree nodes exists on disk
         utxo_tree_file = os.path.join(
-            nodes[0].datadir, "regtest", "utxo_tree", "mdbx.dat"
+            nodes[0].datadir, "regtest", "chainstate", "utxo_tree", "mdbx.dat"
         )
         assert os.path.exists(utxo_tree_file), (
             f"Missing UTXO tree store: {utxo_tree_file}"

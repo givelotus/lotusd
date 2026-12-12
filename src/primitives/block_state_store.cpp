@@ -4,15 +4,18 @@
 
 #include <primitives/block_state_store.h>
 
+#include <primitives/block.h>
+
 #include <crypto/sha256.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/utxo_tree_cache.h>
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <vector>
 
-// A state as the store's version record carries it (opaque to the store):
+// A state as the store's block state record carries it (opaque to the store):
 //
 //   u8 has_root || root summary (when has_root) || parent block hash[32]
 //   || u32 n || monetary state (n bytes, committed form)
@@ -68,8 +71,8 @@ std::vector<uint8_t> EncodeState(const StoredBlockState &state) {
     return out;
 }
 
-StoredBlockState DecodeState(const BlockHash &block,
-                               std::span<const uint8_t> bytes) {
+StoredBlockState DecodeState(const BlockHash &block, uint64_t height,
+                             std::span<const uint8_t> bytes) {
     const auto corrupt = [&]() -> UtxoTreeStoreError {
         return UtxoTreeStoreError("utxo tree store is corrupt: the state of block " +
                                   block.GetHex() + " is damaged");
@@ -99,6 +102,7 @@ StoredBlockState DecodeState(const BlockHash &block,
                     uint32_t(len[2]) << 16 | uint32_t(len[3]) << 24);
     };
     StoredBlockState state;
+    state.height = height;
     const uint8_t has_root = take(1)[0];
     if (has_root > 1) {
         throw corrupt();
@@ -126,99 +130,95 @@ StoredBlockState DecodeState(const BlockHash &block,
 } // namespace
 
 BlockStateStore::BlockStateStore(const std::string &dir,
-                                     const lotus::v2::ChainId &chain_id)
+                                 const lotus::v2::ChainId &chain_id)
     : m_store(std::filesystem::path(dir), chain_id) {
+    if (const std::optional<lotus::v2::Hash> block = m_store.FlushedBlock()) {
+        BlockHash hash;
+        std::memcpy(hash.begin(), block->data(), 32);
+        std::optional<StoredBlockState> state = ReadState(hash);
+        if (!state) {
+            throw UtxoTreeStoreError(
+                "utxo tree store is corrupt: the state of block " +
+                hash.GetHex() + ", whose tree it holds, is missing");
+        }
+        m_flushed.emplace(hash, std::move(*state));
+    }
     lotus::v2::SmtAttachStore(&m_store);
 }
 
 BlockStateStore::~BlockStateStore() {
-    lotus::v2::SmtAttachStore(nullptr);
-}
-
-bool BlockStateStore::Has(const BlockHash &block) const {
-    return m_store.HasVersion(StoreKey(block));
+    lotus::v2::SmtDetachStore(&m_store);
 }
 
 std::optional<StoredBlockState>
-BlockStateStore::Read(const BlockHash &block) const {
-    const std::optional<lotus::v2::UtxoTreeVersion> version =
-        m_store.ReadVersion(StoreKey(block));
-    if (!version) {
+BlockStateStore::ReadState(const BlockHash &block) const {
+    const std::optional<lotus::v2::UtxoTreeBlockState> stored =
+        m_store.ReadBlockState(StoreKey(block));
+    if (!stored) {
         return std::nullopt;
     }
-    return DecodeState(block, version->state);
+    return DecodeState(block, stored->height, stored->state);
 }
 
-bool BlockStateStore::Commit(const BlockHash &block, uint64_t height,
-                               const StoredBlockState &state,
-                               const BlockHash &link) {
-    if (Has(block)) {
-        return false;
-    }
-    std::optional<lotus::v2::Hash> link_key;
-    std::shared_ptr<const lotus::v2::SmtNode> link_root;
-    if (!link.IsNull()) {
-        if (const std::optional<StoredBlockState> linked = Read(link)) {
-            link_key = StoreKey(link);
-            link_root = linked->utxo_root;
-        }
-    }
-
-    std::vector<std::shared_ptr<const lotus::v2::SmtNode>> created;
-    std::vector<std::vector<uint8_t>> records;
-    std::vector<lotus::v2::Hash> link_only;
+BlockStateFlushResult BlockStateStore::Flush(
+    const BlockHash &block, const StoredBlockState &state,
+    std::span<const std::pair<BlockHash, StoredBlockState>> states,
+    uint64_t prune_below_height) {
+    using NodePtr = std::shared_ptr<const lotus::v2::SmtNode>;
+    // The difference between the stored tree and the block's tree. Only the
+    // parts that differ are entered.
+    std::vector<NodePtr> entered;
+    std::vector<lotus::v2::Hash> left;
     lotus::v2::SmtDiff(
-        link_root, state.utxo_root,
-        [&](const lotus::v2::Hash &digest) { link_only.push_back(digest); },
-        [&](const std::shared_ptr<const lotus::v2::SmtNode> &node) {
-            records.push_back(lotus::v2::SmtEncodeNode(*node));
-            created.push_back(node);
-        });
-    std::vector<lotus::v2::UtxoTreeNodeRecord> v_only;
-    v_only.reserve(created.size());
-    for (size_t i = 0; i < created.size(); ++i) {
-        v_only.push_back({created[i]->digest, records[i]});
+        m_flushed ? m_flushed->second.utxo_root : nullptr, state.utxo_root,
+        [&](const lotus::v2::Hash &digest) { left.push_back(digest); },
+        [&](const NodePtr &node) { entered.push_back(node); });
+    // Key order, so the store is written from one end to the other.
+    std::sort(entered.begin(), entered.end(),
+              [](const NodePtr &a, const NodePtr &b) {
+                  return a->digest < b->digest;
+              });
+    std::sort(left.begin(), left.end());
+
+    BlockStateFlushResult result;
+    {
+        lotus::v2::UtxoTreeStore::Flush flush(m_store);
+        size_t put = 0;
+        size_t del = 0;
+        while (put < entered.size() || del < left.size()) {
+            if (del == left.size() ||
+                (put < entered.size() && entered[put]->digest < left[del])) {
+                flush.PutNode(entered[put]->digest,
+                              lotus::v2::SmtEncodeNode(*entered[put]));
+                ++put;
+            } else {
+                flush.DeleteNode(left[del]);
+                ++del;
+            }
+        }
+        for (const auto &[hash, recorded] : states) {
+            flush.PutBlockState(StoreKey(hash), recorded.height,
+                                EncodeState(recorded));
+        }
+        flush.PutBlockState(StoreKey(block), state.height, EncodeState(state));
+        if (prune_below_height != 0) {
+            flush.PruneBlockStates(prune_below_height);
+        }
+        flush.Commit(StoreKey(block));
+        result.nodes_written = flush.NodesPut();
+        result.nodes_deleted = flush.NodesDeleted();
+        result.bytes_written = flush.BytesPut();
+        result.states_written = states.size() + 1;
     }
-    if (!m_store.CommitVersion(StoreKey(block), height, link_key,
-                               EncodeState(state), v_only, link_only)) {
-        return false;
-    }
+
     // The next block reads these nodes first; spare it the store.
-    for (size_t i = 0; i < created.size(); ++i) {
-        lotus::v2::SmtCacheNode(created[i], records[i].size());
+    for (const NodePtr &node : entered) {
+        lotus::v2::SmtCacheNode(node);
     }
-    return true;
-}
-
-void BlockStateStore::Sync() {
-    m_store.Sync();
-}
-
-void BlockStateStore::Prune(uint64_t below_height) {
-    m_store.Prune(below_height);
-    // What is left below the height and attached to nothing is a state that
-    // was stored whole and whose neighbours, if it ever had any, are gone.
-    // No stored difference names its nodes, so walk its tree.
-    for (const lotus::v2::UtxoTreeVersionInfo &version : m_store.ListVersions()) {
-        if (version.height >= below_height) {
-            break;
-        }
-        if (version.degree != 0) {
-            continue;
-        }
-        const std::optional<lotus::v2::UtxoTreeVersion> stored =
-            m_store.ReadVersion(version.block);
-        if (!stored) {
-            continue;
-        }
-        BlockHash block;
-        std::memcpy(block.begin(), version.block.data(), 32);
-        const std::shared_ptr<const lotus::v2::SmtNode> root =
-            DecodeState(block, stored->state).utxo_root;
-        m_store.DropUnlinkedVersion(
-            version.block,
-            [&](const lotus::v2::UtxoTreeStore::ReleaseNode &release) {
-                lotus::v2::SmtForEachDigest(root, release);
-            });
+    StoredBlockState flushed = state;
+    if (flushed.utxo_root) {
+        flushed.utxo_root = lotus::v2::SmtUnloaded(*flushed.utxo_root);
     }
+    m_flushed.emplace(block, std::move(flushed));
+    return result;
 }

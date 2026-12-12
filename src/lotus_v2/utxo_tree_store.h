@@ -20,85 +20,48 @@
 
 struct MDBX_env;
 struct MDBX_txn;
+struct MDBX_cursor;
 
 namespace lotus::v2 {
 
-// Persistent, content-addressed, reference-counted store for the nodes of the
-// UTXO commitment tree, one MDBX environment in its own directory.
+// Persistent, content-addressed store for the nodes of ONE UTXO commitment
+// tree, one MDBX environment in its own directory.
 //
 // The store knows nothing about the tree. A node is an opaque record keyed by
 // its 32-byte hash; checking that a record hashes to its key is the caller's
-// job. What the store does own is which nodes are still needed.
+// job. The store holds exactly the nodes of the tree as of the last flush,
+// and the hash of the block that tree belongs to. It also holds a small
+// opaque state record for recent blocks, keyed by block hash.
 //
-// Versions. A version is the tree of one block, keyed by block hash. A
-// version is committed either unlinked or attached to one retained version
-// (its link), as a diff against it:
-//   v_only    = nodes in the new version's tree and not in the link's,
-//   link_only = nodes in the link's tree and not in the new version's.
-// The link is usually the parent block's version; a reverse "peel" import
-// attaches a block to its child instead. The store does not care which.
-// Retained versions therefore form a forest whose edges are these diffs.
-// degree(V) = number of edges at V = (1 if V has a link) + (number of
-// versions whose link is V).
+// Flush. Everything changes in a flush, and only there: one MDBX write
+// transaction that puts the nodes that entered the tree since the last flush,
+// deletes the nodes that left it, writes block state records and names the
+// block the tree now belongs to. The transaction is durable when Commit
+// returns; when the process dies before that, the store is exactly as the
+// previous flush left it. Node keys must be given in ascending order, so the
+// B-tree is walked once from left to right.
 //
-// Reference counts. For a node N, look at the retained versions whose tree
-// contains N. refs(N) is the number of connected groups they form in the
-// forest. Every operation keeps that true:
-//   - Commit V attached to U: a node in v_only is in V and not in its only
-//     neighbour, so V starts a new group for it: refs += 1 (the record is
-//     inserted when the node is not stored yet). A node in both trees joins
-//     U's group: nothing changes. An unlinked V starts a group for every one
-//     of its nodes.
-//   - Drop V with exactly one edge, to neighbour X: the nodes in V and not in
-//     X lose a group (refs -= 1, node deleted at zero); nodes in both keep
-//     their group through X. The diff recorded on the edge names exactly
-//     those nodes: v_only when the edge is V's own link, link_only when the
-//     edge is X's link to V.
-// A node is stored exactly when some retained version contains it.
-//
-// A version with two or more edges cannot be dropped (removing it would split
-// groups without the store knowing which nodes are on which side). A version
-// with no edge is a group of its own for every node of its tree, but no diff
-// names those nodes and the store cannot walk an opaque tree: it is dropped
-// with DropUnlinkedVersion, where the caller names them. A version only ends
-// up with no edge when it was committed unlinked or when all its neighbours
-// were dropped. The last remaining version is never dropped.
+// Readers of an older tree. A flush deletes nodes that trees handed out
+// before it may still name. The store therefore keeps the view of the nodes
+// as they were before the last flush that deleted any: ReadNode looks there
+// when the current tree has no such node. A tree therefore stays readable
+// for one more flush after the flush that replaced it; after the second, a
+// node only it named is gone and ReadNode returns nothing.
 //
 // Threading: any number of threads may read concurrently, also during a
-// write. Writers are serialised by an internal mutex. Each commit, drop or
-// prune is one MDBX write transaction: it happens entirely or not at all.
-// Commits are not durable until Sync() (or MDBX's own sync thresholds).
+// flush. One flush at a time.
 
 // Any storage failure: an MDBX error, or a store whose contents break the
-// layout or the invariants above. Also thrown for a commit the store cannot
-// honour (link not retained, zero block hash). "Not found" is never an
-// exception; it is an empty optional or a false return.
+// layout above. "Not found" is never an exception; it is an empty optional.
 class UtxoTreeStoreError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
 
-struct UtxoTreeVersion {
+struct UtxoTreeBlockState {
     uint64_t height{0};
-    // Empty when the version was committed unlinked, or when the version it
-    // was attached to has since been dropped.
-    std::optional<Hash> link;
-    uint32_t degree{0};
-    // Opaque to the store. The caller keeps the root summary and the rest of
-    // the block state here.
+    // Opaque to the store.
     std::vector<uint8_t> state;
-};
-
-struct UtxoTreeVersionInfo {
-    Hash block{};
-    uint64_t height{0};
-    std::optional<Hash> link;
-    uint32_t degree{0};
-};
-
-struct UtxoTreeNodeRecord {
-    Hash hash{};
-    std::span<const uint8_t> record;
 };
 
 class UtxoTreeStore {
@@ -112,65 +75,67 @@ public:
     UtxoTreeStore(const UtxoTreeStore &) = delete;
     UtxoTreeStore &operator=(const UtxoTreeStore &) = delete;
 
-    // The record stored for `hash`, or empty when the node is not stored.
+    // The record stored for `hash`: from the tree as of the last flush, else
+    // from the tree as it was before the last flush that deleted nodes.
+    // Empty when neither holds the node.
     std::optional<std::vector<uint8_t>> ReadNode(const Hash &hash) const;
 
-    std::optional<UtxoTreeVersion> ReadVersion(const Hash &block) const;
-    bool HasVersion(const Hash &block) const;
+    // The block whose tree the store holds; empty for a new store.
+    std::optional<Hash> FlushedBlock() const;
 
-    // Records the version of `block`. Returns false and changes nothing when
-    // the block already has a version (whatever the other arguments are), so
-    // replaying a commit is harmless.
-    //
-    // With a link: the link must be a retained version, `v_only` and
-    // `link_only` must be the exact diff described above, and `v_only` must
-    // carry the record of each of its nodes. Without a link: `v_only` must be
-    // every node of the tree and `link_only` must be empty.
-    //
-    // When a node of `v_only` is already stored, the stored record is kept
-    // and only its reference count changes.
-    bool CommitVersion(const Hash &block, uint64_t height,
-                       const std::optional<Hash> &link,
-                       std::span<const uint8_t> state,
-                       std::span<const UtxoTreeNodeRecord> v_only,
-                       std::span<const Hash> link_only);
+    std::optional<UtxoTreeBlockState> ReadBlockState(const Hash &block) const;
 
-    // Drops the version of `block` and releases the nodes only it kept.
-    // Returns false and changes nothing unless the version exists and has
-    // exactly one edge (see above).
-    bool DropVersion(const Hash &block);
+    // One flush. Nothing is stored unless Commit returns.
+    class Flush {
+    public:
+        explicit Flush(UtxoTreeStore &store);
+        ~Flush();
+        Flush(const Flush &) = delete;
+        Flush &operator=(const Flush &) = delete;
 
-    // Drops a version that has no edge, releasing every node of its tree.
-    // `walk` is called once, inside the write transaction, with a function
-    // it must call exactly once for each node of the version's tree. It may
-    // read from the store meanwhile. Returns false and changes nothing
-    // unless the version exists, has no edge and is not the only version.
-    using ReleaseNode = std::function<void(const Hash &hash)>;
-    bool DropUnlinkedVersion(
-        const Hash &block,
-        const std::function<void(const ReleaseNode &release)> &walk);
+        // A node that entered the tree, or one that left it. Across both
+        // calls the hashes must be strictly ascending; anything else throws.
+        // Deleting a node that is not stored throws: the caller's idea of
+        // the stored tree and the store disagree.
+        void PutNode(const Hash &hash, std::span<const uint8_t> record);
+        void DeleteNode(const Hash &hash);
 
-    // Drops every version below `below_height` that can be dropped, in one
-    // transaction. Versions are visited in ascending (height, block hash)
-    // order and dropped when they have exactly one edge at that moment; the
-    // pass is repeated until one drops nothing. Returns the number dropped.
-    size_t Prune(uint64_t below_height);
+        void PutBlockState(const Hash &block, uint64_t height,
+                           std::span<const uint8_t> state);
+        // Deletes the state records of blocks below `below_height`.
+        void PruneBlockStates(uint64_t below_height);
 
-    // Forces everything committed so far to disk. Throws when the sync fails.
-    void Sync();
+        // Names `block` as the block the stored tree belongs to and makes
+        // the whole flush durable. `block` must have a state record.
+        void Commit(const Hash &block);
 
-    // All retained versions in ascending (height, block hash) order.
-    std::vector<UtxoTreeVersionInfo> ListVersions() const;
+        uint64_t NodesPut() const { return m_puts; }
+        uint64_t NodesDeleted() const { return m_deletes; }
+        // Key and record bytes handed to PutNode.
+        uint64_t BytesPut() const { return m_bytes; }
+
+    private:
+        void NextNodeKey(const Hash &hash);
+
+        UtxoTreeStore &m_store;
+        std::unique_lock<std::mutex> m_lock;
+        MDBX_txn *m_txn{nullptr};
+        MDBX_cursor *m_nodes{nullptr};
+        std::optional<Hash> m_last_key;
+        uint64_t m_puts{0};
+        uint64_t m_deletes{0};
+        uint64_t m_bytes{0};
+    };
 
     uint64_t NodeCount() const;
-    uint64_t VersionCount() const;
+    uint64_t BlockStateCount() const;
 
     // Calls `fn` for every stored node in hash order. The record is only
     // valid during the call. For tests and consistency checks: it reads the
     // whole store.
-    void ForEachNode(
-        const std::function<void(const Hash &hash, uint32_t refs,
-                                 std::span<const uint8_t> record)> &fn) const;
+    void ForEachNode(const std::function<void(const Hash &hash,
+                                              std::span<const uint8_t> record)>
+                         &fn) const;
 
 private:
     class ReadTxn;
@@ -179,23 +144,24 @@ private:
     void Close() noexcept;
     MDBX_txn *AcquireReadTxn() const;
     void ReleaseReadTxn(MDBX_txn *txn) const noexcept;
-    bool DropInTxn(MDBX_txn *txn, const Hash &block);
 
     MDBX_env *m_env{nullptr};
     // Table handles, fixed after Open.
     uint32_t m_nodes{0};
-    uint32_t m_versions{0};
-    uint32_t m_heights{0};
-    uint32_t m_edges{0};
-    uint32_t m_links{0};
+    uint32_t m_block_states{0};
     uint32_t m_meta{0};
 
-    // One write transaction at a time.
-    std::mutex m_write_mutex;
+    // One flush at a time.
+    std::mutex m_flush_mutex;
 
     // Idle read transactions: reset when released, renewed when reused.
     mutable std::mutex m_read_txn_mutex;
     mutable std::vector<MDBX_txn *> m_read_txn_pool;
+
+    // A read transaction that still sees the nodes as they were before the
+    // last flush that deleted any; nullptr until such a flush.
+    mutable std::mutex m_previous_view_mutex;
+    MDBX_txn *m_previous_view{nullptr};
 };
 
 } // namespace lotus::v2

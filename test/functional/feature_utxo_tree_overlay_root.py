@@ -7,14 +7,17 @@
 A node keeps the UTXO tree its mempool would produce on top of the tip. When
 a block arrives that holds exactly the mempool's transactions, the node takes
 the block's state root from that tree instead of applying the block's
-transactions to the tip's tree again. The test checks, on a node whose trees
-live in the store, that
+transactions to the tip's tree again. The test checks, on a node whose tree
+is flushed to its store now and then, that
 
 - such a block takes the short way, and a block the mempool does not match
   takes the long way; both end with the state root the miner, another node,
   put in the header;
-- the short way is still taken after the tip's state was dropped from memory
-  and read back from the store, and after a restart;
+- the short way is still taken right after a flush, when the tip's tree is
+  the stored one and the mempool's tree was built on the copy that was in
+  memory before, flush after flush, and after a restart;
+- what older blocks commit to besides their tree is still answered after
+  the flush let go of their trees;
 - blocks the node then mines itself are accepted by the other node.
 """
 
@@ -26,8 +29,7 @@ from test_framework.wallet import MiniWallet
 
 FROM_MEMPOOL = "State root from the mempool overlay"
 FROM_BLOCK = "State root from the block's transactions"
-# More than the number of block states a node keeps in memory.
-STATES_TO_READ = 80
+OLDER_BLOCKS = 80
 
 
 class UtxoTreeOverlayRootTest(BitcoinTestFramework):
@@ -93,15 +95,25 @@ class UtxoTreeOverlayRootTest(BitcoinTestFramework):
         self.sync_blocks()
         assert_equal(self.how(block_hash), [FROM_BLOCK])
 
-        self.log.info("After the tip's state was read back from the store")
-        self.send()
-        self.sync_mempools()
-        tip = self.node.getblockcount()
-        for height in range(tip - STATES_TO_READ, tip):
-            self.node.getblockmonetarystate(self.node.getblockhash(height))
-        self.offset = os.path.getsize(self.node.debug_log_path)
-        block_hash = self.generate(self.miner, 1)[0]
-        assert_equal(self.how(block_hash), [FROM_MEMPOOL])
+        self.log.info("Right after a flush of the tree, again and again")
+        for _ in range(4):
+            self.send()
+            self.sync_mempools()
+            # Flushes the chain state: the tip's tree is now the stored one.
+            self.node.gettxoutsetinfo()
+            tip = self.node.getblockcount()
+            for height in range(tip - OLDER_BLOCKS, tip):
+                block = self.node.getblockhash(height)
+                assert_equal(
+                    self.node.getblockmonetarystate(block),
+                    self.miner.getblockmonetarystate(block),
+                )
+            self.offset = os.path.getsize(self.node.debug_log_path)
+            block_hash = self.generate(self.miner, 1)[0]
+            assert_equal(self.miner.getblock(block_hash)["nTx"], 5)
+            assert_equal(self.how(block_hash), [FROM_MEMPOOL])
+            # And the block after it, with no flush between.
+            assert_equal(self.mine_matching_block(), [FROM_MEMPOOL])
 
         self.log.info("After a restart")
         self.restart_node(0)

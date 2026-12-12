@@ -12,6 +12,7 @@
 #include <cstring>
 #include <list>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 
@@ -59,16 +60,12 @@ uint64_t GetLE(const uint8_t *in, unsigned bytes) {
     return value;
 }
 
-// What a loaded node takes in memory: itself, and either its coin with the
-// buffers the coin owns (about the size of its record) or its two unloaded
-// children.
-size_t NodeCharge(const SmtNode &node, size_t record_bytes) {
-    const size_t one = sizeof(SmtNode) + SHARED_OVERHEAD;
-    if (node.IsLeaf()) {
-        return ENTRY_OVERHEAD + one + sizeof(Coin) + SHARED_OVERHEAD +
-               record_bytes;
-    }
-    return ENTRY_OVERHEAD + 3 * one;
+// What the cache holds for a loaded node: its entry, the node, and for an
+// interior node its two unloaded children.
+size_t NodeCharge(const SmtNode &node) {
+    const size_t stubs =
+        node.IsLeaf() ? 0 : 2 * (sizeof(SmtNode) + SHARED_OVERHEAD);
+    return ENTRY_OVERHEAD + SmtNodeMemory(node) + stubs;
 }
 
 struct DigestHasher {
@@ -177,7 +174,10 @@ NodeCache &Cache() {
     return *cache;
 }
 
-std::atomic<const UtxoTreeStore *> g_store{nullptr};
+// The attached stores. Readers hold the lock shared while they read from
+// a store, so a store is not closed under them.
+std::shared_mutex g_stores_mutex;
+std::vector<const UtxoTreeStore *> g_stores;
 
 // A child as its parent's record names it must be the node its own record
 // gives. The digest covers the coin of a leaf and the prefix and child
@@ -199,26 +199,62 @@ SmtNodePtr Loaded(const SmtNodePtr &node) {
 } // namespace
 
 void SmtAttachStore(const UtxoTreeStore *store) {
-    g_store.store(store, std::memory_order_release);
+    {
+        std::unique_lock<std::shared_mutex> lock(g_stores_mutex);
+        g_stores.push_back(store);
+    }
     Cache().Clear();
+}
+
+void SmtDetachStore(const UtxoTreeStore *store) {
+    {
+        std::unique_lock<std::shared_mutex> lock(g_stores_mutex);
+        std::erase(g_stores, store);
+    }
+    Cache().Clear();
+}
+
+size_t SmtNodeMemory(const SmtNode &node) {
+    size_t bytes = sizeof(SmtNode) + SHARED_OVERHEAD;
+    if (node.coin) {
+        const Output &output = node.coin->output;
+        bytes += sizeof(Coin) + SHARED_OVERHEAD +
+                 output.branches.capacity() * sizeof(Hash32) +
+                 output.paths.capacity() * sizeof(std::vector<uint8_t>);
+        for (const std::vector<uint8_t> &path : output.paths) {
+            bytes += path.capacity();
+        }
+        if (output.legacy_script) {
+            bytes += output.legacy_script->capacity();
+        }
+    }
+    return bytes;
 }
 
 SmtNodePtr SmtLoadUnloaded(const SmtNode &node) {
     SmtNodePtr loaded = Cache().Find(node.digest);
     if (!loaded) {
-        const UtxoTreeStore *store = g_store.load(std::memory_order_acquire);
-        if (!store) {
-            throw UtxoTreeStoreError("utxo tree node " + HexStr(node.digest) +
-                                     " is not loaded and no store is open");
+        std::optional<std::vector<uint8_t>> record;
+        {
+            std::shared_lock<std::shared_mutex> lock(g_stores_mutex);
+            if (g_stores.empty()) {
+                throw UtxoTreeStoreError("utxo tree node " +
+                                         HexStr(node.digest) +
+                                         " is not loaded and no store is open");
+            }
+            for (const UtxoTreeStore *store : g_stores) {
+                record = store->ReadNode(node.digest);
+                if (record) {
+                    break;
+                }
+            }
         }
-        const std::optional<std::vector<uint8_t>> record =
-            store->ReadNode(node.digest);
         if (!record) {
             throw UtxoTreeStoreError("utxo tree store is corrupt: node " +
                                      HexStr(node.digest) + " is missing");
         }
         SmtNodePtr decoded = SmtDecodeNode(node.digest, *record);
-        const size_t charge = NodeCharge(*decoded, record->size());
+        const size_t charge = NodeCharge(*decoded);
         loaded = Cache().Insert(std::move(decoded), charge);
     }
     if (!SameSummary(node, *loaded)) {
@@ -334,8 +370,8 @@ SmtNodePtr SmtDecodeNode(const Hash &digest, std::span<const uint8_t> record) {
     return node;
 }
 
-void SmtCacheNode(const SmtNodePtr &node, size_t record_bytes) {
-    const size_t charge = NodeCharge(*node, record_bytes);
+void SmtCacheNode(const SmtNodePtr &node) {
+    const size_t charge = NodeCharge(*node);
     if (node->IsLeaf()) {
         Cache().Insert(node, charge);
         return;
@@ -408,6 +444,65 @@ void SmtDiff(const SmtNodePtr &a, const SmtNodePtr &b,
     SmtForEachNode(loaded_b->child[1 - bit], only_b);
 }
 
+namespace {
+// `node` with these children, which are the same subtrees as its own.
+SmtNodePtr WithChildren(const SmtNodePtr &node, SmtNodePtr left,
+                        SmtNodePtr right) {
+    if (left == node->child[0] && right == node->child[1]) {
+        return node;
+    }
+    auto copy = std::make_shared<SmtNode>(*node);
+    copy->child = {std::move(left), std::move(right)};
+    return copy;
+}
+} // namespace
+
+SmtNodePtr SmtGraft(const SmtNodePtr &a, const SmtNodePtr &b,
+                    const std::function<void(const SmtNodePtr &)> &only_b) {
+    // The cases are those of SmtDiff.
+    if (!b) {
+        return nullptr;
+    }
+    if (!a) {
+        SmtForEachNode(b, only_b);
+        return b;
+    }
+    if (a->digest == b->digest) {
+        return a;
+    }
+    const unsigned split = FirstDifferentBit(a->key, b->key);
+    const unsigned shallower = std::min(a->depth, b->depth);
+    if (split < shallower) {
+        SmtForEachNode(b, only_b);
+        return b;
+    }
+    if (a->depth < b->depth) {
+        SmtNodePtr hold;
+        const SmtNode *loaded_a = SmtLoad(a, hold);
+        return SmtGraft(loaded_a->child[SmtKeyBit(b->key, a->depth)], b,
+                        only_b);
+    }
+    const SmtNodePtr loaded_b = Loaded(b);
+    only_b(loaded_b);
+    if (loaded_b->IsLeaf()) {
+        return loaded_b;
+    }
+    if (a->depth == b->depth) {
+        SmtNodePtr hold;
+        const SmtNode *loaded_a = SmtLoad(a, hold);
+        return WithChildren(
+            loaded_b,
+            SmtGraft(loaded_a->child[0], loaded_b->child[0], only_b),
+            SmtGraft(loaded_a->child[1], loaded_b->child[1], only_b));
+    }
+    const unsigned bit = SmtKeyBit(a->key, b->depth);
+    std::array<SmtNodePtr, 2> children = loaded_b->child;
+    children[bit] = SmtGraft(a, loaded_b->child[bit], only_b);
+    SmtForEachNode(loaded_b->child[1 - bit], only_b);
+    return WithChildren(loaded_b, std::move(children[0]),
+                        std::move(children[1]));
+}
+
 void SmtForEachDigest(const SmtNodePtr &root,
                       const std::function<void(const Hash &)> &fn) {
     if (!root) {
@@ -435,6 +530,24 @@ void SmtForEachNode(const SmtNodePtr &root,
     }
     SmtForEachNode(loaded->child[0], fn);
     SmtForEachNode(loaded->child[1], fn);
+}
+
+SmtNodePtr SmtResident(const SmtNodePtr &root) {
+    if (!root) {
+        return nullptr;
+    }
+    const SmtNodePtr loaded = Loaded(root);
+    if (loaded->IsLeaf()) {
+        return loaded;
+    }
+    SmtNodePtr left = SmtResident(loaded->child[0]);
+    SmtNodePtr right = SmtResident(loaded->child[1]);
+    if (left == loaded->child[0] && right == loaded->child[1]) {
+        return loaded;
+    }
+    auto resident = std::make_shared<SmtNode>(*loaded);
+    resident->child = {std::move(left), std::move(right)};
+    return resident;
 }
 
 SmtNodeCacheStats GetSmtNodeCacheStats() {

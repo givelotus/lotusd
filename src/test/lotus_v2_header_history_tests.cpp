@@ -534,7 +534,7 @@ BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
          std::to_string(std::chrono::steady_clock::now()
                             .time_since_epoch()
                             .count()));
-    SetV2StatePersistDir(dir.string());
+    OpenBlockStateStore(dir.string());
     lotus::v2::HeaderHistoryFrontier frontier{};
     frontier = lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), frontier,
                                                  lotus::v2::Hash256{7});
@@ -542,21 +542,27 @@ BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
     monetary.prev_work = lotus::v2::Hash{2};
     const BlockHash hash{uint256::ONE};
     ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier);
-    SyncBlockStatesToDisk();
+    FlushBlockStates(dir.string(), hash, 1, 0);
 
-    // Closing the store empties the cache, so this reads the stored state.
-    SetV2StatePersistDir("");
-    SetV2StatePersistDir(dir.string());
+    // What a restart finds: the stored state alone.
+    CloseBlockStateStore(dir.string());
+    ForgetBlockStatesForTest();
+    OpenBlockStateStore(dir.string());
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState loaded{};
     BOOST_REQUIRE(GetV2BlockStateSnapshot(hash, root, loaded));
     BOOST_CHECK(loaded.history_root ==
                 lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), frontier));
+    lotus::v2::HeaderHistoryFrontier loaded_frontier{};
+    BOOST_REQUIRE(GetRecordedBlockState(hash, loaded, loaded_frontier));
+    BOOST_CHECK(lotus::v2::EncodeHeaderHistoryFrontier(loaded_frontier) ==
+                lotus::v2::EncodeHeaderHistoryFrontier(frontier));
 
     // A stored state that lost its frontier, or gained a byte, is damage:
     // reported as a storage failure, never read as "no state" or as a state
     // with an empty history.
-    SetV2StatePersistDir("");
+    CloseBlockStateStore(dir.string());
+    ForgetBlockStatesForTest();
     const size_t frontier_size =
         4 + lotus::v2::EncodeHeaderHistoryFrontier(frontier).size();
     uint256 two, three;
@@ -564,28 +570,42 @@ BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
     three.begin()[0] = 3;
     const BlockHash truncated{two};
     const BlockHash extended{three};
+    lotus::v2::Hash key{};
+    std::copy(hash.begin(), hash.end(), key.begin());
     {
         lotus::v2::UtxoTreeStore store(dir, GetActiveV2ChainId());
-        lotus::v2::Hash key{};
-        std::copy(hash.begin(), hash.end(), key.begin());
-        const auto good = store.ReadVersion(key);
+        const auto good = store.ReadBlockState(key);
         BOOST_REQUIRE(good);
+        lotus::v2::UtxoTreeStore::Flush flush(store);
+        lotus::v2::Hash other{};
         std::vector<uint8_t> shorter(good->state.begin(),
                                      good->state.end() - frontier_size);
-        std::copy(truncated.begin(), truncated.end(), key.begin());
-        BOOST_REQUIRE(store.CommitVersion(key, 1, std::nullopt, shorter, {}, {}));
+        std::copy(truncated.begin(), truncated.end(), other.begin());
+        flush.PutBlockState(other, 1, shorter);
         std::vector<uint8_t> longer = good->state;
         longer.push_back(0);
-        std::copy(extended.begin(), extended.end(), key.begin());
-        BOOST_REQUIRE(store.CommitVersion(key, 1, std::nullopt, longer, {}, {}));
+        std::copy(extended.begin(), extended.end(), other.begin());
+        flush.PutBlockState(other, 1, longer);
+        flush.Commit(key);
     }
-    SetV2StatePersistDir(dir.string());
-    BOOST_CHECK_THROW(GetV2BlockStateSnapshot(truncated, root, loaded),
+    OpenBlockStateStore(dir.string());
+    BOOST_CHECK_THROW(GetRecordedBlockState(truncated, loaded, loaded_frontier),
                       V2StateCacheError);
-    BOOST_CHECK_THROW(GetV2BlockStateSnapshot(extended, root, loaded),
+    BOOST_CHECK_THROW(GetRecordedBlockState(extended, loaded, loaded_frontier),
                       V2StateCacheError);
     BOOST_CHECK(GetV2BlockStateSnapshot(hash, root, loaded));
-    SetV2StatePersistDir("");
+    CloseBlockStateStore(dir.string());
+    // A store whose own block has a damaged state does not open.
+    {
+        lotus::v2::UtxoTreeStore store(dir, GetActiveV2ChainId());
+        lotus::v2::UtxoTreeStore::Flush flush(store);
+        lotus::v2::Hash other{};
+        std::copy(truncated.begin(), truncated.end(), other.begin());
+        flush.Commit(other);
+    }
+    BOOST_CHECK_THROW(OpenBlockStateStore(dir.string()), V2StateCacheError);
+    BOOST_CHECK(!GetBlockStateStoreInfo(dir.string()).open);
+    ForgetBlockStatesForTest();
     std::filesystem::remove_all(dir);
 }
 
@@ -641,26 +661,20 @@ BOOST_AUTO_TEST_CASE(missing_parent_frontier_fails_instead_of_a_wrong_root) {
                                         block.nHeight, 0, false)
                     .IsNull());
 
-    // Losing the parent's state is a local fault. It must not look like a
-    // consensus failure of a block that may be perfectly valid.
-    const auto empty_dir = std::filesystem::temp_directory_path() /
-        ("lotus-history-lost-state-" +
-         std::to_string(std::chrono::steady_clock::now()
-                            .time_since_epoch()
-                            .count()));
-    SetV2StatePersistDir(empty_dir.string());
+    // A parent's state that is no longer in memory is derived again from
+    // the blocks: a block that may be perfectly valid is not refused for it.
+    ForgetBlockStatesForTest();
     LOCK(cs_main);
     CBlockIndex *tip = cs.m_chain.Tip();
     BlockValidationState state;
-    TestBlockValidity(state, m_node.chainman->GetParams(), cs, block, tip,
-                      GetAdjustedTime,
-                      BlockValidationOptions(m_node.chainman->GetConfig())
-                          .withCheckPoW(false)
-                          .withCheckMerkleRoot(false));
-    BOOST_CHECK_MESSAGE(state.IsError(), state.ToString());
-    SetV2StatePersistDir("");
-    std::error_code ec;
-    std::filesystem::remove_all(empty_dir, ec);
+    BOOST_CHECK_MESSAGE(
+        TestBlockValidity(state, m_node.chainman->GetParams(), cs, block, tip,
+                          GetAdjustedTime,
+                          BlockValidationOptions(m_node.chainman->GetConfig())
+                              .withCheckPoW(false)
+                              .withCheckMerkleRoot(false)),
+        state.ToString());
+    BOOST_CHECK(cs.NativeBlockStateMatchesHeader(tip));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

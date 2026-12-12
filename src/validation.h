@@ -1153,6 +1153,12 @@ enum class FlushStateMode { NONE, IF_NEEDED, PERIODIC, ALWAYS };
  */
 class CoinsViews {
 public:
+    //! Directory of the store that holds the UTXO tree of this chain state,
+    //! inside the coins database directory, so that the two are moved and
+    //! removed together. Empty for an in-memory chain state, which keeps
+    //! its trees in memory. The store is open as long as these views exist.
+    const std::string m_tree_store_dir;
+
     //! The lowest level of the CoinsViews cache hierarchy sits in a leveldb
     //! database on disk. All unspent coins reside in this store.
     CCoinsViewDB m_dbview GUARDED_BY(cs_main);
@@ -1179,6 +1185,7 @@ public:
     //!
     //! All arguments forwarded onto CCoinsViewDB.
     CoinsViews(DBParams db_params, CoinsViewOptions options);
+    ~CoinsViews();
 
     //! Initialize the CCoinsViewCache member.
     void InitCache() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
@@ -1626,21 +1633,55 @@ public:
     bool LoadChainTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
-     * Whether the recorded UTXO tree and monetary state of a block give the
-     * state root in the block's header.
+     * Whether the UTXO tree and monetary state this node holds in memory
+     * for a block give the state root in the block's header. False when it
+     * holds none.
      */
     bool NativeBlockStateMatchesHeader(const CBlockIndex *index) const;
 
     /**
-     * Makes sure, after LoadChainTip, that the recorded state of the tip is
-     * the one its header commits to. When the store of block states does
-     * not hold it, the states from the nearest block that has one are
-     * derived again from the blocks on disk. Returns false, with a message
-     * for the operator, when that is not possible; the node must not run
-     * then.
+     * Makes sure the state of `target` is in memory. When it is not, it is
+     * derived from the nearest block whose state is (or from the block the
+     * UTXO tree store was flushed at): back along that block's branch to
+     * the fork with `target` by undoing blocks with their undo data, then
+     * forward to `target` by applying blocks with the ordinary state
+     * transition. Every state on the way is checked against its block's
+     * header. Returns false, with a message naming the block that stopped
+     * it, when a block or undo record needed is not on disk, when a block's
+     * recorded monetary state is no longer kept, or when a derived state
+     * does not match its header. Throws V2StateCacheError when the store
+     * fails.
+     */
+    bool EnsureBlockState(const CBlockIndex *target, std::string &error)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * Brings the UTXO tree to the tip after LoadChainTip: the store holds
+     * the tree of the block it was last flushed at, and the coins database
+     * may be ahead of it, or on another branch after an interrupted
+     * reorganisation. Returns false, with a message for the operator, when
+     * that is not possible; the node must not run then.
      */
     bool LoadNativeBlockStates(std::string &error)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    //! Derives the state of a block from its parent's, which is in memory,
+    //! by the ordinary state transition, and checks it against the header.
+    bool DeriveBlockStateFromParent(const CBlockIndex *index,
+                                    std::string &error)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    //! Derives the state of a block's parent from the block's own, which is
+    //! in memory, with the block's undo data, and checks it against the
+    //! parent's header.
+    bool DeriveParentBlockState(const CBlockIndex *child, std::string &error)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * Writes the UTXO tree of the coins database's best block to the tree
+     * store, after the coins database itself was written. Throws
+     * V2StateCacheError when the store fails.
+     */
+    void FlushBlockStateTree() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     //! Dictates whether we need to flush the cache to disk or not.
     //!
