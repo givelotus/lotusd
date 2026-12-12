@@ -483,8 +483,8 @@ bool DecodeGetUtxoRootsRequest(const std::vector<uint8_t> &bytes,
 
 std::vector<uint8_t> EncodeUtxoRootsMessage(const UtxoRootsMessage &msg) {
     std::vector<uint8_t> out;
-    out.reserve(32 + 8 + msg.monetary_state.size() +
-                kFastSyncShardCount * 33 + 32);
+    out.reserve(32 + 8 + MONETARY_RECORD_BYTES + kFastSyncShardCount * 33 +
+                32);
     out.insert(out.end(), msg.pivot_block_id.begin(), msg.pivot_block_id.end());
     WriteLE64(out, msg.height);
     out.insert(out.end(), msg.monetary_state.begin(), msg.monetary_state.end());
@@ -500,15 +500,13 @@ std::vector<uint8_t> EncodeUtxoRootsMessage(const UtxoRootsMessage &msg) {
 bool DecodeUtxoRootsMessage(const std::vector<uint8_t> &bytes,
                             UtxoRootsMessage &out,
                             std::string &error) {
-    // The monetary record is 56 or 100 bytes; every other field is fixed, so
-    // the total length names the layout.
+    // Every field has a fixed size.
+    constexpr size_t monetary_size = MONETARY_RECORD_BYTES;
     constexpr size_t kFixedSize = 32 + 8 + kFastSyncShardCount * 33 + 32;
-    if (bytes.size() < kFixedSize ||
-        !IsMonetaryRecordSize(bytes.size() - kFixedSize)) {
+    if (bytes.size() != kFixedSize + monetary_size) {
         error = "invalid utxoroots message size";
         return false;
     }
-    const size_t monetary_size = bytes.size() - kFixedSize;
     UtxoRootsMessage parsed;
     std::copy_n(bytes.data(), 32, parsed.pivot_block_id.begin());
     parsed.height = ReadLE64(bytes.data() + 32);
@@ -987,9 +985,9 @@ bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
                             uint64_t max_prior_spent_coins,
                             BlockUndoMessage &out,
-                            std::string &error, size_t monetary_bytes) {
-    if (!IsMonetaryRecordSize(monetary_bytes) ||
-        bytes.size() < 32 + monetary_bytes + 1) {
+                            std::string &error) {
+    constexpr size_t monetary_bytes = MONETARY_RECORD_BYTES;
+    if (bytes.size() < 32 + monetary_bytes + 1) {
         error = "truncated blockundo message header";
         return false;
     }
