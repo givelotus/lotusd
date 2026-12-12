@@ -208,10 +208,7 @@ void PopulateMempoolScalarsLocked(ChainAndMempoolSnapshot &snap,
     snap.mempool_usage = mempool.DynamicMemoryUsage();
     snap.total_fee = mempool.GetTotalFee();
     snap.max_mempool = mempool.m_opts.max_size_bytes;
-    snap.min_relay_tx_fee = mempool.m_opts.min_relay_feerate;
-    const CFeeRate current_min_fee = mempool.GetMinFee();
-    snap.mempool_min_fee =
-        std::max(current_min_fee, mempool.m_opts.min_relay_feerate);
+    snap.mempool_min_fee = mempool.GetMinFee();
     snap.rolling_minimum_fee_rate = mempool.GetRollingMinimumFeeRate();
     snap.last_rolling_fee_update = mempool.GetLastRollingFeeUpdate();
     snap.block_since_last_rolling_fee_bump =
@@ -818,26 +815,24 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
     }
 
     tmpl.block_reward = tmpl.total_fees + snap.next_subsidy;
-    if (V2IssuanceGovernsCoinbase()) {
-        // On the launch issuance rules half of the fees burn, after each
-        // transaction's token burn is taken out of them: the coinbase may
-        // claim the subsidy plus the other half and no more, as the block
-        // rule defines it (lotus::v2::CoinbaseEntitlement).
-        Amount token_burn = Amount::zero();
-        for (const CTransactionRef &tx : tmpl.non_coinbase_txs) {
-            token_burn += TokenOutputBurn(*tx, snap.next_dust_limit);
-        }
-        const Amount shared = tmpl.total_fees > token_burn
-                                  ? tmpl.total_fees - token_burn
-                                  : Amount::zero();
-        tmpl.block_reward =
-            lotus::v2::CoinbaseEntitlement(
-                uint64_t(snap.next_subsidy / SATOSHI),
-                tmpl.total_fees / SATOSHI,
-                (tmpl.total_fees - shared) / SATOSHI)
-                .convert_to<int64_t>() *
-            SATOSHI;
+    // Half of the fees burn, after each
+    // transaction's token burn is taken out of them: the coinbase may
+    // claim the subsidy plus the other half and no more, as the block
+    // rule defines it (lotus::v2::CoinbaseEntitlement).
+    Amount token_burn = Amount::zero();
+    for (const CTransactionRef &tx : tmpl.non_coinbase_txs) {
+        token_burn += TokenOutputBurn(*tx, snap.next_dust_limit);
     }
+    const Amount shared = tmpl.total_fees > token_burn
+                              ? tmpl.total_fees - token_burn
+                              : Amount::zero();
+    tmpl.block_reward =
+        lotus::v2::CoinbaseEntitlement(
+            uint64_t(snap.next_subsidy / SATOSHI),
+            tmpl.total_fees / SATOSHI,
+            (tmpl.total_fees - shared) / SATOSHI)
+            .convert_to<int64_t>() *
+        SATOSHI;
 
     if (tmpl.non_coinbase_txs.empty() &&
         (tmpl.has_tip_utxo_snapshot || tmpl.next_height <= 1)) {
@@ -1045,7 +1040,6 @@ void SnapshotPublisher::Publish(
         next->finalized_txs_size, next->finalized_txs_bytes,
         next->finalized_txs_sigchecks, next->mempool_usage,
         next->total_fee / SATOSHI, next->max_mempool,
-        next->min_relay_tx_fee.GetFeePerK() / SATOSHI,
         next->rolling_minimum_fee_rate, next->last_rolling_fee_update,
         next->block_since_last_rolling_fee_bump, next->unbroadcast_count};
     std::lock_guard<std::mutex> lock(m_publish_mutex);
