@@ -355,6 +355,39 @@ void AssumedSignatures() {
     bad.insert(bad.end(), {0xbb});
     CHECK(EvaluateVmSimulated(Draft({bad}), assume).invocations[0].error ==
           "CHECKSIG wire encoding");
+    // CHECKMULTISIG asks for one signature for each key its bitfield
+    // selects, in key order. The placeholders may be any 64 bytes, the
+    // abstain value (64 zero bytes) included.
+    const VmBytes key2 = Hex(
+        "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
+    const VmBytes key3 = Hex(
+        "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
+    for (uint8_t placeholder : {0x11, 0x00}) {
+        VmBytes multisig;
+        Push(multisig, VmBytes{0x05}); // keys 1 and 3
+        Push(multisig, VmBytes(64, placeholder));
+        Push(multisig, VmBytes(64, placeholder));
+        Push(multisig, key);
+        Push(multisig, key2);
+        Push(multisig, key3);
+        multisig.insert(multisig.end(), {0x4f, 0x50, 0xc4}); // 2 3 CHECKMULTISIG
+        const auto multisig_draft = Draft({multisig});
+        const auto unsigned_run = EvaluateVmSimulated(multisig_draft, {});
+        // Verified for real, placeholders fail: as a bad signature, or
+        // as an all-abstain false result on the final stack.
+        CHECK(unsigned_run.invocations[0].status == VmStatus::Invalid &&
+              unsigned_run.signing_requests.empty());
+        if (placeholder)
+            CHECK(unsigned_run.invocations[0].error ==
+                  "CHECKMULTISIG signature");
+        const auto asked = EvaluateVmSimulated(multisig_draft, assume);
+        CHECK(AllSucceeded(asked) && asked.signing_requests.size() == 2);
+        CHECK(!asked.signing_requests[0].data &&
+              asked.signing_requests[0].key == key &&
+              asked.signing_requests[1].key == key3 &&
+              asked.signing_requests[0].message ==
+                  asked.signing_requests[1].message);
+    }
 }
 } // namespace
 
