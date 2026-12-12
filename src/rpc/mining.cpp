@@ -2608,7 +2608,9 @@ static RPCHelpMan getpoolinfo() {
         "not paid, unpaid_weight the weight of those shares (a share's "
         "difficulty in units of 1/65536), as a decimal string, and "
         "payout_round how many of the "
-        "pool's blocks have paid. See doc/mining-pool.md.\n",
+        "pool's blocks have paid. block_held is whether a block the pool "
+        "found is waiting for the real time target to reach its hash. See "
+        "doc/mining-pool.md.\n",
         {},
         RPCResult{RPCResult::Type::ANY, "", "Pool info JSON object"},
         RPCExamples{HelpExampleCli("getpoolinfo", "") +
