@@ -37,10 +37,19 @@ class MessageLite;
  */
 namespace chronik::native {
 
-/** Consensus maximum transaction size in bytes (C++ MAX_TX_SIZE). */
-constexpr size_t MAX_TX_SIZE = 1'000'000;
-/** Maximum HTTP request body size for Chronik protobuf POSTs. */
-constexpr size_t MAX_REQUEST_BODY_SIZE = 2 * MAX_TX_SIZE;
+/**
+ * The largest transaction the node's peers relay: one peer message, the
+ * node's MAX_PROTOCOL_MESSAGE_LENGTH. Chronik is built without the node's
+ * headers, so the value is repeated here and the node's Chronik host asserts
+ * that the two are equal.
+ */
+constexpr size_t MAX_RELAY_TX_SIZE = 2 * 1024 * 1024;
+/**
+ * Maximum HTTP request body size for Chronik protobuf POSTs: a transaction
+ * of that size in its protobuf envelope, so that every transaction peers
+ * relay can also be broadcast here.
+ */
+constexpr size_t MAX_REQUEST_BODY_SIZE = MAX_RELAY_TX_SIZE + 64;
 /** 'Content-Type' header for protobuf requests/responses */
 constexpr std::string_view CONTENT_TYPE_PROTOBUF = "application/x-protobuf";
 /** 'Content-Type' header for Proto3 JSON requests/responses */
@@ -165,7 +174,7 @@ void CheckContentType(const HttpRequest &req, std::string_view expected);
 
 /**
  * Port of the protobuf.rs extractor: check Content-Type, then the body limit
- * ("413: Request body exceeds maximum size of 2000000 bytes"), then decode
+ * ("413: Request body exceeds maximum size of 2097216 bytes"), then decode
  * (errors "400: Bad protobuf: <prost DecodeError Display>").
  */
 void ParseProtobufRequest(const HttpRequest &req,
