@@ -79,16 +79,8 @@ std::string P2PWebSocketCompressionName(P2PWebSocketCompression c);
  * 64-bit message length allows. Bounds what this node sends. What a peer may
  * send is its own P2PReceiveBudget.
  */
-uint64_t GetP2PWebSocketMessageSizeLimit();
-/**
- * The most a p2p-v2 message may decode to, from its first decoded bytes (the
- * message id, or a zero id and the message name): the payload limit of that
- * message type, CMessageHeader::GetMaxPayloadSize, plus the id or name.
- * Until the bytes name a type, and for a type this node does not know, the
- * limit is MAX_PROTOCOL_MESSAGE_LENGTH. Decoders ask this before they make
- * room for a message, so only a block-sized type can expand to a block.
- */
-uint64_t GetP2PWebSocketMessageSizeLimit(Span<const uint8_t> v2_prefix);
+uint64_t GetP2PMessageFramingLimit();
+
 
 /**
  * Shared between a CNode and the WebSocket bridge feeding it. The bridge

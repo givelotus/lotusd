@@ -1627,10 +1627,6 @@ constexpr uint64_t MAX_COMPACT_SIZE_BYTES{1 + sizeof(uint64_t)};
 constexpr uint64_t CoinsBytes(uint64_t n) {
     return n * (MAX_COMPACT_SIZE_BYTES + lotus::v2::MAX_COIN_BYTES);
 }
-//! The same for swept coins, which also carry their fee share.
-constexpr uint64_t SweptCoinsBytes(uint64_t n) {
-    return n * (2 * MAX_COMPACT_SIZE_BYTES + lotus::v2::MAX_COIN_BYTES);
-}
 static_assert(MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER ==
               lotus::v2::kFastSyncShardCount);
 } // namespace
@@ -1654,12 +1650,10 @@ uint64_t MaxUtxoShardReplyBytes() {
 }
 
 uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins) {
-    // id, parent monetary state, the spent coins and the swept coins. Only
-    // the frame caps it (a count that large saturates first).
-    const uint64_t fixed{
-        HASH_BYTES + MONETARY_STATE_BYTES + MAX_COMPACT_SIZE_BYTES +
-        MAX_COMPACT_SIZE_BYTES +
-        SweptCoinsBytes(lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK)};
+    // id, parent monetary state and the spent coins. Only the frame caps
+    // it (a count that large saturates first).
+    const uint64_t fixed{HASH_BYTES + MONETARY_STATE_BYTES +
+                         MAX_COMPACT_SIZE_BYTES};
     if (spent_coins > (MAX_SOLICITED_PAYLOAD_LENGTH - fixed) / CoinsBytes(1)) {
         return MAX_SOLICITED_PAYLOAD_LENGTH;
     }
@@ -2071,25 +2065,6 @@ bool SolicitedReplies::OnReceived(const std::string &msg_type,
     Erase(Of(found->first), found->second);
     UpdateBudget();
     return true;
-}
-
-uint64_t GetP2PWebSocketMessageSizeLimit(Span<const uint8_t> v2_prefix) {
-    std::string type;
-    uint64_t id_size{1};
-    if (!v2_prefix.empty() && v2_prefix[0] != 0) {
-        if (const std::string *known{GetP2PV2MessageType(v2_prefix[0])}) {
-            type = *known;
-        }
-    } else if (v2_prefix.size() >= 2 &&
-               v2_prefix[1] <= CMessageHeader::MESSAGE_TYPE_SIZE &&
-               v2_prefix.size() >= size_t{2} + v2_prefix[1]) {
-        type.assign(reinterpret_cast<const char *>(v2_prefix.data()) + 2,
-                    v2_prefix[1]);
-        id_size = 2 + v2_prefix[1];
-    }
-    return std::min<uint64_t>(
-        id_size + CMessageHeader::GetMaxPayloadSize(GetConfig(), type),
-        GetP2PWebSocketMessageSizeLimit());
 }
 
 std::string P2PWebSocketCompressionName(P2PWebSocketCompression c) {
