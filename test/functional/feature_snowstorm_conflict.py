@@ -35,6 +35,9 @@ AVALANCHE = (0, 1, 2)
 
 
 class SnowstormConflictTest(SnowstormMesh, BitcoinTestFramework):
+    # A mesh of 38 or more nodes: too heavy to run beside the default list.
+    extended = True
+
     def add_options(self, parser):
         parser.add_argument("--contestedbound", type=int, default=0,
                             help="Rounds before an unresolved pair goes out for the tip. "
