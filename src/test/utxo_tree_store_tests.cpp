@@ -334,9 +334,10 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     RawEdit(dir, "meta", meta_key, meta);
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
                           names_dir);
-    // A store of an older schema is refused, and the message says what
-    // to do: 3 has no check on its values, and the block records of 3 and
-    // 4 do not hold the coinbase coins that wait for the next block.
+    // A store of an older schema is refused, and the message says why: 3
+    // has no check on its values, and the block records of 3 and 4 do not
+    // hold the coinbase coins that wait for the next block. (The node adds
+    // what to do, as for every store it cannot use.)
     for (const uint8_t older : {uint8_t{3}, uint8_t{4}}) {
         meta[8] = older;
         RawEdit(dir, "meta", meta_key, meta);
@@ -345,8 +346,8 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
             [&](const UtxoTreeStoreError &e) {
                 const std::string what = e.what();
                 return names_dir(e) &&
-                       what.find("-reindex") != std::string::npos &&
-                       what.find("synchronise again") != std::string::npos;
+                       what.find("written by another version") !=
+                           std::string::npos;
             });
     }
     // A truncated schema record.
