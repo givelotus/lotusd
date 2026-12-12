@@ -1,6 +1,6 @@
 // Copyright (c) 2026 The Bitcoin developers
 // Distributed under the MIT software license, see COPYING.
-// Load-only peers: production socket/dialer/TLS/WebSocket/p2p-v2 transport.
+// Load-only peers: production socket/dialer/TLS/WebSocket/p2p-lotus transport.
 #include <chrono>
 #include <config.h>
 #include <cstring>
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
                                          std::to_string(i));
             auto ws = GetWebSocketDialer()(std::move(tcp), *url, interrupt);
             if (!ws || ws->info->compression != P2PWebSocketCompression::P2P_V2)
-                throw std::runtime_error("p2p-v2 upgrade failed");
+                throw std::runtime_error("p2p-lotus upgrade failed");
             auto &p = peers[i];
             p.sock = std::move(ws->sock);
             p.rx = std::make_unique<P2PV2TransportDeserializer>(cfg, i);
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
                             while (!bytes.empty()) {
                                 if (p.rx->Read(cfg, bytes) < 0)
                                     throw std::runtime_error(
-                                        "invalid p2p-v2 frame");
+                                        "invalid p2p-lotus frame");
                                 if (!p.rx->Complete()) continue;
                                 bool reject = false;
                                 auto m =
