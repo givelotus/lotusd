@@ -2252,13 +2252,29 @@ CWallet::TransactionChangeType(const std::optional<OutputType> &change_type,
     return m_default_address_type;
 }
 
-void CWallet::CommitTransaction(
+util::Result<void> CWallet::CommitTransaction(
     CTransactionRef tx, mapValue_t mapValue,
     std::vector<std::pair<std::string, std::string>> orderForm,
     bool broadcast) {
     LOCK(cs_wallet);
 
     WalletLogPrintfToBeContinued("CommitTransaction:\n%s", tx->ToString());
+
+    // A transaction the mempool refuses was not sent. Offer it before the
+    // wallet records it, so that a refusal leaves no trace: no wallet
+    // transaction, and the coins it would have spent stay spendable.
+    const bool submit = broadcast && fBroadcastTransactions;
+    if (submit) {
+        std::string refusal;
+        if (!chain().broadcastTransaction(GetConfig(), tx,
+                                          m_default_max_tx_fee,
+                                          /*relay=*/true, refusal)) {
+            WalletLogPrintf("CommitTransaction(): the mempool refused the "
+                            "transaction, %s\n",
+                            refusal);
+            return util::Error{Untranslated(refusal)};
+        }
+    }
 
     // Add tx to wallet, because if it has change it's also ours, otherwise just
     // for transaction history.
@@ -2283,20 +2299,11 @@ void CWallet::CommitTransaction(
     // fInMempool flag is cached properly
     CWalletTx &wtx = mapWallet.at(tx->GetId());
 
-    if (!broadcast || !fBroadcastTransactions) {
-        // Don't submit tx to the mempool if the flag is unset for this single
-        // transaction, or if the wallet doesn't broadcast transactions at all.
-        return;
-    }
-
-    std::string err_string;
-    if (!SubmitTxMemoryPoolAndRelay(wtx, err_string, true)) {
-        WalletLogPrintf("CommitTransaction(): Transaction cannot be broadcast "
-                        "immediately, %s\n",
-                        err_string);
-        // TODO: if we expect the failure to be long term or permanent, instead
-        // delete wtx from the wallet and return failure.
-    }
+    // The mempool has it. Say so now rather than wait for the notification:
+    // a caller that sends in a loop would otherwise see this transaction's
+    // change as unavailable.
+    wtx.fInMempool |= submit;
+    return {};
 }
 
 DBErrors CWallet::LoadWallet() {
