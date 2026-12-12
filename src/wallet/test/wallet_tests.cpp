@@ -791,7 +791,7 @@ public:
         }
         BOOST_CHECK_EQUAL(tx->nLockTime, 0);
 
-        wallet->CommitTransaction(tx, {}, {});
+        BOOST_REQUIRE(wallet->CommitTransaction(tx, {}, {}));
         CMutableTransaction blocktx;
         {
             LOCK(wallet->cs_wallet);
