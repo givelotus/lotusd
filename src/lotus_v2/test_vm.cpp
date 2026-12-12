@@ -894,7 +894,7 @@ void InputWitnessArg() {
 }
 void StateHashAndVerify() {
     // STATEHASH (c3): item_1..item_k N(k) -> Hash32 under the
-    // Lotus/v2/contractstate tag. Expected digests come from the Python
+    // Lotus/contractstate tag. Expected digests come from the Python
     // reference (test_framework.messages.lotus_v2_tagged_hash).
     const VmProfile wide{8192, 64, 8192, 256, 256, 1048576, 64, 100000};
     auto check = [&](const std::string &pushes, const std::string &digest) {
@@ -903,18 +903,18 @@ void StateHashAndVerify() {
         if (result.status != VmStatus::Success)
             throw std::runtime_error("STATEHASH " + pushes + ": " + result.error);
     };
-    check("00", "593ba2e63160ffe5a848e607a2c8d2bb2aef41e2956facd1b888178b0e170484");
+    check("00", "96eee33bbe46bf236d8d62e0eed81c6f7695ac95df2071fab56229ff07b548c1");
     check("4c00 4e",
-          "df8a9562ee5772b99d5cc7bcee85abd81aa0e78e8556676e9c622aca0369ac5b");
+          "a21a3e0b769a1ad0436b71d2f44346b83bfaae60742b7271f5c0fbbabeb0206f");
     check("01aa 10000102030405060708090a0b0c0d0e0f 4f",
-          "6e84c64bbe536e5d14d89ee55c0c81fa8cf9ce41430b22e9dc7909d35ec3b77c");
+          "2459ef9db65892721e3e323af861f9c34df13b8003a0cbfce1bd50ceb6d45342");
     check("0101 4c00 020203 50",
-          "43f4bb1049bc44deee1b79c758100b8e417d872cd35422143c10e92c356b66ef");
+          "32fea5ab7432774b343fa014c66d162363c1edf00c3431c30fe978d8dc702422");
     std::string sixty_four;
     for (int i = 0; i < 64; ++i) sixty_four += "4c00";
     const std::string n64 = "10 40000000000000000000000000000000";
     check(sixty_four + n64,
-          "894f918b4e09176295283b91e943d64d8aaa3cb2ea4736bc2abe7d50480522ce");
+          "dccb34299c06fae7abc5fd3ffe75216eca873b89e9d819d05aa79292e13aa410");
     // k outside 0..64, or more items than the stack holds, is an error.
     CHECK(EvaluateVm(Hex(sixty_four + "4c00 10 41000000000000000000000000000000 c3 4e"),
                      {}, wide)
@@ -1924,12 +1924,12 @@ void AuthenticatedPayment() {
             "1111111111111111111111111111111111111111111111111111111111111111"
             "00000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845"
             "836f99b08601f113bce036f9bb000140"
-            "170c710899dd02f994fe139b507662b88c0701019174aafa87329af0b65a9c0b84"
-            "9c421cd740417ddeb4c6f70f4c1f50609b58c00fe8e41f9955a1091d5754aa"
-            "00e80300000000000001d0c0707d9e50c9c3aedc8409e2df04bb920a3d9f669e80"
-            "a36d2f68ea1e3f0d2a010100");
-    const auto coin_wire = Hex("00d00700000000000001d0c0707d9e50c9c3aedc8409e2d"
-                               "f04bb920a3d9f669e80a36d2f68ea1e3f0d2a010100");
+            "09e6e53f26ae3e88e7285ccd2b575765701337b6768ba6d3101ccd313160d97850"
+            "36a837fcf9870de0bf5f32bdd94a016518ada0623ccfd164ef9a0f85f63ae0"
+            "00e803000000000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460"
+            "bd25f2dc9e454facd3010100");
+    const auto coin_wire = Hex("00d007000000000000015a4ea0e3643f8db37b6c44cf8b4"
+                               "3426a4b54cabaa6e460bd25f2dc9e454facd3010100");
     const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
     Transaction tx;
     Output coin;
@@ -2114,12 +2114,12 @@ void ChecksigOperandCases() {
             "1111111111111111111111111111111111111111111111111111111111111111"
             "00000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845"
             "836f99b08601f113bce036f9bb000140"
-            "170c710899dd02f994fe139b507662b88c0701019174aafa87329af0b65a9c0b84"
-            "9c421cd740417ddeb4c6f70f4c1f50609b58c00fe8e41f9955a1091d5754aa"
-            "00e80300000000000001d0c0707d9e50c9c3aedc8409e2df04bb920a3d9f669e80"
-            "a36d2f68ea1e3f0d2a010100");
-    const auto coin_wire = Hex("00d00700000000000001d0c0707d9e50c9c3aedc8409e2d"
-                               "f04bb920a3d9f669e80a36d2f68ea1e3f0d2a010100");
+            "09e6e53f26ae3e88e7285ccd2b575765701337b6768ba6d3101ccd313160d97850"
+            "36a837fcf9870de0bf5f32bdd94a016518ada0623ccfd164ef9a0f85f63ae0"
+            "00e803000000000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460"
+            "bd25f2dc9e454facd3010100");
+    const auto coin_wire = Hex("00d007000000000000015a4ea0e3643f8db37b6c44cf8b4"
+                               "3426a4b54cabaa6e460bd25f2dc9e454facd3010100");
     const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
     Transaction tx;
     Output coin;
