@@ -7,6 +7,7 @@ Test Chronik's /blocks/:start_height/:end_height endpoint.
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.blocktools import GENESIS_BLOCK_HASH, TIME_GENESIS_BLOCK
+from test_framework.currency import RpcCurrency
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -67,6 +68,15 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
         assert_equal(chronik.blocks(500, 999).ok(), pb.Blocks(blocks=[]))
         assert_equal(chronik.blocks(2**31 - 500, 2**31 - 1).ok(), pb.Blocks(blocks=[]))
 
+        currency = RpcCurrency.from_node(node)
+
+        def coinbase_atoms(block_hash):
+            # What the block's coinbase claims, in atoms
+            return sum(
+                currency.to_atoms(out["value"])
+                for out in node.getblock(block_hash, 2)["tx"][0]["vout"]
+            )
+
         block_hashes = [GENESIS_BLOCK_HASH]
         block_hashes += self.generatetoaddress(node, 12, ADDRESS_ECREG_UNSPENDABLE)
 
@@ -85,7 +95,9 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
                         num_inputs=1,
                         num_outputs=1,
                         sum_input_sats="0",
-                        sum_coinbase_output_sats="5000000000",
+                        sum_coinbase_output_sats=str(
+                            coinbase_atoms(block_hashes[height])
+                        ),
                         sum_normal_output_sats="0",
                         sum_burned_sats="0",
                     )
