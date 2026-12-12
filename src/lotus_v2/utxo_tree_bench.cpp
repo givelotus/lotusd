@@ -9,12 +9,25 @@
 // memory of the process.
 //
 // Usage: lotus_v2_utxo_tree_bench <coins> <outputs-per-transaction>
+//            [<store directory> [<node cache MiB> [<blocks>]]]
+//
+// With a store directory (which must not exist yet) the tree is then flushed
+// to a UtxoTreeStore and the same kind of work is measured the way the node
+// does it: blocks of erases and inserts change the tree in memory, and every
+// so many blocks one flush writes the nodes that entered the tree and deletes
+// those that left it, in key order, in one durable transaction. Runs of
+// <blocks> blocks (60 unless given) are measured with a flush after every
+// block, every 10 blocks and once at the end, each with an empty node cache
+// ("cold": every node comes from the store) and with the cache as the
+// previous run left it ("warm"); then coin lookups, cold and warm.
 //
 // Only the public tree interface is used (SmtInsert, SmtErase,
 // SmtBatchUpdateParallel, SmtRoot and the child links of a node), so the same
 // source measures any tree shape behind that interface.
 
 #include "mempool_overlay.h"
+#include "utxo_tree_cache.h"
+#include "utxo_tree_store.h"
 
 #include <sys/resource.h>
 
@@ -23,7 +36,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -134,12 +149,97 @@ double PeakRssMiB() {
 #endif
 }
 
+struct FlushCost {
+    uint64_t flushes{0};
+    uint64_t puts{0};
+    uint64_t deletes{0};
+    uint64_t bytes{0};
+    double diff_seconds{0};
+    double sort_seconds{0};
+    double write_seconds{0};
+    double commit_seconds{0};
+    double cache_seconds{0};
+    double Seconds() const {
+        return diff_seconds + sort_seconds + write_seconds + commit_seconds +
+               cache_seconds;
+    }
+};
+
+// Makes `root` the stored tree, as the node's flush does: the difference
+// between the stored tree and `root`, sorted by key, puts and deletes merged,
+// one transaction. Returns `root` unloaded.
+NodePtr FlushTree(lotus::v2::UtxoTreeStore &store, uint32_t number,
+                  const NodePtr &stored, const NodePtr &root,
+                  FlushCost &cost) {
+    Hash block{};
+    block[0] = 0xB1;
+    for (int i = 0; i < 4; ++i) {
+        block[1 + i] = static_cast<uint8_t>(number >> (8 * i));
+    }
+    auto start = std::chrono::steady_clock::now();
+    std::vector<NodePtr> entered;
+    std::vector<Hash> left;
+    lotus::v2::SmtDiff(
+        stored, root, [&](const Hash &digest) { left.push_back(digest); },
+        [&](const NodePtr &node) { entered.push_back(node); });
+    cost.diff_seconds += Seconds(start);
+    start = std::chrono::steady_clock::now();
+    std::sort(entered.begin(), entered.end(),
+              [](const NodePtr &a, const NodePtr &b) {
+                  return a->digest < b->digest;
+              });
+    std::sort(left.begin(), left.end());
+    cost.sort_seconds += Seconds(start);
+    start = std::chrono::steady_clock::now();
+    {
+        lotus::v2::UtxoTreeStore::Flush flush(store);
+        size_t put = 0;
+        size_t del = 0;
+        while (put < entered.size() || del < left.size()) {
+            if (del == left.size() ||
+                (put < entered.size() && entered[put]->digest < left[del])) {
+                flush.PutNode(entered[put]->digest,
+                              lotus::v2::SmtEncodeNode(*entered[put]));
+                ++put;
+            } else {
+                flush.DeleteNode(left[del]);
+                ++del;
+            }
+        }
+        const uint8_t state = 0;
+        flush.PutBlockState(block, number, {&state, 1});
+        cost.write_seconds += Seconds(start);
+        start = std::chrono::steady_clock::now();
+        flush.Commit(block);
+        cost.commit_seconds += Seconds(start);
+        cost.puts += flush.NodesPut();
+        cost.deletes += flush.NodesDeleted();
+        cost.bytes += flush.BytesPut();
+    }
+    start = std::chrono::steady_clock::now();
+    for (const NodePtr &node : entered) {
+        lotus::v2::SmtCacheNode(node);
+    }
+    cost.cache_seconds += Seconds(start);
+    ++cost.flushes;
+    return root ? lotus::v2::SmtUnloaded(*root) : nullptr;
+}
+
+uint64_t FileBytes(const char *dir) {
+    std::error_code ec;
+    const auto size =
+        std::filesystem::file_size(std::filesystem::path(dir) / "mdbx.dat", ec);
+    return ec ? 0 : size;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    if (argc < 3 || argc > 6) {
         std::fprintf(stderr,
-                     "usage: %s <coins> <outputs-per-transaction>\n", argv[0]);
+                     "usage: %s <coins> <outputs-per-transaction> "
+                     "[<store directory> [<node cache MiB> [<blocks>]]]\n",
+                     argv[0]);
         return 2;
     }
     const size_t coin_count = std::strtoull(argv[1], nullptr, 10);
@@ -261,5 +361,143 @@ int main(int argc, char **argv) {
         std::printf("%02x", byte);
     }
     std::printf("\npeak_rss_mib=%.0f\n", PeakRssMiB());
+    if (argc < 4) {
+        return 0;
+    }
+
+    // 5. The same tree in a store, read through the node cache.
+    lotus::v2::UtxoTreeStore store(argv[3], Hash{});
+    lotus::v2::SmtAttachStore(&store);
+    const auto empty_cache = [&] {
+        lotus::v2::SmtDetachStore(&store);
+        lotus::v2::SmtAttachStore(&store);
+    };
+    if (argc >= 5) {
+        lotus::v2::SetSmtNodeCacheBytesForTest(
+            std::strtoull(argv[4], nullptr, 10) << 20);
+    }
+    const size_t blocks = argc == 6 ? std::strtoull(argv[5], nullptr, 10) : 60;
+    uint32_t flush_number = 0;
+    FlushCost first;
+    root = FlushTree(store, flush_number++, nullptr, root, first);
+    std::printf("store_write_coins_per_second=%.0f (%llu nodes, %.1f MiB of "
+                "keys and records, %.3f s; file %.1f MiB)\n",
+                after.leaves / first.Seconds(),
+                static_cast<unsigned long long>(first.puts),
+                first.bytes / 1048576.0, first.Seconds(),
+                FileBytes(argv[3]) / 1048576.0);
+    std::printf("peak_rss_after_first_flush_mib=%.0f\n", PeakRssMiB());
+
+    const size_t block_coins = std::min<size_t>(coin_count / 50, 1000);
+    const size_t lookups = std::min<size_t>(coin_count / 10, 20000);
+    // The coins in the tree: blocks spend any of them, old or new.
+    std::vector<Outpoint> live;
+    live.reserve(coins.size());
+    for (size_t i = next_victim; i < order.size(); ++i) {
+        live.push_back(coins[order[i]].outpoint);
+    }
+    for (const size_t interval : {size_t{1}, size_t{10}, blocks}) {
+        for (const bool cold : {true, false}) {
+            if (cold) {
+                empty_cache();
+            }
+            double update_seconds = 0;
+            double hold_seconds = 0;
+            FlushCost cost;
+            uint64_t created = 0;
+            uint64_t unflushed_bytes = 0;
+            uint64_t peak_unflushed_bytes = 0;
+            NodePtr stored = root;
+            for (size_t b = 0; b < blocks; ++b) {
+                std::vector<Outpoint> erased;
+                for (size_t i = 0; i < block_coins; ++i) {
+                    const size_t victim = rng.Next() % live.size();
+                    erased.push_back(live[victim]);
+                    live[victim] = live.back();
+                    live.pop_back();
+                }
+                std::vector<Coin> inserted;
+                AppendTransactions(rng, block_coins, outputs_per_tx, inserted);
+                for (const Coin &coin : inserted) {
+                    live.push_back(coin.outpoint);
+                }
+                // What connecting a block does: change the tree, then count
+                // what the block added to the memory held until the flush.
+                start = std::chrono::steady_clock::now();
+                const NodePtr parent = root;
+                lotus::v2::SmtBatchUpdateParallel(root, erased, inserted);
+                update_seconds += Seconds(start);
+                start = std::chrono::steady_clock::now();
+                root = lotus::v2::SmtGraft(parent, root, [&](const NodePtr &node) {
+                    ++created;
+                    unflushed_bytes += lotus::v2::SmtNodeMemory(*node);
+                });
+                hold_seconds += Seconds(start);
+                peak_unflushed_bytes =
+                    std::max(peak_unflushed_bytes, unflushed_bytes);
+                if ((b + 1) % interval == 0 || b + 1 == blocks) {
+                    root = FlushTree(store, flush_number++, stored, root, cost);
+                    stored = root;
+                    unflushed_bytes = 0;
+                }
+            }
+            const double touches = 2.0 * block_coins * blocks;
+            const double total = update_seconds + hold_seconds + cost.Seconds();
+            const uint64_t ops = cost.puts + cost.deletes;
+            std::printf(
+                "flush_every_%zu_blocks_%s: %.0f touches/s (%zu blocks of %zu "
+                "erases + %zu inserts, %.3f s: update %.3f s, count new nodes "
+                "%.3f s, flush %.3f s)\n",
+                interval, cold ? "cold" : "warm", touches / total, blocks,
+                block_coins, block_coins, total, update_seconds, hold_seconds,
+                cost.Seconds());
+            std::printf(
+                "  nodes created by blocks %llu (%.2f per touch); %llu "
+                "flushes: %llu puts + %llu deletes = %.2f store operations "
+                "per touch, %.1f MiB of keys and records\n",
+                static_cast<unsigned long long>(created), created / touches,
+                static_cast<unsigned long long>(cost.flushes),
+                static_cast<unsigned long long>(cost.puts),
+                static_cast<unsigned long long>(cost.deletes), ops / touches,
+                cost.bytes / 1048576.0);
+            std::printf(
+                "  per flush: %.0f operations, %.1f ms (diff %.1f, sort %.1f, "
+                "puts and deletes %.1f, commit and fsync %.1f, node cache "
+                "%.1f); %.2f us per operation; peak memory of unflushed "
+                "nodes %.1f MiB\n",
+                static_cast<double>(ops) / cost.flushes,
+                1000 * cost.Seconds() / cost.flushes,
+                1000 * cost.diff_seconds / cost.flushes,
+                1000 * cost.sort_seconds / cost.flushes,
+                1000 * cost.write_seconds / cost.flushes,
+                1000 * cost.commit_seconds / cost.flushes,
+                1000 * cost.cache_seconds / cost.flushes,
+                ops ? 1e6 * cost.Seconds() / ops : 0.0,
+                peak_unflushed_bytes / 1048576.0);
+        }
+    }
+    for (const bool cold : {true, false}) {
+        if (cold) {
+            empty_cache();
+        }
+        start = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < lookups; ++i) {
+            if (!lotus::v2::SmtFind(root,
+                                    live[(i * 7919) % live.size()])) {
+                std::fprintf(stderr, "a stored coin was not found\n");
+                return 1;
+            }
+        }
+        std::printf("store_%s_lookups_per_second=%.0f\n",
+                    cold ? "cold" : "warm", lookups / Seconds(start));
+    }
+    const lotus::v2::SmtNodeCacheStats stats = lotus::v2::GetSmtNodeCacheStats();
+    std::printf("store_nodes=%llu store_file_mib=%.1f cache_mib=%.1f "
+                "cache_nodes=%llu\n",
+                static_cast<unsigned long long>(store.NodeCount()),
+                FileBytes(argv[3]) / 1048576.0, stats.bytes / 1048576.0,
+                static_cast<unsigned long long>(stats.nodes));
+    std::printf("peak_rss_with_store_mib=%.0f\n", PeakRssMiB());
+    lotus::v2::SmtDetachStore(&store);
     return 0;
 }

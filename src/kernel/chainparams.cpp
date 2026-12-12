@@ -519,16 +519,16 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x6034796dc87bc1679cb55f25b33c8d6c8a232efe948e633674b636e1f6de2fa5")},
+                 AssumeutxoHash{uint256S("0xf2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x1e0b34869b559c3b02148297b71cdb1fc2d6f82437fd641a15f237ee22e1ad33")},
+                 BlockHash{uint256S("0x1faed04c8bcf307db66810f13af7d9f870e0adc2b7f04586e773055493c5e4e1")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x55ca0224c8d3a0fc94109d1cd22628db6a71"
-                                         "6fc5ed97a273edf44504dddbe80b")},
+                 AssumeutxoHash{uint256S("0x5227e95231e7192bb21ac5d0458e05cb3455"
+                                         "44f1395e58ad2d390779c4c635dc")},
              .m_chain_tx_count = 334,
              .blockhash =
                  BlockHash{uint256S("0x5b2e7cbba52ddae845b1a1ab4deb1acbaa16"
