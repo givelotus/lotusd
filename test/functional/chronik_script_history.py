@@ -16,7 +16,7 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, iter_chunks
+from test_framework.util import assert_equal, coin_atoms, iter_chunks
 
 
 class ChronikScriptHistoryTest(BitcoinTestFramework):
@@ -179,7 +179,8 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
         blocktxs = [{"block": (i, blockhashes[i - 1])} for i in range(1001, 0, -1)]
         check_tx_history([], blocktxs, page_size=200)
 
-        coinvalue = 5000000000
+        # A few times what the node asks to relay one of these spends.
+        fee = relay_fee(node, legacy_cost(200))
         cointxids = []
         for coinblockhash in blockhashes[:100]:
             coinblock = node.getblock(coinblockhash)
@@ -192,6 +193,7 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
         mocktime_offsets = [0, 10, 10, 5, 0, 0, 12, 12, 10, 5]
         for mocktime_offset in mocktime_offsets:
             cointxid = cointxids.pop(0)
+            coinvalue = coin_atoms(node, cointxid)
             tx = CTransaction()
             tx.nVersion = 1
             tx.vin = [
@@ -201,7 +203,7 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
                 )
             ]
             tx.vout = [
-                CTxOut(coinvalue - 1000, P2SH_OP_TRUE),
+                CTxOut(coinvalue - fee, P2SH_OP_TRUE),
                 CTxOut(0, op_return_script),
             ]
             pad_tx(tx)
