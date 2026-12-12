@@ -117,6 +117,14 @@ static constexpr int DEFAULT_CHECKLEVEL{3};
  */
 static const uint64_t MIN_DISK_SPACE_FOR_BLOCK_FILES = 550 * 1024 * 1024;
 
+/**
+ * Read-ahead of the block file scanner (LoadExternalBlockFile: -reindex and
+ * -loadblock), and how far back it must be able to step: over one block
+ * header. Neither bounds the size of a block or of a transaction.
+ */
+static constexpr uint64_t BLOCK_FILE_SCAN_BUFFER{2 * 1024 * 1024};
+static constexpr uint64_t BLOCK_FILE_SCAN_REWIND{lotus::v2::HEADER_SIZE};
+
 /** Maximum number of dedicated script-checking threads allowed */
 static constexpr int MAX_SCRIPTCHECK_THREADS{15};
 

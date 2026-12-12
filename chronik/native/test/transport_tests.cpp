@@ -401,7 +401,7 @@ BOOST_AUTO_TEST_CASE(http_body_limit) {
     opts.max_body_size = 100;
     Fixture fx(opts);
     const std::string expected =
-        "413: Request body exceeds maximum size of 2000000 bytes";
+        "413: Request body exceeds maximum size of 2097216 bytes";
     {
         // Content-Length above the limit: not read, 413, connection closed.
         // Like axum/hyper the response doesn't announce the close.

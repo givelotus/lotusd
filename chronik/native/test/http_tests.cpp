@@ -167,7 +167,7 @@ BOOST_AUTO_TEST_CASE(protobuf_extractor) {
     resp = call(std::string("application/x-protobuf"), {}, true);
     BOOST_CHECK_EQUAL(resp.status, 413);
     BOOST_CHECK_EQUAL(DecodeError(resp).msg(),
-                      "413: Request body exceeds maximum size of 2000000 "
+                      "413: Request body exceeds maximum size of 2097216 "
                       "bytes");
     resp = call(std::string("application/x-protobuf"),
                 Bytes(MAX_REQUEST_BODY_SIZE + 1));

@@ -11,10 +11,14 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
+#include <consensus/tx_check.h>
+#include <consensus/validation.h>
 #include <core_io.h>
 #include <hash.h>
 #include <net.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <script/script.h>
 #include <streams.h>
 #include <uint256.h>
 #include <util/chaintype.h>
@@ -91,10 +95,8 @@ static CBlock makeLargeDummyBlock(const size_t num_tx) {
 }
 
 /**
- * Test that LoadExternalBlockFile works with the buffer size set below the
- * size of a large block. Currently, LoadExternalBlockFile has the buffer size
- * for BufferedFile set to 2 * MAX_TX_SIZE. Test with a value of
- * 10 * MAX_TX_SIZE.
+ * Test that LoadExternalBlockFile works with a block larger than its
+ * buffer (BLOCK_FILE_SCAN_BUFFER): one of five times that size.
  */
 BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
     fs::path tmpfile_name = gArgs.GetDataDirNet() / "block.dat";
@@ -116,11 +118,11 @@ BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
     CTransaction empty_tx;
     size_t empty_tx_size = GetSerializeSize(empty_tx);
 
-    size_t num_tx = (10 * MAX_TX_SIZE) / empty_tx_size;
+    size_t num_tx = (5 * BLOCK_FILE_SCAN_BUFFER) / empty_tx_size;
 
     CBlock block = makeLargeDummyBlock(num_tx);
 
-    BOOST_CHECK(GetSerializeSize(block) > 2 * MAX_TX_SIZE);
+    BOOST_CHECK(GetSerializeSize(block) > 2 * BLOCK_FILE_SCAN_BUFFER);
 
     const uint64_t size = GetSerializeSize(block);
     AutoFile outs{fp};
@@ -129,6 +131,59 @@ BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
 
     BOOST_CHECK_NO_THROW(
         { m_node.chainman->LoadExternalBlockFile(outs, nullptr); });
+}
+
+// A transaction of exactly `size` serialized bytes: one input, one output
+// whose script is padding.
+static CTransactionRef TransactionOfSize(const size_t size) {
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    tx.vin.resize(1);
+    tx.vin[0].prevout = COutPoint(TxId(uint256::ONE), 0);
+    tx.vout.resize(1);
+    tx.vout[0].nValue = Amount::zero();
+    const size_t empty = GetSerializeSize(tx);
+    // The script's length prefix is 5 bytes at this size, not 1.
+    const std::vector<uint8_t> script(size - empty - 4, uint8_t(OP_RETURN));
+    tx.vout[0].scriptPubKey = CScript(script.begin(), script.end());
+    CTransactionRef ref = MakeTransactionRef(tx);
+    BOOST_REQUIRE_EQUAL(GetSerializeSize(*ref), size);
+    BOOST_REQUIRE_EQUAL(ref->GetTotalSize(), size);
+    return ref;
+}
+
+// The largest transaction is MAX_TX_SIZE bytes: one byte more is refused by
+// the transaction checks and cannot be read out of a block.
+BOOST_AUTO_TEST_CASE(transaction_size_limit) {
+    BOOST_CHECK_EQUAL(MAX_TX_SIZE, 33'554'432U);
+
+    const CTransactionRef largest = TransactionOfSize(MAX_TX_SIZE);
+    const CTransactionRef oversize = TransactionOfSize(MAX_TX_SIZE + 1);
+
+    TxValidationState ok;
+    BOOST_CHECK(CheckRegularTransaction(*largest, ok));
+    TxValidationState refused;
+    BOOST_CHECK(!CheckRegularTransaction(*oversize, refused));
+    BOOST_CHECK_EQUAL(refused.GetRejectReason(), "bad-txns-oversize");
+    BOOST_CHECK(refused.GetResult() == TxValidationResult::TX_CONSENSUS);
+
+    for (const auto &[tx, decodes] :
+         {std::pair{largest, true}, std::pair{oversize, false}}) {
+        CBlock block;
+        block.vtx.push_back(tx);
+        DataStream stream{};
+        stream << block;
+        CBlock read;
+        if (decodes) {
+            BOOST_CHECK_NO_THROW(stream >> read);
+            BOOST_REQUIRE_EQUAL(read.vtx.size(), 1U);
+            BOOST_CHECK(read.vtx[0]->GetId() == tx->GetId());
+        } else {
+            BOOST_CHECK_EXCEPTION(
+                stream >> read, std::ios_base::failure,
+                HasReason("block transaction larger than MAX_TX_SIZE"));
+        }
+    }
 }
 
 //! Test retrieval of valid assumeutxo values.
