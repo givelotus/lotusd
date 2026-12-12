@@ -693,6 +693,11 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         ++m_stats.sealedheader_received;
         ++m_stats.sealedheader_invalid;
         ++m_stats.sealedheader_rejected;
+        // The message may have announced a valid block whose coinbase is
+        // simply too large to take this way, and the peer sends no other
+        // announcement of it. Ask for its headers, as for a message dropped
+        // by the rate limit, or the block is never learned of.
+        m_sealed_header_gaps.insert(pfrom.GetId());
         return;
     }
 
@@ -728,6 +733,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         LOCK(m_mutex);
         ++m_stats.sealedheader_invalid;
         ++m_stats.sealedheader_rejected;
+        m_sealed_header_gaps.insert(pfrom.GetId());
         return;
     }
 
