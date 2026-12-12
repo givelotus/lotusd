@@ -49,7 +49,7 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
     def run_test(self):
         a, b = self.nodes
         assert_equal(a.getpoolinfo()["enabled"], True)  # Default with RPC enabled.
-        assert_equal(a.getpoolinfo()["pplns_window_max"], 1000)  # Shares, not blocks.
+        assert_equal(a.getpoolinfo()["unpaid_recipients"], 0)
         calls = [
             ("getpoolinfo", []),
             ("getpoolworker", ["disabled"]),
