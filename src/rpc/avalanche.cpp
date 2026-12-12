@@ -283,6 +283,9 @@ static RPCHelpMan buildavalancheproof() {
             // The payee is named by the native script its reward is paid
             // through. Only regtest also takes a legacy address.
             CScript payoutScript = NativePayeeScript(payoutAddress);
+            // INHERITED-FORMAT-ONLY: the avalanche proof RPC accepts an
+            // inherited-form payout address where allowLegacyTransactions is
+            // set. It accepts native payout addresses only.
             if (payoutScript.empty() &&
                 !std::holds_alternative<NativeDestination>(payoutAddress) &&
                 config.GetChainParams()

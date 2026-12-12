@@ -812,6 +812,10 @@ static int CommandLineRawTx(int argc, char *argv[],
             argv++;
         }
 
+        // INHERITED-FORMAT-ONLY: the lotus-tx tool builds and edits
+        // transactions of the default version, 2, with inherited scripts and
+        // signatures. It needs version 7 construction and native signing, or
+        // removal.
         CMutableTransaction tx;
         int startArg;
 
