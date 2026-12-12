@@ -220,6 +220,25 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             lambda: self.victim.getmempoolinfo()["size"] >= len(coins)
         )
 
+    def state_of_block(self, height):
+        """Every copy, in the file, of where the stored state of the block at
+        `height` begins: after its key (the block's hash) and its height."""
+        block = bytes.fromhex(self.peer.getblockhash(height))[::-1]
+        with open(self.store_file(), "rb") as store:
+            data = store.read()
+        places = [
+            m.start() + 32 + 8
+            for m in re.finditer(re.escape(block + struct.pack("<Q", height)), data)
+        ]
+        assert places, f"the state of block {height} is not in the store"
+        return places
+
+    def relay_one(self, coin):
+        """The peer relays one transaction, spending `coin`, and mines
+        nothing: the node admits it alone, on its admission thread."""
+        self.wallet.send_self_transfer(from_node=self.peer, utxo_to_spend=coin)
+        self.wait_until(lambda: self.victim.getmempoolinfo()["size"] >= 1)
+
     def start_and_follow(self, relay_first=False):
         """Start the node on its damaged store; say which of the three
         permitted things happened."""
@@ -248,7 +267,9 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         try:
             self.connect_nodes(0, 1)
             self.sync_blocks()
-            if relay_first:
+            if callable(relay_first):
+                relay_first()
+            elif relay_first:
                 self.relay_before_mining()
             self.spend_everything()
             self.sync_blocks()
@@ -303,6 +324,10 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         """Without its store the node derives the tree again; leaves it
         stopped, with a sound store, for the next damage."""
         shutil.rmtree(self.store_dir())
+        # What the peer relayed to a node that then stopped is mined, so
+        # that the two pools agree again.
+        if self.peer.getmempoolinfo()["size"]:
+            self.generate(self.peer, 1, sync_fun=self.no_op)
         offset = os.path.getsize(self.victim.debug_log_path)
         self.start_node(0)
         assert REBUILDING.search(self.log_since(offset))
@@ -389,6 +414,19 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             f"coin {coin['txid'][:12]}, depth of its leaf in its parent",
             lambda: self.flip(offsets),
             relay_first=True,
+        )
+        assert_equal(outcome, STOPPED)
+
+        self.log.info("A damaged block state first met pricing one transaction")
+        # The indexed fee is the lowest rate of the last blocks: pricing a
+        # transaction reads the state of each of them. The state of a block
+        # below the tip is damaged, and the peer relays one transaction.
+        height = self.peer.getblockcount() - 3
+        offsets = [place + 4 for place in self.state_of_block(height)]
+        outcome = self.trial(
+            f"state of block {height}, one transaction",
+            lambda: self.flip(offsets),
+            relay_first=lambda: self.relay_one(self.spendable()[0]),
         )
         assert_equal(outcome, STOPPED)
 
