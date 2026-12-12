@@ -605,7 +605,7 @@ BOOST_AUTO_TEST_CASE(mempool_overlay_layer_matches_full_block_state_root) {
     std::shared_ptr<const lotus::v2::SmtNode> base_utxo_root;
     lotus::v2::MonetaryState base_mon_state{};
     BOOST_REQUIRE(
-        GetV2BlockStateSnapshot(base_hash, base_utxo_root, base_mon_state));
+        GetV2ChildBaseState(base_hash, base_utxo_root, base_mon_state));
 
     lotus::v2::Hash base_id_hash{};
     std::memcpy(base_id_hash.data(), base_hash.begin(), 32);
@@ -692,8 +692,7 @@ BOOST_AUTO_TEST_CASE(mempool_overlay_layer_matches_full_block_state_root) {
 
     const uint256 expected_state_root = ComputeV2BlockStateRoot(
         block2, base_hash, next_height, parent_mtp, /*record=*/false);
-    const uint256 fast_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, spec_overlay, block2.nBits);
+    const uint256 fast_state_root = ComputeV2StateRootFromOverlay(spec_overlay, block2.nBits);
     BOOST_CHECK_EQUAL(fast_state_root, expected_state_root);
 }
 
@@ -784,8 +783,7 @@ BOOST_FIXTURE_TEST_CASE(txmempool_speculative_merklix_overlay, TestingSetup) {
     const uint256 expected_state =
         ComputeV2BlockStateRoot(b2, b1_hash, 2, 1000, false);
     const uint256 overlay_state =
-        ComputeV2StateRootFromOverlay(
-        *b2.vtx[0], spec, b2.nBits);
+        ComputeV2StateRootFromOverlay(spec, b2.nBits);
     BOOST_CHECK_EQUAL(overlay_state, expected_state);
 
     // Exercise arena Reserve, UtxoOverlayArena(root) constructor,
@@ -1169,7 +1167,7 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
     std::shared_ptr<const lotus::v2::SmtNode> base_utxo_root;
     lotus::v2::MonetaryState base_mon_state{};
     BOOST_REQUIRE(
-        GetV2BlockStateSnapshot(base_hash, base_utxo_root, base_mon_state));
+        GetV2ChildBaseState(base_hash, base_utxo_root, base_mon_state));
 
     lotus::v2::Hash base_id_hash{};
     std::memcpy(base_id_hash.data(), base_hash.begin(), 32);
@@ -1241,10 +1239,8 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
                 lotus::v2::SmtRoot(serial_spec.GetUtxoRoot()));
 
     const CTransactionRef cb2 = MakeCoinbaseTx(next_height);
-    const uint256 serial_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, serial_spec, 0x207fffff);
-    const uint256 batch_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, batch_spec, 0x207fffff);
+    const uint256 serial_state_root = ComputeV2StateRootFromOverlay(serial_spec, 0x207fffff);
+    const uint256 batch_state_root = ComputeV2StateRootFromOverlay(batch_spec, 0x207fffff);
     BOOST_CHECK_EQUAL(batch_state_root, serial_state_root);
 
     // Verify CTxMemPool ScopedSnapshotDefer coalesces addUnchecked into a single
@@ -1267,8 +1263,7 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
                     serial_spec.GetSubtreeARoot());
         BOOST_CHECK(pool_spec.GetUtxoRootDigest() ==
                     serial_spec.GetUtxoRootDigest());
-        const uint256 pool_state_root = ComputeV2StateRootFromOverlay(
-        *cb2, pool_spec, 0x207fffff);
+        const uint256 pool_state_root = ComputeV2StateRootFromOverlay(pool_spec, 0x207fffff);
         BOOST_CHECK_EQUAL(pool_state_root, serial_state_root);
     }
 
