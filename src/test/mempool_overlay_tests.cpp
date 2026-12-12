@@ -11,11 +11,14 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <script/standard.h>
+#include <test/util/logging.h>
 #include <test/util/random.h>
 #include <test/util/parallel_range.h>
 #include <test/util/setup_common.h>
 #include <test/util/txmempool.h>
 #include <txmempool.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -2016,6 +2019,44 @@ BOOST_FIXTURE_TEST_CASE(fast_filter_does_not_hide_a_mempool_spend, TestingSetup)
                                                 prevout.GetN());
     pool.removeRecursive(*ref, MemPoolRemovalReason::MANUAL);
     BOOST_CHECK(!pool.isSpent(prevout));
+}
+
+// The mempool's overlay is a local cache of the state a block of its
+// transactions would reach. A stale or wrong overlay never makes a valid
+// block invalid: when its root disagrees with the root the block commits,
+// the node builds the state again from the parent's state and the block's
+// transactions, and only that result decides. Here the mempool holds the
+// block's transaction under the wrong fee, so its overlay gives the new coin
+// the wrong lifespan and so the wrong root, while the block itself is valid.
+BOOST_FIXTURE_TEST_CASE(overlay_root_mismatch_does_not_invalidate_block,
+                        TestChain100Setup) {
+    const CScript keyScript =
+        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    const Amount fee = 10000 * SATOSHI;
+    const CMutableTransaction tx = CreateValidMempoolTransaction(
+        m_coinbase_txns[0], 0, 1, coinbaseKey, keyScript,
+        m_coinbase_txns[0]->vout[0].nValue - fee, /*submit=*/false);
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        m_node.mempool->addUnchecked(
+            TestMemPoolEntryHelper().Fee(Amount::zero()).FromTx(tx));
+    }
+
+    // CreateBlock commits the root computed from the parent's state, without
+    // the mempool.
+    const CBlock block =
+        CreateBlock({tx}, keyScript, m_node.chainman->ActiveChainstate());
+    {
+        ASSERT_DEBUG_LOG("Local fault: the mempool overlay gives state root");
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(
+            std::make_shared<const CBlock>(block), true, true, nullptr));
+    }
+    LOCK(cs_main);
+    const CBlockIndex *index =
+        m_node.chainman->m_blockman.LookupBlockIndex(block.GetHash());
+    BOOST_REQUIRE(index);
+    BOOST_CHECK(!index->nStatus.isInvalid());
+    BOOST_CHECK_EQUAL(m_node.chainman->ActiveChain().Tip(), index);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
