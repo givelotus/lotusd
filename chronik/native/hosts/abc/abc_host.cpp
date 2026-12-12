@@ -762,29 +762,18 @@ int64_t AbcHost::EstimateFeeRateSatsPerKb() const {
     return m_node.mempool->estimateFee().GetFeePerK() / Amount::satoshi();
 }
 
-int64_t AbcHost::MinRelayFeeRateSatsPerKb() const {
-    if (!m_node.mempool) {
-        return -1;
-    }
-    return m_node.mempool->m_opts.min_relay_feerate.GetFeePerK() /
-           Amount::satoshi();
-}
-
 std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
     if (!m_node.chainman) {
         return std::nullopt;
     }
     try {
         LOCK(cs_main);
-        const std::optional<V2IndexedFeeRate> rate =
+        const V2IndexedFeeRate rate =
             GetV2IndexedFeeRate(m_node.chainman->ActiveTip());
-        if (!rate) {
-            return std::nullopt;
-        }
         return IndexedFeeRate{
-            rate->atoms_per_kcu, uint64_t(rate->height),
-            rate->floor_atoms_per_kcu, rate->dust_limit_atoms,
-            lotus::v2::MonetaryInteger(rate->rent.per_block).str()};
+            rate.atoms_per_kcu, uint64_t(rate.height),
+            rate.floor_atoms_per_kcu, rate.dust_limit_atoms,
+            lotus::v2::MonetaryInteger(rate.rent.per_block).str()};
     } catch (const std::runtime_error &) {
         // The tip cannot be priced: report no rate.
         return std::nullopt;
