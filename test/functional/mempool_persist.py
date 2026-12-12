@@ -122,7 +122,13 @@ class MempoolPersistTest(BitcoinTestFramework):
         self.disconnect_nodes(0, 1)
         assert_equal(len(self.nodes[0].getpeerinfo()), 0)
         assert_equal(len(self.nodes[0].p2ps), 0)
-        self.mini_wallet.send_self_transfer(from_node=self.nodes[0])
+        # It spends a confirmed coin, so that the entry recorded above is not
+        # changed by gaining a child: the wallet would otherwise spend its
+        # largest coin, which is the output of the last transaction.
+        self.mini_wallet.send_self_transfer(
+            from_node=self.nodes[0],
+            utxo_to_spend=self.mini_wallet.get_utxo(confirmed_only=True),
+        )
 
         # Test persistence of prioritisation for transactions not in the mempool.
         # Create a tx and prioritise but don't submit until after the restart.
@@ -269,7 +275,12 @@ class MempoolPersistTest(BitcoinTestFramework):
         # make a transaction that will remain in the unbroadcast set
         assert_equal(len(node0.getpeerinfo()), 0)
         assert_equal(len(node0.p2ps), 0)
-        self.mini_wallet.send_self_transfer(from_node=node0)
+        # A confirmed coin: the wallet's largest may be the output of a
+        # transaction this node never saw.
+        self.mini_wallet.send_self_transfer(
+            from_node=node0,
+            utxo_to_spend=self.mini_wallet.get_utxo(confirmed_only=True),
+        )
 
         # shutdown, then startup with wallet disabled
         self.restart_node(0, extra_args=["-disablewallet"])
@@ -284,10 +295,25 @@ class MempoolPersistTest(BitcoinTestFramework):
         self.log.debug("Submit different transactions to node0 and node1's mempools")
         self.start_node(0)
         self.start_node(2)
-        tx_node0 = self.mini_wallet.send_self_transfer(from_node=self.nodes[0])
-        tx_node1 = self.mini_wallet.send_self_transfer(from_node=self.nodes[1])
-        tx_node01 = self.mini_wallet.create_self_transfer()
-        tx_node01_secret = self.mini_wallet.create_self_transfer()
+
+        # Each transaction spends a confirmed coin, which both nodes have.
+        # The wallet would otherwise spend its largest coin, the output of
+        # the transaction it made last, which only one node may know.
+        def confirmed_coin():
+            return self.mini_wallet.get_utxo(confirmed_only=True)
+
+        tx_node0 = self.mini_wallet.send_self_transfer(
+            from_node=self.nodes[0], utxo_to_spend=confirmed_coin()
+        )
+        tx_node1 = self.mini_wallet.send_self_transfer(
+            from_node=self.nodes[1], utxo_to_spend=confirmed_coin()
+        )
+        tx_node01 = self.mini_wallet.create_self_transfer(
+            utxo_to_spend=confirmed_coin()
+        )
+        tx_node01_secret = self.mini_wallet.create_self_transfer(
+            utxo_to_spend=confirmed_coin()
+        )
         self.nodes[0].prioritisetransaction(tx_node01["txid"], 0, COIN)
         self.nodes[0].prioritisetransaction(tx_node01_secret["txid"], 0, 2 * COIN)
         self.nodes[1].prioritisetransaction(tx_node01_secret["txid"], 0, 3 * COIN)
