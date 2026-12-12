@@ -55,7 +55,7 @@ static const char *const P2P_WS_PROTOCOL_ZSTD_DICT = "p2p-zstd-v1";
  * WebSocket length frame it). RSV1 marks a message compressed with the
  * connection's zstd stream (with the P2P dictionary); clear, it is raw.
  */
-static const char *const P2P_WS_PROTOCOL_V2 = "p2p-v2";
+static const char *const P2P_WS_PROTOCOL_V2 = "p2p-lotus";
 static const char *const P2P_WS_PROTOCOL_ZSTD = "p2p-zstd";
 
 /** How P2P bytes are compressed inside WebSocket messages */
