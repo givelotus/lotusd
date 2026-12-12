@@ -13,7 +13,6 @@ import threading
 from test_framework.blocktools import create_block
 from test_framework.messages import MAX_PROTOCOL_MESSAGE_LENGTH, ToHex
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.txtools import pad_tx
 from test_framework.util import assert_greater_than
 from test_framework.wallet import MiniWallet
 
@@ -31,9 +30,13 @@ class NetDeadlockTest(BitcoinTestFramework):
 
         # The block is sent unsolicited, so it stays within
         # MAX_PROTOCOL_MESSAGE_LENGTH, still far above the socket buffers.
-        txs = [wallet.create_self_transfer()["tx"] for _ in range(2)]
+        # Each transaction pays for the size it is padded to, so that the
+        # block is valid.
+        txs = [
+            wallet.create_self_transfer(target_size=999_990)["tx"] for _ in range(2)
+        ]
         for tx in txs:
-            pad_tx(tx, 999_990)
+            assert_greater_than(len(tx.serialize()), 999_989)
 
         block = create_block(tmpl=node0.getblocktemplate(), txlist=txs)
         block.solve()
