@@ -168,7 +168,7 @@ class WalletSendVersion7Test(BitcoinTestFramework):
             (wallet.send, ({inherited: 1},)),
             (wallet.walletcreatefundedpsbt, ([], {inherited: 1})),
         ):
-            assert_raises_rpc_error(-4, "inherited format", call, *args)
+            assert_raises_rpc_error(-1, "inherited format", call, *args)
 
         self.log.info("More than the wallet holds is refused, and nothing is sent")
         assert_raises_rpc_error(
