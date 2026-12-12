@@ -5,6 +5,7 @@
 """Pool jobs require explicit native recipients, whose rewards actually spend."""
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
+from test_framework.fees import quiet_relay_fee
 from test_framework.key import ECKey
 from test_framework.messages import (
     CBlockHeader,
@@ -25,6 +26,12 @@ from test_framework.v7tx import (
     v7_input,
 )
 from test_framework.xpiaddr import encode
+
+
+# What the spend of a pool reward pays. It is about 265 bytes and its script
+# checks one signature (210 cost units), about 740 cost units in all; this is
+# the relay fee of 800 on a quiet chain, with a margin.
+SPEND_FEE = quiet_relay_fee(800)
 
 
 def native_identity(number):
@@ -54,7 +61,7 @@ def signed_spend(coinbase, index, identity):
     coin = coinbase.vout[index]
     tx = new_v7_tx()
     tx.vin = [v7_input(COutPoint(coinbase.txid_int, index), program, [b"", xonly])]
-    tx.vout = [v2_op_true_txout(coin.nValue - 10_000)]
+    tx.vout = [v2_op_true_txout(coin.nValue - SPEND_FEE)]
     digest = signing_message(tx, [coin_of(coin)], 0, 0)
     tx.vin[0].vWitnesses = [(program, [], [bip340_sign(secret, digest), xonly])]
     return tx
@@ -87,8 +94,13 @@ class MiningPoolNativePayoutTest(BitcoinTestFramework):
         self.log.info("First pool job materializes a deferred nonempty snapshot")
         # Funding is confirmed before the pending set exists. Nothing calls GBT
         # between admitting these independent children and requesting the job.
-        count, fee = 65, 10_000
-        value = (spend.vout[0].nValue - fee) // count
+        # Each child is a small transaction with a trivial script, a few
+        # hundred cost units, and pays the relay fee of 400. The funding
+        # transaction has `count` outputs of under 50 bytes each, at 2 cost
+        # units per byte.
+        count, fee = 65, quiet_relay_fee(400)
+        funding_fee = quiet_relay_fee(2 * 50 * count + 400)
+        value = (spend.vout[0].nValue - funding_fee) // count
         funding = new_v7_tx()
         funding.vin = [v7_input(COutPoint(spend.txid_int, 0), V2_OP_TRUE)]
         funding.vout = [v2_op_true_txout(value) for _ in range(count)]
@@ -108,8 +120,10 @@ class MiningPoolNativePayoutTest(BitcoinTestFramework):
         assert_equal(len(node.getrawmempool()), count)
         first_job = node.getminingjob(self.identity[0])
         first_coinbase = FromHex(CTransaction(), first_job["coinbase_tx_hex"])
+        # The coinbase claims the block's issue and half of its fees; the
+        # other half is burned.
         assert_equal(sum(out.nValue for out in first_coinbase.vout),
-                     empty_reward + count * fee)
+                     empty_reward + count * fee // 2)
         # Acceptance verifies the job's transaction/state commitments; its saved
         # transaction list must contain the pending set without a GBT warm-up.
         first_block = solve_pool_job(node, first_job, self.identity[0])
