@@ -158,12 +158,11 @@ public:
     bool shouldValidateMerkleRoot() const { return checkMerkleRoot; }
 };
 
-Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
 /**
- * Subsidy of the block built on pindexPrev. On a profile that pays by the
- * committed monetary state this is the bootstrap payment plus the tail of the
- * parent's state (zero if this node does not hold that state); otherwise the
- * inherited schedule by height.
+ * Subsidy of the block built on pindexPrev: the bootstrap payment plus the
+ * tail of the parent's committed monetary state. Zero if this node does not
+ * hold that state, and zero for the genesis block (no parent), which claims
+ * nothing.
  */
 Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
                        const Consensus::Params &consensusParams);
@@ -236,14 +235,13 @@ uint64_t V2RecentBlockCost(const CBlockIndex &index);
  * publishes the tip's dust limit and accepts the highest of the window. The
  * token burn is a block rule at the tip's dust limit, so the node asks and
  * publishes exactly that.
- * nullopt on a profile with fixed floors. Throws std::runtime_error when the
- * node does not hold the monetary state of `tip` itself; older blocks whose
- * state it does not hold are left out of the window.
+ * Throws std::runtime_error when the node does not hold the monetary state of
+ * `tip` itself; older blocks whose state it does not hold are left out of the
+ * window.
  */
-std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
+V2IndexedFeeRate GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
- * Fee this node asks of a transaction entering the pool, on a profile whose
- * fees follow the subsidy index:
+ * Fee this node asks of a transaction entering the pool:
  *   token burn + max(floor, ceil(C_tx * rate / 1000)
  *                               - dust_limit * coins_removed)
  * with rate and dust_limit the accepted ones of GetV2IndexedFeeRate(tip),
@@ -253,47 +251,36 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
  * lotus::v2::IndexedRelayFee). It is relay policy: what a block requires of
  * the transaction is its token burn and that block's fee floor, which this
  * fee is a multiple of on a chain whose blocks are as full as recent ones.
- * This is the only fee rule a node's mempool applies on such a profile.
  * The fee is read from the transaction alone, so it is known before any coin
- * the transaction spends is looked up. nullopt on a profile with fixed
- * floors, where the relay fee rate alone applies. Throws std::runtime_error
- * when the transaction or the tip cannot be priced.
+ * the transaction spends is looked up. Throws std::runtime_error when the
+ * transaction or the tip cannot be priced.
  */
-std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const CBlockIndex *tip);
+Amount V2IndexedRelayFee(const CTransaction &tx, const CBlockIndex *tip);
 /**
  * Consensus: whether the scripts of `block` are charged, in total, no more
  * than GetMaxBlockScriptCost(max_block_size). The charges are read from the
  * transactions alone (V2TransactionScriptCost), so this needs no coin and
- * runs no script. Always true on the development profile, which has no such
- * budget.
+ * runs no script.
  */
 bool V2BlockScriptCostWithinBudget(const CBlock &block,
                                    uint64_t max_block_size);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
-std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
-                                        size_t token_outputs,
-                                        size_t coins_removed,
-                                        const CBlockIndex *tip);
+Amount V2IndexedRelayFee(uint64_t linear_cost, size_t token_outputs,
+                         size_t coins_removed, const CBlockIndex *tip);
 /**
  * Fee a wallet pays for a transaction of this cost: the same formula at the
  * published rate and dust limit of GetV2IndexedFeeRate(tip).
  */
-std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
-                                        size_t token_outputs,
-                                        size_t coins_removed,
-                                        const CBlockIndex *tip);
+Amount V2IndexedFeeToPay(uint64_t linear_cost, size_t token_outputs,
+                         size_t coins_removed, const CBlockIndex *tip);
 /**
  * The same for a transaction as it will be sent: its cost, its token outputs
  * and the coins it removes are read from it as V2IndexedRelayFee reads them.
  * Throws std::runtime_error when the transaction or the tip cannot be priced.
  */
-std::optional<Amount> V2IndexedFeeToPay(const CTransaction &tx,
-                                        const CBlockIndex *tip);
+Amount V2IndexedFeeToPay(const CTransaction &tx, const CBlockIndex *tip);
 class CBlockUndo;
 struct V2IssuanceResult {
-    //! False on a profile that keeps the inherited subsidy schedule.
-    bool applies{false};
     //! The block breaks a consensus rule; reject_reason names it.
     bool invalid{false};
     //! This node lacks the state to judge the block; the block is not invalid.
