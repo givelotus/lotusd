@@ -573,6 +573,9 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
             # The inherited tests mine legacy coinbases and spend them with
             # legacy transactions. A V2 test passes -coinbaseversion=7 on the
             # command line, which takes precedence over the config file.
+            # INHERITED-FORMAT-ONLY: every regtest test node mines inherited
+            # (version 2) coinbases unless the test says otherwise. The line is
+            # deleted once the tests spend version 7 coinbases.
             f.write("coinbaseversion=2\n")
             # The same for the wallet's send RPCs: the inherited tests send
             # in the inherited format. A test of the wallet as it runs on a
