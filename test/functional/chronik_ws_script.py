@@ -24,7 +24,12 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, chronik_sub_script, coin_atoms, uint256_hex
+from test_framework.util import (
+    assert_equal,
+    chronik_sub_script,
+    coin_atoms,
+    uint256_hex,
+)
 
 QUORUM_NODE_COUNT = 16
 
