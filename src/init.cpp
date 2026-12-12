@@ -1714,8 +1714,11 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg(
         "-minrelaytxfee=<amt>",
-        strprintf("Fees (in %s/kB) smaller than this are rejected for "
-                  "relaying, mining and transaction creation (default: %s)",
+        strprintf("Development chain only (regtest without the launch "
+                  "rules): fees (in %s/kB) smaller than this are rejected "
+                  "for relaying, mining and transaction creation (default: "
+                  "%s). Every other network asks the indexed relay fee and "
+                  "refuses this option",
                   ticker, FormatMoney(DEFAULT_MIN_RELAY_TX_FEE_PER_KB)),
         ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg(
