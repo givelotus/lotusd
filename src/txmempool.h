@@ -902,9 +902,10 @@ public:
     /**
      * Tell the pool the dust limit of the next block (V2DustLimitAfter the
      * tip). A transaction's outputs are judged against the limit of the
-     * block that includes it, so when the limit rises, every transaction
-     * with a native output below the new limit is removed, with its
-     * descendants. ConnectBlockReset calls this at every change of tip.
+     * block that includes it, and so is what it burns for its token
+     * outputs, so when the limit rises, every transaction with a native
+     * output below the new limit or a fee below its token burn at the new
+     * limit is removed, with its descendants. ConnectBlockReset calls this at every change of tip.
      */
     void RemoveBelowDustLimit(uint64_t dust_limit)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
