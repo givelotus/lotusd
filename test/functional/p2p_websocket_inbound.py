@@ -44,7 +44,7 @@ class P2PWebSocketInboundTest(BitcoinTestFramework):
         node = self.nodes[0]
         self.generate(node, 10)
 
-        self.log.info("Lotus v2 peers speak p2p-v2 only: others are refused")
+        self.log.info("Lotus v2 peers speak p2p-lotus only: others are refused")
         from test_framework.p2p_websocket import WebSocketRefused
 
         for subprotocols in (["p2p-zstd-v1", "p2p-zstd"], ["p2p-zstd"], None):
@@ -55,9 +55,9 @@ class P2PWebSocketInboundTest(BitcoinTestFramework):
                 assert "400" in e.status_line, e.status_line
 
         for scheme, subprotocols, expected in [
-            ("ws", ["p2p-v2"], "p2p-v2"),
-            ("ws", ["p2p-zstd-v1", "p2p-v2"], "p2p-v2"),
-            ("wss", ["p2p-v2"], "p2p-v2"),
+            ("ws", ["p2p-lotus"], "p2p-lotus"),
+            ("ws", ["p2p-zstd-v1", "p2p-lotus"], "p2p-lotus"),
+            ("wss", ["p2p-lotus"], "p2p-lotus"),
         ]:
             self.log.info(f"{scheme}:// with {subprotocols} -> {expected}")
             peer = self.connect(scheme, subprotocols)
@@ -93,7 +93,7 @@ class P2PWebSocketInboundTest(BitcoinTestFramework):
         assert totals["wire_bytes_sent"] > 0
 
         self.log.info("The P2P node disconnecting closes the WebSocket")
-        peer = self.connect("ws", ["p2p-v2"])
+        peer = self.connect("ws", ["p2p-lotus"])
         peer.handshake()
         self.wait_until(lambda: len(self.ws_peers()) == 1)
         node.disconnectnode(nodeid=self.ws_peers()[0]["id"])
@@ -103,9 +103,9 @@ class P2PWebSocketInboundTest(BitcoinTestFramework):
         except ConnectionError:
             pass
 
-        self.log.info("-p2pwebsocketbridge is ignored (p2p-v2 is never bridged)")
+        self.log.info("-p2pwebsocketbridge is ignored (p2p-lotus is never bridged)")
         self.restart_node(0, ["-p2pwebsocketbridge=1"])
-        peer = self.connect("wss", ["p2p-v2"])
+        peer = self.connect("wss", ["p2p-lotus"])
         peer.handshake()
         peer.send_message(msg_ping(nonce=7))
         assert_equal(peer.wait_for(b"pong").nonce, 7)

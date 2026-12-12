@@ -120,7 +120,7 @@ V2Service::Open(const std::string &path, const ffi::Binding &binding,
     } else {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(dir / "mdbx.dat", ec)) {
-            Fail("existing V2 DB required");
+            Fail("existing branch index required");
         }
     }
     const Binding db_binding{binding.chain_id, binding.genesis,
@@ -395,7 +395,7 @@ V2Service::QueryBranches(const ffi::BranchRequest &request) const {
                                              request.include_burn),
                          limits, cursor, m_sha256);
     } catch (const qb::QueryError &e) {
-        Fail("V2 query: " + e.Debug());
+        Fail("branch query: " + e.Debug());
     }
     ffi::BranchPage out;
     size_t encoded_bytes = envelope;

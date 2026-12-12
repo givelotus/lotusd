@@ -147,7 +147,7 @@ ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
         std::string err;
         if (!lotus::v2::EncodeTransaction(v2tx, lotus::v2::DefaultTxProfile,
                                           tx_wire, err)) {
-            throw std::runtime_error("V2 EncodeTransaction failed: " + err);
+            throw std::runtime_error("EncodeTransaction failed: " + err);
         }
         if (!lotus::v2::MakeChronikExplorerFacts(
                 v2tx, lotus::v2::DefaultTxProfile,
@@ -160,7 +160,7 @@ ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
         for (const auto &out : v2tx.outputs) {
             std::vector<uint8_t> wire;
             if (!lotus::v2::EncodeOutput(out, wire, err)) {
-                throw std::runtime_error("V2 EncodeOutput failed: " + err);
+                throw std::runtime_error("EncodeOutput failed: " + err);
             }
             output_wires.push_back(std::move(wire));
         }
@@ -343,7 +343,7 @@ void AbcV2ServiceExtension::Open(const std::filesystem::path &indexes_dir,
                                  bool wipe) {
     // Rust: <datadir_net>/indexes/chronik/v2_index, whatever the legacy
     // env's backend.
-    const std::filesystem::path path = indexes_dir / "chronik" / "v2_index";
+    const std::filesystem::path path = indexes_dir / "chronik" / "branch_index";
     // An env is opened once per process: release any previous service first.
     SetService(nullptr);
     if (wipe) {
@@ -352,13 +352,13 @@ void AbcV2ServiceExtension::Open(const std::filesystem::path &indexes_dir,
     const auto dir_type = std::filesystem::symlink_status(path).type();
     const bool has_directory = dir_type == std::filesystem::file_type::directory;
     if (!has_directory && dir_type != std::filesystem::file_type::not_found) {
-        throw ChronikError("Invalid V2 index directory: " + path.string());
+        throw ChronikError("Invalid branch index directory: " + path.string());
     }
     const auto data_type =
         std::filesystem::symlink_status(path / "mdbx.dat").type();
     const bool fresh = data_type == std::filesystem::file_type::not_found;
     if (!fresh && data_type != std::filesystem::file_type::regular) {
-        throw ChronikError("Invalid V2 index file: " + path.string());
+        throw ChronikError("Invalid branch index file: " + path.string());
     }
     if (fresh && has_directory) {
         // An interruption may leave an empty directory or only MDBX's lock
@@ -366,7 +366,7 @@ void AbcV2ServiceExtension::Open(const std::filesystem::path &indexes_dir,
         for (const auto &entry : std::filesystem::directory_iterator(path)) {
             if (entry.path().filename() != "mdbx.lck" ||
                 !std::filesystem::is_regular_file(entry.symlink_status())) {
-                throw ChronikError("V2 index data is missing: " + path.string());
+                throw ChronikError("branch index data is missing: " + path.string());
             }
             std::filesystem::remove(entry.path());
         }
@@ -383,7 +383,7 @@ void AbcV2ServiceExtension::Open(const std::filesystem::path &indexes_dir,
         SetService(lotus_v2::V2Service::Open(path.string(), binding, fresh,
                                              V2Limits(), sha256, source));
     } catch (const std::exception &e) {
-        throw ChronikError(std::string("V2Service open failed: ") + e.what());
+        throw ChronikError(std::string("Branch index service open failed: ") + e.what());
     }
 }
 
@@ -424,7 +424,7 @@ void AbcV2ServiceExtension::Resync() {
         const CBlockIndex *bindex = active_at(uint64_t(h));
         CBlock block;
         if (!bindex || !chainman.m_blockman.ReadBlock(block, *bindex)) {
-            throw ChronikError(strprintf("Cannot read V2 resync block at height %d", h));
+            throw ChronikError(strprintf("Cannot read resync block at height %d", h));
         }
         ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex);
         if (h == 0) {
@@ -437,7 +437,7 @@ void AbcV2ServiceExtension::Resync() {
     const auto indexed = v2.Checkpoint();
     if (!indexed || indexed->height != uint64_t(tip->nHeight) ||
         indexed->block_id != HashArray(tip->GetBlockHash())) {
-        throw ChronikError("V2 resync did not reach the node's active tip");
+        throw ChronikError("resync did not reach the node's active tip");
     }
     v2.PublishAuthority(*indexed);
 }
@@ -472,7 +472,7 @@ void AbcV2ServiceExtension::Connect(const Block &block, WriteTxn *) {
         } catch (const std::exception &) {
         }
     } catch (const std::exception &e) {
-        Log(std::string("Chronik V2 connect_block skipped: ") + e.what() +
+        Log(std::string("Chronik connect_block skipped: ") + e.what() +
             "\n");
     }
 }

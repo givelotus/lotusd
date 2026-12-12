@@ -40,7 +40,7 @@ class P2PWebSocketHTTP2Test(BitcoinTestFramework):
                 "-http2connwindow=65535",
             ],
             # Dialers: HTTP/2 on (default), where the offer is ignored
-            # because Lotus peers always speak p2p-v2; and off
+            # because Lotus peers always speak p2p-lotus; and off
             ["-p2pwebsocketoffer=none"],
             ["-http2=0"],
             # A server with HTTP/2 off
@@ -72,8 +72,8 @@ class P2PWebSocketHTTP2Test(BitcoinTestFramework):
         inbound = self.ws_peers(0)[0]
         assert_equal(out["websocket"]["alpn"], "h2")
         assert_equal(inbound["websocket"]["alpn"], "h2")
-        assert_equal(out["websocket"]["compression"], "p2p-v2")
-        assert_equal(inbound["websocket"]["compression"], "p2p-v2")
+        assert_equal(out["websocket"]["compression"], "p2p-lotus")
+        assert_equal(inbound["websocket"]["compression"], "p2p-lotus")
 
         self.log.info("Initial block download over HTTP/2")
         self.sync_blocks([node0, self.nodes[1]], timeout=120)
@@ -83,7 +83,7 @@ class P2PWebSocketHTTP2Test(BitcoinTestFramework):
         # About 85 kB each, both ways: the dialer's sends wait for the
         # server's 64 KiB windows. A Lotus transaction has at most 256
         # outputs, so the size comes from padding rather than 2500 outputs.
-        # The padding is random: p2p-v2 compresses, and the bytes have to
+        # The padding is random: p2p-lotus compresses, and the bytes have to
         # reach the wire.
         def send_large(sender, wal):
             tx = wal.create_self_transfer(target_size=85_000)["tx"]

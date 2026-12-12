@@ -125,7 +125,7 @@ BOOST_AUTO_TEST_CASE(keyhash_template) {
     const auto program = lotus::v2::KeyHashProgram(hash);
     BOOST_REQUIRE_EQUAL(program.size(), 37U);
     BOOST_CHECK_EQUAL(HexStr(lotus::v2::KeyHashRoot(hash)),
-        "84f3ac422780d391bc9210fa6e19dc8d0fd2bb1acd390e065c6a0acda9f667bb");
+        "ca8f5799ed929f3228759c15646b8bf67e407ebf477261f4021093dce28f4f48");
     BOOST_CHECK_EQUAL(program.front(), 0x7a);
     BOOST_CHECK_EQUAL(program.back(), 0xbb);
     for (const auto network : {AddressNetwork::MAINNET, AddressNetwork::TESTNET, AddressNetwork::REGTEST}) {

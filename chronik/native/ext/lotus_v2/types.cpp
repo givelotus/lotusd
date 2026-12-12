@@ -65,7 +65,7 @@ std::optional<Output> Fail(OutputError *error, std::string_view category) {
 } // namespace
 
 std::string OutputError::Message() const {
-    return "invalid Lotus V2 output: " + std::string(category);
+    return "invalid Lotus output: " + std::string(category);
 }
 
 std::optional<OutputError> Output::Validate() const {
