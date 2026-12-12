@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent P02 collapsed sparse-map vectors; blake3==1.0.11."""
+"""Independent prefix-compressed UTXO tree vectors; blake3==1.0.11."""
 import json
 
 import blake3
@@ -30,11 +30,15 @@ OUTPUT = b"\x00" + le(1000, 8) + b"\x01" + b"\x11" * 32 + b"\x01\x01\x00"
 def coin(index, height=7, mtp=1234, coinbase=1):
     outpoint = TXID + le(index, 4)
     expiry = min((1 << 64) - 1, height + (21024000 if coinbase else 131400))
-    record = (outpoint + cs(len(OUTPUT)) + OUTPUT + le(height, 8) + le(mtp, 8)
-              + bytes([coinbase, 2]) + le(0, 8) + le(expiry, 8))
-    key = bytearray(TXID)
-    for i, byte in enumerate(le(index, 4)):
-        key[28 + i] ^= byte
+    return entry(outpoint + cs(len(OUTPUT)) + OUTPUT + le(height, 8) + le(mtp, 8)
+                 + bytes([coinbase, 2]) + le(0, 8) + le(expiry, 8))
+
+
+def entry(record):
+    """A coin record (it starts with its 36-byte outpoint) as tree() takes it."""
+    key = bytearray(record[:32])
+    for i in range(4):
+        key[28 + i] ^= record[32 + i]
     key = bytes(key)
     leaf = h("utxo", b"\x00" + key + cs(len(record)) + record)
     return key, leaf, record
@@ -47,14 +51,25 @@ def bit(key, depth):
     return (key[depth // 8] >> (depth % 8)) & 1
 
 
-def tree(coins, depth=0):
+def prefix(key, depth):
+    value = int.from_bytes(key, "little") & ((1 << depth) - 1)
+    return value.to_bytes(32, "little")
+
+
+def node(depth, key, left, right):
+    return h("utxo", b"\x03" + le(depth, 2) + prefix(key, depth) + left + right)
+
+
+def tree(coins):
+    """A node only where two non-empty subtrees split."""
     if not coins:
         return EMPTY
     if len(coins) == 1:
         return coins[0][1]
+    depth = next(d for d in range(256) if len({bit(c[0], d) for c in coins}) == 2)
     left = [c for c in coins if not bit(c[0], depth)]
     right = [c for c in coins if bit(c[0], depth)]
-    return h("utxo", b"\x01" + le(depth, 2) + tree(left, depth + 1) + tree(right, depth + 1))
+    return node(depth, coins[0][0], tree(left), tree(right))
 
 
 def main():
@@ -69,6 +84,12 @@ def main():
     monetary = le(11, 8) + le(22, 8) + bytes(range(32)) + le(33, 8)
     chain = bytes(range(32, 64))
     root = tree([first, second, third])
+    # The three keys split at bit 224 (index 1 against 0 and 48), then 228.
+    pair = node(228, first[0], second[1], first[1])
+    assert tree([first, second]) == pair
+    assert root == node(224, first[0], pair, third[1])
+    absent = coin(2)  # Shares bit 224 with the pair, leaves its prefix at 225.
+    assert bit(absent[0], 224) == 0 and prefix(absent[0], 225) == prefix(first[0], 225) and bit(absent[0], 225) != bit(first[0], 225)
     state = h("state", b"\x00" + chain + le(9, 8) + root + cs(len(monetary)) + monetary)
     print(json.dumps({
         "dependency": "python-blake3 1.0.11",
@@ -80,6 +101,8 @@ def main():
         "empty_root": EMPTY.hex(),
         "root_2_colliding_prefix": tree([first, second]).hex(),
         "root_3": root.hex(),
+        "pair_node_228": pair.hex(),
+        "index_divergent": 2,
         "changed_metadata_root": tree([coin(0, 8), second, third]).hex(),
         "monetary": monetary.hex(),
         "state_root": state.hex(),
