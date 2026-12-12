@@ -1936,7 +1936,6 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                               cur_pindex->nSize);
         }
 
-        // A peer that cannot frame an undo answers notfound for it: an
         }
 
         // Build the authentic BlockUndoMessage for cur_pindex using HandleGetBlockUndo
