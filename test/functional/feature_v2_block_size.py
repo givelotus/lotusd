@@ -10,11 +10,11 @@ has nothing to do with validity: the block files hold such a block and
 -reindex reads it back, and submitblock carries it.
 """
 
-from decimal import Decimal
 import http.client
 import urllib.parse
 
 from test_framework.blocktools import create_block, create_coinbase
+from test_framework.fees import block_floor_fee, tx_cost
 from test_framework.messages import CTxOut, ToHex
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -25,11 +25,26 @@ from test_framework.wallet import MiniWallet
 LARGE = 32_000_000 + 256 * 1024
 
 
-def padded_tx(wallet, outputs, fee=Decimal("2")):
-    """A spend of a wallet coin padded with ~10 kB OP_RETURN outputs."""
-    tx = wallet.create_self_transfer(fee=fee)["tx"]
-    tx.vout.extend(CTxOut(0, CScript([OP_RETURN, b"x" * 9990])) for _ in range(outputs))
-    return tx
+def padded_txs(node, wallet, outputs, count):
+    """`count` spends of wallet coins, each padded with `outputs` OP_RETURN
+    outputs of ~10 kB, for one block on the node's tip.
+
+    Every transaction in a block pays the block's fee floor, which rises
+    steeply with the cost of all the block's transactions together: each of
+    these pays exactly the floor of the block the `count` of them make."""
+    txs = []
+    for _ in range(count):
+        tx = wallet.create_self_transfer_multi(fee_per_output=0)["tx"]
+        tx.vout.extend(
+            CTxOut(0, CScript([OP_RETURN, b"x" * 9990])) for _ in range(outputs)
+        )
+        txs.append(tx)
+    cost = tx_cost(txs[0])
+    assert all(tx_cost(tx) == cost for tx in txs)
+    fee = block_floor_fee(node, cost, count * cost)
+    for tx in txs:
+        tx.vout[0].nValue -= fee
+    return txs
 
 
 class V2BlockSizeTest(BitcoinTestFramework):
@@ -55,7 +70,7 @@ class V2BlockSizeTest(BitcoinTestFramework):
         self.generate(wallet, 180)
 
         self.log.info("A block of more than 32 MB is accepted")
-        block = self.mine(node, [padded_tx(wallet, 90) for _ in range(37)])
+        block = self.mine(node, padded_txs(node, wallet, 90, 37))
         size = len(block.serialize())
         assert size > LARGE, size
         assert_equal(node.submitblock(ToHex(block)), None)
@@ -64,7 +79,7 @@ class V2BlockSizeTest(BitcoinTestFramework):
         large_hash, large_size = block.hash_hex, size
 
         self.log.info("submitblock takes a request body above 32 MiB")
-        block = self.mine(node, [padded_tx(wallet, 90) for _ in range(37)])
+        block = self.mine(node, padded_txs(node, wallet, 90, 37))
         hex_block = ToHex(block)
         assert len(hex_block) > 0x02000000
         assert_equal(node.submitblock(hex_block), None)

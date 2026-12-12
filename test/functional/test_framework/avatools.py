@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from .address import base58_to_byte
 from .authproxy import JSONRPCException
+from .fees import quiet_relay_fee
 from .key import ECKey, ECPubKey
 from .messages import (
     MSG_AVA_PROOF,
@@ -204,9 +205,14 @@ def create_stakes(
     return stakes[:count]
 
 
-def spend_stake_tx(stake: Dict[str, Any], fee: int = 10_000) -> CTransaction:
+def spend_stake_tx(stake: Dict[str, Any], fee: Optional[int] = None) -> CTransaction:
     """A version 7 transaction spending a stake's native keyhash coin, made
-    by native_stake_address or create_stakes, to the V2 OP_TRUE branch."""
+    by native_stake_address or create_stakes, to the V2 OP_TRUE branch. By
+    default it pays what a quiet regtest chain asks to relay it, with a
+    margin."""
+    if fee is None:
+        # 250 bytes and one signature check, with room to spare.
+        fee = quiet_relay_fee(750)
     payload, _ = base58_to_byte(stake["privatekey"])
     secret = payload[:32]
     key = ECKey()
