@@ -194,8 +194,6 @@ std::string CInv::GetMessageType() const {
             return cmd.append(NetMsgType::CMPCTBLOCK);
         case MSG_SEALED_HEADER:
             return cmd.append(NetMsgType::SEALEDHEADER);
-        case MSG_BLOCK_UNDO:
-            return cmd.append(NetMsgType::BLOCKUNDO);
         case MSG_AVA_PROOF:
             return cmd.append(NetMsgType::AVAPROOF);
         case MSG_AVA_STAKE_CONTENDER:
