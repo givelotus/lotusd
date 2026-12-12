@@ -250,9 +250,9 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_routes, TestChain100Setup) {
                                            int(status.body.size())));
     BOOST_CHECK(status_pb.ready());
     BOOST_CHECK_EQUAL(status_pb.reason(), "ready");
-    // This chain has fixed fee floors: the node has no indexed rate.
-    BOOST_CHECK(!status_pb.has_fee_rate());
-    BOOST_CHECK(!host.GetIndexedFeeRate());
+    // The status carries the node's indexed fee rate.
+    BOOST_CHECK(status_pb.has_fee_rate());
+    BOOST_CHECK(host.GetIndexedFeeRate());
 
     const cn::HttpResponse block =
         get("/explorer/blocks/by-height/" + std::to_string(tip.nHeight));

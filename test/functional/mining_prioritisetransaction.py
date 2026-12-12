@@ -8,6 +8,7 @@ from decimal import Decimal
 
 # FIXME: review how this test needs to be adapted w.r.t _LEGACY_MAX_BLOCK_SIZE
 from test_framework.cdefs import LEGACY_MAX_BLOCK_SIZE
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import COIN, XEC
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
@@ -229,7 +230,10 @@ class PrioritiseTransactionTest(BitcoinTestFramework):
         self.test_diamond()
 
         self.txouts = gen_return_txouts()
-        self.relayfee = self.nodes[0].getnetworkinfo()["relayfee"]
+        # What the node asks of a 1,000-byte transaction that spends one coin.
+        self.relayfee = (
+            Decimal(relay_fee(self.nodes[0], legacy_cost(1000))) / XEC
+        )
 
         utxo_count = 90
         utxos = self.wallet.send_self_transfer_multi(
@@ -324,26 +328,32 @@ class PrioritiseTransactionTest(BitcoinTestFramework):
             if x != high_fee_tx:
                 assert x not in mempool
 
-        # Create a free transaction. Should be rejected.
+        # A free transaction is refused: the fee a transaction pays for its
+        # cost is a consensus rule, so no block could hold it.
         tx_res = self.wallet.create_self_transfer(fee_rate=0)
         tx_hex = tx_res["hex"]
         tx_id = tx_res["txid"]
-
-        # This will raise an exception due to min relay fee not being met
         assert_raises_rpc_error(
-            -26, "min relay fee not met", self.nodes[0].sendrawtransaction, tx_hex
+            -26, "indexed-fee-too-low", self.nodes[0].sendrawtransaction, tx_hex
         )
         assert tx_id not in self.nodes[0].getrawmempool()
 
-        # This is a less than 1000-byte transaction, so just set the fee
-        # to be the minimum for a 1000-byte transaction and check that it is
-        # accepted.
+        self.log.info("Assert that prioritisation does not admit a free transaction")
+        # Prioritisation changes the order transactions are mined in. It does
+        # not stand in for the fee.
         self.nodes[0].prioritisetransaction(
             txid=tx_id, fee_delta=int(self.relayfee * COIN)
         )
+        assert_raises_rpc_error(
+            -26, "indexed-fee-too-low", self.nodes[0].sendrawtransaction, tx_hex
+        )
+        assert tx_id not in self.nodes[0].getrawmempool()
+        self.nodes[0].prioritisetransaction(
+            txid=tx_id, fee_delta=-int(self.relayfee * COIN)
+        )
 
-        self.log.info("Assert that prioritised free transaction is accepted to mempool")
-        assert_equal(self.nodes[0].sendrawtransaction(tx_hex), tx_id)
+        # A transaction that pays is admitted.
+        tx_id = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
         assert tx_id in self.nodes[0].getrawmempool()
 
         # Test that calling prioritisetransaction is sufficient to trigger
