@@ -125,7 +125,7 @@ Int Isqrt(const Int &n) {
 
 // Regtest and the unit tests: tail formula version 1 with toy anchors.
 constexpr MonetaryProfile kDevelopmentMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
+    2, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
 
 constexpr Hash WorkAnchor(uint64_t work) {
     Hash bytes{};
@@ -142,12 +142,11 @@ constexpr Hash WorkAnchor(uint64_t work) {
 constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
     MonetaryProfile profile{};
     profile.boot_shift = 22;
-    profile.tx_knee_shift = 18;
     profile.ema_shift = 10;
     profile.ema_min = LAUNCH_INITIAL_EMA_COST;
     profile.linear_shift = 32;
     profile.quad_shift = 32;
-    profile.dust_limit = 546;
+    profile.dust_limit = ATOMS_PER_XPI / 100; // 0.01 XPI
     profile.min_fee_per_kb = 1000;
     profile.genesis_tail = 2'400'000ULL * ATOMS_PER_XPI;
     profile.genesis_work = WorkAnchor(genesis_work);
@@ -237,7 +236,9 @@ uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
 
 uint64_t IndexedDustLimit(const MonetaryProfile &profile,
                           const MonetaryState &parent) {
-    if (!UsesSubsidyIndex(profile)) {
+    // A profile with no index, or with no moving reference to measure the
+    // index against, has the one constant.
+    if (!UsesSubsidyIndex(profile) || profile.ref_shift == 0) {
         return profile.dust_limit;
     }
     return std::max<uint64_t>(
@@ -264,13 +265,11 @@ RentRate IndexedRentPerBlock(const MonetaryState &parent) {
                                parent);
 }
 
-MonetaryInteger IndexedRelayFee(const MonetaryProfile &profile,
-                                uint64_t transaction_cost,
+MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
                                 uint64_t rate_per_kcu,
-                                uint64_t token_outputs,
+                                const MonetaryInteger &token_burn,
                                 uint64_t coins_spent, uint64_t dust_limit) {
     Require(rate_per_kcu != 0, "zero indexed fee rate");
-    const Int token_burn = Int(2) * profile.dust_limit * token_outputs;
     const Int cost_fee = CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
     const Int discount = Int(dust_limit) * coins_spent;
     return token_burn + (cost_fee > discount ? cost_fee - discount : Int(0));
@@ -486,7 +485,12 @@ MonetaryOrdinaryTx AccountValidatedOrdinary(
     Range(fee, U128, "native fee width");
     Int native_inputs = fee + total_outputs;
     Range(native_inputs, U128, "native input sum width");
-    Int token_burn = TokenOutputBurn(profile, tokens);
+    // On an indexed profile the burn follows the dust limit of the block,
+    // which the candidate's validation applied and AdvanceMonetary checks
+    // again from the parent's state.
+    Int token_burn = UsesSubsidyIndex(profile)
+                         ? Int(effects.token_output_burn_floor)
+                         : TokenOutputBurn(profile.dust_limit, tokens);
     Range(token_burn, U128, "token burn width");
     Require(Int(effects.token_output_burn_floor) == token_burn,
             "ordinary token floor mismatch");
@@ -589,6 +593,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
              parent.tail_subsidy <= profile.tail_max), "parent tail bounds");
     const uint64_t paid_tail = StateTail(profile, parent);
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
+    // The dust limit of this block, the unit of its token burns.
+    const uint64_t dust_limit = IndexedDustLimit(profile, parent);
     std::vector<Int> fees, token_burns, explicit_burns;
     fees.reserve(transactions.size());
     token_burns.reserve(transactions.size());
@@ -602,7 +608,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Require(tx.explicit_native_burn <= tx.native_outputs,
                 "ordinary explicit burn exceeds outputs");
         Int tx_fee = tx.native_inputs - tx.native_outputs;
-        Int token_burn = TokenOutputBurn(profile, tx.token_outputs);
+        Int token_burn = TokenOutputBurn(dust_limit, tx.token_outputs);
         Range(token_burn, U128, "token burn width");
         // On an indexed profile a transaction in a block owes only its
         // token burn: the byte fee is what a node asks before it relays.

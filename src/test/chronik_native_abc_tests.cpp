@@ -40,6 +40,7 @@
 #include <rpc/server.h>
 #include <univalue.h>
 #include <compressor.h>
+#include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <crypto/sha256.h>
 #include <feerate.h>
@@ -1289,16 +1290,16 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
     std::vector<std::pair<std::string, uint64_t>> fees;
-    // What a wallet computes from the published rate and the cost, less
-    // the dust limit for the one coin the transaction spends.
+    // What a wallet computes from the published rate and the cost. The
+    // transaction removes no coin, so it pays its cost in full.
     const uint64_t cost = linear;
     fees.emplace_back("cost at the published rate",
-                      (cost * hosted->atoms_per_kcu + 999) / 1000 - 546);
+                      (cost * hosted->atoms_per_kcu + 999) / 1000);
     {
         LOCK(cs_main);
         fees.emplace_back(
             "fee from the linear cost",
-            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 1, tip)) / SATOSHI));
+            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 0, tip)) / SATOSHI));
     }
     // The PSBT review and the wallet's funding price through this callback.
     {
@@ -1308,7 +1309,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
             rpc::NativePsbtNodeContext(request);
         BOOST_REQUIRE(context.indexed_fee);
         fees.emplace_back("native PSBT context",
-                          uint64_t(context.indexed_fee(linear, 0, 1)));
+                          uint64_t(context.indexed_fee(linear, 0, 0)));
     }
     // Each admission path refuses one atom less, and says what it wanted.
     const CTransactionRef cheap = spend(required - SATOSHI);

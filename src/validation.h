@@ -200,8 +200,9 @@ struct V2IndexedFeeRate {
     //! The two consensus amounts that follow the same index, for the block
     //! built on that tip: its dust limit in atoms (V2DustLimitAfter) and
     //! its rent rate (V2RentRateAfter). They are published with the rate
-    //! and are read from the same tip. The dust limit is also what each
-    //! coin a transaction spends takes off the fee wallets are told to pay.
+    //! and are read from the same tip. The dust limit is the unit of that
+    //! block's token burn, and what each coin a transaction spends takes
+    //! off the fee wallets are told to pay.
     uint64_t dust_limit_atoms{0};
     lotus::v2::RentRate rent{};
     //! What each coin spent takes off the fee this node accepts: the
@@ -216,7 +217,9 @@ struct V2IndexedFeeRate {
  * back after a reorganisation at the lowest, so a fee computed from a
  * published rate is accepted for the next V2_INDEXED_FEE_WINDOW - 1 blocks.
  * The discount for coins spent is selected the same way round: the node
- * publishes the tip's dust limit and accepts the highest of the window.
+ * publishes the tip's dust limit and accepts the highest of the window. The
+ * token burn is a block rule at the tip's dust limit, so the node asks and
+ * publishes exactly that.
  * nullopt on a profile with fixed floors. Throws std::runtime_error when the
  * node does not hold the monetary state of `tip` itself; older blocks whose
  * state it does not hold are left out of the window.
@@ -225,12 +228,14 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip);
 /**
  * Fee this node asks of a transaction entering the pool, on a profile whose
  * fees follow the subsidy index:
- *   2 * DUST_LIMIT * token_outputs
- *     + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent)
+ *   token burn + max(0, ceil(C_tx * rate / 1000) - dust_limit * coins_spent)
  * with rate and dust_limit the accepted ones of GetV2IndexedFeeRate(tip),
- * C_tx the transaction's cost and coins_spent the number of its inputs that
- * spend a coin (see lotus::v2::IndexedRelayFee). It is relay policy only: a
- * block may hold a transaction that pays less.
+ * C_tx the transaction's cost, coins_spent the number of its inputs that
+ * spend a coin and the token burn that of the next block (TokenOutputBurn
+ * at the tip's dust limit); see lotus::v2::IndexedRelayFee. Apart from the
+ * token burn it is relay policy only: a block may hold a transaction that
+ * pays less.
+ * This is the only fee rule a node applies on such a profile.
  * The fee is read from the transaction alone, so it is known before any coin
  * the transaction spends is looked up. nullopt on a profile with fixed
  * floors, where the relay fee rate alone applies. Throws std::runtime_error

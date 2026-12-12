@@ -267,7 +267,7 @@ ReorgProfiles Profiles() {
     p.ordinary.dust_limit = 546;
     p.ordinary.max_total_invocation_cost = ~VmCostUnits(0);
     // Immutable anchors of this fixture's genesis, not a subsequent parent.
-    p.monetary = {20, 17, 10, 65536, 64, 32, 1000000, 1000000000, 546, 1000,
+    p.monetary = {20, 10, 65536, 64, 32, 1000000, 1000000000, 546, 1000,
                   1000000, Hash{2}};
     p.cost = {1, 1, 1, 1};
     return p;

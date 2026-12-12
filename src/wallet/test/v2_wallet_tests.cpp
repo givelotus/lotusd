@@ -66,7 +66,7 @@ struct Chain {
         op.vm_cost.structural_byte_cost = 1;
         for (auto &cost : op.vm_cost.opcode)
             cost.base = 1;
-        profile.monetary = {.boot_shift = 1, .tx_knee_shift = 1,
+        profile.monetary = {.boot_shift = 1,
                             .ema_shift = 1000, .ema_min = 1,
                             .linear_shift = 1, .quad_shift = 1,
                             .tail_min = 1, .tail_max = 10000000,

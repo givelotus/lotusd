@@ -224,7 +224,7 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
     Transaction tx;
     uint64_t total = 0;
     const uint64_t max_money = MAX_MONEY / SATOSHI;
-    const uint64_t dust = context.native_output_minimum;
+    const uint64_t dust = context.profile.dust_limit;
     std::set<lotus::v2::Hash> destinations;
     for (const auto &entry : request.params[0].get_array().getValues()) {
         if (!entry.isObject() || entry.size() != 1) {
