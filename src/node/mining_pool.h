@@ -8,6 +8,7 @@
 #include <consensus/amount.h>
 #include <lotus_v2/header.h>
 #include <node/pool_payout.h>
+#include <util/fs.h>
 #include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
@@ -39,16 +40,19 @@ namespace node {
 struct NodeContext;
 } // namespace node
 
+class ChainstateManager;
+
 namespace lotus::v2::node {
 
 static constexpr bool DEFAULT_MINING_POOL_ENABLED = true;
 /** The pool's default fee, as -poolfeepercent takes it. */
 static constexpr const char *DEFAULT_POOL_FEE_PERCENT = "5";
-static constexpr size_t DEFAULT_POOL_PPLNS_WINDOW = 1000;
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
 static constexpr size_t POOL_JOB_RING_SIZE = 64;
-/** A share's PPLNS weight is its difficulty in units of 1/65536. */
+/** A share's weight is its difficulty in units of 1/65536. */
 static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
+/** Unpaid shares are written to disk no more often than this. */
+static constexpr int64_t POOL_UNPAID_SAVE_INTERVAL_MS = 30'000;
 
 /**
  * Active mining job cached in the pool's bounded ring buffer.
@@ -72,6 +76,8 @@ struct PoolJob {
     std::string operator_address;
     Amount operator_commission{Amount::zero()};
     Amount worker_reward{Amount::zero()};
+    //! The unpaid work a block of this job pays for, and what it drops.
+    std::vector<PoolWork> work;
     bool block_sealed{false};
     std::unordered_set<uint64_t> submitted_nonces;
 };
@@ -95,17 +101,6 @@ struct PoolWorker {
 };
 
 /**
- * Sliding PPLNS window entry representing a validated share.
- */
-struct PPLNSShare {
-    std::string worker_id;
-    CTxOut payout;
-    //! The share's difficulty in POOL_SHARE_WEIGHT_UNITs.
-    uint64_t weight{POOL_SHARE_WEIGHT_UNIT};
-    bool is_newsletter_subscriber{false};
-};
-
-/**
  * Result of submitting a share to the built-in mining pool.
  */
 struct ShareSubmissionResult {
@@ -124,7 +119,7 @@ struct ShareSubmissionResult {
 };
 
 /**
- * Built-in non-custodial HTTP/SSE PPLNS Mining Pool & Newsletter Hashpower
+ * Built-in non-custodial HTTP/SSE Mining Pool & Newsletter Hashpower
  * Paywall Engine for lotusd.
  */
 class MiningPoolManager {
@@ -136,10 +131,16 @@ public:
     /** Parse 0..100 percent with at most two decimal places, exactly. */
     static uint16_t ParseOperatorFeePercent(const std::string &percent);
 
-    /** Configure pool settings from CLI/config arguments. */
-    void Configure(const ArgsManager &args, const Config &config);
+    /**
+     * Configure pool settings from CLI/config arguments, and read the
+     * unpaid shares from unpaid_path. A file that cannot be used throws.
+     * Without a path the unpaid shares are kept in memory only; a node
+     * always gives one (PoolUnpaidPath).
+     */
+    void Configure(const ArgsManager &args, const Config &config,
+                   const fs::path &unpaid_path = {});
 
-    /** Reset all pool state (jobs, workers, PPLNS window). Useful for tests. */
+    /** Reset all pool state (jobs, workers, unpaid shares). Useful for tests. */
     void Reset();
 
     /** Return whether the built-in mining pool is enabled. */
@@ -159,7 +160,8 @@ public:
     /** Format a job JSON string as an SSE `event: job\ndata: ...\n\n` frame. */
     static std::string FormatSSEJobEvent(const UniValue &job_json);
 
-    /** Validate a submitted share, update PPLNS/vardiff, and seal blocks. */
+    /** Validate a submitted share, record it unpaid, update vardiff, and
+     * seal blocks. */
     ShareSubmissionResult SubmitShare(const Config &config,
                                       ::node::NodeContext &node,
                                       uint64_t job_id,
@@ -181,8 +183,16 @@ public:
     /** Override target spacing in seconds for vardiff. */
     void SetTargetSpacingSec(int64_t spacing_sec);
 
-    /** Override PPLNS sliding window size. */
-    void SetPPLNSWindowSize(size_t window_size);
+    /**
+     * Bring the unpaid shares in line with the active chain
+     * (ReconcilePoolUnpaid). Jobs, found blocks and the statistics RPCs
+     * call it; shares are taken and put back nowhere else.
+     * @return the tip of the chain they were brought in line with
+     */
+    BlockHash SyncUnpaid(ChainstateManager &chainman);
+
+    /** A copy of the unpaid shares and the pool's recent blocks. */
+    PoolUnpaidState GetUnpaid() const;
 
 private:
     // A request retains its NodeContext dependencies until its operation ends.
@@ -197,6 +207,8 @@ private:
     private:
         MiningPoolManager &m_pool;
     };
+    //! Held for the whole of SyncUnpaid, before cs_main and m_mutex.
+    std::mutex m_unpaid_sync_mutex;
     mutable std::mutex m_mutex;
     std::condition_variable m_drained;
     size_t m_active_operations{0};
@@ -211,7 +223,6 @@ private:
     std::optional<CTxOut> m_fee_payout;
     std::string m_fee_address;
     std::string m_payout_error;
-    size_t m_pplns_window_size{DEFAULT_POOL_PPLNS_WINDOW};
     int64_t m_target_spacing_sec{DEFAULT_POOL_TARGET_SPACING_SEC};
 
     const Config *m_config{nullptr};
@@ -224,14 +235,27 @@ private:
         Amount dust;
     };
     std::optional<JobTerms> m_last_job_terms;
-    //! The PPLNS window as ComputePoolPayments takes it.
-    std::vector<PoolShare> PayoutWindowLocked() const;
+    /**
+     * What a block found now pays on those terms: the payout rule
+     * (ComputePoolSettlement) on the unpaid shares. When the rule pays
+     * nobody, the worker asking is paid the worker reward.
+     * @param work the unpaid work that the block takes
+     */
+    std::vector<PoolPayment>
+    NextPaymentsLocked(const JobTerms &terms, const PoolPayee &asking,
+                       std::vector<PoolWork> *work = nullptr) const;
+
+    PoolUnpaidState m_unpaid;
+    fs::path m_unpaid_path;
+    //! Whether m_unpaid has changed since it was written, and when it was.
+    mutable bool m_unpaid_dirty{false};
+    mutable int64_t m_unpaid_saved_ms{0};
+    void SaveUnpaidLocked() const;
 
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
     std::array<PoolJob, POOL_JOB_RING_SIZE> m_jobs;
     std::unordered_map<std::string, PoolWorker> m_workers;
-    std::deque<PPLNSShare> m_pplns_window;
 
     uint64_t m_total_accepted_shares{0};
     uint64_t m_total_rejected_shares{0};
@@ -250,7 +274,6 @@ private:
     void UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
                              const Consensus::Params &params);
     double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
-    double ComputeWorkerPPLNSWeightLocked(const std::string &worker_id) const;
 };
 
 } // namespace lotus::v2::node
@@ -261,6 +284,8 @@ using lotus::v2::node::MiningPoolManager;
 /** Startup/shutdown run serially; publication and handler acquisition are
  * atomic. */
 std::shared_ptr<MiningPoolManager> GetMiningPool(const NodeContext &node);
+/** Where a node keeps its pool's unpaid shares. */
+fs::path PoolUnpaidPath(const ArgsManager &args);
 void StartMiningPool(NodeContext &node, const Config &config);
 void InterruptMiningPool(NodeContext &node);
 void StopMiningPool(NodeContext &node);
