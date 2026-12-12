@@ -203,7 +203,7 @@ static bool GenerateBlock(ChainstateManager &chainman,
 }
 
 static constexpr const char *COINBASE_VERSION_ARG_DOC =
-    "Version of the coinbase transaction: 7 (V2 coinbase), or 1 or 2 "
+    "Version of the coinbase transaction: 7 (the current format), or 1 or 2 "
     "(legacy coinbase, regtest only).";
 
 /**
@@ -1082,7 +1082,7 @@ static RPCHelpMan getblocktemplate() {
                      "The block state root for the template coinbase"},
                     {RPCResult::Type::STR_HEX, "headerhex",
                      /* optional */ true,
-                     "The 134-byte serialized V2 candidate block header "
+                     "The 134-byte serialized candidate block header "
                      "(nonce=0)"},
                     {RPCResult::Type::STR_HEX, "coinbasetxhex",
                      /* optional */ true,
@@ -1090,7 +1090,7 @@ static RPCHelpMan getblocktemplate() {
                      "headerhex"},
                     {RPCResult::Type::STR_HEX, "chainid",
                      /* optional */ true,
-                     "The 32-byte Lotus V2 ChainId in consensus byte order"},
+                     "The 32-byte chain id in consensus byte order"},
                     {RPCResult::Type::STR_HEX, "v2target",
                      /* optional */ true,
                      "The 32-byte difficulty target in consensus little-endian "
