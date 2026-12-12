@@ -8,8 +8,10 @@ when transactions have been re-added from a disconnected block to the mempool.
 """
 
 import time
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
+from test_framework.currency import RpcCurrency
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -28,7 +30,6 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
         n_tx_to_mine=None,
         start_input_txid="",
         end_address="",
-        fee=Decimal(1000),
     ):
         """Create an acyclic tournament (a type of directed graph) of
         transactions and use it for testing.
@@ -55,6 +56,7 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
         if not end_address:
             end_address = self.nodes[0].getnewaddress()
 
+        currency = RpcCurrency.from_node(self.nodes[0])
         first_block_hash = ""
         tx_id = []
         tx_size = []
@@ -80,18 +82,27 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
 
             # Prepare outputs.
             tx_count = i + 1
+            n_outputs = size - tx_count if tx_count < size else 1
+            # The transactions differ in size by a factor of thirty, and the
+            # node refuses a fee far above what a transaction needs as well
+            # as one below it, so each pays for its own cost: a signed
+            # key-hash input is at most 149 bytes and an output 34.
+            cost = legacy_cost(10 + 149 * len(inputs) + 34 * n_outputs, len(inputs))
+            fee = currency.from_atoms(relay_fee(self.nodes[0], cost))
             if tx_count < size:
                 # Transaction tx[K] is an ancestor of each of subsequent
                 # transactions tx[K+1]..tx[N-1].
-                n_outputs = size - tx_count
+                # Rounded down, so that rounding never takes from the fee.
                 output_value = ((inputs_value - fee) / Decimal(n_outputs)).quantize(
-                    Decimal("0.01")
+                    Decimal("0.01"), rounding=ROUND_DOWN
                 )
                 outputs = {}
                 for _ in range(n_outputs):
                     outputs[self.nodes[0].getnewaddress()] = output_value
             else:
-                output_value = (inputs_value - fee).quantize(Decimal("0.01"))
+                output_value = (inputs_value - fee).quantize(
+                    Decimal("0.01"), rounding=ROUND_DOWN
+                )
                 outputs = {end_address: output_value}
 
             self.log.debug(f"output_value={output_value}")
