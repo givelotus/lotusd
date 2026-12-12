@@ -9,6 +9,7 @@
 #include <consensus/consensus.h>
 #include <core_io.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <mempool_args.h>
 #include <node/transaction.h>
 #include <rpc/request.h>
 #include <rpc/server.h>
@@ -763,6 +764,29 @@ BOOST_AUTO_TEST_CASE(an_expired_spend_counts_as_a_coin_spent) {
                     *V2IndexedRelayFee(linear, 0, 0, tip) -
                         coins * 546 * SATOSHI);
     }
+}
+// A network with the indexed fee has no other fee rule: the fee rate per
+// kilobyte that the development chain asks is zero here and cannot be set.
+BOOST_AUTO_TEST_CASE(the_indexed_fee_is_the_only_fee_rule) {
+    BOOST_CHECK(m_node.mempool->m_opts.min_relay_feerate ==
+                CFeeRate(Amount::zero()));
+    ArgsManager args;
+    args.ForceSetArg("-minrelaytxfee", "0.00002");
+    kernel::MemPoolOptions launch_options;
+    const auto refused = ApplyArgsManOptions(args, Params(), launch_options);
+    BOOST_REQUIRE(refused);
+    BOOST_CHECK(refused->original.find("development chain") !=
+                std::string::npos);
+    // The development chain keeps it, as its only fee rule.
+    const auto development = CreateChainParams(args, ChainType::REGTEST);
+    BOOST_REQUIRE(!UsesSubsidyIndex(
+        MonetaryProfileFor(development->GetMonetaryNetwork())));
+    kernel::MemPoolOptions development_options;
+    BOOST_CHECK(!ApplyArgsManOptions(args, *development, development_options));
+    BOOST_CHECK(development_options.min_relay_feerate ==
+                CFeeRate(20 * SATOSHI));
+    BOOST_CHECK(kernel::MemPoolOptions{}.min_relay_feerate ==
+                CFeeRate(DEFAULT_MIN_RELAY_TX_FEE_PER_KB));
 }
 
 BOOST_AUTO_TEST_CASE(single_admission_enforces_the_exact_fee) {
