@@ -47,28 +47,45 @@ rules; port a core.
    regtest or outside 0..60000; the test passes in about 35 s locally and covers -1 and 60001. Off regtest was
    checked by hand (`lotusd -testnet -snowstormtestadmitdelayms=10` stops with the same message), not by a test.
    The test's `-txreconfull=0` and `-txreconinterval=0` were removed: staging has no such options.
-5. Missing host tests — IN PROGRESS (uncommitted in the worktree until triaged).
+5. Missing host tests — DONE.
    Unit: `snowstorm_holding_tests.cpp` 37 of 37 pass unchanged. `snowstorm_host_order_tests.cpp`: 116 cases on the
-   branch; 114 pass; 2 dropped:
+   branch; 114 kept and passing; 2 dropped:
    - `second_coinbase_for_a_parked_block_falls_back`: stale, it calls `OnSealedHeader`/`IsBlockPending`, the receipt
-     path staging replaced with `LatestFrozen` and the candidate overlay match.
-   - `no_mempool_template_while_host_runs`: FAILS ON STAGING, host side is outside this lane. The branch's
-     `src/node/snapshot.cpp` (`SkipTemplateForSnowstorm`) published no mempool mining template while the host runs,
-     and `src/rpc/mining.cpp` (`snowstorm_mining`) kept getblocktemplate off that template; staging has neither, so
-     the published template is built without the frozen overlays. Those files are the coinbase lane's. This is the
-     thing the `-miningpool` refusal protected. Report, do not fix.
-   Functional (from 6fefddbe16, `-txreconfull`/`-txreconinterval` removed everywhere):
-   - `p2p_snowstorm_live_sync.py`: dropped, it measures `merklixsync` live sync, which staging removed.
-   - `p2p_snowstorm_reconciliation.py`: live-sync options and assertions removed.
-   - `feature_snowstorm_avalanche.py`: startup message changed to staging's; the `finalizetransaction` refusal check
-     removed (refusal not restored, owner undecided).
-   - `feature_snowstorm_block.py`: receipt counters, header parking and the `-miningpool` refusal removed.
-   - `feature_snowstorm_scenarios.py`: `scenario_competing_block_while_parked` removed (parking is gone).
-   - helpers merged into `test_framework/snowstorm.py` (branch's SnowstormPeer etc. plus staging's `count`).
+     path staging replaced.
+   - `no_mempool_template_while_host_runs`: FAILS ON STAGING, host side outside this lane (see "Host gaps" below).
+   Functional, 12 brought from 6fefddbe16, all pass one at a time locally (`test_runner.py --jobs=1 <name>`):
+   feature_snowstorm_avalanche, _block, _conflict, _conflict_slow_join, _drop_race, _scenarios,
+   p2p_snowstorm_few_peers, _hostile, _reconciliation, _silent_peers, _stall_recovery (+ _absent_parent in item 4).
+   What changed in them, all because staging differs from the branch:
+   - `-txreconfull`, `-txreconinterval`, `-txreconwindow`, `-snowstormparkms`: options staging does not have.
+   - `p2p_snowstorm_live_sync.py`: dropped, it measures Merklix live sync, which staging removed.
+   - block and scenarios: receipt counters and header parking removed (`scenario_competing_block_while_parked` gone).
+   - block: `-miningpool` refusal check removed; avalanche: `finalizetransaction` refusal check removed and the
+     pre-consensus message is staging's. Neither refusal restored (owner undecided).
+   - block: "template frozen" is checked after the block is mined, not after getblocktemplate (host gap below).
+   - scenarios: `scenario_initial_block_download` dropped: staging no longer calls an old tip a download
+     (`IsInitialBlockDownload` needs a better header chain), so the scenario cannot be set up. few_peers still
+     covers a peer that says it is downloading.
+   - scenarios, reconciliation: per-message byte checks on "snowstorm"/"ssbody"/"ssstate" replaced by the host's
+     own counters (host gap below). reconciliation: the `/metrics` step dropped: no `fullnode_snowstorm` metric
+     exists on staging or on the source branch.
+   - scenarios, block, hostile: blocks mined to the legacy unspendable address (regtest coinbases are legacy).
+   - scenarios: parted nodes are sent confirmed coins. few_peers: the watcher runs `-snowstorm=0` (on by default).
+   - helpers: branch's test peers merged into `test_framework/snowstorm.py`; late-reply timer guarded at teardown.
    Bench: `contrib/bench/snowstorm/*`, `contrib/bench/snowstorm-sustained/*`, `src/bench/snowstorm_peers.cpp`,
-   `src/bench/snowstorm_sustained.cpp` from 4350bf7064, old product name and removed options taken out, wired into
-   `src/bench/CMakeLists.txt` as optional targets `snowstorm-sustained` and `snowstorm-peers`. NOT YET COMPILED.
-   Next: run each functional test (logs `func5-*.log` in the build folder), compile the two bench targets, commit.
+   `src/bench/snowstorm_sustained.cpp` from 4350bf7064; old product name and removed options taken out; two
+   interface changes adapted (GetMessage takes a time point, GlobalConfig has no SetMaxBlockSize). Optional targets
+   `snowstorm-sustained`, `snowstorm-peers` in `src/bench/CMakeLists.txt` (outside lane); both compile and link.
+   NOT RUN: no benchmark was executed.
+
+   Host gaps found by these tests, all OUTSIDE this lane, reported and not fixed:
+   a. `src/node/snapshot.cpp` + `src/rpc/mining.cpp`: the branch published no mempool mining template while the
+      host runs and kept getblocktemplate off it. Staging has neither: getblocktemplate serves the snapshot
+      template without asking the host for the frozen overlay (its `template.frozen` counter stays 0 after
+      getblocktemplate; it rises only when `generate` builds a block). This is what the `-miningpool` refusal
+      protected.
+   b. `src/protocol.cpp`: the Snowstorm message names are not in the list of known message types, so getpeerinfo
+      counts their bytes under "*other*".
 6. Acceptance test lane a8fd475c21 under `src/snowstorm/test/v2` — not started
 
 ## Done
@@ -79,14 +96,15 @@ rules; port a core.
 - Item 2.
 - Item 3.
 - Item 4.
+- Item 5.
 
 ## In progress
 
-- Item 5 (missing host tests).
+- Item 6: the lane's `src/snowstorm/test/v2` tree is checked out and staged in the index (one line kept in
+  `check_determinism.cmake`); nothing built yet.
 
 ## Next
 
-- Item 5 brings the rest of that file and `snowstorm_holding_tests.cpp`.
 - Item 6: staging's `src/snowstorm/test/v2` is exactly the test lane at c78719cb5a (2026-11-08) plus one line in
   `check_determinism.cmake`; c78719cb5a is an ancestor of a8fd475c21, so the lane's tree for that folder can replace
   staging's, keeping that one line. Do not take the lane's copies of `include/`, `CONTRACT.md`, `docs/`.
@@ -100,6 +118,8 @@ rules; port a core.
   an optional `reuse_entry_id` last argument on `addUnchecked` (two lines changed inside it). The coinbase lane will
   meet these when it rebases.
 - `src/init.cpp`: item 4, the hidden option's name and its startup check (8 lines).
+- `src/net_processing.cpp`: the peer-gone call moved to FinalizeNode (own commit, coordinator approved).
+- `src/bench/CMakeLists.txt`: two optional bench targets (item 5).
 - `src/test/CMakeLists.txt`: `snowstorm_host_order_tests.cpp` added to the Snowstorm test sources.
 
 ## Surprises
