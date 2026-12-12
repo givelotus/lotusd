@@ -16,6 +16,8 @@
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/transaction.h>
 #include <lotus_v2/address.h>
 #include <lotus_v2/output.h>
 #include <node/context.h>
@@ -43,6 +45,8 @@
 #include <cstring>
 #include <future>
 #include <limits>
+#include <map>
+#include <random>
 #include <string>
 #include <thread>
 
