@@ -284,6 +284,11 @@ std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
 // EncodeCommittedMonetaryState. Throws std::invalid_argument for any other
 // length, for zero previous work and for zero reference work.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
+// Whether a monetary state has a record that decodes: its previous work and
+// its reference work are both non-zero. DecodeMonetaryState refuses any
+// other record with this test, and whatever stores a state applies it first,
+// so that nothing is written that cannot be read back.
+bool MonetaryStateDecodes(const MonetaryState &state);
 
 // The state root a block header commits, in two steps so that the header
 // history root can be opened from it with 32 bytes and nothing else of the
