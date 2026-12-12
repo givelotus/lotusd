@@ -377,7 +377,7 @@ std::vector<RPCResult> DecodeTxDoc(const std::string &txid_field_doc,
                        }},
                       {RPCResult::Type::STR_HEX, "stateRoot",
                        /*optional=*/true,
-                       "V2 HAS_STATE output state root (only if present)"},
+                       "HAS_STATE output state root (only if present)"},
                   },
                   wallet
                       ? std::vector<RPCResult>{{RPCResult::Type::BOOL,
