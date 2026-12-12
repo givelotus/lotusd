@@ -17,6 +17,7 @@
 #include <net_processing.h>
 #include <netmessagemaker.h>
 #include <node/chainstatemanager_args.h>
+#include <node/miner.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/preconsensus.h>
 #include <primitives/block.h>
@@ -72,6 +73,40 @@ namespace {
 } // namespace avalanche
 
 namespace {
+// What a transaction mined in these tests pays: every transaction in a block
+// must pay the fee floor, and one XPI is far above it for one input and one
+// output.
+const Amount TX_FEE = COIN;
+
+// Moves a block the assembler built on the active tip onto another parent.
+// A block's subsidy follows from its parent's state, so the coinbase claims
+// the subsidy that parent fixes, not the one the assembler claimed.
+void Reparent(CBlock &block, const CBlockIndex *parent) {
+    block.hashPrevBlock = parent->GetBlockHash();
+    CMutableTransaction coinbase{*block.vtx.at(0)};
+    std::vector<CTxOut> outputs{coinbase.vout};
+    size_t paying{outputs.size()};
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        if (outputs[i].nValue != Amount::zero()) {
+            BOOST_REQUIRE_EQUAL(paying, outputs.size());
+            paying = i;
+        }
+    }
+    BOOST_REQUIRE(paying < outputs.size());
+    outputs[paying].nValue = SubsidyOnRecordedParent(
+        parent->GetBlockHash(), uint64_t(parent->nHeight));
+    node::SetCoinbaseOutputs(coinbase, outputs);
+    block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+    createCoinbaseAndMerkleRoot(&block, parent);
+}
+
+// Records the state a block leaves, so that a test can build on the block
+// before the node has connected it.
+void RecordState(const CBlock &block, const CBlockIndex *parent) {
+    RecordV2BlockState(block, block.GetHash(), block.hashPrevBlock,
+                       block.nHeight, uint64_t(parent->GetMedianTimePast()));
+}
+
 /**
  * The processor reads -avalanchepreconsensus once, when it is constructed,
  * and the option is off by default. A test of the pre-consensus policy needs
@@ -234,11 +269,11 @@ BOOST_FIXTURE_TEST_CASE(work_unparking_preserves_finalized_ancestry,
     // the ordinary 1.5-block soft-park work penalty. Finality still wins.
     for (int i = 0; i < 3; ++i) {
         CBlock block = CreateBlock({}, CScript() << OP_TRUE, chainstate);
-        block.hashPrevBlock = parent->GetBlockHash();
-        createCoinbaseAndMerkleRoot(&block, parent);
+        Reparent(block, parent);
         block.nNonce = 0;
         while (!CheckProofOfWork(block.GetHash(), block.nBits,
                                 config.GetChainParams().GetConsensus())) ++block.nNonce;
+        RecordState(block, parent);
         BOOST_REQUIRE(chainman.ProcessNewBlock(std::make_shared<const CBlock>(block),
             true, true, nullptr, m_node.avalanche.get()));
         parent = WITH_LOCK(cs_main,
@@ -282,7 +317,8 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
         }
         const CScript script = CScript() << ToByteVector(f.coinbaseKey.GetPubKey()) << OP_CHECKSIG;
         const auto tx = f.CreateValidMempoolTransaction(f.m_coinbase_txns[0], 0,
-            1, f.coinbaseKey, script, f.m_coinbase_txns[0]->vout[0].nValue, false);
+            1, f.coinbaseKey, script,
+            f.m_coinbase_txns[0]->vout[0].nValue - TX_FEE, false);
         const auto ref = MakeTransactionRef(tx);
         CBlock compliant = f.CreateBlock({tx}, CScript() << OP_TRUE, chainstate);
         CBlock other = f.CreateBlock({}, CScript() << OP_TRUE, chainstate);
@@ -334,8 +370,8 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
             return chainman.m_blockman.LookupBlockIndex(other.GetHash()));
         BOOST_REQUIRE(otherIndex);
         CBlock descendant = f.CreateBlock({}, CScript() << OP_TRUE, chainstate);
-        descendant.hashPrevBlock = other.GetHash();
-        createCoinbaseAndMerkleRoot(&descendant, otherIndex);
+        RecordState(other, tip);
+        Reparent(descendant, otherIndex);
         descendant.nNonce = 0;
         while (!CheckProofOfWork(descendant.GetHash(), descendant.nBits,
                                 config.GetChainParams().GetConsensus())) ++descendant.nNonce;
@@ -803,8 +839,8 @@ BOOST_FIXTURE_TEST_CASE(
             return chainman.m_blockman.LookupBlockIndex(block.GetHash()));
         BOOST_REQUIRE(parkedIndex);
         CBlock child = CreateBlock({}, CScript() << OP_TRUE, active_chainstate);
-        child.hashPrevBlock = block.GetHash();
-        createCoinbaseAndMerkleRoot(&child, parkedIndex);
+        RecordState(block, chaintip);
+        Reparent(child, parkedIndex);
         child.nNonce = 0;
         while (!CheckProofOfWork(child.GetHash(), child.nBits,
                                 config.GetChainParams().GetConsensus())) ++child.nNonce;
@@ -839,11 +875,11 @@ BOOST_FIXTURE_TEST_CASE(
         const CScript script = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
         const CMutableTransaction parentTx = CreateValidMempoolTransaction(
             m_coinbase_txns[0], 0, 1, coinbaseKey, script,
-            m_coinbase_txns[0]->vout[0].nValue, false);
+            m_coinbase_txns[0]->vout[0].nValue - TX_FEE, false);
         const auto parentRef = MakeTransactionRef(parentTx);
         const CMutableTransaction childTx = CreateValidMempoolTransaction(
             parentRef, 0, parentTip->nHeight + 1, coinbaseKey, script,
-            parentTx.vout[0].nValue, false);
+            parentTx.vout[0].nValue - TX_FEE, false);
         const auto childRef = MakeTransactionRef(childTx);
         CBlock olderBlock = CreateBlock({parentTx}, CScript() << OP_TRUE, active_chainstate);
         {
