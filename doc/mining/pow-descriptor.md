@@ -15,7 +15,8 @@ returns these objects together, using the selected node parameters:
   raw hex `base58prefixes` (`pubkeyhash`, `scripthash`). These describe implemented
   codecs, not planned native MAST-address templates.
 - `mining`: `pow` (below) and `testgeneration` (test-chain generation support).
-- `features`: implemented `legacytransactions`, `nativetransactions`, and
+- `features`: `legacytransactions` (whether this network accepts transactions in
+  the inherited format: only regtest does), implemented `nativetransactions`, and
   `message_signing` (`legacy-p2pkh`). Message signing does not imply native MAST
   message verification support.
 - `node`: compiled `client` and numeric `version`, for diagnostics, not chain selection.
