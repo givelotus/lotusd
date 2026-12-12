@@ -56,6 +56,8 @@ struct RelayFeeRate {
     uint64_t atoms_per_kcu = 0;
     /** Height of the tip the rate was computed on. */
     uint64_t height = 0;
+    /** The floor rate of the same tip: atoms per 1,000 cost units. */
+    uint64_t floor_atoms_per_kcu = 0;
     /** Dust limit of the block built on that tip, in atoms. */
     uint64_t dust_limit_atoms = 0;
     /** Rent rate of that block: atoms per block times 2^32, in decimal. */
