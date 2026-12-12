@@ -35,6 +35,7 @@ import struct
 
 from p2p_v2_fast_sync_and_reverse_peel import FastSyncPeer, block_hash_to_v2_id
 from test_framework.messages import msg_getutxoroots
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import FailedToStartError
 from test_framework.util import assert_equal
@@ -239,6 +240,11 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             assert code != 0
             assert REFUSAL in stderr, f"an unclear refusal: {stderr}"
             return REFUSED, self.log_since(offset)
+        except JSONRPCException as e:
+            # The damage was met answering the first call: that is an answer,
+            # and the node stops as on any other thread.
+            self.log.debug(f"first call answered: {e.error}")
+            return self.stopped(offset)
         try:
             self.connect_nodes(0, 1)
             self.sync_blocks()
@@ -248,27 +254,32 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             self.sync_blocks()
             self.agree_and_mine()
         except Exception:
-            if node.process.poll() is None:
-                try:
-                    node.process.wait(timeout=30)
-                except Exception:
-                    # Still running: it neither followed the peer nor
-                    # stopped. That is the failure this test is about.
-                    rejected = REJECTED.search(self.log_since(offset))
-                    raise AssertionError(
-                        "the node runs on a damaged store"
-                        + (f", after rejecting a block: {rejected.group(0)}" if rejected else "")
-                    ) from None
-            code, stderr = self.take_exit()
-            said = self.log_since(offset)
-            assert code > 0, f"the node crashed (exit code {code}) instead of stopping"
-            assert "utxo tree" in said.lower(), (
-                "the node stopped without naming the store"
-            )
-            assert "A fatal internal error occurred" in stderr, stderr
-            return STOPPED, said
+            return self.stopped(offset)
         self.stop_node(0)
         return CORRECT, self.log_since(offset)
+
+    def stopped(self, offset):
+        """The node met the damage: it must stop by itself, naming the store."""
+        node = self.victim
+        if node.process.poll() is None:
+            try:
+                node.process.wait(timeout=30)
+            except Exception:
+                # Still running: it neither followed the peer nor stopped.
+                # That is the failure this test is about.
+                rejected = REJECTED.search(self.log_since(offset))
+                raise AssertionError(
+                    "the node runs on a damaged store"
+                    + (f", after rejecting a block: {rejected.group(0)}" if rejected else "")
+                ) from None
+        code, stderr = self.take_exit()
+        said = self.log_since(offset)
+        assert code > 0, f"the node crashed (exit code {code}) instead of stopping"
+        assert "utxo tree" in said.lower(), (
+            "the node stopped without naming the store"
+        )
+        assert "A fatal internal error occurred" in stderr, stderr
+        return STOPPED, said
 
     def agree_and_mine(self):
         best = self.peer.getbestblockhash()
@@ -356,6 +367,17 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.sync_blocks()
         self.agree_and_mine()
         self.stop_node(0)
+
+        self.log.info("A damaged summary of a node first met while following blocks")
+        # A node near the top of the tree records its child deeper than it
+        # is. Blocks add coins below that child: the way down is chosen from
+        # the depth its parent recorded, before the child itself is read.
+        depths, offsets = self.depth_of_first_child_of_top()
+        outcome = self.trial(
+            f"depth {depths} of the top's first child recorded as {[d ^ 0xFF for d in depths]}",
+            lambda: self.flip(offsets),
+        )
+        assert outcome in (REFUSED, STOPPED), outcome
 
         self.log.info("A damaged node first met while the pool prices its transactions")
         # The depth an interior node records for the leaf of a coin, 256,

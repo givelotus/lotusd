@@ -3136,8 +3136,21 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     // Start the lightweight task scheduler thread
     scheduler.m_service_thread =
-        std::thread(&util::TraceThread, "scheduler",
-                    [&] { node.scheduler->serviceQueue(); });
+        std::thread(&util::TraceThread, "scheduler", [&] {
+            // A task that meets a failure of the tree store stops the node;
+            // the scheduler serves the rest of its queue until it is stopped.
+            while (true) {
+                try {
+                    node.scheduler->serviceQueue();
+                    return;
+                } catch (const V2StateCacheError &failure) {
+                    if (!node.notifications) {
+                        throw;
+                    }
+                    StopOnTreeStoreFailure(*node.notifications, failure);
+                }
+            }
+        });
 
     // Gather some entropy once per minute.
     scheduler.scheduleEvery(
@@ -3931,30 +3944,34 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     avalanche::Processor *const avalanche = node.avalanche.get();
     node.background_init_thread = std::thread(
         &util::TraceThread, "initload", [=, &chainman, &args, &node] {
-            // Import blocks
-            ImportBlocks(chainman, avalanche, vImportFiles);
-            if (args.GetBoolArg("-stopafterblockimport",
-                                DEFAULT_STOPAFTERBLOCKIMPORT)) {
-                LogInfoEvent(BCLog::ALL, "block_import_stop_requested",
-                             "Stopping after block import");
-                StartShutdown();
-                return;
-            }
-            // Start indexes initial sync
-            if (!StartIndexBackgroundSync(node)) {
-                bilingual_str err_str =
-                    _("Failed to start indexes, shutting down..");
-                chainman.GetNotifications().fatalError(err_str.original,
-                                                       err_str);
-                return;
-            }
-            // Load mempool from disk
-            if (auto *pool{chainman.ActiveChainstate().GetMempool()}) {
-                LoadMempool(*pool,
-                            ShouldPersistMempool(args) ? MempoolPath(args)
-                                                       : fs::path{},
-                            chainman.ActiveChainstate(), {});
-                pool->SetLoadTried(!chainman.m_interrupt);
+            try {
+                // Import blocks
+                ImportBlocks(chainman, avalanche, vImportFiles);
+                if (args.GetBoolArg("-stopafterblockimport",
+                                    DEFAULT_STOPAFTERBLOCKIMPORT)) {
+                    LogInfoEvent(BCLog::ALL, "block_import_stop_requested",
+                                 "Stopping after block import");
+                    StartShutdown();
+                    return;
+                }
+                // Start indexes initial sync
+                if (!StartIndexBackgroundSync(node)) {
+                    bilingual_str err_str =
+                        _("Failed to start indexes, shutting down..");
+                    chainman.GetNotifications().fatalError(err_str.original,
+                                                           err_str);
+                    return;
+                }
+                // Load mempool from disk
+                if (auto *pool{chainman.ActiveChainstate().GetMempool()}) {
+                    LoadMempool(*pool,
+                                ShouldPersistMempool(args) ? MempoolPath(args)
+                                                           : fs::path{},
+                                chainman.ActiveChainstate(), {});
+                    pool->SetLoadTried(!chainman.m_interrupt);
+                }
+            } catch (const V2StateCacheError &failure) {
+                StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
             }
         });
 
