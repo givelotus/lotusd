@@ -947,6 +947,87 @@ static UniValue TreasuryRewardsToUniv(const std::vector<CTxOut> &treasury) {
     return rewards;
 }
 
+/**
+ * The help of the `rtt` object, for every RPC that returns one.
+ */
+static RPCResult RTTResultDoc() {
+    return RPCResult{
+        RPCResult::Type::OBJ,
+        "rtt",
+        /* optional */ true,
+        "The real-time target parameters. Only present if -enablertt is set "
+        "(the default). Once avalanche has finalized a block, a block whose "
+        "hash is above the real-time target when this node receives its "
+        "header is parked (policy-bad-rtt), so a miner must meet nexttarget "
+        "and not only the block's own target.",
+        {
+            {RPCResult::Type::ARR,
+             "prevheadertime",
+             "The time the previous block headers were received, "
+             "expressed in " +
+                 UNIX_EPOCH_TIME +
+                 ". Contains 5 values, for the headers at height N-1, N-2, "
+                 "N-5, N-11 and N-17, where N is the height of the block "
+                 "being built.",
+             {
+                 {RPCResult::Type::NUM_TIME, "prevheadertime",
+                  "The time the block header was received, expressed in " +
+                      UNIX_EPOCH_TIME},
+             }},
+            {RPCResult::Type::STR, "prevbits",
+             "The previous block compressed target"},
+            {RPCResult::Type::NUM_TIME, "nodetime",
+             "The node local time in " + UNIX_EPOCH_TIME},
+            {RPCResult::Type::STR_HEX, "nexttarget",
+             "The real-time target in compact format: what the block's hash "
+             "must not exceed if its header reaches the network at nodetime. "
+             "It is never above the block's own target, and rises as time "
+             "passes without a block."},
+        }};
+}
+
+/**
+ * The `rtt` object of getblocktemplate and getrawunsolvedblock, added to
+ * result when the real-time target is enabled: what the policy will hold a
+ * block with these bits and this header time to if its header is received
+ * at adjustedTime, and the inputs a miner needs to work it out for a later
+ * time. The parent is described by value (its bits, header time and the
+ * receive times of its ancestors) so that a caller holding a snapshot and a
+ * caller holding the block index build the same object.
+ */
+static void
+PushRTT(UniValue &result, const Consensus::Params &consensusParams,
+        uint32_t prevBits, int64_t prevBlockTime,
+        const RTTHeaderReceivedTimes &prevHeaderReceivedTime, uint32_t nBits,
+        int64_t blockTime, int64_t adjustedTime) {
+    // The switch does not depend on the parent.
+    if (!isRTTEnabled(consensusParams, nullptr)) {
+        return;
+    }
+
+    uint32_t nextTarget = nBits;
+    if (RTTAppliesAtBlockTime(consensusParams, blockTime, prevBlockTime)) {
+        auto rttTarget = GetNextRTTWorkRequired(
+            prevBits, prevHeaderReceivedTime, adjustedTime, consensusParams);
+        if (rttTarget && arith_uint256().SetCompact(*rttTarget) <
+                             arith_uint256().SetCompact(nBits)) {
+            nextTarget = *rttTarget;
+        }
+    }
+
+    // Let the miner recompute RTT on their end if they want to do so
+    UniValue rtt(UniValue::VOBJ);
+    UniValue prevHeaderTimes(UniValue::VARR);
+    for (size_t i : {1, 2, 5, 11, 17}) {
+        prevHeaderTimes.push_back(prevHeaderReceivedTime[i]);
+    }
+    rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
+    rtt.pushKV("prevbits", strprintf("%08x", prevBits));
+    rtt.pushKV("nodetime", adjustedTime);
+    rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
+    result.pushKV("rtt", std::move(rtt));
+}
+
 static RPCHelpMan getblocktemplate() {
     return RPCHelpMan{
         "getblocktemplate",
@@ -1137,7 +1218,9 @@ static RPCHelpMan getblocktemplate() {
                           }},
                          {RPCResult::Type::ELISION, "", ""},
                      }},
-                    {RPCResult::Type::STR, "target", "The hash target"},
+                    {RPCResult::Type::STR, "target",
+                     "The hash target: a number, in hex with its most "
+                     "significant digit first"},
                     {RPCResult::Type::NUM_TIME, "mintime",
                      "The minimum timestamp appropriate for the next block "
                      "time, expressed in " +
@@ -1165,32 +1248,7 @@ static RPCHelpMan getblocktemplate() {
                      "compressed target of next block"},
                     {RPCResult::Type::NUM, "height",
                      "The height of the next block"},
-                    {RPCResult::Type::OBJ,
-                     "rtt",
-                     "The real-time target parameters. Only present if "
-                     "-enablertt is set (the default)",
-                     {
-                         {RPCResult::Type::ARR,
-                          "prevheadertime",
-                          "The time the previous block headers were received, "
-                          "expressed in " +
-                              UNIX_EPOCH_TIME +
-                              ". Contains 5 values, for the headers at height "
-                              "N-1, N-2, N-5, N-11 and N-17, where N is the "
-                              "height of the block being built.",
-                          {
-                              {RPCResult::Type::NUM_TIME, "prevheadertime",
-                               "The time the block header was received, "
-                               "expressed in " +
-                                   UNIX_EPOCH_TIME},
-                          }},
-                         {RPCResult::Type::STR, "prevbits",
-                          "The previous block compressed target"},
-                         {RPCResult::Type::NUM_TIME, "nodetime",
-                          "The node local time in " + UNIX_EPOCH_TIME},
-                         {RPCResult::Type::STR_HEX, "nexttarget",
-                          "The real-time target in compact format"},
-                     }},
+                    RTTResultDoc(),
                     {RPCResult::Type::OBJ,
                      "stakingrewards",
                      "information related to the coinbase staking reward "
@@ -1711,34 +1769,11 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("bits", strprintf("%08x", nBits));
                 result.pushKV("height", int64_t(tmpl.next_height));
 
-                if (gArgs.GetBoolArg("-enablertt", DEFAULT_ENABLE_RTT)) {
-                    uint32_t nextTarget = nBits;
-                    if (RTTAppliesAtBlockTime(consensusParams, curtime,
-                                              snap->time)) {
-                        // The snapshot holds what the policy reads from the
-                        // block index: the tip's nBits and receive times.
-                        auto rttTarget = GetNextRTTWorkRequired(
-                            snap->nBits, snap->prev_header_received_time,
-                            adjustedTime, consensusParams);
-                        if (rttTarget &&
-                            arith_uint256().SetCompact(*rttTarget) <
-                                hashTarget) {
-                            nextTarget = *rttTarget;
-                        }
-                    }
-
-                    UniValue rtt(UniValue::VOBJ);
-                    UniValue prevHeaderTimes(UniValue::VARR);
-                    for (size_t i : {1, 2, 5, 11, 17}) {
-                        prevHeaderTimes.push_back(
-                            snap->prev_header_received_time[i]);
-                    }
-                    rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
-                    rtt.pushKV("prevbits", strprintf("%08x", snap->nBits));
-                    rtt.pushKV("nodetime", adjustedTime);
-                    rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
-                    result.pushKV("rtt", std::move(rtt));
-                }
+                // The snapshot holds what the policy reads from the block
+                // index: the tip's nBits, header time and receive times.
+                PushRTT(result, consensusParams, snap->nBits, snap->time,
+                        snap->prev_header_received_time, nBits, curtime,
+                        adjustedTime);
 
                 co_return result;
             }
@@ -1961,36 +1996,10 @@ static RPCHelpMan getblocktemplate() {
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
             result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
 
-            if (isRTTEnabled(consensusParams, pindexPrev)) {
-                // Compute the target for RTT
-                uint32_t nextTarget = pblock->nBits;
-                auto rttTarget = GetRTTWorkRequiredForBlock(
-                    consensusParams, pindexPrev, pblock->GetBlockTime(),
-                    adjustedTime);
-                if (rttTarget &&
-                    arith_uint256().SetCompact(*rttTarget) < hashTarget) {
-                    nextTarget = *rttTarget;
-                }
-
-                const RTTHeaderReceivedTimes prevHeaderReceivedTime =
-                    GetRTTHeaderReceivedTimes(pindexPrev);
-
-                // Let the miner recompute RTT on their end if they want to do
-                // so
-                UniValue rtt(UniValue::VOBJ);
-
-                UniValue prevHeaderTimes(UniValue::VARR);
-                for (size_t i : {1, 2, 5, 11, 17}) {
-                    prevHeaderTimes.push_back(prevHeaderReceivedTime[i]);
-                }
-
-                rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
-                rtt.pushKV("prevbits", strprintf("%08x", pindexPrev->nBits));
-                rtt.pushKV("nodetime", adjustedTime);
-                rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
-
-                result.pushKV("rtt", std::move(rtt));
-            }
+            PushRTT(result, consensusParams, pindexPrev->nBits,
+                    pindexPrev->GetBlockTime(),
+                    GetRTTHeaderReceivedTimes(pindexPrev), pblock->nBits,
+                    pblock->GetBlockTime(), adjustedTime);
 
             co_return result;
         },
@@ -2311,7 +2320,11 @@ static RPCHelpMan getrawunsolvedblock() {
             {
                 {RPCResult::Type::STR_HEX, "blockhex",
                  "Serialized block as hex."},
-                {RPCResult::Type::STR_HEX, "target", "The difficulty target."},
+                {RPCResult::Type::STR_HEX, "target",
+                 "The difficulty target of the block (consensus): a number, "
+                 "in hex with its most significant digit first. See rtt "
+                 "for the target this node's policy holds the block to."},
+                RTTResultDoc(),
             },
         },
         RPCExamples{"\nCreate an unsolved block to myaddress\n" +
@@ -2378,7 +2391,12 @@ static RPCHelpMan getrawunsolvedblock() {
                 arith_uint256().SetCompact(pblock->nBits);
             UniValue result(UniValue::VOBJ);
             result.pushKV("blockhex", HexStr(ssBlock));
+            // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
+            PushRTT(result, chainparams.GetConsensus(), pindexPrevNew->nBits,
+                    pindexPrevNew->GetBlockTime(),
+                    GetRTTHeaderReceivedTimes(pindexPrevNew), pblock->nBits,
+                    pblock->GetBlockTime(), adjustedTime);
             return result;
         },
     };
