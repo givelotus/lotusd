@@ -82,16 +82,17 @@ BOOST_AUTO_TEST_CASE(test_block_stats) {
     BOOST_CHECK(BlockStatsReader(*db, *txn).ByHeight(1) == std::nullopt);
 }
 
-// Sums stop at the largest value the record holds instead of wrapping: three
-// outputs of 2^62 atoms, spent again in the same block.
-BOOST_AUTO_TEST_CASE(test_block_stats_sums_do_not_wrap) {
+// Sums are exact past 64 bits: three outputs of 2^62 atoms, spent again in
+// the same block, sum to 3 * 2^62, more than a signed 64-bit field holds.
+BOOST_AUTO_TEST_CASE(test_block_stats_sums_exceed_64_bits) {
     TestDb db("block_stats_wide");
     const TxWriter tx_writer(*db);
     TxsMemData txs_mem_data;
     const BlockStatsWriter stats_writer(*db);
 
     const int64_t big = int64_t{1} << 62;
-    const int64_t most = std::numeric_limits<int64_t>::max();
+    const __int128 most = __int128{3} * big;
+    BOOST_CHECK(most > __int128{std::numeric_limits<int64_t>::max()});
     std::vector<Tx> block = {
         MakeInputsTx(0x01, {{0x00, UINT32_MAX, 0xffff}}, {big, big, big}),
         MakeInputsTx(0x02, {{0x01, 0, big}, {0x01, 1, big}, {0x01, 2, big}},
