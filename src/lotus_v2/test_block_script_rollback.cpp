@@ -24,7 +24,7 @@ void Check(bool ok, const std::string &message) {
 const std::vector<uint8_t> TRUE_SCRIPT{0x4e};
 const std::vector<uint8_t> PUSH_ZERO{0x00};
 const std::vector<uint8_t> VERIFY_FALSE{0x00, 0x65};
-const MonetaryProfile kMonetary{2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
+const MonetaryProfile kMonetary{2, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
 
 OrdinaryCandidateProfile MakeProfile(VmCostUnits block_cap) {
     OrdinaryCandidateProfile profile{
