@@ -61,7 +61,7 @@ class V2TokenMintBlockTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 2
-        self.extra_args = [["-acceptnonstdtxn=1", "-coinbaseversion=7"]] * 2
+        self.extra_args = [["-acceptnonstdtxn=0", "-coinbaseversion=7"]] * 2
 
     def mine(self, n=1):
         return self.generatetoaddress(
