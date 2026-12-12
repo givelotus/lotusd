@@ -46,7 +46,7 @@ class RejectReasonsTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
-        self.extra_args = [["-acceptnonstdtxn=1", "-coinbaseversion=7"]]
+        self.extra_args = [["-acceptnonstdtxn=0", "-coinbaseversion=7"]]
 
     def mine(self, n=1, script=OP_TRUE):
         return self.generatetoaddress(
