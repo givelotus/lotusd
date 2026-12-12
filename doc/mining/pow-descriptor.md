@@ -64,7 +64,7 @@ ID   = BLAKE3("Lotus/blockid"     || 0x00 || H[0:32] || Work)
 
 Tags are ASCII; BLAKE3 is the unkeyed 32-byte output. Interpret raw `ID` as a
 little-endian integer for the target comparison, just as SHA256d above. The
-compact target occupies bytes 32–35. Regtest's chain id is all zeros; mainnet
-and testnet have distinct nonzero chain ids. Derive it from the descriptor,
+compact target occupies bytes 32–35. Every network, regtest included,
+has its own nonzero chain id. Derive it from the descriptor,
 never from a currency ticker. Nonce work must preserve all other header and
 transaction bytes, including the state root and serialized block size.
