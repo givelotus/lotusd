@@ -358,6 +358,19 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     RawEdit(dir, "meta", meta_key, meta);
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
                           names_dir);
+    // A store of the schema before this one (3), whose block records do
+    // not hold the coinbase coins that wait for the next block, is refused,
+    // and the message says what to do.
+    meta[8] = 3;
+    RawEdit(dir, "meta", meta_key, meta);
+    BOOST_CHECK_EXCEPTION(
+        UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
+        [&](const UtxoTreeStoreError &e) {
+            const std::string what = e.what();
+            return names_dir(e) &&
+                   what.find("-reindex") != std::string::npos &&
+                   what.find("synchronise again") != std::string::npos;
+        });
     // A truncated schema record.
     RawEdit(dir, "meta", meta_key, std::vector<uint8_t>{'U', 'T'});
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,

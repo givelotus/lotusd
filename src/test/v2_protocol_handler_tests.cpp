@@ -3703,7 +3703,9 @@ BOOST_AUTO_TEST_CASE(
         const auto st = v2_handler->GetFastSyncSwarmStatus();
         BOOST_CHECK_EQUAL(st.state, FastSyncSwarmState::PIVOT_ACTIVE_PEELING);
         BOOST_CHECK_EQUAL(st.verified_shards, non_empty_d8.size() + 1);
-        BOOST_CHECK_EQUAL(st.coins_imported, 6U);
+        // The pivot's tree: the coinbase coins of blocks 1 to 5. Block 6's
+        // own enters with block 7 and came from the pivot block.
+        BOOST_CHECK_EQUAL(st.coins_imported, 5U);
 
         LOCK(cs_main);
         Chainstate &cs = m_node.chainman->ActiveChainstate();
