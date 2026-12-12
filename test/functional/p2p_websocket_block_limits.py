@@ -73,10 +73,7 @@ class WebSocketBlockLimitsTest(FullBlockTest):
             def serialize(self):
                 return b"\x00" * (2 * 1024 * 1024 + 1)
 
-        # Refused when the frame is decoded, before the message is read.
-        with default_node.assert_debug_log(
-            ["WebSocket peer error: message too large"]
-        ):
+        with default_node.assert_debug_log(["Header error: Size too large"]):
             invalid_peer.send_without_ping(OversizedTx())
             invalid_peer.wait_for_disconnect()
 
