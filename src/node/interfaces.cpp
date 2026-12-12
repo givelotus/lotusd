@@ -811,10 +811,21 @@ namespace {
             }
             LOCK(::cs_main);
             try {
-                return V2IndexedFeeToPay(tx, chainman().ActiveTip());
+                if (const std::optional<Amount> indexed =
+                        V2IndexedFeeToPay(tx, chainman().ActiveTip())) {
+                    return indexed;
+                }
             } catch (const std::runtime_error &) {
                 return std::nullopt;
             }
+            // The development chain (regtest without the launch rules) has
+            // no indexed fee: its mempool asks the relay fee rate per
+            // kilobyte and nothing else.
+            if (!m_node.mempool) {
+                return std::nullopt;
+            }
+            return m_node.mempool->m_opts.min_relay_feerate.GetFee(
+                tx.GetTotalSize());
         }
         CFeeRate relayFeeRatePerKB() override {
             if (!m_node.chainman) {
@@ -830,6 +841,9 @@ namespace {
             } catch (const std::runtime_error &) {
                 return CFeeRate{Amount::zero()};
             }
+            // The development chain's one rule, as in relayFeeToPay.
+            return m_node.mempool ? m_node.mempool->m_opts.min_relay_feerate
+                                  : CFeeRate{Amount::zero()};
         }
         CFeeRate relayDustFee() override {
             if (!m_node.mempool) {
