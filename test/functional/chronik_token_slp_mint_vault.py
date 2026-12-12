@@ -20,7 +20,7 @@ from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_12, OP_EQUAL, OP_HASH160, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, coin_atoms
 
 
 class ChronikTokenSlpMintVault(BitcoinTestFramework):
@@ -54,7 +54,7 @@ class ChronikTokenSlpMintVault(BitcoinTestFramework):
             node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE
         )
 
-        coinvalue = 5000000000
+        coinvalue = coin_atoms(node, cointx)
 
         # Fan-out UTXOs so we have coins to work with
         fan_tx = CTransaction()
