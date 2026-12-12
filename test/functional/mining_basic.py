@@ -326,6 +326,17 @@ class MiningTest(BitcoinTestFramework):
             node, 1, node.get_deterministic_priv_key().address, pow(2, 32)
         )
 
+        self.log.info("getblocktemplate needs a peer unless -gbtwithoutpeers is set")
+        # As the option's help says: regtest is no exception.
+        self.restart_node(0)
+        assert_equal(node.getconnectioncount(), 0)
+        assert_raises_rpc_error(-9, "is not connected", node.getblocktemplate)
+        self.restart_node(0, extra_args=["-gbtwithoutpeers=1"])
+        assert_equal(node.getconnectioncount(), 0)
+        assert_equal(
+            node.getblocktemplate()["previousblockhash"], node.getbestblockhash()
+        )
+
 
 if __name__ == "__main__":
     MiningTest().main()
