@@ -15,14 +15,14 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, during the first (baseline) build of staging. Nothing
-has been built or run on this branch yet.
+Last updated: 12 December, after item 2. The build folder holds a full build of
+this branch.
 
 | # | Item | State |
 |---|------|-------|
 | 1 | Chronik 64-bit file positions (`bbf0a51cc3`) | Done: not ported, staging already has it |
-| 2 | Chronik `/raw-tx` of an unconfirmed version 7 transaction (`2b2d4f9acc`) | In progress: test written, not yet run |
-| 3 | Seeder over WebSocket (`01ee783e80`) | Next: read, not started |
+| 2 | Chronik `/raw-tx` of an unconfirmed version 7 transaction (`2b2d4f9acc`) | Done: staging had the bug; fix ported, test passes |
+| 3 | Seeder over WebSocket (`01ee783e80`) | In progress |
 | 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | Not started |
 | 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | Not started |
 | 6 | `chronik_native.py` (`db07a01105`) | Not started |
@@ -43,26 +43,16 @@ The only thing the lost commit has that staging lacks is one shared helper
 Staging's two copies agree. A trial `cherry-pick -n` conflicted in five files, all
 because staging already changed the same lines.
 
-## Item 2: in progress
+## Item 2: ported
 
-Reading the code says staging has the bug, but this is not yet shown by a test.
-`chronik/native/core/query/txs.cpp:70` serves a mempool transaction from `tx->raw`
-and falls back to `SerializeLegacyTx` when `raw` is empty. `ConvertTx` in
-`chronik/native/hosts/abc/abc_host.cpp` never sets `raw`; only `DecodeRawTx` does
-(the path of Chronik's own broadcast). So a version 7 transaction that reaches the
-mempool through the node (RPC or P2P) should come back in the wrong form.
-`chronik_v2_bridge.py` does not catch it: it broadcasts through Chronik and checks
-`/raw-tx` only after mining.
-
-Test added to `test/functional/chronik_raw_tx.py` (committed here, NOT YET RUN):
-sends a version 7 bridge spend with `sendrawtransaction`, checks `/raw-tx` equals
-the wire bytes while unconfirmed and again after mining.
-
-Next steps: run the test on unmodified staging; if it fails, apply the fix from
-`2b2d4f9acc` (9 lines in `ConvertTx`: for `tx.nVersion == 7`, serialize the node's
-transaction into `out.raw`), rebuild, rerun, commit with author date
-`Mon Nov 16 07:02:10 2026 -0800`. If it passes, keep the test and say staging has
-no bug.
+Staging had the bug. On unmodified staging the new case in
+`test/functional/chronik_raw_tx.py` failed at the unconfirmed check: `/raw-tx`
+returned the legacy-shaped serialization, not the wire bytes. With the fix (the
+9 lines of `2b2d4f9acc` in `ConvertTx`, `chronik/native/hosts/abc/abc_host.cpp`)
+`chronik_raw_tx.py` and `chronik_v2_bridge.py` pass. The test was committed first
+(`3905f641a8`), the fix after it. `ConvertTx` also converts block transactions, so
+each version 7 transaction now carries a copy of its bytes while a block is being
+indexed, as on the lost branch.
 
 ## Item 3: findings so far
 
