@@ -1,0 +1,169 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef LOTUS_V2_UTXO_TREE_STORE_H
+#define LOTUS_V2_UTXO_TREE_STORE_H
+
+#include "tagged_hash.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct MDBX_env;
+struct MDBX_txn;
+struct MDBX_cursor;
+
+namespace lotus::v2 {
+
+// Persistent, content-addressed store for the nodes of ONE UTXO commitment
+// tree, one MDBX environment in its own directory.
+//
+// The store knows nothing about the tree. A node is an opaque record keyed by
+// its 32-byte hash; checking that a record hashes to its key is the caller's
+// job. The store holds exactly the nodes of the tree as of the last flush,
+// and the hash of the block that tree belongs to. It also holds a small
+// opaque state record for recent blocks, keyed by block hash.
+//
+// Flush. Everything changes in a flush, and only there: one MDBX write
+// transaction that puts the nodes that entered the tree since the last flush,
+// deletes the nodes that left it, writes block state records and names the
+// block the tree now belongs to. The transaction is durable when Commit
+// returns; when the process dies before that, the store is exactly as the
+// previous flush left it. Node keys must be given in ascending order, so the
+// B-tree is walked once from left to right.
+//
+// Readers of an older tree. A flush deletes nodes that trees handed out
+// before it may still name. The store therefore keeps the view of the nodes
+// as they were before the last flush that deleted any: ReadNode looks there
+// when the current tree has no such node. A tree therefore stays readable
+// for one more flush after the flush that replaced it; after the second, a
+// node only it named is gone and ReadNode returns nothing.
+//
+// Threading: any number of threads may read concurrently, also during a
+// flush. One flush at a time.
+
+// Any storage failure: an MDBX error, or a store whose contents break the
+// layout above. "Not found" is never an exception; it is an empty optional.
+class UtxoTreeStoreError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+struct UtxoTreeBlockState {
+    uint64_t height{0};
+    // Opaque to the store.
+    std::vector<uint8_t> state;
+};
+
+class UtxoTreeStore {
+public:
+    // Opens the store in `dir`, creating the directory and an empty store
+    // when there is none. An existing store must carry this schema and this
+    // chain id; anything else throws an error naming the directory.
+    UtxoTreeStore(const std::filesystem::path &dir, const Hash &chain_id);
+    ~UtxoTreeStore();
+
+    UtxoTreeStore(const UtxoTreeStore &) = delete;
+    UtxoTreeStore &operator=(const UtxoTreeStore &) = delete;
+
+    // The record stored for `hash`: from the tree as of the last flush, else
+    // from the tree as it was before the last flush that deleted nodes.
+    // Empty when neither holds the node.
+    std::optional<std::vector<uint8_t>> ReadNode(const Hash &hash) const;
+
+    // The block whose tree the store holds; empty for a new store.
+    std::optional<Hash> FlushedBlock() const;
+
+    std::optional<UtxoTreeBlockState> ReadBlockState(const Hash &block) const;
+
+    // One flush. Nothing is stored unless Commit returns.
+    class Flush {
+    public:
+        explicit Flush(UtxoTreeStore &store);
+        ~Flush();
+        Flush(const Flush &) = delete;
+        Flush &operator=(const Flush &) = delete;
+
+        // A node that entered the tree, or one that left it. Across both
+        // calls the hashes must be strictly ascending; anything else throws.
+        // Deleting a node that is not stored throws: the caller's idea of
+        // the stored tree and the store disagree.
+        void PutNode(const Hash &hash, std::span<const uint8_t> record);
+        void DeleteNode(const Hash &hash);
+
+        void PutBlockState(const Hash &block, uint64_t height,
+                           std::span<const uint8_t> state);
+        // Deletes the state records of blocks below `below_height`.
+        void PruneBlockStates(uint64_t below_height);
+
+        // Names `block` as the block the stored tree belongs to and makes
+        // the whole flush durable. `block` must have a state record.
+        void Commit(const Hash &block);
+
+        uint64_t NodesPut() const { return m_puts; }
+        uint64_t NodesDeleted() const { return m_deletes; }
+        // Key and record bytes handed to PutNode.
+        uint64_t BytesPut() const { return m_bytes; }
+
+    private:
+        void NextNodeKey(const Hash &hash);
+
+        UtxoTreeStore &m_store;
+        std::unique_lock<std::mutex> m_lock;
+        MDBX_txn *m_txn{nullptr};
+        MDBX_cursor *m_nodes{nullptr};
+        std::optional<Hash> m_last_key;
+        uint64_t m_puts{0};
+        uint64_t m_deletes{0};
+        uint64_t m_bytes{0};
+    };
+
+    uint64_t NodeCount() const;
+    uint64_t BlockStateCount() const;
+
+    // Calls `fn` for every stored node in hash order. The record is only
+    // valid during the call. For tests and consistency checks: it reads the
+    // whole store.
+    void ForEachNode(const std::function<void(const Hash &hash,
+                                              std::span<const uint8_t> record)>
+                         &fn) const;
+
+private:
+    class ReadTxn;
+
+    void Open(const std::filesystem::path &dir, const Hash &chain_id);
+    void Close() noexcept;
+    MDBX_txn *AcquireReadTxn() const;
+    void ReleaseReadTxn(MDBX_txn *txn) const noexcept;
+
+    MDBX_env *m_env{nullptr};
+    // Table handles, fixed after Open.
+    uint32_t m_nodes{0};
+    uint32_t m_block_states{0};
+    uint32_t m_meta{0};
+
+    // One flush at a time.
+    std::mutex m_flush_mutex;
+
+    // Idle read transactions: reset when released, renewed when reused.
+    mutable std::mutex m_read_txn_mutex;
+    mutable std::vector<MDBX_txn *> m_read_txn_pool;
+
+    // A read transaction that still sees the nodes as they were before the
+    // last flush that deleted any; nullptr until such a flush.
+    mutable std::mutex m_previous_view_mutex;
+    MDBX_txn *m_previous_view{nullptr};
+};
+
+} // namespace lotus::v2
+
+#endif // LOTUS_V2_UTXO_TREE_STORE_H
