@@ -63,32 +63,27 @@ int main() {
     largest.output.token_id[0] = 1;
     largest.output.branches.clear();
     largest.output.paths.clear();
-    for (uint8_t i = 0; i < 16; ++i) {
+    // The most an output holds: four branches and six paths. The longest
+    // six distinct paths over four branches are the one of four, the four of
+    // three and one of two.
+    for (uint8_t i = 0; i < 4; ++i) {
         Hash branch{};
         branch[0] = i;
         largest.output.branches.push_back(branch);
     }
-    for (int omitted = 15; omitted >= 0; --omitted) {
-        if (omitted == 0) continue;
-        std::vector<uint8_t> path;
-        for (uint8_t i = 0; i < 16; ++i) {
-            if (i != omitted) path.push_back(i);
-        }
-        largest.output.paths.push_back(std::move(path));
-    }
-    std::vector<uint8_t> full_path;
-    for (uint8_t i = 0; i < 16; ++i) full_path.push_back(i);
-    largest.output.paths.push_back(std::move(full_path));
+    largest.output.paths = {{0, 1},    {0, 1, 2}, {0, 1, 2, 3},
+                            {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
     std::sort(largest.output.paths.begin(), largest.output.paths.end());
-    // MAX_COIN_BYTES is larger (internal legacy state coins); V2 outputs top
-    // out at 885 bytes stateless and 917 bytes with a state root.
-    Check(EncodeCoin(largest, encoded) && encoded.size() == 885,
-          "maximum stateless V2 Coin is exactly 885 bytes");
+    // MAX_COIN_BYTES is larger (internal legacy state coins). The largest
+    // output is 195 bytes stateless and 227 with a state root; a coin adds
+    // its 36-byte outpoint, one length byte and 34 bytes of provenance.
+    Check(EncodeCoin(largest, encoded) && encoded.size() == 266,
+          "maximum stateless Coin is exactly 266 bytes");
     largest.output.flags = 5;
     largest.output.state_root[0] = 1;
-    Check(EncodeCoin(largest, encoded) && encoded.size() == 917 &&
+    Check(EncodeCoin(largest, encoded) && encoded.size() == 298 &&
               encoded.size() <= MAX_COIN_BYTES,
-          "maximum valid V2 Coin is exactly 917 bytes");
+          "maximum valid Coin is exactly 298 bytes");
     {
         Coin round;
         Check(DecodeCoinBytes(encoded, round) && round.output == largest.output,
