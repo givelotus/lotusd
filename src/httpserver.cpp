@@ -889,7 +889,12 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn,
         for (; i != iend; ++i) {
             bool match = false;
             if (i->exactMatch) {
-                match = (strURI == i->prefix);
+                // The path must be the handler's exactly; a query string
+                // after it belongs to the handler (/pool/stats?worker=...).
+                match = strURI.size() >= i->prefix.size() &&
+                        strURI.compare(0, i->prefix.size(), i->prefix) == 0 &&
+                        (strURI.size() == i->prefix.size() ||
+                         strURI[i->prefix.size()] == '?');
             } else {
                 match = (strURI.substr(0, i->prefix.size()) == i->prefix);
             }
