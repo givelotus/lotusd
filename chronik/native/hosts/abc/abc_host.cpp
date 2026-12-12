@@ -381,6 +381,9 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         BlockTx btx;
         btx.tx = std::make_shared<const Tx>(
             ConvertTx(!has_undo, tx, spent_coins));
+        const uint64_t tx_size = ::GetSerializeSize(tx);
+        // Each transaction's bytes follow its frame length.
+        data_pos += GetSizeOfCompactSize(tx_size);
         btx.data_pos = data_pos;
         btx.undo_pos = has_undo ? undo_pos : 0;
         out.txs.push_back(std::move(btx));
