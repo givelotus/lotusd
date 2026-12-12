@@ -102,10 +102,13 @@ class NativeSendTest(BitcoinTestFramework):
         self.log.info("Multiple confirmed inputs and recipients conserve exact reviewed value")
         dest3 = recipient.getnewaddress("multi a", "native")
         dest4 = recipient.getnewaddress("multi b", "native")
-        multi = wallet.walletcreatefundednativepsbt([{dest3: 4000}, {dest4: 2000}])
+        # More than the largest coin holds, so that two are spent. What a
+        # block issues is not a constant: ask the wallet.
+        largest = max(coin["amount"] for coin in wallet.listunspent(1))
+        multi = wallet.walletcreatefundednativepsbt([{dest3: largest}, {dest4: 2000}])
         assert len(node.decodepsbt(multi["psbt"])["inputs"]) >= 2
         assert multi["fee"] > 0
-        assert_equal(multi["recipient_amounts"], [Decimal("4000"), Decimal("2000")])
+        assert_equal(multi["recipient_amounts"], [largest, Decimal("2000")])
         multisigned = wallet.walletprocesspsbt(multi["psbt"], True, "DEFAULT")
         assert_equal(multisigned["complete"], True)
         multiraw = node.finalizepsbt(multisigned["psbt"])["hex"]
@@ -115,7 +118,7 @@ class NativeSendTest(BitcoinTestFramework):
         multix = node.sendrawtransaction(multiraw)
         node.rpc.generatetoaddress(1, address)
         assert_equal(-wallet.gettransaction(multix)["fee"], multi["fee"])
-        assert_equal(recipient.getreceivedbyaddress(dest3), Decimal("4000"))
+        assert_equal(recipient.getreceivedbyaddress(dest3), largest)
         assert_equal(recipient.getreceivedbyaddress(dest4), Decimal("2000"))
 
         self.log.info("Locked wallet can review but cannot sign")
