@@ -116,6 +116,9 @@ static const Amount WALLET_INCREMENTAL_RELAY_FEE(5000 * SATOSHI);
 static const bool DEFAULT_SPEND_ZEROCONF_CHANGE = true;
 static const bool DEFAULT_WALLETBROADCAST = true;
 static const bool DEFAULT_DISABLE_WALLET = false;
+//! -wallettxversion default: the version of the transactions the send RPCs
+//! build. Regtest alone accepts another, 2, the inherited format.
+constexpr int DEFAULT_WALLET_TX_VERSION{7};
 //! -maxtxfee default
 constexpr Amount DEFAULT_TRANSACTION_MAXFEE{10 * COIN}; // 10 XPI
 //! Discourage users to set fees higher than this amount (in satoshis) per kB
