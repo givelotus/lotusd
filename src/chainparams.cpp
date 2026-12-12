@@ -28,8 +28,6 @@ void ReadChainArgs(const ArgsManager &args,
     options.ecash = args.GetBoolArg("-ecash", DEFAULT_ECASH);
     // Only relevant for REGTEST
     options.fastprune = args.GetBoolArg("-fastprune", false);
-    options.regtest_launch_issuance =
-        args.GetBoolArg("-regtestlaunchissuance", false);
     if (const auto floor{args.GetIntArg("-regtestblocksizefloor")}) {
         options.regtest_block_size_floor = uint64_t(*floor);
     }
