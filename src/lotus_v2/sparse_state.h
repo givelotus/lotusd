@@ -286,18 +286,41 @@ inline bool IsMonetaryRecordSize(size_t size) noexcept {
 
 // Throws std::invalid_argument when a version 1 record's reserve exceeds u64.
 MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
-// The bytes a block commits for its monetary state, as StateRoot hashes them:
-// the core record followed by the 32-byte header history root. A
-// moving-reference state always carries the root (zero at genesis), so its
-// committed form is 132 bytes at every height. A fixed-reference state
-// carries it only once it is non-zero (56 or 88 bytes).
+// The monetary state with its header history root, as it is stored and
+// sent: the core record followed by the 32-byte root. A moving-reference
+// state always carries the root (zero at genesis), 132 bytes. A
+// fixed-reference state carries it only once it is non-zero (56 or 88
+// bytes). StateRoot does not hash these bytes: it hashes the record and the
+// root in two steps.
 std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
 // Accepts the committed form, and the core record (56 or 100 bytes) alone,
 // which decodes with a zero history root. DecodeMonetaryState inverts
 // EncodeCommittedMonetaryState.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
+
+// The state root a block header commits, in two steps so that the header
+// history root can be opened from it with 32 bytes and nothing else of the
+// state. H is TaggedHash(HashDomain::State, .):
+//
+//   core       = H(0x01 || utxo_root || len || record)
+//   state_root = H(0x00 || chain_id || height:u64 LE || core || history_root)
+//
+// record is the monetary record (EncodeMonetaryState: 56 or 100 bytes) and
+// len its length as one byte. history_root is the root of the header
+// history tree over the block's ancestors (header_history.h). The rule has
+// no exception: the genesis block has no ancestors and commits the root of
+// the empty tree, 32 zero bytes.
+Hash StateCore(const Hash &utxo_root, const MonetaryState &state);
+Hash StateRootFromCore(const ChainId &chain_id, uint64_t height,
+                       const Hash &core, const Hash &history_root);
+// StateRootFromCore of StateCore(utxo_root, state) and state.history_root.
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state);
+// The opening of a header's history root: true when a block at this height
+// with this state root commits history_root. `core` is the 32-byte opening.
+bool VerifyHistoryOpening(const ChainId &chain_id, uint64_t height,
+                          const Hash &state_root, const Hash &core,
+                          const Hash &history_root);
 
 } // namespace lotus::v2
 #endif

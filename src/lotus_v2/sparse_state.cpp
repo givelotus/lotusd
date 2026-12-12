@@ -406,23 +406,40 @@ std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state) {
     return out;
 }
 
-Hash StateRoot(const ChainId &chain_id, uint64_t height,
-               const Hash &utxo_root, const MonetaryState &state) {
-    // 0x00 || ChainID || height:u64 || UtxoRoot || Bytes(MonetaryState),
-    // where the bytes are the committed form of the state: 132 bytes at
-    // every height for a moving-reference (tail formula version 2) state, so
-    // its preimage is 206 bytes.
-    const std::vector<uint8_t> committed = EncodeCommittedMonetaryState(state);
-    std::array<uint8_t, 74 + MOVING_REFERENCE_MONETARY_BYTES + 32> input{};
-    input[0] = 0;
-    std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
-    PutLE(input, 33, height, 8);
-    std::copy(utxo_root.begin(), utxo_root.end(), input.begin() + 41);
-    input[73] = static_cast<uint8_t>(committed.size()); // CompactSize, below 0xfd.
-    std::copy(committed.begin(), committed.end(), input.begin() + 74);
+Hash StateCore(const Hash &utxo_root, const MonetaryState &state) {
+    const MonetaryBytes record = EncodeMonetaryState(state);
+    std::array<uint8_t, 34 + MOVING_REFERENCE_MONETARY_BYTES> input{};
+    input[0] = 0x01;
+    std::copy(utxo_root.begin(), utxo_root.end(), input.begin() + 1);
+    input[33] = static_cast<uint8_t>(record.size()); // CompactSize, below 0xfd.
+    std::copy(record.begin(), record.end(), input.begin() + 34);
     return TaggedHash(HashDomain::State,
                       std::span<const uint8_t>(input.data(),
-                                               74 + committed.size()));
+                                               34 + record.size()));
+}
+
+Hash StateRootFromCore(const ChainId &chain_id, uint64_t height,
+                       const Hash &core, const Hash &history_root) {
+    std::array<uint8_t, 1 + 32 + 8 + 32 + 32> input{};
+    input[0] = 0x00;
+    std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
+    PutLE(input, 33, height, 8);
+    std::copy(core.begin(), core.end(), input.begin() + 41);
+    std::copy(history_root.begin(), history_root.end(), input.begin() + 73);
+    return TaggedHash(HashDomain::State, input);
+}
+
+Hash StateRoot(const ChainId &chain_id, uint64_t height,
+               const Hash &utxo_root, const MonetaryState &state) {
+    return StateRootFromCore(chain_id, height, StateCore(utxo_root, state),
+                             state.history_root);
+}
+
+bool VerifyHistoryOpening(const ChainId &chain_id, uint64_t height,
+                          const Hash &state_root, const Hash &core,
+                          const Hash &history_root) {
+    return StateRootFromCore(chain_id, height, core, history_root) ==
+           state_root;
 }
 
 } // namespace lotus::v2

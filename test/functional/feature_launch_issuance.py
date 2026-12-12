@@ -314,8 +314,8 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         assert_equal(genesis["core"], self.states[0].to_bytes().hex())
         assert_equal(genesis["history_root"], "00" * 32)
         assert_equal(genesis["committed"], genesis["core"] + "00" * 32)
-        # The genesis header's state root is the reference's hash of those
-        # 132 bytes over the empty UTXO tree.
+        # The genesis header's state root is the reference's state root of
+        # that record over the empty UTXO tree and the empty history tree.
         from lotus_v2_reference.block import empty_utxo_root, state_root
         from test_framework.messages import V2_REGTEST_CHAIN_ID
         assert_equal(
