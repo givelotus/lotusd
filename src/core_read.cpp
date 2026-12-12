@@ -215,7 +215,7 @@ bool DecodeHexTx(CMutableTransaction &tx, const std::string &strHexTx,
         }
         error = "trailing bytes";
     } catch (const std::exception &e) {
-        // Fall through.
+        error = e.what();
     }
 
     return false;
