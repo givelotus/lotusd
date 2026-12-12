@@ -52,8 +52,8 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  */
 static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
 static constexpr const char *MAINNET_GENESIS_ID = "";
-static constexpr uint64_t TESTNET_GENESIS_NONCE = 711929802;
-static constexpr uint64_t REGTEST_GENESIS_NONCE = 2;
+static constexpr uint64_t TESTNET_GENESIS_NONCE = 901469460;
+static constexpr uint64_t REGTEST_GENESIS_NONCE = 1;
 
 /**
  * The regtest monetary state after `height` blocks. Every regtest block has
@@ -508,20 +508,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x83c9152c930d3b44b786dcc1b7c1050dc798bf20817148d83d5c699b45ce98fc")},
+                 AssumeutxoHash{uint256S("0xf2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x1708c1b6ca46749f8b8de8fe9759da4997ced2c907e9b7fbc793c2530e8bca98")},
+                 BlockHash{uint256S("0x1faed04c8bcf307db66810f13af7d9f870e0adc2b7f04586e773055493c5e4e1")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x70fe6127e0d67d0d768fcc35d6ffacd51fae"
-                                         "af977ca102c07d9da5da390de588")},
+                 AssumeutxoHash{uint256S("0x650fed6ad70e9ad82193236b41a6dd5ac5c1"
+                                         "a4c66e29795437eba5b002112efe")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x1247a5fdf2d1b698f9c3afcd7fa9f061502f"
-                                    "7962a2d9ef363e85bb55ce910d06")},
+                 BlockHash{uint256S("0x106d5e73ab34e582e4c839d7e494c8ff7ceb"
+                                    "99be0331b3a598407a3bfd5133d2")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
