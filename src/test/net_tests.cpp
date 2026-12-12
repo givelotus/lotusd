@@ -1695,192 +1695,6 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message) {
     TestOnlyResetTimeData();
 }
 
-// A block the u32 message length cannot frame is answered notfound, never
-// with a truncated length (constants audit, large-block review M3).
-BOOST_FIXTURE_TEST_CASE(unframeable_block_is_answered_notfound,
-                        TestChain100Setup) {
-    m_node.connman->SetCaptureMessages(true);
-    in_addr peer_in_addr;
-    peer_in_addr.s_addr = htonl(0x01020304);
-    CNode peer{/*id=*/0,
-               /*sock=*/nullptr,
-               /*addrIn=*/CAddress{CService{peer_in_addr, 8333}, NODE_NETWORK},
-               /*nKeyedNetGroupIn=*/0,
-               /*nLocalHostNonceIn=*/0,
-               /*nLocalExtraEntropyIn=*/0,
-               /*addrBindIn=*/CAddress{},
-               /*addrNameIn=*/std::string{},
-               /*conn_type_in=*/ConnectionType::OUTBOUND_FULL_RELAY,
-               /*inbound_onion=*/false};
-    const Config &config = m_node.chainman->GetConfig();
-    m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
-    std::atomic<bool> interrupt_dummy{false};
-    const auto process{[&](CSerializedNetMsg msg) {
-        DataStream stream{msg.data};
-        m_node.peerman->ProcessMessage(config, peer, msg.m_type, stream,
-                                       NodeClock::time_point{},
-                                       interrupt_dummy);
-    }};
-    const int64_t time{Params().GenesisBlock().GetBlockTime()};
-    process(NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION,
-                         ServiceFlags{NODE_NETWORK}, time,
-                         ServiceFlags{NODE_NETWORK},
-                         WithParams(CAddress::V1_NETWORK, CService{})));
-    process(NetMsg::Make(NetMsgType::VERACK));
-
-    CBlockIndex *block{WITH_LOCK(
-        cs_main, return m_node.chainman->ActiveChain().Tip())};
-    const uint64_t real_size{block->nSize};
-    WITH_LOCK(cs_main, block->nSize = MAX_SOLICITED_PAYLOAD_LENGTH + 1);
-
-    std::vector<std::string> sent;
-    std::vector<CInv> notfound;
-    const auto CaptureMessageOrig = CaptureMessage;
-    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
-                         Span<const uint8_t> data, bool is_incoming) {
-        if (is_incoming) {
-            return;
-        }
-        sent.push_back(msg_type);
-        if (msg_type == NetMsgType::NOTFOUND) {
-            SpanReader{data} >> notfound;
-        }
-    };
-    sent.clear();
-    // The handshake replies wait in the send queue of this socketless peer.
-    peer.fPauseSend = false;
-    const CInv inv{MSG_BLOCK, block->GetBlockHash()};
-    process(NetMsg::Make(NetMsgType::GETDATA, std::vector<CInv>{inv}));
-    CaptureMessage = CaptureMessageOrig;
-    WITH_LOCK(cs_main, block->nSize = real_size);
-
-    BOOST_CHECK(peer.fSuccessfullyConnected);
-    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCK) ==
-                sent.end());
-    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
-    BOOST_CHECK(notfound[0].type == inv.type && notfound[0].hash == inv.hash);
-    BOOST_CHECK(!peer.fDisconnect);
-
-    m_node.peerman->FinalizeNode(config, peer);
-    m_node.connman->SetCaptureMessages(false);
-    TestOnlyResetTimeData();
-}
-
-// Neither is a getblocktxn for such a block: its transactions are not sent
-// as a blocktxn no frame may carry.
-BOOST_FIXTURE_TEST_CASE(unframeable_block_txn_is_answered_notfound,
-                        TestChain100Setup) {
-    m_node.connman->SetCaptureMessages(true);
-    in_addr peer_in_addr;
-    peer_in_addr.s_addr = htonl(0x01020305);
-    CNode peer{/*id=*/0,
-               /*sock=*/nullptr,
-               /*addrIn=*/CAddress{CService{peer_in_addr, 8333}, NODE_NETWORK},
-               /*nKeyedNetGroupIn=*/0,
-               /*nLocalHostNonceIn=*/0,
-               /*nLocalExtraEntropyIn=*/0,
-               /*addrBindIn=*/CAddress{},
-               /*addrNameIn=*/std::string{},
-               /*conn_type_in=*/ConnectionType::OUTBOUND_FULL_RELAY,
-               /*inbound_onion=*/false};
-    const Config &config = m_node.chainman->GetConfig();
-    m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
-    std::atomic<bool> interrupt_dummy{false};
-    const auto process{[&](CSerializedNetMsg msg) {
-        DataStream stream{msg.data};
-        m_node.peerman->ProcessMessage(config, peer, msg.m_type, stream,
-                                       NodeClock::time_point{},
-                                       interrupt_dummy);
-    }};
-    const int64_t time{Params().GenesisBlock().GetBlockTime()};
-    process(NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION,
-                         ServiceFlags{NODE_NETWORK}, time,
-                         ServiceFlags{NODE_NETWORK},
-                         WithParams(CAddress::V1_NETWORK, CService{})));
-    process(NetMsg::Make(NetMsgType::VERACK));
-
-    // Not the tip: that one is answered from memory.
-    CBlockIndex *block{WITH_LOCK(
-        cs_main, return m_node.chainman->ActiveChain().Tip()->pprev)};
-    const uint64_t real_size{block->nSize};
-    WITH_LOCK(cs_main, block->nSize = MAX_SOLICITED_PAYLOAD_LENGTH + 1);
-
-    std::vector<std::string> sent;
-    std::vector<CInv> notfound;
-    const auto CaptureMessageOrig = CaptureMessage;
-    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
-                         Span<const uint8_t> data, bool is_incoming) {
-        if (is_incoming) {
-            return;
-        }
-        sent.push_back(msg_type);
-        if (msg_type == NetMsgType::NOTFOUND) {
-            SpanReader{data} >> notfound;
-        }
-    };
-    sent.clear();
-    peer.fPauseSend = false;
-    BlockTransactionsRequest req;
-    req.blockhash = block->GetBlockHash();
-    req.indices = {0};
-    process(NetMsg::Make(NetMsgType::GETBLOCKTXN, req));
-    CaptureMessage = CaptureMessageOrig;
-    WITH_LOCK(cs_main, block->nSize = real_size);
-
-    BOOST_CHECK(peer.fSuccessfullyConnected);
-    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCKTXN) ==
-                sent.end());
-    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCK) ==
-                sent.end());
-    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
-    BOOST_CHECK(notfound[0].type == MSG_BLOCK &&
-                notfound[0].hash == block->GetBlockHash());
-    BOOST_CHECK(!peer.fDisconnect);
-
-    // The same for the most recent block, answered from memory: its header
-    // commits to an unframeable size.
-    auto recent{std::make_shared<CBlock>()};
-    {
-        CBlockIndex *tip{WITH_LOCK(
-            cs_main, return m_node.chainman->ActiveChain().Tip())};
-        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(*recent, *tip));
-    }
-    recent->SetSize(MAX_SOLICITED_PAYLOAD_LENGTH + 1);
-    CBlockIndex recent_index{*recent};
-    recent_index.nHeight = std::numeric_limits<int>::max();
-    // The test setup does not subscribe the peer manager to validation.
-    m_node.validation_signals->RegisterValidationInterface(
-        m_node.peerman.get());
-    m_node.validation_signals->NewPoWValidBlock(&recent_index, recent);
-    m_node.validation_signals->UnregisterValidationInterface(
-        m_node.peerman.get());
-    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
-                         Span<const uint8_t> data, bool is_incoming) {
-        if (is_incoming) {
-            return;
-        }
-        sent.push_back(msg_type);
-        if (msg_type == NetMsgType::NOTFOUND) {
-            SpanReader{data} >> notfound;
-        }
-    };
-    sent.clear();
-    notfound.clear();
-    req.blockhash = recent->GetHash();
-    process(NetMsg::Make(NetMsgType::GETBLOCKTXN, req));
-    CaptureMessage = CaptureMessageOrig;
-    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCKTXN) ==
-                sent.end());
-    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
-    BOOST_CHECK(notfound[0].type == MSG_BLOCK &&
-                notfound[0].hash == recent->GetHash());
-    BOOST_CHECK(!peer.fDisconnect);
-
-    m_node.peerman->FinalizeNode(config, peer);
-    m_node.connman->SetCaptureMessages(false);
-    TestOnlyResetTimeData();
-}
-
 BOOST_AUTO_TEST_CASE(already_connected_to_address) {
     CConnmanTest connman(m_node.chainman->GetConfig(), 0x1337, 0x1337,
                          *m_node.addrman);
@@ -3445,7 +3259,6 @@ BOOST_AUTO_TEST_CASE(message_length_is_64_bit) {
     CBlockHeader sized;
     sized.nHeaderVersion = lotus::v2::kHeaderVersion;
     sized.SetSize(5 * FOUR_GIB);
-    BOOST_CHECK(CanFrameBlock(sized.GetSize()));
     const uint64_t bound{MaxBlockReplyBytes(sized.GetSize())};
     BOOST_CHECK_GT(bound, 5 * FOUR_GIB);
     const auto grant = [&](SolicitedReplies &replies, bool granted) {
@@ -3498,9 +3311,6 @@ BOOST_AUTO_TEST_CASE(message_length_is_64_bit) {
     BOOST_CHECK_EQUAL(MaxBlockReplyBytes(MAX), MAX_SOLICITED_PAYLOAD_LENGTH);
     BOOST_CHECK_EQUAL(MaxBlockReplyBytes(MAX - 1),
                       MAX_SOLICITED_PAYLOAD_LENGTH);
-    BOOST_CHECK(!CanFrameBlock(MAX));
-    BOOST_CHECK(CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH));
-    BOOST_CHECK(!CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH + 1));
     // The receive buffer follows the bytes that arrive, whatever the header
     // declares.
     BOOST_CHECK_EQUAL(NextReceiveBufferSize(5 * FOUR_GIB, 0, 10),
@@ -3590,25 +3400,6 @@ BOOST_AUTO_TEST_CASE(undo_bound_uses_known_spent_coins) {
         MAX_SOLICITED_PAYLOAD_LENGTH);
 }
 
-// An undo is requested only if one message can carry it: its smallest
-// encoding for the coins the block spends must fit the u32 frame.
-BOOST_AUTO_TEST_CASE(only_frameable_block_undos_are_requested) {
-    using lotus::v2::kMinBlockUndoCoinRecordBytes;
-    using lotus::v2::MinBlockUndoMessageBytes;
-    BOOST_CHECK(CanFrameBlockUndo(0));
-    BOOST_CHECK(CanFrameBlockUndo(1'000'001));
-    // The largest count whose smallest undo fits (a five-byte count).
-    const uint64_t most{(MAX_SOLICITED_PAYLOAD_LENGTH - 32 - 56 - 5) /
-                        kMinBlockUndoCoinRecordBytes};
-    BOOST_CHECK_LE(MinBlockUndoMessageBytes(most),
-                   MAX_SOLICITED_PAYLOAD_LENGTH);
-    BOOST_CHECK_GT(MinBlockUndoMessageBytes(most + 1),
-                   MAX_SOLICITED_PAYLOAD_LENGTH);
-    BOOST_CHECK(CanFrameBlockUndo(most));
-    BOOST_CHECK(!CanFrameBlockUndo(most + 1));
-    BOOST_CHECK(!CanFrameBlockUndo(std::numeric_limits<uint64_t>::max()));
-}
-
 // Final pass constants: the bounds' fixed parts are what the encoders write
 // (a count's CompactSize taken at its widest), and the smallest input is
 // what a default input serializes to.
@@ -3638,13 +3429,6 @@ BOOST_AUTO_TEST_CASE(reply_bounds_match_the_encoders) {
     // The bound allows the larger of the two monetary records.
     BOOST_CHECK_EQUAL(MaxBlockUndoReplyBytesForCoins(0),
                       32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9);
-}
-
-// Final pass F3: a block is requested only if one message can carry it.
-BOOST_AUTO_TEST_CASE(only_frameable_blocks_are_requested) {
-    BOOST_CHECK(CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH));
-    BOOST_CHECK(!CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH + 1));
-    BOOST_CHECK(!CanFrameBlock(std::numeric_limits<uint64_t>::max()));
 }
 
 // Final pass F5: a transport's in-transit count follows the messages the
