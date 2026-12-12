@@ -1611,9 +1611,8 @@ Span<const SolicitedReplyKind> ReplyKindsOf(const std::string &msg_type) {
 // The fast-sync messages' structure (fast_sync.h; their encoders are
 // EncodeUtxoShardMessage and EncodeBlockUndoMessage).
 constexpr uint64_t HASH_BYTES{sizeof(lotus::v2::Hash)};
-//! The longest parent monetary record a blockundo carries.
-constexpr uint64_t MONETARY_STATE_BYTES{
-    lotus::v2::MOVING_REFERENCE_MONETARY_BYTES};
+//! The parent monetary record a blockundo carries.
+constexpr uint64_t MONETARY_STATE_BYTES{lotus::v2::MONETARY_RECORD_BYTES};
 constexpr uint64_t SHARD_PREFIX_BYTES{
     sizeof(decltype(lotus::v2::UtxoShardMessage::prefix_depth)) +
     sizeof(decltype(lotus::v2::UtxoShardMessage::prefix_bits))};
