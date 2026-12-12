@@ -45,8 +45,6 @@ target_link_libraries(lotus_v2_header PUBLIC util)
 target_sources(lotus_v2_header PRIVATE fee_hysteresis.cpp)
 target_link_libraries(lotus_v2_header PRIVATE bitcoinconsensus)
 
-# V2 candidate components; the explicit development command links validation.
-# These targets do not activate a network or change the mainnet chain path.
 # Optimization (rolled into initial vendor commit): enable hardware SIMD
 # dispatch for BLAKE3 (NEON on aarch64/arm64; SSE2/SSE4.1/AVX2/AVX-512 on
 # x86_64) directly in lotus_v2_blake3.
