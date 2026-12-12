@@ -1094,13 +1094,12 @@ BOOST_FIXTURE_TEST_CASE(scriptcache_values, TestChain100Setup) {
     // Calculate the most possible transaction sigchecks that can occur in a
     // standard transaction, and make sure the cache can hold it.
     //
-    // To be pessimistic, use consensus (MAX_TX_SIZE) instead of policy
-    // (MAX_STANDARD_TX_SIZE) since that particular policy limit is bypassed on
-    // testnet.
+    // To be pessimistic, use 1 MB instead of policy (MAX_STANDARD_TX_SIZE)
+    // since that particular policy limit is bypassed on testnet.
     //
     // Assume that a standardness rule limiting density to ~33 bytes/sigcheck is
     // in place.
-    const int max_standard_sigchecks = 1 + (MAX_TX_SIZE / 33);
+    const int max_standard_sigchecks = 1 + (ONE_MEGABYTE / 33);
     AddKeyInScriptCache(key2A, max_standard_sigchecks, *m_node.chainman);
 
     // Read out values again.

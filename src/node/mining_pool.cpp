@@ -574,7 +574,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     }
 
     if (!snap || !snap->chain_valid || !snap->mining_template.template_valid) {
-        throw std::runtime_error("Mining template snapshot unavailable");
+        throw MiningJobRetry();
     }
 
     // A valid snapshot can still carry a deferred, empty template stub.
@@ -598,7 +598,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     // has them at the block the job builds on. A block that arrived since
     // the template was taken makes the job one for a chain that has moved.
     if (SyncUnpaid(chainman) != tmpl.prev_block_hash) {
-        throw std::runtime_error("Mining template snapshot unavailable");
+        throw MiningJobRetry();
     }
 
     std::lock_guard<std::mutex> lock(m_mutex);
