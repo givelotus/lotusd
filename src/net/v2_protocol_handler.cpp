@@ -2701,6 +2701,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
+    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
+        // A requester with the body does not ask for it (CanFrameBlockUndo).
+        return;
+    }
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(
             undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {

@@ -48,8 +48,6 @@ void BlockFitter::setBlockSizeLimit(uint64_t block_size_limit) {
     // The script cost budget follows the same size.
     nMaxGeneratedBlockScriptCost =
         GetMaxBlockScriptCost(nMaxGeneratedBlockSize);
-
-    resetBlock();
 }
 
 void ApplyArgsManOptions(const ArgsManager &args, const Config &config,
