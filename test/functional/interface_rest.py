@@ -19,6 +19,7 @@ from test_framework.util import (
     assert_equal,
     assert_greater_than,
     assert_greater_than_or_equal,
+    coinbase_value,
 )
 
 
@@ -92,10 +93,12 @@ class RESTTest(BitcoinTestFramework):
         # Random address so node1's balance doesn't increase
         not_related_address = "2MxqoHEdNQTyYeX1mHcbrrpzgojbosTpCvJ"
 
-        self.generate(self.nodes[0], 1)
+        [first_block] = self.generate(self.nodes[0], 1)
         self.generatetoaddress(self.nodes[1], COINBASE_MATURITY, not_related_address)
 
-        assert_equal(self.nodes[0].getbalance(), 50000000)
+        assert_equal(
+            self.nodes[0].getbalance(), coinbase_value(self.nodes[0], first_block)
+        )
 
         txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 100000)
         self.sync_all()
