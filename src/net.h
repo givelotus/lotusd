@@ -452,9 +452,9 @@ uint64_t MaxBlockReplyBytes(uint64_t block_size);
 //! MAX_COIN_BYTES (a shard may hold coins with legacy outputs).
 uint64_t MaxUtxoShardReplyBytes();
 /**
- * Largest blockundo reply that spends this many coins: its structure, the
- * spent coins and the coins swept at expiry (each with its fee share), every
- * coin up to MAX_COIN_BYTES (a V2 block may spend legacy coins).
+ * Largest blockundo reply that spends this many coins: its structure and
+ * the spent coins, every coin up to MAX_COIN_BYTES (a V2 block may spend
+ * legacy coins).
  */
 uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins);
 /**
@@ -529,8 +529,8 @@ constexpr size_t MaxSolicitedGrants(SolicitedReplyKind kind) {
  *   otherwise by the undo its committed size allows.
  *
  * Other requests grant nothing: a shorttx reply in particular is never
- * above MAX_PROTOCOL_MESSAGE_LENGTH (its server trims it, FitShortTxReply),
- * because its ids, which the peer chooses, would otherwise size the grant.
+ * above MAX_PROTOCOL_MESSAGE_LENGTH (its server sends several replies
+ * instead, SplitShortTxReply), because its ids, which the peer chooses, would otherwise size the grant.
  *
  * A reply consumes the grant it answers, whatever its size; notfound
  * releases the grants it names (by hash). Block, compact block, blocktxn and
