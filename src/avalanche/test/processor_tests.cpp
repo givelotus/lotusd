@@ -12,6 +12,8 @@
 #include <avalanche/rewardrankcomparator.h>
 #include <avalanche/voterecord.h>
 #include <chain.h>
+#include <chainparams.h>
+#include <common/args.h>
 #include <config.h>
 #include <core_io.h>
 #include <key_io.h>
@@ -3466,6 +3468,62 @@ BOOST_AUTO_TEST_CASE(quorum_node_count_and_circulating_supply_gate) {
     }
 }
 
+// A quorum needs 15 connected avalanche nodes on testnet and 8 on mainnet
+// and regtest. The count is the network's parameter unless -avaminquorumnodes
+// replaces it.
+BOOST_AUTO_TEST_CASE(quorum_node_count_per_network) {
+    const auto mainnet = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const auto testnet = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
+    const auto regtest = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
+    BOOST_CHECK_EQUAL(mainnet->GetConsensus().avalancheMinQuorumNodes, 8U);
+    BOOST_CHECK_EQUAL(testnet->GetConsensus().avalancheMinQuorumNodes, 15U);
+    BOOST_CHECK_EQUAL(regtest->GetConsensus().avalancheMinQuorumNodes, 8U);
 
+    setArg("-persistavapeers", "0");
+    setArg("-avaminquorumsupplypermille", "0");
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    Chainstate &active_chainstate = chainman.ActiveChainstate();
+
+    // Whether a new processor with this many connected nodes has a quorum.
+    const auto quorum_with = [&](size_t nodes) {
+        bilingual_str error;
+        auto processor = Processor::MakeProcessor(
+            *m_node.args, *m_node.chain, m_node.connman.get(), chainman,
+            m_node.mempool.get(), *m_node.scheduler, error);
+        BOOST_REQUIRE(processor != nullptr);
+        auto proof =
+            buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE * 10);
+        processor->withPeerManager([&](avalanche::PeerManager &pm) {
+            BOOST_CHECK(pm.registerProof(proof));
+            for (NodeId n = 0; n < NodeId(nodes); n++) {
+                BOOST_CHECK(pm.addNode(n, proof->getId(),
+                                       DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+            }
+        });
+        return processor->isQuorumEstablished();
+    };
+
+    // With no override the processor takes the count of the network it runs
+    // on, here regtest.
+    BOOST_REQUIRE(!m_node.args->IsArgSet("-avaminquorumnodes"));
+    BOOST_CHECK_EQUAL(&chainman.GetConsensus(),
+                      &config.GetChainParams().GetConsensus());
+    BOOST_CHECK_EQUAL(chainman.GetConsensus().avalancheMinQuorumNodes,
+                      regtest->GetConsensus().avalancheMinQuorumNodes);
+    BOOST_CHECK(!quorum_with(7));
+    BOOST_CHECK(quorum_with(8));
+
+    // The quorum check with testnet's count: 14 nodes are not a quorum, 15
+    // are.
+    setArg("-avaminquorumnodes",
+           ToString(testnet->GetConsensus().avalancheMinQuorumNodes));
+    BOOST_CHECK(!quorum_with(14));
+    BOOST_CHECK(quorum_with(15));
+
+    // The option still replaces the network's count.
+    setArg("-avaminquorumnodes", "3");
+    BOOST_CHECK(!quorum_with(2));
+    BOOST_CHECK(quorum_with(3));
+}
 
 BOOST_AUTO_TEST_SUITE_END()

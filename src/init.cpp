@@ -2170,8 +2170,10 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumnodes",
         strprintf("Minimum number of connected avalanche nodes required for a "
-                  "usable quorum (default: %u)",
-                  AVALANCHE_DEFAULT_MIN_QUORUM_NODES),
+                  "usable quorum (default: %u, testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus().avalancheMinQuorumNodes,
+                  testnetChainParams->GetConsensus().avalancheMinQuorumNodes,
+                  regtestChainParams->GetConsensus().avalancheMinQuorumNodes),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::AVALANCHE);
     argsman.AddArg(
