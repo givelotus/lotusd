@@ -849,14 +849,13 @@ BOOST_FIXTURE_TEST_CASE(wallet_pays_the_indexed_relay_fee,
 
     const auto rate = WITH_LOCK(
         ::cs_main, return GetV2IndexedFeeRate(m_node.chainman->ActiveTip()));
-    BOOST_REQUIRE(rate);
     // An inherited-form transaction costs 2 for each byte and one signature
     // check for each coin it spends.
     const auto asked = [&](size_t bytes) {
         return lotus::v2::IndexedRelayFee(
-            2 * bytes + 210 * tx.vin.size(), rate->atoms_per_kcu,
-            rate->floor_atoms_per_kcu, /*token_burn=*/0, CoinsRemoved(tx),
-            rate->dust_limit_atoms);
+            2 * bytes + 210 * tx.vin.size(), rate.atoms_per_kcu,
+            rate.floor_atoms_per_kcu, /*token_burn=*/0, CoinsRemoved(tx),
+            rate.dust_limit_atoms);
     };
     // The wallet prices the transaction before it signs, with signatures of
     // the largest size; a real signature may be one byte shorter.
