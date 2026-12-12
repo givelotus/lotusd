@@ -160,9 +160,11 @@ public:
                       const CCoinControl &coin_control, bool sign,
                       int &change_pos, Amount &fee) = 0;
 
-    //! Commit transaction.
-    virtual void commitTransaction(CTransactionRef tx, WalletValueMap value_map,
-                                   WalletOrderForm order_form) = 0;
+    //! Commit transaction. Fails with the mempool's reason when the mempool
+    //! refuses it; the wallet then records nothing.
+    virtual util::Result<void>
+    commitTransaction(CTransactionRef tx, WalletValueMap value_map,
+                      WalletOrderForm order_form) = 0;
 
     //! Return whether transaction can be abandoned.
     virtual bool transactionCanBeAbandoned(const TxId &txid) = 0;

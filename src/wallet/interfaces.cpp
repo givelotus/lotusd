@@ -257,11 +257,12 @@ namespace {
 
             return txr.tx;
         }
-        void commitTransaction(CTransactionRef tx, WalletValueMap value_map,
-                               WalletOrderForm order_form) override {
+        util::Result<void>
+        commitTransaction(CTransactionRef tx, WalletValueMap value_map,
+                          WalletOrderForm order_form) override {
             LOCK(m_wallet->cs_wallet);
-            m_wallet->CommitTransaction(std::move(tx), std::move(value_map),
-                                        std::move(order_form));
+            return m_wallet->CommitTransaction(
+                std::move(tx), std::move(value_map), std::move(order_form));
         }
         bool transactionCanBeAbandoned(const TxId &txid) override {
             return m_wallet->TransactionCanBeAbandoned(txid);
