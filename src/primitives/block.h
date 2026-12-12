@@ -441,7 +441,7 @@ void RecordV2BlockState(const CBlock &block,
                         uint64_t nHeight,
                         uint64_t nParentMtp);
 // Only validation may enable its existing min-difficulty-network zero-root
-// policy (currently testnet/regtest, unless -strictstateroot is enabled).
+// policy (regtest only, unless -strictstateroot is enabled).
 void RecordV2BlockState(const CBlock &block,
                         const BlockHash &blockHash,
                         const BlockHash &hashPrevBlock,
