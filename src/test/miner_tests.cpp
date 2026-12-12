@@ -63,8 +63,24 @@ namespace miner_tests {
 struct MinerTestingSetup : public AvalancheTestingSetup {
     bool m_preconsensus{false};
 
+    // The miner's own minimum (-blockmintxfee), for the assembler and for the
+    // mempool's finalized set alike. Every transaction of a block pays the
+    // consensus fee floor, 3.7 satoshis for each unit of its cost and so at
+    // least 7.4 satoshis a byte, so the default minimum of 1 satoshi a byte
+    // excludes nothing a block could hold. This one is
+    // above the floor: a transaction can pay the floor and still be one the
+    // miner leaves out unless it is prioritised.
+    const CFeeRate m_block_min_fee_rate{20000 * SATOSHI};
+
+    static std::vector<const char *>
+    WithBlockMinFee(std::vector<const char *> args) {
+        args.push_back("-blockmintxfee=0.02");
+        return args;
+    }
+
     MinerTestingSetup(const std::vector<const char *> &extra_args = {})
-        : AvalancheTestingSetup(ChainType::REGTEST, extra_args) {}
+        : AvalancheTestingSetup(ChainType::REGTEST,
+                                WithBlockMinFee(extra_args)) {}
 
     void TestPackageSelection(const CChainParams &chainparams,
                               const CScript &scriptPubKey,
@@ -154,7 +170,7 @@ static CFeeRate blockMinFeeRate = CFeeRate(DEFAULT_BLOCK_MIN_TX_FEE_PER_KB);
 
 BlockAssembler MinerTestingSetup::AssemblerForTest(const CChainParams &params) {
     BlockFitter::Options fitter_options;
-    fitter_options.blockMinFeeRate = blockMinFeeRate;
+    fitter_options.blockMinFeeRate = m_block_min_fee_rate;
     BlockAssembler::Options assembler_options;
     assembler_options.add_finalized_txs = m_preconsensus;
     // Legacy coinbases: these tests spend them with legacy transactions.
@@ -190,26 +206,28 @@ void MinerTestingSetup::TestPackageSelection(
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
     tx.vout.resize(1);
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000) * SATOSHI;
+    tx.vout[0].nValue = int64_t(5000000000LL - 10000) * SATOSHI;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
-    // This tx has a low fee: 1000 satoshis.
+    // This tx has a low fee: 10000 satoshis. Every transaction of a block
+    // pays the fee floor, about 7.4 satoshis a byte, so the low fee is one
+    // a block can still hold.
     // Save this txid for later use.
     TxId parentTxId = tx.GetId();
-    AddUnchecked(entry.Fee(1000 * SATOSHI).Time(GetTime()).FromTx(tx));
-
-    // This tx has a medium fee: 10000 satoshis.
-    tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
-    tx.vout[0].nValue = int64_t(5000000000LL - 10000) * SATOSHI;
-    TxId mediumFeeTxId = tx.GetId();
     AddUnchecked(entry.Fee(10000 * SATOSHI).Time(GetTime()).FromTx(tx));
+
+    // This tx has a medium fee: 100000 satoshis.
+    tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
+    tx.vout[0].nValue = int64_t(5000000000LL - 100000) * SATOSHI;
+    TxId mediumFeeTxId = tx.GetId();
+    AddUnchecked(entry.Fee(100000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
     // This tx has a high fee, but depends on the first transaction.
     tx.vin[0].prevout = COutPoint(parentTxId, 0);
-    // 50k satoshi fee.
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000 - 50000) * SATOSHI;
+    // 500k satoshi fee.
+    tx.vout[0].nValue = int64_t(5000000000LL - 10000 - 500000) * SATOSHI;
     TxId highFeeTxId = tx.GetId();
-    AddUnchecked(entry.Fee(50000 * SATOSHI).Time(GetTime()).FromTx(tx));
+    AddUnchecked(entry.Fee(500000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
     std::unique_ptr<CBlockTemplate> pblocktemplate =
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
@@ -225,17 +243,17 @@ void MinerTestingSetup::TestPackageSelection(
     // get included
     tx.vin[0].prevout = COutPoint(highFeeTxId, 0);
     // 0 fee.
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000 - 50000) * SATOSHI;
+    tx.vout[0].nValue = int64_t(5000000000LL - 10000 - 500000) * SATOSHI;
     TxId freeTxId = tx.GetId();
     AddUnchecked(entry.Fee(Amount::zero()).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(freeTxId));
 
     // Add a child transaction with high fee.
-    Amount feeToUse = 50000 * SATOSHI;
+    Amount feeToUse = 500000 * SATOSHI;
 
     tx.vin[0].prevout = COutPoint(freeTxId, 0);
     tx.vout[0].nValue =
-        int64_t(5000000000LL - 1000 - 50000) * SATOSHI - feeToUse;
+        int64_t(5000000000LL - 10000 - 500000) * SATOSHI - feeToUse;
     TxId highFeeDecendantTxId = tx.GetId();
     AddUnchecked(entry.Fee(feeToUse).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(
@@ -271,7 +289,12 @@ void MinerTestingSetup::TestBasicMining(
         return txFirst[i]->vout[0].nValue;
     };
     const Amount BLOCKSUBSIDY = coinbase_value(0);
-    const Amount LOWFEE = CENT;
+    // The transactions below carry a 9,000 byte output, and a block holds a
+    // transaction only if it pays the fee floor, about 7.4 satoshis a byte.
+    // The low fee is above that and above the miner's own minimum: the
+    // assembler leaves out a transaction below either, and these cases need
+    // theirs in the template.
+    const Amount LOWFEE = 50 * CENT;
     const Amount HIGHFEE = COIN;
     const Amount HIGHERFEE = 4 * COIN;
 
@@ -688,41 +711,52 @@ void MinerTestingSetup::TestPrioritisedMining(
             return txid;
         };
 
+    // Every transaction of a block pays the consensus fee floor, and
+    // prioritisation does not stand in for it: a transaction with no fee can
+    // be in no block. The transactions this test calls free pay the floor
+    // and less than the miner's own minimum (m_block_min_fee_rate). Without
+    // a prioritisation the assembler leaves them out.
+    const Amount FLOORFEE = 2500 * SATOSHI;
+    const Amount LOWFEE = 100000 * SATOSHI;
+    const Amount MEDIUMFEE = 1000000 * SATOSHI;
+
     // Test that a tx below min fee but prioritised is included
     CMutableTransaction tx;
     tx.vin.resize(1);
     tx.vin[0].prevout = COutPoint{txFirst[0]->GetId(), 0};
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vout.resize(1);
-    const int64_t fiveBillion = 5000000000;
+    const Amount fiveBillion = int64_t(5000000000) * SATOSHI;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
+    BOOST_CHECK(m_block_min_fee_rate.GetFee(::GetSerializeSize(tx)) >
+                FLOORFEE);
+    BOOST_CHECK(m_block_min_fee_rate.GetFee(::GetSerializeSize(tx)) < LOWFEE);
+    // Below the miner's minimum.
+    tx.vout[0].nValue = fiveBillion;
     const TxId hashFreePrioritisedTx =
-        finalizePrioritizedTx(tx, Amount::zero(), 5 * COIN);
+        finalizePrioritizedTx(tx, FLOORFEE, 5 * COIN);
 
-    // This tx has a low fee: 1000 satoshis
+    // This tx has a low fee, one the miner's minimum admits.
     tx.vin[0].prevout = COutPoint{txFirst[1]->GetId(), 0};
-    tx.vout[0].nValue = (fiveBillion - 1000) * SATOSHI;
+    tx.vout[0].nValue = fiveBillion - LOWFEE;
     // save this txid for later use
     const TxId hashParentTx =
-        finalizePrioritizedTx(tx, 1000 * SATOSHI, Amount::zero());
+        finalizePrioritizedTx(tx, LOWFEE, Amount::zero());
 
-    // This tx has a medium fee: 10000 satoshis
+    // This tx has a medium fee.
     tx.vin[0].prevout = COutPoint{txFirst[2]->GetId(), 0};
-    tx.vout[0].nValue = (fiveBillion - 10000) * SATOSHI;
+    tx.vout[0].nValue = fiveBillion - MEDIUMFEE;
     const TxId hashMediumFeeTx =
-        finalizePrioritizedTx(tx, 10000 * SATOSHI, -5 * COIN);
+        finalizePrioritizedTx(tx, MEDIUMFEE, -5 * COIN);
     BOOST_CHECK(
         !m_node.mempool->isAvalancheFinalizedPreConsensus(hashMediumFeeTx));
 
-    // This tx also has a low fee, but is prioritised
+    // This tx is below the miner's minimum, but is prioritised
     tx.vin[0].prevout = COutPoint{hashParentTx, 0};
-    // 1000 satoshi fee
-    tx.vout[0].nValue = (fiveBillion - 1000 - 1000) * SATOSHI;
+    tx.vout[0].nValue = fiveBillion - LOWFEE - FLOORFEE;
     const TxId hashPrioritisedChild =
-        finalizePrioritizedTx(tx, 1000 * SATOSHI, 2 * COIN);
+        finalizePrioritizedTx(tx, FLOORFEE, 2 * COIN);
 
     // Test that transaction selection properly updates ancestor fee
     // calculations as prioritised parents get included in a block. Create a
@@ -733,22 +767,22 @@ void MinerTestingSetup::TestPrioritisedMining(
     // When FreeChild is included, FreeChild's prioritisation should also not be
     // included.
     tx.vin[0].prevout = COutPoint{txFirst[3]->GetId(), 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
+    // Below the miner's minimum.
+    tx.vout[0].nValue = fiveBillion;
     const TxId hashFreeParent =
-        finalizePrioritizedTx(tx, Amount::zero(), 10 * COIN);
+        finalizePrioritizedTx(tx, FLOORFEE, 10 * COIN);
 
     tx.vin[0].prevout = COutPoint{hashFreeParent, 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
+    // Below the miner's minimum.
+    tx.vout[0].nValue = fiveBillion - FLOORFEE;
     const TxId hashFreeChild =
-        finalizePrioritizedTx(tx, Amount::zero(), 1 * COIN);
+        finalizePrioritizedTx(tx, FLOORFEE, 1 * COIN);
 
     tx.vin[0].prevout = COutPoint{hashFreeChild, 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
+    // Below the miner's minimum.
+    tx.vout[0].nValue = fiveBillion - 2 * FLOORFEE;
     const TxId hashFreeGrandchild =
-        finalizePrioritizedTx(tx, Amount::zero(), Amount::zero());
+        finalizePrioritizedTx(tx, FLOORFEE, Amount::zero());
     BOOST_CHECK(
         !m_node.mempool->isAvalancheFinalizedPreConsensus(hashFreeGrandchild));
 
