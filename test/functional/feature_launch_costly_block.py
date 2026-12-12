@@ -16,15 +16,15 @@ give, so no valid coinbase existed and every block template failed.
 
 This test fills the mempool with that set: 190 transactions of 16 inputs,
 each input running a script of two nested 256-round loops. One block's
-scripts may be charged at most 2 cost units per byte of the largest block,
-64,000,000 at 32 MB, and four of these transactions come to that. It checks
-that
-- a block template holds the four that fit, never more;
+scripts may be charged at most 2 cost units per byte of the block size
+limit, 64,000,000 at 32 MB, and a block is built up to that limit: eight of
+these transactions fit and a ninth does not. It checks that
+- a block template holds the eight that fit, never more;
 - getblocktemplate offers them to an external miner with the same claim;
 - each coinbase claims exactly the subsidy plus half of the fees paid in
   its block;
 - a second node accepts every block;
-- the node mines all 190, four to a block, and mining continues afterwards.
+- the node mines all 190, eight to a block, and mining continues afterwards.
 """
 
 import re
@@ -41,7 +41,7 @@ COIN_ATOMS = 6000 * ATOMS
 INPUTS = 16
 TRANSACTIONS = 190
 # How many of them one block's script budget has room for.
-PER_BLOCK = 4
+PER_BLOCK = 8
 N256 = bytes.fromhex("00010000000000000000000000000000")
 # Two nested loops of 256 rounds.
 HEAVY = (
