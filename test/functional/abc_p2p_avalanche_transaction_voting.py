@@ -395,7 +395,9 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "The node rejects blocks that contains tx conflicting with a finalized one"
         )
 
-        utxo = wallet.get_utxo()
+        # The largest coin is now the output of the child tx above, which the
+        # node dropped, so spend a confirmed coin.
+        utxo = wallet.get_utxo(confirmed_only=True)
         txid = wallet.send_self_transfer(from_node=node, utxo_to_spend=utxo)["txid"]
         assert txid in node.getrawmempool()
         assert not node.isfinaltransaction(txid)

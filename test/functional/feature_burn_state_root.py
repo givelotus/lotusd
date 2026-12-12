@@ -28,11 +28,6 @@ BURN_ATOMS = 5000
 class BurnStateRootTest(BitcoinTestFramework):
     def add_options(self, parser):
         parser.add_argument(
-            "--launch",
-            action="store_true",
-            help="Run on the launch issuance rules (-regtestlaunchissuance)",
-        )
-        parser.add_argument(
             "--strict",
             action="store_true",
             help="Require every block to commit its state root",
@@ -44,8 +39,6 @@ class BurnStateRootTest(BitcoinTestFramework):
 
     def setup_network(self):
         args = ["-acceptnonstdtxn=1"]
-        if self.options.launch:
-            args.append("-regtestlaunchissuance")
         if self.options.strict:
             args.append("-strictstateroot")
         self.extra_args = [args, args]
@@ -70,7 +63,7 @@ class BurnStateRootTest(BitcoinTestFramework):
         self.generate(n0, 101)
         self.sync_blocks()
         self.disconnect_nodes(0, 1)
-        fee = Decimal("0.05") if self.options.launch else Decimal("0.001")
+        fee = Decimal("0.05")
 
         self.log.info("An ordinary payment known only to the miner")
         plain = wallet.send_self_transfer(from_node=n0, fee=fee)
