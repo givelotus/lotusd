@@ -7,6 +7,7 @@
 #include <config.h>
 #include <key_io.h>
 #include <lotus_v2/commitment.h>
+#include <lotus_v2/multisig.h>
 #include <logging.h>
 #include <node/types.h>
 #include <outputtype.h>
@@ -189,6 +190,19 @@ LegacyScriptPubKeyMan::GetScriptForV2Branch(const uint256 &branch) const {
         }
         for (const auto &[keyid, pubkey] : mapWatchKeys) {
             add_pubkey(pubkey);
+        }
+        // A watched native multisig program (addmultisigaddress) is the
+        // script of its own branch.
+        for (const CScript &watched : setWatchOnly) {
+            const std::span<const uint8_t> program(watched.data(),
+                                                   watched.size());
+            if (lotus::v2::ParseMultisigProgram(program)) {
+                const auto root =
+                    NativeDestinationRoot(NativeScriptDestination(program));
+                uint256 leaf;
+                std::copy(root.begin(), root.end(), leaf.begin());
+                m_v2_branch_scripts.emplace(leaf, watched);
+            }
         }
         m_v2_branch_index_state = state;
     }

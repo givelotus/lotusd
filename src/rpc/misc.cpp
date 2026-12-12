@@ -109,15 +109,15 @@ static RPCHelpMan validateaddress() {
     };
 }
 
-// INHERITED-FORMAT-ONLY: RPC createmultisig makes an inherited pay-to-script-
-// hash multisig address and redeem script. It needs a native multisig policy
-// and address.
 static RPCHelpMan createmultisig() {
     return RPCHelpMan{
         "createmultisig",
         "Creates a multi-signature address with n signature of m keys "
         "required.\n"
-        "It returns a json object with the address and redeemScript.\n",
+        "It returns a json object with the address and redeemScript.\n"
+        "A native address commits to the script <key_1> ... <key_n> <m> <n> "
+        "CHECKMULTISIG over the x coordinates of up to 64 compressed keys; "
+        "any m of them spend it, through a native PSBT.\n",
         {
             {"nrequired", RPCArg::Type::NUM, RPCArg::Optional::NO,
              "The number of required signatures out of the n keys."},
@@ -129,6 +129,10 @@ static RPCHelpMan createmultisig() {
                  {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
                   "The hex-encoded public key"},
              }},
+            {"address_type", RPCArg::Type::STR,
+             RPCArg::DefaultHint{"native; legacy on regtest"},
+             "native or legacy. A legacy address only exists on regtest, the "
+             "one network that still accepts legacy transactions."},
         },
         RPCResult{
             RPCResult::Type::OBJ,
@@ -138,9 +142,10 @@ static RPCHelpMan createmultisig() {
                 {RPCResult::Type::STR, "address",
                  "The value of the new multisig address."},
                 {RPCResult::Type::STR_HEX, "redeemScript",
-                 "The string value of the hex-encoded redemption script."},
-                {RPCResult::Type::STR, "descriptor",
-                 "The descriptor for this multisig"},
+                 "The string value of the hex-encoded redemption script: for "
+                 "a native address, the script it commits to."},
+                {RPCResult::Type::STR, "descriptor", /*optional=*/true,
+                 "The descriptor for this multisig (legacy only)"},
             }},
         RPCExamples{
             "\nCreate a multisig address from 2 public keys\n" +
@@ -177,6 +182,17 @@ static RPCHelpMan createmultisig() {
                                        strprintf("Invalid public key: %s\n",
                                                  keys[i].get_str()));
                 }
+            }
+
+            if (IsNativeAddressType(request.params[2],
+                                    config.GetChainParams())) {
+                std::vector<uint8_t> script;
+                const CTxDestination dest =
+                    NativeMultisigDestination(required, pubkeys, script);
+                UniValue result(UniValue::VOBJ);
+                result.pushKV("address", EncodeDestination(dest, config));
+                result.pushKV("redeemScript", HexStr(script));
+                return result;
             }
 
             // Get the output type
