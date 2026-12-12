@@ -15,15 +15,15 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, after item 2. The build folder holds a full build of
+Last updated: 12 December, after item 3. The build folder holds a full build of
 this branch.
 
 | # | Item | State |
 |---|------|-------|
 | 1 | Chronik 64-bit file positions (`bbf0a51cc3`) | Done: not ported, staging already has it |
 | 2 | Chronik `/raw-tx` of an unconfirmed version 7 transaction (`2b2d4f9acc`) | Done: staging had the bug; fix ported, test passes |
-| 3 | Seeder over WebSocket (`01ee783e80`) | In progress |
-| 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | Not started |
+| 3 | Seeder over WebSocket (`01ee783e80`) | Done: ported (`da3aada309`), tests pass |
+| 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | In progress |
 | 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | Not started |
 | 6 | `chronik_native.py` (`db07a01105`) | Not started |
 | 7 | Relay backports (13 commits) | Not started; messages read (below) |
@@ -54,28 +54,39 @@ returned the legacy-shaped serialization, not the wire bytes. With the fix (the
 each version 7 transaction now carries a copy of its bytes while a block is being
 indexed, as on the lost branch.
 
-## Item 3: findings so far
+## Item 3: ported
 
-- Staging's `src/seeder` has no WebSocket code (`grep -i websocket src/seeder`
-  is empty). `src/seeder/bitcoin.cpp` connects with `ConnectDirectly` /
-  `ConnectThroughProxy`, plain TCP. The claim holds as far as read; not yet run
-  against a node.
-- How staging nodes find peers today: main and test networks clear both
-  `vSeeds` and `vFixedSeeds` (`src/kernel/chainparams.cpp` about lines 280-292 and
-  388-391). So only `-addnode`, `-seednode`, `-connect`, and addresses gossiped by
-  peers already connected.
-- `BUILD_SEEDER=OFF` appears in `contrib/teamcity/build-configurations.yml:545` and
-  the Windows guix build (`contrib/guix/libexec/build.sh:293`). Whether any workflow
-  under `.github` or any deployment builds the seeder is not yet checked.
-- What the port needs is present on staging: `src/net_websocket_dialer.h`
-  (`StartP2PWebSocketDialer`, `DEFAULT_P2P_WEBSOCKET_OFFER` = `"p2p-lotus"`),
-  `CChainParams::V2ChainId()`.
-- The lost commit renames the binary `bitcoin-seeder` to `lotus-seeder`, rewrites
-  `src/seeder/bitcoin.cpp` (530 lines) and `test/p2p_messaging_tests.cpp`, adds
-  `-seedpeer`, and adds `test/functional/p2p_v2_seeder.py`. Its README and message
-  say "Lotus V2": reword when porting. Name the test like its neighbours.
-- Staging changed `src/seeder` after the pin (`47371b567e` "net: message lengths are
-  64-bit on every transport"), so expect conflicts.
+`da3aada309`. The cherry-pick conflicted only in `src/CMakeLists.txt` (option text)
+and in one hunk of `src/seeder/bitcoin.cpp` (the old receive loop, which the port
+deletes). Reworded on the way: no "Lotus V2" in the README, option help or test;
+`SeederV2GenesisMatches` is `SeederGenesisMatches`; the README no longer says the
+release build ships the seeder. The test keeps the name `p2p_v2_seeder.py` because
+four neighbours are still named `p2p_v2_*.py`.
+
+Run on this branch: `test-seeder` passes; `p2p_v2_seeder.py` passes (2 regtest nodes,
+the seeder crawls node 0 over its WebSocket P2P port; about 32 s).
+
+Findings:
+- Before the port, `src/seeder` had no WebSocket code and dialled plain TCP
+  (`ConnectDirectly`), while the node is WebSocket only. Read from the code; the
+  old seeder was not run against a node.
+- How nodes find peers today: main and test networks clear both `vSeeds` and
+  `vFixedSeeds` (`src/kernel/chainparams.cpp`), and there is no built-in peer
+  (`testnet.lotus.net` does not appear under `src`). So only `-addnode`, `-seednode`,
+  `-connect`, and addresses gossiped by peers already connected.
+- The seeder is built nowhere in release or deployment: `-DBUILD_SEEDER=OFF` in
+  `.github/workflows/guix-daemon.yml:74` of the outer repository, in
+  `tools/lotus-v2-devnet/SETUP.md`, `contrib/debian/rules`, the Windows guix build and
+  one teamcity configuration. The node repository has no workflow of its own.
+- What the test network needs for DNS discovery: build `lotus-seeder` (turn the flag
+  on in the release workflow or build by hand), run it with `-testnet -seedpeer=<ip>`
+  behind a delegated DNS zone, then add that host to `vSeeds` for the test network.
+  Until then every new node needs `-addnode`.
+- Not ported, not asked: the carrier's tip `5808431583` ("Bootstrap temporary
+  testnet from testnet.lotus.net") gave the test network a built-in peer. Staging
+  has nothing like it. Owner decision.
+- Left alone: `.gitignore` still lists `src/bitcoin-seeder`; `contrib/aur` still
+  names the old binary.
 
 ## Item 4: findings so far
 
