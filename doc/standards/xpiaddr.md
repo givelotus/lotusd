@@ -1,4 +1,4 @@
-# Lotus V2 addresses ("xpi1...")
+# Lotus addresses ("xpi1...")
 
 ## Status and provisional design decision (2026-10-19)
 
@@ -158,7 +158,7 @@ current implementation stack.
 
 ## Implemented type 0
 
-A Lotus V2 output locks coins to branch roots: an ordinary payment is one
+A Lotus output locks coins to branch roots: an ordinary payment is one
 32-byte root over every way the coins can be spent. A version 0 address carries
 exactly that root; the output it describes is `flags=0, branches=[root],
 paths=[[0]]`.
