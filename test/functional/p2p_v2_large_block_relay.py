@@ -11,7 +11,7 @@ No honest node sends a message its peer must refuse, so peers stay connected
 through every relay: the same connections, none of them penalised.
 """
 
-from feature_v2_block_size import OLD_DEFAULT_LIMIT, padded_tx
+from feature_v2_block_size import LARGE, padded_tx
 
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.messages import MAX_PROTOCOL_MESSAGE_LENGTH, CTxOut, ToHex
@@ -32,13 +32,15 @@ class V2LargeBlockRelayTest(BitcoinTestFramework):
         common = [
             "-avalanche=0",
             "-snapsync=0",
+            # The 33 MB block of this test is valid.
+            "-regtestblocksizefloor=64000000",
             "-highbandwidthtx=1",
             "-testdisablehighbandwidthshorttx=0",
         ]
         self.extra_args = [
             common,
             common,
-            common + ["-excessiveblocksize=2000000", "-blockmaxsize=2000000"],
+            common + ["-blockmaxsize=2000000"],
         ]
 
     def connections(self):
@@ -78,7 +80,7 @@ class V2LargeBlockRelayTest(BitcoinTestFramework):
             txlist=[padded_tx(wallet, 90) for _ in range(37)],
         )
         block.solve()
-        assert len(block.serialize()) > OLD_DEFAULT_LIMIT
+        assert len(block.serialize()) > LARGE
         self.relay(block)
 
         self.log.info("A coinbase too large for a sealed header still relays")

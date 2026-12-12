@@ -126,6 +126,9 @@ class BlockchainTest(BitcoinTestFramework):
 
         keys = [
             "bestblockhash",
+            "block_size_limit",
+            "block_size_median",
+            "block_size_window",
             "blocks",
             "chain",
             "chainwork",

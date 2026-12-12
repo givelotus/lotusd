@@ -65,10 +65,6 @@ class Chainstate;
 class ChainstateManager;
 class ValidationSignals;
 class Config;
-namespace lotus::v2 {
-class FeePolicyWorker;
-} // namespace lotus::v2
-
 namespace Consensus {
 struct Params;
 } // namespace Consensus
@@ -337,9 +333,6 @@ private:
     std::unique_ptr<TxConflicting> m_conflicting GUARDED_BY(cs_conflicting);
 
 public:
-    // Installed before producer threads start; cleared after they stop. Owned
-    // by NodeContext and outlives this pool (including partial init teardown).
-    lotus::v2::FeePolicyWorker *fee_policy_worker{nullptr};
 
     // public only for testing
     static const int ROLLING_FEE_HALFLIFE = 60 * 60 * 12;
@@ -644,6 +637,16 @@ public:
     uint64_t GetTotalTxSize() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
         AssertLockHeld(cs);
         return totalTxSize;
+    }
+
+    /**
+     * The block size limit of the next block (the block size rule): the
+     * finalized transactions are kept to what one such block can hold.
+     * Validation sets it when the tip changes.
+     */
+    void SetBlockSizeLimit(uint64_t block_size_limit) {
+        LOCK(cs);
+        m_finalizedTxsFitter.setBlockSizeLimit(block_size_limit);
     }
 
     uint64_t GetFinalizedTxCount() const EXCLUSIVE_LOCKS_REQUIRED(cs) {

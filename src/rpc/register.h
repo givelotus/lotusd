@@ -24,7 +24,6 @@ void RegisterMiscRPCCommands(CRPCTable &tableRPC);
 void RegisterWalletPwaRPCCommands(CRPCTable &tableRPC);
 void RegisterMiningRPCCommands(CRPCTable &tableRPC);
 void RegisterRawTransactionRPCCommands(CRPCTable &tableRPC);
-void RegisterABCRPCCommands(CRPCTable &tableRPC);
 void RegisterAvalancheRPCCommands(CRPCTable &tableRPC);
 void RegisterV2VmRPCCommands(CRPCTable &tableRPC);
 
@@ -38,7 +37,6 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t) {
     RegisterWalletPwaRPCCommands(t);
     RegisterMiningRPCCommands(t);
     RegisterRawTransactionRPCCommands(t);
-    RegisterABCRPCCommands(t);
     RegisterAvalancheRPCCommands(t);
     RegisterV2VmRPCCommands(t);
 }

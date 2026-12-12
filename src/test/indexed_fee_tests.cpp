@@ -1000,9 +1000,6 @@ BOOST_AUTO_TEST_CASE(getfeerateinfo_reports_the_indexed_rate) {
     BOOST_CHECK_EQUAL(
         after.find_value("indexed_feerate_per_kcu").getInt<uint64_t>(),
         Rate().atoms_per_kcu);
-    BOOST_CHECK_EQUAL(
-        before.find_value("adaptive_max_block_size").getInt<uint64_t>(),
-        after.find_value("adaptive_max_block_size").getInt<uint64_t>());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -1025,5 +1022,5 @@ BOOST_FIXTURE_TEST_CASE(fixed_floor_chain_reports_no_indexed_rate,
     const UniValue info = tableRPC.execute(config, request);
     BOOST_CHECK(info.find_value("indexed_feerate_per_kcu").isNull());
     BOOST_CHECK(info.find_value("indexed_feerate_height").isNull());
-    BOOST_CHECK(!info.find_value("adaptive_max_block_size").isNull());
+    BOOST_CHECK(info.find_value("adaptive_max_block_size").isNull());
 }

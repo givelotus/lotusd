@@ -101,6 +101,23 @@ message LotusFeeRate {
     uint64 height = 2;
 }
 
+// The consensus size limit of the next block: no block larger than `limit`
+// is valid on top of the tip at `height`.
+message LotusBlockSizeLimit {
+    // Largest size in bytes the next block may declare: 4 times `median`,
+    // and never below 32,000,000.
+    uint64 limit = 1;
+    // Median, in bytes, of the 5,040 sizes the limit is computed from: the
+    // declared sizes of the last 5,040 blocks, with 0 for each one a chain
+    // younger than 5,040 blocks lacks.
+    uint64 median = 2;
+    // How many of those 5,040 sizes are sizes of blocks: 5,040, or the
+    // chain's length while it is shorter.
+    uint32 window = 3;
+    // Height of the tip the limit was computed on.
+    uint64 height = 4;
+}
+
 // Response for GET /status.
 message LotusStatusResponse {
     bool ready = 1;
@@ -117,7 +134,9 @@ message LotusStatusResponse {
     LotusLimits limits = 10;
     // Absent when the node cannot price.
     optional LotusFeeRate fee_rate = 11;
-    // 12 and 13 are left for the coin lifespan and the block size limit.
+    // 12 is left for the coin lifespan.
+    // Absent when the node has no chain tip.
+    optional LotusBlockSizeLimit block_size_limit = 13;
     // The two consensus amounts that follow the same index as the fee rate,
     // for the block built on the tip fee_rate.height names. Present when
     // fee_rate is.

@@ -34,6 +34,44 @@ constexpr bool ValidDeployment(BuriedDeployment dep) {
 }
 
 /**
+ * The block size rule (consensus).
+ *
+ * The largest size a block may declare is
+ *
+ *     max(floor, multiplier * median)
+ *
+ * where median is the lower median of `window` values: the sizes declared
+ * by the headers of the previous `window` blocks on the block's own chain.
+ * The window always has `window` slots. A block at a height below `window`
+ * has fewer earlier blocks than slots, and each slot before the genesis
+ * block counts as size 0. So the limit of the genesis block is the floor,
+ * and the limit cannot leave the floor before more than half of the slots
+ * hold a block: with a window of 5,040, not before height 2,521, however
+ * large the first blocks are.
+ *
+ * The lower median of n values sorted ascending is the one at index
+ * (n - 1) / 2, counting from zero with integer division: the middle one
+ * when n is odd, the smaller of the two middle ones when n is even. No
+ * average is taken, so the arithmetic is exact. The product saturates at
+ * the largest 64-bit value, which is also the largest size a header can
+ * declare.
+ *
+ * The rule reads headers only, and only those before the block, so every
+ * node computes the same limit for the same block whatever its own tip is.
+ */
+struct BlockSizeLimitParams {
+    //! The limit is never below this many bytes.
+    uint64_t floor{32'000'000};
+    //! The limit is this many times the median.
+    uint64_t multiplier{4};
+    //! How many previous blocks the median is taken over.
+    uint32_t window{5040};
+
+    friend bool operator==(const BlockSizeLimitParams &,
+                           const BlockSizeLimitParams &) = default;
+};
+
+/**
  * Parameters that influence chain consensus.
  */
 struct Params {
@@ -60,6 +98,9 @@ struct Params {
      * is no quorum or no vote.
      */
     bool enableTreasury{false};
+
+    /** The block size rule. */
+    BlockSizeLimitParams blockSizeLimit;
 
     /**
      * The network's default treasury slate: each payee, named by the native

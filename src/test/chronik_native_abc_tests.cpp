@@ -43,7 +43,6 @@
 #include <consensus/validation.h>
 #include <crypto/sha256.h>
 #include <feerate.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/transaction.h>
 #include <primitives/v2_outputs.h>

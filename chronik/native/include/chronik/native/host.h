@@ -36,6 +36,17 @@ struct IndexedFeeRate {
     /** Rent rate of that block: atoms per block times 2^32, in decimal. */
     std::string rent_atoms_per_block_q32;
 };
+/** The consensus size limit of the block that follows the tip. */
+struct NextBlockSizeLimit {
+    /** Largest size in bytes the next block may declare. */
+    uint64_t limit{};
+    /** Median declared size of the window, in bytes. */
+    uint64_t median{};
+    /** How many of the window's slots hold a block. */
+    uint32_t window{};
+    /** Height of the tip the limit was computed on. */
+    uint64_t height{};
+};
 /** Spent coins NOT resolved */
 struct DecodedTx {
     bool ok{};
@@ -114,6 +125,10 @@ public:
      * when the node has no such rate or cannot price.
      */
     virtual std::optional<IndexedFeeRate> GetIndexedFeeRate() const {
+        return std::nullopt;
+    }
+    /** nullopt when the node has no such rule or no chain tip. */
+    virtual std::optional<NextBlockSizeLimit> GetNextBlockSizeLimit() const {
         return std::nullopt;
     }
     /** nullopt <=> capability absent (Core/BCHN); core reports false. */
