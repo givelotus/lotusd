@@ -76,8 +76,35 @@ CTransactionRef SomeTx(FastRandomContext &rng) { return RandomTx(rng); }
 
 BOOST_FIXTURE_TEST_SUITE(snowstorm_host_tests, BasicTestingSetup)
 
-// A poll needs 37 outbound peers, so a Snowstorm node aims for far more than
-// the 16 full-relay connections of a node without it.
+// -snowstormsamplesize takes odd values from 7 to 63, and says why it refuses
+// another.
+BOOST_AUTO_TEST_CASE(sample_size_option_is_odd_and_bounded) {
+    using node::SnowstormSampleSize;
+    for (const int64_t value : {7, 9, 15, 37, 63}) {
+        const auto size{SnowstormSampleSize(value)};
+        BOOST_REQUIRE(size);
+        BOOST_CHECK_EQUAL(*size, value);
+    }
+    BOOST_CHECK_EQUAL(node::DEFAULT_SNOWSTORM_SAMPLE_SIZE, 37);
+    for (const int64_t value : {8, 36, 38, 62}) {
+        const auto size{SnowstormSampleSize(value)};
+        BOOST_REQUIRE(!size);
+        BOOST_CHECK(util::ErrorString(size).original.find(
+                        "it must be odd, so that no round can be a tie") !=
+                    std::string::npos);
+    }
+    for (const int64_t value :
+         std::initializer_list<int64_t>{-1, 0, 5, 6, 64, 65, 128,
+                                        int64_t{1} << 33}) {
+        const auto size{SnowstormSampleSize(value)};
+        BOOST_REQUIRE(!size);
+        BOOST_CHECK(util::ErrorString(size).original.find(
+                        "it must be from 7 to 63") != std::string::npos);
+    }
+}
+
+// A poll needs 37 outbound peers by default, so a Snowstorm node aims for far
+// more than the 16 full-relay connections of a node without it.
 BOOST_AUTO_TEST_CASE(outbound_target_fills_what_avalanche_leaves) {
     using node::SnowstormOutboundFullRelay;
     // The default node: 150 Avalanche, 2 block relay only, 98 full relay.
