@@ -6,7 +6,7 @@
 The relay fee rate of a block follows that block's work, so it can move by a
 unit at any tip. A node publishes the highest rate of its last 10 tips and
 accepts the lowest. On the regtest launch rules the rate of a block steps
-down by one at fixed heights; H is the first such height after block 1210,
+down by four (one unit of the fee floor's base rate) at fixed heights; H is the first such height after block 1210,
 and moving the tip back below H is a rate rise at a new tip. Three default
 nodes:
 
@@ -82,9 +82,10 @@ class LaunchFeeRateWindowTest(BitcoinTestFramework):
         op_true = MiniWalletV7(node)
         self.generate(op_true, 110)
         self.generatetoaddress(node, 1100, address)
-        # The last ten blocks ask one rate; the next step is one unit down.
+        # The last ten blocks ask one rate. The rate is four times the fee
+        # floor's base rate, so the next step is four units down.
         high = self.rates(node)[0]
-        low = high - 1
+        low = high - 4
         assert_equal(self.rates(node), (high, high))
         while self.rates(node)[1] == high:
             self.generatetoaddress(node, 1, address)
