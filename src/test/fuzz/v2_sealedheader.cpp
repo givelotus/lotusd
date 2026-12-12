@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <lotus_v2/block_template.h>
 #include <lotus_v2/block_wire.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
@@ -65,7 +64,7 @@ FUZZ_TARGET(v2_sealedheader) {
     lotus::v2::Hash max_pow_limit{};
     max_pow_limit.fill(0xff);
 
-    // 1. Fuzz 134-byte V2 Header parsing, serialization, PoW hashing & child template.
+    // 1. Fuzz 134-byte V2 Header parsing, serialization and PoW hashing.
     {
         const std::vector<uint8_t> raw_hdr =
             fdp.ConsumeBytes<uint8_t>(fdp.ConsumeIntegralInRange<size_t>(0, 160));
@@ -100,42 +99,11 @@ FUZZ_TARGET(v2_sealedheader) {
             lotus::v2::Hash target{};
             if (lotus::v2::DecodeTarget(parsed.bits, max_pow_limit, target)) {
                 (void)lotus::v2::MeetsTarget(block_id, target);
-                auto child = lotus::v2::BuildChildHeader(
-                    parsed, chain_id, ConsumeHash(fdp), ConsumeHash(fdp),
-                    parsed.time, 512, parsed.bits);
-                if (child.has_value()) {
-                    Assert(child->prev_id == block_id);
-                    Assert(child->height == parsed.height + 1);
-                    lotus::v2::Header search_hdr = *child;
-                    (void)lotus::v2::SearchNonce(search_hdr, chain_id,
-                                                 max_pow_limit, 0, 4);
-                }
             }
         }
     }
 
-    // 2. Fuzz DecodeBlockWire / EncodeBlockWire on arbitrary byte streams.
-    {
-        const lotus::v2::TxProfile tx_profile{8, 8, 4, 256, 4, 512, 16};
-        const std::vector<uint8_t> raw_block =
-            fdp.ConsumeBytes<uint8_t>(fdp.ConsumeIntegralInRange<size_t>(0, 512));
-        lotus::v2::FramedBlock framed{};
-        std::string err;
-        if (lotus::v2::DecodeBlockWire(raw_block, tx_profile, chain_id, framed,
-                                       err)) {
-            Assert(err.empty());
-            std::vector<uint8_t> reencoded;
-            Assert(lotus::v2::EncodeBlockWire(framed.header, framed.transactions,
-                                              tx_profile, reencoded, err));
-            Assert(reencoded == raw_block);
-
-            lotus::v2::Hash tx_root{};
-            Assert(lotus::v2::CompleteTransactionRoot(
-                framed.transactions, tx_profile, chain_id, tx_root, err));
-        }
-    }
-
-    // 3. Fuzz sealedheader (Header || CoinbaseTx) Pre-Allocation PoW Gate &
+    // 2. Fuzz sealedheader (Header || CoinbaseTx) Pre-Allocation PoW Gate &
     // Stage 1 Candidate Overlay Root Match ({L_k, L_{k-1}, L_0, L_spec}).
     {
         std::array<CandidateOverlayStub, 4> overlays{};

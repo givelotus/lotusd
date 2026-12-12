@@ -25,6 +25,7 @@ from test_framework.avatools import (
     AvaP2PInterface,
     avalanche_proof_from_hex,
     create_coinbase_stakes,
+    generate_stake_blocks,
 )
 from test_framework.key import ECKey
 from test_framework.messages import (
@@ -166,7 +167,9 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         source, fresh = self.nodes
 
         self.log.info("A node syncs the shared history from nothing")
-        shared = self.generate(source, 120, sync_fun=self.no_op)
+        # A stake is a native key-hash coin, so the blocks that will be
+        # staked pay the stake address of the node's key.
+        shared = generate_stake_blocks(self, source, 120, sync_fun=self.no_op)
         self.identities = [
             self.make_identity(source, blockhash)
             for blockhash in shared[-QUORUM_NODE_COUNT:]
