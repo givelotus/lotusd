@@ -73,7 +73,9 @@ class WalletTest(BitcoinTestFramework):
 
         # One coinbase of each has matured.
         assert_equal(self.nodes[0].getbalance(), first_reward)
-        assert_equal(self.nodes[1].getbalance(), coinbase_value(self.nodes[0], node1_blocks[0]))
+        assert_equal(
+            self.nodes[1].getbalance(), coinbase_value(self.nodes[0], node1_blocks[0])
+        )
         assert_equal(self.nodes[2].getbalance(), 0)
 
         # Check that only first and second nodes have UTXOs
@@ -96,7 +98,9 @@ class WalletTest(BitcoinTestFramework):
         assert_equal(txout["value"], first_reward)
 
         # Send 21,000,000 XEC from 0 to 2 using sendtoaddress call.
-        first_send = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 11000000)
+        first_send = self.nodes[0].sendtoaddress(
+            self.nodes[2].getnewaddress(), 11000000
+        )
         mempool_txid = self.nodes[0].sendtoaddress(
             self.nodes[2].getnewaddress(), 10000000
         )
@@ -219,8 +223,7 @@ class WalletTest(BitcoinTestFramework):
 
         def locked_outputs():
             return sorted(
-                (lock["txid"], lock["vout"])
-                for lock in self.nodes[1].listlockunspent()
+                (lock["txid"], lock["vout"]) for lock in self.nodes[1].listlockunspent()
             )
 
         # Funding a transaction that is already funded makes room for a
