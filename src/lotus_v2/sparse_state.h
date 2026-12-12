@@ -227,22 +227,16 @@ using MonetaryReserve = unsigned __int128;
 // Carried average of per-block work scaled by 2^ref_shift: LE unsigned u288.
 using ReferenceWork = std::array<uint8_t, 36>;
 
-inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 88;
-inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 132;
+inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 56;
+inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 100;
 
 // The core monetary record. Two layouts, selected by ref_work_acc:
 //   all-zero ref_work_acc (tail formula version 1, the development profile):
-//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64 ||
-//     chain_work:u256, 88 bytes;
+//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64, 56 bytes;
 //   non-zero ref_work_acc (tail formula version 2, the moving reference):
 //     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288 ||
-//     ema:u64 || chain_work:u256, 132 bytes.
+//     ema:u64, 100 bytes.
 // A version 2 accumulator is never zero, so the field also names the layout.
-//
-// chain_work is the cumulative work of the chain through this block
-// inclusive: the parent's chain_work plus this block's own work
-// floor(2^256 / (target + 1)), a 256-bit unsigned integer, little-endian.
-// The genesis state's is the genesis block's own work.
 struct MonetaryState {
     MonetaryReserve bootstrap_reserve{};
     uint64_t tail_subsidy{};
@@ -250,7 +244,6 @@ struct MonetaryState {
     uint64_t ema_block_cost{};
     Hash history_root{};
     ReferenceWork ref_work_acc{};
-    Hash chain_work{}; // LE unsigned u256.
 
     bool HasMovingReference() const noexcept {
         return ref_work_acc != ReferenceWork{};
@@ -303,26 +296,6 @@ std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
 // which decodes with a zero history root. DecodeMonetaryState inverts
 // EncodeCommittedMonetaryState.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
-// An opening of a state root to what it commits about the chain, without
-// the coin set: the coin tree's root and the monetary record. Together with
-// the chain id, the height and the claimed history root they are the whole
-// preimage of the state root, so the opening has one shape and one size: 32
-// bytes plus the record, 164 bytes on a network whose record is 132 bytes
-// (120 on the development network). The record's last 32 bytes are the
-// cumulative chain work.
-struct StateOpening {
-    Hash utxo_root{};
-    MonetaryBytes record{};
-};
-// True when a block at `height` (above zero) whose header carries
-// `state_root` commits `history_root` and the returned cumulative chain work
-// (little-endian u256).
-bool VerifyStateOpening(const ChainId &chain_id, uint64_t height,
-                        const Hash &state_root, const StateOpening &opening,
-                        const Hash &history_root, Hash &chain_work_out);
-StateOpening MakeStateOpening(const Hash &utxo_root,
-                              const MonetaryState &state);
-
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state);
 

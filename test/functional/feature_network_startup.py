@@ -20,16 +20,13 @@ from test_framework.util import assert_equal, rpc_port
 
 TESTNET_GENESIS = "000000004e70735f8446e6795fca8ca8806d3ee5cdcf55698fc0e50bdd671991"
 # R_0 = 42,000,000,000,000 XPI and T_g = 2,400,000 XPI in atoms, the work of
-# target 0x1d00ffff, its 19-bit shifted average, E_0 = 2^34 cu, and the
-# cumulative chain work.
+# target 0x1d00ffff, its 19-bit shifted average, and E_0 = 2^34 cu.
 TESTNET_GENESIS_STATE = (
     "0000687679f9dd460200000000000000"
     "00c025cb2e020000"
     "0100010001000000000000000000000000000000000000000000000000000000"
     "000008000800080000000000000000000000000000000000000000000000000000000000"
     "0000000004000000"
-    # The chain work through genesis: the genesis block's own work.
-    "0100010001000000000000000000000000000000000000000000000000000000"
 )
 
 

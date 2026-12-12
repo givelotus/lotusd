@@ -60,12 +60,8 @@ MonetaryInteger Integer(const UniValue &value) {
     return MonetaryInteger(value.get_str());
 }
 
-// The shared vectors predate the record's last field, the cumulative chain
-// work, which no fee rule reads: it is added here as zero.
 MonetaryState StateOf(const UniValue &hex) {
-    std::vector<uint8_t> record = ParseHex(hex.get_str());
-    record.resize(record.size() + 32);
-    return DecodeMonetaryState(record);
+    return DecodeMonetaryState(ParseHex(hex.get_str()));
 }
 
 // floor(2^256 / (target + 1)), the work of one block at a compact target.

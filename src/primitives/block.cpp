@@ -613,7 +613,7 @@ bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
            a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
            a.ema_block_cost == b.ema_block_cost &&
            a.ref_work_acc == b.ref_work_acc &&
-           a.history_root == b.history_root && a.chain_work == b.chain_work;
+           a.history_root == b.history_root;
 }
 
 /**
@@ -1663,48 +1663,6 @@ void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
     if (!CacheV2BlockStateLocked(lock, blockHash, std::move(*state)))
         throw V2StateCacheError("Unable to persist evicted V2 state");
     g_latest_v2_circulating_supply = supply;
-}
-
-bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
-                            const CBlockHeader &tip,
-                            const V2ChainWorkProof &proof, BlockHash &hash_out,
-                            uint64_t &height_out, uint256 &chain_work_out) {
-    const auto root_of = [](const CBlockHeader &header) {
-        lotus::v2::Hash root{};
-        std::memcpy(root.data(), header.hashStateRoot.begin(), 32);
-        return root;
-    };
-    const uint64_t tip_height = uint64_t(tip.nHeight);
-    const uint64_t height = uint64_t(proof.header.nHeight);
-    lotus::v2::Hash unused{}, work{};
-    // The tip's state root commits its history root, which covers every
-    // ancestor: tip_height leaves, heights 0 to tip_height - 1.
-    if (tip.nHeight <= 0 || proof.header.nHeight <= 0 ||
-        height >= tip_height ||
-        !lotus::v2::VerifyStateOpening(chain_id, tip_height, root_of(tip),
-                                       proof.tip_opening,
-                                       proof.tip_history_root, unused)) {
-        return false;
-    }
-    const BlockHash hash = proof.header.GetHash();
-    lotus::v2::Hash leaf{};
-    std::memcpy(leaf.data(), hash.begin(), 32);
-    if (proof.inclusion.leaf_height != height ||
-        proof.inclusion.total_count != tip_height ||
-        proof.inclusion.block_hash != leaf ||
-        !lotus::v2::VerifyHeaderInclusionProof(chain_id, proof.inclusion,
-                                               proof.tip_history_root)) {
-        return false;
-    }
-    if (!lotus::v2::VerifyStateOpening(chain_id, height,
-                                       root_of(proof.header), proof.opening,
-                                       proof.history_root, work)) {
-        return false;
-    }
-    hash_out = hash;
-    height_out = height;
-    std::memcpy(chain_work_out.begin(), work.data(), 32);
-    return true;
 }
 
 lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,

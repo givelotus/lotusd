@@ -487,33 +487,6 @@ bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
  * committed). Throws std::runtime_error when this node does not hold that
  * state.
  */
-/**
- * Everything needed to learn, from a later header alone, how much work a
- * chain had accumulated at one of its blocks: that the block is an ancestor
- * of the tip (an inclusion proof in the history root the tip's state root
- * commits) and what the block's own state root commits.
- */
-struct V2ChainWorkProof {
-    //! Opens the tip header's state root to its history root.
-    lotus::v2::StateOpening tip_opening;
-    lotus::v2::Hash tip_history_root{};
-    //! The block is the leaf at its height under that history root.
-    lotus::v2::HeaderInclusionProof inclusion;
-    //! The block's header, and the opening of its state root.
-    CBlockHeader header;
-    lotus::v2::StateOpening opening;
-    lotus::v2::Hash history_root{};
-};
-/**
- * True when `proof` shows that the block it names is an ancestor of the
- * block with header `tip`; sets the block's hash, height and the cumulative
- * work of the chain through it. Uses only the tip header and the proof.
- */
-bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
-                            const CBlockHeader &tip,
-                            const V2ChainWorkProof &proof, BlockHash &hash_out,
-                            uint64_t &height_out, uint256 &chain_work_out);
-
 lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
                                     uint64_t nParentHeight);
 std::shared_ptr<const lotus::v2::SmtNode>

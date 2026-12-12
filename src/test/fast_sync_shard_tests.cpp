@@ -332,8 +332,7 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
         out_hdr_bytes = meta.header;
         BOOST_REQUIRE(
             ParseHeader(meta.header.data(), meta.header.size(), out_hdr));
-        BOOST_REQUIRE_EQUAL(meta.monetary.size(),
-                            lotus::v2::FIXED_REFERENCE_MONETARY_BYTES);
+        BOOST_REQUIRE_EQUAL(meta.monetary.size(), 56U);
         out_mon = DecodeMonetaryState(meta.monetary);
     };
 
@@ -917,7 +916,7 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
         BOOST_CHECK(!DecodeUtxoRootsMessage({0x01, 0x02}, rmsg, error));
         auto valid_roots_wire = EncodeUtxoRootsMessage(rmsg);
         // Set invalid cardinality_tag = 3 on shard 0
-        valid_roots_wire[40 + lotus::v2::FIXED_REFERENCE_MONETARY_BYTES] = 3;
+        valid_roots_wire[96] = 3;
         BOOST_CHECK(!DecodeUtxoRootsMessage(valid_roots_wire, rmsg, error));
 
         GetUtxoShardRequest sreq{};
