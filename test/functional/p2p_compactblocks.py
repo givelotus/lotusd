@@ -14,6 +14,7 @@ from test_framework.blocktools import (
     create_block,
     make_conform_to_ctor,
 )
+from test_framework.fees import legacy_cost, quiet_block_fee, quiet_relay_fee
 from test_framework.messages import (
     MSG_BLOCK,
     MSG_CMPCT_BLOCK,
@@ -154,7 +155,7 @@ class CompactBlocksTest(BitcoinTestFramework):
         self.generate(self.nodes[0], COINBASE_MATURITY)
 
         total_value = block.vtx[0].vout[0].nValue
-        out_value = total_value // 10
+        out_value = (total_value - quiet_relay_fee(legacy_cost(500))) // 10
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(block.vtx[0].txid_int, 0), b""))
         for _ in range(10):
@@ -438,7 +439,9 @@ class CompactBlocksTest(BitcoinTestFramework):
         for _ in range(num_transactions):
             tx = CTransaction()
             tx.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b""))
-            tx.vout.append(CTxOut(utxo[2] - 1000, CScript([OP_TRUE])))
+            tx.vout.append(
+                CTxOut(utxo[2] - quiet_relay_fee(legacy_cost(100)), CScript([OP_TRUE]))
+            )
             pad_tx(tx)
             utxo = [tx.txid_int, 0, tx.vout[0].nValue]
             block.vtx.append(tx)
@@ -528,17 +531,20 @@ class CompactBlocksTest(BitcoinTestFramework):
             assert tx.txid_hex in mempool
 
         # Attempt to add an extra transaction that will not make it into the
-        # mempool because it pays no fee
+        # mempool because it pays too little to be relayed. It pays what a
+        # block asks, which is a quarter of that, so a block can hold it.
         utxo = self.utxos.pop(0)
         tx_no_fee = CTransaction()
         tx_no_fee.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b""))
-        tx_no_fee.vout.append(CTxOut(utxo[2], CScript([OP_TRUE])))
+        tx_no_fee.vout.append(
+            CTxOut(utxo[2] - quiet_block_fee(legacy_cost(100)), CScript([OP_TRUE]))
+        )
         pad_tx(tx_no_fee)
 
         # Check this doesn't make it into the mempool. The tx should be cached
         # into vExtraTxnForCompact and will not be requested when reconstructing
         # the block.
-        with node.assert_debug_log(["min relay fee not met"]):
+        with node.assert_debug_log(["indexed-fee-too-low"]):
             test_node.send_without_ping(msg_tx(tx_no_fee))
             test_node.sync_with_ping()
         assert tx_no_fee.txid_hex not in node.getrawmempool()
