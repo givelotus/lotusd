@@ -23,7 +23,10 @@ AdmissionVerdict ClassifyFailure(TxValidationResult result,
             return AdmissionVerdict::WAIT_FOR_PARENT;
         case TxValidationResult::TX_DUPLICATE:
             if (same_body_resident) return AdmissionVerdict::ADMITTED;
-            return AdmissionVerdict::REFUSED_CONTEXT;
+            // The same TxId with another body is a variant, which conflicts.
+            return reject_reason == "txn-already-in-mempool"
+                       ? AdmissionVerdict::HOLD_CANDIDATE
+                       : AdmissionVerdict::REFUSED_CONTEXT;
         case TxValidationResult::TX_PREMATURE_SPEND:
             return AdmissionVerdict::REFUSED_CONTEXT;
         case TxValidationResult::TX_CONFLICT:
