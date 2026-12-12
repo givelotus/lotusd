@@ -2232,11 +2232,9 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
                           ws.m_base_fees / SATOSHI,
                           GetV2IndexedFeeRate(tip).accepted_atoms_per_kcu));
         }
-    } catch (const V2StateCacheError &failure) {
+    } catch (const V2StateCacheError &) {
         // This node's own storage failed; that says nothing about the
-        // transaction, and the node cannot go on validating.
-        m_active_chainstate.m_chainman.GetNotifications().fatalError(
-            failure.what());
+        // transaction. The thread that admits stops the node.
         throw;
     } catch (const std::runtime_error &failure) {
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
@@ -3840,9 +3838,8 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
                 ExceedsMaxAdmissionFee(limits, ws.m_base_fees, indexed_fee)) {
                 continue;
             }
-        } catch (const V2StateCacheError &failure) {
-            m_active_chainstate.m_chainman.GetNotifications().fatalError(
-                failure.what());
+        } catch (const V2StateCacheError &) {
+            // The thread that admits stops the node.
             throw;
         } catch (const std::runtime_error &) {
             continue;
