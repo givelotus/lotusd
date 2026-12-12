@@ -70,8 +70,43 @@ After the rebase (f981d1a3ec and the commit after it):
   directory: genesis
   00000003bcd153666757a5cfe795200bf7655bc6a97a8b42c05a27855a554150,
   Chronik answers `/blockchain-info` and `/block/0` with 200, `stop` exits 0.
-- TeamCity `Lotusd_BranchTests` on `staging/coinbase-pipeline-2`: build id
-  7666 (number 25) queued on 986cc15dc5.
+- TeamCity `Lotusd_BranchTests` on `staging/coinbase-pipeline-2` (986cc15dc5):
+  build id 7666 (number 25) FAILED on two tests:
+  - `feature_utxo_tree_damage.py`: a fault of this change after the rebase,
+    fixed in 8bc6dedd64 (below).
+  - `mining_getblocktemplate_longpoll.py`: the test is wrong, with or
+    without this change. It pays a random fee rate,
+    `Decimal("0.10") * random.randint(0, 20)`, and the node refuses the low
+    ones: "indexed-fee-too-low, required=6068 paid=0 rate=14800". Six runs
+    here: one failed the same way. Not this lane's file; not changed.
+- The damage test's fault: the tip's tree with its coinbase coins was first
+  built when the tip was published. With a damaged node on that path the
+  node started, the first RPC of the test framework met the damage on an
+  RPC thread, and the node stopped with "A fatal internal error occurred"
+  while the framework still waited for it to start; the test (staging's)
+  accepts a start that fails only with "The UTXO tree store cannot be
+  used". Now `LoadNativeBlockStates` reads that tree where it loads the
+  tip's, inside the same catch, so the node refuses to start and says what
+  to do. The mempool's two overlay resets no longer swallow a store
+  failure: it reaches the caller (`ConnectTip`'s own catch, or the thread's
+  top, where staging put `StopOnTreeStoreFailure`). Tip publication keeps
+  its catch (it calls `StopOnTreeStoreFailure`).
+- After that fix the damage test passed 8 runs of 9 here. The ninth (kept:
+  `coinbase-pipeline-build/ft/fix5`) NOT EXPLAINED: in a "byte flipped
+  somewhere in what the store has written" trial the node died with signal
+  10 (SIGBUS, exit code -10) during the flush that `gettxoutsetinfo` asks
+  for, right after "Writing final batch" of the coins; no store error in
+  its log, no crash report written. A copy of that data directory starts
+  and flushes without error. Six runs of the same test on a build without
+  this change (`wallet-native-default-build`, the tree-store lane's): no
+  crash. A guess, not shown: the flipped byte was in a page of MDBX's own
+  structure, which nothing checks (the store is opened without
+  `MDBX_VALIDATION`; the check added on staging covers values only).
+- `feature_utxo_tree_fast_sync.py` failed once in the first run of the
+  list ("the tree of the tip was not read from the store") and passed 3
+  runs after. The node's log line was written 8 ms before the test read
+  the log (23:04:57.362 against .370); the log is written by a thread of
+  its own. A race of the test with the log, not looked into further.
 
 ### The three "node exited during startup" failures of the extended run
 
