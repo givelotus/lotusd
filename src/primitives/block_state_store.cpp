@@ -171,6 +171,21 @@ BlockStateFlushResult BlockStateStore::Flush(
     std::span<const std::pair<BlockHash, StoredBlockState>> states,
     uint64_t prune_below_height) {
     using NodePtr = std::shared_ptr<const lotus::v2::SmtNode>;
+    // DecodeState refuses a monetary record that does not decode, so a
+    // state with one is refused here, before anything is written: a record
+    // that cannot be read back is never stored.
+    const auto must_decode = [](const BlockHash &hash,
+                                const StoredBlockState &stored) {
+        if (!lotus::v2::MonetaryStateDecodes(stored.mon_state)) {
+            throw lotus::v2::UtxoTreeStoreError(
+                "utxo tree store: the monetary state of block " +
+                hash.GetHex() + " does not decode, so it is not stored");
+        }
+    };
+    must_decode(block, state);
+    for (const auto &[hash, recorded] : states) {
+        must_decode(hash, recorded);
+    }
     // The difference between the stored tree and the block's tree. Only the
     // parts that differ are entered.
     std::vector<NodePtr> entered;

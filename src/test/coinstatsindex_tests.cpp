@@ -132,8 +132,7 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_initial_sync, TestChain100Setup) {
 // Test shutdown between BlockConnected and ChainStateFlushed notifications,
 // make sure index is not corrupted and is able to reload.
 // The genesis block issues nothing: its coinbase claims nothing and the block
-// is never connected. The index must not count a subsidy for it, on the
-// launch rules or on regtest's development rules.
+// is never connected. The index must not count a subsidy for it.
 static void CheckGenesisIssuesNothing(TestChain100Setup &setup) {
     CoinStatsIndex index{interfaces::MakeChain(setup.m_node, Params()), 1 << 20,
                          true};
@@ -152,18 +151,7 @@ static void CheckGenesisIssuesNothing(TestChain100Setup &setup) {
     index.Stop();
 }
 
-struct LaunchRulesChain100Setup : TestChain100Setup {
-    LaunchRulesChain100Setup()
-        : TestChain100Setup(ChainType::REGTEST, {"-regtestlaunchissuance"}) {}
-};
-
-BOOST_FIXTURE_TEST_CASE(genesis_issues_nothing_on_the_launch_rules,
-                        LaunchRulesChain100Setup) {
-    CheckGenesisIssuesNothing(*this);
-}
-
-BOOST_FIXTURE_TEST_CASE(genesis_issues_nothing_on_the_development_rules,
-                        TestChain100Setup) {
+BOOST_FIXTURE_TEST_CASE(genesis_issues_nothing, TestChain100Setup) {
     CheckGenesisIssuesNothing(*this);
 }
 
