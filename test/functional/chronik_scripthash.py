@@ -145,6 +145,8 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                         sats=stand_in_tx.outputs[0].sats,
                         is_final=False,
                         is_legacy=True,
+                        # A coinbase coin lives the maximum lifespan.
+                        expiry_height=1 + 21_024_000,
                     )
                 ],
             ),
@@ -493,6 +495,17 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                             block_height=block_height,
                             sats=1000,
                             is_legacy=True,
+                            # A confirmed coin carries the node's
+                            # record of its expiry height.
+                            **(
+                                {
+                                    "expiry_height": self.nodes[0].gettxout(
+                                        txid, out_idx
+                                    )["expiryheight"]
+                                }
+                                if block_height >= 0
+                                else {}
+                            ),
                         )
                     ],
                 ),
