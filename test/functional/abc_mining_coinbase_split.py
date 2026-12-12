@@ -21,6 +21,7 @@ import time
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.blocktools import create_block, create_coinbase
+from test_framework.currency import RpcCurrency
 from test_framework.messages import AvalancheProofVoteResponse, CTxOut
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
@@ -46,10 +47,15 @@ class CoinbaseSplitTest(BitcoinTestFramework):
     ] * 2
 
     def coinbase_outputs(self, node, blockhash):
-        """The (value, script hex) pairs of a block's coinbase outputs."""
+        """The (atoms, script hex) pairs of a block's coinbase outputs.
+
+        The node rounds each share down to a whole atom, so the shares are
+        compared in atoms rather than in the decimal amounts of the RPC."""
+        currency = RpcCurrency.from_node(node)
         coinbase = node.getblock(blockhash, 2)["tx"][0]
         return [
-            (vout["value"], vout["scriptPubKey"]["hex"]) for vout in coinbase["vout"]
+            (currency.to_atoms(vout["value"]), vout["scriptPubKey"]["hex"])
+            for vout in coinbase["vout"]
         ]
 
     def run_test(self):
@@ -66,8 +72,8 @@ class CoinbaseSplitTest(BitcoinTestFramework):
         assert_equal(len(outputs), 2)
         total = sum(value for value, _ in outputs)
         (miner_value, miner_script), (treasury_value, treasury_script) = outputs
-        assert_equal(treasury_value, total / 4)
-        assert_equal(miner_value, total - total / 4)
+        assert_equal(treasury_value, total // 4)
+        assert_equal(miner_value, total - total // 4)
         # The default treasury address is a native key address.
         assert treasury_script != miner_script
         # The other node, also without a quorum, follows.
@@ -85,7 +91,11 @@ class CoinbaseSplitTest(BitcoinTestFramework):
         tip = self.generate(late, 1)[-1]
         late_outputs = self.coinbase_outputs(late, tip)
         assert_equal(len(late_outputs), 2)
-        assert_equal(late_outputs[1], (treasury_value, treasury_script))
+        # A quarter of this block's issue, which is a little less than the
+        # one before it issued.
+        late_total = sum(value for value, _ in late_outputs)
+        assert late_total < total
+        assert_equal(late_outputs[1], (late_total // 4, treasury_script))
         assert_equal(miner.getbestblockhash(), tip)
 
         self.log.info("The first node gets a quorum and a staking reward winner")
@@ -117,9 +127,9 @@ class CoinbaseSplitTest(BitcoinTestFramework):
         outputs = self.coinbase_outputs(miner, tip)
         assert_equal(len(outputs), 3)
         total = sum(value for value, _ in outputs)
-        assert_equal(outputs[1], (total / 4, STAKER_SCRIPT))
-        assert_equal(outputs[2], (total / 4, treasury_script))
-        assert_equal(outputs[0][0], total - total / 4 - total / 4)
+        assert_equal(outputs[1], (total // 4, STAKER_SCRIPT))
+        assert_equal(outputs[2], (total // 4, treasury_script))
+        assert_equal(outputs[0][0], total - total // 4 - total // 4)
         # The node without a quorum enforces nothing and accepts it.
         assert_equal(late.getbestblockhash(), tip)
 
