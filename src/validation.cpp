@@ -4499,9 +4499,13 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
 
 Amount GetBlockSubsidy(const CBlockIndex *pindexPrev,
                        const Consensus::Params &consensusParams) {
-    const int height = pindexPrev ? pindexPrev->nHeight + 1 : 0;
-    if (!V2IssuanceGovernsCoinbase() || pindexPrev == nullptr) {
-        return GetBlockSubsidy(height, consensusParams);
+    // The genesis block issues nothing on any network: its coinbase claims
+    // nothing and the block is never connected.
+    if (pindexPrev == nullptr) {
+        return Amount::zero();
+    }
+    if (!V2IssuanceGovernsCoinbase()) {
+        return GetBlockSubsidy(pindexPrev->nHeight + 1, consensusParams);
     }
     lotus::v2::MonetaryState parent;
     if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
