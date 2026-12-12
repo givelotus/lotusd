@@ -58,8 +58,10 @@ says when; other lanes land first).
   - `feature_utxo_tree_crash.py`: timed out waiting for a log line in the
     run; passes alone. Staging has since changed this test for timing.
   - `feature_utxo_tree_scale.py`: runner timeout at 1200 s; passes alone in
-    1135 s. Of that, 15 minutes are its last phase (100 blocks behind).
-    Being compared with a build without this change.
+    1135 s. A build without this change (`audit-tests-build`) takes
+    1245 s alone, with the same 15 to 17 minutes in the last phase (100
+    blocks behind): the test does not fit the runner's limit on this
+    machine with or without this change. Not this lane's.
   - `p2p_websocket_block_limits.py`: fails the same way on a build without
     this change (`audit-tests-build`): its 100 MB block needs twice the
     funds the test gives it (`AssertionError: (12413580322265,
