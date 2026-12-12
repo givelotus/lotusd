@@ -127,6 +127,17 @@ CTxDestination AddAndGetMultisigDestination(const int required,
                                             CScript &script_out);
 
 /**
+ * The one refusal of every call that can only build, fund, sign or combine a
+ * transaction in the inherited format (versions 1 and 2): where that format
+ * is not `available`, the call fails here and names the calls that do the
+ * same for a version 7 transaction, instead of returning something no node
+ * accepts. For a node call the format is available where the chain accepts
+ * it (regtest only); for a wallet call that builds, where the wallet is set
+ * to build it.
+ */
+void EnsureInheritedFormat(bool available, const std::string &native_calls);
+
+/**
  * Whether an address_type argument asks for a native address. Unset, it is
  * native wherever the chain accepts no inherited-format transaction, which
  * could not pay an address of the inherited form. Throws for a type the chain
