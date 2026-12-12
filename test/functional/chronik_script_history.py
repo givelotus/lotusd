@@ -11,10 +11,10 @@ from test_framework.address import (
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.blocktools import GENESIS_CB_PK, create_block, create_coinbase
+from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
-from test_framework.fees import legacy_cost, relay_fee
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, coin_atoms, iter_chunks
