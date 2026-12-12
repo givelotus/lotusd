@@ -216,11 +216,16 @@ public:
                                       const Amount &max_tx_fee, bool relay,
                                       std::string &err_string) = 0;
 
-    //! Estimate fee
-    virtual CFeeRate estimateFee() const = 0;
+    //! The fee to pay for this transaction, signed or signed with
+    //! placeholders of full size: what the node's mempool asks before it
+    //! relays it, at the rate the node publishes (V2IndexedFeeToPay). This
+    //! is the one fee rule. nullopt when the node cannot price it.
+    virtual std::optional<Amount> relayFeeToPay(const CTransaction &tx) = 0;
 
-    //! Relay current minimum fee (from -minrelaytxfee settings).
-    virtual CFeeRate relayMinFee() = 0;
+    //! That fee for 1,000 bytes of transaction, without the charge for a
+    //! signature check or the discount for removed coins. Only for comparing
+    //! coins during selection; what a transaction pays is relayFeeToPay.
+    virtual CFeeRate relayFeeRatePerKB() = 0;
 
     //! Relay dust fee setting (-dustrelayfee), reflecting lowest rate it's
     //! economical to spend.
