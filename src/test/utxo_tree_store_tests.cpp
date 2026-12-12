@@ -353,7 +353,7 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     // An unknown schema version (the byte after the 8-byte magic).
     std::vector<uint8_t> meta(8 + 4 + 32, 0);
     std::memcpy(meta.data(), "UTXOTREE", 8);
-    meta[8] = 4;
+    meta[8] = 5;
     std::copy(CHAIN_A.begin(), CHAIN_A.end(), meta.begin() + 12);
     RawEdit(dir, "meta", meta_key, meta);
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
@@ -367,7 +367,7 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
                           names_dir);
     // Restored, the store opens again.
-    meta[8] = 3;
+    meta[8] = 4;
     RawEdit(dir, "meta", meta_key, meta);
     BOOST_CHECK_EQUAL(UtxoTreeStore(dir, CHAIN_A).NodeCount(), 2U);
 }
@@ -414,6 +414,21 @@ BOOST_AUTO_TEST_CASE(corruption_is_reported) {
         BOOST_CHECK_THROW(store.ReadBlockState(block), UtxoTreeStoreError);
         UtxoTreeStore::Flush flush(store);
         BOOST_CHECK_THROW(flush.PruneBlockStates(10), UtxoTreeStoreError);
+    }
+    {
+        // A node, a block state and the flushed block whose value is not
+        // the one written: any byte of it.
+        const fs::path dir = base / "utxo_tree_corrupt_value";
+        { UtxoTreeStore store(dir, CHAIN_A); FlushTo(store, {}, {n1, n2}, block, 1); }
+        std::vector<uint8_t> node = RecordOf(n1);
+        node.resize(node.size() + 8);
+        RawEdit(dir, "nodes", KeyOf(n1), node);
+        UtxoTreeStore store(dir, CHAIN_A);
+        BOOST_CHECK_THROW(store.ReadNode(n1), UtxoTreeStoreError);
+        BOOST_CHECK(store.ReadNode(n2).has_value());
+        BOOST_CHECK_THROW(
+            store.ForEachNode([](const TreeHash &, std::span<const uint8_t>) {}),
+            UtxoTreeStoreError);
     }
     {
         // A node key that is not a hash.
