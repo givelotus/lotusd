@@ -11,7 +11,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
-#include <script/standard.h>
+#include <addresstype.h>
 #include <test/util/logging.h>
 #include <test/util/random.h>
 #include <test/util/parallel_range.h>
@@ -2025,9 +2025,10 @@ BOOST_FIXTURE_TEST_CASE(fast_filter_does_not_hide_a_mempool_spend, TestingSetup)
 // transactions would reach. A stale or wrong overlay never makes a valid
 // block invalid: when its root disagrees with the root the block commits,
 // the node builds the state again from the parent's state and the block's
-// transactions, and only that result decides. Here the mempool holds the
-// block's transaction under the wrong fee, so its overlay gives the new coin
-// the wrong lifespan and so the wrong root, while the block itself is valid.
+// transactions, and only that result decides. Here the overlay holds the
+// block's transaction on the right tree but was anchored with a monetary
+// state that is not the parent's, so it gives another state root, while the
+// block itself is valid.
 BOOST_FIXTURE_TEST_CASE(overlay_root_mismatch_does_not_invalidate_block,
                         TestChain100Setup) {
     const CScript keyScript =
@@ -2035,17 +2036,34 @@ BOOST_FIXTURE_TEST_CASE(overlay_root_mismatch_does_not_invalidate_block,
     const Amount fee = 10000 * SATOSHI;
     const CMutableTransaction tx = CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey, keyScript,
-        m_coinbase_txns[0]->vout[0].nValue - fee, /*submit=*/false);
-    {
-        LOCK2(cs_main, m_node.mempool->cs);
-        m_node.mempool->addUnchecked(
-            TestMemPoolEntryHelper().Fee(Amount::zero()).FromTx(tx));
-    }
+        m_coinbase_txns[0]->vout[0].nValue - fee, /*submit=*/true);
 
     // CreateBlock commits the root computed from the parent's state, without
     // the mempool.
     const CBlock block =
         CreateBlock({tx}, keyScript, m_node.chainman->ActiveChainstate());
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        const CBlockIndex *tip = m_node.chainman->ActiveChain().Tip();
+        std::shared_ptr<const lotus::v2::SmtNode> base;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2ChildBaseState(tip->GetBlockHash(), base, monetary));
+        lotus::v2::Hash tip_id{};
+        std::memcpy(tip_id.data(), tip->GetBlockHash().begin(), 32);
+        lotus::v2::MerklixOverlayManager &overlay =
+            m_node.mempool->GetOverlayManager();
+        BOOST_REQUIRE_EQUAL(overlay.GetSpeculativeOverlay().GetTxCount(), 1U);
+        // The fault: a monetary state that is not the parent's.
+        monetary.bootstrap_reserve -= 1;
+        overlay.ReanchorExistingTxs(tip_id, base, monetary,
+                                    uint64_t(tip->nHeight + 1),
+                                    uint64_t(tip->GetMedianTimePast()));
+        BOOST_REQUIRE(overlay.IsAnchoredAt(tip_id, uint64_t(tip->nHeight + 1),
+                                           uint64_t(tip->GetMedianTimePast())));
+        BOOST_CHECK(ComputeV2StateRootFromOverlay(
+                        overlay.GetSpeculativeOverlay(), block.nBits) !=
+                    block.hashStateRoot);
+    }
     {
         ASSERT_DEBUG_LOG("Local fault: the mempool overlay gives state root");
         BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(
