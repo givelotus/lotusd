@@ -983,8 +983,10 @@ void CWallet::SetSpentKeyState(WalletBatch &batch, const TxId &txid,
         return;
     }
 
+    // A native keyhash coin's reuse is its key's: GetScriptForOutput gives
+    // the key's legacy script, as for its other wallet queries.
     CTxDestination dst;
-    if (ExtractDestination(srctx->tx->vout[n].scriptPubKey, dst)) {
+    if (ExtractDestination(GetScriptForOutput(srctx->tx->vout[n]), dst)) {
         if (IsMine(dst)) {
             if (used && !GetDestData(dst, "used", nullptr)) {
                 // p for "present", opposite of absent (null)
@@ -1003,8 +1005,9 @@ bool CWallet::IsSpentKey(const TxId &txid, unsigned int n) const {
     const CWalletTx *srctx = GetWalletTx(txid);
     if (srctx) {
         assert(srctx->tx->vout.size() > n);
+        const CScript script = GetScriptForOutput(srctx->tx->vout[n]);
         CTxDestination dest;
-        if (!ExtractDestination(srctx->tx->vout[n].scriptPubKey, dest)) {
+        if (!ExtractDestination(script, dest)) {
             return false;
         }
         if (GetDestData(dest, "used", nullptr)) {
@@ -1013,8 +1016,7 @@ bool CWallet::IsSpentKey(const TxId &txid, unsigned int n) const {
         if (IsLegacy()) {
             LegacyScriptPubKeyMan *spk_man = GetLegacyScriptPubKeyMan();
             assert(spk_man != nullptr);
-            for (const auto &keyid :
-                 GetAffectedKeys(srctx->tx->vout[n].scriptPubKey, *spk_man)) {
+            for (const auto &keyid : GetAffectedKeys(script, *spk_man)) {
                 PKHash pkh_dest(keyid);
                 if (GetDestData(pkh_dest, "used", nullptr)) {
                     return true;
@@ -2477,6 +2479,47 @@ CWallet::GetNewDestination(const OutputType type, const std::string &label) {
     return op_dest;
 }
 
+// INHERITED-FORMAT-ONLY: the switch that sends sendtoaddress and sendmany to
+// the inherited builder, and makes an address of the inherited form the
+// default, when -wallettxversion=2. When the inherited tests are converted
+// this switch, the setting and the inherited branches are deleted.
+bool WalletBuildsInheritedFormat() {
+    return gArgs.GetIntArg("-wallettxversion", DEFAULT_WALLET_TX_VERSION) != 7;
+}
+
+std::vector<CTxDestination>
+CWallet::GetKeyAddresses(const CPubKey &pubkey) const {
+    std::vector<CTxDestination> addresses;
+    if (pubkey.IsFullyValid() && pubkey.IsCompressed()) {
+        addresses.emplace_back(NativeKeyHashDestination(pubkey));
+    }
+    // INHERITED-FORMAT-ONLY: a key has an address of the inherited form on
+    // regtest, and it comes first for a wallet that sends in that format.
+    // With the inherited format gone a key has its native address only.
+    if (GetChainParams().GetConsensus().allowLegacyTransactions) {
+        addresses.emplace(WalletBuildsInheritedFormat() ? addresses.begin()
+                                                        : addresses.end(),
+                          PKHash(pubkey));
+    }
+    return addresses;
+}
+
+std::optional<CTxDestination>
+CWallet::NativeDestinationForWalletKey(const CTxDestination &legacy) const {
+    AssertLockHeld(cs_wallet);
+    const auto *keyhash = std::get_if<PKHash>(&legacy);
+    if (!keyhash) {
+        return std::nullopt;
+    }
+    const auto provider = GetSolvingProvider(GetScriptForDestination(legacy));
+    CPubKey pubkey;
+    if (!provider || !provider->GetPubKey(ToKeyID(*keyhash), pubkey) ||
+        !pubkey.IsFullyValid() || !pubkey.IsCompressed()) {
+        return std::nullopt;
+    }
+    return CTxDestination{NativeKeyHashDestination(pubkey)};
+}
+
 util::Result<CTxDestination>
 CWallet::GetNewNativeDestination(const std::string &label) {
     LOCK(cs_wallet);
@@ -2485,23 +2528,15 @@ CWallet::GetNewNativeDestination(const std::string &label) {
     manager->TopUp();
     auto legacy = manager->GetNewDestination(OutputType::LEGACY);
     if (!legacy) return util::Error{util::ErrorString(legacy)};
-    const auto *keyhash = std::get_if<PKHash>(&*legacy);
-    if (!keyhash)
-        return util::Error{
-            _("Native receiving requires a single compressed key")};
-    const auto provider =
-        manager->GetSolvingProvider(GetScriptForDestination(*legacy));
-    CPubKey pubkey;
-    if (!provider || !provider->GetPubKey(ToKeyID(*keyhash), pubkey) ||
-        !pubkey.IsCompressed()) {
+    const auto native = NativeDestinationForWalletKey(*legacy);
+    if (!native) {
         return util::Error{
             _("Native receiving requires a known compressed public key")};
     }
-    CTxDestination native = NativeKeyHashDestination(pubkey);
-    if (!SetAddressBook(native, label, "receive")) {
+    if (!SetAddressBook(*native, label, "receive")) {
         return util::Error{_("Unable to persist native receiving address")};
     }
-    return native;
+    return *native;
 }
 
 bool CWallet::GetDestinationForOutput(const CTxOut &out,
@@ -2563,6 +2598,20 @@ CWallet::GetNewChangeDestination(const OutputType type) {
     return dest;
 }
 
+util::Result<CTxDestination> CWallet::GetNewNativeChangeDestination() {
+    LOCK(cs_wallet);
+    auto legacy = GetNewChangeDestination(OutputType::LEGACY);
+    if (!legacy) {
+        return util::Error{util::ErrorString(legacy)};
+    }
+    const auto native = NativeDestinationForWalletKey(*legacy);
+    if (!native) {
+        return util::Error{
+            _("Native change requires a known compressed public key")};
+    }
+    return *native;
+}
+
 int64_t CWallet::GetOldestKeyPoolTime() const {
     LOCK(cs_wallet);
     int64_t oldestKey = std::numeric_limits<int64_t>::max();
@@ -2584,7 +2633,7 @@ void CWallet::MarkDestinationsDirty(
         for (size_t i = 0; i < wtx.tx->vout.size(); i++) {
             CTxDestination dst;
 
-            if (ExtractDestination(wtx.tx->vout[i].scriptPubKey, dst) &&
+            if (ExtractDestination(GetScriptForOutput(wtx.tx->vout[i]), dst) &&
                 destinations.count(dst)) {
                 wtx.MarkDirty();
                 break;
@@ -3701,7 +3750,17 @@ CWallet::AddWalletDescriptor(WalletDescriptor &desc,
 
         CTxDestination dest;
         if (!internal && ExtractDestination(script_pub_keys.at(0), dest)) {
-            SetAddressBook(dest, label, "receive");
+            // A descriptor of one key labels that key's addresses; any other
+            // descriptor labels the address of its script.
+            const auto native = NativeDestinationForWalletKey(dest);
+            if (!native || GetChainParams()
+                               .GetConsensus()
+                               .allowLegacyTransactions) {
+                SetAddressBook(dest, label, "receive");
+            }
+            if (native) {
+                SetAddressBook(*native, label, "receive");
+            }
         }
     }
 

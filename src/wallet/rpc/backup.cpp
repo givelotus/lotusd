@@ -75,7 +75,8 @@ GetWalletAddressesForKey(const Config &config, LegacyScriptPubKeyMan *spk_man,
     bool fLabelFound = false;
     CKey key;
     spk_man->GetKey(keyid, key);
-    for (const auto &dest : GetAllDestinationsForKey(key.GetPubKey())) {
+    const auto addresses = pwallet->GetKeyAddresses(key.GetPubKey());
+    for (const auto &dest : addresses) {
         const auto *address_book_entry = pwallet->FindAddressBookEntry(dest);
         if (address_book_entry) {
             if (!strAddr.empty()) {
@@ -87,12 +88,39 @@ GetWalletAddressesForKey(const Config &config, LegacyScriptPubKeyMan *spk_man,
         }
     }
     if (!fLabelFound) {
+        // The address the wallet hands out for this key by default. An
+        // uncompressed key has none where only native addresses exist; its
+        // legacy address still names it in the dump.
         strAddr = EncodeDestination(
-            GetDestinationForKey(key.GetPubKey(),
-                                 pwallet->m_default_address_type),
+            addresses.empty()
+                ? GetDestinationForKey(key.GetPubKey(),
+                                       pwallet->m_default_address_type)
+                : addresses.front(),
             config);
     }
     return fLabelFound;
+}
+
+/**
+ * The key behind a native keyhash address, if this wallet holds it. A native
+ * script address names a policy rather than one key, so it has none.
+ */
+static CKeyID NativeKeyIDForDestination(const LegacyScriptPubKeyMan &spk_man,
+                                        const NativeDestination &dest) {
+    // Type 1 is the keyhash address; its root commits to one key.
+    if (dest.type != 1) {
+        return {};
+    }
+    const auto root = NativeDestinationRoot(dest);
+    uint256 branch;
+    std::copy(root.begin(), root.end(), branch.begin());
+    const auto script = spk_man.GetScriptForV2Branch(branch);
+    CTxDestination legacy;
+    if (!script || !ExtractDestination(*script, legacy)) {
+        return {};
+    }
+    const auto *pkhash = std::get_if<PKHash>(&legacy);
+    return pkhash ? ToKeyID(*pkhash) : CKeyID{};
 }
 
 static const int64_t TIMESTAMP_MIN = 0;
@@ -235,7 +263,7 @@ RPCHelpMan importprivkey() {
                     // We don't know which corresponding address will be used;
                     // label all new addresses, and label existing addresses if
                     // a label was passed.
-                    for (const auto &dest : GetAllDestinationsForKey(pubkey)) {
+                    for (const auto &dest : pwallet->GetKeyAddresses(pubkey)) {
                         if (!request.params[1].isNull() ||
                             !pwallet->FindAddressBookEntry(dest)) {
                             pwallet->SetAddressBook(dest, strLabel, "receive");
@@ -673,14 +701,21 @@ RPCHelpMan importpubkey() {
 
                 pwallet->MarkDirty();
 
+                // The wallet recognises a native keyhash coin from the public
+                // key through the key's legacy script, so that script is
+                // imported on every network. The label goes to the key's
+                // addresses on this network.
                 pwallet->ImportScriptPubKeys(
                     strLabel, script_pub_keys, true /* have_solving_data */,
-                    true /* apply_label */, 1 /* timestamp */);
+                    false /* apply_label */, 1 /* timestamp */);
 
                 pwallet->ImportPubKeys(
                     {pubKey.GetID()}, {{pubKey.GetID(), pubKey}},
                     {} /* key_origins */, false /* add_keypool */,
                     false /* internal */, 1 /* timestamp */);
+                for (const auto &dest : pwallet->GetKeyAddresses(pubKey)) {
+                    pwallet->SetAddressBook(dest, strLabel, "receive");
+                }
             }
             if (fRescan) {
                 RescanWallet(*pwallet, reserver);
@@ -869,8 +904,10 @@ RPCHelpMan importwallet() {
                     }
 
                     if (has_label) {
-                        pwallet->SetAddressBook(PKHash(keyid), label,
-                                                "receive");
+                        for (const auto &dest :
+                             pwallet->GetKeyAddresses(pubkey)) {
+                            pwallet->SetAddressBook(dest, label, "receive");
+                        }
                     }
                     progress++;
                 }
@@ -931,6 +968,8 @@ RPCHelpMan dumpprivkey() {
         "dumpprivkey",
         "Reveals the private key corresponding to 'address'.\n"
         "Then the importprivkey can be used with this output\n"
+        "A native keyhash address reveals the key it pays; a native m-of-n "
+        "address names several keys and has no single one.\n"
         "Note: This command is only compatible with legacy wallets.\n",
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO,
@@ -964,6 +1003,17 @@ RPCHelpMan dumpprivkey() {
                                    "Invalid Bitcoin address");
             }
             auto keyid = GetKeyForDestination(spk_man, dest);
+            const auto *native = std::get_if<NativeDestination>(&dest);
+            if (native) {
+                keyid = NativeKeyIDForDestination(spk_man, *native);
+            }
+            // A native keyhash address names one key, known to this wallet
+            // or not; any other native address names a policy.
+            if (keyid.IsNull() && native && native->type == 1) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                                   "Private key for address " + strAddress +
+                                       " is not known");
+            }
             if (keyid.IsNull()) {
                 throw JSONRPCError(RPC_TYPE_ERROR,
                                    "Address does not refer to a key");
