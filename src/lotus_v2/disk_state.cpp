@@ -477,7 +477,7 @@ Node ParseNode(BytesView bytes, const Path &path, const Summary &expected) {
 }
 struct Head { Summary root; DiskStateMetadata metadata; };
 Bytes Schema(const DiskStateOptions &options) {
-    Bytes bytes("LotusV2State\5", 13);
+    Bytes bytes("LotusStateDB\5", 13);
     PutHash(bytes, options.identity); PutHash(bytes, options.profile_digest); return bytes;
 }
 void CheckMetadata(const DiskStateMetadata &metadata, size_t cap) {
@@ -911,12 +911,12 @@ struct DiskStateStore::Impl {
             SyncFlatFiles();
             if (env) SyncEnvironment(env);
         } catch (const Failure &failure) {
-            std::fprintf(stderr, "V2 disk state shutdown sync failed: %s\n",
+            std::fprintf(stderr, "Disk state shutdown sync failed: %s\n",
                          failure.error.message.c_str());
         } catch (const std::exception &failure) {
-            std::fprintf(stderr, "V2 disk state shutdown sync failed: %s\n", failure.what());
+            std::fprintf(stderr, "Disk state shutdown sync failed: %s\n", failure.what());
         } catch (...) {
-            std::fprintf(stderr, "V2 disk state shutdown sync failed\n");
+            std::fprintf(stderr, "Disk state shutdown sync failed\n");
         }
         if (env) {
             mdbx_env_close(env);

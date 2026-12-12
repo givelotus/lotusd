@@ -1010,7 +1010,7 @@ static RPCHelpMan getnetworkinfo() {
             {
                 {RPCResult::Type::OBJ,
                  "p2p_compress_once",
-                 "Independent p2p-v2 compression/cache counters",
+                 "Independent p2p-lotus compression/cache counters",
                  {
                      {RPCResult::Type::NUM, "threshold_bytes",
                       "Outgoing threshold (0 disables)"},

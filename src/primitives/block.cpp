@@ -575,7 +575,7 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         }
         if (static_cast<size_t>(chain.rend() - it) <= kMaxCachedV2StateSnapshots &&
             !CacheV2BlockStateLocked(lock, it->block_hash, std::move(built))) {
-            throw V2StateCacheError("Unable to cache reconstructed V2 state");
+            throw V2StateCacheError("Unable to cache reconstructed state");
         }
     }
     return true;
@@ -1138,7 +1138,7 @@ uint256 ComputeV2BlockStateRoot(const CBlock &block,
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
         const auto supply = next_state.circulating_supply;
         if (!CacheV2BlockStateLocked(lock, blockHash, std::move(next_state)))
-            throw V2StateCacheError("Unable to persist evicted V2 state");
+            throw V2StateCacheError("Unable to persist evicted state");
         g_latest_v2_circulating_supply = supply;
     }
     return out;
@@ -1167,12 +1167,12 @@ void RecordV2BlockState(const CBlock &block,
         GetActiveV2ChainId(), nHeight, SmtRoot(next_state.utxo_root), next_state.mon_state);
     if (std::memcmp(state_root.data(), block.hashStateRoot.begin(), 32) != 0 &&
         !(allow_uncommitted_state_root && block.hashStateRoot.IsNull())) {
-        throw std::invalid_argument("V2 block header state root mismatch");
+        throw std::invalid_argument("block header state root mismatch");
     }
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     const auto supply = next_state.circulating_supply;
     if (!CacheV2BlockStateLocked(lock, blockHash, std::move(next_state)))
-        throw V2StateCacheError("Unable to persist evicted V2 state");
+        throw V2StateCacheError("Unable to persist evicted state");
     g_latest_v2_circulating_supply = supply;
 }
 
@@ -1206,7 +1206,7 @@ void SetV2BlockCirculatingSupplyForTest(const BlockHash &blockHash,
         if (snap.mon_state.tail_subsidy == 0) snap.mon_state = InitialV2MonetaryState();
         snap.circulating_supply = circulating_supply;
         if (!CacheV2BlockStateLocked(lock, blockHash, std::move(snap)))
-            throw V2StateCacheError("Unable to persist evicted V2 state");
+            throw V2StateCacheError("Unable to persist evicted state");
     }
     g_latest_v2_circulating_supply = circulating_supply;
 }
@@ -1714,7 +1714,7 @@ void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     const auto supply = state->circulating_supply;
     if (!CacheV2BlockStateLocked(lock, blockHash, std::move(*state)))
-        throw V2StateCacheError("Unable to persist evicted V2 state");
+        throw V2StateCacheError("Unable to persist evicted state");
     g_latest_v2_circulating_supply = supply;
 }
 

@@ -1000,7 +1000,7 @@ BOOST_AUTO_TEST_CASE(blocks_commit_root_of_all_ancestors_and_tree_rebuilds) {
     BOOST_CHECK(cs.m_header_history_tree.GetFrontier() == expected);
     BlockValidationState state;
     BOOST_REQUIRE(cs.FlushStateToDisk(state, FlushStateMode::ALWAYS));
-    BOOST_CHECK(!fs::exists(m_args.GetDataDirNet() / "v2_state" /
+    BOOST_CHECK(!fs::exists(m_args.GetDataDirNet() / "block_state" /
                             "header_history_tree.bin"));
 
     // A stale tree left on another fork is corrected to the active chain.

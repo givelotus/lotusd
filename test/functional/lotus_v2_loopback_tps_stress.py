@@ -425,9 +425,9 @@ def main():
         assert (
             not legacy_check["allowed"]
             and legacy_check["results"][0].get("reject-reason")
-            == "bad-txns-legacy-spends-v2-coin"
+            == "bad-txns-legacy-spends-native-coin"
         ), (
-            f"Expected the legacy spend of a V2 coin to be rejected with bad-txns-legacy-spends-v2-coin, got {legacy_check}"
+            f"Expected the legacy spend of a V2 coin to be rejected with bad-txns-legacy-spends-native-coin, got {legacy_check}"
         )
         print(
             "[*] Verified pure version=7 coinbases (07000000 prefix) and that a legacy transaction cannot spend a V2 coin."

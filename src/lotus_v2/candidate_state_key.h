@@ -12,7 +12,7 @@ class CandidateStateHasher {
     CSHA256 hasher;
 public:
     explicit CandidateStateHasher(std::span<const uint8_t, 32> parent) {
-        static constexpr uint8_t domain[] = "Lotus/V2/CandidateState/v1";
+        static constexpr uint8_t domain[] = "Lotus/CandidateState/v1";
         hasher.Write(domain, sizeof(domain));
         hasher.Write(parent.data(), parent.size());
     }

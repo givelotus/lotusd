@@ -84,7 +84,7 @@ class V2TokenMintBlockTest(BitcoinTestFramework):
             ],
             [output(value - FEE, root), output(MINT_AMOUNT, root, token_id)],
         )
-        assert_equal(node.testv2transaction(mint)["valid"], True)
+        assert_equal(node.testvmtransaction(mint)["valid"], True)
         mint_txid = node.sendrawtransaction(mint)
 
         self.log.info("Mine the mint: the node writes the block and its undo")

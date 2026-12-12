@@ -767,9 +767,9 @@ def main():
         print(
             "=== [6/6] Testing Node Restart, VerifyDB Level-3, and Post-Restart V2 Spending ==="
         )
-        # Verify v2_state snapshot file exists on disk for tip
+        # Verify block_state snapshot file exists on disk for tip
         v2_state_file = os.path.join(
-            nodes[0].datadir, "regtest", "v2_state", f"{tip_hash_hex}.bin"
+            nodes[0].datadir, "regtest", "block_state", f"{tip_hash_hex}.bin"
         )
         assert os.path.exists(v2_state_file), (
             f"Missing V2 state snapshot file: {v2_state_file}"
