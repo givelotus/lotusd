@@ -160,7 +160,7 @@ message LotusStatusResponse {
     LotusLimits limits = 10;
     // Absent when the node cannot price.
     optional LotusFeeRate fee_rate = 11;
-    // Absent when the node has no coin expiry rule to report.
+    // Absent when the node has no chain tip.
     optional LotusCoinLifespan coin_lifespan = 12;
     // Absent when the node has no chain tip.
     optional LotusBlockSizeLimit block_size_limit = 13;
