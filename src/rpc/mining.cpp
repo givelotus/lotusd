@@ -223,6 +223,9 @@ MiningRpcOptions(const UniValue &coinbase_version,
         }
         options.coinbase_version = uint32_t(v);
     }
+    // INHERITED-FORMAT-ONLY: the coinbase_version field of the generate RPCs
+    // accepts 1 and 2 on regtest. With the inherited format gone the field is
+    // deleted and every coinbase is version 7.
     if (options.coinbase_version != 7 && !params.allowLegacyTransactions) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
                            strprintf("coinbase version %u is not allowed on "

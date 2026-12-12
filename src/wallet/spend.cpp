@@ -216,6 +216,10 @@ void AvailableCoins(const CWallet &wallet, std::vector<COutput> &vCoins,
             // The ordinary CWallet signer/funder currently creates legacy
             // transactions only. Recognizing a native branch is ownership
             // metadata, not proof that this signer can spend that policy.
+            // INHERITED-FORMAT-ONLY: AvailableCoins marks only inherited-form
+            // outputs spendable, because its consumers build inherited-format
+            // transactions. The native builder filters native coins itself;
+            // this filter goes with the inherited builder.
             const bool legacy = wtx.tx->vout[i].IsLegacy();
             bool solvable = legacy && provider &&
                             IsSolvable(*provider, wtx.tx->vout[i].scriptPubKey);
@@ -682,6 +686,11 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         // The wallet signs legacy coins with legacy signatures, so it builds
         // legacy (version 2) transactions; V2 outputs are spent by the V2
         // wallet.
+        // INHERITED-FORMAT-ONLY: CreateTransactionInternal, the wallet builder
+        // behind every send RPC but the native ones, builds a version 2
+        // transaction with inherited scripts and inherited signatures.
+        // FundNativePayment is the version 7 builder; this one is deleted once
+        // nothing selects it.
         txNew.nVersion = 2;
         std::set<CInputCoin> setCoins;
         LOCK(wallet.cs_wallet);

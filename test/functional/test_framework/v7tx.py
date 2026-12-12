@@ -292,6 +292,9 @@ def p2pkh_script(pubkey):
     )
 
 
+# INHERITED-FORMAT-ONLY: LegacyMiniWallet makes inherited-format coins for the
+# tests of the bridge that spends them from version 7. It goes with the bridge
+# once no inherited coin can exist.
 class LegacyMiniWallet:
     """Legacy (version 2) anyone-can-spend coins: P2SH(OP_TRUE), spent with
     the scriptSig OP_TRUE push.
