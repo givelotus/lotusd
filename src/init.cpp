@@ -1755,6 +1755,9 @@ void SetupServerArgs(NodeContext &node) {
                    ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg(
+        // INHERITED-FORMAT-ONLY: -coinbaseversion lets a regtest node mine
+        // version 1 or 2 coinbases. It is deleted once no test mines an
+        // inherited coinbase.
         "-coinbaseversion=<n>",
         strprintf("Regtest only: version of the coinbase transactions this "
                   "node builds, 7, or 1 or 2 for a legacy coinbase "
@@ -2924,6 +2927,19 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         if (v < 0 || v > 7 || !node::IsCoinbaseVersion(uint32_t(v))) {
             return InitError(Untranslated(
                 "-coinbaseversion must be 1, 2 or 7."));
+        }
+    }
+
+    if (args.IsArgSet("-wallettxversion")) {
+        // Only regtest accepts transactions of more than one version.
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(
+                Untranslated("-wallettxversion applies to regtest only."));
+        }
+        const int64_t v = args.GetIntArg("-wallettxversion", 7);
+        if (v != 2 && v != 7) {
+            return InitError(
+                Untranslated("-wallettxversion must be 2 or 7."));
         }
     }
 

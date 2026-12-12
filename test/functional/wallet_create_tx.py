@@ -49,11 +49,9 @@ class CreateTxWalletTest(BitcoinTestFramework):
         outputs = {self.nodes[0].getnewaddress(): 25 for _ in range(400)}
         raw_tx = self.nodes[0].createrawtransaction(inputs=[], outputs=outputs)
 
-        for fee_setting in [
-            "-minrelaytxfee=10000",
-            "-mintxfee=10000",
-            "-paytxfee=10000",
-        ]:
+        # The one setting that raises what the wallet pays: a rate the user
+        # chooses to pay when it comes to more than the network requires.
+        for fee_setting in ["-paytxfee=10000"]:
             self.log.info(f"Check maxtxfee in combination with {fee_setting}")
             self.restart_node(0, extra_args=[fee_setting])
             assert_raises_rpc_error(

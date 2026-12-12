@@ -5,6 +5,7 @@
 
 #include <chainparams.h> // for GetConsensus.
 #include <coins.h>
+#include <common/args.h>
 #include <common/system.h>
 #include <config.h>
 #include <consensus/amount.h>
@@ -141,6 +142,10 @@ static RPCHelpMan getnewaddress() {
                 label = LabelFromValue(request.params[0]);
             }
 
+            // INHERITED-FORMAT-ONLY: getnewaddress hands out inherited-form
+            // addresses on regtest, by default there. With the inherited
+            // format gone the address_type argument and this branch go, and
+            // every address is native.
             // A legacy address can only be paid by a legacy transaction.
             const bool legacy_allowed = config.GetChainParams()
                                             .GetConsensus()
@@ -265,6 +270,33 @@ static RPCHelpMan setlabel() {
     };
 }
 
+/**
+ * Whether the send RPCs build transactions in the inherited format (version
+ * 2) instead of version 7. Only regtest can say so, with -wallettxversion=2:
+ * it is the one network that accepts that format.
+ */
+// INHERITED-FORMAT-ONLY: the switch that sends sendtoaddress and sendmany to
+// the inherited builder when -wallettxversion=2. When the inherited tests are
+// converted this switch, the setting and the inherited branch of both RPCs are
+// deleted.
+static bool WalletBuildsInheritedFormat() {
+    return gArgs.GetIntArg("-wallettxversion", DEFAULT_WALLET_TX_VERSION) != 7;
+}
+
+/**
+ * For the RPCs that fund a transaction template in the inherited format and
+ * have no version 7 form.
+ */
+static void EnsureInheritedFormat() {
+    if (!WalletBuildsInheritedFormat()) {
+        throw JSONRPCError(
+            RPC_WALLET_ERROR,
+            "This call funds a transaction in the inherited format, which "
+            "the network does not accept. Use sendtoaddress, sendmany or "
+            "walletcreatefundednativepsbt.");
+    }
+}
+
 void ParseRecipients(const UniValue &address_amounts,
                      const UniValue &subtract_fee_outputs,
                      std::vector<CRecipient> &recipients,
@@ -326,8 +358,12 @@ UniValue SendMoney(CWallet *const pwallet, const CCoinControl &coin_control,
                            util::ErrorString(res).original);
     }
     const CTransactionRef &tx = res->tx;
-    pwallet->CommitTransaction(tx, std::move(map_value), /*orderForm=*/{},
-                               broadcast);
+    const auto committed = pwallet->CommitTransaction(
+        tx, std::move(map_value), /*orderForm=*/{}, broadcast);
+    if (!committed) {
+        throw JSONRPCError(RPC_TRANSACTION_REJECTED,
+                           util::ErrorString(committed).original);
+    }
     return tx->GetId().GetHex();
 }
 
@@ -388,8 +424,6 @@ static RPCHelpMan sendtoaddress() {
             // to now
             pwallet->BlockUntilSyncedToCurrentChain();
 
-            LOCK(pwallet->cs_wallet);
-
             // Wallet comments
             mapValue_t mapValue;
             if (!request.params[2].isNull() &&
@@ -405,6 +439,20 @@ static RPCHelpMan sendtoaddress() {
             if (!request.params[4].isNull()) {
                 fSubtractFeeFromAmount = request.params[4].get_bool();
             }
+
+            if (!WalletBuildsInheritedFormat()) {
+                return SendNativePayment(
+                           request, *wallet,
+                           {{request.params[0].get_str(),
+                             AmountFromValue(request.params[1])}},
+                           fSubtractFeeFromAmount ? std::set<size_t>{0}
+                                                  : std::set<size_t>{},
+                           std::move(mapValue))
+                    ->GetId()
+                    .GetHex();
+            }
+
+            LOCK(pwallet->cs_wallet);
 
             CCoinControl coin_control;
             coin_control.m_avoid_address_reuse =
@@ -849,8 +897,6 @@ static RPCHelpMan sendmany() {
             // to now
             pwallet->BlockUntilSyncedToCurrentChain();
 
-            LOCK(pwallet->cs_wallet);
-
             if (!request.params[0].isNull() &&
                 !request.params[0].get_str().empty()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
@@ -869,6 +915,28 @@ static RPCHelpMan sendmany() {
                 subtractFeeFromAmount = request.params[4].get_array();
             }
 
+            if (!WalletBuildsInheritedFormat()) {
+                std::vector<std::pair<std::string, Amount>> payments;
+                std::set<size_t> subtract;
+                const std::vector<std::string> &addresses = sendTo.getKeys();
+                for (size_t i = 0; i < addresses.size(); ++i) {
+                    payments.emplace_back(addresses[i],
+                                          AmountFromValue(sendTo[i]));
+                    for (const UniValue &from :
+                         subtractFeeFromAmount.getValues()) {
+                        if (from.get_str() == addresses[i]) {
+                            subtract.insert(i);
+                        }
+                    }
+                }
+                return SendNativePayment(request, *wallet, payments, subtract,
+                                         std::move(mapValue))
+                    ->GetId()
+                    .GetHex();
+            }
+
+            LOCK(pwallet->cs_wallet);
+
             std::vector<CRecipient> recipients;
             ParseRecipients(sendTo, subtractFeeFromAmount, recipients,
                             wallet->GetChainParams());
@@ -880,6 +948,9 @@ static RPCHelpMan sendmany() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC addmultisigaddress makes an inherited pay-to-
+// script-hash multisig address, which only an inherited-format transaction can
+// pay. It needs a native multisig policy and address.
 static RPCHelpMan addmultisigaddress() {
     return RPCHelpMan{
         "addmultisigaddress",
@@ -2338,10 +2409,12 @@ static RPCHelpMan listlockunspent() {
 static RPCHelpMan settxfee() {
     return RPCHelpMan{
         "settxfee",
-        "Set the transaction fee per kB for this wallet. Overrides the "
-        "global -paytxfee command line parameter.\n"
-        "Can be deactivated by passing 0 as the fee. In that case automatic "
-        "fee selection will be used by default.\n",
+        "Set a fee rate per kB for this wallet to pay when it comes to more "
+        "than the fee the network requires. Overrides the global -paytxfee "
+        "command line parameter. The wallet never pays less than the network "
+        "requires.\n"
+        "Can be deactivated by passing 0 as the fee. In that case the wallet "
+        "pays what the network requires.\n",
         {
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO,
              "The transaction fee in " + Currency::getTicker() + "/kB"},
@@ -2365,16 +2438,6 @@ static RPCHelpMan settxfee() {
             CFeeRate max_tx_fee_rate(pwallet->m_default_max_tx_fee, 1000);
             if (tx_fee_rate == CFeeRate(Amount::zero())) {
                 // automatic selection
-            } else if (tx_fee_rate < pwallet->chain().relayMinFee()) {
-                throw JSONRPCError(
-                    RPC_INVALID_PARAMETER,
-                    strprintf("txfee cannot be less than min relay tx fee (%s)",
-                              pwallet->chain().relayMinFee().ToString()));
-            } else if (tx_fee_rate < pwallet->m_min_fee) {
-                throw JSONRPCError(
-                    RPC_INVALID_PARAMETER,
-                    strprintf("txfee cannot be less than wallet min fee (%s)",
-                              pwallet->m_min_fee.ToString()));
             } else if (tx_fee_rate > max_tx_fee_rate) {
                 throw JSONRPCError(
                     RPC_INVALID_PARAMETER,
@@ -3302,6 +3365,7 @@ static RPCHelpMan listunspent() {
 void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
                      Amount &fee_out, int &change_position,
                      const UniValue &options, CCoinControl &coinControl) {
+    EnsureInheritedFormat();
     // Make sure the results are valid at least up to the most recent block
     // the user could have gotten from another RPC command prior to now
     pwallet->BlockUntilSyncedToCurrentChain();
@@ -3454,6 +3518,10 @@ void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
     }
 }
 
+// INHERITED-FORMAT-ONLY: RPC fundrawtransaction adds inputs and change to a
+// raw transaction in the inherited format. It needs to accept a version 7
+// template and fund it with native coins and native change, or removal in
+// favour of walletcreatefundednativepsbt.
 static RPCHelpMan fundrawtransaction() {
     const auto ticker = Currency::getTicker();
     return RPCHelpMan{
@@ -3598,6 +3666,10 @@ static RPCHelpMan fundrawtransaction() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC signrawtransactionwithwallet signs inherited-
+// format inputs with the inherited signer. A version 7 transaction is signed
+// through a native PSBT (walletprocesspsbt); this call needs to do that or
+// refuse version 7 clearly.
 RPCHelpMan signrawtransactionwithwallet() {
     return RPCHelpMan{
         "signrawtransactionwithwallet",
@@ -4315,6 +4387,9 @@ RPCHelpMan listlabels() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC send funds and signs a transaction template in
+// the inherited format. It needs a version 7 form that funds through
+// FundNativePayment, or removal in favour of sendmany.
 static RPCHelpMan send() {
     return RPCHelpMan{
         "send",
@@ -4547,10 +4622,17 @@ static RPCHelpMan send() {
                 std::string err_string;
                 std::string hex = EncodeHexTx(CTransaction(mtx));
                 CTransactionRef tx(MakeTransactionRef(std::move(mtx)));
-                result.pushKV("txid", tx->GetId().GetHex());
                 if (add_to_wallet && !psbt_opt_in) {
-                    pwallet->CommitTransaction(tx, {}, {} /* orderForm */);
+                    const auto committed =
+                        pwallet->CommitTransaction(tx, {}, {} /* orderForm */);
+                    if (!committed) {
+                        throw JSONRPCError(
+                            RPC_TRANSACTION_REJECTED,
+                            util::ErrorString(committed).original);
+                    }
+                    result.pushKV("txid", tx->GetId().GetHex());
                 } else {
+                    result.pushKV("txid", tx->GetId().GetHex());
                     result.pushKV("hex", hex);
                 }
             }
@@ -4805,6 +4887,9 @@ static RPCHelpMan walletcreatefundednativepsbt() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC walletcreatefundedpsbt builds and funds a PSBT of
+// an inherited-format transaction. walletcreatefundednativepsbt is the version
+// 7 call; this one needs to become it or be removed.
 static RPCHelpMan walletcreatefundedpsbt() {
     const auto ticker = Currency::getTicker();
     return RPCHelpMan{
@@ -5042,6 +5127,9 @@ static RPCHelpMan upgradewallet() {
 
 RPCHelpMan signmessage();
 
+// INHERITED-FORMAT-ONLY: RPC createwallettransaction builds an inherited-
+// format payment without broadcasting it. It needs to build through
+// FundNativePayment and sign, without the commit.
 static RPCHelpMan createwallettransaction() {
     return RPCHelpMan{
         "createwallettransaction",
@@ -5071,6 +5159,7 @@ static RPCHelpMan createwallettransaction() {
             // Make sure the results are valid at least up to the most recent
             // block the user could have gotten from another RPC command prior
             // to now
+            EnsureInheritedFormat();
             pwallet->BlockUntilSyncedToCurrentChain();
 
             LOCK(pwallet->cs_wallet);

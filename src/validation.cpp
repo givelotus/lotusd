@@ -4683,8 +4683,15 @@ bool V2BlockScriptCostWithinBudget(const CBlock &block,
     return true;
 }
 
-std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
-                                        const CBlockIndex *tip) {
+/**
+ * What the indexed fee reads from a transaction, and nothing else: its cost,
+ * its token outputs and the coins it removes. Admission and the wallet both
+ * price a transaction through this.
+ */
+template <typename FeeOf>
+static std::optional<Amount> PriceTransaction(const CTransaction &tx,
+                                              const CBlockIndex *tip,
+                                              FeeOf fee_of) {
     if (!lotus::v2::UsesSubsidyIndex(
             lotus::v2::GetDefaultV2MonetaryProfile())) {
         return std::nullopt;
@@ -4697,7 +4704,27 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
-    return V2IndexedRelayFee(*linear, token_outputs, CoinsRemoved(tx), tip);
+    return fee_of(*linear, token_outputs, CoinsRemoved(tx), tip);
+}
+
+std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
+                                        const CBlockIndex *tip) {
+    return PriceTransaction(
+        tx, tip,
+        [](uint64_t cost, size_t tokens, size_t removed,
+           const CBlockIndex *at) {
+            return V2IndexedRelayFee(cost, tokens, removed, at);
+        });
+}
+
+std::optional<Amount> V2IndexedFeeToPay(const CTransaction &tx,
+                                        const CBlockIndex *tip) {
+    return PriceTransaction(
+        tx, tip,
+        [](uint64_t cost, size_t tokens, size_t removed,
+           const CBlockIndex *at) {
+            return V2IndexedFeeToPay(cost, tokens, removed, at);
+        });
 }
 
 /**

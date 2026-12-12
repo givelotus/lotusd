@@ -54,7 +54,6 @@ class FeeFilterTest(BitcoinTestFramework):
     extra_args = [
         [
             "-minrelaytxfee=1",
-            "-mintxfee=1",
         ]
     ] * num_nodes
 

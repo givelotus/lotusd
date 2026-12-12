@@ -97,10 +97,6 @@ MakeWalletDatabase(const std::string &name, const DatabaseOptions &options,
 
 //! -paytxfee default
 constexpr Amount DEFAULT_PAY_TX_FEE = Amount::zero();
-//! -fallbackfee default
-static const Amount DEFAULT_FALLBACK_FEE = Amount::zero();
-//! -mintxfee default
-static const Amount DEFAULT_TRANSACTION_MINFEE_PER_KB = 1000 * SATOSHI;
 /**
  * maximum fee increase allowed to do partial spend avoidance, even for nodes
  * with this feature disabled by default
@@ -120,6 +116,9 @@ static const Amount WALLET_INCREMENTAL_RELAY_FEE(5000 * SATOSHI);
 static const bool DEFAULT_SPEND_ZEROCONF_CHANGE = true;
 static const bool DEFAULT_WALLETBROADCAST = true;
 static const bool DEFAULT_DISABLE_WALLET = false;
+//! -wallettxversion default: the version of the transactions the send RPCs
+//! build. Regtest alone accepts another, 2, the inherited format.
+constexpr int DEFAULT_WALLET_TX_VERSION{7};
 //! -maxtxfee default
 constexpr Amount DEFAULT_TRANSACTION_MAXFEE{10 * COIN}; // 10 XPI
 //! Discourage users to set fees higher than this amount (in satoshis) per kB
@@ -712,13 +711,17 @@ public:
      * Should be called after CreateTransaction. The broadcast flag can be set
      * to false if you want to abort broadcasting the transaction.
      *
+     * When the transaction is to be broadcast it is offered to the mempool
+     * first. If the mempool refuses it, nothing is recorded in the wallet and
+     * the refusal is returned.
+     *
      * @param[in] tx The transaction to be broadcast.
      * @param[in] mapValue key-values to be set on the transaction.
      * @param[in] orderForm BIP 70 / BIP 21 order form details to be set on the
      * transaction.
      * @param[in] broadcast Whether to broadcast this transaction.
      */
-    void CommitTransaction(
+    [[nodiscard]] util::Result<void> CommitTransaction(
         CTransactionRef tx, mapValue_t mapValue,
         std::vector<std::pair<std::string, std::string>> orderForm,
         bool broadcast = true);
@@ -760,18 +763,10 @@ public:
                              const bool apply_label, const int64_t timestamp)
         EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    //! A rate the user chose to pay when it comes to more than the fee the
+    //! node asks (-paytxfee, settxfee). Zero: pay what the node asks.
     CFeeRate m_pay_tx_fee{DEFAULT_PAY_TX_FEE};
     bool m_spend_zero_conf_change{DEFAULT_SPEND_ZEROCONF_CHANGE};
-    //! will be false if -fallbackfee=0
-    bool m_allow_fallback_fee{true};
-    // Override with -mintxfee
-    CFeeRate m_min_fee{DEFAULT_TRANSACTION_MINFEE_PER_KB};
-    /**
-     * If fee estimation does not have enough data to provide estimates, use
-     * this fee instead. Has no effect if not using fee estimation Override with
-     * -fallbackfee
-     */
-    CFeeRate m_fallback_fee{DEFAULT_FALLBACK_FEE};
     //! note: this is absolute fee, not fee rate
     Amount m_max_aps_fee{DEFAULT_MAX_AVOIDPARTIALSPEND_FEE};
     OutputType m_default_address_type{DEFAULT_ADDRESS_TYPE};

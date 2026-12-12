@@ -6,10 +6,12 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <config.h>
+#include <consensus/tx_verify.h>
 #include <core_io.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <logging.h>
+#include <lotus_v2/monetary.h>
 #include <merkleblock.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
@@ -749,7 +751,9 @@ BOOST_AUTO_TEST_CASE(WatchOnlyPubKeys) {
 
 class ListCoinsTestingSetup : public TestChain100Setup {
 public:
-    ListCoinsTestingSetup() {
+    explicit ListCoinsTestingSetup(
+        const std::vector<const char *> &extra_args = {})
+        : TestChain100Setup(ChainType::REGTEST, extra_args) {
         ChainstateManager &chainman = *Assert(m_node.chainman);
         CreateAndProcessBlock({},
                               GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
@@ -791,7 +795,7 @@ public:
         }
         BOOST_CHECK_EQUAL(tx->nLockTime, 0);
 
-        wallet->CommitTransaction(tx, {}, {});
+        BOOST_REQUIRE(wallet->CommitTransaction(tx, {}, {}));
         CMutableTransaction blocktx;
         {
             LOCK(wallet->cs_wallet);
@@ -816,6 +820,84 @@ public:
 
     std::unique_ptr<CWallet> wallet;
 };
+
+// The wallet pays the fee the node's mempool asks of the transaction it built
+// and no other: IndexedRelayFee, the function the shared fee vectors pin
+// (indexed_fee_tests), over the transaction's cost, at the rate the node
+// publishes. The mempool takes the transaction as it stands.
+struct LaunchListCoinsTestingSetup : public ListCoinsTestingSetup {
+    LaunchListCoinsTestingSetup()
+        : ListCoinsTestingSetup({"-regtestlaunchissuance"}) {}
+};
+BOOST_FIXTURE_TEST_CASE(wallet_pays_the_indexed_relay_fee,
+                        LaunchListCoinsTestingSetup) {
+    wallet->SetBroadcastTransactions(true);
+    CCoinControl control;
+    const auto created = CreateTransaction(
+        *wallet,
+        {CRecipient{GetScriptForRawPubKey(coinbaseKey.GetPubKey()), 1 * COIN,
+                    false /* subtract fee */}},
+        /*change_pos=*/-1, control);
+    BOOST_REQUIRE(created);
+    const CTransaction &tx = *created->tx;
+
+    Amount spent = Amount::zero();
+    {
+        LOCK(wallet->cs_wallet);
+        for (const CTxIn &in : tx.vin) {
+            spent += wallet->mapWallet.at(in.prevout.GetTxId())
+                         .tx->vout[in.prevout.GetN()]
+                         .nValue;
+        }
+    }
+    const Amount fee = spent - tx.GetValueOut();
+    BOOST_CHECK_EQUAL(fee, created->fee);
+
+    const auto rate = WITH_LOCK(
+        ::cs_main, return GetV2IndexedFeeRate(m_node.chainman->ActiveTip()));
+    BOOST_REQUIRE(rate);
+    // An inherited-form transaction costs 2 for each byte and one signature
+    // check for each coin it spends.
+    const auto asked = [&](size_t bytes) {
+        return lotus::v2::IndexedRelayFee(
+            2 * bytes + 210 * tx.vin.size(), rate->atoms_per_kcu,
+            rate->floor_atoms_per_kcu, /*token_burn=*/0, CoinsRemoved(tx),
+            rate->dust_limit_atoms);
+    };
+    // The wallet prices the transaction before it signs, with signatures of
+    // the largest size; a real signature may be one byte shorter.
+    const size_t bytes = tx.GetTotalSize();
+    BOOST_CHECK(fee / SATOSHI >= asked(bytes));
+    BOOST_CHECK(fee / SATOSHI <= asked(bytes + tx.vin.size()));
+
+    BOOST_REQUIRE(wallet->CommitTransaction(created->tx, {}, {}));
+    BOOST_CHECK(m_node.mempool->exists(tx.GetId()));
+}
+
+// A transaction the mempool refuses is not committed: the refusal is the
+// result and the wallet records nothing.
+BOOST_FIXTURE_TEST_CASE(wallet_does_not_record_a_refused_transaction,
+                        ListCoinsTestingSetup) {
+    wallet->SetBroadcastTransactions(true);
+    CCoinControl control;
+    const auto created = CreateTransaction(
+        *wallet,
+        {CRecipient{GetScriptForRawPubKey(coinbaseKey.GetPubKey()), 1 * COIN,
+                    false /* subtract fee */}},
+        /*change_pos=*/-1, control);
+    BOOST_REQUIRE(created);
+    // Not final for a long time: no mempool takes it.
+    CMutableTransaction locked(*created->tx);
+    locked.nLockTime = 400'000'000;
+    const CTransactionRef refused = MakeTransactionRef(locked);
+
+    const auto committed = wallet->CommitTransaction(refused, {}, {});
+    BOOST_REQUIRE(!committed);
+    BOOST_CHECK(!util::ErrorString(committed).original.empty());
+    LOCK(wallet->cs_wallet);
+    BOOST_CHECK(!wallet->mapWallet.count(refused->GetId()));
+    BOOST_CHECK(!m_node.mempool->exists(refused->GetId()));
+}
 
 // The wallet creates legacy version 2 transactions paying legacy outputs.
 BOOST_FIXTURE_TEST_CASE(wallet_creates_legacy_v2_transactions,

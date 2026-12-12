@@ -573,7 +573,17 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
             # The inherited tests mine legacy coinbases and spend them with
             # legacy transactions. A V2 test passes -coinbaseversion=7 on the
             # command line, which takes precedence over the config file.
+            # INHERITED-FORMAT-ONLY: every regtest test node mines inherited
+            # (version 2) coinbases unless the test says otherwise. The line is
+            # deleted once the tests spend version 7 coinbases.
             f.write("coinbaseversion=2\n")
+            # The same for the wallet's send RPCs: the inherited tests send
+            # in the inherited format. A test of the wallet as it runs on a
+            # public network passes -wallettxversion=7.
+            # INHERITED-FORMAT-ONLY: every regtest test wallet sends in the
+            # inherited format unless the test says otherwise. The line is
+            # deleted once the wallet tests pay native addresses.
+            f.write("wallettxversion=2\n")
         # Chronik by default is tuned for initial sync, tune it down for regtest
         f.write("chroniktxnumcachebucketsize=100\n")
         # FIXME fix the doc issues and turn this flag on to prevent new doc bugs
@@ -584,7 +594,6 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
             # regtest section of the file.
             assert chain_name_conf_section == "regtest"
             f.write("ecash=1\n")
-        f.write(f"fallbackfee={currency.from_atoms(20000)}\n")
         f.write("server=1\n")
         f.write("keypool=1\n")
         f.write("discover=0\n")

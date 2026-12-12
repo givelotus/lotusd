@@ -257,11 +257,12 @@ namespace {
 
             return txr.tx;
         }
-        void commitTransaction(CTransactionRef tx, WalletValueMap value_map,
-                               WalletOrderForm order_form) override {
+        util::Result<void>
+        commitTransaction(CTransactionRef tx, WalletValueMap value_map,
+                          WalletOrderForm order_form) override {
             LOCK(m_wallet->cs_wallet);
-            m_wallet->CommitTransaction(std::move(tx), std::move(value_map),
-                                        std::move(order_form));
+            return m_wallet->CommitTransaction(
+                std::move(tx), std::move(value_map), std::move(order_form));
         }
         bool transactionCanBeAbandoned(const TxId &txid) override {
             return m_wallet->TransactionCanBeAbandoned(txid);
@@ -466,13 +467,6 @@ namespace {
         handleCanGetAddressesChanged(CanGetAddressesChangedFn fn) override {
             return MakeHandler(
                 m_wallet->NotifyCanGetAddressesChanged.connect(fn));
-        }
-        Amount getRequiredFee(unsigned int tx_bytes) override {
-            return GetRequiredFee(*m_wallet, tx_bytes);
-        }
-        Amount getMinimumFee(unsigned int tx_bytes,
-                             const CCoinControl &coin_control) override {
-            return GetMinimumFee(*m_wallet, tx_bytes, coin_control);
         }
         CWallet *wallet() override { return m_wallet.get(); }
 
