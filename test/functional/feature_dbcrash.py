@@ -191,20 +191,21 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
             assert_equal(nodei_utxo_hash, node3_utxo_hash)
 
     def generate_small_transactions(self, node, count, utxo_list):
-        FEE = 1000  # TODO: replace this with node relay fee based calculation
+        # Three outputs above the dust limit of 10,000 atoms and the fee,
+        # which the wallet reads from the node.
+        SMALLEST_INPUTS = 100000
         num_transactions = 0
         random.shuffle(utxo_list)
         while len(utxo_list) >= 2 and num_transactions < count:
             utxos_to_spend = [utxo_list.pop() for _ in range(2)]
             input_amount = int(sum([utxo["value"] for utxo in utxos_to_spend]) * XEC)
-            if input_amount < FEE:
+            if input_amount < SMALLEST_INPUTS:
                 # Sanity check -- if we chose inputs that are too small, skip
                 continue
 
             tx = self.wallet.create_self_transfer_multi(
                 utxos_to_spend=utxos_to_spend,
                 num_outputs=3,
-                fee_per_output=FEE // 3,
             )
             node.sendrawtransaction(hexstring=tx["hex"], maxfeerate=0)
             num_transactions += 1
@@ -220,9 +221,18 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
         self.crashed_on_restart = 0  # Track count of crashes during recovery
 
         # Start by creating a lot of utxos on node3
-        utxo_list = self.wallet.send_self_transfer_multi(
-            from_node=self.nodes[3], num_outputs=5000
-        )["new_utxos"]
+        # A transaction has at most 256 outputs: one transaction of twenty
+        # outputs, and twenty that each split one of those into 250.
+        utxo_list = []
+        for utxo in self.wallet.send_self_transfer_multi(
+            from_node=self.nodes[3], num_outputs=20
+        )["new_utxos"]:
+            utxo_list.extend(
+                self.wallet.send_self_transfer_multi(
+                    from_node=self.nodes[3], utxos_to_spend=[utxo], num_outputs=250
+                )["new_utxos"]
+            )
+        assert_equal(len(utxo_list), 5000)
         self.generate(self.nodes[3], 1, sync_fun=self.no_op)
         assert_equal(len(self.nodes[3].getrawmempool()), 0)
         self.log.info(f"Prepped {len(utxo_list)} utxo entries")
