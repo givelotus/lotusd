@@ -11,6 +11,9 @@
 #include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
+#include <tinyformat.h>
+#include <util/result.h>
+#include <util/translation.h>
 
 #include <array>
 #include <atomic>
@@ -33,9 +36,35 @@ class UniValue;
 
 namespace node {
 
-/** Off by default: no thread, no journal, no advertised feature, no messages */
+/** On by default. Off means no thread, no journal, no advertised feature and no
+ * messages. */
 static constexpr bool DEFAULT_SNOWSTORM{true};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
+//! -snowstormsamplesize: the outbound Snowstorm peers a node polls each round,
+//! and the count below which Snowstorm is off for a tip. It is this node's own:
+//! no message carries it, so nodes may differ. Odd values only, so that no
+//! round can be a tie. The largest is the last odd size the built-in run table
+//! covers.
+static constexpr int64_t DEFAULT_SNOWSTORM_SAMPLE_SIZE{37};
+static constexpr int64_t MIN_SNOWSTORM_SAMPLE_SIZE{7};
+static constexpr int64_t MAX_SNOWSTORM_SAMPLE_SIZE{63};
+//! A value of -snowstormsamplesize as a sample size, or why it is refused.
+inline util::Result<uint32_t> SnowstormSampleSize(int64_t value) {
+    if (value < MIN_SNOWSTORM_SAMPLE_SIZE || value > MAX_SNOWSTORM_SAMPLE_SIZE) {
+        return util::Error{Untranslated(
+            strprintf("-snowstormsamplesize=%d is out of range: it must be "
+                      "from %d to %d",
+                      value, MIN_SNOWSTORM_SAMPLE_SIZE,
+                      MAX_SNOWSTORM_SAMPLE_SIZE))};
+    }
+    if (value % 2 == 0) {
+        return util::Error{Untranslated(
+            strprintf("-snowstormsamplesize=%d is even: it must be odd, so "
+                      "that no round can be a tie",
+                      value))};
+    }
+    return uint32_t(value);
+}
 //! A Snowstorm node's connection limit, the default for -maxconnections.
 static constexpr int SNOWSTORM_MAX_CONNECTIONS{500};
 //! The automatic outbound connections a Snowstorm node aims for: full relay,
