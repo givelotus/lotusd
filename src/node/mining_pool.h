@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -116,6 +117,16 @@ struct ShareSubmissionResult {
     bool subscription_unlocked{false};
 
     UniValue ToUniValue() const;
+};
+
+/**
+ * A job could not be built for the chain as it is this instant: there is no
+ * valid template yet, or a block arrived after the template was taken.
+ * Nothing is wrong with the request; the caller should ask again.
+ */
+class MiningJobRetry : public std::runtime_error {
+public:
+    MiningJobRetry() : std::runtime_error("Mining template snapshot unavailable") {}
 };
 
 /**
