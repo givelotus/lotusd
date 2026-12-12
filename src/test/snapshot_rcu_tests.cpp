@@ -1045,6 +1045,25 @@ BOOST_AUTO_TEST_CASE(lazy_native_snapshot_pins_old_generation_after_live_pool_cl
     BOOST_CHECK_EQUAL(old->mempool_entries.size(), 65U);
 }
 
+// The publisher keeps the latest snapshot and nothing older, and a snapshot
+// holds nothing per block, so what the publisher holds does not grow with the
+// chain. It once kept 1,024 snapshots, each with its own copy of every header.
+BOOST_AUTO_TEST_CASE(publisher_holds_one_snapshot_however_long_the_chain) {
+    auto &publisher = node::GetGlobalSnapshotPublisher();
+    for (int block = 0; block < 3000; ++block) {
+        std::weak_ptr<const node::ChainAndMempoolSnapshot> before =
+            publisher.Load();
+        SetMockTime(GetTime() + 1);
+        const CBlock mined = MineNativeBlock();
+        const auto latest = publisher.Load();
+        BOOST_REQUIRE(latest->best_block_hash == mined.GetHash());
+        // Nothing but a reader keeps an earlier snapshot alive.
+        BOOST_REQUIRE(before.expired());
+        // The publisher's reference and this one.
+        BOOST_REQUIRE_EQUAL(latest.use_count(), 2);
+    }
+}
+
 // A reader that holds a snapshot keeps reading the chain it was published
 // for, whatever the node does to its tip afterwards.
 BOOST_AUTO_TEST_CASE(held_snapshot_reads_its_own_chain_across_a_reorg) {
