@@ -66,6 +66,7 @@ std::vector<uint8_t> EncodeState(const StoredBlockState &state) {
         lotus::v2::EncodeHeaderHistoryFrontier(state.history_frontier);
     PutLE32(out, uint32_t(frontier.size()));
     out.insert(out.end(), frontier.begin(), frontier.end());
+    PutLE32(out, state.bits);
     const auto checksum = Checksum(out);
     out.insert(out.end(), checksum.begin(), checksum.end());
     return out;
@@ -120,8 +121,13 @@ StoredBlockState DecodeState(const BlockHash &block, uint64_t height,
         throw corrupt();
     }
     if (!lotus::v2::DecodeHeaderHistoryFrontier(take_sized(),
-                                                state.history_frontier) ||
-        pos != body.size()) {
+                                                state.history_frontier)) {
+        throw corrupt();
+    }
+    const std::span<const uint8_t> bits = take(4);
+    state.bits = uint32_t(bits[0]) | uint32_t(bits[1]) << 8 |
+                 uint32_t(bits[2]) << 16 | uint32_t(bits[3]) << 24;
+    if (pos != body.size()) {
         throw corrupt();
     }
     return state;

@@ -149,6 +149,8 @@ struct MiningTemplateSnapshot {
     int64_t parent_mtp{0};
     Amount total_fees{Amount::zero()};
     Amount block_reward{Amount::zero()};
+    // The bytes the non-coinbase transactions take in the block, each with
+    // its frame length.
     uint64_t non_cb_serialized_size{0};
     //! The block size limit of the block this template builds.
     uint64_t block_size_limit{0};
@@ -212,6 +214,8 @@ struct ChainAndMempoolSnapshot {
     uint32_t nBits{0};
     uint32_t next_nBits{0};
     Amount next_subsidy{Amount::zero()};
+    //! Dust limit of the block built on the tip (V2DustLimitAfter).
+    uint64_t next_dust_limit{0};
     std::optional<Consensus::Params> consensus_params;
     // Rules captured with the published tip, never inferred from mutable state.
     std::optional<uint32_t> next_script_flags;

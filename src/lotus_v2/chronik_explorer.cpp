@@ -39,7 +39,9 @@ bool MakeChronikExplorerFacts(const Transaction &tx, const TxProfile &profile,
         fact.prev_txid = input.prev_txid;
         fact.prev_index = input.prev_index;
         fact.sequence = input.sequence;
-        fact.flags = input.flags;
+        // The index's selectors keep 4 and 5 for legacy inputs, so an
+        // expired spend (kind 4 on the wire) is selector 6.
+        fact.flags = input.flags == 4 ? CHRONIK_EXPIRED_SPEND : input.flags;
         fact.path_index = input.path_index;
         fact.has_coinbase_data = input.has_coinbase_data;
         if (!advance(41)) goto bounds;

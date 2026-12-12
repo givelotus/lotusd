@@ -33,6 +33,7 @@ gen_json_header(JSON_HEADERS
 	data/block_size_vectors.json
 	data/blockfilters.json
 	data/fee_vectors.json
+	data/header_history_vectors.json
 	data/key_io_valid.json
 	data/key_io_invalid.json
 	data/lotus_v2_address.json
@@ -85,7 +86,6 @@ if(BUILD_WALLET)
 		../wallet/test/wallet_tests.cpp
 		../wallet/test/walletdb_tests.cpp
 		../wallet/test/wallet_crypto_tests.cpp
-		../wallet/test/v2_wallet_tests.cpp
 	)
 endif()
 
@@ -186,7 +186,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		blockindex_tests.cpp
 		blockmanager_tests.cpp
 		v2_candidate_state_tests.cpp
-		v2_chain_work_tests.cpp
 		v2_coin_rent_tests.cpp
 		v2_fee_definition_tests.cpp
 		v2_state_transition_tests.cpp
@@ -280,6 +279,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		rest_tests.cpp
 		walletpwa_tests.cpp
 		rcu_tests.cpp
+		relative_lock_tests.cpp
 		result_tests.cpp
 		reverselock_tests.cpp
 		rpc_tests.cpp

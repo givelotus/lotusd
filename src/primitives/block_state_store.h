@@ -28,6 +28,9 @@ struct StoredBlockState {
     lotus::v2::HeaderHistoryFrontier history_frontier;
     BlockHash parent_hash;
     uint64_t height{0};
+    //! The block's own difficulty bits: its child appends the block to the
+    //! history tree, and the leaf carries the work of these bits.
+    uint32_t bits{0};
 };
 
 // What a flush wrote (primitives/block.h).

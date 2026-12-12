@@ -125,7 +125,7 @@ Int Isqrt(const Int &n) {
 
 // Regtest and the unit tests: tail formula version 1 with toy anchors.
 constexpr MonetaryProfile kDevelopmentMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
+    2, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
 
 constexpr Hash WorkAnchor(uint64_t work) {
     Hash bytes{};
@@ -142,12 +142,11 @@ constexpr Hash WorkAnchor(uint64_t work) {
 constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
     MonetaryProfile profile{};
     profile.boot_shift = 22;
-    profile.tx_knee_shift = 18;
     profile.ema_shift = 10;
     profile.ema_min = LAUNCH_INITIAL_EMA_COST;
     profile.linear_shift = 32;
     profile.quad_shift = 32;
-    profile.dust_limit = 546;
+    profile.dust_limit = ATOMS_PER_XPI / 100; // 0.01 XPI
     profile.min_fee_per_kb = 1000;
     profile.genesis_tail = 2'400'000ULL * ATOMS_PER_XPI;
     profile.genesis_work = WorkAnchor(genesis_work);
@@ -161,9 +160,10 @@ constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
 // Mainnet: the genesis target 0x1a280830.
 constexpr MonetaryProfile kMainnetMonetaryProfile =
     LaunchMonetaryProfile(1'800'000'641'450'944ULL);
-// Testnet: the same rules at its own genesis target, 0x1d00ffff.
+// Testnet: the same rules at its own genesis target, 0x1d050000,
+// which three processor cores meet about every two minutes.
 constexpr MonetaryProfile kTestnetMonetaryProfile =
-    LaunchMonetaryProfile(4'295'032'833ULL);
+    LaunchMonetaryProfile(858'993'459ULL);
 
 // Tests only: the same rules at regtest's genesis target, 0x207fffff.
 constexpr MonetaryProfile kRegtestLaunchMonetaryProfile =
@@ -237,7 +237,9 @@ uint64_t IndexedFeeRatePerKcu(const MonetaryProfile &profile,
 
 uint64_t IndexedDustLimit(const MonetaryProfile &profile,
                           const MonetaryState &parent) {
-    if (!UsesSubsidyIndex(profile)) {
+    // A profile with no index, or with no moving reference to measure the
+    // index against, has the one constant.
+    if (!UsesSubsidyIndex(profile) || profile.ref_shift == 0) {
         return profile.dust_limit;
     }
     return std::max<uint64_t>(
@@ -264,16 +266,23 @@ RentRate IndexedRentPerBlock(const MonetaryState &parent) {
                                parent);
 }
 
-MonetaryInteger IndexedRelayFee(const MonetaryProfile &profile,
-                                uint64_t transaction_cost,
-                                uint64_t rate_per_kcu,
-                                uint64_t token_outputs,
-                                uint64_t coins_spent, uint64_t dust_limit) {
+MonetaryInteger IndexedFloorFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu) {
     Require(rate_per_kcu != 0, "zero indexed fee rate");
-    const Int token_burn = Int(2) * profile.dust_limit * token_outputs;
+    return CeilDiv(Int(transaction_cost) * rate_per_kcu,
+                   Int(1000) * RELAY_FLOOR_DIVISOR);
+}
+
+MonetaryInteger IndexedRelayFee(uint64_t transaction_cost,
+                                uint64_t rate_per_kcu,
+                                const MonetaryInteger &token_burn,
+                                uint64_t coins_removed, uint64_t dust_limit) {
+    const Int floor = IndexedFloorFee(transaction_cost, rate_per_kcu);
     const Int cost_fee = CeilDiv(Int(transaction_cost) * rate_per_kcu, 1000);
-    const Int discount = Int(dust_limit) * coins_spent;
-    return token_burn + (cost_fee > discount ? cost_fee - discount : Int(0));
+    const Int discount = Int(dust_limit) * coins_removed;
+    return token_burn +
+           (cost_fee > discount ? std::max(floor, Int(cost_fee - discount))
+                                : floor);
 }
 
 const MonetaryProfile &MonetaryProfileFor(MonetaryNetwork network) noexcept {
@@ -397,7 +406,6 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
     state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
     state.tail_subsidy = profile.genesis_tail;
     state.prev_work = profile.genesis_work;
-    state.chain_work = profile.genesis_work;
     state.ema_block_cost = ema_block_cost;
     if (profile.ref_shift != 0) {
         state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
@@ -430,15 +438,6 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
     return initial;
 }
 
-uint64_t TransactionEffectiveCost(uint64_t linear_cost,
-                                  const MonetaryProfile &profile) {
-    ValidateProfile(profile);
-    Int square = Int(linear_cost) * linear_cost;
-    Range(square, U128, "transaction square width");
-    return AsU64(Int(linear_cost) + (square >> profile.tx_knee_shift),
-                 "transaction effective cost width");
-}
-
 MonetaryInteger BlockEffectiveCost(
     const MonetaryInteger &envelope_cost,
     const std::vector<uint64_t> &transaction_linear_costs,
@@ -447,7 +446,7 @@ MonetaryInteger BlockEffectiveCost(
     Range(envelope_cost, U128, "envelope cost width");
     Int result = envelope_cost;
     for (uint64_t linear : transaction_linear_costs) {
-        result += TransactionEffectiveCost(linear, profile);
+        result += linear;
         Range(result, U128, "block cost width");
     }
     return result;
@@ -459,52 +458,6 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
     Range(block_cost, U128, "block cost width");
     return ((block_cost * std::max(ema, profile.ema_min)) >> profile.linear_shift) +
            ((block_cost * block_cost) >> profile.quad_shift);
-}
-
-MonetaryOrdinaryTx AccountValidatedOrdinary(
-    const Transaction &tx, const OrdinaryCandidateEffects &effects,
-    const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes) {
-    ValidateProfile(profile);
-    uint64_t wire_size = 0;
-    if (precomputed_wire_bytes != nullptr) {
-        wire_size = *precomputed_wire_bytes;
-    } else {
-        std::vector<uint8_t> wire;
-        std::string error;
-        Require(EncodeTransaction(tx, tx_profile, wire, error),
-                "ordinary framing");
-        wire_size = static_cast<uint64_t>(wire.size());
-    }
-    Require(!tx.inputs.empty() && tx.inputs.front().flags != 2,
-            "coinbase is not ordinary");
-    uint32_t tokens = 0;
-    Int explicit_burn = 0;
-    Int total_outputs = 0;
-    for (const Output &output : tx.outputs) {
-        tokens += output.HasToken() ? 1 : 0;
-        if (!output.HasToken()) {
-            total_outputs += output.value;
-            if (output.IsBurn()) explicit_burn += output.value;
-        }
-    }
-    Range(total_outputs, U128, "native output sum width");
-    Range(explicit_burn, U128, "explicit native burn width");
-    Require(tokens <= 65535, "token output count");
-    Int fee = effects.native_fee;
-    Range(fee, U128, "native fee width");
-    Int native_inputs = fee + total_outputs;
-    Range(native_inputs, U128, "native input sum width");
-    Int token_burn = TokenOutputBurn(profile, tokens);
-    Range(token_burn, U128, "token burn width");
-    Require(Int(effects.token_output_burn_floor) == token_burn,
-            "ordinary token floor mismatch");
-    // On an indexed profile the byte fee is relay policy, not a block rule.
-    const uint64_t byte_floor =
-        UsesSubsidyIndex(profile) ? 0 : ByteFee(wire_size, profile);
-    Require(fee >= byte_floor && fee >= token_burn, "ordinary fee floor");
-    return {native_inputs, total_outputs, wire_size,
-            static_cast<uint16_t>(tokens), explicit_burn};
 }
 
 namespace {
@@ -535,10 +488,7 @@ MonetaryState StateStep(const MonetaryProfile &profile,
     // history_root stays zero: only the caller holds the block's history
     // frontier and must set it. Copying the parent's root would hide a
     // forgotten update.
-    const Int chain_work = WorkInteger(parent.chain_work) + work;
-    Range(chain_work, U256, "chain work width");
-    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc,
-            WorkBytes(chain_work)};
+    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc};
 }
 } // namespace
 
@@ -598,6 +548,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
              parent.tail_subsidy <= profile.tail_max), "parent tail bounds");
     const uint64_t paid_tail = StateTail(profile, parent);
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
+    // The dust limit of this block, the unit of its token burns.
+    const uint64_t dust_limit = IndexedDustLimit(profile, parent);
     std::vector<Int> fees, token_burns, explicit_burns;
     fees.reserve(transactions.size());
     token_burns.reserve(transactions.size());
@@ -611,7 +563,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Require(tx.explicit_native_burn <= tx.native_outputs,
                 "ordinary explicit burn exceeds outputs");
         Int tx_fee = tx.native_inputs - tx.native_outputs;
-        Int token_burn = TokenOutputBurn(profile, tx.token_outputs);
+        Int token_burn = TokenOutputBurn(dust_limit, tx.token_outputs);
         Range(token_burn, U128, "token burn width");
         // On an indexed profile a transaction in a block owes only its
         // token burn: the byte fee is what a node asks before it relays.

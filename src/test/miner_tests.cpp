@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <avalanche/treasury.h>
 #include <node/miner.h>
 
 #include <addresstype.h>
@@ -104,8 +105,8 @@ struct MinerTestingSetup : public AvalancheTestingSetup {
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
             tip->nHeight, frontier));
-        ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins,
-                                           monetary, frontier);
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+            tip->GetBlockHash(), coins, monetary, frontier, tip->nBits));
     }
 
     void AddUnchecked(CTxMemPoolEntryRef entry)
@@ -262,7 +263,11 @@ void MinerTestingSetup::TestBasicMining(
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
     BOOST_CHECK(pblocktemplate);
 
-    const Amount BLOCKSUBSIDY = 50 * COIN;
+    // What the fixture's coinbases claim: the subsidy less the required
+    // underclaim. The declared fees below must match the real ones, since a
+    // coin's expiry follows its transaction's fee.
+    const Amount BLOCKSUBSIDY = txFirst[0]->vout[0].nValue;
+    BOOST_REQUIRE(txFirst[1]->vout[0].nValue == BLOCKSUBSIDY);
     const Amount LOWFEE = CENT;
     const Amount HIGHFEE = COIN;
     const Amount HIGHERFEE = 4 * COIN;
@@ -346,31 +351,31 @@ void MinerTestingSetup::TestBasicMining(
     // Subsidy changing.
     int nHeight = m_node.chainman->ActiveHeight();
     // These made-up blocks have no recorded V2 state, and a block can't be built
-    // on a parent with no history frontier. Install what a real parent would have.
+    // on a parent with no history frontier. Install one of the right size.
+    // The made-up blocks have no time, so their median-time-past falls to
+    // zero; a tree's times never decrease, so every leaf of this made-up
+    // frontier, the real blocks' included, has time zero and no work.
     lotus::v2::HeaderHistoryFrontier fake_frontier{};
-    BOOST_REQUIRE(m_node.chainman->ActiveChainstate()
-                      .m_header_history_tree.GetFrontierAt(nHeight, fake_frontier));
-    {
-        const BlockHash real_tip = m_node.chainman->ActiveTip()->GetBlockHash();
-        lotus::v2::Hash256 real_tip_v2{};
-        std::memcpy(real_tip_v2.data(), real_tip.begin(), 32);
+    const auto extend_fake_frontier = [&](const BlockHash &hash) {
+        lotus::v2::Hash256 hash_v2{};
+        std::memcpy(hash_v2.data(), hash.begin(), 32);
         fake_frontier = lotus::v2::AppendHeaderToFrontier(
-            GetActiveV2ChainId(), fake_frontier, real_tip_v2);
+                            GetActiveV2ChainId(), fake_frontier, hash_v2,
+                            lotus::v2::HistoryWork{}, 0)
+                            .value();
+    };
+    for (int h = 0; h <= nHeight; ++h) {
+        extend_fake_frontier(
+            m_node.chainman->ActiveChain()[h]->GetBlockHash());
     }
     std::shared_ptr<const lotus::v2::SmtNode> fake_parent_utxo;
     lotus::v2::MonetaryState fake_monetary;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(m_node.chainman->ActiveTip()->GetBlockHash(),
                                           fake_parent_utxo, fake_monetary));
     const auto install_fake_tip_state = [&] {
-        ImportV2BlockStateCoinsAndMonetary(
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
             m_node.chainman->ActiveTip()->GetBlockHash(), {}, fake_monetary,
-            fake_frontier);
-    };
-    const auto extend_fake_frontier = [&](const BlockHash &hash) {
-        lotus::v2::Hash256 hash_v2{};
-        std::memcpy(hash_v2.data(), hash.begin(), 32);
-        fake_frontier = lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(),
-                                                          fake_frontier, hash_v2);
+            fake_frontier, m_node.chainman->GetParams().GenesisBlock().nBits));
     };
     // Create an actual 209999-long block chain (without valid blocks).
     while (m_node.chainman->ActiveHeight() < 209999) {
@@ -1225,11 +1230,15 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
     // header must commit that state, just like every RecordV2BlockState caller.
     const BlockHash synthetic_parent =
         tip->pprev ? tip->pprev->GetBlockHash() : BlockHash{};
+    // The parent's median-time-past is part of the history the block commits.
+    const uint64_t synthetic_parent_mtp =
+        tip->pprev ? uint64_t(tip->pprev->GetMedianTimePast()) : 0;
     syntheticTipBlock.hashStateRoot = ComputeV2BlockStateRoot(
-        syntheticTipBlock, synthetic_parent, uint64_t(tip->nHeight), 0, false);
+        syntheticTipBlock, synthetic_parent, uint64_t(tip->nHeight),
+        synthetic_parent_mtp, false);
     BOOST_REQUIRE(!syntheticTipBlock.hashStateRoot.IsNull());
     RecordV2BlockState(syntheticTipBlock, tip->GetBlockHash(), synthetic_parent,
-                       uint64_t(tip->nHeight), 0);
+                       uint64_t(tip->nHeight), synthetic_parent_mtp);
 
     const uint64_t nextHeight = uint64_t(tip->nHeight + 1);
     const uint64_t nextMtp = uint64_t(tip->GetMedianTimePast());
@@ -1320,9 +1329,10 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
         overlay_roots_ms > 0.0 ? (full_roots_ms / overlay_roots_ms) : 0.0));
 }
 
-// Lotus V2 pays no miner fund: on mainnet, with no Avalanche payees, the
-// template's coinbase pays the miner alone.
-BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
+// On mainnet, with no Avalanche winners, the template's coinbase pays the
+// miner and a quarter of its claim to the network's default treasury payee.
+BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_miner_and_default_treasury,
+                        TestingSetup) {
     BOOST_REQUIRE(Params().GetChainType() == ChainType::MAIN);
     const CScript minerScript = CScript() << OP_TRUE;
     Chainstate &chainstate = m_node.chainman->ActiveChainstate();
@@ -1331,8 +1341,12 @@ BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
             .CreateNewBlock(V0LeafOutput(Amount::zero(), minerScript));
     BOOST_REQUIRE(tmpl);
     const CTransaction &coinbase = *tmpl->block.vtx[0];
-    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 2U);
     BOOST_CHECK(CoinbaseOutputPaysScript(coinbase.vout[0], minerScript));
+    BOOST_CHECK(CoinbaseOutputPaysScript(
+        coinbase.vout[1], Params().GetConsensus().defaultPoolFeeScript));
+    BOOST_CHECK(coinbase.vout[1].nValue ==
+                GetTreasuryRewardsAmount(coinbase.GetValueOut()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -98,6 +98,36 @@ bool CheckNativeOutputMinimum(const CTransaction &tx, uint64_t dust_limit,
     return true;
 }
 
+Amount TokenOutputBurn(const CTransaction &tx, uint64_t dust_limit) {
+    uint64_t token_outputs = 0;
+    for (const CTxOut &out : tx.vout) {
+        token_outputs += (out.nFlags & 0x01) != 0;
+    }
+    const lotus::v2::MonetaryInteger burn =
+        lotus::v2::TokenOutputBurn(dust_limit, token_outputs);
+    if (burn > MAX_MONEY / SATOSHI) {
+        return MAX_MONEY;
+    }
+    return burn.convert_to<int64_t>() * SATOSHI;
+}
+
+size_t CoinsRemoved(const CTransaction &tx) {
+    size_t spent = 0;
+    if (tx.nVersion != 7) {
+        spent = tx.IsCoinBase() ? 0 : tx.vin.size();
+    } else {
+        for (const CTxIn &in : tx.vin) {
+            spent += in.nFlags == 1 || in.nFlags == 4;
+        }
+    }
+    size_t created = 0;
+    for (const CTxOut &out : tx.vout) {
+        created += !out.scriptPubKey.IsUnspendable() &&
+                   !out.ToV2Output().IsBurn();
+    }
+    return spent > created ? spent - created : 0;
+}
+
 bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state) {
@@ -141,6 +171,16 @@ bool ContextualCheckTransactionForCurrentBlock(
                                       nMedianTimePast);
 }
 
+bool InputHasNoRelativeLock(const CTransaction &tx, const CTxIn &txin) {
+    if (txin.nFlags == 3) {
+        return true;
+    }
+    if (tx.nVersion == 7) {
+        return txin.nSequence == CTxIn::SEQUENCE_FINAL;
+    }
+    return txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG;
+}
+
 /**
  * Calculates the block height and previous block's median time past at
  * which the transaction will be considered final in the context of BIP 68.
@@ -161,7 +201,12 @@ std::pair<int, int64_t> CalculateSequenceLocks(const CTransaction &tx,
     int nMinHeight = -1;
     int64_t nMinTime = -1;
 
-    bool fEnforceBIP68 = tx.nVersion >= 2 && flags & LOCKTIME_VERIFY_SEQUENCE;
+    // A version 7 transaction's relative locks always apply. Only the
+    // legacy versions have a version from which sequence numbers are locks
+    // and a deployment that turns the rule on.
+    const bool fEnforceBIP68 =
+        tx.nVersion == 7 ||
+        (tx.nVersion >= 2 && flags & LOCKTIME_VERIFY_SEQUENCE);
 
     // Do not enforce sequence numbers as a relative lock time
     // unless we have been instructed to
@@ -171,15 +216,7 @@ std::pair<int, int64_t> CalculateSequenceLocks(const CTransaction &tx,
 
     for (size_t txinIndex = 0; txinIndex < tx.vin.size(); txinIndex++) {
         const CTxIn &txin = tx.vin[txinIndex];
-        if (txin.nFlags == 3) {
-            prevHeights[txinIndex] = 0;
-            continue;
-        }
-
-        // Sequence numbers with the most significant bit set are not
-        // treated as relative lock-times, nor are they given any
-        // consensus-enforced meaning at this point.
-        if (txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) {
+        if (InputHasNoRelativeLock(tx, txin)) {
             // The height of this input is not relevant for sequence locks
             prevHeights[txinIndex] = 0;
             continue;

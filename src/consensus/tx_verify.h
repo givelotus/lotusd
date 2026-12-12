@@ -22,6 +22,7 @@ class CBlockIndex;
 class CCoinsViewCache;
 class Coin;
 class CTransaction;
+class CTxIn;
 class TxValidationState;
 class uint256;
 
@@ -75,6 +76,22 @@ bool FinishTxConservation(const CTransaction &tx,
 } // namespace Consensus
 
 /**
+ * Consensus: what a transaction burns for the token outputs it creates in a
+ * block of this dust limit (lotus::v2::TokenOutputBurn). Its fee is at least
+ * this.
+ */
+Amount TokenOutputBurn(const CTransaction &tx, uint64_t dust_limit);
+
+/**
+ * How many more coins a transaction takes out of the coin set than it puts
+ * in, zero if it puts in as many or more. It takes out one for each input
+ * that spends a coin (a coinbase input and a mint input spend none) and puts
+ * in one for each output the state transition stores: every output but a
+ * burn output and an output with an unspendable script.
+ */
+size_t CoinsRemoved(const CTransaction &tx);
+
+/**
  * Context dependent validity checks for non coinbase transactions. This
  * doesn't check the validity of the transaction against the UTXO set, but
  * simply characteristic that are suceptible to change over time such as feature
@@ -107,6 +124,16 @@ bool ContextualCheckTransactionForCurrentBlock(
     const CBlockIndex &active_chain_tip, const Consensus::Params &params,
     const CTransaction &tx, TxValidationState &state)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+/**
+ * Whether this input of tx sets no relative lock.
+ *
+ * In a version 7 transaction only the sequence number 0xffffffff means no
+ * lock. A mint input spends no coin, so it has no lock either. The legacy
+ * versions, which only regtest accepts, keep the inherited rule that any
+ * sequence number with bit 31 set means no lock.
+ */
+bool InputHasNoRelativeLock(const CTransaction &tx, const CTxIn &txin);
 
 /**
  * Calculates the block height and previous block's median time past at which

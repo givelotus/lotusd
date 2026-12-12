@@ -8,6 +8,8 @@
 #include <avalanche/test/util.h>
 #include <avalanche/validation.h>
 #include <coins.h>
+#include <lotus_v2/address.h>
+#include <lotus_v2/output.h>
 #include <script/solver.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
@@ -80,7 +82,7 @@ struct TestVector {
     std::string name;
     std::string hex;
     ProofId proofid;
-    uint32_t score;
+    uint64_t score;
     ProofValidationResult result;
 };
 
@@ -633,7 +635,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "a69bd03dd3897d4cfde46c2ee2cf17895880770c8b49089a26b6b5ff1e",
          ProofId::fromHex("96bd9fee759d81f9bc30e26015d979df3f6046c7a8764582d1a2"
                           "c5c3d61c2f44"),
-         2 * 444638638, ProofValidationResult::NONE},
+         889277276, ProofValidationResult::NONE},
     };
 
     for (const auto &c : testCases) {
@@ -665,12 +667,54 @@ BOOST_AUTO_TEST_CASE(verify) {
     CCoinsViewCache &coins = chainman.ActiveChainstate().CoinsTip();
 
     COutPoint pkh_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
-    CTxOut pkh_output(value, GetScriptForRawPubKey(pubkey));
+    const CTxOut pkh_output = NativeStakeOutput(value, pubkey);
     coins.AddCoin(pkh_outpoint, Coin(pkh_output, height, false), false);
 
     COutPoint nonstd_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
     CTxOut nonstd_output(value, CScript() << OP_TRUE);
     coins.AddCoin(nonstd_outpoint, Coin(nonstd_output, height, false), false);
+
+    // A legacy output paying the stake key cannot be staked.
+    COutPoint legacy_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
+    CTxOut legacy_output(value, GetScriptForDestination(PKHash(pubkey)));
+    coins.AddCoin(legacy_outpoint, Coin(legacy_output, height, false), false);
+
+    // Neither can a native output that carries a token or a second branch.
+    COutPoint token_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
+    CTxOut token_output = pkh_output;
+    token_output.nFlags = lotus::v2::OUTPUT_FLAG_HAS_TOKEN;
+    token_output.tokenId = m_rng.rand256();
+    coins.AddCoin(token_outpoint, Coin(token_output, height, false), false);
+
+    COutPoint branches_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
+    CTxOut branches_output = pkh_output;
+    branches_output.vBranches.push_back(branches_output.vBranches[0]);
+    branches_output.vPaths = {{0}, {1}};
+    coins.AddCoin(branches_outpoint, Coin(branches_output, height, false),
+                  false);
+
+    // Each other field of a plain keyhash lock, changed on its own.
+    const auto addVariant = [&](auto change) {
+        COutPoint outpoint(TxId(m_rng.rand256()), m_rng.rand32());
+        CTxOut output = pkh_output;
+        change(output);
+        coins.AddCoin(outpoint, Coin(output, height, false), false);
+        return outpoint;
+    };
+    const COutPoint token_id_outpoint =
+        addVariant([&](CTxOut &out) { out.tokenId = m_rng.rand256(); });
+    const COutPoint state_root_outpoint =
+        addVariant([&](CTxOut &out) { out.stateRoot = m_rng.rand256(); });
+    const COutPoint paths_outpoint =
+        addVariant([](CTxOut &out) { out.vPaths = {{0}, {0}}; });
+
+    // A coin locked to the keyhash of an uncompressed key's x-coordinate.
+    const CKey uncompressed_key = CKey::MakeUncompressedKey();
+    const COutPoint uncompressed_outpoint = addVariant([&](CTxOut &out) {
+        const CPubKey pub = uncompressed_key.GetPubKey();
+        out.vBranches = {lotus::v2::KeyHashRoot(lotus::v2::NativeKeyHash(
+            std::span<const uint8_t, 32>(pub.data() + 1, 32)))};
+    });
 
     COutPoint p2sh_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
     CTxOut p2sh_output(value,
@@ -745,13 +789,27 @@ BOOST_AUTO_TEST_CASE(verify) {
              COutPoint(TxId(m_rng.rand256()), pkh_outpoint.GetN()), value,
              height, false, key);
 
-    // Non standard script
-    runCheck(ProofValidationResult::NON_STANDARD_DESTINATION, nonstd_outpoint,
+    // Legacy outputs cannot be staked, whatever their script
+    runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED, nonstd_outpoint,
              value, height, false, key);
-
-    // Non PKHhash destination
     runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED, p2sh_outpoint,
              value, height, false, key);
+    runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED, legacy_outpoint,
+             value, height, false, key);
+
+    // Nor can native outputs other than a plain keyhash leaf
+    runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED, token_outpoint,
+             value, height, false, key);
+    runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED,
+             branches_outpoint, value, height, false, key);
+    for (const COutPoint &o :
+         {token_id_outpoint, state_root_outpoint, paths_outpoint}) {
+        runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED, o, value,
+                 height, false, key);
+    }
+    // The keyhash lock names a compressed key only.
+    runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED,
+             uncompressed_outpoint, value, height, false, uncompressed_key);
 
     // Mismatching key
     {
@@ -816,7 +874,7 @@ BOOST_AUTO_TEST_CASE(verify) {
     // Wrong stake ordering
     {
         COutPoint other_pkh_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
-        CTxOut other_pkh_output(value, GetScriptForRawPubKey(pubkey));
+        const CTxOut other_pkh_output = NativeStakeOutput(value, pubkey);
         coins.AddCoin(other_pkh_outpoint, Coin(other_pkh_output, height, false),
                       false);
 
@@ -841,7 +899,7 @@ BOOST_AUTO_TEST_CASE(verify) {
             gArgs.ForceSetArg("-avaproofstakeutxoconfirmations", "11");
             for (auto h = chaintipHeight; h > chaintipHeight - 10; h--) {
                 COutPoint outpoint(TxId(m_rng.rand256()), m_rng.rand32());
-                CTxOut output(value, GetScriptForRawPubKey(pubkey));
+                const CTxOut output = NativeStakeOutput(value, pubkey);
                 runCheck(ProofValidationResult::MISSING_UTXO, outpoint, value,
                          h, false, key);
 
@@ -871,7 +929,7 @@ BOOST_AUTO_TEST_CASE(verify) {
         for (const auto &[stakeConfs, configuredStakeConfs, expectedResult] :
              testCases) {
             COutPoint outpoint(TxId(m_rng.rand256()), m_rng.rand32());
-            CTxOut output(value, GetScriptForRawPubKey(pubkey));
+            const CTxOut output = NativeStakeOutput(value, pubkey);
             coins.AddCoin(outpoint, Coin(output, stakeConfs, false), false);
 
             gArgs.ForceSetArg("-avaproofstakeutxoconfirmations",
@@ -933,14 +991,11 @@ BOOST_AUTO_TEST_CASE(amount_to_score) {
     BOOST_CHECK_EQUAL(Proof::amountToScore(-SATOSHI), 0);
     BOOST_CHECK_EQUAL(Proof::amountToScore(PROOF_DUST_THRESHOLD),
                       MIN_VALID_PROOF_SCORE);
-    // One point per hundredth of a COIN, saturating at the score's 32 bits.
-    BOOST_CHECK_EQUAL(Proof::amountToScore(1000 * COIN), 100000);
-    BOOST_CHECK_EQUAL(Proof::amountToScore(42949672 * COIN + 95 * (COIN / 100)),
-                      std::numeric_limits<uint32_t>::max());
-    BOOST_CHECK_EQUAL(Proof::amountToScore(42949672 * COIN + 94 * (COIN / 100)),
-                      std::numeric_limits<uint32_t>::max() - 1);
-    BOOST_CHECK_EQUAL(Proof::amountToScore(MAX_MONEY),
-                      std::numeric_limits<uint32_t>::max());
+    // One point per whole XPI.
+    BOOST_CHECK_EQUAL(Proof::amountToScore(1000 * COIN), 1000);
+    BOOST_CHECK_EQUAL(Proof::amountToScore(1000 * COIN - SATOSHI), 999);
+    // The largest amount is 2^62 atoms.
+    BOOST_CHECK_EQUAL(Proof::amountToScore(MAX_MONEY), 4'611'686'018'427U);
     BOOST_CHECK_EQUAL(Proof::amountToScore(MAX_MONEY + SATOSHI),
                       Proof::amountToScore(MAX_MONEY));
 }

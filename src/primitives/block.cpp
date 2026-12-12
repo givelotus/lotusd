@@ -79,6 +79,9 @@ struct V2BlockStateSnapshot {
     // was derived from, and whose next flush lets go of it. A state that
     // belongs to no store holds its whole tree in memory.
     TreeStore *store{nullptr};
+    // The block's own difficulty bits. Its child appends this block to the
+    // history tree, and the leaf carries the work of these bits.
+    uint32_t bits{0};
 };
 
 struct CandidateV2StateCacheEntry {
@@ -199,6 +202,7 @@ V2BlockStateSnapshot SnapshotOfStoredState(const StoredBlockState &stored,
     snap.utxo_root = stored.utxo_root;
     snap.mon_state = stored.mon_state;
     snap.history_frontier = stored.history_frontier;
+    snap.bits = stored.bits;
     snap.parent_hash = stored.parent_hash;
     snap.circulating_supply = lotus::v2::SmtTotal(snap.utxo_root);
     snap.store = store;
@@ -273,7 +277,7 @@ void HoldBlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash &b
     if (!g_v2_tree_stores.empty()) {
         StoredBlockState recorded{snap.utxo_root, snap.mon_state,
                                   snap.history_frontier, snap.parent_hash,
-                                  nHeight};
+                                  nHeight, snap.bits};
         if (recorded.utxo_root) {
             // The record must not keep the tree in memory.
             recorded.utxo_root = lotus::v2::SmtUnloaded(*recorded.utxo_root);
@@ -362,36 +366,44 @@ bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
            a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
            a.ema_block_cost == b.ema_block_cost &&
            a.ref_work_acc == b.ref_work_acc &&
-           a.history_root == b.history_root && a.chain_work == b.chain_work;
+           a.history_root == b.history_root;
+}
+
+/** What a block's child needs of it to extend the history tree. */
+struct ParentHistory {
+    lotus::v2::HeaderHistoryFrontier frontier{};
+    uint32_t bits{0};
+};
+
+ParentHistory ParentHistoryOf(const V2BlockStateSnapshot &parent) {
+    return {parent.history_frontier, parent.bits};
 }
 
 /**
- * The frontier a block at nHeight commits to: its parent's frontier extended by
- * the parent's hash. A block's history root covers all of its ancestors, so
- * there is no other way to derive it. Returns nothing when the parent's frontier
- * is unavailable or doesn't cover exactly nHeight - 1 blocks, because any root
- * computed then would be wrong. A null parent hash has no ancestors to commit.
+ * The frontier a block at nHeight commits to: its parent's frontier extended
+ * by the parent's leaf, which is the parent's hash, the work of the parent's
+ * bits and the parent's median-time-past. A block's history root covers all
+ * of its ancestors, so there is no other way to derive it. Returns nothing
+ * when the parent's state is unavailable or doesn't cover exactly nHeight - 1
+ * blocks, because any root computed then would be wrong, and when the tree's
+ * rules forbid the append (times out of order or work past 2^256), which no
+ * chain of valid headers reaches. A null parent hash has no ancestors to
+ * commit.
  */
 std::optional<lotus::v2::HeaderHistoryFrontier> NextHistoryFrontierFromParent(
-    const BlockHash &hashPrevBlock, uint64_t nHeight,
-    const std::optional<lotus::v2::HeaderHistoryFrontier> &parent_frontier) {
+    const BlockHash &hashPrevBlock, uint64_t nHeight, uint64_t nParentMtp,
+    const std::optional<ParentHistory> &parent) {
     if (nHeight == 0 || hashPrevBlock.IsNull()) {
         return lotus::v2::HeaderHistoryFrontier{};
     }
-    // Genesis is never connected, so it has no recorded state. Its frontier is
-    // empty by definition.
-    if (!parent_frontier && nHeight != 1) {
-        return std::nullopt;
-    }
-    const lotus::v2::HeaderHistoryFrontier parent =
-        parent_frontier.value_or(lotus::v2::HeaderHistoryFrontier{});
-    if (parent.count != nHeight - 1) {
+    if (!parent || parent->frontier.count != nHeight - 1) {
         return std::nullopt;
     }
     lotus::v2::Hash256 parent_hash_v2{};
     std::memcpy(parent_hash_v2.data(), hashPrevBlock.begin(), 32);
-    return lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), parent,
-                                             parent_hash_v2);
+    return lotus::v2::AppendHeaderToFrontier(
+        GetActiveV2ChainId(), parent->frontier, parent_hash_v2,
+        V2HistoryWorkOfBits(parent->bits), nParentMtp);
 }
 
 } // namespace
@@ -455,6 +467,7 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
                                            uint64_t nHeight,
                                            uint64_t nParentMtp) {
     V2BlockStateSnapshot state{{}, InitialV2MonetaryState(), hashPrevBlock, {}, {}, 0};
+    state.bits = block.nBits;
     if (nHeight == 0) {
         return state;
     }
@@ -473,16 +486,16 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     lotus::v2::HeaderHistoryFrontier next_history_frontier{};
     {
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-        std::optional<lotus::v2::HeaderHistoryFrontier> parent_history_frontier;
+        std::optional<ParentHistory> parent_history_frontier;
         if (!hashPrevBlock.IsNull()) {
             auto it = g_v2_state_snapshots.find(hashPrevBlock);
             if (it != g_v2_state_snapshots.end()) {
                 state.utxo_root = it->second.utxo_root;
                 state.mon_state = it->second.mon_state;
                 state.circulating_supply = it->second.circulating_supply;
-                parent_history_frontier = it->second.history_frontier;
+                parent_history_frontier = ParentHistoryOf(it->second);
             } else if (LoadV2BlockStateFromDiskLocked(lock, hashPrevBlock, state)) {
-                parent_history_frontier = state.history_frontier;
+                parent_history_frontier = ParentHistoryOf(state);
                 V2BlockStateSnapshot cached = state;
                 CacheV2BlockStateLocked(lock, hashPrevBlock, std::move(cached));
                 state.parent_hash = hashPrevBlock;
@@ -491,7 +504,8 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             }
         }
         const auto next_frontier = NextHistoryFrontierFromParent(
-            hashPrevBlock, nHeight, parent_history_frontier);
+            hashPrevBlock, nHeight, nParentMtp, parent_history_frontier);
+        state.bits = block.nBits;
         if (!next_frontier) {
             state.parent_history_frontier_missing = true;
             return state;
@@ -621,6 +635,13 @@ arith_uint256 GetBlockProof(uint32_t nBits) {
     return (~bnTarget / (bnTarget + 1)) + 1;
 }
 
+lotus::v2::HistoryWork V2HistoryWorkOfBits(uint32_t nBits) {
+    const uint256 work = ArithToUint256(GetBlockProof(nBits));
+    lotus::v2::HistoryWork out{};
+    std::memcpy(out.data(), work.begin(), 32);
+    return out;
+}
+
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits) {
     lotus::v2::Hash pow_limit{};
     pow_limit.fill(0xff);
@@ -744,6 +765,14 @@ V2BlockCost ComputeV2BlockCost(const CBlock &block,
     return cost;
 }
 
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame) {
+    SpanReader reader{frame};
+    CTransactionRef tx = SharedPtrDeserializer<CTransaction>::Make(reader);
+    if (!reader.empty()) {
+        throw std::ios_base::failure("block transaction frame not consumed");
+    }
+    return tx;
+}
 
 const lotus::v2::MonetaryProfile &NodeV2MonetaryProfile() {
     return lotus::v2::GetDefaultV2MonetaryProfile();
@@ -864,7 +893,7 @@ BlockStateFlushResult FlushBlockStates(const std::string &dir,
     const BlockStateFlushResult result = tree_store.store.Flush(
         blockHash,
         StoredBlockState{snap.utxo_root, snap.mon_state, snap.history_frontier,
-                         snap.parent_hash, nHeight},
+                         snap.parent_hash, nHeight, snap.bits},
         recorded, prune_below_height);
     TakeUnflushedStatesLocked(&tree_store);
     tree_store.unflushed_bytes = 0;
@@ -928,7 +957,7 @@ bool RecordParentBlockState(
     std::span<const lotus::v2::Coin> restored,
     const lotus::v2::MonetaryState &parent_mon_state,
     const lotus::v2::HeaderHistoryFrontier &parent_frontier,
-    const lotus::v2::Hash *committed_state_root) {
+    uint32_t parent_bits, const lotus::v2::Hash *committed_state_root) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     V2BlockStateSnapshot child;
     const auto held = g_v2_state_snapshots.find(childHash);
@@ -949,6 +978,7 @@ bool RecordParentBlockState(
     }
     parent.mon_state = parent_mon_state;
     parent.history_frontier = parent_frontier;
+    parent.bits = parent_bits;
     if (committed_state_root &&
         lotus::v2::StateRoot(GetActiveV2ChainId(), parent_height,
                              lotus::v2::SmtRoot(parent.utxo_root),
@@ -1320,23 +1350,25 @@ bool RemoveTransactionFromOverlay(lotus::v2::MerklixOverlayManager &manager,
 
 std::optional<lotus::v2::HeaderHistoryFrontier> GetV2NextBlockHistoryFrontier(
     const BlockHash &hashPrevBlock,
-    uint64_t nHeight) {
-    std::optional<lotus::v2::HeaderHistoryFrontier> parent_frontier;
+    uint64_t nHeight,
+    uint64_t nParentMtp) {
+    std::optional<ParentHistory> parent_frontier;
     if (nHeight != 0 && !hashPrevBlock.IsNull()) {
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
         auto it = g_v2_state_snapshots.find(hashPrevBlock);
         if (it != g_v2_state_snapshots.end()) {
-            parent_frontier = it->second.history_frontier;
+            parent_frontier = ParentHistoryOf(it->second);
         } else {
             V2BlockStateSnapshot disk_state{};
             if (LoadV2BlockStateFromDiskLocked(lock, hashPrevBlock, disk_state)) {
-                parent_frontier = disk_state.history_frontier;
+                parent_frontier = ParentHistoryOf(disk_state);
                 CacheV2BlockStateLocked(lock, hashPrevBlock,
                                         std::move(disk_state));
             }
         }
     }
-    return NextHistoryFrontierFromParent(hashPrevBlock, nHeight, parent_frontier);
+    return NextHistoryFrontierFromParent(hashPrevBlock, nHeight, nParentMtp,
+                                         parent_frontier);
 }
 
 V2TemplateBaseState BuildV2TemplateBaseState(
@@ -1354,28 +1386,28 @@ V2TemplateBaseState BuildV2TemplateBaseState(
         return base;
     }
     {
-        std::optional<lotus::v2::HeaderHistoryFrontier> parent_frontier;
+        std::optional<ParentHistory> parent_frontier;
         std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
         if (!hashPrevBlock.IsNull()) {
             auto it = g_v2_state_snapshots.find(hashPrevBlock);
             if (it != g_v2_state_snapshots.end()) {
                 base.utxo_root = it->second.utxo_root;
                 base.mon_state = it->second.mon_state;
-                parent_frontier = it->second.history_frontier;
+                parent_frontier = ParentHistoryOf(it->second);
             } else {
                 V2BlockStateSnapshot disk_state{};
                 if (LoadV2BlockStateFromDiskLocked(lock, hashPrevBlock,
                                                    disk_state)) {
                     base.utxo_root = disk_state.utxo_root;
                     base.mon_state = disk_state.mon_state;
-                    parent_frontier = disk_state.history_frontier;
+                    parent_frontier = ParentHistoryOf(disk_state);
                     CacheV2BlockStateLocked(lock, hashPrevBlock,
                                             std::move(disk_state));
                 }
             }
         }
         const auto next_frontier = NextHistoryFrontierFromParent(
-            hashPrevBlock, nHeight, parent_frontier);
+            hashPrevBlock, nHeight, nParentMtp, parent_frontier);
         if (!next_frontier) {
             base.parent_history_frontier_missing = true;
             return base;
@@ -1475,6 +1507,7 @@ V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
                                         uint32_t nBits) {
     V2BlockStateSnapshot state{{}, InitialV2MonetaryState(), base.parent_hash,
                                {}, {}, 0};
+    state.bits = nBits;
     if (base.height == 0) {
         return state;
     }
@@ -1511,8 +1544,12 @@ V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
         coinbase_cost, lotus::v2::GetDefaultV2MonetaryProfile());
     state.mon_state =
         AdvanceV2MonetaryStateForBlock(base.mon_state, nBits, block_cost);
-    state.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(), state.history_frontier);
+    // The frontier came from AppendHeaderToFrontier, which returns none
+    // that has no root.
+    state.mon_state.history_root =
+        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(),
+                                     state.history_frontier)
+            .value();
     state.circulating_supply = lotus::v2::SmtTotal(state.utxo_root);
     return state;
 }
@@ -1554,7 +1591,8 @@ V2TemplateBaseStateOfOverlay(const lotus::v2::MempoolOverlayLayer &overlay) {
         return base;
     }
     const auto frontier =
-        GetV2NextBlockHistoryFrontier(base.parent_hash, base.height);
+        GetV2NextBlockHistoryFrontier(base.parent_hash, base.height,
+                                      base.parent_mtp);
     if (!frontier) {
         base.parent_history_frontier_missing = true;
         return base;
@@ -1620,48 +1658,6 @@ void V2PreparedBlockState::Commit(const BlockHash &blockHash) {
     const BlockHash parent = state->parent_hash;
     CommitBlockStateLocked(lock, blockHash, height, std::move(*state), parent);
     g_latest_v2_circulating_supply = supply;
-}
-
-bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
-                            const CBlockHeader &tip,
-                            const V2ChainWorkProof &proof, BlockHash &hash_out,
-                            uint64_t &height_out, uint256 &chain_work_out) {
-    const auto root_of = [](const CBlockHeader &header) {
-        lotus::v2::Hash root{};
-        std::memcpy(root.data(), header.hashStateRoot.begin(), 32);
-        return root;
-    };
-    const uint64_t tip_height = uint64_t(tip.nHeight);
-    const uint64_t height = uint64_t(proof.header.nHeight);
-    lotus::v2::Hash unused{}, work{};
-    // The tip's state root commits its history root, which covers every
-    // ancestor: tip_height leaves, heights 0 to tip_height - 1.
-    if (tip.nHeight <= 0 || proof.header.nHeight <= 0 ||
-        height >= tip_height ||
-        !lotus::v2::VerifyStateOpening(chain_id, tip_height, root_of(tip),
-                                       proof.tip_opening,
-                                       proof.tip_history_root, unused)) {
-        return false;
-    }
-    const BlockHash hash = proof.header.GetHash();
-    lotus::v2::Hash leaf{};
-    std::memcpy(leaf.data(), hash.begin(), 32);
-    if (proof.inclusion.leaf_height != height ||
-        proof.inclusion.total_count != tip_height ||
-        proof.inclusion.block_hash != leaf ||
-        !lotus::v2::VerifyHeaderInclusionProof(chain_id, proof.inclusion,
-                                               proof.tip_history_root)) {
-        return false;
-    }
-    if (!lotus::v2::VerifyStateOpening(chain_id, height,
-                                       root_of(proof.header), proof.opening,
-                                       proof.history_root, work)) {
-        return false;
-    }
-    hash_out = hash;
-    height_out = height;
-    std::memcpy(chain_work_out.begin(), work.data(), 32);
-    return true;
 }
 
 lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
@@ -1776,16 +1772,22 @@ bool GetV2BlockStateCoinsAndMonetary(
     return true;
 }
 
-void ImportV2BlockStateCoinsAndMonetary(
+bool ImportV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
+    uint32_t nBits,
     bool is_tip) {
     V2BlockStateSnapshot snap{{}, monetary_state, BlockHash{}, {}, {}};
     snap.history_frontier = history_frontier;
-    snap.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
+    snap.bits = nBits;
+    const auto history_root = lotus::v2::HeaderHistoryRoot(
         GetActiveV2ChainId(), snap.history_frontier);
+    if (!history_root) {
+        return false;
+    }
+    snap.mon_state.history_root = *history_root;
     if (coins.size() >= 32) {
         std::vector<lotus::v2::Outpoint> empty_erased;
         SmtBatchUpdateParallel(snap.utxo_root, empty_erased, coins);
@@ -1805,6 +1807,7 @@ void ImportV2BlockStateCoinsAndMonetary(
                          std::move(snap), nullptr, nullptr);
     if (is_tip || g_latest_v2_circulating_supply == 0)
         g_latest_v2_circulating_supply = supply;
+    return true;
 }
 
 lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
@@ -1858,7 +1861,9 @@ std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,
 std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root,
                                       const COutPoint &outpoint,
                                       uint32_t *height_out,
-                                      bool *coinbase_out) {
+                                      bool *coinbase_out,
+                                      uint64_t *fee_per_output_out,
+                                      uint64_t *expiration_height_out) {
     if (!root) {
         return std::nullopt;
     }
@@ -1875,6 +1880,12 @@ std::optional<CTxOut> LookupV2SmtCoin(const std::shared_ptr<const SmtNode> &root
     }
     if (coinbase_out) {
         *coinbase_out = coin->coinbase;
+    }
+    if (fee_per_output_out) {
+        *fee_per_output_out = coin->fee_per_output;
+    }
+    if (expiration_height_out) {
+        *expiration_height_out = lotus::v2::ComputeUtxoExpirationHeight(*coin);
     }
     return CTxOut::FromV2Output(coin->output);
 }

@@ -93,10 +93,17 @@ CTransactionRef CoinbaseAt(uint64_t height) {
     return MakeTransactionRef(std::move(cb));
 }
 
-// A chain of blocks with one coin each, recorded on an unrecorded genesis.
+// A chain of blocks with one coin each, on a genesis whose state is recorded:
+// a block's history leaf carries the work of its parent's bits, so the first
+// block needs the state of the one before it.
 std::vector<CBlock> RecordChain(uint64_t length, uint32_t nonce) {
     std::vector<CBlock> chain;
     BlockHash previous{uint256::ONE};
+    CBlock genesis;
+    genesis.nBits = 0x207fffff;
+    genesis.hashStateRoot =
+        ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
+    RecordV2BlockState(genesis, previous, BlockHash(), 0, 0);
     for (uint64_t height = 1; height <= length; ++height) {
         CBlock block;
         block.nBits = 0x207fffff;
@@ -247,11 +254,13 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
         // commits to keeps nothing.
         BOOST_CHECK(!RecordParentBlockState(child.GetHash(), parent.GetHash(),
                                             parent.nHeight, {}, {}, monetary,
-                                            frontier, &committed));
+                                            frontier, parent.nBits,
+                                            &committed));
         BOOST_CHECK(!GetV2BlockStateSnapshot(parent.GetHash(), root, unused));
         BOOST_REQUIRE(RecordParentBlockState(child.GetHash(), parent.GetHash(),
                                              parent.nHeight, {&created, 1}, {},
-                                             monetary, frontier, &committed));
+                                             monetary, frontier, parent.nBits,
+                                             &committed));
         BOOST_CHECK(StateGivesRoot(parent));
     }
     {
@@ -260,7 +269,7 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_CHECK_THROW(
             RecordParentBlockState(chain[21].GetHash(), chain[20].GetHash(), 21,
-                                   {}, {}, monetary, frontier, nullptr),
+                                   {}, {}, monetary, frontier, 0, nullptr),
             V2StateCacheError);
     }
     // Flushed there, the store holds that block's tree and no node of
@@ -308,7 +317,7 @@ BOOST_AUTO_TEST_CASE(unusable_store_is_an_error_and_nothing_is_published) {
     BOOST_CHECK_THROW(FlushBlockStates(dir.string(), hash, 1, 0),
                       V2StateCacheError);
     BOOST_CHECK(GetBlockStateStoreInfo(dir.string()).flushed_block.IsNull());
-    ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true);
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true));
     // An imported state is in memory only until it is flushed.
     CloseBlockStateStore(dir.string());
     OpenBlockStateStore(dir.string());

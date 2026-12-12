@@ -28,7 +28,8 @@ constexpr size_t HEIGHT_SIZE = 8;
 constexpr char META_KEY[] = "store";
 constexpr uint8_t META_MAGIC[8] = {'U', 'T', 'X', 'O', 'T', 'R', 'E', 'E'};
 constexpr char FLUSHED_KEY[] = "flushed";
-constexpr uint32_t SCHEMA_VERSION = 2;
+// 3: a block's state ends with the block's difficulty bits.
+constexpr uint32_t SCHEMA_VERSION = 3;
 constexpr size_t META_SIZE = sizeof(META_MAGIC) + 4 + HASH_SIZE;
 
 constexpr size_t MAX_POOLED_READ_TXNS = 64;

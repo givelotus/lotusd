@@ -228,7 +228,7 @@ BOOST_AUTO_TEST_CASE(only_regtest_accepts_legacy_versions) {
 
 // A spendable native output holds at least the dust limit of its block. A
 // burn output may hold nothing and a token output is priced by the token
-// burn, which is twice the constant the dust limit starts from.
+// burn, which is twice the dust limit of its block.
 BOOST_AUTO_TEST_CASE(native_output_minimum) {
     const lotus::v2::MonetaryProfile &launch =
         lotus::v2::MonetaryProfileFor(lotus::v2::MonetaryNetwork::Mainnet);
@@ -236,9 +236,10 @@ BOOST_AUTO_TEST_CASE(native_output_minimum) {
         lotus::v2::IndexedDustLimit(
             launch, lotus::v2::InitialMonetaryStateFor(
                         lotus::v2::MonetaryNetwork::Mainnet)),
-        546U);
-    BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 1) == 1092);
-    BOOST_CHECK(lotus::v2::TokenOutputBurn(launch, 3) == 3 * 1092);
+        10000U);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(10000, 1) == 20000);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(10000, 3) == 60000);
+    BOOST_CHECK(lotus::v2::TokenOutputBurn(4398, 3) == 26388);
 
     // The limit of the block built on the tip, and a limit a different
     // parent state would give: the check takes whatever its block's is.
@@ -247,7 +248,7 @@ BOOST_AUTO_TEST_CASE(native_output_minimum) {
     const uint64_t at_tip =
         V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
     BOOST_CHECK_EQUAL(at_tip, NodeV2MonetaryProfile().dust_limit);
-    for (const uint64_t minimum : {at_tip, uint64_t{2000}}) {
+    for (const uint64_t minimum : {at_tip, uint64_t{2000}, uint64_t{20000}}) {
     BOOST_REQUIRE_GT(minimum, 1U);
     const auto reason = [&](uint8_t flags, uint64_t value) {
         lotus::v2::Transaction tx;

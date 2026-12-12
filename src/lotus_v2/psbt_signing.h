@@ -3,12 +3,41 @@
 #ifndef LOTUS_V2_PSBT_SIGNING_H
 #define LOTUS_V2_PSBT_SIGNING_H
 
-#include "ordinary_validation.h"
 #include "psbt.h"
+#include "sparse_state.h"
+#include "vm.h"
 
 #include <functional>
+#include <string>
 
 namespace lotus::v2 {
+
+// The transaction and script parameters, and the chain position, that a
+// native PSBT is shaped and reviewed against.
+struct OrdinaryCandidateProfile {
+    TxProfile transaction;
+    VmProfile vm;
+    VmCostProfile vm_cost;
+    uint64_t candidate_height;
+    uint64_t parent_mtp;
+    uint64_t coinbase_maturity;
+    // The dust limit of the block this is a candidate for
+    // (IndexedDustLimit of that block's parent): the unit of the token
+    // burn, and the least a wallet puts in an output.
+    uint64_t dust_limit;
+    VmCostUnits max_total_invocation_cost;
+    // What a fee buys the coins this candidate creates: the rent rate of the
+    // block it is a candidate for (IndexedRentPerBlock of that block's parent). One
+    // block per atom unless the caller says otherwise.
+    RentRate rent{static_cast<unsigned __int128>(1) << INDEXED_RENT_SHIFT};
+};
+
+// Read-only backend boundary. Error is operational, never evidence of an
+// invalid transaction. The callback must read one stable transaction view and
+// return the complete authenticated coin on Found. No full-set scan is needed.
+enum class CoinReadResult { Found, Missing, Error };
+using CoinLookup = std::function<CoinReadResult(const Outpoint &, Coin &,
+                                               std::string &)>;
 
 // All context here is provisioned independently of the transported document.
 // A proof root is an authenticated snapshot, not a claim of future
@@ -21,22 +50,19 @@ struct NativePsbtContext {
     bool allow_partial_modes = false;
     // On a chain whose relay fee follows the subsidy index: the fee the node
     // asks of a signed transaction of this linear cost, L(tx), this many
-    // token outputs and this many inputs that spend a coin. All ones when it
+    // token outputs and this many coins removed (coins spent beyond coins
+    // created). All ones when it
     // cannot be priced. Empty keeps the fixed floors of one atom per byte
     // and the token-output burn.
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
-                              size_t coins_spent)>
+                              size_t coins_removed)>
         indexed_fee;
     // The fee a wallet pays for such a transaction: the same price at the
     // rate the node publishes, which is at least the rate it asks. Set
     // whenever indexed_fee is.
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
-                              size_t coins_spent)>
+                              size_t coins_removed)>
         indexed_fee_to_pay;
-    // The least a spendable native output may hold in the next block: the
-    // chain's dust limit there. A wallet creates no smaller output or
-    // change. profile.dust_limit is the fixed constant of the token burn.
-    uint64_t native_output_minimum{0};
 };
 
 struct NativePsbtReview {

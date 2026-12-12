@@ -294,22 +294,16 @@ using MonetaryReserve = unsigned __int128;
 // Carried average of per-block work scaled by 2^ref_shift: LE unsigned u288.
 using ReferenceWork = std::array<uint8_t, 36>;
 
-inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 88;
-inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 132;
+inline constexpr size_t FIXED_REFERENCE_MONETARY_BYTES = 56;
+inline constexpr size_t MOVING_REFERENCE_MONETARY_BYTES = 100;
 
 // The core monetary record. Two layouts, selected by ref_work_acc:
 //   all-zero ref_work_acc (tail formula version 1, the development profile):
-//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64 ||
-//     chain_work:u256, 88 bytes;
+//     reserve:u64 || tail:u64 || prev_work:u256 || ema:u64, 56 bytes;
 //   non-zero ref_work_acc (tail formula version 2, the moving reference):
 //     reserve:u128 || tail:u64 || prev_work:u256 || ref_work_acc:u288 ||
-//     ema:u64 || chain_work:u256, 132 bytes.
+//     ema:u64, 100 bytes.
 // A version 2 accumulator is never zero, so the field also names the layout.
-//
-// chain_work is the cumulative work of the chain through this block
-// inclusive: the parent's chain_work plus this block's own work
-// floor(2^256 / (target + 1)), a 256-bit unsigned integer, little-endian.
-// The genesis state's is the genesis block's own work.
 struct MonetaryState {
     MonetaryReserve bootstrap_reserve{};
     uint64_t tail_subsidy{};
@@ -317,7 +311,6 @@ struct MonetaryState {
     uint64_t ema_block_cost{};
     Hash history_root{};
     ReferenceWork ref_work_acc{};
-    Hash chain_work{}; // LE unsigned u256.
 
     bool HasMovingReference() const noexcept {
         return ref_work_acc != ReferenceWork{};
@@ -360,38 +353,41 @@ inline bool IsMonetaryRecordSize(size_t size) noexcept {
 
 // Throws std::invalid_argument when a version 1 record's reserve exceeds u64.
 MonetaryBytes EncodeMonetaryState(const MonetaryState &state);
-// The bytes a block commits for its monetary state, as StateRoot hashes them:
-// the core record followed by the 32-byte header history root. A
-// moving-reference state always carries the root (zero at genesis), so its
-// committed form is 132 bytes at every height. A fixed-reference state
-// carries it only once it is non-zero (56 or 88 bytes).
+// The monetary state with its header history root, as it is stored and
+// sent: the core record followed by the 32-byte root. A moving-reference
+// state always carries the root (zero at genesis), 132 bytes. A
+// fixed-reference state carries it only once it is non-zero (56 or 88
+// bytes). StateRoot does not hash these bytes: it hashes the record and the
+// root in two steps.
 std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state);
 // Accepts the committed form, and the core record (56 or 100 bytes) alone,
 // which decodes with a zero history root. DecodeMonetaryState inverts
 // EncodeCommittedMonetaryState.
 MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire);
-// An opening of a state root to what it commits about the chain, without
-// the coin set: the coin tree's root and the monetary record. Together with
-// the chain id, the height and the claimed history root they are the whole
-// preimage of the state root, so the opening has one shape and one size: 32
-// bytes plus the record, 164 bytes on a network whose record is 132 bytes
-// (120 on the development network). The record's last 32 bytes are the
-// cumulative chain work.
-struct StateOpening {
-    Hash utxo_root{};
-    MonetaryBytes record{};
-};
-// True when a block at `height` (above zero) whose header carries
-// `state_root` commits `history_root` and the returned cumulative chain work
-// (little-endian u256).
-bool VerifyStateOpening(const ChainId &chain_id, uint64_t height,
-                        const Hash &state_root, const StateOpening &opening,
-                        const Hash &history_root, Hash &chain_work_out);
-StateOpening MakeStateOpening(const Hash &utxo_root,
-                              const MonetaryState &state);
 
+// The state root a block header commits, in two steps so that the header
+// history root can be opened from it with 32 bytes and nothing else of the
+// state. H is TaggedHash(HashDomain::State, .):
+//
+//   core       = H(0x01 || utxo_root || len || record)
+//   state_root = H(0x00 || chain_id || height:u64 LE || core || history_root)
+//
+// record is the monetary record (EncodeMonetaryState: 56 or 100 bytes) and
+// len its length as one byte. history_root is the root of the header
+// history tree over the block's ancestors (header_history.h). The rule has
+// no exception: the genesis block has no ancestors and commits the root of
+// the empty tree, 32 zero bytes.
+Hash StateCore(const Hash &utxo_root, const MonetaryState &state);
+Hash StateRootFromCore(const ChainId &chain_id, uint64_t height,
+                       const Hash &core, const Hash &history_root);
+// StateRootFromCore of StateCore(utxo_root, state) and state.history_root.
 Hash StateRoot(const ChainId &chain_id, uint64_t height,
                const Hash &utxo_root, const MonetaryState &state);
+// The opening of a header's history root: true when a block at this height
+// with this state root commits history_root. `core` is the 32-byte opening.
+bool VerifyHistoryOpening(const ChainId &chain_id, uint64_t height,
+                          const Hash &state_root, const Hash &core,
+                          const Hash &history_root);
 
 } // namespace lotus::v2
 #endif

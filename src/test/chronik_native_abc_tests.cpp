@@ -40,6 +40,7 @@
 #include <rpc/server.h>
 #include <univalue.h>
 #include <compressor.h>
+#include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <crypto/sha256.h>
 #include <feerate.h>
@@ -326,10 +327,11 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
     expectedGenesisTx.wire_size =
         ExpectedWireSize(*genesisBlock.vtx[0], expectedGenesisTx);
 
-    // The block record header (magic and u64 length), +header +1 compact
-    // size
+    // The block record header (magic and u64 length), the header, the
+    // 4-byte transaction count and the coinbase's CompactSize frame length
     const uint32_t genesisTxDataPos =
-        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 1;
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 4 +
+        GetSizeOfCompactSize(::GetSerializeSize(*genesisBlock.vtx[0]));
     cn::Block expectedGenesisBlock;
     expectedGenesisBlock.info = {
         .hash = ToHash(genesisBlock.GetHash()),
@@ -379,12 +381,14 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                                               &chainman.ActiveChainstate());
     mineBlocks(100);
 
+    // The coinbase's value, in atoms.
+    const int64_t coins_sats = coinsBlock.vtx[0]->vout[0].nValue / SATOSHI;
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx1;
     tx1.nVersion = 1;
     tx1.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), 0)};
     tx1.vout = {
-        CTxOut(50 * COIN - 10000 * SATOSHI, CScript() << OP_3),
+        CTxOut((coins_sats - 10000) * SATOSHI, CScript() << OP_3),
         CTxOut(1000 * SATOSHI, CScript() << OP_4),
         CTxOut(Amount::zero(), scriptPad),
     };
@@ -394,7 +398,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     tx2.nVersion = 1;
     tx2.vin = {CTxIn(tx1.GetId(), 0), CTxIn(tx1.GetId(), 1)};
     tx2.vout = {
-        CTxOut(50 * COIN - 30000 * SATOSHI, CScript() << OP_5),
+        CTxOut((coins_sats - 30000) * SATOSHI, CScript() << OP_5),
         CTxOut(Amount::zero(), scriptPad),
     };
 
@@ -486,11 +490,18 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         WITH_LOCK(::cs_main, return tip.nDataPos);
     const uint32_t expectedUndoPos =
         WITH_LOCK(::cs_main, return tip.nUndoPos);
-    const uint32_t tx0DataPos = expectedDataPos + HeaderSize() + 1;
-    const uint32_t tx1DataPos =
-        uint32_t(tx0DataPos + ::GetSerializeSize(*testBlock.vtx[0]));
-    const uint32_t tx2DataPos =
-        uint32_t(tx1DataPos + ::GetSerializeSize(*testBlock.vtx[1]));
+    // Header, four-byte transaction count, then each transaction after its
+    // CompactSize frame length.
+    const auto framed = [&](size_t i) {
+        const size_t size = ::GetSerializeSize(*testBlock.vtx[i]);
+        return GetSizeOfCompactSize(size);
+    };
+    const uint32_t tx0DataPos =
+        uint32_t(expectedDataPos + HeaderSize() + 4 + framed(0));
+    const uint32_t tx1DataPos = uint32_t(
+        tx0DataPos + ::GetSerializeSize(*testBlock.vtx[0]) + framed(1));
+    const uint32_t tx2DataPos = uint32_t(
+        tx1DataPos + ::GetSerializeSize(*testBlock.vtx[1]) + framed(2));
     const uint32_t tx1UndoPos = expectedUndoPos + 1;
     const uint32_t tx2UndoPos =
         uint32_t(tx1UndoPos + ::GetSerializeSize(testBlockUndo->vtxundo[0]));
@@ -685,10 +696,13 @@ BOOST_FIXTURE_TEST_CASE(test_load_tx_bad, TestChain100Setup) {
                       "Reading tx data from disk failed");
     CheckRuntimeError([&] { host.LoadTx(0, 0x7fffffff, 0); },
                       "Reading tx data from disk failed");
-    // The block record header (magic and u64 length), the header and the
-    // 1-byte transaction count
+    // The block record header (magic and u64 length), the header, the
+    // 4-byte transaction count and the coinbase's CompactSize frame length
+    const CTransaction &genesisCb =
+        *m_node.chainman->GetParams().GenesisBlock().vtx[0];
     const uint32_t genesisCbDataPos =
-        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 1;
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 4 +
+        GetSizeOfCompactSize(::GetSerializeSize(genesisCb));
     CheckRuntimeError([&] { host.LoadTx(0, genesisCbDataPos, 0x7fffffff); },
                       "Reading tx undo data from disk failed");
     // sanity check
@@ -1293,17 +1307,17 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     }
     const uint64_t asked = uint64_t(required / SATOSHI);
     std::vector<std::pair<std::string, uint64_t>> fees;
-    // What a wallet computes from the published rate and the cost, less
-    // the dust limit for the one coin the transaction spends.
-    const uint64_t cost = lotus::v2::TransactionEffectiveCost(
-        linear, lotus::v2::GetDefaultV2MonetaryProfile());
+    // What a wallet computes from the published rate and the cost. The
+    // transaction removes no coin, so it pays its cost in full.
+    BOOST_CHECK_EQUAL(CoinsRemoved(*draft), 0U);
+    const uint64_t cost = linear;
     fees.emplace_back("cost at the published rate",
-                      (cost * hosted->atoms_per_kcu + 999) / 1000 - 546);
+                      (cost * hosted->atoms_per_kcu + 999) / 1000);
     {
         LOCK(cs_main);
         fees.emplace_back(
             "fee from the linear cost",
-            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 1, tip)) / SATOSHI));
+            uint64_t(*Assert(V2IndexedRelayFee(linear, 0, 0, tip)) / SATOSHI));
     }
     // The PSBT review and the wallet's funding price through this callback.
     {
@@ -1313,7 +1327,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
             rpc::NativePsbtNodeContext(request);
         BOOST_REQUIRE(context.indexed_fee);
         fees.emplace_back("native PSBT context",
-                          uint64_t(context.indexed_fee(linear, 0, 1)));
+                          uint64_t(context.indexed_fee(linear, 0, 0)));
     }
     // Each admission path refuses one atom less, and says what it wanted.
     const CTransactionRef cheap = spend(required - SATOSHI);

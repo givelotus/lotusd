@@ -7,11 +7,13 @@
 #ifndef BITCOIN_CONSENSUS_AMOUNT_H
 #define BITCOIN_CONSENSUS_AMOUNT_H
 
+#include <lotus_v2/unit.h>
 #include <serialize.h>
 #include <util/overflow.h>
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -179,7 +181,8 @@ public:
 };
 
 static constexpr Amount SATOSHI = Amount::satoshi();
-static constexpr Amount COIN = 100000000 * SATOSHI;
+// One XPI, in atoms: the unit defined in lotus_v2/unit.h.
+static constexpr Amount COIN = int64_t(lotus::v2::ATOMS_PER_XPI) * SATOSHI;
 
 struct Currency {
     Amount baseunit;
@@ -199,14 +202,8 @@ struct Currency {
 };
 
 /**
- * No amount larger than this (in satoshi) is valid.
- *
- * Note that this constant is *not* the total money supply, which in eCash
- * currently happens to be less than 21,000,000 COIN for various reasons,
- * but rather a sanity check. As this sanity check is used by consensus-critical
- * validation code, the exact value of the MAX_MONEY constant is consensus
- * critical; in unusual circumstances like a(nother) overflow bug that allowed
- * for the creation of coins out of thin air modification could lead to a fork.
+ * No amount larger than this (in atoms) is valid. The exact value is
+ * consensus critical.
  */
 // Lotus: 2^62 atoms, about 4.61 trillion XPI, a limit on each single amount
 // (an output, a fee, a stake). It is not a supply cap: the bootstrap reserve
@@ -219,5 +216,83 @@ inline bool MoneyRange(const Amount nValue) {
 inline Amount MoneyClamp(const Amount nValue) {
     return std::clamp(nValue, Amount::zero(), MAX_MONEY);
 }
+
+/**
+ * A sum of amounts over many outputs, transactions or blocks.
+ *
+ * One amount is at most 2^62 atoms, but a sum of amounts is not bounded by
+ * that: the coins of the chain together, or the outputs of one block, can
+ * hold more than 2^63 atoms. A total is therefore kept in 128 bits, which no
+ * sum of 64-bit amounts a chain can hold reaches, and is signed so that the
+ * difference of two totals is a total.
+ *
+ * In JSON a total is a string, in the same unit and with the same decimals
+ * as an amount, because a JSON number that large loses digits in most
+ * parsers.
+ */
+class AmountTotal {
+    __int128 m_atoms{0};
+
+    explicit constexpr AmountTotal(__int128 atoms) : m_atoms(atoms) {}
+
+public:
+    constexpr AmountTotal() noexcept = default;
+    constexpr AmountTotal(const Amount a) noexcept : m_atoms(a / SATOSHI) {}
+
+    /** The total as a decimal string in the RPC unit, like an amount. */
+    std::string ToDecimalString() const;
+    /** A JSON string holding ToDecimalString(). */
+    operator UniValue() const;
+
+    AmountTotal &operator+=(const AmountTotal a) {
+        m_atoms += a.m_atoms;
+        return *this;
+    }
+    AmountTotal &operator-=(const AmountTotal a) {
+        m_atoms -= a.m_atoms;
+        return *this;
+    }
+    friend constexpr AmountTotal operator+(const AmountTotal a,
+                                           const AmountTotal b) {
+        return AmountTotal(a.m_atoms + b.m_atoms);
+    }
+    friend constexpr AmountTotal operator-(const AmountTotal a,
+                                           const AmountTotal b) {
+        return AmountTotal(a.m_atoms - b.m_atoms);
+    }
+    friend constexpr bool operator==(const AmountTotal a,
+                                     const AmountTotal b) {
+        return a.m_atoms == b.m_atoms;
+    }
+    friend constexpr auto operator<=>(const AmountTotal a,
+                                      const AmountTotal b) {
+        return a.m_atoms <=> b.m_atoms;
+    }
+
+    /**
+     * The total split evenly over n parts, rounded toward zero. The caller
+     * knows the quotient is an amount (an average of amounts is); one that
+     * is not is clamped to the range of the amount type.
+     */
+    Amount DividedBy(const int64_t n) const {
+        const __int128 q{m_atoms / n};
+        constexpr __int128 max{std::numeric_limits<int64_t>::max()};
+        constexpr __int128 min{std::numeric_limits<int64_t>::min()};
+        return int64_t(std::clamp(q, min, max)) * SATOSHI;
+    }
+
+    // Low 64 bits, then the high 64 bits, little-endian.
+    template <typename Stream> void Serialize(Stream &s) const {
+        ::Serialize(s, uint64_t(m_atoms));
+        ::Serialize(s, int64_t(m_atoms >> 64));
+    }
+    template <typename Stream> void Unserialize(Stream &s) {
+        uint64_t low;
+        int64_t high;
+        ::Unserialize(s, low);
+        ::Unserialize(s, high);
+        m_atoms = (__int128(high) << 64) | __int128(low);
+    }
+};
 
 #endif // BITCOIN_CONSENSUS_AMOUNT_H

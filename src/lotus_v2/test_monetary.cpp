@@ -19,7 +19,7 @@ void Reject(const std::function<void()> &fn, const char *message) {
     try { fn(); } catch (const std::invalid_argument &) { return; }
     throw std::runtime_error(message);
 }
-const MonetaryProfile P{2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
+const MonetaryProfile P{2, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
 MonetaryState State(uint64_t reserve, uint64_t tail, Int work, uint64_t ema) {
     Hash bytes{};
     for (auto &byte : bytes) {
@@ -62,13 +62,8 @@ void HandCalculated() {
           "tail low rounding");
     Check(Step(state, {}, 0, 0, 4, 4, 18).state.tail_subsidy == 282,
           "tail isqrt rounding");
-    // The largest work a block can have fits the cumulative work only on a
-    // chain with none before it.
-    auto workless = state;
-    workless.chain_work = Hash{};
-    Check(Step(workless, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
+    Check(Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
               .state.tail_subsidy == 2000, "tail maximum clamp");
-
     Check(AbsoluteTail(P, 10) == 210 && AbsoluteTail(P, 9) == 200,
           "absolute rounding returns to anchor");
     auto upper = P; upper.tail_max = 300;
@@ -95,16 +90,13 @@ void HandCalculated() {
     Reject([&] { Step(State(9, 199, 9, 4)); }, "tampered cached tail");
     Reject([&] { InitializeMonetaryGenesis(P, State(9, 201, 9, 4), 0); },
            "initial anchor mismatch");
-    auto saturated = Step(workless, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
-    Reject([&] { Step(saturated.state); }, "cumulative work past 2^256 - 1");
-    saturated.state.chain_work = Hash{};
+    auto saturated = Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
     auto returned = Step(saturated.state);
     Check(returned.subsidy == 2001 && returned.state.tail_subsidy == 200,
           "lag and return from saturation");
-    Check(TransactionEffectiveCost(3, P) == 4 &&
-          TransactionEffectiveCost(4, P) == 6 &&
-          BlockEffectiveCost(5, {3, 4}, P) == 15 &&
-          RequiredBlockBurn(8, 4, P) == 6, "P05 parabolic algebra");
+    // A transaction's cost is its linear cost: no size surcharge.
+    Check(BlockEffectiveCost(5, {3, 4}, P) == 12 &&
+          RequiredBlockBurn(8, 4, P) == 6, "P05 cost algebra");
     auto base = Step(State(9, 200, 9, 8), {}, 0, 0, 8, 8);
     auto strict = Step(State(9, 200, 9, 8), {}, 0, 0, 8, 64);
     Check(base.state.ema_block_cost == 8 && strict.state.ema_block_cost == 8 &&
@@ -134,8 +126,6 @@ void HandCalculated() {
     Reject([&] { Step(State(0, 200, 1, std::numeric_limits<uint64_t>::max()),
                      {}, 0, 0, (Int(1) << 128) - 1, (Int(1) << 128) - 1); },
            "EMA overflow");
-    Reject([&] { TransactionEffectiveCost(std::numeric_limits<uint64_t>::max(), P); },
-           "transaction effective cost overflow");
     Reject([&] { BlockEffectiveCost((Int(1) << 128) - 1, {1}, P); },
            "block u128 sum overflow");
     auto two_max = Step(State(0, 66, 1, 0),
@@ -153,81 +143,10 @@ void HandCalculated() {
     MonetaryProfile wide_shift = P;
     wide_shift.boot_shift = 10000;
     wide_shift.ema_shift = 10000;
-    wide_shift.tx_knee_shift = 10000;
     wide_shift.linear_shift = 10000;
     wide_shift.quad_shift = 10000;
-    Check(TransactionEffectiveCost(1, wide_shift) == 1,
-          "large profile shift");
+    Check(BlockEffectiveCost(0, {1}, wide_shift) == 1, "large profile shift");
     Check(Step(state).state.bootstrap_reserve == 7, "original profile intact");
-}
-void NativeTransactionAdapter() {
-    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
-    Transaction tx;
-    Input spend;
-    spend.prev_txid[0] = 1;
-    spend.sequence = UINT32_MAX;
-    spend.flags = 1;
-    spend.witnesses = {BranchWitness{{0x51}, {}, {}}};
-    tx.inputs.push_back(spend);
-    Output burned;
-    burned.flags = 2;
-    burned.value = 17;
-    burned.branches = {Hash32{}};
-    tx.outputs.push_back(burned);
-    OrdinaryCandidateEffects effects;
-    effects.native_fee = 1000;
-    auto accounted = AccountValidatedOrdinary(tx, effects, tx_profile, P);
-    std::vector<uint8_t> wire;
-    std::string error;
-    Check(EncodeTransaction(tx, tx_profile, wire, error), "adapter fixture encode");
-    Check(accounted.serialized_bytes == wire.size() &&
-          accounted.native_inputs == 1017 && accounted.native_outputs == 17 &&
-          accounted.token_outputs == 0 &&
-          accounted.explicit_native_burn == 17,
-          "native transaction adapter derives framing and burn outputs");
-    effects.native_fee = wire.size() - 1;
-    Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
-           "adapter byte fee floor");
-    effects.native_fee = 1000;
-    effects.token_output_burn_floor = 1;
-    Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
-           "adapter token floor mismatch");
-    tx.inputs[0].flags = 2;
-    tx.inputs[0].witnesses.clear();
-    effects.token_output_burn_floor = 0;
-    Reject([&] { AccountValidatedOrdinary(tx, effects, tx_profile, P); },
-           "adapter rejects coinbase");
-}
-void MixedTokenBurnAdapter() {
-    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
-    Transaction tx;
-    Input spend;
-    spend.prev_txid[0] = 1;
-    spend.sequence = UINT32_MAX;
-    spend.flags = 1;
-    spend.witnesses = {BranchWitness{{0x4e}, {}, {}}};
-    tx.inputs = {spend};
-    Output native;
-    native.flags = 2;
-    native.value = 17;
-    native.branches = {Hash32{}};
-    Output token = native;
-    token.flags = 3;
-    token.value = 999999;
-    token.token_id[0] = 3;
-    tx.outputs = {native, token};
-    OrdinaryCandidateEffects effects;
-    effects.native_fee = 1000;
-    effects.token_output_burn_floor = 2 * P.dust_limit;
-    const auto record = AccountValidatedOrdinary(tx, effects, tx_profile, P);
-    Check(record.native_inputs == 1017 && record.native_outputs == 17 &&
-              record.explicit_native_burn == 17 && record.token_outputs == 1,
-          "token amounts never enter native accounting");
-    const auto state = State(9, 200, 9, 4);
-    const auto result =
-        AdvanceMonetary(P, state, 9, {record}, 0, 0, 0, 0, 0, 0);
-    Check(result.spendable_supply_delta == -1017,
-          "token burn does not destroy native token units");
 }
 // Test-side little-endian writer, independent of the codec under test.
 void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
@@ -237,17 +156,14 @@ void PutInt(std::vector<uint8_t> &out, Int value, size_t width) {
     }
     Check(value == 0, "test integer width");
 }
-// The 132-byte record: the chain's cumulative work is its last field.
 std::vector<uint8_t> MovingWire(const Int &reserve, const Int &tail,
-                                const Int &work, const Int &acc, const Int &ema,
-                                const Int &chain_work = 0) {
+                                const Int &work, const Int &acc, const Int &ema) {
     std::vector<uint8_t> wire;
     PutInt(wire, reserve, 16);
     PutInt(wire, tail, 8);
     PutInt(wire, work, 32);
     PutInt(wire, acc, 36);
     PutInt(wire, ema, 8);
-    PutInt(wire, chain_work, 32);
     return wire;
 }
 Int IntOf(std::span<const uint8_t> bytes) {
@@ -263,7 +179,7 @@ std::string Hex(std::span<const uint8_t> bytes) {
 }
 MonetaryProfile Moving(uint64_t tail, uint32_t ref_shift, const Int &work,
                        uint32_t boot_shift = 22) {
-    MonetaryProfile p{boot_shift, 18, 10, uint64_t{1} << 34, 32, 32, 0, 0, 546,
+    MonetaryProfile p{boot_shift, 10, uint64_t{1} << 34, 32, 32, 0, 0, 10'000,
                       1000, tail, Hash{}, ref_shift, 0};
     Int value = work;
     for (auto &byte : p.genesis_work) {
@@ -281,26 +197,25 @@ void MovingReference() {
           launch.genesis_tail == tail && launch.index_tail == 7'000'000'000ULL &&
           IntOf(launch.genesis_work) == work && launch.tail_min == 0 &&
           launch.tail_max == 0 && TailFormulaVersion(launch) == 2 &&
-          MonetaryRecordBytes(launch) == 132, "accepted mainnet constants");
+          MonetaryRecordBytes(launch) == 100, "accepted mainnet constants");
     const MonetaryProfile &testnet = MonetaryProfileFor(MonetaryNetwork::Testnet);
     Check(testnet.ref_shift == 19 && testnet.genesis_tail == tail &&
-          IntOf(testnet.genesis_work) == Int("4295032833"),
+          IntOf(testnet.genesis_work) == Int("858993459"),
           "testnet uses the accepted constants at its own genesis work");
     Check(TailFormulaVersion(MonetaryProfileFor(MonetaryNetwork::Development)) == 1,
           "development profile keeps formula version 1");
     const MonetaryState genesis = InitialMonetaryStateFor(MonetaryNetwork::Mainnet);
     const Int reserve = Int("42000000000000000000");
     const auto wire = EncodeMonetaryState(genesis);
-    // The genesis state's chain work is the genesis block's own work.
-    Check(wire.size() == 132 &&
+    Check(wire.size() == 100 &&
           std::vector<uint8_t>(wire.begin(), wire.end()) ==
-              MovingWire(reserve, tail, work, work << 19, Int(1) << 34, work),
-          "132-byte genesis record");
+              MovingWire(reserve, tail, work, work << 19, Int(1) << 34),
+          "100-byte genesis record");
     Check(DecodeMonetaryState({wire.begin(), wire.end()}) == genesis,
-          "132-byte record round trip");
+          "100-byte record round trip");
     Check(StateTail(launch, genesis) == tail, "T_0 is the base tail");
     Check(EncodeMonetaryState(InitialMonetaryStateFor(MonetaryNetwork::Development))
-              .size() == 88, "development record is 88 bytes");
+              .size() == 56, "development record stays 56 bytes");
     // Steady work pays the base tail at any level.
     for (const Int mult : {Int(1), Int(1000), Int(1000000000)}) {
         Check(MovingTail(launch, work * mult, (work * mult) << 19) == tail,
@@ -340,9 +255,9 @@ void MovingReference() {
           "cached tail matches the carried reference");
     // Layout and formula must agree.
     Reject([&] { StateTail(launch, State(9, 200, 9, 4)); },
-           "88-byte record under a moving-reference profile");
+           "56-byte record under a moving-reference profile");
     Reject([&] { StateTail(P, genesis); },
-           "132-byte record under the fixed-reference profile");
+           "100-byte record under the fixed-reference profile");
     Reject([&] { AbsoluteTail(launch, 9); }, "fixed formula under version 2");
     Reject([&] { MovingTail(P, 9, 9); }, "moving formula under version 1");
     auto tampered = genesis; tampered.tail_subsidy += 1;
@@ -360,39 +275,39 @@ void MovingReference() {
     // C16a: the largest subsidy must fit the per-amount limit.
     Reject([&] { GenesisMonetaryState(launch, Int(1) << 100, 1); },
            "first bootstrap payment above the per-amount limit");
-    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(132)); },
-           "zero work in a 132-byte record");
+    Reject([&] { DecodeMonetaryState(std::vector<uint8_t>(100)); },
+           "zero work in a 100-byte record");
     auto zero_acc = MovingWire(1, 1, 1, 0, 1);
     Reject([&] { DecodeMonetaryState(zero_acc); }, "zero reference work");
     auto with_history = MovingWire(1, 2, 3, 4, 5);
-    with_history.resize(164, 7);
+    with_history.resize(132, 7);
     const auto decoded = DecodeMonetaryState(with_history);
     Check(decoded.history_root == [] { Hash h; h.fill(7); return h; }() &&
           decoded.ema_block_cost == 5 && decoded.ref_work_acc[0] == 4,
-          "164-byte record with history root");
+          "132-byte record with history root");
     // The committed form is what the state root hashes: a moving-reference
-    // state is 164 bytes whether or not its history root is zero, and the
+    // state is 132 bytes whether or not its history root is zero, and the
     // decoder inverts it.
     Check(EncodeCommittedMonetaryState(decoded) == with_history,
           "committed form round trip");
     const auto no_history = DecodeMonetaryState(MovingWire(1, 2, 3, 4, 5));
     const auto committed_zero = EncodeCommittedMonetaryState(no_history);
-    Check(committed_zero.size() == 164 &&
-              std::vector<uint8_t>(committed_zero.begin() + 132,
+    Check(committed_zero.size() == 132 &&
+              std::vector<uint8_t>(committed_zero.begin() + 100,
                                    committed_zero.end()) ==
                   std::vector<uint8_t>(32, 0) &&
               DecodeMonetaryState(committed_zero) == no_history,
           "committed form with a zero history root");
     MonetaryState fixed = State(9, 200, 9, 4);
-    Check(EncodeCommittedMonetaryState(fixed).size() == 88,
+    Check(EncodeCommittedMonetaryState(fixed).size() == 56,
           "fixed-reference committed form without a history root");
     fixed.history_root.fill(3);
-    Check(EncodeCommittedMonetaryState(fixed).size() == 120 &&
+    Check(EncodeCommittedMonetaryState(fixed).size() == 88 &&
               DecodeMonetaryState(EncodeCommittedMonetaryState(fixed)) == fixed,
           "fixed-reference committed form with a history root");
     MonetaryState too_wide = State(9, 200, 9, 4);
     too_wide.bootstrap_reserve = MonetaryReserve(1) << 64;
-    Reject([&] { EncodeMonetaryState(too_wide); }, "88-byte reserve width");
+    Reject([&] { EncodeMonetaryState(too_wide); }, "56-byte reserve width");
 }
 std::vector<uint8_t> Unhex(const std::string &text) {
     std::vector<uint8_t> out;
@@ -426,7 +341,7 @@ void SubsidyIndexRules() {
            "the development profile has no reference subsidy");
     // At genesis the work is the reference work, so the factor is 1.
     Check(IndexedFeeRatePerKcu(launch, genesis) == 14'800 &&
-              IndexedDustLimit(launch, genesis) == 546 &&
+              IndexedDustLimit(launch, genesis) == 10'000 &&
               Int(IndexedRentPerBlock(launch, genesis).per_block) == Int(1) << INDEXED_RENT_SHIFT &&
               IndexedAmount(launch, genesis, 1000, IndexRounding::Down) == 1000,
           "indexed amounts at block 1");
@@ -448,26 +363,33 @@ void SubsidyIndexRules() {
         Check(IndexedFeeRatePerKcu(launch, quarter) == (root + ((Int(1) << 32) - 1)) >> 32 &&
                   IndexedFeeRatePerKcu(launch, quarter) == 8'084,
               "the rate at four times the reference work");
-        Check(IndexedDustLimit(launch, quarter) == 299, "dust rounds up");
+        Check(IndexedDustLimit(launch, quarter) == 5'462, "dust rounds up");
     }
     Reject([&] { IndexedFeeRatePerKcu(P, genesis); },
            "unindexed profile has no relay rate");
+    // The token burn: twice the block's dust limit for each token output.
+    Check(TokenOutputBurn(10'000, 0) == 0 && TokenOutputBurn(10'000, 1) == 20'000 &&
+              TokenOutputBurn(4'398, 3) == 26'388,
+          "token burn");
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
-    Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1, 0, 546) ==
-                  14'800'000 + 2 * launch.dust_limit &&
-              IndexedRelayFee(launch, 832, 14'800, 0, 0, 546) == 12'314 &&
-              IndexedRelayFee(launch, 1, 1, 0, 0, 546) == 1 &&
-              IndexedRelayFee(launch, 0, 14'800, 2, 0, 546) == 4 * launch.dust_limit,
+    Check(IndexedRelayFee(1'000'000, 14'800, 20'000, 0, 10'000) == 14'800'000 + 20'000 &&
+              IndexedRelayFee(830, 14'800, 0, 0, 10'000) == 12'284 &&
+              IndexedRelayFee(1, 1, 0, 0, 10'000) == 1 &&
+              IndexedRelayFee(0, 14'800, 40'000, 0, 10'000) == 40'000,
           "relay fee");
-    // Each coin spent takes the dust limit off the cost part, never below
-    // zero and never off the token burn.
-    Check(IndexedRelayFee(launch, 832, 14'800, 0, 1, 546) == 12'314 - 546 &&
-              IndexedRelayFee(launch, 832, 14'800, 0, 22, 546) == 12'314 - 22 * 546 &&
-              IndexedRelayFee(launch, 832, 14'800, 0, 23, 546) == 0 &&
-              IndexedRelayFee(launch, 832, 14'800, 2, 23, 546) == 4 * launch.dust_limit &&
-              IndexedRelayFee(launch, 1, 1, 0, 1, 546) == 0,
-          "relay fee discount for coins spent");
-    Reject([&] { IndexedRelayFee(launch, 1, 0, 0, 0, 546); }, "the relay rate is at least 1");
+    // Each coin removed takes the dust limit off the cost part, down to a
+    // quarter of it (rounded up) and never off the token burn. A hundred
+    // keyhash coins into one cost 61,922 cu: 916,446 atoms undiscounted.
+    Check(IndexedFloorFee(61'922, 14'800) == 229'112 &&
+              IndexedFloorFee(1, 1) == 1 && IndexedFloorFee(0, 14'800) == 0 &&
+              IndexedRelayFee(1'358, 14'800, 0, 1, 10'000) == 20'099 - 10'000 &&
+              IndexedRelayFee(61'922, 14'800, 0, 68, 10'000) == 916'446 - 680'000 &&
+              IndexedRelayFee(61'922, 14'800, 0, 69, 10'000) == 229'112 &&
+              IndexedRelayFee(61'922, 14'800, 0, 99, 10'000) == 229'112 &&
+              IndexedRelayFee(61'922, 14'800, 60'000, 99, 10'000) == 60'000 + 229'112 &&
+              IndexedRelayFee(1, 1, 0, 1, 10'000) == 1,
+          "relay fee discount for coins removed");
+    Reject([&] { IndexedRelayFee(1, 0, 0, 0, 10'000); }, "the relay rate is at least 1");
     // A block on a launch profile owes no burn beyond half of its fees and
     // its transactions owe no byte fee, whatever the block costs.
     const auto block1 =
@@ -493,6 +415,25 @@ void SubsidyIndexRules() {
     Reject([&] { AdvanceMonetary(launch, genesis, work, {token}, 0, 0, 300, 2,
                                  4000, 4000); },
            "token burn floor");
+    // The burn is twice the dust limit of the block, which follows the
+    // index: where the limit is 5,462 a token output burns 10,924.
+    {
+        MonetaryState quarter = genesis;
+        Int acc = (work / 4) << launch.ref_shift;
+        for (auto &byte : quarter.ref_work_acc) {
+            byte = static_cast<uint8_t>((acc & 255).convert_to<unsigned>());
+            acc >>= 8;
+        }
+        quarter.tail_subsidy = StateTail(launch, quarter);
+        const MonetaryOrdinaryTx exact{1000 + 10'924, 1000, 250, 1, 0};
+        const MonetaryOrdinaryTx short_by_one{1000 + 10'923, 1000, 250, 1, 0};
+        Check(AdvanceMonetary(launch, quarter, work, {exact}, 0, 0, 300, 2, 4000, 4000)
+                      .token_burn == 10'924,
+              "token burn at the block's dust limit");
+        Reject([&] { AdvanceMonetary(launch, quarter, work, {short_by_one}, 0, 0, 300, 2,
+                                     4000, 4000); },
+               "token burn floor at the block's dust limit");
+    }
 }
 MonetaryProfile Indexed(std::istream &in) {
     uint64_t tg, idx; uint32_t k, boot; Int wg;
@@ -509,13 +450,14 @@ void FeeVectors() {
             if (op == "quote") {
                 // The relay fee of one transaction: its rate and what it owes.
                 const auto profile = Indexed(std::cin);
-                std::string tip; uint64_t cost; unsigned tokens, coins;
-                std::cin >> tip >> cost >> tokens >> coins;
+                std::string tip; uint64_t cost; unsigned tokens, removed;
+                std::cin >> tip >> cost >> tokens >> removed;
                 const MonetaryState state = DecodeMonetaryState(Unhex(tip));
                 const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
                 const uint64_t dust = IndexedDustLimit(profile, state);
                 std::cout << rate << ' '
-                          << IndexedRelayFee(profile, cost, rate, tokens, coins, dust) << ' '
+                          << IndexedRelayFee(cost, rate, TokenOutputBurn(dust, tokens),
+                                             removed, dust) << ' '
                           << dust << ' '
                           << Int(IndexedRentPerBlock(profile, state).per_block) << '\n';
             } else if (op == "block") {
@@ -646,8 +588,6 @@ int main(int argc, char **argv) {
         HandCalculated();
         MovingReference();
         SubsidyIndexRules();
-        NativeTransactionAdapter();
-        MixedTokenBurnAdapter();
         std::cout << "monetary arithmetic checks passed\n";
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

@@ -25,6 +25,7 @@ from test_framework.avatools import (
     AvaP2PInterface,
     avalanche_proof_from_hex,
     create_coinbase_stakes,
+    generate_stake_blocks,
 )
 from test_framework.key import ECKey
 from test_framework.messages import (
@@ -166,7 +167,9 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         source, fresh = self.nodes
 
         self.log.info("A node syncs the shared history from nothing")
-        shared = self.generate(source, 120, sync_fun=self.no_op)
+        # A stake is a native key-hash coin, so the blocks that will be
+        # staked pay the stake address of the node's key.
+        shared = generate_stake_blocks(self, source, 120, sync_fun=self.no_op)
         self.identities = [
             self.make_identity(source, blockhash)
             for blockhash in shared[-QUORUM_NODE_COUNT:]
@@ -238,11 +241,16 @@ class ResyncFollowsQuorumTest(BitcoinTestFramework):
         assert_equal(path[0], rejected[-1])
         assert min(heights) >= fork_height, heights
         assert_equal(self.tip_status(fresh, rejected[-1]), "parked")
-        with open(fresh.debug_log_path, encoding="utf-8") as log:
-            text = log.read()
+
         # Rejecting one block parks it and all that follows it, so the node
-        # need not be told about each.
-        assert any(f"Avalanche rejected block {h}" in text for h in rejected)
+        # need not be told about each. The log is written behind the node,
+        # so the line may arrive after the tip has moved.
+        def rejection_logged():
+            with open(fresh.debug_log_path, encoding="utf-8") as log:
+                text = log.read()
+            return any(f"Avalanche rejected block {h}" in text for h in rejected)
+
+        self.wait_until(rejection_logged)
         assert_equal(fresh.getblockheader(rejected[0])["confirmations"], -1)
 
         self.log.info("The block voted final earlier is final on arrival")

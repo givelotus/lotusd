@@ -1005,4 +1005,33 @@ BOOST_AUTO_TEST_CASE(shutdown_drains_node_dependent_work) {
         std::runtime_error);
 }
 
+// A block is Header || transaction_count:u32 || Bytes(Tx)[count], where
+// Bytes() is a CompactSize length and the bytes, and the header's size is
+// the exact encoded length of the block.
+BOOST_AUTO_TEST_CASE(unsolved_block_uses_p04_framing) {
+    const Config &config = GetConfig();
+    JSONRPCRequest req;
+    req.context = &m_node;
+    req.strMethod = "getrawunsolvedblock";
+    req.params = UniValue(UniValue::VARR);
+    req.params.push_back(NativeAddress(coinbaseKey));
+    const UniValue res = tableRPC.execute(config, req);
+    const std::vector<uint8_t> wire = ParseHex(res.find_value("blockhex").get_str());
+    BOOST_REQUIRE(wire.size() > lotus::v2::HEADER_SIZE + 4);
+    CBlockHeader header;
+    BOOST_REQUIRE(DecodeHexBlockHeader(
+        header, HexStr(Span{wire}.first(lotus::v2::HEADER_SIZE))));
+    BOOST_CHECK_EQUAL(header.GetSize(), wire.size());
+    size_t pos = lotus::v2::HEADER_SIZE;
+    const uint32_t count = ReadLE32(wire.data() + pos);
+    pos += 4;
+    BOOST_CHECK_EQUAL(count, 1U);
+    for (uint32_t i = 0; i < count && pos < wire.size(); ++i) {
+        SpanReader frame{Span{wire}.subspan(pos)};
+        const uint64_t len = ReadCompactSize(frame);
+        pos += GetSizeOfCompactSize(len) + len;
+    }
+    BOOST_CHECK_EQUAL(pos, wire.size());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

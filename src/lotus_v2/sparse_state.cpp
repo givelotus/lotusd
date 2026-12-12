@@ -419,8 +419,6 @@ MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
         PutLE(b, 8, state.tail_subsidy, 8);
         std::copy(state.prev_work.begin(), state.prev_work.end(), b.begin() + 16);
         PutLE(b, 48, state.ema_block_cost, 8);
-        std::copy(state.chain_work.begin(), state.chain_work.end(),
-                  b.begin() + 56);
         out.size_ = FIXED_REFERENCE_MONETARY_BYTES;
         return out;
     }
@@ -431,8 +429,6 @@ MonetaryBytes EncodeMonetaryState(const MonetaryState &state) {
     std::copy(state.ref_work_acc.begin(), state.ref_work_acc.end(),
               b.begin() + 56);
     PutLE(b, 92, state.ema_block_cost, 8);
-    std::copy(state.chain_work.begin(), state.chain_work.end(),
-              b.begin() + 100);
     out.size_ = MOVING_REFERENCE_MONETARY_BYTES;
     return out;
 }
@@ -470,8 +466,7 @@ MonetaryState DecodeMonetaryState(const std::vector<uint8_t> &wire) {
             throw std::invalid_argument("zero reference work");
         }
     }
-    state.ema_block_cost = read_u64(core - 40);
-    std::copy_n(wire.begin() + core - 32, 32, state.chain_work.begin());
+    state.ema_block_cost = read_u64(core - 8);
     if (wire.size() == core + 32) {
         std::copy_n(wire.begin() + core, 32, state.history_root.begin());
     }
@@ -488,65 +483,40 @@ std::vector<uint8_t> EncodeCommittedMonetaryState(const MonetaryState &state) {
     return out;
 }
 
-Hash StateRoot(const ChainId &chain_id, uint64_t height,
-               const Hash &utxo_root, const MonetaryState &state) {
-    // 0x00 || ChainID || height:u64 || UtxoRoot || Bytes(MonetaryState),
-    // where the bytes are the committed form of the state: the record and
-    // the header-history root, 164 bytes at every height above zero for a
-    // moving-reference (tail formula version 2) state, so its preimage is
-    // 238 bytes. The record ends with chain_work and the history root
-    // follows it, so the last 64 bytes hashed are chain_work || history_root.
-    //
-    // The genesis block's state root is part of each network's parameters
-    // and was fixed before the record carried chain_work: at height zero the
-    // record is hashed without that field. Its cumulative work is the
-    // genesis block's own work, which the parameters also fix.
-    std::vector<uint8_t> committed = EncodeCommittedMonetaryState(state);
-    if (height == 0) {
-        const size_t record = state.HasMovingReference()
-                                  ? MOVING_REFERENCE_MONETARY_BYTES
-                                  : FIXED_REFERENCE_MONETARY_BYTES;
-        committed.erase(committed.begin() + (record - 32),
-                        committed.begin() + record);
-    }
-    std::array<uint8_t, 74 + MOVING_REFERENCE_MONETARY_BYTES + 32> input{};
-    input[0] = 0;
-    std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
-    PutLE(input, 33, height, 8);
-    std::copy(utxo_root.begin(), utxo_root.end(), input.begin() + 41);
-    input[73] = static_cast<uint8_t>(committed.size()); // CompactSize, below 0xfd.
-    std::copy(committed.begin(), committed.end(), input.begin() + 74);
+Hash StateCore(const Hash &utxo_root, const MonetaryState &state) {
+    const MonetaryBytes record = EncodeMonetaryState(state);
+    std::array<uint8_t, 34 + MOVING_REFERENCE_MONETARY_BYTES> input{};
+    input[0] = 0x01;
+    std::copy(utxo_root.begin(), utxo_root.end(), input.begin() + 1);
+    input[33] = static_cast<uint8_t>(record.size()); // CompactSize, below 0xfd.
+    std::copy(record.begin(), record.end(), input.begin() + 34);
     return TaggedHash(HashDomain::State,
                       std::span<const uint8_t>(input.data(),
-                                               74 + committed.size()));
+                                               34 + record.size()));
 }
 
-StateOpening MakeStateOpening(const Hash &utxo_root,
-                              const MonetaryState &state) {
-    return {utxo_root, EncodeMonetaryState(state)};
+Hash StateRootFromCore(const ChainId &chain_id, uint64_t height,
+                       const Hash &core, const Hash &history_root) {
+    std::array<uint8_t, 1 + 32 + 8 + 32 + 32> input{};
+    input[0] = 0x00;
+    std::copy(chain_id.begin(), chain_id.end(), input.begin() + 1);
+    PutLE(input, 33, height, 8);
+    std::copy(core.begin(), core.end(), input.begin() + 41);
+    std::copy(history_root.begin(), history_root.end(), input.begin() + 73);
+    return TaggedHash(HashDomain::State, input);
 }
 
-bool VerifyStateOpening(const ChainId &chain_id, uint64_t height,
-                        const Hash &state_root, const StateOpening &opening,
-                        const Hash &history_root, Hash &chain_work_out) {
-    if (height == 0) {
-        return false; // The genesis state root does not commit chain work.
-    }
-    MonetaryState state;
-    try {
-        std::vector<uint8_t> committed(opening.record.begin(),
-                                       opening.record.end());
-        committed.insert(committed.end(), history_root.begin(),
-                         history_root.end());
-        state = DecodeMonetaryState(committed);
-    } catch (const std::invalid_argument &) {
-        return false;
-    }
-    if (StateRoot(chain_id, height, opening.utxo_root, state) != state_root) {
-        return false;
-    }
-    chain_work_out = state.chain_work;
-    return true;
+Hash StateRoot(const ChainId &chain_id, uint64_t height,
+               const Hash &utxo_root, const MonetaryState &state) {
+    return StateRootFromCore(chain_id, height, StateCore(utxo_root, state),
+                             state.history_root);
+}
+
+bool VerifyHistoryOpening(const ChainId &chain_id, uint64_t height,
+                          const Hash &state_root, const Hash &core,
+                          const Hash &history_root) {
+    return StateRootFromCore(chain_id, height, core, history_root) ==
+           state_root;
 }
 
 } // namespace lotus::v2

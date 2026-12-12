@@ -4,6 +4,7 @@
 
 #include <consensus/amount.h>
 
+#include <streams.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
 #include <util/moneystr.h>
@@ -201,9 +202,8 @@ BOOST_AUTO_TEST_CASE(XPIDenominationTest) {
     BOOST_CHECK_EQUAL(currency.baseunit, 1000000 * SATOSHI);
     BOOST_CHECK_EQUAL(currency.subunit, SATOSHI);
     BOOST_CHECK_EQUAL(currency.decimals, 6);
-    // COIN is an inherited integer accounting constant, not the XPI
-    // denominator.
-    BOOST_CHECK_EQUAL(COIN / SATOSHI, 100000000);
+    // COIN is one XPI.
+    BOOST_CHECK_EQUAL(COIN, currency.baseunit);
     for (int64_t atoms : {0, 1, 9999, 10000, 1234567, 100000000}) {
         const Amount amount = atoms * SATOSHI;
         Amount parsed;
@@ -243,6 +243,42 @@ BOOST_AUTO_TEST_CASE(SaturatingArithmeticTest) {
     BOOST_CHECK_EQUAL(3 * MAX_MONEY, top);
     BOOST_CHECK_EQUAL(-3 * MAX_MONEY, bottom);
     BOOST_CHECK_EQUAL(MAX_MONEY - MAX_MONEY, Amount::zero());
+}
+
+// A total of amounts keeps counting where an amount stops: the reserve the
+// chain launches with is about 4.2 * 10^19 atoms, more than 2^63.
+BOOST_AUTO_TEST_CASE(amount_total_exceeds_64_bits) {
+    AmountTotal total;
+    for (int i = 0; i < 10; ++i) {
+        total += MAX_MONEY;
+    }
+    // 10 * 2^62 atoms = 46116860184273879040, printed in XPI (10^6 atoms).
+    BOOST_CHECK_EQUAL(total.ToDecimalString(), "46116860184273.879040");
+    const UniValue json{total};
+    BOOST_CHECK(json.isStr());
+    BOOST_CHECK_EQUAL(json.get_str(), "46116860184273.879040");
+
+    // A difference of totals is a total, and may be negative.
+    const AmountTotal one{SATOSHI};
+    BOOST_CHECK_EQUAL((one - total).ToDecimalString(),
+                      "-46116860184273.879039");
+    BOOST_CHECK_EQUAL((total - total).ToDecimalString(), "0.000000");
+    BOOST_CHECK_EQUAL(AmountTotal{-SATOSHI}.ToDecimalString(), "-0.000001");
+    BOOST_CHECK(total > AmountTotal{MAX_MONEY});
+    BOOST_CHECK(total - MAX_MONEY < total);
+
+    // An average of amounts is an amount again.
+    BOOST_CHECK_EQUAL(total.DividedBy(10), MAX_MONEY);
+
+    // 16 bytes on disk, and every value comes back.
+    for (const AmountTotal value : {total, one - total, AmountTotal{}, one}) {
+        DataStream ss{};
+        ss << value;
+        BOOST_CHECK_EQUAL(ss.size(), 16U);
+        AmountTotal back;
+        ss >> back;
+        BOOST_CHECK(back == value);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

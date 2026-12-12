@@ -48,6 +48,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <lotus_v2/node_profile.h>
+#include <lotus_v2/block_cost.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/tagged_hash.h>
@@ -112,6 +113,19 @@ namespace {
  */
 Coin MintInputCoin() {
     return Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+}
+
+/**
+ * The details of a failed witness program: which witness of the input, and
+ * the VM's own error, as testv2transaction reports it.
+ */
+std::string WitnessFailure(size_t witness,
+                           const lotus::v2::VmChargedResult &result) {
+    const std::string &error = result.invocation.error;
+    return strprintf(", witness %u: %s", witness,
+                     !error.empty() ? error
+                     : !result.charged ? "invocation cost unavailable"
+                                       : "failed");
 }
 } // namespace
 
@@ -4473,7 +4487,10 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
         return Amount::zero();
     }
 
-    Amount nSubsidy = 50 * COIN;
+    // The starting subsidy of the development profile, which only regtest
+    // uses (the launch networks issue by the monetary rule instead):
+    // 5,000 XPI.
+    Amount nSubsidy = 5000 * COIN;
     // Subsidy is cut in half every 210,000 blocks which will occur
     // approximately every 4 years.
     return ((nSubsidy / SATOSHI) >> halvings) * SATOSHI;
@@ -4587,7 +4604,7 @@ std::optional<V2IndexedFeeRate> GetV2IndexedFeeRate(const CBlockIndex *tip) {
     // highest rate and the node accepts the lowest. A fee computed from a
     // published rate therefore stays acceptable while the block it was
     // computed on is in the window, on this branch or one that forked from
-    // it inside the window. The discount for coins spent runs the other
+    // it inside the window. The discount for coins removed runs the other
     // way, so it is selected the other way: wallets are told the tip's dust
     // limit and the node accepts the highest of the window.
     V2IndexedFeeRate rates;
@@ -4646,38 +4663,26 @@ std::optional<Amount> V2IndexedRelayFee(const CTransaction &tx,
     for (const CTxOut &out : tx.vout) {
         token_outputs += (out.nFlags & 0x01) != 0;
     }
-    // Inputs that spend a coin: every input of a transaction in the
-    // inherited format but a coinbase's, and in a version 7 transaction the
-    // owner's spends and the expired spends (a coinbase input and a mint
-    // input spend none).
-    size_t coins_spent = 0;
-    if (tx.nVersion != 7) {
-        coins_spent = tx.IsCoinBase() ? 0 : tx.vin.size();
-    } else {
-        for (const CTxIn &in : tx.vin) {
-            coins_spent += in.nFlags == 1 || in.nFlags == 4;
-        }
-    }
     const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
     if (!linear) {
         throw std::runtime_error("the transaction cannot be priced");
     }
-    return V2IndexedRelayFee(*linear, token_outputs, coins_spent, tip);
+    return V2IndexedRelayFee(*linear, token_outputs, CoinsRemoved(tx), tip);
 }
 
 /**
- * Fee of a transaction of this cost at this rate and dust limit, capped at
- * MAX_MONEY.
+ * Fee of a transaction of this cost at this rate, with the token burn at one
+ * dust limit and the discount at another, capped at MAX_MONEY.
  */
 static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
-                                 size_t coins_spent, uint64_t atoms_per_kcu,
-                                 uint64_t dust_limit_atoms) {
-    const lotus::v2::MonetaryProfile &profile =
-        lotus::v2::GetDefaultV2MonetaryProfile();
+                                 size_t coins_removed, uint64_t atoms_per_kcu,
+                                 uint64_t burn_dust_limit,
+                                 uint64_t discount_dust_limit) {
     try {
         const lotus::v2::MonetaryInteger fee = lotus::v2::IndexedRelayFee(
-            profile, lotus::v2::TransactionEffectiveCost(linear_cost, profile),
-            atoms_per_kcu, token_outputs, coins_spent, dust_limit_atoms);
+            linear_cost, atoms_per_kcu,
+            lotus::v2::TokenOutputBurn(burn_dust_limit, token_outputs),
+            coins_removed, discount_dust_limit);
         if (fee > MAX_MONEY / SATOSHI) {
             return MAX_MONEY;
         }
@@ -4689,27 +4694,29 @@ static Amount V2IndexedFeeAtRate(uint64_t linear_cost, size_t token_outputs,
 
 std::optional<Amount> V2IndexedRelayFee(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        size_t coins_spent,
+                                        size_t coins_removed,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
         return std::nullopt;
     }
-    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_removed,
                               rate->accepted_atoms_per_kcu,
+                              rate->dust_limit_atoms,
                               rate->accepted_dust_limit_atoms);
 }
 
 std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
-                                        size_t coins_spent,
+                                        size_t coins_removed,
                                         const CBlockIndex *tip) {
     const std::optional<V2IndexedFeeRate> rate = GetV2IndexedFeeRate(tip);
     if (!rate) {
         return std::nullopt;
     }
-    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_spent,
-                              rate->atoms_per_kcu, rate->dust_limit_atoms);
+    return V2IndexedFeeAtRate(linear_cost, token_outputs, coins_removed,
+                              rate->atoms_per_kcu, rate->dust_limit_atoms,
+                              rate->dust_limit_atoms);
 }
 
 std::optional<Amount>
@@ -4886,21 +4893,47 @@ static bool ContextualCheckBlock(const CBlock &block, BlockValidationState &stat
                                  const ChainstateManager &chainman,
                                  const CBlockIndex *pindexPrev);
 
-static lotus::v2::HeaderHistoryFrontier
+/** The leaf a block is in the header history tree of its descendants. */
+static bool AppendBlockToHistory(lotus::v2::HeaderHistoryFrontier &frontier,
+                                 const CBlockIndex &block) {
+    lotus::v2::Hash256 bh_v2{};
+    const BlockHash bh = block.GetBlockHash();
+    std::memcpy(bh_v2.data(), bh.begin(), 32);
+    const auto next = lotus::v2::AppendHeaderToFrontier(
+        GetActiveV2ChainId(), frontier, bh_v2, V2HistoryWorkOfBits(block.nBits),
+        static_cast<uint64_t>(block.GetMedianTimePast()));
+    if (!next) {
+        return false;
+    }
+    frontier = *next;
+    return true;
+}
+
+/**
+ * The frontier of the history tree the block commits: every ancestor, from
+ * the block index, which holds the hash, bits and time of each. Nothing when
+ * the ancestors do not form a valid tree, which accepted headers always do.
+ */
+static std::optional<lotus::v2::HeaderHistoryFrontier>
 BuildAncestorHistoryFrontier(const CBlockIndex *pindex) {
     lotus::v2::HeaderHistoryFrontier frontier{};
     if (!pindex || pindex->nHeight <= 0) {
         return frontier;
     }
-    const lotus::v2::ChainId chain_id = GetActiveV2ChainId();
-    for (int h = 0; h < pindex->nHeight; ++h) {
-        const CBlockIndex *anc = pindex->GetAncestor(h);
+    // Walk the ancestors from the oldest. GetAncestor from the top is a
+    // skip-list lookup; collecting by pprev once is linear.
+    std::vector<const CBlockIndex *> ancestors(pindex->nHeight);
+    const CBlockIndex *anc = pindex->pprev;
+    for (int h = pindex->nHeight - 1; h >= 0; --h) {
         // Every index entry links back to genesis, pruned or not.
-        assert(anc != nullptr);
-        lotus::v2::Hash256 bh_v2{};
-        const BlockHash bh = anc->GetBlockHash();
-        std::memcpy(bh_v2.data(), bh.begin(), 32);
-        frontier = lotus::v2::AppendHeaderToFrontier(chain_id, frontier, bh_v2);
+        assert(anc != nullptr && anc->nHeight == h);
+        ancestors[h] = anc;
+        anc = anc->pprev;
+    }
+    for (const CBlockIndex *block : ancestors) {
+        if (!AppendBlockToHistory(frontier, *block)) {
+            return std::nullopt;
+        }
     }
     return frontier;
 }
@@ -4931,13 +4964,16 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
             ::Coin{CTxOut::FromV2Output(coin.output), uint32_t(coin.creation_height),
                    coin.coinbase, coin.fee_per_output, coin.expiration_height});
     }
-    const lotus::v2::HeaderHistoryFrontier pivot_frontier =
+    const std::optional<lotus::v2::HeaderHistoryFrontier> pivot_frontier =
         BuildAncestorHistoryFrontier(pindex_pivot);
-    // The history root is derived from headers this node already holds, so a
-    // peer's or a header's value is checked against it, never preferred over it.
-    // This also rejects a zero root above genesis.
-    if (monetary_state.history_root !=
-        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), pivot_frontier)) {
+    // The history root, with the work and times it sums, is derived from
+    // headers this node already holds, so a peer's or a header's value is
+    // checked against it, never preferred over it. This also rejects a zero
+    // root above genesis.
+    if (!pivot_frontier ||
+        monetary_state.history_root !=
+            lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(),
+                                         *pivot_frontier)) {
         error = "Pivot history commitment does not match the header chain";
         return false;
     }
@@ -4952,8 +4988,12 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     // chainstate marker. An interruption before the marker leaves an unused
     // snapshot; after it, startup can reconstruct provisional history.
     try {
-        ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins, monetary_state,
-                                           pivot_frontier, true);
+        if (!ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins,
+                                                monetary_state, *pivot_frontier,
+                                                pindex_pivot->nBits, true)) {
+            error = "Pivot header history is not one a chain could have";
+            return false;
+        }
         // The marker below names this state as the base of the chain, so
         // its tree has to be on disk first. Should the node stop between
         // the two, it starts again from the coins it had, and derives their
@@ -5294,10 +5334,22 @@ bool Chainstate::PeelFastSyncBlock(
             parent_block_hash_v2 ||
         !m_header_history_tree.GetFrontierAt(parent_index->nHeight,
                                              parent_frontier)) {
-        parent_frontier = BuildAncestorHistoryFrontier(parent_index);
+        const auto rebuilt = BuildAncestorHistoryFrontier(parent_index);
+        if (!rebuilt) {
+            err_out = "Peeled parent has no valid header history";
+            return false;
+        }
+        parent_frontier = *rebuilt;
     }
-    parent_mon_state.history_root = lotus::v2::HeaderHistoryRoot(
+    lotus::v2::HeaderHistoryFrontier current_frontier = parent_frontier;
+    const auto parent_history_root = lotus::v2::HeaderHistoryRoot(
         GetActiveV2ChainId(), parent_frontier);
+    if (!parent_history_root ||
+        !AppendBlockToHistory(current_frontier, *parent_index)) {
+        err_out = "Peeled parent has no valid header history";
+        return false;
+    }
+    parent_mon_state.history_root = *parent_history_root;
     const lotus::v2::Hash expected_parent_state_root = lotus::v2::StateRoot(
         GetActiveV2ChainId(), static_cast<uint64_t>(parent_index->nHeight),
         parent_utxo.Root(), parent_mon_state);
@@ -5319,10 +5371,9 @@ bool Chainstate::PeelFastSyncBlock(
     }
     lotus::v2::MonetaryState expected_current_mon =
         AdvanceV2BlockMonetaryState(block, parent_mon_state, peeled_linear);
-    expected_current_mon.history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(),
-        lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), parent_frontier,
-                                          parent_block_hash_v2));
+    expected_current_mon.history_root =
+        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), current_frontier)
+            .value();
     if (expected_current_mon != current_mon_state) {
         err_out = "Forward monetary transition mismatch from parent state";
         return false;
@@ -5400,9 +5451,7 @@ bool Chainstate::PeelFastSyncBlock(
             prevheights.resize(tx.vin.size());
             for (size_t j = 0; j < tx.vin.size(); ++j) {
                 prevheights[j] =
-                    (tx.vin[j].nFlags == 3 ||
-                     (tx.vin[j].nSequence &
-                      CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG))
+                    InputHasNoRelativeLock(tx, tx.vin[j])
                         ? 0
                         : parent_view.AccessCoin(tx.vin[j].prevout).GetHeight();
             }
@@ -5465,7 +5514,8 @@ bool Chainstate::PeelFastSyncBlock(
                 block_hash, parent_index->GetBlockHash(),
                 uint64_t(parent_index->nHeight), net_outputs,
                 undo_msg.prior_spent_coins,
-                parent_mon_state, parent_frontier, &parent_hdr.state_root)) {
+                parent_mon_state, parent_frontier, parent_index->nBits,
+                &parent_hdr.state_root)) {
             err_out = "Peeled parent tree mismatch against parent header";
             return false;
         }
@@ -5632,7 +5682,12 @@ void Chainstate::SyncHeaderHistoryTreeToChain() {
         const CBlockIndex *pindex =
             m_chain[static_cast<int>(m_header_history_tree.Count())];
         assert(pindex != nullptr);
-        m_header_history_tree.Append(chain_id, block_hash_v2(pindex));
+        // The active chain's headers were accepted, so their times are in
+        // order and their work is far below 2^256.
+        const bool appended = m_header_history_tree.Append(
+            chain_id, block_hash_v2(pindex), V2HistoryWorkOfBits(pindex->nBits),
+            static_cast<uint64_t>(pindex->GetMedianTimePast()));
+        assert(appended);
     }
 }
 
@@ -6177,8 +6232,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                      vm_res.invocation.status !=
                          lotus::v2::VmStatus::AutomaticSuccess) ||
                     !vm_res.charged) {
-                    return std::make_pair(ScriptError::EVAL_FALSE,
-                                          make_debug_str());
+                    return std::make_pair(ScriptError::WITNESS_FAILED,
+                                          make_debug_str() +
+                                              WitnessFailure(j, vm_res));
                 }
             }
             return std::nullopt;
@@ -6222,7 +6278,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
              vm_res.invocation.status !=
                  lotus::v2::VmStatus::AutomaticSuccess) ||
             !vm_res.charged) {
-            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+            return std::make_pair(ScriptError::WITNESS_FAILED,
+                                  make_debug_str() +
+                                      WitnessFailure(0, vm_res));
         }
         return std::nullopt;
     }
@@ -7270,10 +7328,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 inputs_ok = false;
                 break;
             }
-            prevheights[j] =
-                (tx.vin[j].nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG)
-                    ? 0
-                    : txundo.vprevout[j].GetHeight();
+            prevheights[j] = InputHasNoRelativeLock(tx, tx.vin[j])
+                                 ? 0
+                                 : txundo.vprevout[j].GetHeight();
         }
         if (!inputs_ok) {
             break;
@@ -7741,18 +7798,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         prepared_state.Commit(pindex->GetBlockHash());
     } catch (const V2StateCacheError &error) {
         return FatalError(m_chainman.GetNotifications(), state, error.what());
-    }
-    if (m_chainman.ShouldCheckBlockIndex()) {
-        // Regtest self-check: the cumulative work the block's state commits
-        // is the chain work this block is selected by.
-        lotus::v2::MonetaryState committed;
-        assert(GetV2CommittedMonetaryState(pindex->GetBlockHash(),
-                                           uint64_t(pindex->nHeight),
-                                           committed));
-        assert(pindex->nHeight == 0 ||
-               std::equal(committed.chain_work.begin(),
-                          committed.chain_work.end(),
-                          ArithToUint256(pindex->nChainWork).begin()));
     }
 
     const auto append_begin = undo_mode.empty() ? SteadyClock::time_point{}
@@ -11652,6 +11697,7 @@ bool Chainstate::DeriveParentBlockState(const CBlockIndex *child,
         !RecordParentBlockState(child->GetBlockHash(), parent->GetBlockHash(),
                                 uint64_t(parent->nHeight), created, restored,
                                 parent_monetary, parent_frontier,
+                                parent->nBits,
                                 committed ? &committed_root : nullptr)) {
         error = "The UTXO tree state derived for " + BlockName(parent) +
                 " from the undo data of its child does not match the "
@@ -13999,14 +14045,21 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         native_coins.push_back(std::move(native_coin));
         cursor->Next();
     }
-    const lotus::v2::HeaderHistoryFrontier base_frontier =
+    const std::optional<lotus::v2::HeaderHistoryFrontier> base_frontier =
         WITH_LOCK(::cs_main,
                   return BuildAncestorHistoryFrontier(snapshot_start_block));
+    const std::optional<lotus::v2::Hash> base_history_root =
+        base_frontier ? lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(),
+                                                     *base_frontier)
+                      : std::nullopt;
+    if (!base_history_root) {
+        LogPrintf("[snapshot] the snapshot base has no valid header history\n");
+        return false;
+    }
     // The compiled-in anchor holds the core monetary record. Its history root is
     // derived from the snapshot base's headers and checked by the header below.
     lotus::v2::MonetaryState anchor_monetary = *au_data.native_monetary_state;
-    anchor_monetary.history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(), base_frontier);
+    anchor_monetary.history_root = *base_history_root;
     const auto native_root = lotus::v2::StateRoot(
         GetActiveV2ChainId(), base_height, verified_native.Root(),
         anchor_monetary);
@@ -14015,9 +14068,12 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         return false;
     }
     try {
-        ImportV2BlockStateCoinsAndMonetary(base_blockhash, native_coins,
-                                           anchor_monetary, base_frontier,
-                                           true);
+        if (!ImportV2BlockStateCoinsAndMonetary(
+                base_blockhash, native_coins, anchor_monetary, *base_frontier,
+                snapshot_start_block->nBits, true)) {
+            LogPrintf("[snapshot] the snapshot base has no valid header history\n");
+            return false;
+        }
         // The snapshot's coins database already names this block.
         const std::string &tree_dir =
             snapshot_chainstate.m_coins_views->m_tree_store_dir;

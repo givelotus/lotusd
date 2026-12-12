@@ -93,7 +93,10 @@ int main() {
     largest.output.token_id[0] = 1;
     largest.output.branches.clear();
     largest.output.paths.clear();
-    for (uint8_t i = 0; i < MAX_OUTPUT_BRANCHES; ++i) {
+    // The most an output holds: four branches and six paths. The longest
+    // six distinct paths over four branches are the one of four, the four of
+    // three and one of two.
+    for (uint8_t i = 0; i < 4; ++i) {
         Hash branch{};
         branch[0] = i;
         largest.output.branches.push_back(branch);
@@ -332,6 +335,15 @@ int main() {
     }
     Check(Hex(state) == "63b02c15dd5b211939b9717df6da7913cf75de39342f3f8bae573112024591e0",
           "130-byte state envelope vector");
+    // The state root is hashed in two steps: a core over the coin root and
+    // the monetary record, then the chain, height, core and history root.
+    // Both values are from the reference model (state_core and
+    // state_root_from_core) on the same inputs.
+    Check(Hex(StateCore(original, money)) ==
+              "67ba99dd822af06f1cfd0f9c4acf1148ca13ad9de34b85b8464847757c5e9853",
+          "state core vector");
+    Check(Hex(state) == "8d0ac8e6e80c93b854541392b5fb2f3967c61978382082a64e2c10936ade63d9",
+          "state root vector");
     money.ema_block_cost++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
     money.ema_block_cost--;

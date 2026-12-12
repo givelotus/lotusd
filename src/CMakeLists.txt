@@ -1124,7 +1124,7 @@ if(BUILD_CHAINSTATE)
 endif()
 
 # lotusd
-add_executable(lotusd bitcoind.cpp lotus_v2/development_command.cpp)
+add_executable(lotusd bitcoind.cpp)
 target_link_libraries(lotusd server lotus_v2_validation)
 generate_windows_version_info(lotusd
 	DESCRIPTION "Lotus node with a JSON-RPC server"

@@ -496,12 +496,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
     const int64_t curtime =
         std::max<int64_t>(tmpl.min_time, adjustedTime);
-    uint32_t nBits = tmpl.nBits;
-    if (!consensusParams.fPowNoRetargeting &&
-        consensusParams.fPowAllowMinDifficultyBlocks && snap->height >= 1 &&
-        curtime > snap->time + 2 * consensusParams.nPowTargetSpacing) {
-        nBits = UintToArith256(consensusParams.powLimit).GetCompact();
-    }
+    const uint32_t nBits = tmpl.nBits;
 
     std::lock_guard<std::mutex> lock(m_mutex);
     const CTxOut fallback = GetFallbackPayoutLocked();
@@ -630,13 +625,11 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     uint64_t non_cb_size = tmpl.non_cb_serialized_size;
     if (non_cb_size == 0 && !tmpl.non_coinbase_txs.empty()) {
         for (const auto &tx : tmpl.non_coinbase_txs) {
-            non_cb_size += ::GetSerializeSize(*tx);
+            non_cb_size += BlockFramedTxSize(::GetSerializeSize(*tx));
         }
     }
-    const uint64_t blocksize =
-        lotus::v2::HEADER_SIZE +
-        GetSizeOfCompactSize(1 + tmpl.non_coinbase_txs.size()) + coinbaseSize +
-        non_cb_size;
+    const uint64_t blocksize = lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
+                               BlockFramedTxSize(coinbaseSize) + non_cb_size;
 
     CBlockHeader candidate_header;
     candidate_header.hashPrevBlock = tmpl.prev_block_hash;

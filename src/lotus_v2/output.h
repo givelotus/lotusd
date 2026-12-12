@@ -19,6 +19,8 @@ constexpr size_t MAX_OUTPUT_BRANCHES = 4;
 constexpr size_t MAX_OUTPUT_PATHS = 6;
 // 195 bytes for the largest stateless output plus a 32-byte state root.
 constexpr size_t MAX_OUTPUT_BYTES = 227;
+// C16a: no single amount, a block subsidy included, exceeds 2^62 atoms.
+inline constexpr uint64_t MAX_MONEY_ATOMS = uint64_t{1} << 62;
 
 constexpr uint8_t OUTPUT_FLAG_HAS_TOKEN = 0x01;
 constexpr uint8_t OUTPUT_FLAG_IS_BURN = 0x02;
