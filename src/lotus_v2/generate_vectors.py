@@ -35,7 +35,7 @@ def main() -> None:
         + tx_root
         + state_root
     )
-    body_hash = tagged("Lotus/v2/header/body", chain_id + body)
+    body_hash = tagged("Lotus/header/body", chain_id + body)
     output = {
         "dependency": f"python-blake3 {blake3.__version__}",
         "chain_id": chain_id.hex(),
@@ -44,8 +44,8 @@ def main() -> None:
     }
     for nonce in (0x08090A0B0C0D0E0F, 0x08090A0B0C0D0E10, 0xFFFFFFFFFFFFFFFF):
         work = bits + time + le(nonce, 8) + body_hash
-        work_hash = tagged("Lotus/v2/header/work", work)
-        block_id = tagged("Lotus/v2/blockid", prev_id + work_hash)
+        work_hash = tagged("Lotus/header/work", work)
+        block_id = tagged("Lotus/blockid", prev_id + work_hash)
         header = prev_id + bits + time + le(nonce, 8) + body
         assert len(header) == 134
         output["cases"].append(
