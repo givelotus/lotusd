@@ -298,21 +298,6 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
     # ---- the node -----------------------------------------------------------
 
-    def node_record(self, height):
-        """ADAPTATION: the model's record at `height` as the node commits it.
-
-        The node's record is the reference model's 100 bytes followed by
-        chain_work:u256, the work of the chain up to and including the block.
-        Every block of this chain, genesis included, has the same work. The
-        reference model has no such field yet, so it is appended here from
-        that rule; the 100 bytes before it are still compared exactly.
-        Compare with to_bytes() alone once the model's MonetaryState carries
-        chain_work."""
-        chain_work = (height + 1) * work_of(REGTEST_BITS)
-        return (
-            self.states[height].to_bytes() + chain_work.to_bytes(32, "little")
-        ).hex()
-
     def shape(self, tx):
         return (len(tx.serialize()), self.linear_cost(tx))
 
@@ -335,11 +320,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         self.states.append(transition.state)
         committed = node.getblockmonetarystate(block_hash)
         assert_equal(committed["height"], height)
-        assert_equal(committed["core"], self.node_record(height))
+        assert_equal(committed["core"], transition.state.to_bytes().hex())
         # The committed bytes are the core record followed by the block's
         # header history root, which is zero at genesis only.
         assert_equal(committed["committed"], committed["core"] + committed["history_root"])
-        assert_equal(len(committed["committed"]), 2 * 164)
+        assert_equal(len(committed["committed"]), 2 * 132)
         assert committed["history_root"] != "00" * 32
         assert_equal(int(committed["bootstrap_reserve"]), transition.state.bootstrap_reserve)
         assert_equal(int(committed["tail_subsidy"]), transition.state.tail_subsidy)
@@ -352,12 +337,11 @@ class LaunchIssuanceTest(BitcoinTestFramework):
 
         self.log.info("Genesis commits the launch monetary state")
         genesis = node.getblockmonetarystate(node.getblockhash(0))
-        assert_equal(genesis["core"], self.node_record(0))
+        assert_equal(genesis["core"], self.states[0].to_bytes().hex())
         assert_equal(genesis["history_root"], "00" * 32)
         assert_equal(genesis["committed"], genesis["core"] + "00" * 32)
-        # The genesis header's state root is the reference's hash over the
-        # empty UTXO tree of the record without its chain work, which the
-        # genesis root alone leaves out, and the zero history root.
+        # The genesis header's state root is the reference's state root of
+        # that record over the empty UTXO tree and the empty history tree.
         from lotus_v2_reference.block import empty_utxo_root, state_root
         from test_framework.messages import V2_REGTEST_CHAIN_ID
         assert_equal(

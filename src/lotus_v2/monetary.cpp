@@ -161,9 +161,10 @@ constexpr MonetaryProfile LaunchMonetaryProfile(uint64_t genesis_work) {
 // Mainnet: the genesis target 0x1a280830.
 constexpr MonetaryProfile kMainnetMonetaryProfile =
     LaunchMonetaryProfile(1'800'000'641'450'944ULL);
-// Testnet: the same rules at its own genesis target, 0x1d00ffff.
+// Testnet: the same rules at its own genesis target, 0x1d050000,
+// which three processor cores meet about every two minutes.
 constexpr MonetaryProfile kTestnetMonetaryProfile =
-    LaunchMonetaryProfile(4'295'032'833ULL);
+    LaunchMonetaryProfile(858'993'459ULL);
 
 // Tests only: the same rules at regtest's genesis target, 0x207fffff.
 constexpr MonetaryProfile kRegtestLaunchMonetaryProfile =
@@ -503,7 +504,6 @@ MonetaryState GenesisMonetaryState(const MonetaryProfile &profile,
     state.bootstrap_reserve = ReserveValue(bootstrap_reserve);
     state.tail_subsidy = profile.genesis_tail;
     state.prev_work = profile.genesis_work;
-    state.chain_work = profile.genesis_work;
     state.ema_block_cost = ema_block_cost;
     if (profile.ref_shift != 0) {
         state.ref_work_acc = ReferenceBytes(WorkInteger(profile.genesis_work)
@@ -558,57 +558,6 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
            ((block_cost * block_cost) >> profile.quad_shift);
 }
 
-MonetaryOrdinaryTx AccountValidatedOrdinary(
-    const Transaction &tx, const OrdinaryCandidateEffects &effects,
-    const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes) {
-    ValidateProfile(profile);
-    uint64_t wire_size = 0;
-    if (precomputed_wire_bytes != nullptr) {
-        wire_size = *precomputed_wire_bytes;
-    } else {
-        std::vector<uint8_t> wire;
-        std::string error;
-        Require(EncodeTransaction(tx, tx_profile, wire, error),
-                "ordinary framing");
-        wire_size = static_cast<uint64_t>(wire.size());
-    }
-    Require(!tx.inputs.empty() && tx.inputs.front().flags != 2,
-            "coinbase is not ordinary");
-    uint32_t tokens = 0;
-    Int explicit_burn = 0;
-    Int total_outputs = 0;
-    for (const Output &output : tx.outputs) {
-        tokens += output.HasToken() ? 1 : 0;
-        if (!output.HasToken()) {
-            total_outputs += output.value;
-            if (output.IsBurn()) explicit_burn += output.value;
-        }
-    }
-    Range(total_outputs, U128, "native output sum width");
-    Range(explicit_burn, U128, "explicit native burn width");
-    Require(tokens <= 65535, "token output count");
-    Int fee = effects.native_fee;
-    Range(fee, U128, "native fee width");
-    Int native_inputs = fee + total_outputs;
-    Range(native_inputs, U128, "native input sum width");
-    // On an indexed profile the burn follows the dust limit of the block,
-    // which the candidate's validation applied and AdvanceMonetary checks
-    // again from the parent's state.
-    Int token_burn = UsesSubsidyIndex(profile)
-                         ? Int(effects.token_output_burn_floor)
-                         : TokenOutputBurn(profile.dust_limit, tokens);
-    Range(token_burn, U128, "token burn width");
-    Require(Int(effects.token_output_burn_floor) == token_burn,
-            "ordinary token floor mismatch");
-    // On an indexed profile the byte fee is relay policy, not a block rule.
-    const uint64_t byte_floor =
-        UsesSubsidyIndex(profile) ? 0 : ByteFee(wire_size, profile);
-    Require(fee >= byte_floor && fee >= token_burn, "ordinary fee floor");
-    return {native_inputs, total_outputs, wire_size,
-            static_cast<uint16_t>(tokens), explicit_burn};
-}
-
 namespace {
 // The part of an issuance step that the next block inherits. It depends on
 // the parent state, the block's work and its accounting cost, and on nothing a
@@ -637,10 +586,7 @@ MonetaryState StateStep(const MonetaryProfile &profile,
     // history_root stays zero: only the caller holds the block's history
     // frontier and must set it. Copying the parent's root would hide a
     // forgotten update.
-    const Int chain_work = WorkInteger(parent.chain_work) + work;
-    Range(chain_work, U256, "chain work width");
-    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc,
-            WorkBytes(chain_work)};
+    return {reserve, tail, WorkBytes(work), ema, Hash{}, acc};
 }
 } // namespace
 

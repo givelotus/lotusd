@@ -22,7 +22,6 @@
 #include <node/miner.h>
 #include <consensus/merkle.h>
 #include <lotus_v2/block_cost.h>
-#include <lotus_v2/block_transition.h>
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/transaction.h>
@@ -46,17 +45,6 @@
 using namespace lotus::v2;
 
 namespace {
-std::string ProfileDigestHex(MonetaryNetwork network) {
-    const MonetaryProfile &monetary = MonetaryProfileFor(network);
-    const OrdinaryCandidateProfile ordinary{
-        DefaultTxProfile,     NodeV2VmProfile(),
-        NodeV2VmCost(),       0,
-        0,                    COINBASE_MATURITY,
-        monetary.dust_limit,  std::numeric_limits<VmCostUnits>::max()};
-    const lotus::v2::Hash digest = BlockValidationProfileDigest(
-        HeaderChainProfile{}, ordinary, monetary, BlockCostProfile{1, 1, 1, 1});
-    return HexStr(digest);
-}
 MonetaryNetwork NetworkNamed(const std::string &name) {
     if (name == "mainnet") return MonetaryNetwork::Mainnet;
     if (name == "testnet") return MonetaryNetwork::Testnet;
@@ -68,8 +56,6 @@ MonetaryInteger Integer(const UniValue &value) {
     return MonetaryInteger(value.get_str());
 }
 
-// The shared vectors predate the record's last field, the cumulative chain
-// work, which no fee rule reads: it is added here as zero.
 uint64_t U64(const UniValue &value) {
     return Integer(value).convert_to<uint64_t>();
 }
@@ -84,9 +70,7 @@ uint64_t QuietRate(const MonetaryProfile &profile,
 }
 
 MonetaryState StateOf(const UniValue &hex) {
-    std::vector<uint8_t> record = ParseHex(hex.get_str());
-    record.resize(record.size() + 32);
-    return DecodeMonetaryState(record);
+    return DecodeMonetaryState(ParseHex(hex.get_str()));
 }
 
 // floor(2^256 / (target + 1)), the work of one block at a compact target.
@@ -117,17 +101,8 @@ MonetaryInteger RentPerBlock(const MonetaryProfile &profile,
 
 BOOST_FIXTURE_TEST_SUITE(indexed_fee_tests, BasicTestingSetup)
 
-// The validation profile digests of the public networks. They cover every
-// profile field, so they last changed when the unused surcharge shift left
-// the profile and the dust limit became 10,000 atoms.
-BOOST_AUTO_TEST_CASE(profile_digests) {
-    BOOST_CHECK_EQUAL(
-        ProfileDigestHex(MonetaryNetwork::Testnet),
-        "510f240c6d82f54be9f2a3b3d09e0721dd226dcc45dc8fb2fa4117ed93be2e52");
-    BOOST_CHECK_EQUAL(
-        ProfileDigestHex(MonetaryNetwork::Mainnet),
-        "40605db402573fe663a2d68459ebaac9e07683745fb57ab85cf2e309d358c20c");
-    // The issuance anchors the digest binds are the ones it always bound.
+// The issuance anchors of the public networks are the ones they always had.
+BOOST_AUTO_TEST_CASE(profile_anchors_unchanged) {
     const auto work = [](MonetaryNetwork network) {
         const lotus::v2::Hash &bytes =
             MonetaryProfileFor(network).genesis_work;
@@ -135,7 +110,7 @@ BOOST_AUTO_TEST_CASE(profile_digests) {
         for (size_t i = 8; i > 0; --i) value = (value << 8) | bytes[i - 1];
         return value;
     };
-    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 4'295'032'833ULL);
+    BOOST_CHECK_EQUAL(work(MonetaryNetwork::Testnet), 858'993'459ULL);
     BOOST_CHECK_EQUAL(work(MonetaryNetwork::Mainnet), 1'800'000'641'450'944ULL);
     for (const auto network :
          {MonetaryNetwork::Testnet, MonetaryNetwork::Mainnet}) {

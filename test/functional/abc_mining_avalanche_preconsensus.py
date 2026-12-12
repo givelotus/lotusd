@@ -39,6 +39,8 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avaminquorumconnectedstakeratio=0.5",
+            # Off by default
+            "-avalanchepreconsensus=1",
             # This is disabled by default on the test framework
             "-avalanchepreconsensusmining=1",
             # Disable staking reward preconsensus to speedup the test and

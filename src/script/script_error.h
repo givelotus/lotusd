@@ -83,6 +83,9 @@ enum class ScriptError {
     /* Auxiliary errors (unused by interpreter) */
     SIGCHECKS_LIMIT_EXCEEDED,
 
+    /* A version 7 witness program (V2 VM) failed; the details name why. */
+    WITNESS_FAILED,
+
     ERROR_COUNT,
 };
 

@@ -118,17 +118,16 @@ class FullBlockTest(BitcoinTestFramework):
             # the block until we get there
             current_block_size = len(block.serialize())
             while current_block_size < block_size:
-                # We will add a new transaction. That means the size of
-                # the field enumerating how many transaction go in the block
-                # may change.
-                current_block_size -= len(ser_compact_size(len(block.vtx)))
-                current_block_size += len(ser_compact_size(len(block.vtx) + 1))
+                # The block's transaction count is a fixed four bytes, but
+                # each transaction is preceded by its length.
 
                 # Create the new transaction
                 tx = get_base_transaction()
 
-                # Add padding to fill the block.
+                # Add padding to fill the block, leaving room for the new
+                # transaction's length prefix.
                 script_length = block_size - current_block_size - base_tx_size
+                script_length -= len(ser_compact_size(base_tx_size + script_length))
                 if script_length > 510000:
                     if script_length < 1000000:
                         # Make sure we don't find ourselves in a position where we
@@ -144,7 +143,8 @@ class FullBlockTest(BitcoinTestFramework):
                 # Add the tx to the list of transactions to be included
                 # in the block.
                 self.add_transactions_to_block(block, [tx])
-                current_block_size += len(tx.serialize())
+                raw_size = len(tx.serialize())
+                current_block_size += len(ser_compact_size(raw_size)) + raw_size
 
             # Now that we added a bunch of transaction, we need to recompute
             # the merkle root.

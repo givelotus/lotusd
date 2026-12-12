@@ -11,8 +11,13 @@
 #include <chainparams.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <lotus_v2/header.h>
 #include <lotus_v2/monetary.h>
+#include <lotus_v2/vendor/blake3/blake3.h>
+#include <util/strencodings.h>
 #include <core_io.h>
+#include <key_io.h>
+#include <lotus_v2/address.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <streams.h>
@@ -25,6 +30,10 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <cstdlib>
+#include <span>
+#include <string_view>
+#include <vector>
 #include <future>
 #include <stdexcept>
 
@@ -90,24 +99,68 @@ static bool GenesisHasProofOfWork(ChainType type) {
                             params->GenesisBlock().nBits, consensus);
 }
 
-// Mainnet's genesis has its final target and rules, but its time and nonce
-// are not set, so it has no proof of work yet, and it has no fund payee.
+// Mainnet's genesis has its final time, target and rules. Its nonce and id
+// are not set. The id will not have to meet the block's own target, so no
+// proof of work is asked of it here.
 BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
     CheckGenesisShape(ChainType::MAIN);
     const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
     BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1a280830U);
-    BOOST_CHECK(!GenesisHasProofOfWork(ChainType::MAIN));
-    BOOST_CHECK(params->GetConsensus().defaultTreasuryOutputs.empty());
-    BOOST_CHECK(params->GetConsensus().defaultPoolFeeScript.empty());
-    // Start-up refuses mainnet with both named at once.
-    BOOST_CHECK_EQUAL(params->UnsetLaunchConstants().size(), 2U);
+    // Start-up refuses mainnet for the one constant still unset.
+    BOOST_REQUIRE_EQUAL(params->UnsetLaunchConstants().size(), 1U);
+    BOOST_CHECK_EQUAL(params->UnsetLaunchConstants()[0],
+                      "the genesis block's nonce and id");
+    // 2026-12-21T20:50:00Z
+    BOOST_CHECK_EQUAL(params->GenesisBlock().GetBlockTime(), 1797886200);
+}
+
+// Mainnet and testnet pay the treasury share and the pool fee to the fund's
+// address by default, and both addresses name one key.
+BOOST_AUTO_TEST_CASE(fund_address) {
+    const std::pair<ChainType, std::string> networks[] = {
+        {ChainType::MAIN,
+         "xpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vqacwkmxke"},
+        {ChainType::TESTNET,
+         "txpi1pmuv6d58e3n6hn3yursftdpsm0x4aml9nakzy5vntrvqu82f849vq7nrs8jmj"},
+    };
+    std::vector<CScript> payees;
+    for (const auto &[chain, address] : networks) {
+        const auto params = CreateChainParams(ArgsManager{}, chain);
+        const Consensus::Params &consensus = params->GetConsensus();
+        // One payee, read by both defaults.
+        BOOST_REQUIRE_EQUAL(consensus.defaultTreasuryOutputs.size(), 1U);
+        const CScript payee = consensus.defaultTreasuryOutputs[0].first;
+        BOOST_CHECK(payee == consensus.defaultPoolFeeScript);
+        // The node's own decoder reads the address to that payee, and the
+        // payee encodes back to exactly that address.
+        BOOST_CHECK(NativePayeeScript(DecodeDestination(address, *params)) ==
+                    payee);
+        const auto dest = NativePayeeDestination(payee);
+        BOOST_REQUIRE(dest);
+        lotus::v2::Hash32 key_hash;
+        std::copy(dest->payload.begin(), dest->payload.end(),
+                  key_hash.begin());
+        BOOST_CHECK_EQUAL(
+            lotus::v2::EncodeKeyHashAddress(chain == ChainType::MAIN
+                                                ? lotus::v2::AddressNetwork::MAINNET
+                                                : lotus::v2::AddressNetwork::TESTNET,
+                                            key_hash),
+            address);
+        payees.push_back(payee);
+    }
+    // The same key on both networks.
+    BOOST_CHECK(payees[0] == payees[1]);
+    // Not the regtest test key, which anyone can spend.
+    BOOST_CHECK(payees[0] != CreateChainParams(ArgsManager{}, ChainType::REGTEST)
+                                 ->GetConsensus()
+                                 .defaultPoolFeeScript);
 }
 
 BOOST_AUTO_TEST_CASE(testnet_genesis) {
     CheckGenesisShape(ChainType::TESTNET);
     BOOST_CHECK(GenesisHasProofOfWork(ChainType::TESTNET));
     const auto params = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
-    BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1d00ffffU);
+    BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1d050000U);
     BOOST_CHECK(!params->GetConsensus().allowLegacyTransactions);
     BOOST_CHECK(params->UnsetLaunchConstants().empty());
     BOOST_CHECK(!params->GetConsensus().defaultPoolFeeScript.empty());
@@ -125,7 +178,7 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
 // Run it by name after a change to anything a genesis block commits to,
 //   test_bitcoin --run_test=lotus_v2_genesis_tests/find_genesis_nonces
 // and set the constants it prints in kernel/chainparams.cpp. Testnet's
-// target takes about four billion hashes.
+// target takes about half a billion hashes.
 BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
     for (const ChainType type : {ChainType::REGTEST, ChainType::TESTNET}) {
         const auto params = CreateChainParams(ArgsManager{}, type);
@@ -163,6 +216,101 @@ BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
                   << " genesis nonce = " << found.load() << ", block id "
                   << header.GetHash().ToString() << std::endl;
     }
+}
+
+// Not a test: what a grinder outside this program needs to search for
+// mainnet's genesis nonce, and the id a nonce gives. Run it by name,
+//   test_bitcoin --run_test=lotus_v2_genesis_tests/mainnet_genesis_work
+// and, for the id of one nonce,
+//   LOTUS_GENESIS_NONCE=<decimal> test_bitcoin --run_test=...
+// The best nonce is the one with the lowest id; it and its id are then set
+// as MAINNET_GENESIS_NONCE and MAINNET_GENESIS_ID in kernel/chainparams.cpp.
+// Everything printed comes from the node's own header serializer and hashes.
+// The printed steps are also followed here with plain BLAKE3 and must give
+// the id the node computes, so an implementation that reproduces the test
+// vectors computes the node's ids.
+BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped(params->V2ChainId());
+
+    const auto tagged = [](std::string_view tag,
+                           std::span<const uint8_t> payload) {
+        blake3_hasher hasher;
+        blake3_hasher_init(&hasher);
+        blake3_hasher_update(&hasher, tag.data(), tag.size());
+        const uint8_t zero = 0;
+        blake3_hasher_update(&hasher, &zero, 1);
+        blake3_hasher_update(&hasher, payload.data(), payload.size());
+        lotus::v2::Hash out;
+        blake3_hasher_finalize(&hasher, out.data(), out.size());
+        return out;
+    };
+    struct Steps {
+        std::array<uint8_t, lotus::v2::HEADER_SIZE> wire;
+        lotus::v2::Hash body;
+        std::vector<uint8_t> work;
+        lotus::v2::Hash work_hash;
+        BlockHash id;
+    };
+    const auto steps = [&](uint64_t nonce) {
+        CBlockHeader genesis = params->GenesisBlock();
+        genesis.nNonce = nonce;
+        const lotus::v2::Header header = genesis.ToV2Header();
+        Steps out;
+        BOOST_REQUIRE(lotus::v2::SerializeHeader(header, out.wire));
+        out.body = lotus::v2::BodyHash(params->V2ChainId(), header);
+        // The work input is bits, time and nonce exactly as the header
+        // carries them, then the body hash.
+        out.work.assign(out.wire.begin() + 32, out.wire.begin() + 50);
+        out.work.insert(out.work.end(), out.body.begin(), out.body.end());
+        out.work_hash = tagged("Lotus/v2/header/work", out.work);
+        std::vector<uint8_t> id_input(out.wire.begin(), out.wire.begin() + 32);
+        id_input.insert(id_input.end(), out.work_hash.begin(),
+                        out.work_hash.end());
+        const lotus::v2::Hash id = tagged("Lotus/v2/blockid", id_input);
+        out.id = genesis.GetHash();
+        BOOST_REQUIRE(std::equal(id.begin(), id.end(), out.id.begin()));
+        return out;
+    };
+
+    if (const char *nonce = std::getenv("LOTUS_GENESIS_NONCE")) {
+        const uint64_t n = std::stoull(nonce);
+        std::cout << "nonce " << n << " block id " << steps(n).id.ToString()
+                  << std::endl;
+        return;
+    }
+
+    const Steps zero = steps(0);
+    std::cout
+        << "mainnet genesis header, 134 bytes, nonce 0:\n  "
+        << HexStr(zero.wire) << "\n"
+        << "  the nonce is bytes 42..49, 8 bytes, little-endian\n"
+        << "  (bytes 0..31 parent id, 32..35 bits, 36..41 time, 50..53 "
+           "version, 54..61 size,\n   62..69 height, 70..101 transaction "
+           "root, 102..133 state root)\n"
+        << "body hash, 32 bytes, the same for every nonce:\n  "
+        << HexStr(zero.body) << "\n"
+        << "work input, 50 bytes = header bytes 32..49 || body hash; the "
+           "nonce is its bytes 10..17\n"
+        << "work hash = BLAKE3(\"Lotus/v2/header/work\" || 0x00 || work "
+           "input), 32 bytes\n"
+        << "block id  = BLAKE3(\"Lotus/v2/blockid\" || 0x00 || header bytes "
+           "0..31 || work hash), 32 bytes\n"
+        << "The id is printed with its bytes reversed, as a 256-bit number "
+           "whose last digest\nbyte is the most significant. The lowest "
+           "printed id is the best.\n"
+        << "test vectors:\n";
+    for (const uint64_t nonce :
+         {uint64_t{0}, uint64_t{1}, uint64_t{0x0123456789abcdef},
+          std::numeric_limits<uint64_t>::max()}) {
+        const Steps v = steps(nonce);
+        std::cout << "  nonce " << nonce << "\n    header     "
+                  << HexStr(v.wire) << "\n    work input "
+                  << HexStr(v.work) << "\n    work hash  "
+                  << HexStr(v.work_hash) << "\n    block id   "
+                  << v.id.ToString() << "\n";
+    }
+    std::cout << std::flush;
 }
 
 // The genesis block survives the block index's disk round trip.

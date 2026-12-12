@@ -1327,13 +1327,25 @@ class CBlock(CBlockHeader):
         super().__init__(header)
         self.vtx: List[CTransaction] = []
 
+    # A block is Header || transaction_count:u32 || Bytes(Tx)[transaction_count],
+    # where Bytes() is the shortest CompactSize byte length and the bytes.
     def deserialize(self, f):
         super().deserialize(f)
-        self.vtx = deser_vector(f, CTransaction)
+        count = int.from_bytes(f.read(4), "little")
+        self.vtx = []
+        for _ in range(count):
+            frame = f.read(deser_compact_size(f))
+            tx = CTransaction()
+            tx.deserialize(BytesIO(frame))
+            self.vtx.append(tx)
         self._auto_size = self.nSize
 
     def serialize(self) -> bytes:
-        return super().serialize() + ser_vector(self.vtx)
+        r = super().serialize() + len(self.vtx).to_bytes(4, "little")
+        for tx in self.vtx:
+            raw = tx.serialize()
+            r += ser_compact_size(len(raw)) + raw
+        return r
 
     def update_size(self):
         self.nSize = len(self.serialize())
@@ -3219,7 +3231,7 @@ class msg_utxoroots:
         self.raw_payload = b""
         self.pivot_block_id = b"\x00" * 32
         self.height = 0
-        self.monetary_state = b"\x00" * 88
+        self.monetary_state = b"\x00" * 56
         self.shards = []
 
     def deserialize(self, f):
@@ -3227,7 +3239,7 @@ class msg_utxoroots:
         self.raw_payload = data
         self.pivot_block_id = data[:32]
         self.height = int.from_bytes(data[32:40], "little")
-        # The monetary record is 88 bytes on the development profile and 132
+        # The monetary record is 56 bytes on the development profile and 100
         # on a launch profile; every other field is fixed-width, so the total
         # length names the layout.
         monetary_size = len(data) - (32 + 8 + 256 * 33 + 32)
@@ -3341,13 +3353,13 @@ class msg_blockundo:
     def __init__(self, raw_payload: bytes = b""):
         self.raw_payload = raw_payload
         self.block_id = b"\x00" * 32
-        self.parent_monetary_state = b"\x00" * 88
+        self.parent_monetary_state = b"\x00" * 56
 
     def deserialize(self, f):
         data = f.read()
         self.raw_payload = data
         self.block_id = data[:32]
-        self.parent_monetary_state = data[32:120]
+        self.parent_monetary_state = data[32:88]
 
     def serialize(self) -> bytes:
         return self.raw_payload

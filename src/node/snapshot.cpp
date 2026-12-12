@@ -763,7 +763,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     prev->mining_template.tx_hex.size();
             size_t prev_idx = 0;
             for (auto &item : selected) {
-                tmpl.non_cb_serialized_size += item.tx->GetTotalSize();
+                tmpl.non_cb_serialized_size +=
+                    BlockFramedTxSize(item.tx->GetTotalSize());
                 if (can_reuse_prev_hex) {
                     const auto &prev_txs =
                         prev->mining_template.non_coinbase_txs;
@@ -813,8 +814,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                 }
                 tmpl.total_fees += tmpl.tx_fees[i];
                 tmpl.total_sigchecks += tmpl.tx_sigchecks[i];
-                tmpl.non_cb_serialized_size +=
-                    tmpl.non_coinbase_txs[i]->GetTotalSize();
+                tmpl.non_cb_serialized_size += BlockFramedTxSize(
+                    tmpl.non_coinbase_txs[i]->GetTotalSize());
                 if (out != i) {
                     tmpl.non_coinbase_txs[out] =
                         std::move(tmpl.non_coinbase_txs[i]);

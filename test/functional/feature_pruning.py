@@ -10,13 +10,9 @@ This test takes 30 mins or more (up to 2 hours)
 
 import os
 
-from test_framework.blocktools import (
-    MIN_BLOCKS_TO_KEEP,
-    create_block,
-    create_coinbase,
-    large_block_fillers,
-)
-from test_framework.messages import ToHex
+from test_framework.blocktools import MIN_BLOCKS_TO_KEEP, create_block, create_coinbase
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, ToHex
+from test_framework.script import OP_NOP, OP_RETURN, OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -31,13 +27,35 @@ from test_framework.util import (
 TIMESTAMP_WINDOW = 2 * 60 * 60
 
 
-# Developer note: when moving to MiniWallet, the changes from
-# https://github.com/bitcoin/bitcoin/pull/24839/commits/b167e536d0f5ae4c86d0c3da4a63337f9f0448ba#diff-e20e1f68486e5c096fdc11bca1cda063aacef524411f011d9c3497eb650c5eaf
-# need to be included
+# The output the next large block's filler transaction spends, by the hash of
+# the block that created it. Anyone can spend it, so no wallet is involved.
+FILLER_OUTPUTS = {}
+
+
+def mine_filler_seed(node):
+    """Mine one small block whose coinbase anyone can spend: the coin the
+    filler transactions of the large blocks pass along."""
+    best_block = node.getblock(node.getbestblockhash())
+    height = int(best_block["height"]) + 1
+    coinbase = create_coinbase(height)
+    block = create_block(
+        hashprev=int(best_block["hash"], 16),
+        ntime=int(best_block["time"]) + 1,
+        coinbase=coinbase,
+        version=best_block["version"],
+    )
+    block.solve()
+    node.submitblock(ToHex(block))
+    assert_equal(node.getbestblockhash(), block.hash_hex)
+    FILLER_OUTPUTS[block.hash_hex] = (coinbase.txid_int, 0, coinbase.vout[0].nValue)
+
+
 def mine_large_blocks(node, n):
-    # Each block holds one transaction with a large output script: OP_RETURN
-    # followed by 950k of OP_NOP. This is non-standard but consensus valid.
-    # A coinbase cannot carry it: a coinbase is at most 10,000 bytes.
+    # A block is filled by one transaction, not by its coinbase, whose size
+    # consensus limits. The transaction spends the previous filler's first
+    # output, pays the same amount to anyone again, and carries a second,
+    # unspendable output whose script is OP_RETURN followed by 950k of
+    # OP_NOP. That is non-standard but consensus valid.
 
     # Set the nTime if this is the first time this function has been called.
     # A static variable ensures that time is monotonicly increasing and is therefore
@@ -46,24 +64,39 @@ def mine_large_blocks(node, n):
         mine_large_blocks.nTime = 0
 
     # Get the block parameters for the first block
+    big_script = CScript([OP_RETURN] + [OP_NOP] * 950000)
     best_block = node.getblock(node.getbestblockhash())
     height = int(best_block["height"]) + 1
     mine_large_blocks.nTime = max(mine_large_blocks.nTime, int(best_block["time"])) + 1
     previousblockhash = int(best_block["hash"], 16)
 
-    for filler in large_block_fillers(node, n):
+    # The filler output of this chain is the one made by the nearest ancestor
+    # that made one: the nodes mine large blocks on different branches.
+    ancestor = best_block["hash"]
+    while ancestor not in FILLER_OUTPUTS:
+        ancestor = node.getblockheader(ancestor)["previousblockhash"]
+    filler = FILLER_OUTPUTS[ancestor]
+
+    for _ in range(n):
+        prev_txid, prev_n, amount = filler
+        tx = CTransaction()
+        tx.vin.append(CTxIn(COutPoint(prev_txid, prev_n), b"", 0xFFFFFFFF))
+        tx.vout.append(CTxOut(amount, CScript([OP_TRUE])))
+        tx.vout.append(CTxOut(0, big_script))
         block = create_block(
             hashprev=previousblockhash,
             ntime=mine_large_blocks.nTime,
             coinbase=create_coinbase(height),
             version=best_block["version"],
-            txlist=[filler],
+            txlist=[tx],
         )
         block.solve()
 
         # Submit to the node
-        node.submitblock(ToHex(block))
+        assert_equal(node.submitblock(ToHex(block)), None)
 
+        filler = (tx.txid_int, 0, amount)
+        FILLER_OUTPUTS[block.hash_hex] = filler
         previousblockhash = block.hash_int
         height += 1
         mine_large_blocks.nTime += 1
@@ -123,9 +156,12 @@ class PruneTest(BitcoinTestFramework):
             self.import_deterministic_coinbase_privkeys()
 
     def create_big_chain(self):
-        # Start by creating some coinbases we can spend later
+        # The first block's coinbase is the coin the large blocks' filler
+        # transactions pass along; it matures long before they need it.
+        mine_filler_seed(self.nodes[1])
+        # Then create some coinbases we can spend later
         self.generate(
-            self.nodes[1], 200, sync_fun=lambda: self.sync_blocks(self.nodes[0:2])
+            self.nodes[1], 199, sync_fun=lambda: self.sync_blocks(self.nodes[0:2])
         )
         self.generate(self.nodes[0], 150, sync_fun=self.no_op)
 
@@ -577,6 +613,12 @@ class PruneTest(BitcoinTestFramework):
         pruneheight = node.getblockchaininfo()["pruneheight"]
         fetch_block = node.getblockhash(pruneheight - 1)
 
+        # Node 1 is the one full node still running. It holds this chain's
+        # blocks up to mainchainheight but invalidated them in reorg_test, and
+        # a node does not serve blocks it holds invalid, so it would serve
+        # only the blocks below the fork.
+        assert_greater_than(self.mainchainheight, pruneheight - 1)
+        self.nodes[1].reconsiderblock(self.forkhash)
         self.connect_nodes(1, 2)
         peers = node.getpeerinfo()
         node.getblockfrompeer(fetch_block, peers[0]["id"])

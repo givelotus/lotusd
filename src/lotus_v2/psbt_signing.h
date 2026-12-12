@@ -3,12 +3,41 @@
 #ifndef LOTUS_V2_PSBT_SIGNING_H
 #define LOTUS_V2_PSBT_SIGNING_H
 
-#include "ordinary_validation.h"
 #include "psbt.h"
+#include "sparse_state.h"
+#include "vm.h"
 
 #include <functional>
+#include <string>
 
 namespace lotus::v2 {
+
+// The transaction and script parameters, and the chain position, that a
+// native PSBT is shaped and reviewed against.
+struct OrdinaryCandidateProfile {
+    TxProfile transaction;
+    VmProfile vm;
+    VmCostProfile vm_cost;
+    uint64_t candidate_height;
+    uint64_t parent_mtp;
+    uint64_t coinbase_maturity;
+    // The dust limit of the block this is a candidate for
+    // (IndexedDustLimit of that block's parent): the unit of the token
+    // burn, and the least a wallet puts in an output.
+    uint64_t dust_limit;
+    VmCostUnits max_total_invocation_cost;
+    // What a fee buys the coins this candidate creates: the rent rate of the
+    // block it is a candidate for (IndexedRentPerBlock of that block's parent). One
+    // block per atom unless the caller says otherwise.
+    RentRate rent{static_cast<unsigned __int128>(1) << INDEXED_RENT_SHIFT};
+};
+
+// Read-only backend boundary. Error is operational, never evidence of an
+// invalid transaction. The callback must read one stable transaction view and
+// return the complete authenticated coin on Found. No full-set scan is needed.
+enum class CoinReadResult { Found, Missing, Error };
+using CoinLookup = std::function<CoinReadResult(const Outpoint &, Coin &,
+                                               std::string &)>;
 
 // All context here is provisioned independently of the transported document.
 // A proof root is an authenticated snapshot, not a claim of future

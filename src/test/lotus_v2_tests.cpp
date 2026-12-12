@@ -7,6 +7,7 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
+#include <lotus_v2/block_wire.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/disk_state.h>
 #include <lotus_v2/fast_sync.h>
@@ -14,7 +15,6 @@
 #include <lotus_v2/incremental_utxo.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/monetary.h>
-#include <lotus_v2/ordinary_validation.h>
 #include <lotus_v2/set_reconciliation.h>
 #include <lotus_v2/signing.h>
 #include <lotus_v2/sparse_state.h>
@@ -2506,9 +2506,6 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
         BOOST_CHECK(!lotus::v2::IsUtxoExpired(coin, 131409ULL));
         BOOST_CHECK(lotus::v2::IsUtxoExpired(coin, 131410ULL));
 
-        lotus::v2::DevelopmentUtxoView dev_view;
-        dev_view.emplace(coin.outpoint, coin);
-
         auto make_tx = [&](uint8_t kind) {
             lotus::v2::Transaction tx{};
             lotus::v2::Input in{};
@@ -2554,47 +2551,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_expired_spends) {
         BOOST_CHECK(!lotus::v2::EncodeTransaction(
             with_witness, lotus::v2::DefaultTxProfile, tx_wire, codec_error));
 
-        lotus::v2::OrdinaryCandidateProfile ord_profile{
-            lotus::v2::DefaultTxProfile,
-            lotus::v2::VmProfile{512, 8, 8192, 32, 32, 65536, 16, 100000},
-            lotus::v2::VmCostProfile{},
-            131409ULL,
-            2000ULL,
-            2ULL,
-            100ULL,
-            10000000ULL};
-        ord_profile.vm_cost.max_invocation_cost = 1000000;
-        ord_profile.vm_cost.structural_byte_cost = 1;
-        for (auto &opcode : ord_profile.vm_cost.opcode) {
-            opcode = {1, 1, 1};
-        }
-        const lotus::v2::ChainId chain_id = GetActiveV2ChainId();
-        lotus::v2::OrdinaryCandidateEffects effects{};
-        std::string ord_err;
-
-        // One block before expiry: the owner may spend, a stranger may not.
-        ord_profile.candidate_height = 131409ULL;
-        BOOST_CHECK(lotus::v2::CheckOrdinaryCandidate(
-            owner_tx, ord_profile, chain_id, dev_view, effects, ord_err));
-        BOOST_CHECK(!lotus::v2::CheckOrdinaryCandidate(
-            anyone_tx, ord_profile, chain_id, dev_view, effects, ord_err));
-        BOOST_CHECK_EQUAL(ord_err, "bad-txns-input-not-expired");
-
-        // At the expiry height: both may. The stranger's transaction takes
-        // the coin's whole value in, like any spend: 49,000 out, 1,000 fee.
-        ord_profile.candidate_height = 131410ULL;
-        BOOST_CHECK_MESSAGE(lotus::v2::CheckOrdinaryCandidate(
-                                owner_tx, ord_profile, chain_id, dev_view,
-                                effects, ord_err),
-                            ord_err);
-        BOOST_CHECK_MESSAGE(lotus::v2::CheckOrdinaryCandidate(
-                                anyone_tx, ord_profile, chain_id, dev_view,
-                                effects, ord_err),
-                            ord_err);
-        BOOST_REQUIRE_EQUAL(effects.created.size(), 1U);
-        BOOST_CHECK_EQUAL(effects.created[0].fee_per_output, 1000ULL);
-
-        // The same rule in Consensus::CheckTxInputs.
+        // The rule in Consensus::CheckTxInputs.
         CCoinsView coins_dummy;
         CCoinsViewCache cache(&coins_dummy);
         const COutPoint native_op(TxId(uint256::ONE), 0);
@@ -2860,6 +2817,125 @@ BOOST_AUTO_TEST_CASE(c16a_per_asset_transaction_totals) {
     BOOST_CHECK_EQUAL(check({output(cap, nullptr), output(cap, &token_a)},
                             {output(cap, nullptr), output(cap, &token_a)}),
                       "");
+}
+
+// A block is Header || transaction_count:u32 || Bytes(Tx)[count], where
+// Bytes() is the transaction's shortest CompactSize byte length and its bytes,
+// and the header's size is the exact encoded length.
+BOOST_AUTO_TEST_CASE(cblock_serializes_in_p04_layout) {
+    const auto regtest = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
+    const CChainParams &params = *regtest;
+    const ScopedV2ChainId scoped_chain_id(params.V2ChainId());
+    const CBlock &genesis = params.GenesisBlock();
+    DataStream stream{};
+    stream << genesis;
+    const std::vector<uint8_t> wire(UCharCast(stream.data()),
+                                    UCharCast(stream.data()) + stream.size());
+    BOOST_CHECK_EQUAL(genesis.GetSize(), wire.size());
+
+    // The count is a u32, then each transaction follows its frame length.
+    const size_t pos = lotus::v2::HEADER_SIZE;
+    BOOST_CHECK_EQUAL(ReadLE32(wire.data() + pos), genesis.vtx.size());
+    const uint64_t cb_size = ::GetSerializeSize(*genesis.vtx[0]);
+    BOOST_REQUIRE(cb_size < 252);
+    BOOST_CHECK_EQUAL(wire[pos + 4], cb_size);
+
+    CBlock decoded;
+    DataStream in{wire};
+    in >> decoded;
+    BOOST_CHECK(in.empty());
+    BOOST_CHECK_EQUAL(decoded.GetHash(), genesis.GetHash());
+    BOOST_REQUIRE_EQUAL(decoded.vtx.size(), genesis.vtx.size());
+    BOOST_CHECK_EQUAL(decoded.vtx[0]->GetId(), genesis.vtx[0]->GetId());
+
+    // A frame longer than its transaction is refused: each transaction must
+    // consume its frame exactly.
+    std::vector<uint8_t> loose(wire);
+    loose[pos + 4] += 1;
+    loose.push_back(0);
+    DataStream loose_in{loose};
+    CBlock rejected;
+    BOOST_CHECK_THROW(loose_in >> rejected, std::ios_base::failure);
+}
+
+// A block of many transactions of every length class takes exactly the
+// header, the count and each transaction's framed size, and decodes back to
+// the same bytes. A transaction that ends before or after its frame, or a
+// length not written in its shortest form, makes the block undecodable.
+BOOST_AUTO_TEST_CASE(block_transaction_frames_are_exact) {
+    CBlock block;
+    uint64_t expected = lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE;
+    for (size_t n = 0; n < 600; ++n) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        // Sizes below 253 bytes, from 253 and above 65,535 bytes: one-,
+        // three- and five-byte lengths.
+        tx.vin[0].scriptSig.resize(n == 7 ? 70'000 : n % 3 == 2 ? 400 + n : n % 90);
+        tx.vout.resize(1);
+        tx.vout[0].nValue = int64_t(n) * SATOSHI;
+        block.vtx.push_back(MakeTransactionRef(tx));
+        expected += BlockFramedTxSize(block.vtx.back()->GetTotalSize());
+    }
+    BOOST_CHECK_EQUAL(BlockFramedTxSize(252), 253U);
+    BOOST_CHECK_EQUAL(BlockFramedTxSize(253), 256U);
+    BOOST_CHECK_EQUAL(BlockFramedTxSize(65'536), 65'541U);
+
+    DataStream stream{};
+    stream << block;
+    const std::vector<uint8_t> wire(UCharCast(stream.data()),
+                                    UCharCast(stream.data()) + stream.size());
+    BOOST_CHECK_EQUAL(wire.size(), expected);
+    BOOST_CHECK_EQUAL(::GetSerializeSize(block), expected);
+
+    const auto decodes = [](const std::vector<uint8_t> &bytes, CBlock &out) {
+        DataStream in{bytes};
+        try {
+            in >> out;
+        } catch (const std::ios_base::failure &) {
+            return false;
+        }
+        return in.empty();
+    };
+    CBlock decoded;
+    BOOST_REQUIRE(decodes(wire, decoded));
+    BOOST_REQUIRE_EQUAL(decoded.vtx.size(), block.vtx.size());
+    for (size_t n = 0; n < block.vtx.size(); ++n) {
+        BOOST_CHECK(decoded.vtx[n]->GetHash() == block.vtx[n]->GetHash());
+    }
+    DataStream again{};
+    again << decoded;
+    BOOST_CHECK(again.str() == stream.str());
+
+    // The first transaction's frame: one length byte, then its bytes.
+    const size_t first = lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE;
+    const uint8_t first_size = wire[first];
+    BOOST_REQUIRE_EQUAL(first_size, block.vtx[0]->GetTotalSize());
+    CBlock rejected;
+
+    // A frame one byte longer than its transaction: the transaction ends
+    // before its frame does.
+    std::vector<uint8_t> overlong(wire);
+    overlong[first] = first_size + 1;
+    overlong.insert(overlong.begin() + first + 1 + first_size, 0x00);
+    BOOST_CHECK(!decodes(overlong, rejected));
+
+    // A frame one byte shorter than its transaction: the transaction runs
+    // past its frame.
+    std::vector<uint8_t> shortened(wire);
+    shortened[first] = first_size - 1;
+    BOOST_CHECK(!decodes(shortened, rejected));
+
+    // The same length written in three bytes where one is the shortest.
+    std::vector<uint8_t> padded(wire);
+    padded[first] = 0xfd;
+    padded.insert(padded.begin() + first + 1, {first_size, 0x00});
+    BOOST_CHECK(!decodes(padded, rejected));
+
+    // A count that promises more transactions than the block holds.
+    std::vector<uint8_t> miscounted(wire);
+    WriteLE32(miscounted.data() + lotus::v2::HEADER_SIZE,
+              uint32_t(block.vtx.size() + 1));
+    BOOST_CHECK(!decodes(miscounted, rejected));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

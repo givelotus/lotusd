@@ -17,7 +17,9 @@
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <span>
+#include <limits>
 #include <stdexcept>
+#include <streams.h>
 #include <uint256.h>
 #include <util/time.h>
 
@@ -161,36 +163,64 @@ public:
 static constexpr uint64_t MAX_BLOCK_TRANSACTIONS{33'554'432};
 
 /**
- * A block's transactions on the wire and on disk: their count as a
- * CompactSize, at most MAX_BLOCK_TRANSACTIONS, then each transaction.
+ * Decode one transaction that must fill frame exactly.
+ * Throws std::ios_base::failure otherwise.
+ */
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame);
+
+/** The bytes a framed transaction of tx_size bytes takes in a block. */
+inline uint64_t BlockFramedTxSize(uint64_t tx_size) {
+    return GetSizeOfCompactSize(tx_size) + tx_size;
+}
+
+/** The size of a block's u32 transaction count. */
+static constexpr uint64_t BLOCK_TX_COUNT_SIZE = 4;
+
+/**
+ * A block's transactions on the wire and on disk: their count as a u32, at
+ * most MAX_BLOCK_TRANSACTIONS, then each transaction as its shortest
+ * CompactSize byte length followed by its bytes. Each transaction must fill
+ * its frame exactly. This is the one writer and the one reader.
  */
 struct BlockTransactionsFormatter {
     template <typename Stream>
     void Ser(Stream &s, const std::vector<CTransactionRef> &vtx) {
-        WriteCompactSize(s, vtx.size());
+        if (vtx.size() > MAX_BLOCK_TRANSACTIONS) {
+            throw std::ios_base::failure(
+                "block has more than MAX_BLOCK_TRANSACTIONS transactions");
+        }
+        ser_writedata32(s, static_cast<uint32_t>(vtx.size()));
         for (const CTransactionRef &tx : vtx) {
-            s << tx;
+            WriteCompactSize(s, tx->GetTotalSize());
+            s << *tx;
         }
     }
 
     template <typename Stream>
     void Unser(Stream &s, std::vector<CTransactionRef> &vtx) {
         vtx.clear();
-        const uint64_t count{ReadCompactSize(s, /*range_check=*/false)};
+        const uint32_t count{ser_readdata32(s)};
         if (count > MAX_BLOCK_TRANSACTIONS) {
             throw std::ios_base::failure(
                 "block has more than MAX_BLOCK_TRANSACTIONS transactions");
         }
-        // Grow in steps: a count the stream does not back cannot reserve
-        // memory for all of it.
-        size_t allocated{0};
-        while (allocated < count) {
-            allocated = size_t(std::min<uint64_t>(
-                count,
-                allocated + MAX_VECTOR_ALLOCATE / sizeof(CTransactionRef)));
-            vtx.reserve(allocated);
-            while (vtx.size() < allocated) {
-                s >> vtx.emplace_back();
+        // Every frame takes at least one byte, but a count the stream does
+        // not back must not reserve memory for all of it.
+        vtx.reserve(std::min<uint32_t>(count, 1 << 16));
+        std::vector<uint8_t> frame;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t len = ReadCompactSize(s);
+            if constexpr (ContiguousReadStream<Stream>) {
+                if (len > s.size()) {
+                    throw std::ios_base::failure("block transaction frame");
+                }
+                vtx.push_back(UnserializeFramedTransaction(
+                    {UCharCast(s.data()), size_t(len)}));
+                s.ignore(len);
+            } else {
+                frame.resize(len);
+                s.read(MakeWritableByteSpan(frame));
+                vtx.push_back(UnserializeFramedTransaction(frame));
             }
         }
     }
@@ -380,7 +410,8 @@ V2TemplateBaseState BuildV2TemplateBaseState(
  */
 std::optional<lotus::v2::HeaderHistoryFrontier> GetV2NextBlockHistoryFrontier(
     const BlockHash &hashPrevBlock,
-    uint64_t nHeight);
+    uint64_t nHeight,
+    uint64_t nParentMtp);
 uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
@@ -436,6 +467,7 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
+    uint32_t nBits,
     bool is_tip = true);
 /**
  * The monetary state after `block`, from its parent's state and the linear
@@ -517,6 +549,11 @@ std::vector<lotus::v2::Coin> V2CreatedCoins(const CTransaction &tx,
 /** Per-block work of a compact target, as the monetary state records it. */
 lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits);
 /**
+ * The work a block of these bits adds to the header history tree: the same
+ * number chain selection sums (GetBlockProof), as 32 little-endian bytes.
+ */
+lotus::v2::HistoryWork V2HistoryWorkOfBits(uint32_t nBits);
+/**
  * True when the active profile pays by the committed monetary state (tail
  * formula version 2). The development profile keeps the inherited schedule.
  */
@@ -533,33 +570,6 @@ bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
  * committed). Throws std::runtime_error when this node does not hold that
  * state.
  */
-/**
- * Everything needed to learn, from a later header alone, how much work a
- * chain had accumulated at one of its blocks: that the block is an ancestor
- * of the tip (an inclusion proof in the history root the tip's state root
- * commits) and what the block's own state root commits.
- */
-struct V2ChainWorkProof {
-    //! Opens the tip header's state root to its history root.
-    lotus::v2::StateOpening tip_opening;
-    lotus::v2::Hash tip_history_root{};
-    //! The block is the leaf at its height under that history root.
-    lotus::v2::HeaderInclusionProof inclusion;
-    //! The block's header, and the opening of its state root.
-    CBlockHeader header;
-    lotus::v2::StateOpening opening;
-    lotus::v2::Hash history_root{};
-};
-/**
- * True when `proof` shows that the block it names is an ancestor of the
- * block with header `tip`; sets the block's hash, height and the cumulative
- * work of the chain through it. Uses only the tip header and the proof.
- */
-bool VerifyV2ChainWorkProof(const lotus::v2::ChainId &chain_id,
-                            const CBlockHeader &tip,
-                            const V2ChainWorkProof &proof, BlockHash &hash_out,
-                            uint64_t &height_out, uint256 &chain_work_out);
-
 lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
                                     uint64_t nParentHeight);
 std::shared_ptr<const lotus::v2::SmtNode>

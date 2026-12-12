@@ -34,7 +34,7 @@ BOOST_FIXTURE_TEST_SUITE(validation_tests, TestingSetup)
 
 static void TestBlockSubsidyHalvings(const Consensus::Params &consensusParams) {
     int maxHalvings = 64;
-    Amount nInitialSubsidy = 50 * COIN;
+    Amount nInitialSubsidy = 5'000 * COIN;
 
     // for height == 0
     Amount nPreviousSubsidy = 2 * nInitialSubsidy;
@@ -73,7 +73,7 @@ BOOST_AUTO_TEST_CASE(subsidy_limit_test) {
     Amount nSum = Amount::zero();
     for (int nHeight = 0; nHeight < 14000000; nHeight += 1000) {
         Amount nSubsidy = GetBlockSubsidy(nHeight, chainParams->GetConsensus());
-        BOOST_CHECK(nSubsidy <= 50 * COIN);
+        BOOST_CHECK(nSubsidy <= 5'000 * COIN);
         nSum += 1000 * nSubsidy;
         BOOST_CHECK(MoneyRange(nSum));
     }
@@ -147,7 +147,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110 = *params->AssumeutxoForHeight(110);
     BOOST_CHECK_EQUAL(
         out110.hash_serialized.ToString(),
-        "c21d69bd8324879dc91cc13372fd028b52e1d84cb5b0b27f214a542141752d24");
+        "6034796dc87bc1679cb55f25b33c8d6c8a232efe948e633674b636e1f6de2fa5");
     BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
 
     const auto by_hash = params->AssumeutxoForBlockhash(out110.blockhash);
@@ -155,7 +155,7 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo) {
     const auto out110_2 = *by_hash;
     BOOST_CHECK_EQUAL(
         out110_2.hash_serialized.ToString(),
-        "c21d69bd8324879dc91cc13372fd028b52e1d84cb5b0b27f214a542141752d24");
+        "6034796dc87bc1679cb55f25b33c8d6c8a232efe948e633674b636e1f6de2fa5");
     BOOST_CHECK_EQUAL(out110_2.m_chain_tx_count, 111U);
 }
 

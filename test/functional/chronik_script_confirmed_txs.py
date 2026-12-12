@@ -11,7 +11,6 @@ from test_framework.address import (
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.blocktools import GENESIS_CB_PK, create_block, create_coinbase
-from test_framework.chronik.test_data import GENESIS_NATIVE_OUTPUT
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -72,22 +71,39 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
             + "expected one of [33, 65] but got 3 bytes",
         )
 
+        from test_framework.chronik.client import pb
+
+        script_type = "p2sh"
+        payload_hex = P2SH_OP_TRUE[2:-1].hex()
+
+        # The regtest genesis coinbase pays nothing, so no script has it in
+        # its history.
         assert_equal(
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
+            chronik.script("p2pk", GENESIS_CB_PK).confirmed_txs().ok(),
+            pb.TxHistoryPage(),
+        )
+
+        # The first block's coinbase stands in for it: one script with exactly
+        # one confirmed transaction.
+        blockhashes = self.generatetoaddress(node, 1, ADDRESS_ECREG_P2SH_OP_TRUE)
+        first_txid = node.getblock(blockhashes[0])["tx"][0]
+
+        assert_equal(
+            chronik.script(script_type, payload_hex)
             .confirmed_txs(page=0, page_size=201)
             .err(400)
             .msg,
             "400: Requested page size 201 is too big, maximum is 200",
         )
         assert_equal(
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
+            chronik.script(script_type, payload_hex)
             .confirmed_txs(page=0, page_size=0)
             .err(400)
             .msg,
             "400: Requested page size 0 is too small, minimum is 1",
         )
         assert_equal(
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
+            chronik.script(script_type, payload_hex)
             .confirmed_txs(page=0, page_size=2**32)
             .err(400)
             .msg,
@@ -95,7 +111,7 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
             + "number too large to fit in target type",
         )
         assert_equal(
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
+            chronik.script(script_type, payload_hex)
             .confirmed_txs(page=2**32, page_size=1)
             .err(400)
             .msg,
@@ -103,37 +119,23 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
             + "number too large to fit in target type",
         )
 
-        from test_framework.chronik.client import pb
-
-        # Native genesis is indexed by its canonical output, not the embedded P2PK.
-        assert_equal(
-            chronik.script("p2pk", GENESIS_CB_PK).confirmed_txs().ok(),
-            pb.TxHistoryPage(),
-        )
-
         # Handle overflow gracefully on 32-bit
         assert_equal(
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
+            chronik.script(script_type, payload_hex)
             .confirmed_txs(page=2**32 - 1, page_size=200)
             .ok(),
             pb.TxHistoryPage(num_pages=1, num_txs=1),
         )
 
-        genesis_db_script_history = (
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex()).confirmed_txs().ok()
-        )
-        from test_framework.chronik.test_data import genesis_cb_tx
-
         assert_equal(
-            genesis_db_script_history,
-            pb.TxHistoryPage(txs=[genesis_cb_tx()], num_pages=1, num_txs=1),
+            chronik.script(script_type, payload_hex).confirmed_txs().ok(),
+            pb.TxHistoryPage(
+                txs=[chronik.tx(first_txid).ok()], num_pages=1, num_txs=1
+            ),
         )
 
-        script_type = "p2sh"
-        payload_hex = P2SH_OP_TRUE[2:-1].hex()
-
-        # Generate 101 blocks to some address and verify pages
-        blockhashes = self.generatetoaddress(node, 101, ADDRESS_ECREG_P2SH_OP_TRUE)
+        # Generate 100 more blocks to the same address and verify pages
+        blockhashes += self.generatetoaddress(node, 100, ADDRESS_ECREG_P2SH_OP_TRUE)
 
         def check_confirmed_txs(txs, *, page_size=25):
             pages = list(iter_chunks(txs, page_size))

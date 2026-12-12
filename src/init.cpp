@@ -1756,9 +1756,9 @@ void SetupServerArgs(NodeContext &node) {
 
     argsman.AddArg(
         "-coinbaseversion=<n>",
-        strprintf("Version of the coinbase transactions this node builds: 7 "
-                  "(V2 coinbase), or 1 or 2 (legacy coinbase, allowed only "
-                  "on regtest) (default: %u)",
+        strprintf("Regtest only: version of the coinbase transactions this "
+                  "node builds, 7, or 1 or 2 for a legacy coinbase "
+                  "(default: %u)",
                   node::DEFAULT_COINBASE_VERSION),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::BLOCK_CREATION);
@@ -2113,33 +2113,10 @@ void SetupServerArgs(NodeContext &node) {
                   regtestChainParams->GetConsensus().enableTreasury),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
-        "-avalanchedefaulttreasury",
-        strprintf("Enable the built-in default node-developer treasury payout "
-                  "slate when no contender has been finalized (default: %u, "
-                  "testnet: %u, regtest: %u)",
-                  !defaultChainParams->GetConsensus()
-                       .defaultTreasuryOutputs.empty(),
-                  !testnetChainParams->GetConsensus()
-                       .defaultTreasuryOutputs.empty(),
-                  !regtestChainParams->GetConsensus()
-                       .defaultTreasuryOutputs.empty()),
-        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
-    argsman.AddArg(
-        "-avalancheusedefaulttreasury",
-        strprintf("Alias for -avalanchedefaulttreasury (default: %u, "
-                  "testnet: %u, regtest: %u)",
-                  !defaultChainParams->GetConsensus()
-                       .defaultTreasuryOutputs.empty(),
-                  !testnetChainParams->GetConsensus()
-                       .defaultTreasuryOutputs.empty(),
-                  !regtestChainParams->GetConsensus()
-                       .defaultTreasuryOutputs.empty()),
-        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
-    argsman.AddArg(
         "-avalanchetreasuryaddress=<addr[:weight]>",
-        "Override the built-in default node-developer treasury destinations "
-        "with one or more weighted addresses or hex scriptPubKeys "
-        "(repeatable or comma-separated; default weight: 100)",
+        "Propose and vote this treasury slate in place of the network's "
+        "default: one or more weighted addresses of this network or hex "
+        "scripts (repeatable or comma-separated; default weight: 100)",
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg("-avalanchestakingpreconsensus",
                    strprintf("Enable the avalanche staking rewards "
@@ -2172,8 +2149,14 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumstake",
         strprintf(
-            "Minimum amount of known stake for a usable quorum (default: %s)",
-            FormatMoney(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE)),
+            "Minimum amount of known stake for a usable quorum (default: %s, "
+            "testnet: %s, regtest: %s)",
+            FormatMoney(
+                defaultChainParams->GetConsensus().avalancheMinQuorumStake),
+            FormatMoney(
+                testnetChainParams->GetConsensus().avalancheMinQuorumStake),
+            FormatMoney(
+                regtestChainParams->GetConsensus().avalancheMinQuorumStake)),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avaminquorumconnectedstakeratio",
@@ -2202,8 +2185,14 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumsupplypermille",
         strprintf("Minimum staked ratio in permille (1/1000ths) of circulating "
-                  "supply required for a usable quorum (default: %u)",
-                  AVALANCHE_DEFAULT_MIN_QUORUM_SUPPLY_PERMILLE),
+                  "supply required for a usable quorum (default: %u, "
+                  "testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus()
+                      .avalancheMinQuorumSupplyPermille,
+                  testnetChainParams->GetConsensus()
+                      .avalancheMinQuorumSupplyPermille,
+                  regtestChainParams->GetConsensus()
+                      .avalancheMinQuorumSupplyPermille),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::AVALANCHE);
     argsman.AddArg(
@@ -2251,14 +2240,23 @@ void SetupServerArgs(NodeContext &node) {
         strprintf(
             "Minimum number of confirmations before a stake utxo is mature"
             " enough to be included into a proof. Utxos in the mempool are not "
-            "accepted (i.e this value must be greater than 0) (default: %s)",
-            AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS),
+            "accepted (i.e this value must be greater than 0) (default: %s, "
+            "testnet: %s, regtest: %s)",
+            defaultChainParams->GetConsensus().avalancheStakeMaturity,
+            testnetChainParams->GetConsensus().avalancheStakeMaturity,
+            regtestChainParams->GetConsensus().avalancheStakeMaturity),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::HIDDEN);
     argsman.AddArg("-avaproofstakeutxodustthreshold",
                    strprintf("Minimum value each stake utxo must have to be "
-                             "considered valid (default: %s)",
-                             avalanche::PROOF_DUST_THRESHOLD),
+                             "considered valid (default: %s, testnet: %s, "
+                             "regtest: %s)",
+                             FormatMoney(defaultChainParams->GetConsensus()
+                                             .avalancheStakeDust),
+                             FormatMoney(testnetChainParams->GetConsensus()
+                                             .avalancheStakeDust),
+                             FormatMoney(regtestChainParams->GetConsensus()
+                                             .avalancheStakeDust)),
                    ArgsManager::ALLOW_ANY, OptionsCategory::HIDDEN);
     argsman.AddArg("-avamasterkey",
                    "Master key associated with the proof. If a proof is "
@@ -2916,16 +2914,16 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     if (args.IsArgSet("-coinbaseversion")) {
+        // Only regtest has more than one legal coinbase version.
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(
+                Untranslated("-coinbaseversion applies to regtest only."));
+        }
         const int64_t v = args.GetIntArg("-coinbaseversion",
                                          node::DEFAULT_COINBASE_VERSION);
         if (v < 0 || v > 7 || !node::IsCoinbaseVersion(uint32_t(v))) {
             return InitError(Untranslated(
                 "-coinbaseversion must be 1, 2 or 7."));
-        }
-        if (v != 7 && !chainparams.GetConsensus().allowLegacyTransactions) {
-            return InitError(Untranslated(
-                "-coinbaseversion=1 and -coinbaseversion=2 are allowed only "
-                "on regtest."));
         }
     }
 
@@ -2948,11 +2946,11 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     // Avalanche parameters
     const int64_t stakeUtxoMinConfirmations =
         args.GetIntArg("-avaproofstakeutxoconfirmations",
-                       AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS);
+                       chainparams.GetConsensus().avalancheStakeMaturity);
 
     if (!chainparams.IsTestChain() &&
         stakeUtxoMinConfirmations !=
-            AVALANCHE_DEFAULT_STAKE_UTXO_CONFIRMATIONS) {
+            chainparams.GetConsensus().avalancheStakeMaturity) {
         return InitError(_("Avalanche stake UTXO minimum confirmations can "
                            "only be set on test chains."));
     }
@@ -2973,7 +2971,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         }
 
         if (!chainparams.IsTestChain() &&
-            amount != avalanche::PROOF_DUST_THRESHOLD) {
+            amount != chainparams.GetConsensus().avalancheStakeDust) {
             return InitError(_("Avalanche stake UTXO dust threshold can "
                                "only be set on test chains."));
         }

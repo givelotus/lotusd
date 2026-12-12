@@ -3,7 +3,9 @@
 #ifndef LOTUS_V2_MONETARY_H
 #define LOTUS_V2_MONETARY_H
 
-#include "ordinary_validation.h"
+#include "sparse_state.h"
+#include "unit.h"
+#include "vm.h"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
@@ -77,8 +79,6 @@ struct CoinbaseAllowance {
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
 inline constexpr uint64_t MOVING_TAIL_FORMULA_VERSION = 2;
 inline constexpr uint32_t MAX_REF_SHIFT = 32;
-// C16a: no single native amount, a block subsidy included, exceeds 2^62 atoms.
-inline constexpr uint64_t MAX_MONEY_ATOMS = uint64_t{1} << 62;
 
 constexpr uint64_t TailFormulaVersion(const MonetaryProfile &profile) noexcept {
     return profile.ref_shift == 0 ? ABSOLUTE_TAIL_FORMULA_VERSION
@@ -134,7 +134,6 @@ inline MonetaryInteger TokenOutputBurn(uint64_t dust_limit,
 // networks do; no public network uses it.
 enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
 
-inline constexpr uint64_t ATOMS_PER_XPI = 1'000'000;
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
 // E_0 = E_min = 2^34 cu.
 inline constexpr uint64_t LAUNCH_INITIAL_EMA_COST = uint64_t{1} << 34;
@@ -284,11 +283,6 @@ std::vector<bool> SelectAtFeeFloor(
     const MonetaryProfile &, const MonetaryState &parent,
     uint64_t block_size_limit, const std::vector<FeeFloorCandidate> &);
 
-// The block transitions of this library, which run without a node, keep no
-// window of block sizes: they take the fee floor at the least size limit a
-// node's block size rule gives, 32,000,000 bytes.
-inline constexpr uint64_t STANDALONE_BLOCK_SIZE_LIMIT = 32'000'000;
-
 // max(1, IndexedAmount(parent, FEE_FLOOR_BASE_PER_KCU, Up)), in atoms per
 // 1,000 cost units. A profile without a moving reference to measure the
 // index against has the constant.
@@ -400,15 +394,6 @@ MonetaryInteger BlockEffectiveCost(
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
                                   uint64_t ema, const MonetaryProfile &profile);
 
-// This adapter derives output counts and explicit burn values from the native
-// transaction. effects must come from a successful CheckOrdinaryCandidate;
-// this function does not repeat authorization or UTXO resolution. On a
-// profile that uses the subsidy index the only fee floor of a transaction in
-// a block is its token burn; the byte fee is relay policy there.
-MonetaryOrdinaryTx AccountValidatedOrdinary(
-    const Transaction &tx, const OrdinaryCandidateEffects &effects,
-    const TxProfile &tx_profile, const MonetaryProfile &profile,
-    const uint64_t *precomputed_wire_bytes = nullptr);
 
 // Costs and frame byte counts are supplied by an independent block verifier.
 // account_block_cost drives EMA. On a profile that uses the subsidy index (the
