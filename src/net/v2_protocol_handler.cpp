@@ -153,6 +153,8 @@ const char *FastSyncSwarmStateToString(FastSyncSwarmState state) noexcept {
             return "completed";
         case FastSyncSwarmState::FAILED:
             return "failed";
+        case FastSyncSwarmState::FETCHING_PIVOT_BLOCK:
+            return "fetching_pivot_block";
     }
     return "unknown";
 }
@@ -1087,6 +1089,7 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
     m_peer_services.erase(peer_id);
     if (m_swarm.state == FastSyncSwarmState::FETCHING_ROOTS ||
         m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS ||
+        m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK ||
         m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING) {
         const bool was_in_swarm =
             std::find(m_swarm.healthy_peers.begin(),
@@ -1687,8 +1690,100 @@ V2PeerProtocolHandler::SpentCoinsAt(const FlatFilePos &pos,
 
 bool V2PeerProtocolHandler::IsFastSyncBlockRequested(const BlockHash &hash) const {
     LOCK(m_mutex);
-    return m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
-           hash == m_swarm.undo_in_flight_hash;
+    return (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
+            hash == m_swarm.undo_in_flight_hash) ||
+           (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
+            hash == m_swarm.pivot_hash);
+}
+
+bool V2PeerProtocolHandler::RequestPivotBlockLocked() {
+    AssertLockHeld(m_mutex);
+    const std::vector<CInv> request{CInv(MSG_BLOCK, m_swarm.pivot_hash)};
+    while (!m_swarm.healthy_peers.empty()) {
+        const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
+        const NodeId peer_id = m_swarm.healthy_peers[idx];
+        ++m_swarm.rr_cursor;
+        NoteBlockSizeLocked(peer_id, m_swarm.pivot_hash,
+                            m_swarm.pivot_header.size);
+        bool sent = m_connman.ForNode(peer_id, [&](CNode *pnode) {
+            m_connman.PushMessage(pnode,
+                                  NetMsg::Make(NetMsgType::GETDATA, request));
+            return true;
+        });
+        if (!sent) {
+            auto it = m_peer_nodes.find(peer_id);
+            if (it != m_peer_nodes.end() && it->second != nullptr) {
+                m_connman.PushMessage(
+                    it->second, NetMsg::Make(NetMsgType::GETDATA, request));
+                sent = true;
+            }
+        }
+        if (sent) {
+            m_swarm.pivot_block_peer = peer_id;
+            m_swarm.request_deadlines[peer_id] =
+                GetTime<std::chrono::microseconds>() + 30s;
+            return true;
+        }
+        m_swarm.healthy_peers.erase(m_swarm.healthy_peers.begin() +
+                                    static_cast<std::ptrdiff_t>(idx));
+    }
+    m_swarm.pending_pivot_utxo.reset();
+    m_swarm.pivot_block_peer = -1;
+    m_swarm.state = FastSyncSwarmState::FAILED;
+    return false;
+}
+
+void V2PeerProtocolHandler::ActivateAssembledPivot(
+    lotus::v2::UtxoSet utxo, const lotus::v2::MonetaryState &monetary) {
+    BlockHash pivot_hash;
+    {
+        LOCK(m_mutex);
+        pivot_hash = m_swarm.pivot_hash;
+    }
+    bool block_missing = false;
+    bool activated = false;
+    std::string act_err;
+    {
+        LOCK(cs_main);
+        CBlockIndex *pindex_pivot =
+            m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
+        if (pindex_pivot && !pindex_pivot->nStatus.hasData()) {
+            // The pivot's own coinbase coins come only from its block.
+            block_missing = true;
+        } else if (pindex_pivot) {
+            activated =
+                m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
+                    pindex_pivot, utxo.Coins(), monetary, act_err);
+        }
+    }
+    LOCK(m_mutex);
+    if (block_missing) {
+        m_swarm.pending_pivot_utxo = std::move(utxo);
+        m_swarm.pending_pivot_monetary = monetary;
+        m_swarm.state = FastSyncSwarmState::FETCHING_PIVOT_BLOCK;
+        RequestPivotBlockLocked();
+        return;
+    }
+    m_swarm.pending_pivot_utxo.reset();
+    m_swarm.pivot_block_peer = -1;
+    if (!activated) {
+        LogPrintf("Fast sync: pivot %s not activated: %s\n",
+                  pivot_hash.ToString(), act_err);
+        m_swarm.state = FastSyncSwarmState::FAILED;
+        return;
+    }
+    m_swarm.coins_imported = utxo.Coins().size();
+    if (m_swarm.auto_peel && m_swarm.pivot_height > 0) {
+        // The pivot block is stored by now.
+        m_swarm.need_peel_block = false;
+        m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
+        RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
+                                          m_swarm.pivot_hash,
+                                          m_swarm.pivot_header.size,
+                                          std::nullopt);
+    } else {
+        m_swarm.state = FastSyncSwarmState::COMPLETED;
+    }
 }
 
 void V2PeerProtocolHandler::BlockDataReceived(const BlockHash &hash) {
@@ -1735,7 +1830,9 @@ void V2PeerProtocolHandler::CheckFastSyncTimeouts(
         (m_swarm.state == FastSyncSwarmState::FETCHING_ROOTS &&
          m_swarm.roots_in_flight_peer == peer_id) ||
         (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
-         m_swarm.undo_in_flight_peer == peer_id);
+         m_swarm.undo_in_flight_peer == peer_id) ||
+        (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
+         m_swarm.pivot_block_peer == peer_id);
     if (m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS) {
         for (const auto &[key, supplier] : m_swarm.in_flight_shards) {
             if (supplier == peer_id) pending = true;
@@ -1977,6 +2074,11 @@ void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
             RequestNextReversePeelBlockLocked(/*target_height=*/1, retry_hash,
                                               m_swarm.undo_in_flight_size,
                                               m_swarm.undo_in_flight_spent);
+        }
+    } else if (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK) {
+        if (m_swarm.pivot_block_peer == peer_id) {
+            m_swarm.pivot_block_peer = -1;
+            RequestPivotBlockLocked();
         }
     }
 }
@@ -2345,38 +2447,24 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
         lotus::v2::UtxoSet assembled_utxo;
         lotus::v2::MonetaryState assembled_monetary{};
         std::string act_err;
-        bool activated = false;
-        bool pivot_need_block = false;
+        bool assembled = false;
         {
             LOCK(cs_main);
             CBlockIndex *pindex_pivot =
                 m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
-            if (pindex_pivot &&
+            assembled =
+                pindex_pivot &&
                 lotus::v2::AssembleAndVerifyFastSyncPivot(
                     pindex_pivot->GetBlockHeader().ToV2Header(),
                     GetActiveV2ChainId(), roots_msg, {}, assembled_utxo,
-                    assembled_monetary, act_err)) {
-                activated = m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
-                    pindex_pivot, assembled_utxo.Coins(), assembled_monetary, act_err);
-                pivot_need_block = !pindex_pivot->nStatus.hasData();
-            }
+                    assembled_monetary, act_err);
         }
-        LOCK(m_mutex);
-        if (!activated) {
+        if (!assembled) {
+            LOCK(m_mutex);
             m_swarm.state = FastSyncSwarmState::FAILED;
             return;
         }
-        m_swarm.coins_imported = assembled_utxo.Coins().size();
-        if (m_swarm.auto_peel && m_swarm.pivot_height > 0) {
-            m_swarm.need_peel_block = pivot_need_block;
-            m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
-            RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
-                                              m_swarm.pivot_hash,
-                                              m_swarm.pivot_header.size,
-                                              std::nullopt);
-        } else {
-            m_swarm.state = FastSyncSwarmState::COMPLETED;
-        }
+        ActivateAssembledPivot(std::move(assembled_utxo), assembled_monetary);
     }
 }
 
@@ -2556,38 +2644,24 @@ void V2PeerProtocolHandler::HandleUtxoShard(
         lotus::v2::UtxoSet assembled_utxo;
         lotus::v2::MonetaryState assembled_monetary{};
         std::string act_err;
-        bool activated = false;
-        bool pivot_need_block = false;
+        bool assembled = false;
         {
             LOCK(cs_main);
             CBlockIndex *pindex_pivot =
                 m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
-            if (pindex_pivot &&
+            assembled =
+                pindex_pivot &&
                 lotus::v2::AssembleAndVerifyFastSyncPivot(
                     pindex_pivot->GetBlockHeader().ToV2Header(),
                     GetActiveV2ChainId(), verified_roots, verified_shards_vec,
-                    assembled_utxo, assembled_monetary, act_err)) {
-                activated = m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
-                    pindex_pivot, assembled_utxo.Coins(), assembled_monetary, act_err);
-                pivot_need_block = !pindex_pivot->nStatus.hasData();
-            }
+                    assembled_utxo, assembled_monetary, act_err);
         }
-        LOCK(m_mutex);
-        if (!activated) {
+        if (!assembled) {
+            LOCK(m_mutex);
             m_swarm.state = FastSyncSwarmState::FAILED;
             return;
         }
-        m_swarm.coins_imported = assembled_utxo.Coins().size();
-        if (m_swarm.auto_peel && m_swarm.pivot_height > 0) {
-            m_swarm.need_peel_block = pivot_need_block;
-            m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
-            RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
-                                              m_swarm.pivot_hash,
-                                              m_swarm.pivot_header.size,
-                                              std::nullopt);
-        } else {
-            m_swarm.state = FastSyncSwarmState::COMPLETED;
-        }
+        ActivateAssembledPivot(std::move(assembled_utxo), assembled_monetary);
     }
 }
 
@@ -2890,19 +2964,32 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
     lotus::v2::BlockUndoMessage undo_msg{};
     NodeId undo_peer = -1;
     bool ready_to_peel = false;
+    std::optional<lotus::v2::UtxoSet> pivot_utxo;
+    lotus::v2::MonetaryState pivot_monetary{};
     {
         LOCK(m_mutex);
-        if (m_swarm.state != FastSyncSwarmState::PIVOT_ACTIVE_PEELING ||
-            block_hash != m_swarm.undo_in_flight_hash) {
+        if (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
+            block_hash == m_swarm.pivot_hash && m_swarm.pending_pivot_utxo) {
+            pivot_utxo = std::move(m_swarm.pending_pivot_utxo);
+            m_swarm.pending_pivot_utxo.reset();
+            pivot_monetary = m_swarm.pending_pivot_monetary;
+        } else if (m_swarm.state != FastSyncSwarmState::PIVOT_ACTIVE_PEELING ||
+                   block_hash != m_swarm.undo_in_flight_hash) {
             return;
+        } else {
+            m_swarm.pending_peel_block = pblock;
+            m_swarm.need_peel_block = false;
+            if (m_swarm.pending_peel_undo.has_value()) {
+                undo_msg = *m_swarm.pending_peel_undo;
+                undo_peer = m_swarm.undo_in_flight_peer;
+                ready_to_peel = true;
+            }
         }
-        m_swarm.pending_peel_block = pblock;
-        m_swarm.need_peel_block = false;
-        if (m_swarm.pending_peel_undo.has_value()) {
-            undo_msg = *m_swarm.pending_peel_undo;
-            undo_peer = m_swarm.undo_in_flight_peer;
-            ready_to_peel = true;
-        }
+    }
+    if (pivot_utxo) {
+        // The pivot block is stored: activate the state that waited for it.
+        ActivateAssembledPivot(std::move(*pivot_utxo), pivot_monetary);
+        return;
     }
 
     if (!ready_to_peel) {
