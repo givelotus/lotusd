@@ -1225,11 +1225,11 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
                 tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
         } catch (const V2StateCacheError &failure) {
             // Putting the tip's coinbase coins into its tree reads the
-            // tree store. A store that fails is this node's fault, and the
-            // node cannot go on.
+            // tree store. The tip is published without a tree, so that no
+            // reader is left with the last tip's, and the node stops.
             next->tip_utxo_root.reset();
             next->has_utxo_snapshot = false;
-            chainman.GetNotifications().fatalError(failure.what());
+            StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
         }
     }
 
