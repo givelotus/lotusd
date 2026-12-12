@@ -714,7 +714,7 @@ void V2Db::ConnectImpl(const CommittedBlock &block, bool genesis) {
         const ConfirmedTx &tx = block.transactions[tx_index];
         for (size_t index = 0; index < tx.explorer.inputs.size(); ++index) {
             const InputFact &input = tx.explorer.inputs[index];
-            if (input.flags != 1 && input.flags != 4) {
+            if (!SpendsCoin(input.flags)) {
                 continue;
             }
             const OutPoint op{TxId{H(input.prev_txid)}, input.prev_index};
@@ -737,8 +737,7 @@ void V2Db::ConnectImpl(const CommittedBlock &block, bool genesis) {
         }
         for (const SpentInput &s : tx.spends) {
             if (s.input_index >= tx.explorer.inputs.size() ||
-                (tx.explorer.inputs[s.input_index].flags != 1 &&
-                 tx.explorer.inputs[s.input_index].flags != 4)) {
+                !SpendsCoin(tx.explorer.inputs[s.input_index].flags)) {
                 ThrowInvalid("full spend missing");
             }
         }
@@ -1040,7 +1039,16 @@ ReadSnapshot::OutputCounted(const OutPoint &op, AssetReadBudget &budget) const {
         if (!spender) {
             ThrowCorrupt();
         }
-        spend = SpendLocation{*spender, coin.spend->second};
+        // How the coin was taken is the spending input's own record.
+        budget.Charge();
+        const auto input = m_inner.Get(
+            InputKey(TxId{H(coin.spend->first)}, coin.spend->second));
+        if (!input) {
+            ThrowCorrupt();
+        }
+        spend = SpendLocation{*spender, coin.spend->second,
+                              DecodeRecord<StoredInputMeta>(*input).flags ==
+                                  INPUT_EXPIRED_SPEND};
     }
     Output output = CreationOutput(op, *creation);
     if (!coin.Matches(output)) {
