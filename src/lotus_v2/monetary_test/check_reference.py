@@ -5,7 +5,7 @@ Usage: check_reference.py NATIVE_TEST_EXE PATH_TO_lotus-v2-reference
 The reference source is supplied explicitly; no source is copied into this tree.
 
 Covers tail formula version 2 (the moving reference for work): the carried
-average, the tail, the MonetaryState record and one issuance step of a
+average, the tail, the 100-byte MonetaryState record and one issuance step of a
 coinbase-only block, and StateRoot over that record. Every row is computed by the reference model and by the
 native test executable's --moving-vectors mode, and must agree exactly.
 
@@ -28,7 +28,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
-from lotus_v2_reference.block import empty_utxo_root, state_root, tagged  # noqa: E402
+from lotus_v2_reference.block import empty_utxo_root, state_root  # noqa: E402
 from lotus_v2_reference.monetary import (  # noqa: E402
     FeeIndex, MonetaryState, OrdinaryTx, Profile, advance, moving_tail, next_reference,
     fee_floor, indexed_dust_limit, indexed_fee_rate, indexed_rent_per_block, relay_fee,
@@ -54,46 +54,6 @@ def attempt(fn):
         return str(fn())
     except (ValueError, OverflowError):
         return "ERR"
-
-
-# ---- ADAPTATION: the node's record carries chain work, the reference's not --
-# The node's moving-reference record is 132 bytes: the 100 bytes the reference
-# model writes, then chain_work:u256, the work of the chain up to and
-# including the block (the parent's chain work plus the block's work). The
-# state root above height zero is taken over that record followed by the
-# history root (164 bytes, a 238-byte preimage); at height zero it is taken
-# without chain_work, as the reference does. No fee, rent, dust or issuance
-# rule reads chain_work.
-#
-# The reference model has no such field yet. Until it does, this script fills
-# the gap in the open, and every row is still compared in full:
-#   - a record handed to the node is the reference's with chain work zero;
-#   - a record the node returns must be the reference's 100 bytes followed
-#     by the chain work the rule above gives, which is computed here;
-#   - a state root above height zero is computed here over the node's
-#     preimage with the reference's hash function.
-# Remove these three helpers, and use the reference's own to_bytes() and
-# state_root(), once the reference's MonetaryState has chain_work.
-def node_parent_record(state):
-    """The reference state as the node's record, on a chain with no work yet."""
-    return state.to_bytes().hex() + bytes(32).hex()
-
-
-def node_child_record(reference_hex, chain_work):
-    """What the node must return for a state the reference computed."""
-    if chain_work > U256:
-        raise ValueError("chain work width")
-    return reference_hex + chain_work.to_bytes(32, "little").hex()
-
-
-def node_state_root(chain, height, utxo, state, history):
-    if height == 0:
-        return state_root(chain, height, utxo, state, history)
-    if len(history) != 32:
-        raise ValueError("header history root")
-    record = bytes.fromhex(node_parent_record(state)) + history
-    return tagged("Lotus/v2/state", bytes([0]) + chain + height.to_bytes(8, "little") + utxo +
-                  bytes([len(record)]) + record)
 
 
 rows, expected = [], []
@@ -122,7 +82,7 @@ def add_next(acc, work, k=K_REF):
 
 def add_record(reserve, tail, work, acc, ema):
     add(("enc", reserve, tail, work, acc, ema),
-        attempt(lambda: node_parent_record(MonetaryState(reserve, tail, work, ema, acc))))
+        attempt(lambda: MonetaryState(reserve, tail, work, ema, acc).to_bytes().hex()))
 
 
 def step(p, state, work):
@@ -140,8 +100,7 @@ def step(p, state, work):
 def add_step(p, state, work):
     def run():
         result = step(p, state, work)
-        return (f"{node_child_record(result.state.to_bytes().hex(), work)} "
-                f"{result.bootstrap_issued} {result.subsidy}")
+        return f"{result.state.to_bytes().hex()} {result.bootstrap_issued} {result.subsidy}"
     add(("adv", p.genesis_tail, p.ref_shift, p.genesis_work, p.boot_shift, state.bootstrap_reserve,
          state.tail_subsidy, state.prev_work, state.ref_work_acc, state.ema_block_cost, work),
         attempt(run))
@@ -169,7 +128,7 @@ for k in (1, 2, 19, 31, 32, 33, 0):
     add_tail(W_G * 3, (W_G << k) if k else W_G, k=k)
     add_next(W_G << k, W_G * 3, k=k)
 
-# The record: the reference's 100 bytes, and the node's chain work after it.
+# The 100-byte record.
 add_record(R_0, T_G, W_G, GENESIS_ACC, E_MIN)
 add_record((1 << 128) - 1, (1 << 64) - 1, U256, (1 << 288) - 1, (1 << 64) - 1)
 add_record(0, 0, 1, 1, 0)
@@ -177,11 +136,11 @@ add_record(1, 1, 0, 1, 1)          # zero work
 add_record(1, 1, 1, 0, 1)          # zero reference
 add_record(1 << 64, 7, 1 << 255, 1 << 287, 9)
 
-# StateRoot over the record (P02), at genesis and at random.
+# StateRoot over the 100-byte record (P02), at genesis and at random.
 def add_root(chain, height, utxo, state, history=bytes(32)):
     add(("root", chain.hex(), height, utxo.hex(), history.hex(), state.bootstrap_reserve,
          state.tail_subsidy, state.prev_work, state.ref_work_acc, state.ema_block_cost),
-        attempt(lambda: node_state_root(chain, height, utxo, state, history).hex()))
+        attempt(lambda: state_root(chain, height, utxo, state, history).hex()))
 
 
 add_root(bytes(32), 0, empty_utxo_root(), MonetaryState(R_0, T_G, W_G, E_MIN, GENESIS_ACC))
@@ -276,7 +235,7 @@ def quote_line(p, tip, cost, tokens, removed, limit=LIMIT, recent=0):
         fee = relay_fee(cost, rate, floor_rate, token_output_burn(dust, tokens), removed, dust)
         return f"{rate} {floor_rate} {fee} {dust} {indexed_rent_per_block(p, tip)}"
     want = attempt(run)
-    add(("quote", *args(p), node_parent_record(tip), cost, tokens, removed, limit, recent), want)
+    add(("quote", *args(p), tip.to_bytes().hex(), cost, tokens, removed, limit, recent), want)
     return want
 
 
@@ -288,7 +247,7 @@ def floor_line(p, parent, limit, block_cost, cost):
         floor = fee_floor(p, parent, limit, block_cost)
         return f"{floor.numerator} {floor.denominator} {floor.rate_per_kcu} {floor.fee(cost)}"
     want = attempt(run)
-    add(("floor", *args(p), node_parent_record(parent), limit, block_cost, cost), want)
+    add(("floor", *args(p), parent.to_bytes().hex(), limit, block_cost, cost), want)
     return want
 
 
@@ -299,7 +258,7 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
     flat = [field for tx in txs for field in (tx.native_inputs, tx.native_outputs,
                                               tx.serialized_bytes, tx.token_outputs,
                                               tx.explicit_native_burn, tx.cost)]
-    row = ("block", *args(p), node_parent_record(parent), work, enforce, account, payout, cb_burn,
+    row = ("block", *args(p), parent.to_bytes().hex(), work, enforce, account, payout, cb_burn,
            cb_bytes, prefix, limit, len(txs), *flat)
     try:
         result = advance(p, parent, work=work, transactions=tuple(txs),
@@ -312,8 +271,7 @@ def block_line(p, parent, work, enforce, account, payout, cb_burn, cb_bytes, pre
         return None
     assert result.required_underclaim == 0, "an indexed profile requires no underclaim"
     add(row, " ".join(map(str, (
-        node_child_record(result.state.to_bytes().hex(), work), result.bootstrap_issued,
-        result.subsidy, result.total_fees,
+        result.state.to_bytes().hex(), result.bootstrap_issued, result.subsidy, result.total_fees,
         result.token_burn, result.burned_fees, result.required_underclaim,
         result.actual_underclaim, result.spendable_supply_delta))))
     return result
