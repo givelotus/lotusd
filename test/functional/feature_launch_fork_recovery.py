@@ -26,7 +26,11 @@ class LaunchForkRecoveryTest(BitcoinTestFramework):
         self.num_nodes = 3
         self.setup_clean_chain = True
         self.extra_args = [
-            ["-testdisablehighbandwidthshorttx=0", "-coinbaseversion=7", "-gbtwithoutpeers=1"]
+            [
+                "-testdisablehighbandwidthshorttx=0",
+                "-coinbaseversion=7",
+                "-gbtwithoutpeers=1",
+            ]
         ] * 3
 
     def skip_test_if_missing_module(self):
