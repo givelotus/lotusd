@@ -4,7 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A node on the launch issuance rules pays and charges as the reference model.
 
-The node runs regtest with -regtestlaunchissuance: the launch monetary profile
+The node runs regtest: the launch monetary profile
 (moving-reference tail, 92-byte monetary state, subsidy-indexed fee floors)
 at regtest's trivial proof-of-work target. Every block is replayed through the
 separate Python reference model (tools/lotus-v2-reference in the Lotus
@@ -91,7 +91,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.extra_args = [["-regtestlaunchissuance", "-acceptnonstdtxn=1", "-coinstatsindex"]]
+        self.extra_args = [["-testdisablehighbandwidthshorttx=0", "-acceptnonstdtxn=1", "-coinstatsindex"]]
 
     def skip_test_if_missing_module(self):
         path = reference_path()
