@@ -459,6 +459,10 @@ class CTransaction:
 
     def __init__(self, tx=None):
         if tx is None:
+            # INHERITED-FORMAT-ONLY: a CTransaction built by a test is version
+            # 1, the inherited format, unless the test sets it. The default
+            # becomes 7 with the version 7 fields, after the hand-built tests
+            # are converted.
             self.nVersion = 1
             self.vin = []
             self.vout = []

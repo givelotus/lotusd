@@ -69,6 +69,9 @@ class MiniWalletMode(Enum):
     RAW_P2PK = 3
 
 
+# INHERITED-FORMAT-ONLY: MiniWallet builds and spends inherited-format
+# transactions with inherited scripts. NativeMiniWallet and MiniWalletV7 are
+# the version 7 wallets; tests move to them and this class is deleted.
 class MiniWallet:
     def __init__(self, test_node, *, mode=MiniWalletMode.ADDRESS_OP_TRUE):
         self._test_node = test_node

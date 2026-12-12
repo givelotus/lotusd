@@ -109,6 +109,9 @@ static RPCHelpMan validateaddress() {
     };
 }
 
+// INHERITED-FORMAT-ONLY: RPC createmultisig makes an inherited pay-to-script-
+// hash multisig address and redeem script. It needs a native multisig policy
+// and address.
 static RPCHelpMan createmultisig() {
     return RPCHelpMan{
         "createmultisig",
