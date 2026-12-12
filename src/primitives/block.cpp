@@ -36,8 +36,6 @@
 #include <unordered_set>
 
 namespace {
-uint64_t LinearCostOrStandIn(const CTransaction &tx);
-lotus::v2::MonetaryInteger EnvelopeCost(uint64_t count);
 // Startup-selected process domain, immutable while node worker threads run.
 lotus::v2::ChainId g_active_v2_chain_id{};
 // Explicit temporary construction scopes affect only their calling thread.
@@ -367,8 +365,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
         return false;
     }
     out.block_hash = blockHash;
-    std::vector<uint8_t> mon_bytes(
-        lotus::v2::MonetaryRecordBytes(lotus::v2::GetDefaultV2MonetaryProfile()));
+    std::vector<uint8_t> mon_bytes(lotus::v2::MONETARY_RECORD_BYTES);
     if (!in.read(reinterpret_cast<char *>(mon_bytes.data()),
                  mon_bytes.size())) {
         return false;
@@ -581,41 +578,15 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     return true;
 }
 
-// The issuance step this node commits in a block's state root: the parent's
-// reserve, tail, work average and cost average carried one block forward.
-// Fees and the coinbase claim do not enter the state; block connection checks
-// them against it (CheckV2BlockIssuance in validation.cpp).
-static lotus::v2::MonetaryState AdvanceCommittedMonetaryState(
-    const lotus::v2::MonetaryState &parent_mon_state,
-    const lotus::v2::MonetaryInteger &work,
-    const lotus::v2::MonetaryInteger &block_cost) {
-    const lotus::v2::MonetaryProfile &profile =
-        lotus::v2::GetDefaultV2MonetaryProfile();
-    if (profile.ref_shift != 0) {
-        return lotus::v2::NextMonetaryState(profile, parent_mon_state, work,
-                                            block_cost);
-    }
-    // The development profile's coinbase is still paid by the inherited
-    // schedule, so this step is entered with no transactions and no claim. A
-    // cost whose burn floor would exceed the tail is replaced by the minimum
-    // average, as before.
-    const lotus::v2::MonetaryInteger capped_cost =
-        lotus::v2::RequiredBlockBurn(block_cost,
-                                     parent_mon_state.ema_block_cost, profile) >
-                parent_mon_state.tail_subsidy
-            ? lotus::v2::MonetaryInteger(profile.ema_min)
-            : block_cost;
-    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        profile, parent_mon_state, work, {}, /*coinbase_native_outputs=*/0,
-        /*coinbase_native_burn=*/0, /*coinbase_bytes=*/0,
-        /*tx_frame_prefix_bytes=*/0, capped_cost, capped_cost);
-    return transition.state;
-}
+} // namespace
 
+// The issuance step this node commits in a block's state root: the parent's
+// reserve, tail and work average carried one block forward. Fees and the
+// coinbase claim do not enter the state; block connection checks them
+// against it (CheckV2BlockIssuance in validation.cpp).
 lotus::v2::MonetaryState
 AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
-                               uint32_t nBits,
-                               const lotus::v2::MonetaryInteger &block_cost) {
+                               uint32_t nBits) {
     // The block's work, from the one function chain selection uses, so that
     // the chain work the state commits is the chain work blocks are chosen
     // by. A target no header may carry has no work; the monetary rules need
@@ -624,14 +595,16 @@ AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
     if (work == 0) {
         work = 2;
     }
-    return AdvanceCommittedMonetaryState(parent_mon_state, work, block_cost);
+    return lotus::v2::NextMonetaryState(
+        lotus::v2::GetDefaultV2MonetaryProfile(), parent_mon_state, work);
 }
+
+namespace {
 
 bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
                          const lotus::v2::MonetaryState &b) noexcept {
     return a.bootstrap_reserve == b.bootstrap_reserve &&
            a.tail_subsidy == b.tail_subsidy && a.prev_work == b.prev_work &&
-           a.ema_block_cost == b.ema_block_cost &&
            a.ref_work_acc == b.ref_work_acc &&
            a.history_root == b.history_root;
 }
@@ -854,7 +827,10 @@ V2TransactionEffects V2EffectsOf(const CTransaction &tx, uint64_t nHeight,
                                  const lotus::v2::RentRate &rent,
                                  const V2OutputFinder &find_spent) {
     V2TransactionEffects effects;
-    effects.linear_cost = LinearCostOrStandIn(tx);
+    // A transaction with no cost (it is outside the VM's width limits) is
+    // invalid and is rejected where the block or the transaction is
+    // validated; zero only keeps the bookkeeping here defined for it.
+    effects.linear_cost = V2TransactionLinearCost(tx).value_or(0);
     if (!tx.IsCoinBase()) {
         effects.spent.reserve(tx.vin.size());
         for (const auto &txin : tx.vin) {
@@ -929,15 +905,6 @@ lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits) {
     return work;
 }
 
-bool V2IssuanceGovernsCoinbase() {
-    return lotus::v2::GetDefaultV2MonetaryProfile().ref_shift != 0;
-}
-
-uint64_t V2StandInLinearCost(const CTransaction &tx) {
-    return ::GetSerializeSize(tx) +
-           uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
-}
-
 namespace {
 std::atomic<V2TransactionCostFn> g_v2_tx_cost_fn{nullptr};
 // Prices by transaction hash. The hash fixes the transaction and its
@@ -952,9 +919,6 @@ void SetV2TransactionCostFunction(V2TransactionCostFn fn) {
 }
 
 std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
-    if (!V2IssuanceGovernsCoinbase()) {
-        return V2StandInLinearCost(tx);
-    }
     const uint256 key = tx.GetHash();
     {
         std::lock_guard<std::mutex> lock(g_v2_tx_cost_cache_mutex);
@@ -966,7 +930,7 @@ std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
     const V2TransactionCostFn fn = g_v2_tx_cost_fn.load();
     if (fn == nullptr) {
         throw std::logic_error(
-            "the launch cost schedule is not linked into this program");
+            "the cost schedule is not linked into this program");
     }
     const std::optional<uint64_t> cost = fn(tx);
     if (cost) {
@@ -980,9 +944,6 @@ std::optional<uint64_t> V2TransactionLinearCost(const CTransaction &tx) {
 }
 
 std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx) {
-    if (!V2IssuanceGovernsCoinbase()) {
-        return 0;
-    }
     const std::optional<uint64_t> linear = V2TransactionLinearCost(tx);
     if (!linear) {
         return std::nullopt;
@@ -991,46 +952,6 @@ std::optional<uint64_t> V2TransactionScriptCost(const CTransaction &tx) {
     // than the byte charge.
     return *linear -
            lotus::v2::WIRE_BYTE_COST * uint64_t(::GetSerializeSize(tx));
-}
-
-namespace {
-// A transaction's cost where the caller builds state from a block or a
-// template. One with no price (it is outside the VM's width limits) is
-// invalid and is rejected where the block or the transaction is validated;
-// the stand-in only keeps the arithmetic here defined for it.
-uint64_t LinearCostOrStandIn(const CTransaction &tx) {
-    if (!V2IssuanceGovernsCoinbase()) {
-        return V2StandInLinearCost(tx);
-    }
-    return V2TransactionLinearCost(tx).value_or(V2StandInLinearCost(tx));
-}
-// Header and framing cost of a block of `count` transactions: nothing on a
-// launch profile, the stand-in on the development profile.
-lotus::v2::MonetaryInteger EnvelopeCost(uint64_t count) {
-    return V2IssuanceGovernsCoinbase()
-               ? lotus::v2::MonetaryInteger(0)
-               : lotus::v2::MonetaryInteger(138 + count * 64);
-}
-} // namespace
-
-V2BlockCost ComputeV2BlockCost(const CBlock &block,
-                               const std::vector<uint64_t> &linear) {
-    if (linear.size() != block.vtx.size()) {
-        throw std::invalid_argument("one linear cost per transaction");
-    }
-    const lotus::v2::MonetaryProfile &profile =
-        lotus::v2::GetDefaultV2MonetaryProfile();
-    V2BlockCost cost;
-    // `own` is the coinbase's cost, which counts in the block's cost but is
-    // not billed linearly.
-    cost.block = lotus::v2::BlockEffectiveCost(EnvelopeCost(block.vtx.size()),
-                                               linear, profile);
-    if (!block.vtx.empty()) {
-        cost.own = lotus::v2::BlockEffectiveCost(EnvelopeCost(1), {linear[0]},
-                                                 profile);
-        cost.coinbase_bytes = ::GetSerializeSize(*block.vtx[0]);
-    }
-    return cost;
 }
 
 CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame) {
@@ -1512,8 +1433,6 @@ V2TemplateBaseState BuildV2TemplateBaseState(
         }
         return std::nullopt;
     };
-    std::vector<uint64_t> linear_costs;
-    linear_costs.reserve(non_coinbase_txs.size());
     // No rate is derived for a block with no transaction to price.
     const lotus::v2::RentRate rent =
         non_coinbase_txs.empty()
@@ -1522,7 +1441,6 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     for (const auto &ptx : non_coinbase_txs) {
         V2TransactionEffects effects =
             V2EffectsOf(*ptx, nHeight, nParentMtp, rent, find_spent);
-        linear_costs.push_back(effects.linear_cost);
         for (const lotus::v2::Outpoint &op : effects.spent) {
             block_spent.insert(op);
             ordered_spent.push_back(op);
@@ -1531,8 +1449,6 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             ordered_created.push_back(std::move(coin));
         }
     }
-    base.non_cb_cost = lotus::v2::BlockEffectiveCost(
-        0, linear_costs, lotus::v2::GetDefaultV2MonetaryProfile());
 
     // Erase the parent's coins the block spends, then insert the coins it
     // creates and does not itself spend. A coin created and spent inside the
@@ -1582,7 +1498,6 @@ V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
 
     // The coinbase's coins. They are immature, so no transaction of the
     // block spends one.
-    std::vector<uint64_t> coinbase_cost;
     if (coinbase_tx != nullptr) {
         for (lotus::v2::Coin &coin :
              V2CreatedCoins(*coinbase_tx, base.height, base.parent_mtp,
@@ -1591,19 +1506,10 @@ V2BlockStateSnapshot FinishV2BlockState(V2TemplateBaseState base,
             SmtInsert(state.utxo_root, coin);
             state.inserted_coins.push_back(std::move(coin));
         }
-        coinbase_cost.push_back(LinearCostOrStandIn(*coinbase_tx));
     }
 
-    // A launch profile charges nothing for the header or block framing: the
-    // block's cost is the sum of its transactions' costs. The development
-    // profile keeps its stand-in envelope. The cost is a sum, so adding the
-    // coinbase's to the others' is the cost of the whole block.
-    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        EnvelopeCost(base.non_cb_tx_count + coinbase_cost.size()) +
-            base.non_cb_cost,
-        coinbase_cost, lotus::v2::GetDefaultV2MonetaryProfile());
     state.mon_state =
-        AdvanceV2MonetaryStateForBlock(base.mon_state, nBits, block_cost);
+        AdvanceV2MonetaryStateForBlock(base.mon_state, nBits);
     // The frontier came from AppendHeaderToFrontier, which returns none
     // that has no root.
     state.mon_state.history_root =
@@ -1659,8 +1565,6 @@ V2TemplateBaseStateOfOverlay(const lotus::v2::MempoolOverlayLayer &overlay) {
     }
     base.history_frontier = *frontier;
     base.utxo_root = overlay.GetUtxoRoot();
-    base.non_cb_cost =
-        lotus::v2::MonetaryInteger(overlay.GetSumNonCbEffectiveCost());
     base.erased_outpoints = overlay.GetNetErasedOutpoints();
     base.inserted_coins = overlay.GetNetInsertedCoins();
     return base;
@@ -1735,9 +1639,6 @@ lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
 uint64_t V2DustLimitAfter(const BlockHash &parentHash,
                           uint64_t nParentHeight) {
     const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
-    if (!lotus::v2::UsesSubsidyIndex(profile)) {
-        return profile.dust_limit;
-    }
     // Asked for every transaction that enters the mempool: remember the
     // last few parents.
     static std::mutex cache_mutex;
@@ -1860,23 +1761,6 @@ bool ImportV2BlockStateCoinsAndMonetary(
     if (is_tip || g_latest_v2_circulating_supply == 0)
         g_latest_v2_circulating_supply = supply;
     return true;
-}
-
-lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
-    const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state,
-    const std::vector<uint64_t> &tx_linear_costs) {
-    if (tx_linear_costs.size() != block.vtx.size()) {
-        throw std::invalid_argument("one linear cost per transaction");
-    }
-    // A launch profile charges nothing for the header or block framing: the
-    // block's cost is the sum of its transactions' costs. The development
-    // profile keeps its stand-in envelope.
-    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        EnvelopeCost(block.vtx.size()), tx_linear_costs,
-        lotus::v2::GetDefaultV2MonetaryProfile());
-    return AdvanceV2MonetaryStateForBlock(parent_mon_state, block.nBits,
-                                          block_cost);
 }
 
 std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,
