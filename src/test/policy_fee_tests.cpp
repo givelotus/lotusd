@@ -165,13 +165,13 @@ BOOST_FIXTURE_TEST_CASE(GetFeeRateInfoAndTestRawTxBatchRpc, NativeSnapshotChainS
     BOOST_REQUIRE(legacy_coinbase->vout[0].IsLegacy());
 
     const CMutableTransaction funding = CreateNativeMempoolTransaction(
-        m_coinbase_txns[0], 0, cb_val - 2000 * SATOSHI);
+        m_coinbase_txns[0], 0, cb_val - 20'000 * SATOSHI);
     const CTransactionRef funding_tx = MakeTransactionRef(funding);
     CMutableTransaction legacy_mtx;
     legacy_mtx.nVersion = 2;
     legacy_mtx.vin.emplace_back(COutPoint(legacy_coinbase->GetId(), 0));
     legacy_mtx.vout.emplace_back(
-        legacy_coinbase->vout[0].nValue - 2000 * SATOSHI,
+        legacy_coinbase->vout[0].nValue - 20'000 * SATOSHI,
         GetScriptForDestination(PKHash(legacy_key.GetPubKey())));
     {
         FillableSigningProvider keystore;
@@ -229,7 +229,7 @@ BOOST_FIXTURE_TEST_CASE(GetFeeRateInfoAndTestRawTxBatchRpc, NativeSnapshotChainS
     mtx.vin.push_back(std::move(txin));
     lotus::v2::Output v2_out;
     v2_out.flags = 0;
-    v2_out.value = static_cast<uint64_t>((funding.vout[0].nValue - 2000 * SATOSHI) / SATOSHI);
+    v2_out.value = static_cast<uint64_t>((funding.vout[0].nValue - 20'000 * SATOSHI) / SATOSHI);
     v2_out.branches = {v2_op_true_leaf};
     v2_out.paths = {{0}};
     mtx.vout.push_back(CTxOut::FromV2Output(v2_out));
