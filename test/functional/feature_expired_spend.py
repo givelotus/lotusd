@@ -94,13 +94,6 @@ def v7(inputs: list, outputs: list) -> str:
 
 
 class ExpiredSpendTest(BitcoinTestFramework):
-    def add_options(self, parser):
-        parser.add_argument(
-            "--launch",
-            action="store_true",
-            help="Run on the launch issuance rules (-regtestlaunchissuance)",
-        )
-
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 2
@@ -108,8 +101,6 @@ class ExpiredSpendTest(BitcoinTestFramework):
 
     def setup_network(self):
         args = ["-acceptnonstdtxn=1", "-coinbaseversion=7"]
-        if self.options.launch:
-            args.append("-regtestlaunchissuance")
         self.extra_args = [args, args]
         super().setup_network()
 
@@ -158,7 +149,7 @@ class ExpiredSpendTest(BitcoinTestFramework):
         stranger_root = os.urandom(32)
         token_id = lotus_v2_branch_leaf(MINT_SCRIPT)
         self.miner_address = regtest_native_address(owner_root)
-        fee = 2_000_000 if self.options.launch else 100_000
+        fee = 2_000_000
 
         self.mine(110)
         cb = n0.getblock(n0.getblockhash(1), 2)["tx"][0]
@@ -189,14 +180,9 @@ class ExpiredSpendTest(BitcoinTestFramework):
         assert_equal(rent[0]["rent_min_blocks"], MIN_LIFESPAN)
         assert_equal(rent[0]["rent_height"], n0.getblockcount())
         q = int(rent[0]["rent_atoms_per_block_q32"])
-        if self.options.launch:
-            # The rate follows the chain's index. It is one atom per block
-            # at the first block and stays near it on this short chain.
-            assert (1 << 32) * 9 // 10 < q < (1 << 32) * 11 // 10
-        else:
-            # A network without an index keeps one atom per block.
-            assert_equal(q, 1 << 32)
-            assert_equal(rent[0]["rent_atoms_per_block"], "1.000000000000")
+        # The rate follows the chain's index. It is one atom per block
+        # at the first block and stays near it on this short chain.
+        assert (1 << 32) * 9 // 10 < q < (1 << 32) * 11 // 10
         self.restart_node(1)
         self.connect_nodes(0, 1)
         assert_equal(
@@ -219,7 +205,7 @@ class ExpiredSpendTest(BitcoinTestFramework):
         # 546 atoms at a launch network's first block, following the index
         # from there; the development rules have a small fixed limit.
         assert 1 < dust <= 546
-        spend_fee = fee // 4 if self.options.launch else SMALL_FEE
+        spend_fee = fee // 4
         for low in (0, dust - 1):
             self.refused_everywhere(
                 v7(
@@ -245,12 +231,8 @@ class ExpiredSpendTest(BitcoinTestFramework):
 
         self.log.info("One block early, an expired spend is refused")
         sweep0 = v7(
-            [expired_input(fan_txid, 0)], [output(COIN - SMALL_FEE, stranger_root)]
+            [expired_input(fan_txid, 0)], [output(COIN - fee // 4, stranger_root)]
         )
-        if self.options.launch:
-            sweep0 = v7(
-                [expired_input(fan_txid, 0)], [output(COIN - fee // 4, stranger_root)]
-            )
         self.refused_everywhere(sweep0, "bad-txns-input-not-expired")
 
         self.log.info("At the expiry height a stranger takes the coin")
@@ -261,7 +243,7 @@ class ExpiredSpendTest(BitcoinTestFramework):
         [sweep_block] = self.mine()
         assert_equal(n0.getblockcount(), expiry)
         assert sweep0_txid in n0.getblock(sweep_block)["tx"]
-        sweep_fee = fee // 4 if self.options.launch else SMALL_FEE
+        sweep_fee = fee // 4
         for n in self.nodes:
             assert_equal(n.getbestblockhash(), sweep_block)
             assert n.gettxout(fan_txid, 0) is None
@@ -277,13 +259,6 @@ class ExpiredSpendTest(BitcoinTestFramework):
         self.sync_mempools()
         [owner_block] = self.mine()
         assert owner6_txid in n1.getblock(owner_block)["tx"]
-        if not self.options.launch:
-            # The coinbase is the same for an expired spend as for any spend
-            # paying the same fee: expiry adds nothing to it.
-            assert_equal(
-                self.coinbase_atoms(sweep_block), self.coinbase_atoms(owner_block)
-            )
-
         self.log.info("Both nodes keep the blocks across a restart")
         tip = n0.getbestblockhash()
         self.restart_node(0)

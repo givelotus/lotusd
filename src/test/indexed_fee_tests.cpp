@@ -678,7 +678,7 @@ struct LaunchFeeSetup : public TestChain100Setup {
     size_t next_coin{0};
 
     LaunchFeeSetup()
-        : TestChain100Setup(ChainType::REGTEST, {"-regtestlaunchissuance"}) {
+        : TestChain100Setup(ChainType::REGTEST) {
         for (int i = 0; i < 12; ++i) {
             coins.push_back(CreateAndProcessBlock({}, pay_to).vtx[0]);
         }
@@ -1146,8 +1146,7 @@ struct FeeFloorSetup : public TestChain100Setup {
     FeeFloorSetup(uint64_t limit, size_t data)
         : TestChain100Setup(
               ChainType::REGTEST,
-              {"-regtestlaunchissuance",
-               strprintf("-regtestblocksizefloor=%d", limit).c_str()}),
+              {strprintf("-regtestblocksizefloor=%d", limit).c_str()}),
           size_limit(limit), data_bytes(data) {
         for (int i = 0; i < 12; ++i) {
             coins.push_back(CreateAndProcessBlock({}, pay_to).vtx[0]);

@@ -30,6 +30,7 @@ from .address import ADDRESS_ECREG_UNSPENDABLE
 from .authproxy import JSONRPCException
 from .currency import RpcCurrency
 from .descriptors import descsum_create
+from .fees import legacy_cost, relay_fee
 from .jsonrpctools import ChronikElectrumClient
 from .log_messages import assert_no_drops, has_message, read_records
 from .messages import CTransaction, FromHex
@@ -224,7 +225,6 @@ class TestNode:
         self.rpc_connected = False
         self.rpc = None
         self.url = None
-        self.relay_fee_cache = None
         self.rpc_currency_cache = None
         self.log = logging.getLogger(f"TestFramework.node{i}")
         # Cache perf subprocesses here by their data output filename.
@@ -425,14 +425,6 @@ class TestNode:
             subp_env.update(env)
 
         default_args = self.default_args
-        if "-regtestlaunchissuance" in extra_args:
-            # Launch-rule nodes run with the transaction relay a default node
-            # has, pushed bodies included.
-            default_args = [
-                arg
-                for arg in default_args
-                if arg != "-testdisablehighbandwidthshorttx=1"
-            ]
         p_args = [self.binary] + default_args + extra_args
         if self.emulator is not None:
             p_args = [self.emulator] + p_args
@@ -1038,12 +1030,6 @@ class TestNode:
                     assert_msg += "with expected error " + expected_msg
                 self._raise_assertion_error(assert_msg)
 
-    def relay_fee(self, cached=True):
-        if not self.relay_fee_cache or not cached:
-            self.relay_fee_cache = self.getnetworkinfo()["relayfee"]
-
-        return self.relay_fee_cache
-
     def rpc_currency(self):
         # Currency is fixed for this node profile. Cache metadata outside loops
         # which construct large numbers of transactions.
@@ -1052,19 +1038,15 @@ class TestNode:
         return self.rpc_currency_cache
 
     def calculate_fee(self, tx):
-        """Estimate the necessary fees (in sats) for an unsigned CTransaction assuming:
-        - the current relayfee on node
+        """Atoms an unsigned CTransaction pays to be relayed by this node,
+        with the tests' margin, assuming:
+        - the node's current indexed fee rate
         - all inputs are compressed-key p2pkh, and will be signed ecdsa or schnorr
         - all inputs currently unsigned (empty scriptSig)
         """
-        billable_size_estimate = tx.billable_size()
-        # Add some padding for signatures / public keys
         # 107 = length of PUSH(longest_sig = 72 bytes), PUSH(pubkey = 33 bytes)
-        billable_size_estimate += len(tx.vin) * 107
-
-        # relay_fee is denominated in the node's RPC currency, not wire atoms.
-        relay_fee_atoms = self.rpc_currency().to_atoms(self.relay_fee())
-        return relay_fee_atoms * billable_size_estimate // 1000
+        size_estimate = tx.billable_size() + len(tx.vin) * 107
+        return relay_fee(self, legacy_cost(size_estimate, len(tx.vin)))
 
     def calculate_fee_from_txid(self, txid):
         ctx = FromHex(CTransaction(), self.getrawtransaction(txid))

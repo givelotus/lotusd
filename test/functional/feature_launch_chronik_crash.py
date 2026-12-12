@@ -18,7 +18,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.v7tx import MiniWalletV7
 
-ARGS = ["-regtestlaunchissuance", "-coinbaseversion=7", "-gbtwithoutpeers=1", "-chronik"]
+ARGS = ["-testdisablehighbandwidthshorttx=0", "-coinbaseversion=7", "-gbtwithoutpeers=1", "-chronik"]
 
 
 class LaunchChronikCrashTest(BitcoinTestFramework):

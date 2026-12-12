@@ -28,7 +28,7 @@ from test_framework.util import assert_equal
 
 PIVOT = 330
 TIP = 345
-LAUNCH = ["-regtestlaunchissuance", "-acceptnonstdtxn=1"]
+LAUNCH = ["-testdisablehighbandwidthshorttx=0", "-acceptnonstdtxn=1"]
 
 
 class LaunchFastSyncedPeerTest(BitcoinTestFramework):

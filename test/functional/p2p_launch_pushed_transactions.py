@@ -13,7 +13,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.v7tx import MiniWalletV7
 
-LAUNCH = ["-regtestlaunchissuance", "-coinbaseversion=7", "-gbtwithoutpeers=1"]
+LAUNCH = ["-testdisablehighbandwidthshorttx=0", "-coinbaseversion=7", "-gbtwithoutpeers=1"]
 PUSH = LAUNCH + ["-highbandwidthtx=1", "-txrelaypushhb=1"]
 BURST = 40
 

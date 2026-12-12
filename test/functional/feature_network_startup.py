@@ -47,13 +47,6 @@ class NetworkStartupTest(BitcoinTestFramework):
             match=ErrorMatch.PARTIAL_REGEX,
         )
 
-        self.log.info("The launch rule switch is for regtest only")
-        node.assert_start_raises_init_error(
-            ["-regtest=0", "-testnet", "-regtestlaunchissuance"],
-            "Error: -regtestlaunchissuance applies to regtest only.",
-            match=ErrorMatch.PARTIAL_REGEX,
-        )
-
         self.log.info("The coinbase version setting is for regtest only")
         node.assert_start_raises_init_error(
             ["-regtest=0", "-testnet", "-coinbaseversion=7"],

@@ -40,7 +40,7 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.extra_args = [
             [
-                "-regtestlaunchissuance",
+                "-testdisablehighbandwidthshorttx=0",
                 "-acceptnonstdtxn=1",
                 "-coinbaseversion=7",
                 "-chronik",
