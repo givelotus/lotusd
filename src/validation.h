@@ -283,6 +283,13 @@ std::optional<Amount> V2IndexedFeeToPay(uint64_t linear_cost,
                                         size_t token_outputs,
                                         size_t coins_removed,
                                         const CBlockIndex *tip);
+/**
+ * The same for a transaction as it will be sent: its cost, its token outputs
+ * and the coins it removes are read from it as V2IndexedRelayFee reads them.
+ * Throws std::runtime_error when the transaction or the tip cannot be priced.
+ */
+std::optional<Amount> V2IndexedFeeToPay(const CTransaction &tx,
+                                        const CBlockIndex *tip);
 class CBlockUndo;
 struct V2IssuanceResult {
     //! False on a profile that keeps the inherited subsidy schedule.
