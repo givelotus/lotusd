@@ -2666,10 +2666,14 @@ static RPCHelpMan getpoolworker() {
     return RPCHelpMan{
         "getpoolworker",
         "Returns per-worker statistics and newsletter credits from the "
-        "built-in Lotus V2 PPLNS mining pool.\n",
+        "built-in PPLNS mining pool.\n"
+        "Once the pool has built a job, in_payout_window says whether a "
+        "block found now would pay the worker's address and "
+        "expected_payment_sats how much, on the terms of the last job. "
+        "See doc/mining-pool.md.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "The worker identifier (Lotus address, script hex, or sub:<user>)"},
+             "The worker identifier (native address, symbolic label, or sub:<user>)"},
         },
         RPCResult{RPCResult::Type::ANY, "", "Worker statistics JSON object"},
         RPCExamples{HelpExampleCli("getpoolworker", "\"sub:alice\"") +

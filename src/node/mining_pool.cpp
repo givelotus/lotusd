@@ -978,7 +978,12 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         if (!m_last_job_terms || !m_fallback_payout) {
             return;
         }
-        const std::vector<PoolShare> window = PayoutWindowLocked();
+        std::vector<PoolShare> window = PayoutWindowLocked();
+        if (window.empty()) {
+            // As in a job: before the first share the worker asking is
+            // the window.
+            window.push_back({payee, POOL_SHARE_WEIGHT_UNIT});
+        }
         bool in_window = false;
         Amount expected = Amount::zero();
         for (const PoolPayment &payment : ComputePoolPayments(
