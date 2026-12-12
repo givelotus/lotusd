@@ -32,7 +32,7 @@ def save(path,value):
 
 def start(args,data,tls=False):
     data.mkdir(parents=True,exist_ok=True)
-    cmd=[str(args.daemon),f'-datadir={data}','-regtest','-server','-rpcuser=n2n','-rpcpassword=n2n2',f'-rpcport={args.rpcport}',f'-port={args.port}','-bind=127.0.0.1','-connect=0','-dnsseed=0','-discover=0','-maxconnections=600','-whitelist=noban,download@127.0.0.1','-excessiveblocksize=128000000','-blockmaxsize=128000000','-persistmempool=0','-printtoconsole=0']
+    cmd=[str(args.daemon),f'-datadir={data}','-regtest','-server','-rpcuser=n2n','-rpcpassword=n2n2',f'-rpcport={args.rpcport}',f'-port={args.port}','-bind=127.0.0.1','-connect=0','-dnsseed=0','-discover=0','-maxconnections=600','-whitelist=noban,download@127.0.0.1','-regtestblocksizefloor=128000000','-blockmaxsize=128000000','-persistmempool=0','-printtoconsole=0']
     if args.independent_threshold is not None: cmd += [f'-p2pcompressoncethreshold={args.independent_threshold}']
     if args.debug_net: cmd += ['-debug=net']
     if tls: cmd += [f'-tlscert={args.output}/cert.pem',f'-tlskey={args.output}/key.pem']

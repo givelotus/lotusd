@@ -15,7 +15,6 @@
 #include <lotus_v2/node_profile.h>
 #include <consensus/validation.h>
 #include <lotus_v2/commitment.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <node/blockfitter.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
@@ -113,6 +112,7 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->difficulty = prev->difficulty;
     next->time = prev->time;
     next->mediantime = prev->mediantime;
+    next->next_block_size_limit = prev->next_block_size_limit;
     next->verification_progress = prev->verification_progress;
     next->initial_block_download = prev->initial_block_download;
     next->chainwork = prev->chainwork;
@@ -243,16 +243,6 @@ void PopulateMempoolScalarsLocked(ChainAndMempoolSnapshot &snap,
     snap.last_mempool_entry_id =
         id_idx.empty() ? 0 : (*std::prev(id_idx.end()))->GetEntryId();
 
-    const int64_t now_ms =
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
-    if (mempool.fee_policy_worker) {
-        mempool.fee_policy_worker->RecordBacklog(snap.mempool_bytes, now_ms);
-    } else {
-        // Standalone/test pools without a node-owned worker retain synchronous
-        // policy semantics.
-        lotus::v2::GetGlobalFeeHysteresisController().RecordMempoolBacklog(
-            snap.mempool_bytes, now_ms);
-    }
 }
 
 // Entries copied from the previous snapshot keep their old unbroadcast flag;
@@ -464,6 +454,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         });
     }
     BlockFitter blockFitter(GetConfig());
+    blockFitter.setBlockSizeLimit(snap.next_block_size_limit.limit);
+    tmpl.block_size_limit = snap.next_block_size_limit.limit;
     tmpl.max_generated_block_size = blockFitter.getMaxGeneratedBlockSize();
 
     if (!id_idx.empty()) {
@@ -873,6 +865,7 @@ void InitLazyMiningTemplateStub(ChainAndMempoolSnapshot &snap,
     tmpl.nBits = snap.next_nBits;
     tmpl.parent_mtp = snap.mediantime;
     tmpl.min_time = snap.mediantime + 1;
+    tmpl.block_size_limit = snap.next_block_size_limit.limit;
     tmpl.total_fees = Amount::zero();
     tmpl.block_reward = snap.next_subsidy;
     tmpl.non_cb_serialized_size = 0;
@@ -1138,6 +1131,7 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->difficulty = ComputeDifficultyFromBits(tip->nBits);
     next->time = tip->GetBlockTime();
     next->mediantime = tip->GetMedianTimePast();
+    next->next_block_size_limit = chainman.m_blockman.NextBlockSizeLimit(tip);
     next->verification_progress =
         GuessVerificationProgress(chainparams.TxData(), tip);
     next->initial_block_download = chainman.IsInitialBlockDownload();

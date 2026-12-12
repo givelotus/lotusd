@@ -30,14 +30,15 @@ static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = 2 * 1024 * 1024;
  * Message header.
  * (4) message start.
  * (12) message type.
- * (4) size.
+ * (8) size of the payload, little-endian. It is 64-bit so that the header
+ *     can frame any block the block size rule allows, which has no ceiling.
  * (4) checksum.
  */
 class CMessageHeader {
 public:
     static constexpr size_t MESSAGE_START_SIZE = 4;
     static constexpr size_t MESSAGE_TYPE_SIZE = 12;
-    static constexpr size_t MESSAGE_SIZE_SIZE = 4;
+    static constexpr size_t MESSAGE_SIZE_SIZE = 8;
     static constexpr size_t CHECKSUM_SIZE = 4;
     static constexpr size_t MESSAGE_SIZE_OFFSET =
         MESSAGE_START_SIZE + MESSAGE_TYPE_SIZE;
@@ -57,13 +58,10 @@ public:
      * in a run-time assertion error.
      */
     CMessageHeader(const MessageMagic &pchMessageStartIn, const char *msg_type,
-                   unsigned int nMessageSizeIn);
+                   uint64_t nMessageSizeIn);
 
     std::string GetMessageType() const;
     bool IsMessageTypeValid() const;
-    bool IsOversized(const Config &config) const;
-    static uint64_t GetMaxPayloadSize(const Config &config,
-                                      const std::string &msg_type);
 
     SERIALIZE_METHODS(CMessageHeader, obj) {
         READWRITE(obj.pchMessageStart, obj.m_msg_type, obj.nMessageSize,
@@ -72,7 +70,7 @@ public:
 
     MessageMagic pchMessageStart;
     std::array<char, MESSAGE_TYPE_SIZE> m_msg_type;
-    uint32_t nMessageSize;
+    uint64_t nMessageSize;
     uint8_t pchChecksum[CHECKSUM_SIZE];
 };
 
@@ -410,12 +408,6 @@ extern const char *GETBLOCKUNDO;
  */
 extern const char *BLOCKUNDO;
 
-/**
- * Indicate if the message is used to transmit the content of a block.
- * These messages can be significantly larger than usual messages and therefore
- * may need to be processed differently.
- */
-bool IsBlockLike(const std::string &strCommand);
 }; // namespace NetMsgType
 
 /** Get a vector of all valid message types (see above) */
@@ -697,6 +689,10 @@ enum GetDataMsg : uint32_t {
     MSG_MINED_HEADER = 5,
     MSG_SEALED_HEADER = MSG_MINED_HEADER,
     MSG_SEALED_BLOCK = MSG_MINED_HEADER,
+    //! A block's undo (blockundo), named by the block's hash. Only in
+    //! notfound, answering a getblockundo the node cannot answer in one
+    //! message.
+    MSG_BLOCK_UNDO = 6,
     MSG_AVA_PROOF = 0x1f000001,
     MSG_AVA_STAKE_CONTENDER = 0x1f000002,
     MSG_AVA_TREASURY_CONTENDER = MSG_TYPE_AVALANCHE_INBOUND | 0x5,
@@ -766,6 +762,7 @@ public:
         auto k = GetKind();
         return k == MSG_MINED_HEADER;
     }
+    bool IsMsgBlockUndo() const { return GetKind() == MSG_BLOCK_UNDO; }
     bool IsMsgSealedHeader() const {
         return IsMsgMinedHeader();
     }

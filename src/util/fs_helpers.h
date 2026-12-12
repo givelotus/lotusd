@@ -27,7 +27,7 @@ void DirectoryCommit(const fs::path &dirname);
 
 bool TruncateFile(FILE *file, uint64_t length);
 int RaiseFileDescriptorLimit(int nMinFD);
-void AllocateFileRange(FILE *file, uint64_t offset, unsigned int length);
+void AllocateFileRange(FILE *file, uint64_t offset, uint64_t length);
 
 /**
  * 64-bit-clean file positioning.

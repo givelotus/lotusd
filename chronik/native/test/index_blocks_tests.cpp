@@ -129,4 +129,15 @@ BOOST_AUTO_TEST_CASE(test_blocks) {
     }
 }
 
+// A block's position in a V2 block file can pass 4 GiB.
+BOOST_AUTO_TEST_CASE(block_position_above_u32_roundtrip) {
+    SerBlock block{};
+    block.hash = HashOf(9).b;
+    block.file_num = 2;
+    block.data_pos = (uint64_t{1} << 34) + 3;
+    const SerBlock read = DeserializeSerBlock(SerializeSerBlock(block));
+    BOOST_CHECK_EQUAL(read.data_pos, (uint64_t{1} << 34) + 3);
+    BOOST_CHECK(read == block);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

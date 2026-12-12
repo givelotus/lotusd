@@ -16,7 +16,6 @@
 #include <consensus/amount.h>
 #include <feerate.h>
 #include <key.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/vm.h>
 #include <policy/fees.h>
 #include <primitives/v2_outputs.h>
@@ -117,10 +116,8 @@ BOOST_AUTO_TEST_CASE(VmEnumerateConstantBoundAndExecutedCost) {
 
 BOOST_FIXTURE_TEST_CASE(GetFeeRateInfoAndTestRawTxBatchRpc, NativeSnapshotChainSetup) {
     GlobalConfig config;
-    auto &fee_ctrl = lotus::v2::GetGlobalFeeHysteresisController();
-    fee_ctrl.Reset(TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
 
-    // 1. getfeerateinfo reports the adaptive block size state and no fee tier.
+    // 1. getfeerateinfo reports no fee tier.
     {
         JSONRPCRequest req;
         req.context = &m_node;
@@ -129,14 +126,6 @@ BOOST_FIXTURE_TEST_CASE(GetFeeRateInfoAndTestRawTxBatchRpc, NativeSnapshotChainS
         UniValue res = tableRPC.execute(config, req);
         BOOST_CHECK(res.find_value("rpc_admission_feerate_per_kcu").isNull());
         BOOST_CHECK(res.find_value("recommended_sdk_feerate_per_kcu").isNull());
-        BOOST_CHECK_EQUAL(res.find_value("ema_block_size_bytes").getInt<uint64_t>(),
-                          lotus::v2::DEFAULT_MIN_ADAPTIVE_TARGET_BYTES);
-        BOOST_CHECK_EQUAL(res.find_value("adaptive_target_block_size").getInt<uint64_t>(),
-                          lotus::v2::DEFAULT_MIN_ADAPTIVE_TARGET_BYTES);
-        BOOST_CHECK_EQUAL(res.find_value("adaptive_max_block_size").getInt<uint64_t>(),
-                          32'000'000ULL);
-        BOOST_CHECK_EQUAL(res.find_value("adaptive_max_generated_block_size").getInt<uint64_t>(),
-                          16'000'000ULL);
     }
 
     // 2. testrawtxbatch accepts a legacy transaction spending a legacy coin
@@ -263,73 +252,9 @@ BOOST_FIXTURE_TEST_CASE(GetFeeRateInfoAndTestRawTxBatchRpc, NativeSnapshotChainS
         BOOST_CHECK(tx_res.find_value("required_fee_sats").isNull());
         BOOST_CHECK(tx_res.find_value("recommended_sdk_fee_sats").isNull());
     }
-    fee_ctrl.Reset(
-        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
 }
 
-BOOST_AUTO_TEST_CASE(AdaptiveBlockSize) {
-    lotus::v2::FeeHysteresisController ctrl{};
-
-    // At idle baseline with 0 backlog, generated block size is 16 MB and max block size is 32 MB
-    BOOST_CHECK_EQUAL(ctrl.GetEmaBlockSizeBytes(),
-                      lotus::v2::DEFAULT_MIN_ADAPTIVE_TARGET_BYTES);
-    BOOST_CHECK_EQUAL(ctrl.GetAdaptiveMaxGeneratedBlockSize(), 16'000'000ULL);
-    BOOST_CHECK_EQUAL(ctrl.GetAdaptiveMaxBlockSize(), 32'000'000ULL);
-
-    // Recording a 40 MB mempool backlog expands adaptive max generated block size
-    // while accepted block capacity remains independent of local demand.
-    ctrl.RecordMempoolBacklog(40'000'000ULL, 1000);
-    BOOST_CHECK_GE(ctrl.GetAdaptiveMaxGeneratedBlockSize(), 41'000'000ULL);
-    BOOST_CHECK_EQUAL(ctrl.GetAdaptiveMaxBlockSize(), 32'000'000ULL);
-
-    // Recording connected 64 MB blocks raises the EMA block size and adaptive target.
-    for (int i = 0; i < 32; ++i) {
-        ctrl.RecordConnectedBlock(64'000'000ULL, 2000 + i * 100);
-    }
-    BOOST_CHECK_GT(ctrl.GetEmaBlockSizeBytes(), 32'000'000ULL);
-    const auto info = ctrl.GetFeeRateInfo(6000);
-    BOOST_CHECK_EQUAL(info.ema_block_size_bytes, ctrl.GetEmaBlockSizeBytes());
-    BOOST_CHECK_GT(info.adaptive_target_block_size,
-                   lotus::v2::DEFAULT_MIN_ADAPTIVE_TARGET_BYTES);
-    BOOST_CHECK_LE(info.adaptive_max_block_size,
-                   lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-}
-
-BOOST_AUTO_TEST_CASE(adaptive_history_reorg_cache_eviction_and_unavailable_ancestry) {
-    std::vector<CBlockIndex> chain(4098);
-    std::vector<BlockHash> hashes(chain.size());
-    for (size_t i = 0; i < chain.size(); ++i) {
-        uint256 value;
-        WriteLE64(value.begin(), i + 1);
-        hashes[i] = BlockHash(value);
-        chain[i].phashBlock = &hashes[i];
-        chain[i].pprev = i ? &chain[i - 1] : nullptr;
-        chain[i].nHeight = i;
-        chain[i].nSize = 17'000'000;
-    }
-    lotus::v2::FeeHysteresisController a, b;
-    a.SyncActiveTip(&chain.back(), 1000);
-    b.SyncActiveTip(&chain[1], 1000);
-    // Ancestor 1 has been evicted: rollback must reconstruct, not retain the tip EMA.
-    a.SyncActiveTip(&chain[1], 2000);
-    BOOST_CHECK_EQUAL(a.GetEmaBlockSizeBytes(), b.GetEmaBlockSizeBytes());
-    BOOST_CHECK(a.HasCompleteAdaptiveHistory());
-    chain[2].nSize = 0;
-    a.Reset(3000);
-    a.SyncActiveTip(&chain.back(), 3000);
-    BOOST_CHECK(!a.HasCompleteAdaptiveHistory());
-    BOOST_CHECK(!a.GetFeeRateInfo(3000).adaptive_history_available);
-    BOOST_CHECK_EQUAL(a.GetAdaptiveMaxBlockSize(), 32'000'000);
-    BOOST_CHECK_EQUAL(a.GetEmaBlockSizeBytes(), 16'000'000);
-    // Restoring complete ancestry and rebuilding (as at restart) recovers history.
-    chain[2].nSize = 17'000'000;
-    a.Reset(4000);
-    a.SyncActiveTip(&chain.back(), 4000);
-    BOOST_CHECK(a.HasCompleteAdaptiveHistory());
-    BOOST_CHECK_GT(a.GetAdaptiveMaxBlockSize(), 32'000'000);
-}
-
-BOOST_AUTO_TEST_CASE(adaptive_ancestry_size_survives_pruned_index_roundtrip) {
+BOOST_AUTO_TEST_CASE(block_size_survives_pruned_index_roundtrip) {
     LOCK(cs_main);
     CBlockIndex index;
     index.nHeight = 123;
@@ -375,55 +300,6 @@ BOOST_AUTO_TEST_CASE(adaptive_ancestry_size_survives_pruned_index_roundtrip) {
     future_tag << VARINT_MODE(version, VarIntMode::NONNEGATIVE_SIGNED);
     std::copy(future_tag.begin(), future_tag.end(), future.begin());
     BOOST_CHECK_THROW(future >> legacy_loaded, std::ios_base::failure);
-}
-
-BOOST_AUTO_TEST_CASE(adaptive_block_message_bound_tracks_current_capacity) {
-    GlobalConfig config;
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    controller.Reset(0);
-    const auto size = controller.GetAdaptiveMaxBlockSize() + 256 * 1024 + 1;
-    CMessageHeader header(config.GetChainParams().NetMagic(), NetMsgType::BLOCK, size);
-    BOOST_CHECK(header.IsOversized(config));
-    for (int i = 0; i < 32; ++i) controller.RecordConnectedBlock(64'000'000, i);
-    BOOST_CHECK(!header.IsOversized(config));
-    controller.Reset(0);
-}
-
-BOOST_AUTO_TEST_CASE(adaptive_policy_native_capacity_hook) {
-    GlobalConfig config;
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    controller.Reset(0);
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-    controller.RecordConnectedBlock(64'000'000, 1000);
-    BOOST_CHECK_GT(controller.GetAdaptiveMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-    // This is a V2-only consensus/config hook. The shared eCash owner tests
-    // the opposite invariant: local adaptive policy never expands ABC validity.
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), controller.GetAdaptiveMaxBlockSize());
-    BOOST_CHECK_EQUAL(lotus::v2::GetBlockPayloadLimit(config),
-                      config.GetMaxBlockSize() + 256 * 1024);
-    controller.Reset(0);
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-}
-
-BOOST_AUTO_TEST_CASE(native_adaptive_validity_limit_respects_explicit_block_bound) {
-    GlobalConfig config;
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    controller.Reset(0);
-    // G capacity follows connected block history, not a synthetic backlog.
-    controller.RecordConnectedBlock(64'000'000, 1000);
-    BOOST_CHECK_GT(controller.GetAdaptiveMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
-    BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), controller.GetAdaptiveMaxBlockSize());
-    // Native consensus follows the adaptive configuration, while an explicit
-    // validation bound still rejects a header claiming a larger block.
-    CBlock block;
-    block.nHeaderVersion = lotus::v2::kHeaderVersion;
-    block.nBits = 0x207fffff;
-    block.nSize = DEFAULT_MAX_BLOCK_SIZE + 1;
-    BlockValidationState state;
-    const BlockValidationOptions options(DEFAULT_MAX_BLOCK_SIZE, false, false);
-    BOOST_CHECK(!CheckBlock(block, state, config.GetChainParams().GetConsensus(), options));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-blk-size");
-    controller.Reset(0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

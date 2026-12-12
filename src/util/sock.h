@@ -24,6 +24,8 @@ static constexpr auto MAX_WAIT_FOR_IO = 1s;
  * RAII helper class that manages a socket and closes it automatically when it
  * goes out of scope.
  */
+class P2PReceiveBudget;
+
 class Sock {
 public:
     Sock() = delete;
@@ -155,6 +157,15 @@ public:
      * @return true if selectable
      */
     [[nodiscard]] virtual bool IsSelectable() const;
+
+    /**
+     * The receive budget of a transport that decodes messages before the
+     * node's deserializer sees them (WebSocket, QUIC), which the peer's
+     * SolicitedReplies then sets; null for a plain socket.
+     */
+    virtual std::shared_ptr<P2PReceiveBudget> ReceiveBudget() const {
+        return nullptr;
+    }
 
     using Event = uint8_t;
 

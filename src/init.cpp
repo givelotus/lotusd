@@ -43,7 +43,6 @@
 #include <kernel/caches.h>
 #include <logging.h>
 #include <logging/values.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <mapport.h>
 #include <mempool_args.h>
 #include <net.h>
@@ -451,9 +450,6 @@ void Shutdown(NodeContext &node) {
     }
     node.kernel.reset();
     node.mempool.reset();
-    // Producers have stopped and pool teardown completed; drain the
-    // final local policy samples before joining its node-owned worker.
-    node.fee_policy.reset();
     node.chainman.reset();
     node.validation_signals.reset();
     node.scheduler.reset();
@@ -600,6 +596,18 @@ void SetupServerArgs(NodeContext &node) {
                    "development profile. The chain has its own genesis block.",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-regtestblocksizefloor=<n>",
+                   "Regtest only: the floor of the block size limit, in "
+                   "bytes, in place of 32000000. Every node of a test network "
+                   "must be given the same value.",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-regtestblocksizewindow=<n>",
+                   "Regtest only: how many previous blocks the block size "
+                   "limit takes its median over, in place of 5040. Every node "
+                   "of a test network must be given the same value.",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastprune",
                    "Use smaller block files and lower minimum prune height for "
                    "testing purposes",
@@ -699,11 +707,6 @@ void SetupServerArgs(NodeContext &node) {
         "Disable unsolicited shorttx frames in regtest tests (default: 0)",
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::DEBUG_TEST);
-    argsman.AddArg(
-        "-adaptiveblocksize",
-        "Scale max generated and excessive block size elastically with "
-        "EMA block size and mempool backlog up to 1 GB (default: 1)",
-        ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-snapsync",
         "Enable Tachyon SnapSync 256-shard UTXO fast sync and reverse block "
@@ -1674,12 +1677,6 @@ void SetupServerArgs(NodeContext &node) {
             "testnet/regtest only; ", defaultChainParams->RequireStandard()),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::NODE_RELAY);
-    argsman.AddArg("-excessiveblocksize=<n>",
-                   strprintf("Do not accept blocks larger than this limit, in "
-                             "bytes (default: %d)",
-                             DEFAULT_MAX_BLOCK_SIZE),
-                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
-                   OptionsCategory::NODE_RELAY);
     const auto ticker = Currency::getTicker();
     argsman.AddArg(
         "-dustrelayfee=<amt>",
@@ -1742,8 +1739,10 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
 
     argsman.AddArg("-blockmaxsize=<n>",
-                   strprintf("Set maximum block size in bytes (default: %d)",
-                             DEFAULT_MAX_GENERATED_BLOCK_SIZE),
+                   "The largest block this node builds, in bytes "
+                   "(default: the block size limit, which is the most the "
+                   "network accepts for the next block; see "
+                   "getmininginfo). A larger value builds to the limit.",
                    ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg(
         "-blockmintxfee=<amt>",
@@ -2707,6 +2706,20 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         return InitError(
             Untranslated("-regtestlaunchissuance applies to regtest only."));
     }
+    for (const char *arg :
+         {"-regtestblocksizefloor", "-regtestblocksizewindow"}) {
+        if (!args.IsArgSet(arg)) {
+            continue;
+        }
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(Untranslated(
+                strprintf("%s applies to regtest only.", arg)));
+        }
+        if (args.GetIntArg(arg, 0) < 1) {
+            return InitError(
+                Untranslated(strprintf("%s must be at least 1.", arg)));
+        }
+    }
 
     if (!warnings.empty()) {
         InitWarning(warnings);
@@ -2875,25 +2888,8 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     init::SetLoggingCategories(args);
     init::SetLoggingLevel(args);
 
-    // Configure excessive block size.
-    const int64_t nProposedExcessiveBlockSize =
-        args.GetIntArg("-excessiveblocksize", DEFAULT_MAX_BLOCK_SIZE);
-    if (nProposedExcessiveBlockSize <= 0 ||
-        !config.SetMaxBlockSize(nProposedExcessiveBlockSize)) {
-        return InitError(
-            _("Excessive block size must be > 1,000,000 bytes (1MB)"));
-    }
-
-    // Check blockmaxsize does not exceed maximum accepted block size.
-    const int64_t nProposedMaxGeneratedBlockSize =
-        args.GetIntArg("-blockmaxsize", DEFAULT_MAX_GENERATED_BLOCK_SIZE);
-    if (nProposedMaxGeneratedBlockSize <= 0) {
+    if (args.GetIntArg("-blockmaxsize", 1) <= 0) {
         return InitError(_("Max generated block size must be greater than 0"));
-    }
-    if (uint64_t(nProposedMaxGeneratedBlockSize) > config.GetMaxBlockSize()) {
-        return InitError(_("Max generated block size (blockmaxsize) cannot "
-                           "exceed the excessive block size "
-                           "(excessiveblocksize)"));
     }
 
     nConnectTimeout = args.GetIntArg("-timeout", DEFAULT_CONNECT_TIMEOUT);
@@ -3587,15 +3583,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     const bool do_reindex_chainstate{
         args.GetBoolArg("-reindex-chainstate", false)};
 
-    node.fee_policy = std::make_unique<lotus::v2::FeePolicyWorker>(
-        lotus::v2::GetGlobalFeeHysteresisController());
-    node.fee_policy->Start();
-
     for (bool fLoaded = false; !fLoaded && !ShutdownRequested();) {
         node.mempool = std::make_unique<CTxMemPool>(config, mempool_opts);
-        node.mempool->fee_policy_worker = node.fee_policy.get();
-        node.fee_policy->RecordBacklog(
-            0, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
 
         node.chainman = std::make_unique<ChainstateManager>(
             node.kernel->interrupt, chainman_opts, blockman_opts);
@@ -3834,6 +3823,12 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         if (!chronik::Start(args, config, node, fReindexChronik)) {
             return false;
         }
+        // The indexer keeps block finality in memory and learns it from
+        // this signal; tell it what was final when the node stopped.
+        if (const CBlockIndex *finalized =
+                node.chainman->GetAvalancheFinalizedTip()) {
+            node.validation_signals->BlockFinalized(finalized);
+        }
     }
 #endif
 
@@ -3982,7 +3977,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             .Field(BCLog::LogField::Count, chainman.BlockIndex().size());
         chain_active_height = chainman.ActiveChain().Height();
         if (const CBlockIndex *tip{chainman.ActiveChain().Tip()}) {
-            node::SetTipMetrics(tip->nHeight, tip->GetBlockTime());
+            const auto size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(tip)};
+            node::SetTipMetrics(tip->nHeight, tip->GetBlockTime(),
+                                size_limit.limit, size_limit.median);
         }
         if (auto *metrics{node::GetNodeMetrics()}) {
             metrics->initial_block_download.Set(

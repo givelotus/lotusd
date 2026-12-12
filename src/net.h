@@ -18,6 +18,7 @@
 #include <kernel/cs_main.h>
 #include <logging.h>
 #include <net_permissions.h>
+#include <net_receive_budget.h>
 #include <net_websocket.h>
 #include <net_webtransport.h>
 #include <netaddress.h>
@@ -45,7 +46,9 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <list>
+#include <set>
 #include <map>
 #include <memory>
 #include <optional>
@@ -365,9 +368,9 @@ public:
     //! time of message receipt
     NodeClock::time_point m_time{NodeClock::epoch};
     //! size of the payload
-    uint32_t m_message_size{0};
+    uint64_t m_message_size{0};
     //! used wire size of the message (including header/checksum)
-    uint32_t m_raw_message_size{0};
+    uint64_t m_raw_message_size{0};
     std::string m_type;
 
     CNetMessage(DataStream &&recv_in) : m_recv(std::move(recv_in)) {}
@@ -380,6 +383,321 @@ public:
     CNetMessage &operator=(CNetMessage &&) = default;
     CNetMessage &operator=(const CNetMessage &) = delete;
 };
+
+/**
+ * Largest payload a solicited reply may have: what the 64-bit message
+ * length can frame with its envelope. Large-block transfer design §6.3 and
+ * §8: only a reply to a request may exceed MAX_PROTOCOL_MESSAGE_LENGTH.
+ *
+ * Every transport frames a message with a 64-bit length (the message
+ * header, the p2p-v2 length prefix, WebSocket frames, the WebTransport
+ * frame), so this is no limit in practice: a reply about a block is bounded
+ * by the size its header declares, which the block size rule bounds.
+ */
+static constexpr uint64_t MAX_SOLICITED_PAYLOAD_LENGTH{
+    std::numeric_limits<uint64_t>::max() - CMessageHeader::HEADER_SIZE};
+
+/**
+ * Whether a block whose header commits to this size can be sent at all: a
+ * block message is framed by the 64-bit message length, so only a size
+ * within a header's length of 2^64 cannot. No peer can send such a block
+ * (an honest peer answers a request for it with notfound), so this node
+ * never asks for it, deciding from the header alone (large-block transfer
+ * design §8).
+ */
+constexpr bool CanFrameBlock(uint64_t committed_size) {
+    return committed_size <= MAX_SOLICITED_PAYLOAD_LENGTH;
+}
+
+//! Blocks block download asks one peer for at once.
+static constexpr int MAX_BLOCKS_IN_TRANSIT_PER_PEER = 16;
+/**
+ * Block requests to one peer outside block download, per kind: the
+ * fast-sync swarm's pivot or reverse-peel block (one at a time across the
+ * swarm), and the sealed-header fallback for the next tip (a newer tip's
+ * fallback supersedes it).
+ */
+static constexpr size_t V2_BLOCK_REQUESTS_PER_PEER{1};
+/**
+ * Shard requests the fast-sync swarm keeps in flight to one peer: one
+ * depth-8 root's shards (kFastSyncShardCount), so a single peer can serve
+ * the whole first round.
+ */
+static constexpr size_t MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER{256};
+
+/**
+ * The smallest input a V2 block can hold, so the most inputs, and the most
+ * spent coins, a block of a given size has: a legacy input (V2 accepts
+ * transaction versions 1 and 2) with an empty scriptSig, which is its
+ * outpoint, a one-byte script length and its sequence. A V2 spend input is
+ * larger (it carries a path index and at least one witness).
+ */
+static constexpr uint64_t MIN_SPENDING_INPUT_BYTES{32 + 4 + 1 + 4};
+
+/**
+ * What a reply about a block (block, cmpctblock, blocktxn) may carry beyond
+ * the block itself. A block message is the block; a compact block or
+ * blocktxn carries at most its transactions, each at most its bytes in the
+ * block, plus a header, nonce, counts, six-byte short ids and prefilled
+ * indexes. That framing grows with the transaction count, so no constant
+ * bounds it exactly; the unsolicited bound covers it for any block whose
+ * transactions average more than a few bytes, and is what any peer may send
+ * unasked anyway.
+ */
+static constexpr uint64_t BLOCK_REPLY_ENVELOPE{MAX_PROTOCOL_MESSAGE_LENGTH};
+
+//! Largest reply to a request for a block whose header commits to this size.
+uint64_t MaxBlockReplyBytes(uint64_t block_size);
+//! Largest utxoshard reply: its structure, kMaxUtxoShardLeaves coins of
+//! MAX_COIN_BYTES (a shard may hold coins with legacy outputs).
+uint64_t MaxUtxoShardReplyBytes();
+/**
+ * Largest blockundo reply that spends this many coins: its structure and
+ * the spent coins, every coin up to MAX_COIN_BYTES (a V2 block may spend
+ * legacy coins).
+ */
+uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins);
+/**
+ * Largest blockundo reply for a block whose header commits to this size,
+ * when its body is not at hand: a spent coin per input, each input at least
+ * MIN_SPENDING_INPUT_BYTES. Only the frame caps it.
+ */
+uint64_t MaxBlockUndoReplyBytes(uint64_t block_size);
+/**
+ * Whether the undo of a block whose inputs spend this many earlier coins can
+ * be sent at all: even its smallest encoding must fit the 64-bit message
+ * length. Like CanFrameBlock, the requester decides from the block alone and
+ * does not ask for it, and the server answers notfound (MSG_BLOCK_UNDO) for an
+ * undo that does not fit, which the requester takes as an ordinary miss;
+ * neither is the peer's fault.
+ * TODO: split such an undo into pieces, as planned for blocks.
+ */
+bool CanFrameBlockUndo(uint64_t prior_spent_coins);
+
+//! The kinds of reply a request to a peer can grant.
+enum class SolicitedReplyKind : uint8_t {
+    //! block, answering getdata(MSG_BLOCK)
+    BLOCK,
+    //! cmpctblock, or block, answering getdata(MSG_CMPCT_BLOCK)
+    CMPCT_BLOCK,
+    //! blocktxn, answering getblocktxn
+    BLOCK_TXN,
+    //! utxoshard, answering getutxoshard
+    UTXO_SHARD,
+    //! blockundo, answering getblockundo
+    BLOCK_UNDO,
+};
+static constexpr size_t SOLICITED_REPLY_KINDS{5};
+
+/**
+ * Grants kept per kind: the requests of that kind this node keeps in
+ * flight to one peer. Past it the oldest of that kind goes first, as for
+ * a lost request.
+ */
+constexpr size_t MaxSolicitedGrants(SolicitedReplyKind kind) {
+    switch (kind) {
+        case SolicitedReplyKind::BLOCK:
+        case SolicitedReplyKind::CMPCT_BLOCK:
+            return MAX_BLOCKS_IN_TRANSIT_PER_PEER +
+                   V2_BLOCK_REQUESTS_PER_PEER;
+        case SolicitedReplyKind::BLOCK_TXN:
+            // One per compact block in flight.
+            return MaxSolicitedGrants(SolicitedReplyKind::CMPCT_BLOCK);
+        case SolicitedReplyKind::UTXO_SHARD:
+            return MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER;
+        case SolicitedReplyKind::BLOCK_UNDO:
+            // The swarm has one undo in flight.
+            return 1;
+    }
+    return 0;
+}
+
+/**
+ * The replies this node has asked one peer for. Every message from a peer is
+ * bounded by MAX_PROTOCOL_MESSAGE_LENGTH unless it answers one of these, so
+ * no message's limit follows a block size or a node setting (large-block
+ * transfer design §6.3 and §8).
+ *
+ * Each request this node sends grants one reply (OnSend), bounded by what
+ * that reply can need:
+ * - getdata for a block or compact block, and getblocktxn: by the size the
+ *   block's header commits to (SetBlockSize, or a block or compact block
+ *   reply naming it), and by MAX_PROTOCOL_MESSAGE_LENGTH while that size is
+ *   unknown;
+ * - getutxoshard: by the shard's structure;
+ * - getblockundo: by the coins the block spends when its body is at hand,
+ *   otherwise by the undo its committed size allows.
+ *
+ * Other requests grant nothing: a shorttx reply in particular is never
+ * above MAX_PROTOCOL_MESSAGE_LENGTH (its server sends several replies
+ * instead, SplitShortTxReply), because its ids, which the peer chooses, would otherwise size the grant.
+ *
+ * A reply consumes the grant it answers, whatever its size; notfound
+ * releases the grants it names (by hash). Block, compact block, blocktxn and
+ * blockundo grants are keyed by the block. Each kind is capped on its own,
+ * oldest first, so one kind cannot push out another's grants.
+ *
+ * A grant ends at its deadline (Expire): the time the peer may take to
+ * deliver every block in flight from it, a block download timeout each
+ * (SetDownloadTimeout). A large message holds the grant that admitted it
+ * from its header (Admit) until it is complete, so a reply admitted in time
+ * is not refused because its deadline passes while its body arrives; it
+ * outlives the deadline by at most one download timeout from its header,
+ * as a large frame still arriving at a transport (QUIC) defers expiry for
+ * at most one from its start, so a peer that trickles a message cannot keep
+ * its grants.
+ *
+ * The deserializer refuses a message above MAX_PROTOCOL_MESSAGE_LENGTH as
+ * soon as its header arrives unless a grant of its kind admits that size;
+ * when the message is complete, a large reply must answer a grant whose
+ * bound it fits. The peer's transports bound their bytes by the peer's
+ * P2PReceiveBudget: the largest grant.
+ */
+class SolicitedReplies {
+public:
+    static constexpr size_t MaxGrants(SolicitedReplyKind kind) {
+        return MaxSolicitedGrants(kind);
+    }
+    //! Committed sizes kept: one per block a block or compact block grant
+    //! can name (undo and blocktxn requests name those blocks too).
+    static constexpr size_t MAX_BLOCK_SIZES{
+        MaxSolicitedGrants(SolicitedReplyKind::BLOCK) +
+        MaxSolicitedGrants(SolicitedReplyKind::CMPCT_BLOCK)};
+
+    SolicitedReplies();
+    SolicitedReplies(const SolicitedReplies &) = delete;
+    SolicitedReplies &operator=(const SolicitedReplies &) = delete;
+
+    //! The budget this peer's transports read.
+    const std::shared_ptr<P2PReceiveBudget> &Budget() const {
+        return m_budget;
+    }
+    //! Share a transport's budget (set up before this peer's node existed).
+    void UseBudget(std::shared_ptr<P2PReceiveBudget> budget)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * The block download timeout for this peer: a grant made by OnSend lasts
+     * MAX_BLOCKS_IN_TRANSIT_PER_PEER of them, and a message in progress
+     * defers a grant's end by at most one (see the class comment).
+     */
+    void SetDownloadTimeout(std::chrono::microseconds timeout)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    //! Admit one reply of this kind and key up to max_bytes until deadline.
+    void Grant(SolicitedReplyKind kind, const uint256 &key, uint64_t max_bytes,
+               std::chrono::microseconds deadline)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! Release the grants of this kind and key.
+    void Release(SolicitedReplyKind kind, const uint256 &key)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * The size this block's header commits to: requests for it are bounded
+     * by it. With its body at hand, also the coins its inputs spend, which
+     * bound its undo more tightly.
+     */
+    void SetBlockSize(const uint256 &hash, uint64_t size,
+                      std::optional<uint64_t> spent_coins = std::nullopt)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! Drop the grants whose deadline has passed, except one a message in
+    //! progress holds.
+    void Expire(std::chrono::microseconds now) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    //! Record the replies a message this node sends to the peer asks for.
+    void OnSend(const std::string &msg_type, Span<const uint8_t> payload)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! Whether a message of this type and payload size may be read now.
+    bool Admits(const std::string &msg_type, uint64_t payload_size) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * Admits, as a message's header arrives: a large message also holds the
+     * grant that admits it until it is complete (OnReceived).
+     */
+    bool Admit(const std::string &msg_type, uint64_t payload_size)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * Check a complete message against the grants and consume the one it
+     * answers. Returns false for a message above MAX_PROTOCOL_MESSAGE_LENGTH
+     * that no grant admits.
+     */
+    bool OnReceived(const std::string &msg_type, Span<const uint8_t> payload)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    //! Outstanding grants, for tests.
+    size_t Outstanding() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! The committed size noted for this block, for tests.
+    std::optional<uint64_t> KnownBlockSize(const uint256 &hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! The spent coins noted for this block, for tests.
+    std::optional<uint64_t> KnownSpentCoins(const uint256 &hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+private:
+    struct Entry {
+        uint64_t max_bytes;
+        std::chrono::microseconds deadline;
+        //! Order of grant, for eviction
+        uint64_t seq;
+        //! A message in progress was admitted by it
+        bool held{false};
+        //! When that message's header was read
+        std::chrono::microseconds held_since{0};
+    };
+    //! What a request for a block is bounded by.
+    struct BlockFacts {
+        uint64_t size;
+        std::optional<uint64_t> spent_coins;
+    };
+    //! One kind's grants, by key (the block, or null).
+    using Grants = std::multimap<uint256, Entry>;
+
+    Grants &Of(SolicitedReplyKind kind) EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
+        return m_grants[size_t(kind)];
+    }
+    void Add(SolicitedReplyKind kind, const uint256 &key, uint64_t max_bytes,
+             std::chrono::microseconds deadline)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void Erase(Grants &grants, Grants::iterator it)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    //! The smallest live grant of these kinds (for this key, if given) a
+    //! reply of this size fits; a held one first.
+    std::optional<std::pair<SolicitedReplyKind, Grants::iterator>>
+    Find(Span<const SolicitedReplyKind> kinds, const uint256 *key,
+         uint64_t size, std::chrono::microseconds now)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    const BlockFacts *Facts(const uint256 &hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void NoteBlockSize(const uint256 &hash, uint64_t size,
+                       std::optional<uint64_t> spent_coins)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void Unhold() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void UpdateBudget() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+
+    mutable Mutex m_mutex;
+    std::array<Grants, SOLICITED_REPLY_KINDS> m_grants GUARDED_BY(m_mutex);
+    //! Every grant's max_bytes, for the budget
+    std::multiset<uint64_t> m_bounds GUARDED_BY(m_mutex);
+    uint64_t m_seq GUARDED_BY(m_mutex){0};
+    //! Until net_processing sets it, grants last until answered or released.
+    std::chrono::microseconds m_download_timeout GUARDED_BY(m_mutex){
+        std::chrono::microseconds::max()};
+    //! What bounds requests for blocks this node may request, oldest first.
+    std::map<uint256, BlockFacts> m_block_sizes GUARDED_BY(m_mutex);
+    std::deque<uint256> m_block_size_order GUARDED_BY(m_mutex);
+    std::shared_ptr<P2PReceiveBudget> m_budget;
+};
+
+//! Bytes the socket handler reads from a peer's socket at a time.
+static constexpr size_t SOCKET_RECEIVE_CHUNK{0x10000};
+
+/**
+ * Size to grow a receive buffer to before copying `incoming` more bytes of a
+ * `message_size`-byte message of which `received` have arrived: a socket
+ * read (SOCKET_RECEIVE_CHUNK) ahead, never past the message. Nothing is
+ * reserved by the length a header declares. 64-bit, as a message's length
+ * is.
+ */
+uint64_t NextReceiveBufferSize(uint64_t message_size, uint64_t received,
+                               uint64_t incoming);
 
 /**
  * The TransportDeserializer takes care of holding and deserializing the
@@ -405,6 +723,9 @@ private:
     const Config &m_config;
     // Only for logging
     const NodeId m_node_id;
+    //! Bounds each message's size (owned by the CNode). Null only where the
+    //! decoder reads this node's own output (tests): framing bounds it.
+    SolicitedReplies *const m_solicited;
     mutable CHash256 hasher;
     mutable uint256 data_hash;
 
@@ -417,7 +738,7 @@ private:
     // Received message data.
     DataStream vRecv{};
     uint32_t nHdrPos;
-    uint32_t nDataPos;
+    uint64_t nDataPos;
 
     const uint256 &GetMessageHash() const;
     int readHeader(const Config &config, Span<const uint8_t> msg_bytes);
@@ -426,7 +747,7 @@ private:
     void Reset() {
         vRecv.clear();
         hdrbuf.clear();
-        hdrbuf.resize(24);
+        hdrbuf.resize(CMessageHeader::HEADER_SIZE);
         in_data = false;
         nHdrPos = 0;
         nDataPos = 0;
@@ -435,8 +756,9 @@ private:
     }
 
 public:
-    explicit V1TransportDeserializer(const Config &config, const NodeId node_id)
-        : m_config(config), m_node_id(node_id) {
+    V1TransportDeserializer(const Config &config, const NodeId node_id,
+                            SolicitedReplies *solicited = nullptr)
+        : m_config(config), m_node_id(node_id), m_solicited(solicited) {
         Reset();
     }
 
@@ -485,7 +807,7 @@ public:
 
 /**
  * Lotus v2 P2P over WebSocket ("p2p-v2"). Between CConnman and the
- * WebSocketSock each message is [4-byte LE length][id][payload], where id is
+ * WebSocketSock each message is [8-byte LE length][id][payload], where id is
  * a 1-byte message id or 0, a 1-byte name length and the name (see
  * GetP2PV2MessageId). There is no network magic and no checksum: TLS (or Tor)
  * protects the bytes, the WebSocket frames them, and no payload is hashed.
@@ -493,8 +815,9 @@ public:
  */
 class P2PV2TransportDeserializer final : public TransportDeserializer {
 public:
-    P2PV2TransportDeserializer(const Config &config, NodeId node_id)
-        : m_config{config}, m_node_id{node_id} {}
+    P2PV2TransportDeserializer(const Config &config, NodeId node_id,
+                               SolicitedReplies *solicited = nullptr)
+        : m_config{config}, m_node_id{node_id}, m_solicited{solicited} {}
 
     bool Complete() const override { return m_state == State::DONE; }
     int Read(const Config &config, Span<const uint8_t> &msg_bytes) override;
@@ -509,12 +832,17 @@ private:
     const Config &m_config;
     //! Only for logging
     const NodeId m_node_id;
+    //! Bounds each message's size (owned by the CNode). Null only where the
+    //! decoder reads this node's own output (tests): framing bounds it.
+    SolicitedReplies *const m_solicited;
     State m_state{State::LENGTH};
+    //! Size of the length prefix.
+    static constexpr size_t LENGTH_SIZE{8};
     //! Bytes read of the current field
-    uint32_t m_pos{0};
-    uint8_t m_length_bytes[4]{};
+    uint64_t m_pos{0};
+    uint8_t m_length_bytes[LENGTH_SIZE]{};
     //! Length of the message (id and payload)
-    uint32_t m_length{0};
+    uint64_t m_length{0};
     //! Bytes of it consumed by the id (1, or 2 + the name)
     uint32_t m_id_size{0};
     std::string m_type;
@@ -542,6 +870,9 @@ struct CNodeOptions {
 /** Information about a peer */
 class CNode {
 public:
+    //! The replies this node asked the peer for; declared before the
+    //! deserializer, which holds a reference to it.
+    SolicitedReplies m_solicited;
     // Used only by SocketHandler thread
     const std::unique_ptr<TransportDeserializer> m_deserializer;
     const std::unique_ptr<const TransportSerializer> m_serializer;
@@ -1790,7 +2121,6 @@ private:
     friend struct ConnmanTestMsg;
 };
 
-std::string getSubVersionEB(uint64_t MaxBlockSize);
 std::string userAgent(const Config &config);
 
 /** Dump binary message to file, with timestamp */

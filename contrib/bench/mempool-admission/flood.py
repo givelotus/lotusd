@@ -64,14 +64,14 @@ def _drain(sock, stop):
         if not chunk:
             return
         buf += chunk
-        while len(buf) >= 24:
-            length = struct.unpack("<I", buf[16:20])[0]
-            if len(buf) < 24 + length:
+        while len(buf) >= 28:
+            length = struct.unpack("<Q", buf[16:24])[0]
+            if len(buf) < 28 + length:
                 break
             # Discard everything. Pings go unanswered: the node only drops a
             # peer after a 20 minute ping timeout, and a second writer would
             # interleave frames with the sender.
-            buf = buf[24 + length :]
+            buf = buf[28 + length :]
 
 
 def sender(cfg, peer_index, ready_q, start_ev, stop_ev):

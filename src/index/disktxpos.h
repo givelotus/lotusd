@@ -9,13 +9,13 @@
 #include <serialize.h>
 
 struct CDiskTxPos : public FlatFilePos {
-    unsigned int nTxOffset; // after header
+    uint64_t nTxOffset; // after header
 
     SERIALIZE_METHODS(CDiskTxPos, obj) {
         READWRITE(AsBase<FlatFilePos>(obj), VARINT(obj.nTxOffset));
     }
 
-    CDiskTxPos(const FlatFilePos &blockIn, unsigned int nTxOffsetIn)
+    CDiskTxPos(const FlatFilePos &blockIn, uint64_t nTxOffsetIn)
         : FlatFilePos(blockIn.nFile, blockIn.nPos), nTxOffset(nTxOffsetIn) {}
 
     CDiskTxPos() { SetNull(); }

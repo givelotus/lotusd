@@ -49,7 +49,6 @@
 #include <primitives/transaction.h>
 #include <lotus_v2/node_profile.h>
 #include <lotus_v2/fast_sync.h>
-#include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/vm.h>
@@ -146,9 +145,13 @@ GlobalMutex g_best_block_mutex;
 std::condition_variable g_best_block_cv;
 const CBlockIndex *g_best_block;
 
-BlockValidationOptions::BlockValidationOptions(const Config &config)
-    : excessiveBlockSize(config.GetMaxBlockSize()), checkPoW(true),
-      checkMerkleRoot(true) {}
+/** The signature checks a block may do under a block size limit, as the
+ * limiter counts them. */
+static int64_t MaxBlockSigChecks(uint64_t block_size_limit) {
+    return int64_t(std::min<uint64_t>(
+        GetMaxBlockSigChecksCount(block_size_limit),
+        uint64_t(std::numeric_limits<int64_t>::max())));
+}
 
 const CBlockIndex *
 Chainstate::FindForkInGlobalIndex(const CBlockLocator &locator) const {
@@ -5285,8 +5288,9 @@ bool Chainstate::PeelFastSyncBlock(
             GetNextBlockScriptFlags(parent_index, m_chainman);
         const bool fEnforceSigCheck =
             (script_flags & SCRIPT_ENFORCE_SIGCHECKS) != 0;
-        CheckInputsLimiter sigchecks_block_limiter(
-            GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE));
+        // The same budget as ConnectBlock.
+        CheckInputsLimiter sigchecks_block_limiter(MaxBlockSigChecks(
+            m_blockman.NextBlockSizeLimit(parent_index).limit));
 
         CBlockUndo blockundo;
         if (!block.vtx.empty()) {
@@ -5685,8 +5689,17 @@ void Chainstate::InvalidChainFound(CBlockIndex *pindexNew) {
     // If the invalid chain found is supposed to be finalized, we need to move
     // back the finalization point.
     if (IsBlockAvalancheFinalized(pindexNew)) {
+        SetAvalancheFinalizedBlock(pindexNew->pprev, /*announce=*/false);
+    }
+    {
+        // A block voted final that this block would have to precede can no
+        // longer become active.
         LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = pindexNew->pprev;
+        if (m_avalanchePendingFinalizedBlockIndex &&
+            m_avalanchePendingFinalizedBlockIndex->GetAncestor(
+                pindexNew->nHeight) == pindexNew) {
+            m_avalanchePendingFinalizedBlockIndex = nullptr;
+        }
     }
 
     LogInfoEvent(BCLog::ALL, "chain_invalid_block",
@@ -6805,8 +6818,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // Limit what the block's scripts are charged in total, a consensus rule.
     // The charges are read from the transactions, so a block over the
     // budget is rejected here, before a coin is read or a script runs.
-    if (!V2BlockScriptCostWithinBudget(block,
-                                       options.getExcessiveBlockSize())) {
+    if (!V2BlockScriptCostWithinBudget(
+            block, m_blockman.NextBlockSizeLimit(pindex->pprev).limit)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "
@@ -6834,14 +6847,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     int nInputs = 0;
 
-    // Limit the total executed signature operations in the block, a consensus
-    // rule. Tracking during the CPU-consuming part (validation of uncached
-    // inputs) is per-input atomic and validation in each thread stops very
-    // quickly after the limit is exceeded, so an adversary cannot cause us to
-    // exceed the limit by much at all.
-    const int64_t max_block_sigchecks =
-        GetMaxBlockSigChecksCount(options.getExcessiveBlockSize());
-    CheckInputsLimiter nSigChecksBlockLimiter(max_block_sigchecks);
+    // A block may do one signature check for every 141 bytes of the block
+    // size limit that applies to it, whatever its own size. The limit comes
+    // from the block's own earlier blocks, so every node computes the same
+    // budget. The per-block script budget hangs here too: it is 2 cost
+    // units for each byte of this same limit.
+    CheckInputsLimiter nSigChecksBlockLimiter(MaxBlockSigChecks(
+        m_blockman.NextBlockSizeLimit(pindex->pprev).limit));
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
     nSigChecksTxLimiters.resize(block.vtx.size() - 1);
@@ -7971,20 +7983,7 @@ static void UpdateTipLog(const CCoinsViewCache &coins_tip,
                               : BCLog::LogStatic("background"));
 }
 
-static void SyncAdaptiveCapacityTip(const CBlockIndex *tip)
-    EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    const bool available = controller.HasCompleteAdaptiveHistory();
-    controller.SyncActiveTip(tip, TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
-    if (available && !controller.HasCompleteAdaptiveHistory()) {
-        LogWarningEvent(
-            BCLog::ALL, "validation_adaptive_capacity_history_unavailable",
-            "Adaptive capacity history unavailable (missing ancestor block size); using configured baseline capacity. Complete ancestry and restart to reconstruct.");
-    }
-}
-
-void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
-                           bool sync_fee_hysteresis) {
+void Chainstate::UpdateTip(const CBlockIndex *pindexNew) {
     AssertLockHeld(::cs_main);
     const auto &coins_tip = CoinsTip();
 
@@ -8003,13 +8002,11 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
         return;
     }
 
-    if (sync_fee_hysteresis) {
-        SyncAdaptiveCapacityTip(pindexNew);
-    }
-
     // New best block
     if (m_mempool) {
         m_mempool->AddTransactionsUpdated(1);
+        m_mempool->SetBlockSizeLimit(
+            m_blockman.NextBlockSizeLimit(pindexNew).limit);
     }
 
     {
@@ -8017,7 +8014,10 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
         g_best_block = pindexNew;
         g_best_block_cv.notify_all();
     }
-    node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime());
+    const lotus::v2::BlockSizeLimitInfo next_size_limit{
+        m_blockman.NextBlockSizeLimit(pindexNew)};
+    node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime(),
+                        next_size_limit.limit, next_size_limit.median);
 
     node::PublishChainTipSnapshot(m_chainman, m_mempool);
     GetRPCBlockChangeWaiter().NotifyAll();
@@ -9086,9 +9086,7 @@ bool Chainstate::ActivateBestChainStep(
                         cb.pindex->RaiseValidity(BlockValidity::SCRIPTS);
                         m_blockman.m_dirty_blockindex.insert(cb.pindex);
                     }
-                    UpdateTip(cb.pindex,
-                              /*sync_fee_hysteresis=*/(
-                                  idx + 1 == batch.connected_blocks.size()));
+                    UpdateTip(cb.pindex);
                     if (m_chainman.m_options.signals) {
                         BlockValidationState ok_state;
                         m_chainman.m_options.signals->BlockChecked(*cb.block,
@@ -9425,6 +9423,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
             // randomly have it cause a problem in a race.
             m_chainman.CheckBlockIndex();
             SyncHeaderHistoryTreeToChain();
+            ApplyPendingAvalancheFinalization();
 
             if (blocks_connected) {
                 const CBlockIndex *pindexFork = m_chain.FindFork(starting_tip);
@@ -10005,6 +10004,35 @@ void Chainstate::UnparkBlock(CBlockIndex *pindex) {
     return UnparkBlockImpl(pindex, false);
 }
 
+void Chainstate::SetAvalancheFinalizedBlock(const CBlockIndex *pindex,
+                                            bool announce) {
+    AssertLockHeld(::cs_main);
+    AssertLockNotHeld(cs_avalancheFinalizedBlockIndex);
+    {
+        LOCK(cs_avalancheFinalizedBlockIndex);
+        m_avalancheFinalizedBlockIndex = pindex;
+        // A remembered block that is final now is no longer waiting, and
+        // clearing finality forgets it.
+        if (m_avalanchePendingFinalizedBlockIndex &&
+            (!pindex ||
+             pindex->GetAncestor(
+                 m_avalanchePendingFinalizedBlockIndex->nHeight) ==
+                 m_avalanchePendingFinalizedBlockIndex)) {
+            m_avalanchePendingFinalizedBlockIndex = nullptr;
+        }
+    }
+    // Only the active chainstate's finality is kept: it is written with the
+    // next block index flush.
+    if (this == &m_chainman.ActiveChainstate()) {
+        m_blockman.SetFinalizedBlock(
+            pindex ? std::optional<BlockHash>{pindex->GetBlockHash()}
+                   : std::nullopt);
+    }
+    if (announce) {
+        node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    }
+}
+
 bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
                                         avalanche::Processor &avalanche) {
     AssertLockHeld(::cs_main);
@@ -10015,6 +10043,18 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
     }
 
     if (!m_chain.Contains(pindex)) {
+        // The vote does not move this node to another chain. It is kept so
+        // that the block is final as soon as the node's own chain selection
+        // makes it active; the block is not polled again.
+        if (!pindex->nStatus.isInvalid()) {
+            LOCK(cs_avalancheFinalizedBlockIndex);
+            // A vote for a block below the one remembered adds nothing.
+            if (!m_avalanchePendingFinalizedBlockIndex ||
+                m_avalanchePendingFinalizedBlockIndex->GetAncestor(
+                    pindex->nHeight) != pindex) {
+                m_avalanchePendingFinalizedBlockIndex = pindex;
+            }
+        }
         LogEvent(
             BCLog::AVALANCHE, "avalanche_finalized_block_not_active",
             "The block to mark finalized by avalanche is not on the active chain: {block_hash}")
@@ -10026,11 +10066,7 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
         return true;
     }
 
-    {
-        LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = pindex;
-    }
-    node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    SetAvalancheFinalizedBlock(pindex, /*announce=*/true);
 
     if (m_chainman.m_options.signals) {
         m_chainman.m_options.signals->BlockFinalized(pindex);
@@ -10039,13 +10075,71 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
     return true;
 }
 
-void Chainstate::ClearAvalancheFinalizedBlock() {
-    {
-        LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = nullptr;
+void Chainstate::ApplyPendingAvalancheFinalization() {
+    AssertLockHeld(::cs_main);
+    const CBlockIndex *pending =
+        WITH_LOCK(cs_avalancheFinalizedBlockIndex,
+                  return m_avalanchePendingFinalizedBlockIndex);
+    if (!pending || !m_chain.Contains(pending)) {
+        return;
     }
+    if (!IsBlockAvalancheFinalized(pending)) {
+        LogInfoEvent(
+            BCLog::ALL, "avalanche_finalized_block_now_active",
+            "Block {block_hash} was voted final before it was on the active chain and is marked final now.")
+            .Field(BCLog::LogField::BlockHash, pending->GetBlockHash());
+        SetAvalancheFinalizedBlock(pending, /*announce=*/true);
+        if (m_chainman.m_options.signals) {
+            m_chainman.m_options.signals->BlockFinalized(pending);
+        }
+    }
+    LOCK(cs_avalancheFinalizedBlockIndex);
+    m_avalanchePendingFinalizedBlockIndex = nullptr;
+}
+
+void Chainstate::ClearAvalancheFinalizedBlock() {
     LOCK(::cs_main);
-    node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    // Also forgets a block that was waiting to become final.
+    SetAvalancheFinalizedBlock(nullptr, /*announce=*/true);
+}
+
+void Chainstate::RestoreAvalancheFinalizedBlock() {
+    AssertLockHeld(::cs_main);
+    const std::optional<BlockHash> stored = m_blockman.GetFinalizedBlock();
+    if (!stored) {
+        return;
+    }
+    // The record is written with the block index, which can be ahead of the
+    // chainstate after an unclean stop, and an operator can rebuild either.
+    // Whatever is found, finality is only ever claimed for a block of the
+    // active chain, and never for more than the record said.
+    const CBlockIndex *pindex = m_blockman.LookupBlockIndex(*stored);
+    const CBlockIndex *final_block =
+        pindex && m_chain.Tip() ? m_chain.FindFork(pindex) : nullptr;
+    if (final_block && final_block->nHeight == 0) {
+        final_block = nullptr;
+    }
+    if (final_block == pindex) {
+        LogInfoEvent(BCLog::ALL, "avalanche_finalized_block_restored",
+                     "Restored finalized block {block_hash}.")
+            .Field(BCLog::LogField::BlockHash, *stored);
+    } else {
+        LogInfoEvent(
+            BCLog::ALL, "avalanche_finalized_block_restore_fallback",
+            "The recorded finalized block {block_hash} is not on the active chain; finality resumes from {reason}.")
+            .Field(BCLog::LogField::BlockHash, *stored)
+            .Field(BCLog::LogField::Reason,
+                   final_block ? final_block->GetBlockHash().ToString()
+                               : std::string("nothing"));
+    }
+    // The record itself is left as it is: the recorded block is final again
+    // once it is back on the active chain, in this run or a later one.
+    LOCK(cs_avalancheFinalizedBlockIndex);
+    m_avalancheFinalizedBlockIndex = final_block;
+    m_avalanchePendingFinalizedBlockIndex =
+        pindex && final_block != pindex && !pindex->nStatus.isInvalid()
+            ? pindex
+            : nullptr;
 }
 
 bool Chainstate::IsBlockAvalancheFinalized(const CBlockIndex *pindex) const {
@@ -10192,15 +10286,9 @@ static bool CheckBlockHeader(const CBlockHeader &block,
                              "bad-blk-version", "block version must be 2");
     }
 
-    // Check if claimed size is excessive
-    if (block.GetSize() > validationOptions.getExcessiveBlockSize()) {
-        LogPrintf(
-            "ERROR: block has excessive size %u, which is above the limit %u\n",
-            block.GetSize(), validationOptions.getExcessiveBlockSize());
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-size",
-                             "block header has excessive claimed size");
-    }
+    // The size the header declares is checked against the block size limit
+    // in ContextualCheckBlockHeader: the limit depends on the earlier blocks
+    // of the header's own chain.
 
     return true;
 }
@@ -10289,17 +10377,9 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
                              "bad-cb-missing", "first tx is not coinbase");
     }
 
-    // Size limits.
-    auto nMaxBlockSize = validationOptions.getExcessiveBlockSize();
-    if (!block.IsNull() && nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
-        !gArgs.IsArgSet("-excessiveblocksize") &&
-        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        nMaxBlockSize = std::max(
-            nMaxBlockSize, lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    }
-
-    // Bail early if there is no way this block is of reasonable size.
-    if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > nMaxBlockSize) {
+    // Bail early if the block cannot have the size its header claims. There
+    // is no other size limit: see CheckBlockHeader.
+    if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > block.GetSize()) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-size-mismatch", "size limits failed");
     }
@@ -10523,6 +10603,27 @@ static bool ContextualCheckBlockHeader(
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE,
                              "time-too-new",
                              "block timestamp too far in the future");
+    }
+
+    // The block size rule. The header declares the block's size and
+    // CheckBlock requires the block to have exactly that size, so a block
+    // over the limit is refused here, before any of it is fetched.
+    const lotus::v2::BlockSizeLimitInfo size_limit{
+        blockman.NextBlockSizeLimit(pindexPrev)};
+    if (block.GetSize() > size_limit.limit) {
+        const Consensus::BlockSizeLimitParams &rule{
+            params.GetConsensus().blockSizeLimit};
+        LogPrintf("Refused header %s at height %d: it declares a block of %u "
+                  "bytes and the block size limit at that height is %u bytes "
+                  "(the larger of %u and %u times the median, %u bytes, of "
+                  "the previous %u blocks)\n",
+                  block.GetHash().ToString(), nHeight, block.GetSize(),
+                  size_limit.limit, rule.floor, rule.multiplier,
+                  size_limit.median, size_limit.window_blocks);
+        return state.Invalid(
+            BlockValidationResult::BLOCK_INVALID_HEADER, "bad-blk-size",
+            strprintf("declared size %u is over the block size limit %u",
+                      block.GetSize(), size_limit.limit));
     }
 
     return true;
@@ -11329,9 +11430,6 @@ bool Chainstate::LoadChainTip() {
     PruneBlockIndexCandidates();
 
     tip = m_chain.Tip();
-    if (this == &m_chainman.ActiveChainstate()) {
-        SyncAdaptiveCapacityTip(tip);
-    }
     LogInfoEvent(
         BCLog::ALL, "chainstate_best_chain_loaded",
         "Loaded best chain: hashBestChain={block_hash} height={height} date={block_time} progress={verification_progress:f}")
@@ -12023,7 +12121,8 @@ void ChainstateManager::LoadExternalBlockFile(
             nRewind++;
             // Remove former limit.
             blkdat.SetLimit();
-            unsigned int nSize = 0;
+            // The record length is a u64 (see BLOCK_SERIALIZATION_HEADER_SIZE).
+            uint64_t nSize = 0;
             try {
                 // Locate a header.
                 uint8_t buf[CMessageHeader::MESSAGE_START_SIZE];
@@ -12037,7 +12136,9 @@ void ChainstateManager::LoadExternalBlockFile(
 
                 // Read size.
                 blkdat >> nSize;
-                if (nSize < lotus::v2::HEADER_SIZE) {
+                if (nSize < lotus::v2::HEADER_SIZE ||
+                    nSize > std::numeric_limits<uint64_t>::max() -
+                                blkdat.GetPos()) {
                     continue;
                 }
             } catch (const std::exception &) {
@@ -12056,12 +12157,11 @@ void ChainstateManager::LoadExternalBlockFile(
                 CBlockHeader header;
                 blkdat >> header;
                 const BlockHash hash{header.GetHash()};
-                // Skip the rest of this block (this may read from disk
-                // into memory); position to the marker before the next block,
-                // but it's still possible to rewind to the start of the
-                // current block (without a disk read).
+                // The marker before the next block. A block may be larger
+                // than the buffer, so the decision to read it is made while
+                // its start is still buffered; otherwise it is skipped
+                // (which may read from disk into memory).
                 nRewind = nBlockPos + nSize;
-                blkdat.SkipTo(nRewind);
 
                 // needs to remain available after the cs_main lock is released
                 // to avoid duplicate reads from disk
@@ -12083,6 +12183,7 @@ void ChainstateManager::LoadExternalBlockFile(
                             blocks_with_unknown_parent->emplace(
                                 header.hashPrevBlock, *dbp);
                         }
+                        blkdat.SkipTo(nRewind);
                         continue;
                     }
 
@@ -12091,8 +12192,14 @@ void ChainstateManager::LoadExternalBlockFile(
                         m_blockman.LookupBlockIndex(hash);
                     if (!pindex || !pindex->nStatus.hasData()) {
                         // This block can be processed immediately; rewind to
-                        // its start, read and deserialize it.
-                        blkdat.SetPos(nBlockPos);
+                        // its start (only its header has been read past it),
+                        // read and deserialize it.
+                        if (!blkdat.SetPos(nBlockPos)) {
+                            LogError("%s: cannot rewind to block %s at %u\n",
+                                     __func__, hash.ToString(), nBlockPos);
+                            blkdat.SkipTo(nRewind);
+                            continue;
+                        }
                         pblock = std::make_shared<CBlock>();
                         blkdat >> *pblock;
                         nRewind = blkdat.GetPos();
@@ -12105,13 +12212,18 @@ void ChainstateManager::LoadExternalBlockFile(
                         if (state.IsError()) {
                             break;
                         }
-                    } else if (hash != params.GetConsensus().hashGenesisBlock &&
-                               pindex->nHeight % 1000 == 0) {
-                        LogEvent(
-                            BCLog::REINDEX, "block_import_already_had_block",
-                            "Block Import: already had block {block_hash} at height {height}")
-                            .Field(BCLog::LogField::BlockHash, hash)
-                            .Field(BCLog::LogField::Height, pindex->nHeight);
+                    } else {
+                        if (hash != params.GetConsensus().hashGenesisBlock &&
+                            pindex->nHeight % 1000 == 0) {
+                            LogEvent(
+                                BCLog::REINDEX,
+                                "block_import_already_had_block",
+                                "Block Import: already had block {block_hash} at height {height}")
+                                .Field(BCLog::LogField::BlockHash, hash)
+                                .Field(BCLog::LogField::Height,
+                                       pindex->nHeight);
+                        }
+                        blkdat.SkipTo(nRewind);
                     }
                 }
 

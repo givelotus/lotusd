@@ -133,18 +133,13 @@ extern const std::vector<std::string> CHECKLEVEL_DOC;
 
 class BlockValidationOptions {
 private:
-    uint64_t excessiveBlockSize;
     bool checkPoW : 1;
     bool checkMerkleRoot : 1;
 
 public:
     // Do full validation by default
-    explicit BlockValidationOptions(const Config &config);
-    explicit BlockValidationOptions(uint64_t _excessiveBlockSize,
-                                    bool _checkPow = true,
-                                    bool _checkMerkleRoot = true)
-        : excessiveBlockSize(_excessiveBlockSize), checkPoW(_checkPow),
-          checkMerkleRoot(_checkMerkleRoot) {}
+    BlockValidationOptions() : checkPoW(true), checkMerkleRoot(true) {}
+    explicit BlockValidationOptions(const Config &) : BlockValidationOptions() {}
 
     BlockValidationOptions withCheckPoW(bool _checkPoW = true) const {
         BlockValidationOptions ret = *this;
@@ -161,7 +156,6 @@ public:
 
     bool shouldValidatePoW() const { return checkPoW; }
     bool shouldValidateMerkleRoot() const { return checkMerkleRoot; }
-    uint64_t getExcessiveBlockSize() const { return excessiveBlockSize; }
 };
 
 Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
@@ -1293,6 +1287,23 @@ protected:
         GUARDED_BY(cs_avalancheFinalizedBlockIndex) = nullptr;
 
     /**
+     * A block voted final while it was not on the active chain. It is not
+     * final yet and constrains nothing; it is marked final when it becomes
+     * part of the active chain (ActivateBestChain). A vote is not kept
+     * across a restart; the recorded finalized block is, when start-up finds
+     * it off the active chain.
+     */
+    const CBlockIndex *m_avalanchePendingFinalizedBlockIndex
+        GUARDED_BY(cs_avalancheFinalizedBlockIndex) = nullptr;
+
+    //! Changes the finalized block: in memory, and in the record written
+    //! with the block index.
+    void SetAvalancheFinalizedBlock(const CBlockIndex *pindex, bool announce)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
+    void ApplyPendingAvalancheFinalization()
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
+
+    /**
      * Filter to prevent parking a block due to block policies more than once.
      * After first application of block policies, Avalanche voting will
      * determine the final acceptance state. Rare false positives will be
@@ -1606,7 +1617,9 @@ public:
                                      !cs_avalancheFinalizedBlockIndex);
 
     /**
-     * Mark a block as finalized by avalanche.
+     * Mark a block as finalized by avalanche. A block that is not on the
+     * active chain is not marked: it is remembered, and marked when it
+     * becomes active. Returns whether the block is final now.
      */
     bool AvalancheFinalizeBlock(CBlockIndex *pindex,
                                 avalanche::Processor &avalanche)
@@ -1617,6 +1630,15 @@ public:
      */
     void ClearAvalancheFinalizedBlock()
         EXCLUSIVE_LOCKS_REQUIRED(!cs_avalancheFinalizedBlockIndex);
+
+    /**
+     * At start-up, once the active chain is loaded and before any chain is
+     * selected: take the finalized block from the record kept with the
+     * block index. If that block is unknown or not on the active chain, the
+     * highest of its ancestors on the active chain is final instead.
+     */
+    void RestoreAvalancheFinalizedBlock()
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
 
     /**
      * Checks if a block is finalized by avalanche voting.
@@ -1739,8 +1761,7 @@ private:
     /**
      * Check warning conditions and do some notifications on new chain tip set.
      */
-    void UpdateTip(const CBlockIndex *pindexNew,
-                   bool sync_fee_hysteresis = true)
+    void UpdateTip(const CBlockIndex *pindexNew)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     NodeClock::time_point m_next_write{NodeClock::time_point::max()};

@@ -8,11 +8,13 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/beast/http/message.hpp>
 #include <boost/beast/http/string_body.hpp>
+#include <http_limits.h>
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <map>
 #include <memory>
 #include <span>
@@ -69,7 +71,20 @@ struct Limits {
     //! CONTINUATION frames allowed after one HEADERS frame (CVE-2024-28182)
     size_t max_continuations{8};
     //! Largest request body
-    uint64_t max_body_size{32 << 20};
+    uint64_t max_body_size{MIN_SUPPORTED_BODY_SIZE};
+    //! Largest request body of a request with valid credentials (see
+    //! body_credentials)
+    uint64_t authorized_max_body_size{MIN_SUPPORTED_BODY_SIZE};
+    /**
+     * For a request (its path and headers) whose credentials may raise its
+     * body limit, the user its valid credentials name, if any; nothing for
+     * any other request. A body over the limit of such a request is not
+     * answered here but delivered empty (BodyTooLarge), so that the answer,
+     * which depends on the credentials, can wait like the RPC server's.
+     */
+    std::function<std::optional<std::optional<std::string>>(
+        std::string_view path, const Request &req)>
+        body_credentials;
     //! Advertise and accept extended CONNECT (RFC 8441)
     bool enable_connect_protocol{false};
 };
@@ -129,6 +144,20 @@ public:
 
     ServerSession(const Limits &limits, Handlers handlers);
     ~ServerSession();
+
+    /**
+     * The credentials checked for this stream's body limit (at its first
+     * DATA frame), if they were: the user, if valid. Lets the request's
+     * handler check them once.
+     */
+    std::optional<std::optional<std::string>>
+    Credentials(int32_t stream_id) const;
+    /**
+     * Whether this stream's request, delivered with an empty body, had one
+     * over its limit; only for a request body_credentials applies to, which
+     * is answered by its handler (413, or 401 for wrong credentials).
+     */
+    bool BodyTooLarge(int32_t stream_id) const;
     ServerSession(const ServerSession &) = delete;
     ServerSession &operator=(const ServerSession &) = delete;
 

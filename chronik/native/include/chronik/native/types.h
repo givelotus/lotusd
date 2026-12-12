@@ -141,8 +141,8 @@ using TxRef = std::shared_ptr<const Tx>;
 /** undo_pos == 0 <=> coinbase */
 struct BlockTx {
     TxRef tx;
-    uint32_t data_pos{};
-    uint32_t undo_pos{};
+    uint64_t data_pos{};
+    uint64_t undo_pos{};
 };
 
 struct BlockInfo {
@@ -150,7 +150,8 @@ struct BlockInfo {
     int32_t height{};
     uint32_t n_bits{};
     int64_t timestamp{};
-    uint32_t file_num{}, data_pos{}, undo_pos{};
+    uint32_t file_num{};
+    uint64_t data_pos{}, undo_pos{};
     /** Serialized block size (Core: with witness). */
     uint64_t size{};
 };

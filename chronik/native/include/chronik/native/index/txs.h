@@ -31,9 +31,9 @@ struct TxEntry {
     /** TxId of the tx. */
     TxId txid;
     /** Position of the tx data in the tx's block's block file. */
-    uint32_t data_pos{};
+    uint64_t data_pos{};
     /** Position of the tx undo data in the tx's block's undo file. */
-    uint32_t undo_pos{};
+    uint64_t undo_pos{};
     /** When this tx has first been seen in the mempool. */
     int64_t time_first_seen{};
     /** Whether this is a coinbase tx. */
@@ -80,9 +80,9 @@ struct TxsMemData {
 /** Serialized form of a tx in `tx` (Rust `SerTx`). */
 struct SerTx {
     std::array<uint8_t, 32> txid{};
-    uint32_t data_pos{};
+    uint64_t data_pos{};
     /** == 0 <==> is_coinbase == true */
-    uint32_t undo_pos{};
+    uint64_t undo_pos{};
     int64_t time_first_seen{};
     bool is_legacy{};
 
