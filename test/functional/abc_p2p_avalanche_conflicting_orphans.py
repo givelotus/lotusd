@@ -136,8 +136,7 @@ class AvalancheConflictingOrphansTest(BitcoinTestFramework):
 
     def test_promoted_on_acceptance(self):
         self.log.info(
-            "An orphan of a conflicting tx that avalanche accepts reaches the "
-            "mempool"
+            "An orphan of a conflicting tx that avalanche accepts reaches the mempool"
         )
         node = self.nodes[0]
         mempool_tx, conflicting_tx = self.setup_conflict()
