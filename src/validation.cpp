@@ -4619,6 +4619,9 @@ V2IndexedFeeRate GetV2IndexedFeeRate(const CBlockIndex *tip) {
             floor = at.floor;
             dust = V2DustLimitAfter(index->GetBlockHash(),
                                     uint64_t(index->nHeight));
+        } catch (const V2StateCacheError &) {
+            // A state the node holds and cannot read: its own store failed.
+            throw;
         } catch (const std::runtime_error &) {
             // No state this far back (a node that joined by fast sync): the
             // window is what the node holds.
