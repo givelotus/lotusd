@@ -11,7 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from test_framework.authproxy import JSONRPCException
 from test_framework.util import assert_equal
 
-#: The core polls this many peers a round, and needs that many outbound ones.
+#: The core polls this many peers a round unless -snowstormsamplesize says
+#: otherwise, and needs that many outbound ones.
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
@@ -134,18 +135,41 @@ class SnowstormMesh:
             for i in indices), timeout=timeout)
         return tip
 
-    def turn_snowstorm_on(self, indices=None, *, miner=None, timeout=120):
-        """Once each node has its outbound peers, mine the tip that turns Snowstorm on
+    def wait_for_links(self, indices=None, *, timeout=120):
+        """Until each link of `indices` has carried all that was sent on it so far
+
+        A node tells each peer what it can do now, and until the peer has read
+        that, the link is not yet one of reconciliation alone. A link's messages
+        are read in the order sent, so a ping sent now is answered once all
+        before it was read, however much that is.
+        """
+        indices = list(range(self.num_nodes) if indices is None else indices)
+
+        def pings(node):
+            return {p["id"]: p["bytessent_per_msg"].get("ping", 0) for p in node.getpeerinfo()}
+        before = {i: pings(self.nodes[i]) for i in indices}
+        for i in indices:
+            self.nodes[i].ping()
+
+        def answered(i):
+            return all(p["bytessent_per_msg"].get("ping", 0) > before[i].get(p["id"], 0)
+                       and "pingwait" not in p for p in self.nodes[i].getpeerinfo())
+        self.wait_until(lambda: all(answered(i) for i in indices), timeout=timeout)
+
+    def turn_snowstorm_on(self, indices=None, *, miner=None, timeout=120,
+                          count=SAMPLE_SIZE):
+        """Once each node has its `count` outbound peers, mine the tip that turns Snowstorm on
 
         Returns that tip.
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
-        self.wait_for_pollable(indices, timeout=timeout)
+        self.wait_for_pollable(indices, count, timeout=timeout)
         miner = self.nodes[indices[0] if miner is None else miner]
         tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: all(
             self.nodes[i].getbestblockhash() == tip for i in indices), timeout=timeout)
         self.wait_on_tip(indices, timeout=timeout)
+        self.wait_for_links(indices, timeout=timeout)
         # Every peer answered: none was replaced as silent.
         assert_equal([self.info(self.nodes[i])["host"]["silent_peers_replaced"]
                       for i in indices], [0] * len(indices))
