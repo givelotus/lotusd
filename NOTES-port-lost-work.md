@@ -15,7 +15,7 @@ at most 2 regtest nodes; do not touch the mempool overlay / state-root code,
 
 ## Status
 
-Last updated: 12 December, after item 5. Worktree clean. The build folder holds a full build of
+Last updated: 12 December, during item 6. The worktree holds STAGED relay changes that belong to the other branch (see item 7) and the untracked `test/functional/chronik_native.py`. The build folder holds a full build of
 this branch.
 
 | # | Item | State |
@@ -25,8 +25,8 @@ this branch.
 | 3 | Seeder over WebSocket (`01ee783e80`) | Done: ported (`da3aada309`), tests pass |
 | 4 | Chronik avalanche finality (`d68540b90c`, `1bdabfebda`) | Done: re-implemented (`7276123c9d`, `7361089e8f`), tests pass |
 | 5 | Chronik event queue metrics (`f46325183d`, `111c9bea0c`, `7813ac9124`) | Done: two ported (`f528db8eb2`, `b42ca69113`), third not needed. Tests pass |
-| 6 | `chronik_native.py` (`db07a01105`) | Next |
-| 7 | Relay backports (13 commits) | Not started; messages read (below) |
+| 6 | `chronik_native.py` (`db07a01105`) | In progress: adapted file written, untracked, not yet run |
+| 7 | Relay backports (13 commits) | MOVED to branch `port/relay-fixes`, worktree `/Users/shammah/repos/lotusd-worktrees/relay-fixes` (ticket N3). First change in progress, see item 7 |
 
 ## Item 1: not ported
 
@@ -148,7 +148,45 @@ passes; `chronik_queue_backpressure.py` (with the counters) and
 to the legacy OP_TRUE address, and the test as first written passes. It also imports
 `ADDRESS_NATIVE_UNSPENDABLE` from `test_framework.v7tx`, which staging does not have.
 
-## Item 7: what each commit is (from the commit messages; nothing applied yet)
+## Item 6: in progress
+
+The lost `chronik_native.py` does not run on staging as written:
+- it uses the cached chain and `NativeMiniWallet`, expecting version 7 coinbases;
+  staging's regtest mines legacy coinbases unless started with `-coinbaseversion=7`;
+- it imports `ADDRESS_NATIVE_UNSPENDABLE` from `test_framework.v7tx` (absent);
+- it queries `/v2/branches/*` and `/v2/explorer/v1/*` and reads the old JSON shape
+  (`data`, hex ids); staging serves `/branches/*`, `/explorer/*`, `/outputs/*` with
+  protobuf JSON (base64 ids, `items`, `tx.summary`).
+An adapted file is in the worktree (clean chain, `-coinbaseversion=7`, `MiniWalletV7`,
+new routes). Dropped so far: the check that Chronik's `size` equals the node's
+`size` for a version 7 transaction and coinbase (staging reports the legacy-shaped
+size on purpose, see `ConvertTx`), and the spent output's `spend` record. Run it,
+fix what fails, list every assertion changed or dropped, commit with author date of
+`db07a01105`.
+
+## Item 7: moved to `port/relay-fixes`
+
+Do the relay commits in `/Users/shammah/repos/lotusd-worktrees/relay-fixes` (from
+`origin/staging/testnet-reset`, `d3bc9106b1`), one commit per source commit, push
+after each, whole-list testing on TeamCity by pushing to `staging/relay-fixes`
+(plan file section 8b). There is no local build folder for that worktree: the
+relay changes are compiled and tested in THIS worktree's build folder (applied
+uncommitted on top of this branch), then committed in the relay worktree.
+
+`2d3d636bcb` (entry sequence number): applied here, staged, NOT to be committed on
+this branch. Saved as `port-lost-work-build/relay-01-entry-sequence.patch`. Beyond
+the source commit it needed `src/bench/metrics_overhead.cpp` and
+`src/test/fuzz/util.cpp` (new construction sites on staging) and the one entry
+construction in `MemPoolAccept::FinalizeDeferredPreChecks`. The mempool sequence
+advances in `MemPoolAccept::Finalize` and `removeUnchecked`. Build in progress.
+
+`68dcd55200` next: the code it changes still exists under the same names
+(`FindTxForGetData`, `m_recently_announced_invs`, `m_last_mempool_req`), but the
+send loop in `SendMessages` is reworked (chunked selection, short ids) and
+`CTxMemPool::info` is lock-free (`m_tx_tree.withLeaf`). Write `info_for_relay` the
+lock-free way from the start (that is what `bb7f39253e` does later).
+
+What each commit is (from the commit messages):
 
 Staging still declares `m_recently_announced_invs` and has none of
 `last_inv_sequence`, `inv_to_send`, `info_for_relay`, `ReplaceVariant`,
