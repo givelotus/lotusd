@@ -48,6 +48,7 @@ from test_framework.blocktools import (
     create_coinbase,
     make_conform_to_ctor,
 )
+from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.messages import XEC, CTransaction, FromHex
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_CHECKSEQUENCEVERIFY, OP_DROP, OP_TRUE, CScript
@@ -99,7 +100,12 @@ class BIP68_112_113Test(BitcoinTestFramework):
 
     def spend_tx(self, prev_tx):
         inputs = [{"txid": prev_tx.txid_hex, "vout": 0}]
-        outputs = {ADDRESS_ECREG_UNSPENDABLE: (prev_tx.vout[0].nValue - 1000) / XEC}
+        # The spend is padded to 100 bytes and spends one coin. It pays the
+        # relay fee of that cost, which also covers the fee floor of the
+        # nearly empty blocks this test builds; a block with a transaction
+        # that pays less is invalid for that reason alone.
+        fee = quiet_relay_fee(legacy_cost(100))
+        outputs = {ADDRESS_ECREG_UNSPENDABLE: (prev_tx.vout[0].nValue - fee) / XEC}
         rawtx = self.nodes[0].createrawtransaction(inputs, outputs)
         spendtx = FromHex(CTransaction(), rawtx)
         spendtx.nVersion = prev_tx.nVersion
