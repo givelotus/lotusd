@@ -31,6 +31,7 @@ import os
 import random
 import re
 import shutil
+import struct
 
 from p2p_v2_fast_sync_and_reverse_peel import FastSyncPeer, block_hash_to_v2_id
 from test_framework.messages import msg_getutxoroots
@@ -50,6 +51,10 @@ BEHIND = re.compile(
 )
 REFUSAL = "The UTXO tree store cannot be used"
 PAGE = 4096
+# The store's record of an interior node, as MDBX keeps it: 32-byte key, then
+# a type byte, the node's depth and the summaries of its two children.
+SUMMARY = 32 + 32 + 2 + 8 + 16 + 4
+INTERIOR_RECORD = 1 + 2 + 2 * SUMMARY
 
 REFUSED = "refused to start"
 STOPPED = "stopped with a store error"
@@ -115,6 +120,37 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert places, "the coin's record is not in the store"
         return places
 
+    def depth_of_leaf_in_parent(self):
+        """The bytes where interior nodes record, for the leaf of a spendable
+        coin, the depth of that leaf (256). Such a record is a summary of the
+        child: its digest, its key (for output 0 the coin's txid), its depth.
+        A node away from the top of the tree is chosen, so that only the
+        coins below it lead to it."""
+        with open(self.store_file(), "rb") as store:
+            data = store.read()
+        header = struct.pack("<IHH", INTERIOR_RECORD, 0, 32)
+        for coin in sorted(self.spendable(), key=lambda c: c["txid"]):
+            if coin["vout"] != 0:
+                continue
+            txid = bytes.fromhex(coin["txid"])
+            offsets = []
+            for needle in (txid, txid[::-1]):
+                for m in re.finditer(re.escape(needle), data):
+                    key = m.start()
+                    if data[key + 32:key + 34] != b"\x00\x01":
+                        continue
+                    for child in (0, 1):
+                        record = key - 32 - 3 - SUMMARY * child
+                        if (
+                            data[record - 40:record - 32] == header
+                            and data[record] == 1
+                            and struct.unpack("<H", data[record + 1:record + 3])[0] >= 4
+                        ):
+                            offsets.append(key + 32)
+            if offsets:
+                return coin, offsets
+        raise AssertionError("no leaf of a spendable coin is named below the top")
+
     def take_exit(self):
         """Tidy up after the node's process ended by itself."""
         node = self.victim
@@ -130,7 +166,20 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         del node.p2ps[:]
         return code, stderr
 
-    def start_and_follow(self):
+    def relay_before_mining(self):
+        """The peer relays a transaction for every coin its wallet may spend,
+        and mines none of them yet: the node gathers them all in its pool
+        before a block makes it read its tree."""
+        coins = self.spendable()
+        # Enough for the pool to price them in one batch on several threads.
+        assert len(coins) >= 64, len(coins)
+        for coin in coins:
+            self.wallet.send_self_transfer(from_node=self.peer, utxo_to_spend=coin)
+        self.wait_until(
+            lambda: self.victim.getmempoolinfo()["size"] >= len(coins)
+        )
+
+    def start_and_follow(self, relay_first=False):
         """Start the node on its damaged store; say which of the three
         permitted things happened."""
         node = self.victim
@@ -146,6 +195,8 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         try:
             self.connect_nodes(0, 1)
             self.sync_blocks()
+            if relay_first:
+                self.relay_before_mining()
             self.spend_everything()
             self.sync_blocks()
             self.agree_and_mine()
@@ -198,10 +249,10 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.agree_and_mine()
         self.stop_node(0)
 
-    def trial(self, what, damage):
+    def trial(self, what, damage, relay_first=False):
         """`damage` alters the store of the stopped node."""
         damage()
-        outcome = self.start_and_follow()
+        outcome = self.start_and_follow(relay_first)
         self.outcomes.setdefault(outcome, []).append(what)
         self.log.info(f"  {what}: {outcome}")
         self.heal()
@@ -254,6 +305,19 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.sync_blocks()
         self.agree_and_mine()
         self.stop_node(0)
+
+        self.log.info("A damaged node first met while the pool prices its transactions")
+        # The depth an interior node records for the leaf of a coin, 256,
+        # becomes 511. The node is read when a transaction spending the coin
+        # is priced: here among many relayed before any block, which the
+        # node prices together, on several threads.
+        coin, offsets = self.depth_of_leaf_in_parent()
+        outcome = self.trial(
+            f"coin {coin['txid'][:12]}, depth of its leaf in its parent",
+            lambda: self.flip(offsets),
+            relay_first=True,
+        )
+        assert_equal(outcome, STOPPED)
 
         self.log.info("A byte flipped somewhere in what the store has written")
         for _ in range(10):
