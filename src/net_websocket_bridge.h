@@ -53,7 +53,7 @@ static constexpr int BRIDGE_SOCKET_BUFFER = 1024 * 1024;
 inline std::pair<std::string, P2PWebSocketCompression>
 NegotiateP2PCompression(std::string_view offered_protocols,
                         bool permessage_deflate_offered) {
-    // Lotus v2: p2p-v2 wins wherever it is in the client's list.
+    // Lotus v2: p2p-lotus wins wherever it is in the client's list.
     for (std::string_view rest{offered_protocols}; !rest.empty();) {
         const size_t comma{rest.find(',')};
         std::string_view token{rest.substr(0, comma)};
