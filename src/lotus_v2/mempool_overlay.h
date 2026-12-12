@@ -46,13 +46,25 @@ struct SmtStoredValue {
 };
 
 /**
- * Persistent Sparse Merkle Tree node for UTXO state commitments.
- * Shared across historical block snapshots and mempool overlay layers.
+ * Persistent node of the UTXO state tree, shared across historical block
+ * snapshots and mempool overlay layers. A leaf holds one coin; an interior
+ * node splits at `depth` into two non-empty children. `key` is the leaf's key,
+ * or for an interior node a key in its subtree (its bits below `depth` are
+ * the subtree's common prefix). An interior node's `digest` is its own hash;
+ * SmtRoot() gives the tree root.
+ *
+ * A node may be unloaded: it then carries its digest, key, depth and sums,
+ * but neither its coin nor its children, which are in the node store
+ * (utxo_tree_cache.h). Everything that reads `coin` or `child` goes through
+ * SmtLoad() first. Without a store attached every node is loaded.
  */
 struct SmtNode {
     Hash digest{};
-    uint32_t count{0};
+    // Coins below this node. A coin set can pass 2^32 coins.
+    uint64_t count{0};
     uint32_t min_expiration_height{UINT32_MAX};
+    // Split depth of an interior node; UTXO_LEAF_DEPTH for a leaf.
+    uint16_t depth{UTXO_LEAF_DEPTH};
     // Native atoms of every coin below this node; token amounts are not
     // counted. The supply can pass 2^64 atoms, so the sum is 128 bits wide.
     // It is bookkeeping only: it is not hashed into the digest and is
@@ -62,11 +74,12 @@ struct SmtNode {
     std::shared_ptr<const Coin> coin;
     std::array<std::shared_ptr<const SmtNode>, 2> child;
 
-    bool IsLeaf() const noexcept { return coin != nullptr; }
-    Hash ChildHash(unsigned bit) const {
-        return child[bit] ? child[bit]->digest : EmptyUtxoRoot();
+    bool IsLeaf() const noexcept { return depth == UTXO_LEAF_DEPTH; }
+    bool IsLoaded() const noexcept {
+        return IsLeaf() ? coin != nullptr : child[0] != nullptr;
     }
-    void Refresh(unsigned depth);
+    UtxoSubtree Subtree() const noexcept { return {digest, key, depth}; }
+    void Refresh();
 };
 
 /** The native atoms below a node; zero for an empty tree. */
@@ -81,7 +94,9 @@ inline SmtValue SmtTotal(const std::shared_ptr<SmtNode> &node) noexcept {
 }
 
 bool SmtKeyBit(const Hash &key, unsigned depth) noexcept;
-void SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin);
+// False, leaving `root` unchanged, for an invalid coin or one whose key a
+// different outpoint holds. A coin with the same outpoint is replaced.
+bool SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin);
 void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint);
 /**
  * 16-shard MonadDB-style parallel Sparse Merkle Tree batch update.
@@ -89,16 +104,15 @@ void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint);
  * mutations across the 16 independent subtrees at depth 4 (`key[0] & 0x0F`),
  * updates all 16 subtrees in parallel with zero lock contention, and zips the
  * 16 depth-4 roots through depths 3 -> 2 -> 1 -> 0.
- * Guaranteed 100% bit-identical to serial SmtErase + SmtInsert.
+ * Guaranteed 100% bit-identical to serial SmtErase + SmtInsert. Returns the
+ * number of inserted coins left out, as SmtInsert would reject them.
  */
-void SmtBatchUpdateParallel(
+size_t SmtBatchUpdateParallel(
     std::shared_ptr<const SmtNode> &root,
     std::span<const Outpoint> erased,
     std::span<const Coin> inserted);
 std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
                                     const Outpoint &outpoint);
-const Coin *SmtFindBorrowed(const SmtNode *root,
-                            const Outpoint &outpoint) noexcept;
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root);
 
 /**
@@ -176,12 +190,13 @@ private:
  */
 struct UtxoOverlayNode {
     Hash digest{};
-    uint32_t count{0};
+    uint64_t count{0};
     std::array<uint32_t, 2> child{{0, 0}};
     std::array<std::shared_ptr<const SmtNode>, 2> base_child{{nullptr, nullptr}};
     std::shared_ptr<const SmtNode> base_self{nullptr};
     Hash key{};
     std::shared_ptr<const Coin> coin;
+    uint16_t depth{UTXO_LEAF_DEPTH}; // Split depth of an interior node.
     bool is_leaf{false};
     bool digest_dirty{false};
 };
@@ -206,15 +221,17 @@ public:
     void Reset(std::shared_ptr<const SmtNode> base_root = nullptr);
     void Reserve(size_t capacity);
 
-    void InsertCoin(const Coin &coin);
+    // False, leaving the tree unchanged, as SmtInsert.
+    bool InsertCoin(const Coin &coin);
     void EraseOutpoint(const Outpoint &outpoint);
 
     /**
      * 16-shard MonadDB-style parallel batch update on the contiguous UTXO
      * overlay arena. Guaranteed 100% bit-identical to serial EraseOutpoint +
-     * InsertCoin.
+     * InsertCoin. Returns the number of inserted coins left out, as
+     * InsertCoin would reject them.
      */
-    void BatchUpdateParallel(
+    size_t BatchUpdateParallel(
         std::span<const Outpoint> erased,
         std::span<const Coin> inserted);
 
@@ -239,17 +256,18 @@ private:
     uint32_t ImportSmtNode(const std::shared_ptr<const SmtNode> &smt_node);
     std::shared_ptr<const SmtNode> ExportSmtNode(uint32_t node_idx) const;
     uint32_t MakeLeaf(const Coin &coin, const Hash &key, const Hash &leaf_hash);
-    uint32_t JoinLeaves(uint32_t existing_idx, uint32_t added_idx,
-                        unsigned depth);
+    uint32_t SplitAbove(uint32_t existing_idx, uint32_t added_idx, unsigned split);
     uint32_t EnsureChildLoaded(uint32_t node_idx, unsigned bit);
+    // Sets *rejected when a different outpoint holds `key`.
     uint32_t InsertAt(uint32_t node_idx, const Coin &coin, const Hash &key,
-                      const Hash &leaf_hash, unsigned depth);
+                      const Hash &leaf_hash, bool *rejected = nullptr);
     uint32_t EraseAt(uint32_t node_idx, const Outpoint &outpoint,
-                     const Hash &key, unsigned depth);
-    Hash ChildHash(const UtxoOverlayNode &node, unsigned bit) const;
-    uint32_t ChildCount(const UtxoOverlayNode &node, unsigned bit) const;
-    void RefreshNode(uint32_t idx, unsigned depth) const;
-    void EnsureDigest(uint32_t idx, unsigned depth) const;
+                     const Hash &key);
+    UtxoSubtree ChildSubtree(const UtxoOverlayNode &node, unsigned bit) const;
+    uint64_t ChildCount(const UtxoOverlayNode &node, unsigned bit) const;
+    void RefreshNode(uint32_t idx) const;
+    // `top`: hash the 16 prefix subtrees in parallel when the tree is large.
+    void EnsureDigest(uint32_t idx, bool top) const;
 };
 
 Hash EmptyTxRoot();
