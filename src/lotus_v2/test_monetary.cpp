@@ -19,7 +19,7 @@ void Reject(const std::function<void()> &fn, const char *message) {
     try { fn(); } catch (const std::invalid_argument &) { return; }
     throw std::runtime_error(message);
 }
-const MonetaryProfile P{2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
+const MonetaryProfile P{2, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
 MonetaryState State(uint64_t reserve, uint64_t tail, Int work, uint64_t ema) {
     Hash bytes{};
     for (auto &byte : bytes) {
@@ -150,7 +150,6 @@ void HandCalculated() {
     MonetaryProfile wide_shift = P;
     wide_shift.boot_shift = 10000;
     wide_shift.ema_shift = 10000;
-    wide_shift.tx_knee_shift = 10000;
     wide_shift.linear_shift = 10000;
     wide_shift.quad_shift = 10000;
     Check(BlockEffectiveCost(0, {1}, wide_shift) == 1, "large profile shift");
@@ -259,7 +258,7 @@ std::string Hex(std::span<const uint8_t> bytes) {
 }
 MonetaryProfile Moving(uint64_t tail, uint32_t ref_shift, const Int &work,
                        uint32_t boot_shift = 22) {
-    MonetaryProfile p{boot_shift, 18, 10, uint64_t{1} << 34, 32, 32, 0, 0, 546,
+    MonetaryProfile p{boot_shift, 10, uint64_t{1} << 34, 32, 32, 0, 0, 10'000,
                       1000, tail, Hash{}, ref_shift, 0};
     Int value = work;
     for (auto &byte : p.genesis_work) {
@@ -422,7 +421,7 @@ void SubsidyIndexRules() {
            "the development profile has no reference subsidy");
     // At genesis the work is the reference work, so the factor is 1.
     Check(IndexedFeeRatePerKcu(launch, genesis) == 14'800 &&
-              IndexedDustLimit(launch, genesis) == 546 &&
+              IndexedDustLimit(launch, genesis) == 10'000 &&
               Int(IndexedRentPerBlock(launch, genesis).per_block) == Int(1) << INDEXED_RENT_SHIFT &&
               IndexedAmount(launch, genesis, 1000, IndexRounding::Down) == 1000,
           "indexed amounts at block 1");
@@ -444,26 +443,31 @@ void SubsidyIndexRules() {
         Check(IndexedFeeRatePerKcu(launch, quarter) == (root + ((Int(1) << 32) - 1)) >> 32 &&
                   IndexedFeeRatePerKcu(launch, quarter) == 8'084,
               "the rate at four times the reference work");
-        Check(IndexedDustLimit(launch, quarter) == 299, "dust rounds up");
+        Check(IndexedDustLimit(launch, quarter) == 5'462, "dust rounds up");
     }
     Reject([&] { IndexedFeeRatePerKcu(P, genesis); },
            "unindexed profile has no relay rate");
+    // The token burn: twice the block's dust limit for each token output.
+    Check(TokenOutputBurn(10'000, 0) == 0 && TokenOutputBurn(10'000, 1) == 20'000 &&
+              TokenOutputBurn(4'398, 3) == 26'388,
+          "token burn");
     // The relay fee: the token burn plus the cost at the rate, rounded up once.
-    Check(IndexedRelayFee(launch, 1'000'000, 14'800, 1, 0, 546) ==
-                  14'800'000 + 2 * launch.dust_limit &&
-              IndexedRelayFee(launch, 832, 14'800, 0, 0, 546) == 12'314 &&
-              IndexedRelayFee(launch, 1, 1, 0, 0, 546) == 1 &&
-              IndexedRelayFee(launch, 0, 14'800, 2, 0, 546) == 4 * launch.dust_limit,
+    Check(IndexedRelayFee(1'000'000, 14'800, 20'000, 0, 10'000) == 14'800'000 + 20'000 &&
+              IndexedRelayFee(830, 14'800, 0, 0, 10'000) == 12'284 &&
+              IndexedRelayFee(1, 1, 0, 0, 10'000) == 1 &&
+              IndexedRelayFee(0, 14'800, 40'000, 0, 10'000) == 40'000,
           "relay fee");
-    // Each coin spent takes the dust limit off the cost part, never below
-    // zero and never off the token burn.
-    Check(IndexedRelayFee(launch, 832, 14'800, 0, 1, 546) == 12'314 - 546 &&
-              IndexedRelayFee(launch, 832, 14'800, 0, 22, 546) == 12'314 - 22 * 546 &&
-              IndexedRelayFee(launch, 832, 14'800, 0, 23, 546) == 0 &&
-              IndexedRelayFee(launch, 832, 14'800, 2, 23, 546) == 4 * launch.dust_limit &&
-              IndexedRelayFee(launch, 1, 1, 0, 1, 546) == 0,
-          "relay fee discount for coins spent");
-    Reject([&] { IndexedRelayFee(launch, 1, 0, 0, 0, 546); }, "the relay rate is at least 1");
+    // Each coin removed takes the dust limit off the cost part, down to a
+    // quarter of it (rounded up) and never off the token burn. A hundred
+    // keyhash coins into one cost 61,922 cu: 916,446 atoms undiscounted.
+    Check(IndexedRelayFee(1'358, 14'800, 0, 1, 10'000) == 20'099 - 10'000 &&
+              IndexedRelayFee(61'922, 14'800, 0, 68, 10'000) == 916'446 - 680'000 &&
+              IndexedRelayFee(61'922, 14'800, 0, 69, 10'000) == 229'112 &&
+              IndexedRelayFee(61'922, 14'800, 0, 99, 10'000) == 229'112 &&
+              IndexedRelayFee(61'922, 14'800, 60'000, 99, 10'000) == 60'000 + 229'112 &&
+              IndexedRelayFee(1, 1, 0, 1, 10'000) == 1,
+          "relay fee discount for coins removed");
+    Reject([&] { IndexedRelayFee(1, 0, 0, 0, 10'000); }, "the relay rate is at least 1");
     // A block on a launch profile owes no burn beyond half of its fees and
     // its transactions owe no byte fee, whatever the block costs.
     const auto block1 =
@@ -489,6 +493,25 @@ void SubsidyIndexRules() {
     Reject([&] { AdvanceMonetary(launch, genesis, work, {token}, 0, 0, 300, 2,
                                  4000, 4000); },
            "token burn floor");
+    // The burn is twice the dust limit of the block, which follows the
+    // index: where the limit is 5,462 a token output burns 10,924.
+    {
+        MonetaryState quarter = genesis;
+        Int acc = (work / 4) << launch.ref_shift;
+        for (auto &byte : quarter.ref_work_acc) {
+            byte = static_cast<uint8_t>((acc & 255).convert_to<unsigned>());
+            acc >>= 8;
+        }
+        quarter.tail_subsidy = StateTail(launch, quarter);
+        const MonetaryOrdinaryTx exact{1000 + 10'924, 1000, 250, 1, 0};
+        const MonetaryOrdinaryTx short_by_one{1000 + 10'923, 1000, 250, 1, 0};
+        Check(AdvanceMonetary(launch, quarter, work, {exact}, 0, 0, 300, 2, 4000, 4000)
+                      .token_burn == 10'924,
+              "token burn at the block's dust limit");
+        Reject([&] { AdvanceMonetary(launch, quarter, work, {short_by_one}, 0, 0, 300, 2,
+                                     4000, 4000); },
+               "token burn floor at the block's dust limit");
+    }
 }
 MonetaryProfile Indexed(std::istream &in) {
     uint64_t tg, idx; uint32_t k, boot; Int wg;
@@ -505,13 +528,14 @@ void FeeVectors() {
             if (op == "quote") {
                 // The relay fee of one transaction: its rate and what it owes.
                 const auto profile = Indexed(std::cin);
-                std::string tip; uint64_t cost; unsigned tokens, coins;
-                std::cin >> tip >> cost >> tokens >> coins;
+                std::string tip; uint64_t cost; unsigned tokens, removed;
+                std::cin >> tip >> cost >> tokens >> removed;
                 const MonetaryState state = DecodeMonetaryState(Unhex(tip));
                 const uint64_t rate = IndexedFeeRatePerKcu(profile, state);
                 const uint64_t dust = IndexedDustLimit(profile, state);
                 std::cout << rate << ' '
-                          << IndexedRelayFee(profile, cost, rate, tokens, coins, dust) << ' '
+                          << IndexedRelayFee(cost, rate, TokenOutputBurn(dust, tokens),
+                                             removed, dust) << ' '
                           << dust << ' '
                           << Int(IndexedRentPerBlock(profile, state).per_block) << '\n';
             } else if (op == "block") {
