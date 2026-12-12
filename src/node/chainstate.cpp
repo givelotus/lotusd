@@ -165,6 +165,10 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         }
     }
 
+    // What Avalanche finalized before the node stopped is final again
+    // before any chain is selected.
+    chainman.ActiveChainstate().RestoreAvalancheFinalizedBlock();
+
     // Now that chainstates are loaded and we're able to flush to
     // disk, rebalance the coins caches to desired levels based
     // on the condition of each chainstate.
