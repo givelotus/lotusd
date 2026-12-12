@@ -742,8 +742,10 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-gbtwithoutpeers",
-        "Allow getblocktemplate to succeed without connected P2P peers in "
-        "non-regtest networks for standalone benchmark harnesses (default: 0)",
+        "Let getblocktemplate return a template while this node has no "
+        "connected peers. Without it getblocktemplate fails with \"not "
+        "connected\" until a peer connects, on every network, regtest "
+        "included. For tests and standalone benchmark harnesses (default: 0)",
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-coinstatsindex",
