@@ -572,7 +572,8 @@ BOOST_AUTO_TEST_CASE(compact_slots) {
 
 BOOST_AUTO_TEST_CASE(compact_slots_non_uniform_scores) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
-    avalanche::PeerManager pm(PROOF_DUST_THRESHOLD, chainman);
+    // The scores below are literal, so the smallest stake is too.
+    avalanche::PeerManager pm(10'000 * COIN, chainman);
 
     // Add 4 peers with distinct scores
     const std::array<uint32_t, 4> scores{{10000, 20000, 30000, 40000}};
@@ -617,13 +618,17 @@ BOOST_AUTO_TEST_CASE(compact_slots_non_uniform_scores) {
 
 BOOST_AUTO_TEST_CASE(node_crud) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
-    avalanche::PeerManager pm(PROOF_DUST_THRESHOLD, chainman);
+    // The two scores below are literal, 400,000 to 1, so the smallest stake
+    // is too. A score is 32 bits wide: a larger ratio does not fit above the
+    // tests' usual stake.
+    const uint32_t low_score = 10'000;
+    const uint32_t high_score = 4'000'000'000;
+    avalanche::PeerManager pm(int64_t(low_score) * PROOF_SCORE_UNIT, chainman);
 
     Chainstate &active_chainstate = chainman.ActiveChainstate();
 
     // Create one peer.
-    auto proof =
-        buildRandomProof(active_chainstate, 10000000 * MIN_VALID_PROOF_SCORE);
+    auto proof = buildRandomProof(active_chainstate, high_score);
     BOOST_CHECK(pm.registerProof(proof));
     BOOST_CHECK_EQUAL(pm.selectNode(), NO_NODE);
 
@@ -663,8 +668,8 @@ BOOST_AUTO_TEST_CASE(node_crud) {
     }
 
     // Move a node from a peer to another. This peer has a very low score such
-    // as chances of being picked are 1 in 10 million.
-    addNodeWithScore(active_chainstate, pm, 3, MIN_VALID_PROOF_SCORE);
+    // as chances of being picked are 1 in 400,000.
+    addNodeWithScore(active_chainstate, pm, 3, low_score);
 
     int node3selected = 0;
     for (int i = 0; i < 100; i++) {
