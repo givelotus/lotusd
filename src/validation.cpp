@@ -8446,16 +8446,11 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                 // node will be able to switch back to the right tip in this
                 // case.
                 if (avalanche->hasFinalizedTip()) {
-                    // Special case for testnet, don't reject blocks mined with
-                    // the min difficulty
-                    if (!consensusParams.fPowAllowMinDifficultyBlocks ||
-                        (blockConnecting.GetBlockTime() <=
-                         pindexNew->pprev->GetBlockTime() +
-                             2 * consensusParams.nPowTargetSpacing)) {
-                        parkingPolicies.emplace_back(
-                            std::make_unique<RTTPolicy>(consensusParams,
-                                                        *pindexNew));
-                    }
+                    // The policy itself leaves alone a block that the
+                    // minimum difficulty rule exempts
+                    // (GetRTTWorkRequiredForBlock).
+                    parkingPolicies.emplace_back(std::make_unique<RTTPolicy>(
+                        consensusParams, *pindexNew));
                 }
 
                 // Avalanche enforces the coinbase split, so nothing is
