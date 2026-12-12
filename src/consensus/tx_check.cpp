@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/tx_check.h>
+
 #include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
@@ -9,6 +11,18 @@
 #include <primitives/transaction.h>
 
 #include <unordered_set>
+
+bool CheckOutputAmount(const CTxOut &txout, TxValidationState &state) {
+    if (txout.nValue < Amount::zero()) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-vout-negative");
+    }
+    if (txout.nValue > MAX_MONEY) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-vout-toolarge");
+    }
+    return true;
+}
 
 static bool CheckTransactionCommon(const CTransaction &tx,
                                    TxValidationState &state) {
@@ -45,17 +59,13 @@ static bool CheckTransactionCommon(const CTransaction &tx,
     // Check for negative or overflow output values (see CVE-2010-5139)
     Amount nValueOut = Amount::zero();
     for (const auto &txout : tx.vout) {
-        if (txout.nValue < Amount::zero()) {
-            return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                 "bad-txns-vout-negative");
+        if (!CheckOutputAmount(txout, state)) {
+            return false;
         }
+        // A token amount is not native value. The outputs of one token are
+        // totalled with the inputs, in Consensus::CheckTxInputs.
         if ((txout.nFlags & 1) != 0) {
             continue;
-        }
-
-        if (txout.nValue > MAX_MONEY) {
-            return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                 "bad-txns-vout-toolarge");
         }
 
         nValueOut += txout.nValue;
