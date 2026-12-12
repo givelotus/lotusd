@@ -16,6 +16,8 @@
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/transaction.h>
 #include <lotus_v2/address.h>
 #include <lotus_v2/output.h>
 #include <node/context.h>
@@ -43,6 +45,8 @@
 #include <cstring>
 #include <future>
 #include <limits>
+#include <map>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -1003,6 +1007,421 @@ BOOST_AUTO_TEST_CASE(shutdown_drains_node_dependent_work) {
     BOOST_CHECK_THROW(
         pool->SubmitShare(config, m_node, 1, "late", std::nullopt, 0),
         std::runtime_error);
+}
+
+// More workers than a coinbase has outputs: the pool hands out work that
+// pays the newest shares, its block is accepted, and the next job pays the
+// shares that are then the newest.
+BOOST_AUTO_TEST_CASE(more_workers_than_outputs_are_paid_by_turns) {
+    using lotus::v2::node::PoolJob;
+    using lotus::v2::node::PoolWorker;
+    const Config &config = GetConfig();
+    auto pool_ptr = node::GetMiningPool(m_node);
+    auto &pool = *pool_ptr;
+
+    const size_t workers = 230;
+    std::vector<std::string> addresses;
+    for (size_t i = 0; i < workers; ++i) {
+        CKey key;
+        key.MakeNewKey(true);
+        addresses.push_back(NativeAddress(key));
+        PoolJob job;
+        PoolWorker worker;
+        pool.GetMiningJobJSON(config, m_node, addresses.back(), &job, &worker);
+        const auto result = pool.SubmitShare(
+            config, m_node, job.job_id, addresses.back(), std::nullopt,
+            FindShareNonce(job.header_134, worker.nonce_prefix,
+                           worker.share_target, job.network_target, true));
+        BOOST_REQUIRE(result.accepted && !result.block_found);
+    }
+
+    // What a job pays each worker, having checked its coinbase.
+    const auto payments = [&](const PoolJob &job) {
+        std::map<std::string, Amount> paid;
+        Amount total = Amount::zero();
+        for (const CTxOut &out : job.coinbase_tx->vout) {
+            for (const std::string &address : addresses) {
+                if (out.vBranches.at(0) == AddressRoot(address)) {
+                    BOOST_CHECK(paid.emplace(address, out.nValue).second);
+                    total += out.nValue;
+                }
+            }
+        }
+        BOOST_CHECK(total == job.worker_reward);
+        BOOST_CHECK(job.worker_reward + job.operator_commission ==
+                    job.block_reward);
+        BOOST_CHECK_LE(::GetSerializeSize(*job.coinbase_tx),
+                       lotus::v2::MAX_COINBASE_BYTES);
+        BOOST_CHECK_LE(job.coinbase_tx->vout.size(), lotus::v2::MAX_TX_OUTPUTS);
+        // One more worker output would not fit.
+        BOOST_CHECK_GT(::GetSerializeSize(*job.coinbase_tx) + 45,
+                       lotus::v2::MAX_COINBASE_BYTES);
+        return paid;
+    };
+
+    PoolJob job;
+    PoolWorker worker;
+    pool.GetMiningJobJSON(config, m_node, addresses[0], &job, &worker);
+    const auto first = payments(job);
+    const size_t outputs = first.size();
+    BOOST_CHECK_GE(outputs, 215U);
+    BOOST_CHECK_LT(outputs, workers);
+    // The newest shares are paid, equally but for the atoms left over.
+    const Amount each = job.worker_reward / int64_t(outputs);
+    for (size_t i = 0; i < workers; ++i) {
+        const UniValue stats = pool.GetWorkerStatsJSON(addresses[i]);
+        const bool paid = i >= workers - outputs;
+        BOOST_CHECK_EQUAL(first.count(addresses[i]), paid ? 1U : 0U);
+        BOOST_CHECK_EQUAL(stats.find_value("in_payout_window").get_bool(), paid);
+        BOOST_CHECK_EQUAL(
+            stats.find_value("expected_payment_sats").getInt<int64_t>(),
+            paid ? first.at(addresses[i]) / SATOSHI : 0);
+        if (paid) {
+            BOOST_CHECK(first.at(addresses[i]) >= each);
+            BOOST_CHECK(first.at(addresses[i]) < each + int64_t(outputs) * SATOSHI);
+        }
+    }
+
+    // The block is found by the first worker, whom its coinbase does not
+    // pay, and is accepted.
+    const auto found = pool.SubmitShare(
+        config, m_node, job.job_id, addresses[0], std::nullopt,
+        FindShareNonce(job.header_134, worker.nonce_prefix, worker.share_target,
+                       job.network_target, false));
+    BOOST_REQUIRE(found.block_found);
+    BOOST_CHECK(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()
+                                       ->GetBlockHash()) == found.block_hash);
+
+    // Its share is now the newest: the next job pays it, and no longer the
+    // worker whose share was the oldest paid.
+    PoolJob next;
+    pool.GetMiningJobJSON(config, m_node, addresses[1], &next);
+    const auto second = payments(next);
+    BOOST_CHECK_EQUAL(second.size(), outputs);
+    BOOST_CHECK_EQUAL(second.count(addresses[0]), 1U);
+    BOOST_CHECK_EQUAL(second.count(addresses[workers - outputs]), 0U);
+    BOOST_CHECK_EQUAL(second.count(addresses[workers - outputs + 1]), 1U);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// The one rule for whom a pool block pays: the most recent shares, as many
+// recipients as fit.
+namespace {
+
+using lotus::v2::node::ComputePoolPayments;
+using lotus::v2::node::PoolPayee;
+using lotus::v2::node::PoolPayment;
+using lotus::v2::node::PoolShare;
+using lotus::v2::node::PoolWorkerOutputCapacity;
+
+/** Payees order as their numbers do. */
+PoolPayee Payee(uint32_t number) {
+    PoolPayee payee{};
+    payee[0] = uint8_t(number >> 16);
+    payee[1] = uint8_t(number >> 8);
+    payee[2] = uint8_t(number);
+    return payee;
+}
+
+Amount Atoms(int64_t atoms) {
+    return atoms * SATOSHI;
+}
+
+/** The payments of a block, having checked what all payments satisfy. */
+std::map<PoolPayee, Amount> Pay(const std::vector<PoolShare> &window,
+                                int64_t reward, size_t max_outputs,
+                                int64_t dust) {
+    const auto payments =
+        ComputePoolPayments(window, Atoms(reward), max_outputs, Atoms(dust));
+    BOOST_CHECK(payments == ComputePoolPayments(window, Atoms(reward),
+                                                max_outputs, Atoms(dust)));
+    BOOST_CHECK_LE(payments.size(), max_outputs);
+    std::map<PoolPayee, Amount> paid;
+    Amount total = Amount::zero();
+    const PoolPayee *previous = nullptr;
+    for (const PoolPayment &payment : payments) {
+        BOOST_CHECK(!previous || *previous < payment.payee);
+        previous = &payment.payee;
+        BOOST_CHECK(payment.amount == Amount::zero() ||
+                    payment.amount >= Atoms(dust));
+        total += payment.amount;
+        paid[payment.payee] = payment.amount;
+    }
+    // The worker outputs are the whole reward, to the atom.
+    BOOST_CHECK(payments.empty() || total == Atoms(reward));
+    return paid;
+}
+
+/** One share of weight 1 for each number, oldest first. */
+std::vector<PoolShare> Shares(std::initializer_list<uint32_t> numbers) {
+    std::vector<PoolShare> window;
+    for (uint32_t number : numbers) {
+        window.push_back({Payee(number), 1});
+    }
+    return window;
+}
+
+/** How a long run of pool blocks paid its recipients. */
+struct LongRun {
+    //! Each recipient's total over its share of all rewards by weight.
+    double least{0}, most{0};
+    //! The part of the blocks a recipient was paid in, on average.
+    double paid_in{0};
+    //! What a payment was over one block's fair share, on average.
+    double payment{0};
+    //! The rewards' part received by recipient 0.
+    double first{0};
+    size_t never_paid{0};
+};
+
+/**
+ * Pool blocks found at random among shares. `next` gives the recipient of
+ * each share; the window is the newest `window_size` shares. Recipient 0 has
+ * `first_weight` of every `total_weight` of work, the others the rest
+ * equally.
+ */
+template <typename Next>
+LongRun RunPool(size_t recipients, size_t window_size, size_t max_outputs,
+                size_t blocks, uint64_t shares_per_block, Next next,
+                std::mt19937_64 &rng, double first_part) {
+    const int64_t reward = 130'000'000'123, dust = 546;
+    std::deque<PoolShare> window;
+    std::vector<Amount> received(recipients);
+    std::vector<size_t> times(recipients);
+    size_t found = 0, payments = 0;
+    while (found < blocks) {
+        window.push_back({Payee(next()), 65'536});
+        if (window.size() > window_size) {
+            window.pop_front();
+        }
+        if (rng() % shares_per_block != 0) {
+            continue;
+        }
+        ++found;
+        const std::vector<PoolShare> shares(window.begin(), window.end());
+        for (const auto &[payee, amount] : Pay(shares, reward, max_outputs, dust)) {
+            const size_t number = (payee[0] << 16) | (payee[1] << 8) | payee[2];
+            received[number] += amount;
+            times[number] += amount > Amount::zero();
+            payments += amount > Amount::zero();
+        }
+    }
+    LongRun run;
+    const double all = double(reward) * blocks;
+    const double other_part = (1 - first_part) / (recipients - 1);
+    run.first = (received[0] / SATOSHI) / all;
+    run.least = run.most = (received[1] / SATOSHI) / (all * other_part);
+    for (size_t i = 1; i < recipients; ++i) {
+        const double ratio = (received[i] / SATOSHI) / (all * other_part);
+        run.least = std::min(run.least, ratio);
+        run.most = std::max(run.most, ratio);
+        run.never_paid += times[i] == 0;
+    }
+    run.paid_in = double(payments) / (double(blocks) * recipients);
+    run.payment = all / payments / (double(reward) / recipients);
+    return run;
+}
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(pool_payout_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(worker_output_capacity) {
+    // A pool coinbase with three required outputs is 59 + 4 + 3 * 45 bytes
+    // and has room for 217 more outputs in the 10,000 bytes.
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(198, 3, 45), 217U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(63, 0, 45), 220U);
+    // A longer coinbase message leaves room for fewer.
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(198 + 5000, 3, 45), 106U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(9'953, 0, 45), 1U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(9'954, 0, 45), 0U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(20'000, 0, 45), 0U);
+    // Never more than the 256 outputs of a transaction less the required.
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(100, 3, 10), 253U);
+    BOOST_CHECK_EQUAL(PoolWorkerOutputCapacity(100, 256, 10), 0U);
+    // Whatever the capacity says fits.
+    for (uint64_t base : {63U, 198U, 4000U, 9000U}) {
+        const size_t count = PoolWorkerOutputCapacity(base, 3, 45);
+        BOOST_CHECK_LE(base + 2 + count * 45, lotus::v2::MAX_COINBASE_BYTES);
+        BOOST_CHECK_LE(3 + count, lotus::v2::MAX_TX_OUTPUTS);
+    }
+
+    // With the room a long message leaves, the newest shares are paid.
+    const size_t room = PoolWorkerOutputCapacity(198 + 9'700, 3, 45);
+    BOOST_CHECK_EQUAL(room, 2U);
+    const auto paid = Pay(Shares({1, 2, 3, 4}), 1000, room, 1);
+    BOOST_CHECK(paid == (std::map<PoolPayee, Amount>{{Payee(3), Atoms(500)},
+                                                     {Payee(4), Atoms(500)}}));
+}
+
+BOOST_AUTO_TEST_CASE(payments_are_exact) {
+    // One worker is paid everything.
+    BOOST_CHECK(Pay(Shares({1}), 1'000'003, 217, 546) ==
+                (std::map<PoolPayee, Amount>{{Payee(1), Atoms(1'000'003)}}));
+
+    // 3 : 1 of 1,001 atoms is 750 and 250, and the atom left over goes to
+    // the greater weight.
+    BOOST_CHECK(Pay({{Payee(1), 3}, {Payee(2), 1}}, 1001, 217, 1) ==
+                (std::map<PoolPayee, Amount>{{Payee(1), Atoms(751)},
+                                             {Payee(2), Atoms(250)}}));
+    // A recipient's shares add up wherever they are in the window.
+    BOOST_CHECK(Pay(Shares({1, 2, 1, 1}), 1001, 217, 1) ==
+                (std::map<PoolPayee, Amount>{{Payee(1), Atoms(751)},
+                                             {Payee(2), Atoms(250)}}));
+    // Of equal weights the lowest payee takes the atoms left over.
+    BOOST_CHECK(Pay(Shares({7, 6, 5}), 1000, 217, 1) ==
+                (std::map<PoolPayee, Amount>{{Payee(5), Atoms(334)},
+                                             {Payee(6), Atoms(333)},
+                                             {Payee(7), Atoms(333)}}));
+
+    // Weights and rewards at the top of their ranges do not overflow. Each
+    // heavy share rounds down to one atom under half, the light one to
+    // nothing, and the two atoms left over go to the lower heavy payee.
+    const uint64_t heavy = uint64_t{1} << 48;
+    const int64_t all_money = 2'100'000'000'000'000;
+    std::vector<PoolShare> window{{Payee(3), 1}};
+    for (int i = 0; i < 1000; ++i) {
+        window.push_back({Payee(1), heavy});
+        window.push_back({Payee(2), heavy});
+    }
+    BOOST_CHECK(Pay(window, all_money, 217, 1) ==
+                (std::map<PoolPayee, Amount>{{Payee(1), Atoms(all_money / 2 + 1)},
+                                             {Payee(2), Atoms(all_money / 2 - 1)},
+                                             {Payee(3), Amount::zero()}}));
+
+    // Nothing is paid when nothing can be.
+    BOOST_CHECK(Pay(Shares({1, 2}), 545, 217, 546).empty());
+    BOOST_CHECK(Pay(Shares({1, 2}), 0, 217, 546).empty());
+    BOOST_CHECK(Pay(Shares({1, 2}), 1000, 0, 546).empty());
+    BOOST_CHECK(Pay({}, 1000, 217, 546).empty());
+    BOOST_CHECK(Pay({{Payee(1), 0}}, 1000, 217, 546).empty());
+}
+
+BOOST_AUTO_TEST_CASE(payments_go_to_the_newest_recipients_that_fit) {
+    // Exactly as many recipients as outputs: the whole window counts,
+    // payee 1's older shares too.
+    const int64_t reward = 130'000'000'123;
+    std::vector<PoolShare> window = Shares({1, 1, 1});
+    for (uint32_t i = 1; i <= 217; ++i) {
+        window.push_back({Payee(i), 1});
+    }
+    auto paid = Pay(window, reward, 217, 546);
+    BOOST_CHECK_EQUAL(paid.size(), 217U);
+    // 220 shares: four of them payee 1's, which also has the greatest
+    // weight and takes the atoms the division leaves.
+    BOOST_CHECK(paid.at(Payee(1)) == Atoms(reward - 216 * (reward / 220)));
+    BOOST_CHECK(paid.at(Payee(1)) > Atoms(reward * 4 / 220));
+    for (uint32_t i = 2; i <= 217; ++i) {
+        BOOST_CHECK(paid.at(Payee(i)) == Atoms(reward / 220));
+    }
+
+    // One recipient more. Walking back from the newest share, payee 218's
+    // share is the one that does not fit: the payout window starts after
+    // it, and payee 1's three older shares are outside it too.
+    window = Shares({1, 1, 1, 218});
+    for (uint32_t i = 1; i <= 217; ++i) {
+        window.push_back({Payee(i), 1});
+    }
+    paid = Pay(window, reward, 217, 546);
+    BOOST_CHECK_EQUAL(paid.size(), 217U);
+    BOOST_CHECK_EQUAL(paid.count(Payee(218)), 0U);
+    BOOST_CHECK(paid.at(Payee(1)) == Atoms(reward / 217 + reward % 217));
+    for (uint32_t i = 2; i <= 217; ++i) {
+        BOOST_CHECK(paid.at(Payee(i)) == Atoms(reward / 217));
+    }
+
+    // A share of a recipient already in is no reason to stop: the walk goes
+    // on through payee 217's older share to the first new recipient.
+    window = Shares({1, 218, 217});
+    for (uint32_t i = 1; i <= 217; ++i) {
+        window.push_back({Payee(i), 1});
+    }
+    paid = Pay(window, reward, 217, 546);
+    BOOST_CHECK_EQUAL(paid.count(Payee(218)), 0U);
+    BOOST_CHECK(paid.at(Payee(217)) == Atoms(reward - 216 * (reward / 218)));
+    BOOST_CHECK(paid.at(Payee(1)) == Atoms(reward / 218));
+
+    // The newest shares are the ones paid, whoever they are.
+    BOOST_CHECK(Pay(Shares({1, 2, 3, 4, 5}), 900, 3, 1) ==
+                (std::map<PoolPayee, Amount>{{Payee(3), Atoms(300)},
+                                             {Payee(4), Atoms(300)},
+                                             {Payee(5), Atoms(300)}}));
+    BOOST_CHECK(Pay(Shares({5, 4, 3, 2, 1, 2}), 900, 3, 1) ==
+                (std::map<PoolPayee, Amount>{{Payee(1), Atoms(225)},
+                                             {Payee(2), Atoms(450)},
+                                             {Payee(3), Atoms(225)}}));
+}
+
+BOOST_AUTO_TEST_CASE(payments_below_dust_go_by_the_remainder_rule) {
+    // Payee 3's 100 atoms are below the dust limit of 546. It gets no
+    // output, and its atoms go where the division's leftover goes: to the
+    // greatest weight.
+    auto paid = Pay({{Payee(1), 25}, {Payee(2), 75}, {Payee(3), 1}}, 10'100, 217, 546);
+    BOOST_CHECK(paid == (std::map<PoolPayee, Amount>{{Payee(1), Atoms(2'500)},
+                                                     {Payee(2), Atoms(7'600)},
+                                                     {Payee(3), Amount::zero()}}));
+    // A credit of exactly the dust limit is paid.
+    paid = Pay({{Payee(1), 546}, {Payee(2), 454}}, 1000, 217, 546);
+    BOOST_CHECK(paid.at(Payee(1)) == Atoms(1000));
+    paid = Pay({{Payee(1), 454}, {Payee(2), 546}, {Payee(3), 1000}}, 2000, 217, 546);
+    BOOST_CHECK(paid == (std::map<PoolPayee, Amount>{{Payee(1), Amount::zero()},
+                                                     {Payee(2), Atoms(546)},
+                                                     {Payee(3), Atoms(1454)}}));
+    // Every credit below the dust limit: one output takes the reward.
+    paid = Pay(Shares({4, 3, 2, 1}), 2000, 217, 546);
+    BOOST_CHECK(paid.at(Payee(1)) == Atoms(2000));
+    BOOST_CHECK(paid.at(Payee(4)) == Amount::zero());
+}
+
+// More recipients than fit: each is paid in some blocks and not in others,
+// and over time what its work is of the pool's.
+BOOST_AUTO_TEST_CASE(a_thousand_equal_recipients_are_paid_in_proportion) {
+    const size_t recipients = 1000, outputs = 217, blocks = 10'000;
+    for (const bool round_robin : {true, false}) {
+        std::mt19937_64 rng{round_robin ? 1u : 2u};
+        uint32_t turn = 0;
+        const auto next = [&]() -> uint32_t {
+            return round_robin ? turn++ % recipients : rng() % recipients;
+        };
+        // A block for every 300 shares on average, at random.
+        const LongRun run = RunPool(recipients, 1000, outputs, blocks, 300,
+                                    next, rng, 1.0 / recipients);
+        BOOST_TEST_MESSAGE((round_robin ? "round robin: " : "random: ")
+                           << "least " << run.least << " most " << run.most
+                           << " paid in " << run.paid_in << " of blocks, "
+                           << run.payment << " fair shares a payment");
+        BOOST_CHECK_EQUAL(run.never_paid, 0U);
+        // Every recipient's total is within a tenth of its fair share.
+        BOOST_CHECK_GT(run.least, 0.90);
+        BOOST_CHECK_LT(run.most, 1.10);
+        // About one block in five, about five times a block's fair share.
+        BOOST_CHECK_GT(run.paid_in, 0.20);
+        BOOST_CHECK_LT(run.paid_in, 0.22);
+        BOOST_CHECK_GT(run.payment, 4.5);
+        BOOST_CHECK_LT(run.payment, 5.0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_dominant_recipient_does_not_crowd_out_the_small) {
+    // Recipient 0 does nine tenths of the work; 999 others share the rest.
+    const size_t recipients = 1000, blocks = 20'000;
+    for (const size_t outputs : {217U, 50U}) {
+        std::mt19937_64 rng{3};
+        const auto next = [&]() -> uint32_t {
+            return rng() % 10 != 0 ? 0 : 1 + rng() % (recipients - 1);
+        };
+        const LongRun run =
+            RunPool(recipients, 1000, outputs, blocks, 300, next, rng, 0.9);
+        BOOST_TEST_MESSAGE(outputs << " outputs: dominant " << run.first
+                                   << " small least " << run.least << " most "
+                                   << run.most);
+        BOOST_CHECK_EQUAL(run.never_paid, 0U);
+        BOOST_CHECK_GT(run.first, 0.895);
+        BOOST_CHECK_LT(run.first, 0.905);
+        BOOST_CHECK_GT(run.least, 0.80);
+        BOOST_CHECK_LT(run.most, 1.20);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
