@@ -156,7 +156,7 @@ static RPCHelpMan verifytxoutproof() {
         "Verifies that a proof points to a transaction in a block, returning "
         "the transaction it commits to\n"
         "and throwing an RPC error if the block is not in our best chain.\n"
-        "In Lotus V2 this is a full-node compatibility verifier that "
+        "In Lotus this is a full-node compatibility verifier that "
         "authenticates the proof against the local full block body, not a "
         "portable header-only native SPV proof.\n",
         {
