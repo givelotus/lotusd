@@ -98,6 +98,20 @@ static void WalletTxToJSON(const CWallet &wallet, const CWalletTx &wtx,
     }
 }
 
+/**
+ * Whether an address_type argument of a wallet call asks for a native
+ * address. Unset, it is the form the wallet's own transactions pay: native,
+ * unless the wallet is set to send in the inherited format, which only a
+ * regtest wallet can be. Throws for a type the chain does not have.
+ */
+static bool WalletAddressTypeIsNative(const UniValue &address_type,
+                                      const CChainParams &chainparams) {
+    if (address_type.isNull() && !WalletBuildsInheritedFormat()) {
+        return true;
+    }
+    return IsNativeAddressType(address_type, chainparams);
+}
+
 static RPCHelpMan getnewaddress() {
     return RPCHelpMan{
         "getnewaddress",
@@ -113,7 +127,7 @@ static RPCHelpMan getnewaddress() {
              "need to exist, it will be created if there is no label by the "
              "given name."},
             {"address_type", RPCArg::Type::STR,
-             RPCArg::DefaultHint{"native; legacy on regtest"},
+             RPCArg::DefaultHint{"native; legacy with -wallettxversion=2"},
              "native or legacy. A native address names a key hash. A legacy "
              "address only exists on regtest, the one network that still "
              "accepts legacy transactions."},
@@ -145,7 +159,8 @@ static RPCHelpMan getnewaddress() {
 
             // A legacy address can only be paid by a legacy transaction.
             const bool native =
-                IsNativeAddressType(request.params[1], config.GetChainParams());
+                WalletAddressTypeIsNative(request.params[1],
+                                          config.GetChainParams());
             auto op_dest =
                 native
                     ? pwallet->GetNewNativeDestination(label)
@@ -165,7 +180,13 @@ static RPCHelpMan getrawchangeaddress() {
         "getrawchangeaddress",
         "Returns a new Lotus address, for receiving change.\n"
         "This is for use with raw transactions, NOT normal use.\n",
-        {},
+        {
+            {"address_type", RPCArg::Type::STR,
+             RPCArg::DefaultHint{"native; legacy with -wallettxversion=2"},
+             "native or legacy. A native address names a key hash. A legacy "
+             "address only exists on regtest, the one network that still "
+             "accepts legacy transactions."},
+        },
         RPCResult{RPCResult::Type::STR, "address", "The address"},
         RPCExamples{HelpExampleCli("getrawchangeaddress", "") +
                     HelpExampleRpc("getrawchangeaddress", "")},
@@ -185,18 +206,14 @@ static RPCHelpMan getrawchangeaddress() {
                                    "Error: This wallet has no available keys");
             }
 
-            OutputType output_type = pwallet->m_default_change_type.value_or(
-                pwallet->m_default_address_type);
-            if (!request.params[0].isNull()) {
-                if (!ParseOutputType(request.params[0].get_str(),
-                                     output_type)) {
-                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                                       strprintf("Unknown address type '%s'",
-                                                 request.params[0].get_str()));
-                }
-            }
-
-            auto op_dest = pwallet->GetNewChangeDestination(output_type);
+            // The same rule as getnewaddress: a legacy address can only be
+            // paid by a legacy transaction.
+            const bool native =
+                WalletAddressTypeIsNative(request.params[0],
+                                          config.GetChainParams());
+            auto op_dest =
+                native ? pwallet->GetNewNativeChangeDestination()
+                       : pwallet->GetNewChangeDestination(OutputType::LEGACY);
             if (!op_dest) {
                 throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT,
                                    util::ErrorString(op_dest).original);
@@ -252,19 +269,6 @@ static RPCHelpMan setlabel() {
             return NullUniValue;
         },
     };
-}
-
-/**
- * Whether the send RPCs build transactions in the inherited format (version
- * 2) instead of version 7. Only regtest can say so, with -wallettxversion=2:
- * it is the one network that accepts that format.
- */
-// INHERITED-FORMAT-ONLY: the switch that sends sendtoaddress and sendmany to
-// the inherited builder when -wallettxversion=2. When the inherited tests are
-// converted this switch, the setting and the inherited branch of both RPCs are
-// deleted.
-static bool WalletBuildsInheritedFormat() {
-    return gArgs.GetIntArg("-wallettxversion", DEFAULT_WALLET_TX_VERSION) != 7;
 }
 
 /**
@@ -961,7 +965,7 @@ static RPCHelpMan addmultisigaddress() {
             {"label", RPCArg::Type::STR, RPCArg::Optional::OMITTED,
              "A label to assign the addresses to."},
             {"address_type", RPCArg::Type::STR,
-             RPCArg::DefaultHint{"native; legacy on regtest"},
+             RPCArg::DefaultHint{"native; legacy with -wallettxversion=2"},
              "native or legacy. A legacy address only exists on regtest, the "
              "one network that still accepts legacy transactions."},
         },
@@ -1047,8 +1051,8 @@ static RPCHelpMan addmultisigaddress() {
                 pubkeys.push_back(pubkey);
             }
 
-            if (IsNativeAddressType(request.params[3],
-                                    wallet->GetChainParams())) {
+            if (WalletAddressTypeIsNative(request.params[3],
+                                          wallet->GetChainParams())) {
                 std::vector<uint8_t> script;
                 const CTxDestination dest =
                     NativeMultisigDestination(required, pubkeys, script);
@@ -3371,7 +3375,8 @@ static RPCHelpMan listunspent() {
                 }
                 entry.pushKV("spendable", out.fSpendable);
                 entry.pushKV("solvable", out.fSolvable);
-                if (out.fSolvable) {
+                // A descriptor describes a legacy script.
+                if (out.fSolvable && out.tx->tx->vout[out.i].IsLegacy()) {
                     std::unique_ptr<SigningProvider> provider =
                         pwallet->GetSolvingProvider(scriptPubKey);
                     if (provider) {
@@ -4219,16 +4224,20 @@ RPCHelpMan getaddressinfo() {
                            uint256(Span<const uint8_t>(policy.branches[0]))
                                .GetHex());
                 ret.pushKV("scriptPubKey", HexStr(txout.scriptPubKey));
-                ret.pushKV("ismine", known_policy &&
-                                         bool(mine & ISMINE_SPENDABLE) &&
-                                         !public_only);
+                const bool is_mine = known_policy &&
+                                     bool(mine & ISMINE_SPENDABLE) &&
+                                     !public_only;
+                ret.pushKV("ismine", is_mine);
                 ret.pushKV("iswatchonly",
                            known_policy && (bool(mine & ISMINE_WATCH_ONLY) ||
                                             (bool(mine) && public_only)));
                 ret.pushKV("known_policy", known_policy);
-                ret.pushKV("spendable", false);
-                ret.pushKV("solvable", false);
-                ret.pushKV("ischange", false);
+                // The wallet spends a keyhash coin whose key it holds, and
+                // knows how a coin of a multisig address it added is spent.
+                ret.pushKV("spendable", is_mine);
+                ret.pushKV("solvable", known_policy);
+                ret.pushKV("ischange", known_policy && bool(mine) &&
+                                           OutputIsChange(*pwallet, txout));
                 ret.pushKV("isscript", native->type == 0);
                 if (multisig) {
                     ret.pushKV("script", "multisig");
@@ -4242,6 +4251,25 @@ RPCHelpMan getaddressinfo() {
                 } else if (known_policy) {
                     ret.pushKV("pubkey", HexStr(pubkey));
                     ret.pushKV("iscompressed", true);
+                    // A keyhash address pays one wallet key: report when and
+                    // where the wallet made that key.
+                    if (const ScriptPubKeyMan *spk_man =
+                            pwallet->GetScriptPubKeyMan(owner_script)) {
+                        if (const std::unique_ptr<CKeyMetadata> meta =
+                                spk_man->GetMetadata(owner)) {
+                            ret.pushKV("timestamp", meta->nCreateTime);
+                            if (meta->has_key_origin) {
+                                ret.pushKV(
+                                    "hdkeypath",
+                                    WriteHDKeypath(meta->key_origin.path));
+                                ret.pushKV("hdseedid",
+                                           meta->hd_seed_id.GetHex());
+                                ret.pushKV(
+                                    "hdmasterfingerprint",
+                                    HexStr(meta->key_origin.fingerprint));
+                            }
+                        }
+                    }
                 }
                 UniValue labels(UniValue::VARR);
                 if (const auto *entry = pwallet->FindAddressBookEntry(dest))
