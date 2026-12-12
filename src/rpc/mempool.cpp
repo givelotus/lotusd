@@ -94,6 +94,18 @@ boost::asio::awaitable<void> WaitForRpcValidationQueues(
 }
 } // namespace
 
+/**
+ * A version 7 output amount from 2^63 cannot be decoded, but it is above
+ * MAX_MONEY (C16a) like any amount from 2^62 + 1: report it with the same
+ * range rejection the mempool gives those.
+ */
+static void ThrowIfAmountOutOfRange(const std::string &decode_error) {
+    // std::ios_base::failure may append a platform description.
+    if (decode_error.starts_with(OUTPUT_AMOUNT_RANGE_ERROR)) {
+        throw JSONRPCError(RPC_VERIFY_REJECTED, "bad-txns-vout-toolarge");
+    }
+}
+
 static RPCHelpMan sendrawtransaction() {
     return RPCHelpMan{
         "sendrawtransaction",
