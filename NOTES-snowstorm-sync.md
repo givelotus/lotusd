@@ -38,7 +38,10 @@ rules; port a core.
    failed for a stale fee (300 atoms, below staging's relay fee); its held child now pays `V2IndexedRelayFee`. It
    passes after; whether it would have passed before with the right fee was not run.
    Two commits: the mempool one (`ReplaceVariant`, `RelinkHeldChildren`, `reuse_entry_id`) and the host one.
-3. Domain tags `eCash/snowstorm/` -> `Lotus/snowstorm/` — not started
+3. Domain tags — DONE. Two tags, both in `src/node/snowstorm_policy.cpp` (`DeriveTipKeys`): the context and the
+   short-ID key. No other occurrence in the tree; no stored vector or golden value held either. New unit case
+   `tip_keys_are_derived_under_the_lotus_domain_tags` failed before (context, k0, k1) and passes after. Nodes before
+   and after this change do not share a context, so they do not run rounds with each other.
 4. `-snowstormtestadmitdelayms` registration + `p2p_snowstorm_absent_parent.py` — not started
 5. Missing host tests (unit, 13 functional, bench tools) — not started
 6. Acceptance test lane a8fd475c21 under `src/snowstorm/test/v2` — not started
@@ -49,10 +52,11 @@ rules; port a core.
 - Baseline build of staging in the build folder (`build-base.log`), 798 steps, no error.
 - Item 1.
 - Item 2.
+- Item 3.
 
 ## In progress
 
-- Item 3 (domain tags).
+- Item 4 (the admit-delay test option).
 
 ## Next
 
