@@ -5,7 +5,7 @@
 """Capture native message bodies from an isolated node for dictionary training.
 
 This is a corpus generator, not a throughput benchmark. Every captured body
-was exchanged over the real p2p-v2 transport; no framing magic/checksum is
+was exchanged over the real p2p-lotus transport; no framing magic/checksum is
 included. Separate connections/workload rounds form train/held-out groups.
 """
 
@@ -81,13 +81,13 @@ class DictionaryCapture(BitcoinTestFramework):
             type=int,
             choices=[1, 2],
             default=2,
-            help="Use 1 only to capture the pre-training p2p-v2 binary",
+            help="Use 1 only to capture the pre-training p2p-lotus binary",
         )
 
     def run_test(self):
         node = self.nodes[0]
         if self.options.dictionary_version == 1:
-            # The pre-training native binary uses V1 under p2p-v2. Select its
+            # The pre-training native binary uses V1 under p2p-lotus. Select its
             # immutable bytes explicitly; changing a decoder midstream is invalid.
             header = Path(__file__).resolve().parents[2] / "src/net_zstd_dict_data.h"
             text = header.read_text().split("P2P_ZSTD_DICT_V1[", 1)[1]
