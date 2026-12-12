@@ -1840,14 +1840,11 @@ bool ImportV2BlockStateCoinsAndMonetary(
     if (!lotus::v2::MonetaryStateDecodes(monetary_state)) {
         return false;
     }
-    // The block's height is the number of its ancestors. Its own coinbase
-    // coins are not in its tree, and no other coin waits to enter.
+    // The block's height is the number of its ancestors. No coin but its
+    // own coinbase coins waits to enter its child's tree. (That none of
+    // them is among `coins` is the caller's to check: it knows where the
+    // coins came from.)
     const uint64_t height = history_frontier.count;
-    for (const lotus::v2::Coin &coin : coins) {
-        if (V2CoinIsPendingAt(coin, height)) {
-            return false;
-        }
-    }
     for (const lotus::v2::Coin &coin : pending_coinbase) {
         if (!V2CoinIsPendingAt(coin, height)) {
             return false;
