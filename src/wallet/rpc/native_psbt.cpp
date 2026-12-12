@@ -169,11 +169,8 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     }
     if (!context.indexed_fee) {
-        // Fixed floors: one atom per byte, or the wallet's rate if higher.
-        const auto minimum =
-            GetMinimumFee(wallet, wire.size(), CCoinControl{});
-        return {std::max<uint64_t>(wire.size(), minimum / SATOSHI),
-                std::nullopt};
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "the node cannot price the native fee");
     }
     RequiredFee required{0, std::nullopt};
     {
