@@ -75,6 +75,13 @@ bool FinishTxConservation(const CTransaction &tx,
 } // namespace Consensus
 
 /**
+ * Consensus: what a transaction burns for the token outputs it creates in a
+ * block of this dust limit (lotus::v2::TokenOutputBurn). Its fee is at least
+ * this.
+ */
+Amount TokenOutputBurn(const CTransaction &tx, uint64_t dust_limit);
+
+/**
  * Context dependent validity checks for non coinbase transactions. This
  * doesn't check the validity of the transaction against the UTXO set, but
  * simply characteristic that are suceptible to change over time such as feature

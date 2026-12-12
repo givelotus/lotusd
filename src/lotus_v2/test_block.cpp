@@ -29,7 +29,7 @@ std::string Hex(const uint8_t *data, size_t size) {
 std::string HexHash(const Hash &hash) { return Hex(hash.data(), hash.size()); }
 
 const std::vector<uint8_t> TRUE_SCRIPT{0x4e};
-const MonetaryProfile kMonetary{2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
+const MonetaryProfile kMonetary{2, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
 
 OrdinaryCandidateProfile MakeProfile(VmCostUnits block_cap) {
     OrdinaryCandidateProfile profile{
