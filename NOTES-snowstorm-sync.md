@@ -178,3 +178,20 @@ connections", after it passes. The wait-race fix (ce2639d39e) is in staging as 8
 This bug is why `p2p_snowstorm_silent_peers.py` (39 == 38), `feature_snowstorm_conflict_slow_join.py` (peers never
 0 after parting) and probably `p2p_snowstorm_few_peers.py` failed in the first item 5 run; rerun them.
 
+## Rebase and CI (read this first if you continue)
+
+- `port/snowstorm-sync` (tip e2ac52b45d) is the series on the OLD staging base. It cannot configure on TeamCity:
+  it lacks staging's 603dd81bde (the contract tests no longer need git). It is kept as pushed, never forced.
+- `port/snowstorm-sync-rebased` is the same series on current staging (cf6f42ebe4), pushed as a new branch so
+  nothing was force-pushed. THIS is the branch to take. Differences from the old one: the peer-gone commit dropped
+  out (staging has it as bb3e648e07); the wait-fix commit keeps only its notes and the mint test's line (staging
+  has the rest as 8ba6a51801); `ReplaceVariant` passes the old entry's sequence to the new entry (staging's
+  8df2a222ef added that constructor argument). The CI ref for it is `staging/snowstorm-sync-rebased`.
+- TeamCity builds 7668 and 7675 on the rebased branch: test_bitcoin and test_chronik_native passed ("No errors
+  detected" twice), then the agent died about four minutes into the functional list, both times ("Build and agent
+  have finished unexpectedly or were killed"), with `audit_blk_large_block_relay.py` failing just before on
+  "Connection refused". TeamCity queued a third restart (7685); I cancelled it. Not proven, but the likely cause
+  is my nine new tests of 38 or 39 nodes starting together beside 16 parallel jobs (tests with no recorded
+  duration are not spread out). They are now marked `extended = True`: off the default list, still run when
+  named or with `--extended`. All nine pass locally one at a time.
+
