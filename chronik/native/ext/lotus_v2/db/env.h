@@ -26,7 +26,7 @@
  * transaction bytes are kept here: records point into the node's block files.
  *
  * Callers use the Rust logical keys; RouteKey() maps each to its subdatabase
- * and subkey ("v2-binding"/"tip"/"disconnected" -> meta, 'b'+32,
+ * and subkey ("binding"/"tip"/"disconnected" -> meta, 'b'+32,
  * 'u'+32, 't'+32, 'o'+36, 'p'+69 (postings, DUPFIXED 36-byte outpoint dup),
  * "eH"+8, "eB"+32, "eO"+36, "eT"+32, "eX"+32, "eI"+36, "eW"+40, "eA"+32,
  * "eE"+44, "eP"+48). All errors are V2Error::Db with the Rust MdbxError text,

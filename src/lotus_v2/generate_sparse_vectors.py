@@ -6,7 +6,7 @@ import blake3
 
 
 def h(tag, value):
-    return blake3.blake3(b"Lotus/v2/" + tag.encode() + b"\0" + value).digest()
+    return blake3.blake3(b"Lotus/" + tag.encode() + b"\0" + value).digest()
 
 
 def le(value, width):

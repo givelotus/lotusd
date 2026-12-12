@@ -17,7 +17,7 @@
 #include <sqlite3.h>
 
 // Storage format identity, independent of any future production ChainID.
-static constexpr int WALLET_APPLICATION_ID = 0x4c563257; // LV2W
+static constexpr int WALLET_APPLICATION_ID = 0x4c4f5457; // LOTW
 static constexpr int WALLET_SCHEMA_VERSION = 1;
 
 static bool CheckSQLiteIdentity(sqlite3 *db,
@@ -292,7 +292,7 @@ void SQLiteDatabase::Open() {
     if (!table_exists) {
         // Keep table creation and format identity in the same transaction.
         const char *schema = "BEGIN EXCLUSIVE;"
-                             "PRAGMA application_id = 1280717399;" // 0x4c563257
+                             "PRAGMA application_id = 1280267351;" // 0x4c4f5457
                              "PRAGMA user_version = 1;"
                              "CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, "
                              "value BLOB NOT NULL);"

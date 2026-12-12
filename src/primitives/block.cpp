@@ -1013,7 +1013,7 @@ void RecordV2BlockState(const CBlock &block,
         GetActiveV2ChainId(), nHeight, SmtRoot(next_state.utxo_root), next_state.mon_state);
     if (std::memcmp(state_root.data(), block.hashStateRoot.begin(), 32) != 0 &&
         !(allow_uncommitted_state_root && block.hashStateRoot.IsNull())) {
-        throw std::invalid_argument("V2 block header state root mismatch");
+        throw std::invalid_argument("block header state root mismatch");
     }
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     const auto supply = next_state.circulating_supply;

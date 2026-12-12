@@ -628,7 +628,7 @@ static RPCHelpMan generateblock() {
 static UniValue MiningProofOfWork(const CChainParams &) {
     UniValue pow(UniValue::VOBJ);
     pow.pushKV("version", 1);
-    pow.pushKV("algorithm", "lotus-v2-blockid");
+    pow.pushKV("algorithm", "lotus-blockid");
     pow.pushKV("headerbytes", 134);
     pow.pushKV("nonceoffset", 42);
     pow.pushKV("noncebytes", 8);
@@ -659,7 +659,7 @@ static RPCHelpMan getchainconfig() {
         [&](const RPCHelpMan &, const Config &config,
             const JSONRPCRequest &) -> UniValue {
             const CChainParams &params = config.GetChainParams();
-            const std::string kind = "lotus-v2";
+            const std::string kind = "lotus";
             const std::string network = params.GetChainTypeString();
             const std::string genesis =
                 params.GenesisBlock().GetHash().GetHex();

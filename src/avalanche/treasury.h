@@ -109,7 +109,7 @@ GetDefaultTreasuryTemplate(const Consensus::Params &params);
 /**
  * TreasuryContenderId identifies a treasury payout proposal for the block
  * extending prev_finalized_block_hash.
- * Computed via BLAKE3_keyed("lotus.v2.ava.treasury_contender",
+ * Computed via BLAKE3_keyed("lotus.ava.treasury_contender",
  *                           prev_finalized_block_hash || CompactSize(outputs.size()) || serialized_outputs).
  */
 struct TreasuryContenderId : public uint256 {

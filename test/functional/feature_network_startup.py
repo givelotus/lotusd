@@ -18,7 +18,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, rpc_port
 
-TESTNET_GENESIS = "000000021073c567a9355791c05efd6b9349e7e94700c6c898691c145d0639b7"
+TESTNET_GENESIS = "00000003bcd153666757a5cfe795200bf7655bc6a97a8b42c05a27855a554150"
 # R_0 = 42,000,000,000,000 XPI and T_g = 2,400,000 XPI in atoms, the work of
 # target 0x1d050000 and its 19-bit shifted average: the 92-byte record.
 TESTNET_GENESIS_STATE = (

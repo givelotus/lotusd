@@ -57,7 +57,7 @@ namespace chronik {
 
 namespace {
 
-/** Lotus V2 nodes are recognised by their native output fields. */
+/** Lotus nodes are recognised by their native output fields. */
 template <typename TxOutT>
 constexpr bool IsLotusV2Output = requires(const TxOutT &o) { o.vBranches; };
 constexpr bool kLotusV2Node = IsLotusV2Output<CTxOut>;
@@ -187,13 +187,13 @@ ParseChronikParams(const ArgsManager &args, const Config &config, bool fWipe) {
                        .c_str())}};
     }
 
-    // Lotus V2 nodes do not index SLP/ALP tokens (user decision 2026-10-19),
+    // Lotus nodes do not index SLP/ALP tokens (user decision 2026-10-19),
     // as in the Rust Chronik: the token index defaults to off and cannot be
     // enabled.
     const bool enable_token_index =
         args.GetBoolArg("-chroniktokenindex", !kLotusV2Node);
     if (kLotusV2Node && enable_token_index) {
-        return {{_("-chroniktokenindex=1 is not supported: Lotus V2 nodes do "
+        return {{_("-chroniktokenindex=1 is not supported: Lotus nodes do "
                    "not index SLP/ALP tokens. Remove it or use "
                    "-chroniktokenindex=0.")}};
     }
@@ -302,7 +302,7 @@ bool Start(const ArgsManager &args, const Config &config,
 
     native::HostCapabilities caps;
     caps.avalanche = true;
-    // SLP/ALP token indexing is on for eCash and off on Lotus V2 nodes (user
+    // SLP/ALP token indexing is on for eCash and off on Lotus nodes (user
     // decision 2026-10-19), which are recognised by their V2 output fields.
     caps.slp_alp_tokens = !kLotusV2Node;
     caps.allow_pause_on_this_chain = chain_params.IsTestChain();

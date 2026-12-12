@@ -201,7 +201,7 @@ BOOST_AUTO_TEST_CASE(schema4_complete_facts_atomic_replay_and_tamper) {
             postcard::Writer w(identity);
             w.U32(old);
             codec::Write(w, TestBinding());
-            raw.Put(Str("v2-binding"), identity);
+            raw.Put(Str("binding"), identity);
         }
         bool refused = false;
         try {

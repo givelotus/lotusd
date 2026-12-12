@@ -1480,7 +1480,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """Skip the running test of the Chronik SLP/ALP token index: Lotus V2
         nodes do not index SLP/ALP tokens (-chroniktokenindex is off and
         cannot be enabled)."""
-        raise SkipTest("Lotus V2 nodes do not index SLP/ALP tokens.")
+        raise SkipTest("Lotus nodes do not index SLP/ALP tokens.")
 
     def skip_if_no_chronik_plugins(self):
         """Skip the running test if Chronik indexer plugins have not been compiled."""

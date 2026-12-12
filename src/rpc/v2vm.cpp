@@ -3,9 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // V2 VM introspection for compilers, wallets and indexers:
-//   getv2vmprofile          the opcode allocation, VM limits and costs
-//   testv2transaction       strict, non-mutating VM evaluation of a v7 tx
-//   simulatev2transaction   the non-consensus simulation evaluator
+//   getvmprofile          the opcode allocation, VM limits and costs
+//   testvmtransaction       strict, non-mutating VM evaluation of a v7 tx
+//   simulatevmtransaction   the non-consensus simulation evaluator
 
 #include <chainparams.h>
 #include <coins.h>
@@ -80,7 +80,7 @@ CMutableTransaction DecodeV7(const std::string &hex) {
     }
     if (mtx.nVersion != 7) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
-                           "Not a V2 (version 7) transaction");
+                           "Not a version 7 transaction");
     }
     for (const auto &in : mtx.vin) {
         if (in.nFlags == 2) {
@@ -230,10 +230,10 @@ const RPCResult POST_CHECK_RESULT{
             {RPCResult::Type::NUM, "unclaimed", "value - claimed"}}}}},
     }};
 
-RPCHelpMan getv2vmprofile() {
+RPCHelpMan getvmprofile() {
     return RPCHelpMan{
-        "getv2vmprofile",
-        "Returns this node's V2 VM opcode allocation, limits and cost "
+        "getvmprofile",
+        "Returns this node's VM opcode allocation, limits and cost "
         "schedule. The digest identifies the target profile for compiled "
         "artifacts.\n",
         {},
@@ -284,10 +284,10 @@ RPCHelpMan getv2vmprofile() {
                  "Transaction, loop and template limits",
                  {{RPCResult::Type::NUM, "limit", "Value"}}},
                 {RPCResult::Type::BOOL, "simulation_rpc",
-                 "Whether simulatev2transaction is enabled"},
+                 "Whether simulatevmtransaction is enabled"},
             }},
-        RPCExamples{HelpExampleCli("getv2vmprofile", "") +
-                    HelpExampleRpc("getv2vmprofile", "")},
+        RPCExamples{HelpExampleCli("getvmprofile", "") +
+                    HelpExampleRpc("getvmprofile", "")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
             const auto &vm = NodeV2VmProfile();
@@ -376,17 +376,17 @@ RPCHelpMan getv2vmprofile() {
             result.pushKV("profile_digest", HexStr(digest));
             result.pushKV("limits", limits);
             result.pushKV("simulation_rpc",
-                          gArgs.GetBoolArg("-v2simulationrpc",
+                          gArgs.GetBoolArg("-vmsimulationrpc",
                                            DefaultV2SimulationRpc()));
             return result;
         },
     };
 }
 
-RPCHelpMan testv2transaction() {
+RPCHelpMan testvmtransaction() {
     return RPCHelpMan{
-        "testv2transaction",
-        "Evaluates every V2 VM invocation of a version 7 transaction against "
+        "testvmtransaction",
+        "Evaluates every VM invocation of a version 7 transaction against "
         "the current chain tip and mempool, without changing node state. "
         "This checks scripts, costs and the ENFORCEOUTPUT/state post-check "
         "only; fees, finality and mempool policy are not checked.\n",
@@ -427,7 +427,7 @@ RPCHelpMan testv2transaction() {
                      {{RPCResult::Type::ELISION, "", ""}}}}}}},
                 POST_CHECK_RESULT,
             }},
-        RPCExamples{HelpExampleCli("testv2transaction", "\"hex\"")},
+        RPCExamples{HelpExampleCli("testvmtransaction", "\"hex\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
             const CMutableTransaction mtx =
@@ -503,14 +503,14 @@ RPCHelpMan testv2transaction() {
     };
 }
 
-RPCHelpMan simulatev2transaction() {
+RPCHelpMan simulatevmtransaction() {
     return RPCHelpMan{
-        "simulatev2transaction",
-        "Runs the non-consensus V2 simulation evaluator over a draft version "
+        "simulatevmtransaction",
+        "Runs the non-consensus simulation evaluator over a draft version "
         "7 transaction, which may lack outputs and signatures. EMITLOG "
         "events are recorded; an ENFORCEOUTPUT with no matching output "
         "appends a draft output built from its template. Requires "
-        "-v2simulationrpc (default on regtest only).\n",
+        "-vmsimulationrpc (default on regtest only).\n",
         {
             {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
              "The serialized draft version 7 transaction"},
@@ -607,14 +607,14 @@ RPCHelpMan simulatev2transaction() {
                  "Reported, not enforced",
                  {{RPCResult::Type::ELISION, "", ""}}},
             }},
-        RPCExamples{HelpExampleCli("simulatev2transaction", "\"hex\"")},
+        RPCExamples{HelpExampleCli("simulatevmtransaction", "\"hex\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            if (!gArgs.GetBoolArg("-v2simulationrpc",
+            if (!gArgs.GetBoolArg("-vmsimulationrpc",
                                   DefaultV2SimulationRpc())) {
                 throw JSONRPCError(RPC_MISC_ERROR,
-                                   "simulatev2transaction is disabled (use "
-                                   "-v2simulationrpc=1)");
+                                   "simulatevmtransaction is disabled (use "
+                                   "-vmsimulationrpc=1)");
             }
             const CMutableTransaction mtx =
                 DecodeV7(request.params[0].get_str());
@@ -718,9 +718,9 @@ void RegisterV2VmRPCCommands(CRPCTable &t) {
     static const CRPCCommand commands[] = {
         //  category            actor (function)
         //  ------------------  ----------------------
-        { "rawtransactions",    getv2vmprofile,          },
-        { "rawtransactions",    testv2transaction,       },
-        { "rawtransactions",    simulatev2transaction,   },
+        { "rawtransactions",    getvmprofile,          },
+        { "rawtransactions",    testvmtransaction,       },
+        { "rawtransactions",    simulatevmtransaction,   },
     };
     // clang-format on
     for (const auto &c : commands) {

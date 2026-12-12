@@ -27,9 +27,9 @@ def tagged(tag, payload):
 def pair_hash(algorithm, indexed, layer, left, right):
     if algorithm == 0:
         if indexed:
-            return tagged(b"Lotus/v2/merkleidx",
+            return tagged(b"Lotus/merkleidx",
                           b"\x01" + layer.to_bytes(2, "little") + left + right)
-        return tagged(b"Lotus/v2/branch", b"\x01" + left + right)
+        return tagged(b"Lotus/branch", b"\x01" + left + right)
     pair = left + right
     if algorithm == 1:
         return blake3(pair).digest()

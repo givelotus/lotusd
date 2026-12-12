@@ -126,7 +126,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
             parsed.txid = ParseBeHash(sub.txid().txid());
             break;
         case proto::WsSub::kScript:
-            // Script types of extensions (e.g. "v2-branch") come first, as
+            // Script types of extensions (e.g. "branch") come first, as
             // the tier's ws.rs matches them before parse_script_variant.
             if (const WsScriptType *type = hub.FindWsScriptType(
                     sub.script().script_type(), sub.script().payload().size())) {

@@ -137,7 +137,7 @@ struct TxOutCompression {
         if (nSize >= kV2TagBase && nSize < kV2TagBase + 8U) {
             obj.nFlags = static_cast<uint8_t>(nSize - kV2TagBase);
             if ((obj.nFlags & 0x06U) == 0x06U) {
-                throw std::ios_base::failure("invalid V2 compressed flags");
+                throw std::ios_base::failure("invalid compressed flags");
             }
             if (obj.nFlags & 0x01U) {
                 s >> obj.tokenId;
@@ -149,7 +149,7 @@ struct TxOutCompression {
             if (branch_count == 0 ||
                 branch_count > lotus::v2::MAX_OUTPUT_BRANCHES) {
                 throw std::ios_base::failure(
-                    "invalid V2 compressed branch count");
+                    "invalid compressed branch count");
             }
             obj.vBranches.resize(branch_count);
             for (auto &b : obj.vBranches) {
@@ -158,7 +158,7 @@ struct TxOutCompression {
             const uint64_t path_count = ReadCompactSize(s);
             if (path_count > lotus::v2::MAX_OUTPUT_PATHS) {
                 throw std::ios_base::failure(
-                    "invalid V2 compressed path count");
+                    "invalid compressed path count");
             }
             obj.vPaths.resize(path_count);
             for (auto &p : obj.vPaths) {

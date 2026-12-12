@@ -9,6 +9,8 @@
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
 #include <core_io.h>
+#include <hash.h>
+#include <key.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <mempool_args.h>
 #include <node/transaction.h>
@@ -22,9 +24,14 @@
 #include <node/miner.h>
 #include <consensus/merkle.h>
 #include <lotus_v2/block_cost.h>
+#include <lotus_v2/commitment.h>
+#include <lotus_v2/deferred_checks.h>
 #include <lotus_v2/monetary.h>
+#include <lotus_v2/output.h>
+#include <lotus_v2/signing.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/transaction.h>
+#include <lotus_v2/vm.h>
 #include <pow/pow.h>
 #include <test/data/fee_vectors.json.h>
 #include <test/util/setup_common.h>
@@ -34,8 +41,10 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -497,6 +506,271 @@ BOOST_AUTO_TEST_CASE(shared_transaction_vectors) {
     BOOST_CHECK_GE(testnet, 1U);
     BOOST_CHECK_GE(tokens_seen, 3U);
     BOOST_CHECK_GE(loaded, 3U);
+}
+
+namespace {
+std::vector<uint8_t> BytesOf(const UniValue &hex) {
+    BOOST_REQUIRE(IsHex(hex.get_str()));
+    return ParseHex(hex.get_str());
+}
+
+Hash32 HashOf(const UniValue &hex) {
+    const std::vector<uint8_t> bytes = BytesOf(hex);
+    BOOST_REQUIRE_EQUAL(bytes.size(), 32U);
+    Hash32 result;
+    std::copy(bytes.begin(), bytes.end(), result.begin());
+    return result;
+}
+
+// The x-only public key of the secret key whose big-endian scalar is `k`.
+std::vector<uint8_t> XOnlyKey(uint8_t k) {
+    std::vector<uint8_t> secret(32, 0);
+    secret[31] = k;
+    CKey key;
+    key.Set(secret.begin(), secret.end(), true);
+    BOOST_REQUIRE(key.IsValid());
+    const CPubKey pubkey = key.GetPubKey();
+    return {pubkey.begin() + 1, pubkey.end()};
+}
+
+// Whether every input of `tx` is authorized by the coin it names, on the
+// chain `chain`: each revealed script belongs to its coin or token and runs
+// to success, the pay-to-key-hash coin's signature verifies, and the
+// transaction's deferred checks pass. `charges`, when given, receives the
+// accounting cost of each script run, in input order.
+bool InputsAuthorized(const Transaction &tx, const ResolvedCoins &resolved,
+                      const ChainId &chain,
+                      std::vector<uint64_t> *charges = nullptr) {
+    PreparedVmTransaction prepared;
+    std::string error;
+    if (prepared.PrepareChecked(tx, DefaultTxProfile, chain, resolved,
+                                NodeV2VmCost(), error) !=
+        SigningPreparationStatus::Ready) {
+        return false;
+    }
+    VmAssetTotalsMap totals;
+    if (!ComputeVmAssetTotals(tx, resolved, totals, error)) return false;
+    std::vector<DeferredRecords> per_input(tx.inputs.size());
+    for (size_t i = 0; i < tx.inputs.size(); ++i) {
+        const Input &input = tx.inputs[i];
+        if (input.flags == 1 && resolved[i]->legacy_script) {
+            // A pay-to-key-hash coin: no script runs; the key hashes to the
+            // coin's and signs the transaction.
+            if (input.witnesses.size() != 1 ||
+                input.witnesses[0].arguments.size() != 2) {
+                return false;
+            }
+            const auto &signature = input.witnesses[0].arguments[0];
+            const auto &pubkey = input.witnesses[0].arguments[1];
+            if (pubkey.size() != CPubKey::COMPRESSED_SIZE) return false;
+            const uint160 key_hash = Hash160(pubkey);
+            std::vector<uint8_t> script{0x76, 0xa9, 0x14};
+            script.insert(script.end(), key_hash.begin(), key_hash.end());
+            script.insert(script.end(), {0x88, 0xac});
+            if (script != *resolved[i]->legacy_script) return false;
+            Hash32 message;
+            if (signature.size() != 64 ||
+                !SigningMessage(prepared.Signing(), i, 0, 0, std::nullopt,
+                                message, error) ||
+                VerifyBip340Signature(
+                    std::span<const uint8_t>(pubkey.data() + 1, 32),
+                    signature, message, false) != SignatureStatus::Valid) {
+                return false;
+            }
+            continue;
+        }
+        std::optional<PositiveDelta> delta;
+        if (input.flags == 3) {
+            const auto found = totals.find(input.prev_txid);
+            if (found == totals.end() ||
+                found->second.outputs <= found->second.inputs) {
+                return false;
+            }
+            const __uint128_t amount =
+                found->second.outputs - found->second.inputs;
+            delta.emplace();
+            for (size_t b = 0; b < delta->size(); ++b) {
+                (*delta)[b] = uint8_t(amount >> (8 * b));
+            }
+        }
+        for (size_t j = 0; j < input.witnesses.size(); ++j) {
+            DeferredRecords effects;
+            auto context = prepared.Invocation(i, j, delta, nullptr);
+            context.effects = &effects;
+            const VmChargedResult run = EvaluateVmCharged(
+                input.witnesses[j].script, input.witnesses[j].arguments,
+                NodeV2VmProfile(), prepared.Cost(),
+                uint16_t(tx.inputs.size()), uint16_t(tx.outputs.size()),
+                &context);
+            if ((run.invocation.status != VmStatus::Success &&
+                 run.invocation.status != VmStatus::AutomaticSuccess) ||
+                !run.charged) {
+                return false;
+            }
+            if (charges) charges->push_back(uint64_t(run.accounting_cost));
+            per_input[i].Merge(effects);
+        }
+    }
+    return RunDeferredChecks(DeferredCheckRegistry::Consensus(),
+                             DeferredTxView{tx.outputs, tx.inputs.size()},
+                             per_input,
+                             error) == DeferredOutcome::Accepted;
+}
+} // namespace
+
+// Every field of a transaction vector that holds a hash, or bytes that hold
+// one: the transaction id, the coins spent, the token id and the coinbase.
+// The vectors are signed for a chain id of their own (profile.chain_id), so
+// the hash labels are what these fields test; a file computed under other
+// labels fails here.
+BOOST_AUTO_TEST_CASE(shared_transaction_vectors_identities_and_coins) {
+    const UniValue &shared = SharedVectors();
+    const ChainId chain = HashOf(shared["profile"]["chain_id"]);
+    ChainId other_chain = chain;
+    other_chain[0] ^= 1;
+    const UniValue &rows = shared["vectors"];
+    BOOST_REQUIRE_GE(rows.size(), 30U);
+    // The coinbase pays the bare-key script of key 4. No vector reveals that
+    // script; the one for key 1 is revealed by the bare-key payment.
+    const std::vector<uint8_t> key1 = XOnlyKey(1), key4 = XOnlyKey(4);
+    std::optional<Hash32> coinbase_leaf;
+    size_t native_coins = 0, legacy_coins = 0, mints = 0, token_coins = 0;
+    for (size_t pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const UniValue &row = rows[i];
+            BOOST_TEST_CONTEXT(row["name"].get_str()) {
+                const std::vector<uint8_t> wire = BytesOf(row["transaction_hex"]);
+                BOOST_CHECK_EQUAL(wire.size(),
+                                  row["size_bytes"].getInt<uint64_t>());
+                Transaction tx;
+                std::string error;
+                BOOST_REQUIRE(
+                    DecodeTransaction(wire, DefaultTxProfile, tx, error));
+                if (pass == 0) {
+                    // Find the bare-key script of key 1.
+                    if (row["template"].get_str() != "bare-key") continue;
+                    for (const Input &input : tx.inputs) {
+                        if (input.flags != 1 || input.witnesses.size() != 1) {
+                            continue;
+                        }
+                        std::vector<uint8_t> script =
+                            input.witnesses[0].script;
+                        const auto at = std::search(script.begin(),
+                                                    script.end(),
+                                                    key1.begin(), key1.end());
+                        if (at == script.end()) continue;
+                        std::copy(key4.begin(), key4.end(), at);
+                        const Hash32 leaf = BranchLeaf(script);
+                        BOOST_CHECK(!coinbase_leaf || *coinbase_leaf == leaf);
+                        coinbase_leaf = leaf;
+                    }
+                    continue;
+                }
+
+                IdentityDigests ids;
+                BOOST_REQUIRE(ComputeIdentities(tx, DefaultTxProfile, chain,
+                                                ids, error));
+                BOOST_CHECK_EQUAL(HexStr(ids.txid), row["txid"].get_str());
+
+                const UniValue &coins = row["spent_coins"];
+                BOOST_REQUIRE_EQUAL(coins.size(), tx.inputs.size());
+                ResolvedCoins resolved(tx.inputs.size());
+                for (size_t k = 0; k < coins.size(); ++k) {
+                    const UniValue &coin = coins[k];
+                    const Input &input = tx.inputs[k];
+                    BOOST_REQUIRE_EQUAL(coin["input"].getInt<uint64_t>(), k);
+                    if (coin["kind"].get_str() == "mint") {
+                        BOOST_CHECK_EQUAL(input.flags, 3);
+                        BOOST_CHECK_EQUAL(HexStr(input.prev_txid),
+                                          coin["token_id"].get_str());
+                        // The token id is the root of the issuing script.
+                        BOOST_REQUIRE_EQUAL(input.witnesses.size(), 1U);
+                        BOOST_CHECK_EQUAL(
+                            HexStr(BranchLeaf(input.witnesses[0].script)),
+                            coin["token_id"].get_str());
+                        ++mints;
+                        continue;
+                    }
+                    BOOST_CHECK_EQUAL(input.flags, 1);
+                    BOOST_CHECK_EQUAL(HexStr(input.prev_txid),
+                                      coin["outpoint_txid"].get_str());
+                    BOOST_CHECK_EQUAL(input.prev_index,
+                                      coin["outpoint_index"].getInt<uint32_t>());
+                    Output spent;
+                    BOOST_REQUIRE(DecodeCoinOutput(
+                        BytesOf(coin["coin_output_hex"]), spent, error));
+                    BOOST_CHECK(MonetaryInteger(spent.value) ==
+                                Integer(coin["value"]));
+                    BOOST_CHECK_EQUAL(spent.HasToken(),
+                                      coin["is_token"].get_bool());
+                    const bool legacy = coin["kind"].get_str() == "legacy";
+                    BOOST_CHECK_EQUAL(spent.legacy_script.has_value(), legacy);
+                    legacy_coins += legacy;
+                    native_coins += !legacy;
+                    token_coins += spent.HasToken();
+                    resolved[k] = std::move(spent);
+                }
+
+                // The coins authorize the transaction on the vectors' chain
+                // and on no other, and each script is charged what the
+                // vector records.
+                std::vector<uint64_t> charged;
+                BOOST_CHECK(InputsAuthorized(tx, resolved, chain, &charged));
+                BOOST_CHECK(!InputsAuthorized(tx, resolved, other_chain));
+                const UniValue &charges = row["cost"]["invocation_charges_cu"];
+                std::vector<uint64_t> recorded;
+                for (size_t k = 0; k < charges.size(); ++k) {
+                    if (resolved[k] && resolved[k]->legacy_script) continue;
+                    recorded.push_back(charges[k].getInt<uint64_t>());
+                }
+                BOOST_CHECK_EQUAL_COLLECTIONS(charged.begin(), charged.end(),
+                                              recorded.begin(),
+                                              recorded.end());
+
+                // The coinbase of the block that holds the transaction alone.
+                const UniValue &alone = row["consensus_block_alone"];
+                const std::vector<uint8_t> coinbase_wire =
+                    BytesOf(alone["coinbase_hex"]);
+                BOOST_CHECK_EQUAL(
+                    coinbase_wire.size(),
+                    alone["coinbase_size_bytes"].getInt<uint64_t>());
+                BOOST_CHECK_LE(coinbase_wire.size(), MAX_COINBASE_BYTES);
+                Transaction coinbase;
+                BOOST_REQUIRE(DecodeTransaction(coinbase_wire,
+                                                DefaultTxProfile, coinbase,
+                                                error));
+                BOOST_REQUIRE_EQUAL(coinbase.inputs.size(), 1U);
+                BOOST_CHECK_EQUAL(coinbase.inputs[0].flags, 2);
+                BOOST_REQUIRE_EQUAL(coinbase.outputs.size(), 1U);
+                const Output &payout = coinbase.outputs[0];
+                BOOST_CHECK_EQUAL(payout.flags, 0);
+                BOOST_CHECK(MonetaryInteger(payout.value) ==
+                            Integer(alone["coinbase_payout_atoms"]));
+                BOOST_REQUIRE(coinbase_leaf.has_value());
+                BOOST_REQUIRE_EQUAL(payout.branches.size(), 1U);
+                BOOST_CHECK_EQUAL(HexStr(payout.branches[0]),
+                                  HexStr(*coinbase_leaf));
+                VmCostUnits coinbase_invocation = 0;
+                BOOST_REQUIRE(TransactionStaticInvocationCost(
+                    coinbase, DefaultTxProfile, NodeV2VmProfile(),
+                    ApprovedVmCostProfile(1000000), coinbase_invocation,
+                    error));
+                BOOST_CHECK_EQUAL(
+                    TransactionLinearCost(coinbase_wire.size(),
+                                          coinbase_invocation),
+                    alone["coinbase_transaction_cost_cu"].getInt<uint64_t>());
+                BOOST_CHECK_EQUAL(
+                    alone["block_cost_cu"].getInt<uint64_t>(),
+                    row["cost"]["transaction_cost_cu"].getInt<uint64_t>() +
+                        alone["coinbase_transaction_cost_cu"]
+                            .getInt<uint64_t>());
+            }
+        }
+    }
+    BOOST_CHECK_GE(native_coins, 30U);
+    BOOST_CHECK_GE(legacy_coins, 1U);
+    BOOST_CHECK_GE(mints, 3U);
+    BOOST_CHECK_GE(token_coins, 3U);
 }
 
 // The first blocks of mainnet at the hash rate the launch is designed for, at

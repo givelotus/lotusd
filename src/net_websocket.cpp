@@ -487,12 +487,12 @@ bool StartP2PWebSocketDialer(const std::optional<fs::path> &client_cert,
     if (!state->client_ctx->Get()) {
         return false;
     }
-    // Lotus peers speak only p2p-v2.
+    // Lotus peers speak only p2p-lotus.
     state->protocols = P2P_WS_PROTOCOL_V2;
     if (offer != P2P_WS_PROTOCOL_V2) {
         LogInfoEvent(
             BCLog::ALL, "websocket_offer_ignored",
-            "Ignoring -p2pwebsocketoffer={value}: Lotus peers speak p2p-v2 only")
+            "Ignoring -p2pwebsocketoffer={value}: Lotus peers speak p2p-lotus only")
             .Field(BCLog::LogField::Value, offer);
     }
     WITH_LOCK(g_dialer_mutex, g_dialer = state);

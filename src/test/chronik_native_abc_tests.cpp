@@ -96,7 +96,7 @@ AbcHost MakeHost(const node::NodeContext &node) {
     return AbcHost(node, cn::HostCapabilities{});
 }
 
-// Lotus V2 nodes give miner-built coinbase outputs native-output branches
+// Lotus nodes give miner-built coinbase outputs native-output branches
 // (CTxOut::vBranches) and store such outputs as a native-output frame in the
 // script field, so a block read back from disk differs from the in-memory
 // CBlock the test miner returns, and undo coins of such outputs have an empty

@@ -4,7 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Mining descriptor matches header hashing, target order and template submission."""
 
-from test_framework.messages import lotus_v2_tagged_hash
+from test_framework.messages import V2_REGTEST_CHAIN_ID, lotus_v2_tagged_hash
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -15,7 +15,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
     extra_args = [["-avalanche=0"]]
 
     def expected_kind(self):
-        return "lotus-v2"
+        return "lotus"
 
     def expected_currency(self):
         return ("XPI", "1000000", 6)
@@ -23,29 +23,29 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
     def expected_pow(self):
         return {
             "version": 1,
-            "algorithm": "lotus-v2-blockid",
+            "algorithm": "lotus-blockid",
             "headerbytes": 134,
             "nonceoffset": 42,
             "noncebytes": 8,
             "noncebyteorder": "little",
             "hashbyteorder": "little",
             "targetbyteorder": "big",
-            "chainid": "00" * 32,
+            "chainid": V2_REGTEST_CHAIN_ID.hex(),
             "template_rpc": "getrawunsolvedblock",
             "submit_rpc": "submitblock",
         }
 
-    def digest(self, header, chainid=bytes(32)):
-        body = lotus_v2_tagged_hash("Lotus/v2/header/body", chainid + header[50:134])
-        work = lotus_v2_tagged_hash("Lotus/v2/header/work", header[32:50] + body)
-        return lotus_v2_tagged_hash("Lotus/v2/blockid", header[:32] + work)
+    def digest(self, header, chainid=V2_REGTEST_CHAIN_ID):
+        body = lotus_v2_tagged_hash("Lotus/header/body", chainid + header[50:134])
+        work = lotus_v2_tagged_hash("Lotus/header/work", header[32:50] + body)
+        return lotus_v2_tagged_hash("Lotus/blockid", header[:32] + work)
 
     def bits_offset(self):
         return 32
 
     def check_known_vector(self):
         # Independent Python blake3 1.0.11 vector, also fixed in test_header.cpp.
-        # A nonzero chain id exposes digest-order errors hidden by regtest's zeros.
+        # Its chain id is the bytes 0..31, not a network's.
         header = bytes.fromhex(
             "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
             "ffff001d0605040302010f0e0d0c0b0a0908020000008877665544332211"
@@ -55,7 +55,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         assert_equal(len(header), 134)
         assert_equal(
             self.digest(header, bytes(range(32))).hex(),
-            "fbe9243579627fc3a41043c80395d33a8a01b91a9b86b6c6e629530595c83370",
+            "b59c18dad28423fc49c5dc611fb690319a87c3c4fcfd3bf5b40779afa18d84a2",
         )
         changed = bytearray(header)
         changed[42:50] = (int.from_bytes(header[42:50], "little") + 1).to_bytes(
@@ -63,7 +63,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         )
         assert_equal(
             self.digest(changed, bytes(range(32))).hex(),
-            "8a967f4522d06f683830cf003b9f456001e045f617bf4d4336754a91c75f5824",
+            "942943a3478d45e7f9efef7b912dfd2f91de1cd83ffcf056415777d912bd64d4",
         )
 
     def run_test(self):
@@ -101,7 +101,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         assert_equal(address["format"], "cashaddr")
         assert_equal(address["types"], [0, 1])
         expected_formats = ["cashaddr", "base58check"]
-        if self.expected_kind() == "lotus-v2":
+        if self.expected_kind() == "lotus":
             expected_formats.append("xpiaddr")
             assert_equal(address["nativehrp"], "rxpi")
         assert_equal(address["acceptedformats"], expected_formats)
@@ -112,7 +112,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
             config["features"],
             {
                 "legacytransactions": True,
-                "nativetransactions": self.expected_kind() == "lotus-v2",
+                "nativetransactions": self.expected_kind() == "lotus",
                 "message_signing": "lotus-chain-bound-compact-ecdsa-v1",
                 "native_keyhash_message_signing": True,
                 "message_address": {
@@ -128,7 +128,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         assert_equal(config["mining"]["testgeneration"], True)
         descriptor = config["mining"]["pow"]
         assert_equal(descriptor, node.getmininginfo()["pow"])
-        if self.expected_kind() == "lotus-v2":
+        if self.expected_kind() == "lotus":
             assert_equal(identity["chainid"], descriptor["chainid"])
         else:
             assert "chainid" not in identity

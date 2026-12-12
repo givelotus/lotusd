@@ -104,8 +104,8 @@ BOOST_AUTO_TEST_CASE(pure_v7_identities) {
     const CTransaction tx(CMutableTransaction::FromV2Transaction(PureV7Fixture()));
     BOOST_TEST_MESSAGE("v7 txid " << tx.GetId().GetHex() << " txhash "
                                   << tx.GetHash().GetHex());
-    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "de22c4a6b33f539a56a5f6c4edfa74ccc6a56f0639e8f8b520be511b61f9e442");
-    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "8c9ea1119c2f9cb5d80c99647d4589124fd4bf6bdf7461629f4777f3c52c348c");
+    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "3701836cbab680a653c77f61b27e0a875930430c5b26788418ac7edde619e991");
+    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "f01fd2fe3f01e0357e8d189026f31a357c7baaa0fc34ec0e1900ee36ab4ea453");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {

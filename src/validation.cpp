@@ -118,7 +118,7 @@ Coin MintInputCoin() {
 
 /**
  * The details of a failed witness program: which witness of the input, and
- * the VM's own error, as testv2transaction reports it.
+ * the VM's own error, as testvmtransaction reports it.
  */
 std::string WitnessFailure(size_t witness,
                            const lotus::v2::VmChargedResult &result) {
@@ -590,7 +590,7 @@ VerifyTxScriptsAgainst(const CTransaction &tx, SpentOutput &&spent_output,
 ParallelTxScriptError V2DeferredFailure(const std::string &reason) {
     ParallelTxScriptError err;
     err.reject_reason = reason;
-    err.debug_message = "V2 deferred transaction check";
+    err.debug_message = "deferred transaction check";
     return err;
 }
 
@@ -5137,7 +5137,7 @@ bool Chainstate::PeelFastSyncBlock(
     if (!GetV2BlockStateCoinsAndMonetary(
             block_hash, static_cast<uint64_t>(pindex->nHeight), current_coins,
             current_mon_state)) {
-        err_out = "Current block V2 state not found";
+        err_out = "Current block state not found";
         return false;
     }
     lotus::v2::UtxoSet current_utxo;
@@ -5951,7 +5951,7 @@ std::optional<std::pair<ScriptError, std::string>> CScriptCheck::operator()() {
     if (auto reason = m_v2_deferred->CompleteInput(
             nIn, !result.has_value(), std::move(records))) {
         return std::make_pair(ScriptError::UNKNOWN,
-                              strprintf("V2 deferred check failed (%s) in %s",
+                              strprintf("deferred check failed (%s) in %s",
                                         *reason, ptxTo->GetId().ToString()));
     }
     return result;
@@ -7646,7 +7646,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     lotus::v2::DeferredCheckRegistry::Consensus(), runs,
                     hook_error)) {
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                              hook_error, "V2 deferred block check");
+                              hook_error, "deferred block check");
             }
         }
 
@@ -7669,7 +7669,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                         BlockValidationResult::BLOCK_CONSENSUS,
                         strprintf("mandatory-script-verify-flag-failed (%s)",
                                   ScriptErrorString(ScriptError::EVAL_FALSE)),
-                        "V2 batch signature verification failed");
+                        "batch signature verification failed");
                 }
             } else if (fCacheResults) {
                 for (const auto &litem : combined_sigs.LegacyItems()) {

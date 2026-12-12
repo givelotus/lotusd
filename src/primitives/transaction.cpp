@@ -238,20 +238,20 @@ lotus::v2::Transaction CTransaction::ToV2Transaction() const {
 void CheckLegacyTransactionFields(const CMutableTransaction &tx) {
     if (tx.nV2Lock != 0) {
         throw std::ios_base::failure(
-            "legacy transaction with a V2 lock");
+            "legacy transaction with a native lock");
     }
     for (const CTxIn &in : tx.vin) {
         if (!in.IsLegacy() || in.nPathIndex != 0 || !in.vWitnesses.empty() ||
             in.fHasCoinbaseData || !in.vCoinbaseData.empty()) {
             throw std::ios_base::failure(
-                "legacy transaction with a V2 input");
+                "legacy transaction with a native input");
         }
     }
     for (const CTxOut &out : tx.vout) {
         if (!out.IsLegacy() || out.nFlags != 0 || !out.tokenId.IsNull() ||
             !out.stateRoot.IsNull() || !out.vPaths.empty()) {
             throw std::ios_base::failure(
-                "legacy transaction with a V2 output");
+                "legacy transaction with a native output");
         }
     }
 }
@@ -259,7 +259,7 @@ void CheckLegacyTransactionFields(const CMutableTransaction &tx) {
 void CheckV7TransactionFields(const CMutableTransaction &tx) {
     if (tx.nLockTime != static_cast<uint32_t>(tx.nV2Lock >> 8)) {
         throw std::ios_base::failure(
-            "version 7 transaction whose nLockTime is not its V2 lock");
+            "version 7 transaction whose nLockTime is not its native lock");
     }
     for (const CTxIn &in : tx.vin) {
         if (in.nFlags < 1 || in.nFlags > 4 || !in.scriptSig.empty()) {
@@ -290,7 +290,7 @@ void CheckV7TransactionFields(const CMutableTransaction &tx) {
         if (!out.scriptPubKey.empty() &&
             out.scriptPubKey != CTxOut::V2ScriptPubKey(out.ToV2Output())) {
             throw std::ios_base::failure(
-                "version 7 output whose scriptPubKey is not its V2 encoding");
+                "version 7 output whose scriptPubKey is not its native encoding");
         }
     }
 }
@@ -323,7 +323,7 @@ static void ComputeTxIdentities(const TxType &tx, lotus::v2::Hash32 &txid_out,
             tx.ToV2Transaction(), lotus::v2::DefaultTxProfile,
             GetActiveV2ChainId(), txid_out, txhash_out, err,
             outputs_root_out)) {
-        throw std::ios_base::failure("bad-txns-v2-identity: " + err);
+        throw std::ios_base::failure("bad-txns-identity: " + err);
     }
 }
 

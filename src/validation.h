@@ -67,7 +67,7 @@ class CScriptCheck;
 
 /**
  * The node's V2 VM limits and cost schedule, used for every V2 invocation
- * in validation and reported by getv2vmprofile.
+ * in validation and reported by getvmprofile.
  */
 const lotus::v2::VmProfile &NodeV2VmProfile();
 const lotus::v2::VmCostProfile &NodeV2VmCost();

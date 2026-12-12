@@ -32,14 +32,14 @@
  */
 namespace chronik::native::lotus_v2 {
 
-inline constexpr std::string_view kV2BranchHistory = "v2_branch_history";
+inline constexpr std::string_view kV2BranchHistory = "branch_history";
 inline constexpr std::string_view kV2BranchHistoryNumTxs =
-    "v2_branch_history_num_txs";
-inline constexpr std::string_view kV2BranchUtxo = "v2_branch_utxo";
-inline constexpr std::string_view kV2AssetHistory = "v2_asset_history";
+    "branch_history_num_txs";
+inline constexpr std::string_view kV2BranchUtxo = "branch_utxo";
+inline constexpr std::string_view kV2AssetHistory = "asset_history";
 inline constexpr std::string_view kV2AssetHistoryNumTxs =
-    "v2_asset_history_num_txs";
-inline constexpr std::string_view kV2AssetUtxo = "v2_asset_utxo";
+    "asset_history_num_txs";
+inline constexpr std::string_view kV2AssetUtxo = "asset_utxo";
 
 /** The six legacy-env tables of the V2 groups, in Rust db.rs order. */
 std::vector<std::string_view> LegacyV2TableNames();
@@ -72,7 +72,7 @@ struct V2ThreeBranchOutput {
 /** Rust `V2BranchGroup`: one member per branch root of each output. */
 class V2BranchGroup final : public GroupDef {
 public:
-    std::string_view Name() const override { return "V2BranchGroup"; }
+    std::string_view Name() const override { return "BranchGroup"; }
     /** Branches of spent V2 coins (none for coinbase txs). */
     void InputMembers(const GroupQuery &query, const GroupAux *aux,
                       std::vector<MemberItem> &out) const override;
@@ -88,7 +88,7 @@ public:
 /** Rust `V2AssetGroup`: the asset ID of token outputs. */
 class V2AssetGroup final : public GroupDef {
 public:
-    std::string_view Name() const override { return "V2AssetGroup"; }
+    std::string_view Name() const override { return "AssetGroup"; }
     /** Asset IDs of spent V2 token coins (none for coinbase txs). */
     void InputMembers(const GroupQuery &query, const GroupAux *aux,
                       std::vector<MemberItem> &out) const override;
@@ -119,7 +119,7 @@ private:
 /**
  * Extension indexing the V2 groups in the legacy env (inside the core's
  * write txn), with the subscriptions of ws.rs: WsSub script types
- * "v2-branch" and "taproot" (32-byte branch root) and "v2-asset" (32-byte
+ * "branch" and "taproot" (32-byte branch root) and "asset" (32-byte
  * asset ID).
  */
 class LegacyGroupsExtension final : public Extension {

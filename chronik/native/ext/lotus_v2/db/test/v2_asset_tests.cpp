@@ -208,7 +208,7 @@ BOOST_AUTO_TEST_CASE(amount_addition_detects_u128_overflow) {
 // boundary; they do not open any application index or production directory.
 BOOST_AUTO_TEST_CASE(
     persisted_summary_and_event_reject_forged_same_position_identity) {
-    V2TempDir dir("v2-asset-canonical-join");
+    V2TempDir dir("asset-canonical-join");
     V2Env db(dir.path);
     const TxLocation canonical = Location(1);
     PutLocation(db, canonical);
@@ -244,7 +244,7 @@ BOOST_AUTO_TEST_CASE(
 
 BOOST_AUTO_TEST_CASE(
     persisted_iterator_budget_counts_initial_join_and_exclusive_reread) {
-    V2TempDir dir("v2-asset-read-budget");
+    V2TempDir dir("asset-read-budget");
     V2Env db(dir.path);
     const TxLocation loc = Location(1);
     PutLocation(db, loc);

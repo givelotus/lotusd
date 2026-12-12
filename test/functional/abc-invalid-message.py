@@ -49,8 +49,8 @@ class InvalidMessageTest(BitcoinTestFramework):
 
     def skip_test_if_missing_module(self):
         if p2p.P2P_TRANSPORT == "websocket":
-            # Lotus v2's p2p-v2 framing has no checksum to corrupt.
-            raise SkipTest("p2p-v2 messages carry no checksum")
+            # Lotus v2's p2p-lotus framing has no checksum to corrupt.
+            raise SkipTest("p2p-lotus messages carry no checksum")
 
     def run_test(self):
         # Try to connect to a node using an invalid checksum on version message.

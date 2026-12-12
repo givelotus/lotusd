@@ -37,6 +37,9 @@ will be printed.
 * `file_timestamp`: Set each file's last-accessed and last-modified times,
 respectively, to the current time and to the timestamp of the most recent block
 written to the script's blockchain.
+* `chainid`: The network's chain id, 64 hex digits in raw byte order, as
+`getchainconfig` reports it in `chain.chainid`. Required: a block's hash
+commits to it.
 * `genesis`: The hash of the genesis block in the blockchain.
 * `input`: bitcoind blocks/ directory containing blkNNNNN.dat
 * `hashlist`: text file containing list of block hashes created by
