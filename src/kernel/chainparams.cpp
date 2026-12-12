@@ -223,6 +223,8 @@ public:
         consensus.avalancheStakeMaturity = 5040;
         consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
         consensus.avalancheMinQuorumSupplyPermille = 10;
+        // A quorum needs 8 connected avalanche nodes.
+        consensus.avalancheMinQuorumNodes = 8;
         SetDefaultFundPayee(consensus,
                             KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
@@ -342,6 +344,9 @@ public:
         consensus.avalancheStakeMaturity = 5040;
         consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
         consensus.avalancheMinQuorumSupplyPermille = 10;
+        // A quorum needs 15 connected avalanche nodes, where mainnet needs
+        // 8.
+        consensus.avalancheMinQuorumNodes = 15;
         SetDefaultFundPayee(consensus,
                             KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
@@ -451,6 +456,7 @@ public:
         consensus.avalancheStakeMaturity = 2016;
         consensus.avalancheMinQuorumStake = 10'000 * COIN;
         consensus.avalancheMinQuorumSupplyPermille = 1;
+        consensus.avalancheMinQuorumNodes = 8;
         SetDefaultFundPayee(
             consensus,
             KeyHashPayee(lotus::v2::NativeKeyHash(std::span<const uint8_t, 32>(

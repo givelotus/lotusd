@@ -392,7 +392,7 @@ Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
     }
 
     int64_t minQuorumNodes = argsman.GetIntArg(
-        "-avaminquorumnodes", AVALANCHE_DEFAULT_MIN_QUORUM_NODES);
+        "-avaminquorumnodes", network.avalancheMinQuorumNodes);
     if (minQuorumNodes < 0) {
         error = _("The minimum number of quorum nodes should be non-negative");
         return nullptr;
@@ -1005,7 +1005,8 @@ Processor::QuorumFigures Processor::getQuorumFigures() const {
 bool Processor::isQuorumEstablished() const NO_THREAD_SAFETY_ANALYSIS {
     const auto quorum = peerManager->getQuorumMetrics();
     if (quorum.nodeCount < minQuorumNodes) {
-        // Keep upstream's unlatched eight-node eligibility rule.
+        // Keep upstream's unlatched node count rule; the count is the
+        // network's (Consensus::Params::avalancheMinQuorumNodes).
         return false;
     }
 
