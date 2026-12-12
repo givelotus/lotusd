@@ -2149,22 +2149,13 @@ static RPCHelpMan getblockmonetarystate() {
                 {RPCResult::Type::STR, "next_subsidy",
                  "Subsidy of the next block, in atoms"},
                 {RPCResult::Type::NUM, "next_fee_floor_base_per_kcu",
-                 /*optional=*/true,
                  "Base rate of the next block's fee floor, in atoms per "
                  "1,000 cost units. With next_subsidy S, the block's "
                  "capacity K (2 cost units per byte of its size limit) and "
                  "its cost C (the costs of its transactions other than the "
                  "coinbase), a transaction of cost c in that block pays, "
                  "beyond its token burn, at least ceil(c * (base * K^10 + "
-                 "2000 * S * C^9) / (1000 * K^10)) atoms. Present on a "
-                 "network with the fee floor"},
-                {RPCResult::Type::STR, "ema_block_cost", /*optional=*/true,
-                 "Rolling average of block cost. Present on the development "
-                 "profile only: the launch record holds no such field"},
-                {RPCResult::Type::NUM, "tail_formula_version",
-                 "1 for the fixed reference, 2 for the moving reference"},
-                {RPCResult::Type::BOOL, "fees_indexed",
-                 "Whether fee floors follow the subsidy index"},
+                 "2000 * S * C^9) / (1000 * K^10)) atoms"},
             }},
         RPCExamples{HelpExampleCli("getblockmonetarystate", "\"hash\"") +
                     HelpExampleRpc("getblockmonetarystate", "\"hash\"")},
@@ -2217,18 +2208,8 @@ static RPCHelpMan getblockmonetarystate() {
                 "next_subsidy",
                 (lotus::v2::MonetaryInteger(bootstrap) + monetary.tail_subsidy)
                     .str());
-            if (lotus::v2::UsesSubsidyIndex(profile)) {
-                result.pushKV("next_fee_floor_base_per_kcu",
-                              lotus::v2::FeeFloorBaseRate(profile, monetary));
-            }
-            if (profile.ref_shift == 0) {
-                result.pushKV("ema_block_cost",
-                              strprintf("%u", monetary.ema_block_cost));
-            }
-            result.pushKV("tail_formula_version",
-                          lotus::v2::TailFormulaVersion(profile));
-            result.pushKV("fees_indexed",
-                          lotus::v2::UsesSubsidyIndex(profile));
+            result.pushKV("next_fee_floor_base_per_kcu",
+                          lotus::v2::FeeFloorBaseRate(profile, monetary));
             return result;
         },
     };
@@ -2484,11 +2465,8 @@ static RPCHelpMan getblockstats() {
                            mintxsize == blockMaxSize ? 0 : mintxsize);
             ret_all.pushKV("outs", outputs);
             ret_all.pushKV("subsidy",
-                           pindex.pprev
-                               ? GetBlockSubsidy(pindex.pprev,
-                                                 chainman.GetConsensus())
-                               : GetBlockSubsidy(pindex.nHeight,
-                                                 chainman.GetConsensus()));
+                           GetBlockSubsidy(pindex.pprev,
+                                           chainman.GetConsensus()));
             ret_all.pushKV("time", pindex.GetBlockTime());
             ret_all.pushKV("total_out", total_out);
             ret_all.pushKV("total_size", total_size);
@@ -3718,9 +3696,7 @@ static RPCHelpMan peelfastsyncblock() {
             lotus::v2::BlockUndoMessage undo_msg{};
             std::string err;
             if (!lotus::v2::DecodeBlockUndoMessage(
-                    undo_bytes, max_spent, undo_msg, err,
-                    lotus::v2::MonetaryRecordBytes(
-                        lotus::v2::GetDefaultV2MonetaryProfile()))) {
+                    undo_bytes, max_spent, undo_msg, err)) {
                 throw JSONRPCError(
                     RPC_DESERIALIZATION_ERROR,
                     strprintf("Invalid BLOCKUNDO payload: %s", err));

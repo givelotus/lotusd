@@ -56,6 +56,21 @@ static constexpr uint64_t TESTNET_GENESIS_NONCE = 711929802;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 2;
 
 /**
+ * The regtest monetary state after `height` blocks. Every regtest block has
+ * the work of the genesis target, so the state follows from the height alone.
+ */
+static lotus::v2::MonetaryState RegtestMonetaryStateAt(int height) {
+    const lotus::v2::MonetaryProfile &profile =
+        lotus::v2::MonetaryProfileFor(lotus::v2::MonetaryNetwork::Regtest);
+    lotus::v2::MonetaryState state =
+        lotus::v2::InitialMonetaryStateFor(lotus::v2::MonetaryNetwork::Regtest);
+    for (int i = 0; i < height; ++i) {
+        state = lotus::v2::NextMonetaryState(profile, state, 2);
+    }
+    return state;
+}
+
+/**
  * A network's genesis block. It has no previous block and one transaction, a
  * version 7 coinbase that names the zero parent at height 0, carries the
  * network's message as its coinbase data and claims nothing: its one output
@@ -188,7 +203,6 @@ class CMainParams : public CChainParams {
 public:
     explicit CMainParams(const ChainOptions &opts) {
         m_chain_type = ChainType::MAIN;
-        consensus.nSubsidyHalvingInterval = 210000;
         consensus.BIP16Height = 0;
         consensus.BIP34Height = 0;
         consensus.BIP34Hash = BlockHash();
@@ -304,7 +318,6 @@ class CTestNetParams : public CChainParams {
 public:
     explicit CTestNetParams(const ChainOptions &opts) {
         m_chain_type = ChainType::TESTNET;
-        consensus.nSubsidyHalvingInterval = 210000;
         consensus.BIP16Height = 0;
         consensus.BIP34Height = 0;
         consensus.BIP34Hash = BlockHash();
@@ -408,7 +421,6 @@ class CRegTestParams : public CChainParams {
 public:
     explicit CRegTestParams(const ChainOptions &opts) {
         m_chain_type = ChainType::REGTEST;
-        consensus.nSubsidyHalvingInterval = 150;
         consensus.BIP16Height = 0;
         consensus.BIP34Height = 0;
         consensus.BIP34Hash = BlockHash();
@@ -478,7 +490,7 @@ public:
 
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
         // The rules of the public networks at regtest's trivial target.
-        m_monetary_network = lotus::v2::MonetaryNetwork::RegtestLaunch;
+        m_monetary_network = lotus::v2::MonetaryNetwork::Regtest;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
@@ -508,7 +520,7 @@ public:
              .m_chain_tx_count = 111,
              .blockhash =
                  BlockHash{uint256S("0x1e0b34869b559c3b02148297b71cdb1fc2d6f82437fd641a15f237ee22e1ad33")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
+             .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
@@ -518,7 +530,7 @@ public:
              .blockhash =
                  BlockHash{uint256S("0x5b2e7cbba52ddae845b1a1ab4deb1acbaa16"
                                     "14049e571d4b2602f10a5c151680")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
+             .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
         chainTxData = ChainTxData{0, 0, 0};

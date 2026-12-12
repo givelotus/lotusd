@@ -49,7 +49,7 @@ MonetaryNetwork NetworkNamed(const std::string &name) {
     if (name == "mainnet") return MonetaryNetwork::Mainnet;
     if (name == "testnet") return MonetaryNetwork::Testnet;
     BOOST_REQUIRE_EQUAL(name, "regtest-launch");
-    return MonetaryNetwork::RegtestLaunch;
+    return MonetaryNetwork::Regtest;
 }
 
 MonetaryInteger Integer(const UniValue &value) {
@@ -114,26 +114,9 @@ BOOST_AUTO_TEST_CASE(profile_anchors_unchanged) {
     BOOST_CHECK_EQUAL(work(MonetaryNetwork::Mainnet), 1'800'000'641'450'944ULL);
     for (const auto network :
          {MonetaryNetwork::Testnet, MonetaryNetwork::Mainnet}) {
-        BOOST_CHECK_EQUAL(MonetaryProfileFor(network).min_fee_per_kb, 1000U);
         BOOST_CHECK_EQUAL(MonetaryProfileFor(network).index_tail,
                           7'000ULL * ATOMS_PER_XPI);
     }
-}
-
-BOOST_AUTO_TEST_CASE(the_development_profile_has_no_index) {
-    const MonetaryProfile &development =
-        MonetaryProfileFor(MonetaryNetwork::Development);
-    const MonetaryState state =
-        InitialMonetaryStateFor(MonetaryNetwork::Development);
-    BOOST_CHECK_THROW(QuietRate(development, state),
-                      std::invalid_argument);
-    // The two consensus amounts keep their base values there.
-    BOOST_CHECK_EQUAL(IndexedDustLimit(development, state),
-                      development.dust_limit);
-    BOOST_CHECK(IndexedRentPerBlock(development, state) ==
-                FlatRentRate(UtxoLifespan()));
-    BOOST_CHECK_THROW(IndexReferenceSubsidy(development),
-                      std::invalid_argument);
 }
 
 // The reference subsidy is what block 1 pays under launch conditions: the
@@ -142,7 +125,7 @@ BOOST_AUTO_TEST_CASE(the_development_profile_has_no_index) {
 BOOST_AUTO_TEST_CASE(reference_subsidy_is_the_first_subsidy) {
     for (const auto network :
          {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
-          MonetaryNetwork::RegtestLaunch}) {
+          MonetaryNetwork::Regtest}) {
         const MonetaryProfile &profile = MonetaryProfileFor(network);
         const MonetaryState genesis = InitialMonetaryStateFor(network);
         BOOST_CHECK_EQUAL(IndexReferenceSubsidy(profile),
@@ -188,7 +171,7 @@ MonetaryState AfterBlock(const MonetaryProfile &profile, MonetaryState state,
 BOOST_AUTO_TEST_CASE(indexed_amounts_at_launch) {
     for (const auto network :
          {MonetaryNetwork::Mainnet, MonetaryNetwork::Testnet,
-          MonetaryNetwork::RegtestLaunch}) {
+          MonetaryNetwork::Regtest}) {
         const MonetaryProfile &profile = MonetaryProfileFor(network);
         const MonetaryState genesis = InitialMonetaryStateFor(network);
         BOOST_CHECK_EQUAL(QuietRate(profile, genesis), 14800U);
@@ -281,9 +264,6 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
     const RelayRates half = IndexedRelayRates(launch, genesis, LIMIT, LIMIT);
     BOOST_CHECK_EQUAL(half.floor_per_kcu, 761'365U);
     BOOST_CHECK_EQUAL(half.rate_per_kcu, 3'045'459U);
-    // No average of block cost enters any of it: the launch record holds
-    // none.
-    BOOST_CHECK_EQUAL(genesis.ema_block_cost, 0U);
     BOOST_CHECK_EQUAL(EncodeMonetaryState(genesis).size(), 92U);
     BOOST_CHECK_EQUAL(IndexedDustLimit(launch, genesis), 10000U);
     BOOST_CHECK(RentPerBlock(launch, genesis) ==
@@ -598,7 +578,7 @@ BOOST_AUTO_TEST_CASE(first_blocks_at_three_hash_rates) {
             last_gap = gap;
             last_subsidy = subsidy;
             last_rate = rate;
-            state = NextMonetaryState(profile, state, work, 0);
+            state = NextMonetaryState(profile, state, work);
         }
         BOOST_CHECK_GT(last_subsidy, 0U);
         if (run.num > run.den) {
@@ -702,14 +682,14 @@ struct LaunchFeeSetup : public TestChain100Setup {
 
     V2IndexedFeeRate Rate() {
         LOCK(cs_main);
-        return *Assert(GetV2IndexedFeeRate(Active().m_chain.Tip()));
+        return (GetV2IndexedFeeRate(Active().m_chain.Tip()));
     }
 
     // What the node asks of a spend of `coin`; amounts do not change it.
     Amount Required(const CTransactionRef &coin) {
         const CTransactionRef draft = Spend(coin, 1000 * SATOSHI);
         LOCK(cs_main);
-        return *Assert(V2IndexedRelayFee(*draft, Active().m_chain.Tip()));
+        return (V2IndexedRelayFee(*draft, Active().m_chain.Tip()));
     }
 
     MempoolAcceptResult Admit(const CTransactionRef &tx,
@@ -742,7 +722,6 @@ BOOST_FIXTURE_TEST_SUITE(indexed_fee_admission_tests, LaunchFeeSetup)
 // One rate per tip, from the tip's own state, also right after a new tip.
 BOOST_AUTO_TEST_CASE(rate_follows_the_tip) {
     const MonetaryProfile &profile = GetDefaultV2MonetaryProfile();
-    BOOST_REQUIRE(UsesSubsidyIndex(profile));
     const auto expected = [&] {
         LOCK(cs_main);
         const CBlockIndex *tip = Active().m_chain.Tip();
@@ -782,20 +761,20 @@ BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 210);
     const uint64_t cost = *linear;
     const CBlockIndex *tip = Active().m_chain.Tip();
-    const uint64_t rate = GetV2IndexedFeeRate(tip)->atoms_per_kcu;
-    const int64_t dust = int64_t(GetV2IndexedFeeRate(tip)->dust_limit_atoms);
+    const uint64_t rate = GetV2IndexedFeeRate(tip).atoms_per_kcu;
+    const int64_t dust = int64_t(GetV2IndexedFeeRate(tip).dust_limit_atoms);
     BOOST_CHECK_EQUAL(CoinsRemoved(*draft), 0U);
-    const Amount fee = *V2IndexedRelayFee(*draft, tip);
+    const Amount fee = V2IndexedRelayFee(*draft, tip);
     BOOST_CHECK_EQUAL(fee / SATOSHI, int64_t((cost * rate + 999) / 1000));
     BOOST_CHECK(V2IndexedRelayFee(*linear, 0, 0, tip) == fee);
     // A coin removed would take the dust limit off it, down to a quarter:
     // this transaction costs less than a dust limit, so it would pay the
     // quarter.
     BOOST_CHECK_LT(fee / SATOSHI, dust);
-    BOOST_CHECK_EQUAL(*V2IndexedRelayFee(*linear, 0, 1, tip) / SATOSHI,
+    BOOST_CHECK_EQUAL(V2IndexedRelayFee(*linear, 0, 1, tip) / SATOSHI,
                       int64_t((cost * rate + 3999) / 4000));
     // Each token output adds twice the dust limit of the next block.
-    BOOST_CHECK(*V2IndexedRelayFee(*linear, 3, 0, tip) ==
+    BOOST_CHECK(V2IndexedRelayFee(*linear, 3, 0, tip) ==
                 fee + 6 * dust * SATOSHI);
 }
 
@@ -844,20 +823,20 @@ BOOST_AUTO_TEST_CASE(coins_removed_are_spends_beyond_new_coins) {
                       *V2TransactionScriptCost(owner));
     LOCK(cs_main);
     const CBlockIndex *tip = Active().m_chain.Tip();
-    const V2IndexedFeeRate rate = *Assert(GetV2IndexedFeeRate(tip));
+    const V2IndexedFeeRate rate = (GetV2IndexedFeeRate(tip));
     for (const auto &[tx, removed] :
          {std::pair{&owner, 0}, {&expired, 0}, {&split, 0}, {&both, 1},
           {&burned, 1}, {&sweep, 99}}) {
         BOOST_CHECK_EQUAL(CoinsRemoved(*tx), size_t(removed));
         const uint64_t linear = *Assert(V2TransactionLinearCost(*tx));
-        BOOST_CHECK(*V2IndexedRelayFee(*tx, tip) ==
-                    *V2IndexedRelayFee(linear, 0, removed, tip));
+        BOOST_CHECK(V2IndexedRelayFee(*tx, tip) ==
+                    V2IndexedRelayFee(linear, 0, removed, tip));
         const int64_t full = int64_t(
             (linear * rate.accepted_atoms_per_kcu + 999) / 1000);
         const int64_t floor = int64_t(
             (linear * rate.accepted_floor_atoms_per_kcu + 999) / 1000);
         BOOST_CHECK_EQUAL(
-            *V2IndexedRelayFee(*tx, tip) / SATOSHI,
+            V2IndexedRelayFee(*tx, tip) / SATOSHI,
             std::max(floor, full - removed * int64_t(
                                              rate.accepted_dust_limit_atoms)));
     }
@@ -867,30 +846,6 @@ BOOST_AUTO_TEST_CASE(coins_removed_are_spends_beyond_new_coins) {
     BOOST_CHECK_EQUAL(*V2TransactionLinearCost(expired), 204U);
     BOOST_CHECK_EQUAL(sweep.GetTotalSize(), 4161U);
     BOOST_CHECK_EQUAL(*V2TransactionLinearCost(sweep), 8322U);
-}
-
-// A network with the indexed fee has no other fee rule: the fee rate per
-// kilobyte that the development chain asks is zero here and cannot be set.
-BOOST_AUTO_TEST_CASE(the_indexed_fee_is_the_only_fee_rule) {
-    BOOST_CHECK(m_node.mempool->m_opts.min_relay_feerate ==
-                CFeeRate(Amount::zero()));
-    ArgsManager args;
-    args.ForceSetArg("-minrelaytxfee", "0.00002");
-    kernel::MemPoolOptions launch_options;
-    const auto refused = ApplyArgsManOptions(args, Params(), launch_options);
-    BOOST_REQUIRE(refused);
-    BOOST_CHECK(refused->original.find("development chain") !=
-                std::string::npos);
-    // The development chain keeps it, as its only fee rule.
-    const auto development = CreateChainParams(args, ChainType::REGTEST);
-    BOOST_REQUIRE(!UsesSubsidyIndex(
-        MonetaryProfileFor(development->GetMonetaryNetwork())));
-    kernel::MemPoolOptions development_options;
-    BOOST_CHECK(!ApplyArgsManOptions(args, *development, development_options));
-    BOOST_CHECK(development_options.min_relay_feerate ==
-                CFeeRate(20 * SATOSHI));
-    BOOST_CHECK(kernel::MemPoolOptions{}.min_relay_feerate ==
-                CFeeRate(DEFAULT_MIN_RELAY_TX_FEE_PER_KB));
 }
 
 BOOST_AUTO_TEST_CASE(single_admission_enforces_the_exact_fee) {
@@ -1431,23 +1386,3 @@ BOOST_AUTO_TEST_CASE(the_coinbase_has_a_maximum_size) {
 
 BOOST_AUTO_TEST_SUITE_END()
 
-// A chain with fixed fee floors has no indexed rate and no indexed cap.
-BOOST_FIXTURE_TEST_CASE(fixed_floor_chain_reports_no_indexed_rate,
-                        TestChain100Setup) {
-    BOOST_CHECK(!UsesSubsidyIndex(GetDefaultV2MonetaryProfile()));
-    {
-        LOCK(cs_main);
-        const CBlockIndex *tip = m_node.chainman->ActiveChain().Tip();
-        BOOST_CHECK(!GetV2IndexedFeeRate(tip));
-        BOOST_CHECK(!V2IndexedRelayFee(uint64_t{832}, 0, 1, tip));
-    }
-    GlobalConfig config;
-    JSONRPCRequest request;
-    request.context = &m_node;
-    request.strMethod = "getfeerateinfo";
-    request.params = UniValue(UniValue::VARR);
-    const UniValue info = tableRPC.execute(config, request);
-    BOOST_CHECK(info.find_value("indexed_feerate_per_kcu").isNull());
-    BOOST_CHECK(info.find_value("indexed_feerate_height").isNull());
-    BOOST_CHECK(info.find_value("adaptive_max_block_size").isNull());
-}

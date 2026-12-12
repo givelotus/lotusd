@@ -308,7 +308,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
 
     for (int round = 0; round < 2; ++round) {
         const V2IndexedFeeRate node_rate = WITH_LOCK(
-            cs_main, return *Assert(GetV2IndexedFeeRate(chainman.ActiveTip())));
+            cs_main, return GetV2IndexedFeeRate(chainman.ActiveTip()));
         BOOST_CHECK_EQUAL(node_rate.height, 100 + round);
         BOOST_CHECK_GT(node_rate.atoms_per_kcu, 14'780U);
         BOOST_CHECK_LE(node_rate.atoms_per_kcu, 14'800U);

@@ -16,41 +16,30 @@ namespace lotus::v2 {
 
 using MonetaryInteger = boost::multiprecision::cpp_int;
 
+// The constants of the issuance rules. Every network has the same rules;
+// the networks differ only in genesis_work.
 struct MonetaryProfile {
+    // k_boot: a block pays max(1, R >> k_boot) from the bootstrap reserve R.
     uint32_t boot_shift;
-    // The four constants of the development profile's block burn floor and
-    // of the average of block cost it reads. A launch profile has no such
-    // floor and keeps no such average: it leaves all four zero.
-    uint32_t ema_shift;
-    uint64_t ema_min;
-    uint32_t linear_shift;
-    uint32_t quad_shift;
-    uint64_t tail_min;
-    uint64_t tail_max;
+    // The dust limit at the launch index, in atoms (IndexedDustLimit).
     uint64_t dust_limit;
-    uint64_t min_fee_per_kb;
+    // T_g, the tail a block pays when its parent's work equals the
+    // reference work.
     uint64_t genesis_tail;
+    // W_g, the work of one block at the network's genesis target.
     Hash genesis_work;
-    // Tail formula version 2 (P06): ref_shift = k_ref > 0 pays the tail
-    // against an average of work carried over 2^k_ref blocks, and the state
-    // record is the 92-byte layout. 0 is version 1: the fixed reference
-    // genesis_work, the 56-byte record and the tail_min/tail_max clip.
-    // Version 2 has no clip, so its profiles must leave both bounds zero.
-    uint32_t ref_shift{0};
-    // Tail anchor T_idx of the P05 subsidy index, a constant of its own. When
-    // it is set, the fee a node asks before it relays a transaction follows
-    // the subsidy paid per unit of work, and a block owes no byte charge and
-    // no burn floor: its coinbase claims the subsidy plus half of the fees.
-    // 0 leaves the profile on the fixed floors (the development profile).
-    // Its value does not price anything: indexed amounts are measured
-    // against IndexReferenceSubsidy.
-    uint64_t index_tail{0};
+    // k_ref: the tail is paid against an average of work carried over
+    // 2^k_ref blocks. Between 1 and MAX_REF_SHIFT.
+    uint32_t ref_shift;
+    // T_idx, the tail anchor of the subsidy index. Positive. Its value does
+    // not price anything: indexed amounts are measured against
+    // IndexReferenceSubsidy.
+    uint64_t index_tail;
 };
 
 struct MonetaryOrdinaryTx {
     MonetaryInteger native_inputs{}; // independently resolved u128 aggregate
     MonetaryInteger native_outputs{}; // all native outputs, including IS_BURN
-    uint64_t serialized_bytes{};
     uint16_t token_outputs{}; // includes IS_BURN token outputs
     MonetaryInteger explicit_native_burn{}; // independently checked subset of outputs
     // The transaction's cost L(tx) in cost units: 2 for each byte plus its
@@ -65,57 +54,32 @@ struct MonetaryTransition {
     MonetaryInteger total_fees{};
     MonetaryInteger token_burn{};
     MonetaryInteger burned_fees{};
-    MonetaryInteger required_underclaim{};
     MonetaryInteger actual_underclaim{};
     MonetaryInteger spendable_supply_delta{}; // signed mathematical amount
     MonetaryInteger burned_total{};
 };
 
-// What a coinbase of a given size may pay in a block.
-struct CoinbaseAllowance {
-    uint64_t subsidy{};                    // S = B + T
-    MonetaryInteger entitlement{};         // S + floor(G / 2)
-    MonetaryInteger required_underclaim{}; // 0; development: max(K, R - BurnedFees)
-    MonetaryInteger max_claim{};           // entitlement - required_underclaim
-};
-
-inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
-inline constexpr uint64_t MOVING_TAIL_FORMULA_VERSION = 2;
 inline constexpr uint32_t MAX_REF_SHIFT = 32;
-
-constexpr uint64_t TailFormulaVersion(const MonetaryProfile &profile) noexcept {
-    return profile.ref_shift == 0 ? ABSOLUTE_TAIL_FORMULA_VERSION
-                                  : MOVING_TAIL_FORMULA_VERSION;
-}
-constexpr size_t MonetaryRecordBytes(const MonetaryProfile &profile) noexcept {
-    return profile.ref_shift == 0 ? FIXED_REFERENCE_MONETARY_BYTES
-                                  : MOVING_REFERENCE_MONETARY_BYTES;
-}
 
 // Throws std::invalid_argument unless the profile is well formed.
 void ValidateMonetaryProfile(const MonetaryProfile &);
 
-// Version 1: isqrt(T_g^2 * work / W_g), clipped to [tail_min, tail_max].
-uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
-// Version 2: acc + work - (acc >> k_ref), the carried average after one block.
+// acc + work - (acc >> k_ref), the carried average after one block.
 MonetaryInteger NextReference(const MonetaryProfile &,
                               const MonetaryInteger &acc,
                               const MonetaryInteger &work);
-// Version 2: isqrt(T_g^2 * work / (acc >> k_ref)) where acc already includes
+// The tail: isqrt(T_g^2 * work / (acc >> k_ref)) where acc already includes
 // work. Never clipped; at most T_g * 2^(k_ref / 2).
 uint64_t MovingTail(const MonetaryProfile &, const MonetaryInteger &work,
                     const MonetaryInteger &acc);
-// Largest tail a version 2 profile can pay: isqrt(T_g^2 << k_ref).
+// Largest tail a profile can pay: isqrt(T_g^2 << k_ref).
 MonetaryInteger TailCeiling(const MonetaryProfile &);
-// The tail the block built on this state pays, under the profile's formula.
-// Throws when the state's layout does not belong to the profile.
+// The tail the block built on this state pays.
 uint64_t StateTail(const MonetaryProfile &, const MonetaryState &);
-// Initial state of a profile: the anchors, and for version 2 the carried
-// average W_g << k_ref. ema_block_cost is the development profile's initial
-// average of block cost; a version 2 state has none and takes zero.
+// Initial state of a profile: the anchors and the carried average
+// W_g << k_ref.
 MonetaryState GenesisMonetaryState(const MonetaryProfile &,
-                                   const MonetaryInteger &bootstrap_reserve,
-                                   uint64_t ema_block_cost = 0);
+                                   const MonetaryInteger &bootstrap_reserve);
 
 MonetaryInteger ReferenceWorkInteger(const ReferenceWork &acc);
 
@@ -131,12 +95,10 @@ inline MonetaryInteger TokenOutputBurn(uint64_t dust_limit,
     return MonetaryInteger(2) * dust_limit * token_outputs;
 }
 
-// Which issuance rules a chain follows. Regtest and the unit tests use the
-// development profile; testnet and mainnet use the launch constants.
-// RegtestLaunch is the launch rule set at regtest's trivial genesis target. It
-// exists so tests can mine a chain that pays and charges as the launch
-// networks do; no public network uses it.
-enum class MonetaryNetwork { Development, Testnet, Mainnet, RegtestLaunch };
+// Which network's genesis work the issuance rules are anchored to. The rules
+// are the same on all three. Regtest's genesis target is the trivial one,
+// so its blocks can be mined at once; no public network uses it.
+enum class MonetaryNetwork { Regtest, Testnet, Mainnet };
 
 inline constexpr uint64_t LAUNCH_BOOTSTRAP_RESERVE_XPI = 42'000'000'000'000ULL;
 
@@ -167,10 +129,6 @@ struct FeeIndex {
     uint64_t subsidy{};     // the block's S = B + T
     MonetaryInteger work{}; // its parent's per-block work, positive u256
 };
-
-constexpr bool UsesSubsidyIndex(const MonetaryProfile &profile) noexcept {
-    return profile.index_tail != 0;
-}
 
 // B = max(1, R >> k_boot) while the reserve lasts, then 0.
 uint64_t BootstrapPayment(const MonetaryProfile &, MonetaryReserve reserve);
@@ -203,9 +161,8 @@ FeeIndex SubsidyIndex(const MonetaryProfile &, const MonetaryState &parent);
 // Every input is the profile or the parent's state, so every node computes
 // the same integers: rent and the dust limit can be consensus rules.
 
-// S_ref: the subsidy of a launch network's first block, the first bootstrap
-// payment plus the genesis tail. 12,413,580.322265 XPI on the launch
-// profiles. Throws for a profile without a subsidy index.
+// S_ref: the subsidy of a network's first block, the first bootstrap
+// payment plus the genesis tail: 12,413,580.322265 XPI.
 uint64_t IndexReferenceSubsidy(const MonetaryProfile &);
 
 enum class IndexRounding { Down, Up };
@@ -214,8 +171,8 @@ enum class IndexRounding { Down, Up };
 //   result = isqrt(N), or the least integer whose square is at least N.
 // `amount` carries whatever fixed-point scale the caller wants in the
 // result, and is at most 2^128. This is the only place the index is
-// computed. Throws std::invalid_argument for a profile without a subsidy
-// index or a moving reference, or a state the profile does not derive.
+// computed. Throws std::invalid_argument for a state the profile does not
+// derive.
 MonetaryInteger IndexedAmount(const MonetaryProfile &,
                               const MonetaryState &parent,
                               const MonetaryInteger &amount, IndexRounding);
@@ -286,8 +243,7 @@ std::vector<bool> SelectAtFeeFloor(
     uint64_t block_size_limit, const std::vector<FeeFloorCandidate> &);
 
 // max(1, IndexedAmount(parent, FEE_FLOOR_BASE_PER_KCU, Up)), in atoms per
-// 1,000 cost units. A profile without a moving reference to measure the
-// index against has the constant.
+// 1,000 cost units.
 uint64_t FeeFloorBaseRate(const MonetaryProfile &, const MonetaryState &parent);
 
 struct FeeFloor {
@@ -306,8 +262,8 @@ struct FeeFloor {
 
 // The floor of the block built on `parent` whose size limit is
 // block_size_limit bytes and whose cost is block_cost. Throws
-// std::invalid_argument for a profile without a subsidy index, a zero size
-// limit or a state the profile does not derive.
+// std::invalid_argument for a zero size limit or a state the profile does
+// not derive.
 FeeFloor FeeFloorFor(const MonetaryProfile &, const MonetaryState &parent,
                      uint64_t block_size_limit,
                      const MonetaryInteger &block_cost);
@@ -339,9 +295,7 @@ RelayRates IndexedRelayRates(const MonetaryProfile &, const MonetaryState &tip,
 // least a spendable native output of that block may hold, and half of what
 // a transaction in it burns for each token output.
 //   max(1, IndexedAmount(parent, profile.dust_limit, Up)).
-// Rounded up, never zero. 10,000 atoms at launch. A profile without a
-// subsidy index, or without a moving reference to measure the index
-// against, has nothing to follow: its limit is profile.dust_limit.
+// Rounded up, never zero. 10,000 atoms at launch.
 uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
 
 // Consensus. Rent: what one coin pays for each block of lifespan beyond the
@@ -349,8 +303,7 @@ uint64_t IndexedDustLimit(const MonetaryProfile &, const MonetaryState &parent);
 // RentRate (atoms times 2^INDEXED_RENT_SHIFT):
 //   max(1, IndexedAmount(parent, rent_atoms_per_block << 32, Up)).
 // Rounded up. 1 atom per block (2^32) at launch; rent_atoms_per_block is
-// the network's lifespan parameter. A profile without a subsidy index pays
-// that flat rate. A coin lives min_blocks + IndexedRentLifetime(fee share,
+// the network's lifespan parameter. A coin lives min_blocks + IndexedRentLifetime(fee share,
 // rate) blocks, at most max_blocks (ComputeCoinTerms), and its expiry is
 // fixed when it is created. This is the one call every builder of a coin
 // record makes for the rate.
@@ -386,45 +339,27 @@ MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value);
 
-// A block's cost: the envelope cost plus the cost L(tx) of each transaction.
-// A transaction's cost is L(tx) and nothing more: there is no surcharge that
-// grows with its size.
-MonetaryInteger BlockEffectiveCost(
-    const MonetaryInteger &envelope_cost,
-    const std::vector<uint64_t> &transaction_linear_costs,
-    const MonetaryProfile &profile);
-MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
-                                  uint64_t ema, const MonetaryProfile &profile);
-
-
-// Costs and frame byte counts are supplied by an independent block verifier.
-// account_block_cost drives EMA. On a profile that uses the subsidy index (the
-// launch profiles) a block owes no burn beyond half of its fees and its
-// transactions owe no byte fee: required_underclaim is zero and
-// enforce_block_cost is only range-checked. There, each transaction's fee
-// beyond its token burn is at least the fee floor at the block's cost (the
-// sum of the transactions' `cost`) and block_size_limit, the block's size
-// limit in bytes, and the coinbase is at most MAX_COINBASE_BYTES. A block
-// with no transaction but its coinbase owes nothing. The fixed-floor
-// development profile keeps its original byte charge and burn floor on
-// enforce_block_cost and reads neither `cost` nor block_size_limit. The
-// limit has no usable default: a block with transactions on an indexed
-// profile is refused ("zero block size limit") unless it is given.
+// One issuance step, checked. A block owes no burn beyond half of its fees:
+// no charge on the coinbase, the header or the framing. Each transaction's
+// fee beyond its token burn is at least the fee floor at the block's cost
+// (the sum of the transactions' `cost`) and block_size_limit, the block's
+// size limit in bytes, and the coinbase is at most MAX_COINBASE_BYTES. A
+// block with no transaction but its coinbase owes nothing. The limit has no
+// usable default: a block with transactions is refused ("zero block size
+// limit") unless it is given.
 MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryState &parent, const MonetaryInteger &work,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     const MonetaryInteger &coinbase_native_outputs,
     const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
-    uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit = 0);
+    uint64_t block_size_limit = 0);
 
-// The state a block leaves for its child. It depends only on the parent state,
-// the block's work and its accounting cost, so a node can commit it before the
-// coinbase is final. It checks no fee and no claim; AdvanceMonetary does.
+// The state a block leaves for its child. It depends only on the parent state
+// and the block's work, so a node can commit it before the coinbase is final.
+// It checks no fee and no claim; AdvanceMonetary does.
 MonetaryState NextMonetaryState(const MonetaryProfile &profile,
                                 const MonetaryState &parent,
-                                const MonetaryInteger &work,
-                                const MonetaryInteger &account_block_cost);
+                                const MonetaryInteger &work);
 // What a block's coinbase is entitled to: the subsidy plus the half of the
 // fees that does not burn, the fees counted after each transaction's token
 // burn is taken out of them. Nothing else enters it. This is the one
@@ -434,30 +369,16 @@ MonetaryState NextMonetaryState(const MonetaryProfile &profile,
 MonetaryInteger CoinbaseEntitlement(uint64_t subsidy,
                                     const MonetaryInteger &fees,
                                     const MonetaryInteger &token_burn);
-// The most a coinbase of coinbase_bytes may pay over these transactions.
-// Throws as AdvanceMonetary does. On the development profile that includes a
-// required burn above the entitlement; on a launch profile nothing is
-// required and the claim is the subsidy plus the unburned half of the fees.
+// What a coinbase of coinbase_bytes may pay over these transactions.
+// Throws as AdvanceMonetary does.
+struct CoinbaseAllowance {
+    uint64_t subsidy{};          // S = B + T
+    MonetaryInteger max_claim{}; // S + floor(G / 2)
+};
 CoinbaseAllowance CoinbaseAllowanceFor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     const std::vector<MonetaryOrdinaryTx> &transactions,
-    uint64_t coinbase_bytes, uint64_t tx_frame_prefix_bytes,
-    const MonetaryInteger &enforce_block_cost, uint64_t block_size_limit = 0);
-inline MonetaryTransition AdvanceMonetaryState(
-    const MonetaryProfile &profile, const MonetaryState &parent,
-    const MonetaryInteger &work,
-    const std::vector<MonetaryOrdinaryTx> &transactions,
-    const MonetaryInteger &coinbase_native_outputs,
-    const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
-    uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
-    const MonetaryInteger &enforce_block_cost,
-    uint64_t block_size_limit = 0) {
-    return AdvanceMonetary(profile, parent, work, transactions,
-                           coinbase_native_outputs, coinbase_native_burn,
-                           coinbase_bytes, tx_frame_prefix_bytes,
-                           account_block_cost, enforce_block_cost,
-                           block_size_limit);
-}
+    uint64_t coinbase_bytes, uint64_t block_size_limit = 0);
 
 } // namespace lotus::v2
 #endif
