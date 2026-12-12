@@ -170,7 +170,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		allocator_tests.cpp
 		amount_tests.cpp
 		arith_uint256_tests.cpp
-		audit_token_money_range_tests.cpp
 		banman_tests.cpp
 		base32_tests.cpp
 		base58_tests.cpp
@@ -260,6 +259,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		merkleblock_tests.cpp
 		miner_tests.cpp
 		mining_pool_tests.cpp
+		money_range_tests.cpp
 		monolith_opcodes_tests.cpp
 		multisig_tests.cpp
 		net_peer_eviction_tests.cpp
