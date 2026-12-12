@@ -34,7 +34,7 @@ void DummyWalletInit::AddWalletOptions(ArgsManager &argsman) const {
         "-upgradewallet", "-wallet=<path>", "-walletbroadcast",
         "-walletdir=<dir>", "-walletnotify=<cmd>",
         // Wallet debug options
-        "-dblogsize=<n>", "-flushwallet", "-privdb"};
+        "-dblogsize=<n>", "-flushwallet", "-privdb", "-wallettxversion=<n>"};
     argsman.AddHiddenArgs(opts);
 }
 

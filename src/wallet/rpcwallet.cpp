@@ -5,6 +5,7 @@
 
 #include <chainparams.h> // for GetConsensus.
 #include <coins.h>
+#include <common/args.h>
 #include <common/system.h>
 #include <config.h>
 #include <consensus/amount.h>
@@ -265,6 +266,29 @@ static RPCHelpMan setlabel() {
     };
 }
 
+/**
+ * Whether the send RPCs build transactions in the inherited format (version
+ * 2) instead of version 7. Only regtest can say so, with -wallettxversion=2:
+ * it is the one network that accepts that format.
+ */
+static bool WalletBuildsInheritedFormat() {
+    return gArgs.GetIntArg("-wallettxversion", DEFAULT_WALLET_TX_VERSION) != 7;
+}
+
+/**
+ * For the RPCs that fund a transaction template in the inherited format and
+ * have no version 7 form.
+ */
+static void EnsureInheritedFormat() {
+    if (!WalletBuildsInheritedFormat()) {
+        throw JSONRPCError(
+            RPC_WALLET_ERROR,
+            "This call funds a transaction in the inherited format, which "
+            "the network does not accept. Use sendtoaddress, sendmany or "
+            "walletcreatefundednativepsbt.");
+    }
+}
+
 void ParseRecipients(const UniValue &address_amounts,
                      const UniValue &subtract_fee_outputs,
                      std::vector<CRecipient> &recipients,
@@ -392,8 +416,6 @@ static RPCHelpMan sendtoaddress() {
             // to now
             pwallet->BlockUntilSyncedToCurrentChain();
 
-            LOCK(pwallet->cs_wallet);
-
             // Wallet comments
             mapValue_t mapValue;
             if (!request.params[2].isNull() &&
@@ -409,6 +431,20 @@ static RPCHelpMan sendtoaddress() {
             if (!request.params[4].isNull()) {
                 fSubtractFeeFromAmount = request.params[4].get_bool();
             }
+
+            if (!WalletBuildsInheritedFormat()) {
+                return SendNativePayment(
+                           request, *wallet,
+                           {{request.params[0].get_str(),
+                             AmountFromValue(request.params[1])}},
+                           fSubtractFeeFromAmount ? std::set<size_t>{0}
+                                                  : std::set<size_t>{},
+                           std::move(mapValue))
+                    ->GetId()
+                    .GetHex();
+            }
+
+            LOCK(pwallet->cs_wallet);
 
             CCoinControl coin_control;
             coin_control.m_avoid_address_reuse =
@@ -853,8 +889,6 @@ static RPCHelpMan sendmany() {
             // to now
             pwallet->BlockUntilSyncedToCurrentChain();
 
-            LOCK(pwallet->cs_wallet);
-
             if (!request.params[0].isNull() &&
                 !request.params[0].get_str().empty()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
@@ -872,6 +906,28 @@ static RPCHelpMan sendmany() {
             if (!request.params[4].isNull()) {
                 subtractFeeFromAmount = request.params[4].get_array();
             }
+
+            if (!WalletBuildsInheritedFormat()) {
+                std::vector<std::pair<std::string, Amount>> payments;
+                std::set<size_t> subtract;
+                const std::vector<std::string> &addresses = sendTo.getKeys();
+                for (size_t i = 0; i < addresses.size(); ++i) {
+                    payments.emplace_back(addresses[i],
+                                          AmountFromValue(sendTo[i]));
+                    for (const UniValue &from :
+                         subtractFeeFromAmount.getValues()) {
+                        if (from.get_str() == addresses[i]) {
+                            subtract.insert(i);
+                        }
+                    }
+                }
+                return SendNativePayment(request, *wallet, payments, subtract,
+                                         std::move(mapValue))
+                    ->GetId()
+                    .GetHex();
+            }
+
+            LOCK(pwallet->cs_wallet);
 
             std::vector<CRecipient> recipients;
             ParseRecipients(sendTo, subtractFeeFromAmount, recipients,
@@ -3298,6 +3354,7 @@ static RPCHelpMan listunspent() {
 void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
                      Amount &fee_out, int &change_position,
                      const UniValue &options, CCoinControl &coinControl) {
+    EnsureInheritedFormat();
     // Make sure the results are valid at least up to the most recent block
     // the user could have gotten from another RPC command prior to now
     pwallet->BlockUntilSyncedToCurrentChain();
@@ -5074,6 +5131,7 @@ static RPCHelpMan createwallettransaction() {
             // Make sure the results are valid at least up to the most recent
             // block the user could have gotten from another RPC command prior
             // to now
+            EnsureInheritedFormat();
             pwallet->BlockUntilSyncedToCurrentChain();
 
             LOCK(pwallet->cs_wallet);
