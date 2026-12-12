@@ -28,7 +28,8 @@ BOOST_AUTO_TEST_CASE(capacity_rejection_preserves_existing_native_transactions) 
     auto &chainstate = m_node.chainman->ActiveChainstate();
     std::vector<CTransactionRef> transactions;
     const std::array<const char *, 3> ids{"1001", "1002", "1003"};
-    const std::array<int64_t, 3> fees{4000, 2000, 1000};
+    // Each is above the fee the node asks before it takes a transaction.
+    const std::array<int64_t, 3> fees{40000, 20000, 10000};
     {
         LOCK(cs_main);
         for (size_t i = 0; i < ids.size(); ++i) {
