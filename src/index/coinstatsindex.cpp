@@ -30,7 +30,7 @@ static constexpr uint8_t DB_BLOCK_HASH{'s'};
 static constexpr uint8_t DB_BLOCK_HEIGHT{'t'};
 static constexpr uint8_t DB_MUHASH{'M'};
 static constexpr uint8_t DB_NATIVE_VERSION{'V'};
-static constexpr uint32_t NATIVE_INDEX_VERSION{3};
+static constexpr uint32_t NATIVE_INDEX_VERSION{4};
 
 namespace {
 
@@ -88,16 +88,16 @@ struct DBVal {
     uint256 muhash;
     uint64_t transaction_output_count;
     uint64_t bogo_size;
-    Amount total_amount;
-    Amount total_subsidy;
-    Amount total_unspendable_amount;
-    Amount total_prevout_spent_amount;
-    Amount total_new_outputs_ex_coinbase_amount;
-    Amount total_coinbase_amount;
-    Amount total_unspendables_genesis_block;
-    Amount total_unspendables_bip30;
-    Amount total_unspendables_scripts;
-    Amount total_unspendables_unclaimed_rewards;
+    AmountTotal total_amount;
+    AmountTotal total_subsidy;
+    AmountTotal total_unspendable_amount;
+    AmountTotal total_prevout_spent_amount;
+    AmountTotal total_new_outputs_ex_coinbase_amount;
+    AmountTotal total_coinbase_amount;
+    AmountTotal total_unspendables_genesis_block;
+    AmountTotal total_unspendables_bip30;
+    AmountTotal total_unspendables_scripts;
+    AmountTotal total_unspendables_unclaimed_rewards;
 
     SERIALIZE_METHODS(DBVal, obj) {
         READWRITE(obj.muhash);
@@ -300,7 +300,7 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
     // new outputs + coinbase + current unspendable amount this means
     // the miner did not claim the full block reward. Unclaimed block
     // rewards are also unspendable.
-    const Amount unclaimed_rewards{
+    const AmountTotal unclaimed_rewards{
         (m_total_prevout_spent_amount + m_total_subsidy) -
         (m_total_new_outputs_ex_coinbase_amount + m_total_coinbase_amount +
          m_total_unspendable_amount)};
@@ -665,7 +665,7 @@ bool CoinStatsIndex::ReverseBlock(const CBlock &block,
         }
     }
 
-    const Amount unclaimed_rewards{
+    const AmountTotal unclaimed_rewards{
         (m_total_new_outputs_ex_coinbase_amount + m_total_coinbase_amount +
          m_total_unspendable_amount) -
         (m_total_prevout_spent_amount + m_total_subsidy)};
