@@ -8,9 +8,77 @@ Build folder: `/Users/shammah/repos/lotusd-worktrees/coinbase-pipeline-build`
 
 ## Status
 
-- Done: reading; design (below); baseline build of the unmodified tree started.
-- In progress: nothing implemented yet.
-- Next: the steps under "Implementation order".
+Steps are those of ticket N6 (section 11 of
+`/Users/shammah/repos/lotusd-worktrees/staging/TODO-testnet-reset.md`).
+"Written" means the code is in the tree; NOTHING below has been compiled or
+run yet at this commit (a build is in progress, `build1.log` in the build
+folder; expect compile errors in tests not yet adapted).
+
+- Written, not compiled, not tested:
+  - (1) the rule in `src/primitives/block.cpp` (`V2PendingCoinbaseCoins`,
+    `V2CoinIsPendingAt`, `ChildBaseOf` / `GetV2ChildBaseState`,
+    `GetV2BlockPendingCoinbase`, `GetRecordedBlockUtxoRoot`), the stored
+    `pending_coinbase` field, schema 4 with a refusal message that says to
+    reindex or resynchronise.
+  - (2) connect and validate: `FinishV2BlockState` keeps the coinbase coins
+    pending; `BuildV2TemplateBaseState` starts from the child base.
+  - (3) undo: `RecordParentBlockState` takes `parent_pending`;
+    `DeriveParentBlockState` reads it from the parent's record.
+  - (4) template, pool, RPC: `ComputeV2StateRootFromTemplate` and
+    `ComputeV2StateRootFromOverlay` take no coinbase; callers in
+    `node/miner.cpp`, `node/mining_pool.cpp`, `rpc/mining.cpp`,
+    `net/v2_protocol_handler.cpp` updated. Mining docs NOT yet written.
+  - (6) snapshot load splits the coins DB by `V2CoinIsPendingAt`; fast-sync
+    pivot activation requires the pivot block (optional `pivot_block`
+    argument); reverse peel removes block h-1's coinbase coins and checks
+    them against the stored parent block.
+  - (7) first half: the published tip snapshot's `tip_utxo_root` and the
+    mempool overlay base are the child base (tree + pending).
+  - (8) overlay fix in `ConnectBlock`: an overlay root that disagrees with
+    the block's is a logged local fault and the state is rebuilt from the
+    block; with -checkblockindex the two are always compared. The assert
+    that was there is gone.
+  - Tests adapted so far: `v2_state_transition_tests.cpp` (also proves a
+    different coinbase gives the same root), `v2_candidate_state_tests.cpp`
+    (undo with parent pending, forged pending refused), call sites in
+    `miner_tests`, `lotus_v2_header_history_tests`, `fast_sync_shard_tests`,
+    `v2_protocol_handler_tests`, `avalanche/test/treasury_tests`.
+- In progress: first build; then fix remaining test call sites
+  (`mempool_overlay_tests`, `validation_block_tests`,
+  `v2_fee_definition_tests`, others the compiler names).
+- Next, in order:
+  1. Make it compile; run `test_bitcoin` for the state suites; fix.
+  2. (7) second half: `utxo_root` in `getblockmonetarystate`
+     (`GetRecordedBlockUtxoRoot` exists for it).
+  3. (6) net: the swarm must fetch the pivot block before activating.
+     November did this with a swarm state `FETCHING_PIVOT_BLOCK`
+     (`git show 11d5217036:src/net/v2_protocol_handler.cpp`, functions
+     `RequestPivotBlockLocked`, `ActivateAssembledPivot`,
+     `IsFastSyncBlockRequested`); today's activation sites are
+     `src/net/v2_protocol_handler.cpp` ~2347 and ~2558, and RPC
+     `setfastsyncpivot` in `src/rpc/blockchain.cpp` ~3590.
+  4. New unit file `src/test/v2_coinbase_pipeline_tests.cpp`, ported from
+     `git show e553dde69f:src/test/v2_coinbase_pipeline_tests.cpp` (cases
+     listed in ticket N6), plus the overlay-fault test from the same commit's
+     `mempool_overlay_tests.cpp`.
+  5. Functional tests: reorg deeper than 2 across blocks 1 and 2, restart
+     and crash recovery, snapshot round trip, same UtxoRoot for two
+     coinbases (through `getblockmonetarystate`).
+  6. `doc/mining-pool.md`, `doc/mining/pow-descriptor.md`: what a miner
+     may change without recomputing the state root (the whole coinbase),
+     and what it must recompute (tx_root; the header's size and tx_root).
+  7. (9) copy `feature_reference_roots.py` from spec branch
+     `ref/order-and-roots`.
+  8. (10) only after rebasing onto staging with N1-N5 and N7 merged:
+     regenerate pins, run the whole gate.
+- Left as it is, on purpose: `HandleGetBlockUndo` still lists the block's
+  coinbase outputs among created outpoints (harmless: they cannot be spent
+  in their own block, and the parent's tree holds every coin the block can
+  spend); `rpc/native_psbt.cpp` reads the committed tip tree (a tip coinbase
+  is immature). `txmempool.cpp` `SyncMerklixOverlayToTip` still treats a null
+  base above height 1 as "not anchored": performance only (it re-syncs).
+- `V2PendingCoinbaseCoins` takes no rent rate: a coinbase coin's terms do
+  not depend on it (`ComputeCoinTerms`: no fee share, longest lifespan).
 
 ## The rule (spec C17, C12; P02 "Coinbase and root dependency order")
 
