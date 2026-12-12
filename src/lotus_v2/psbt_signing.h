@@ -21,17 +21,18 @@ struct NativePsbtContext {
     bool allow_partial_modes = false;
     // On a chain whose relay fee follows the subsidy index: the fee the node
     // asks of a signed transaction of this linear cost, L(tx), this many
-    // token outputs and this many inputs that spend a coin. All ones when it
+    // token outputs and this many coins removed (coins spent beyond coins
+    // created). All ones when it
     // cannot be priced. Empty keeps the fixed floors of one atom per byte
     // and the token-output burn.
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
-                              size_t coins_spent)>
+                              size_t coins_removed)>
         indexed_fee;
     // The fee a wallet pays for such a transaction: the same price at the
     // rate the node publishes, which is at least the rate it asks. Set
     // whenever indexed_fee is.
     std::function<__uint128_t(uint64_t linear_cost, size_t token_outputs,
-                              size_t coins_spent)>
+                              size_t coins_removed)>
         indexed_fee_to_pay;
 };
 

@@ -1292,6 +1292,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     std::vector<std::pair<std::string, uint64_t>> fees;
     // What a wallet computes from the published rate and the cost. The
     // transaction removes no coin, so it pays its cost in full.
+    BOOST_CHECK_EQUAL(CoinsRemoved(*draft), 0U);
     const uint64_t cost = linear;
     fees.emplace_back("cost at the published rate",
                       (cost * hosted->atoms_per_kcu + 999) / 1000);
