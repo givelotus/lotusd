@@ -1550,11 +1550,15 @@ static RPCHelpMan getblocktemplate() {
                 snap = publisher.Load();
             }
 
-            if (snap && snap->chain_valid &&
-                snap->chainman_ptr == &chainman &&
-                snap->mining_template.template_valid &&
-                configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining) {
+            // Runs once, or again when a block arrived while the template
+            // was put together: the caller asked for a template, not for a
+            // reason to ask again.
+            int stale_templates{0};
+            while (snap && snap->chain_valid &&
+                   snap->chainman_ptr == &chainman &&
+                   snap->mining_template.template_valid &&
+                   configured_block_version == lotus::v2::kHeaderVersion &&
+                   !avalanche_preconsensus_mining) {
                 snap->EnsureMiningTemplate();
                 const node::MiningTemplateSnapshot &tmpl =
                     snap->mining_template;
@@ -1651,12 +1655,6 @@ static RPCHelpMan getblocktemplate() {
                                 throw JSONRPCError(RPC_VERIFY_ERROR, "getblocktemplate: " + state.ToString());
                             }
                             tmpl.validated = true;
-                        }
-                        BlockValidationState state;
-                        if (!TestBlockValidity(state, chainparams, chainstate, candidate,
-                                tip, GetAdjustedTime,
-                                BlockValidationOptions(config).withCheckPoW(false)
-                                                              .withCheckMerkleRoot(true))) {
                         }
                     }
                 }
