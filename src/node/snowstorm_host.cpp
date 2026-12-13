@@ -7,6 +7,7 @@
 #include <chain.h>
 #include <common/args.h>
 #include <logging.h>
+#include <node/metrics.h>
 #include <node/snowstorm_root.h>
 #include <net.h>
 #include <net/snowstorm_net.h>
@@ -429,6 +430,7 @@ public:
     }
     ss::ApiError last_error() const override { return m_node.last_error(); }
     ss::Stats stats() const override { return m_node.stats(); }
+    ss::Counters counters() const override { return m_node.counters(); }
 
 private:
     ss::SnowstormNode m_node;
@@ -498,6 +500,10 @@ public:
     bool SpendsFrozenInputLocked(const CTransaction &tx) const
         EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
     void FillInfo(UniValue &out) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    SnowstormMetricValues MetricValues() const override {
+        StdLockGuard lock(m_metric_mutex);
+        return m_metric_values;
+    }
 
     // MempoolPolicy, through m_policy, under the mempool lock: the journal
     // records membership in commit order.
@@ -928,6 +934,11 @@ private:
     std::unordered_map<COutPoint, SnowstormHolding::Key, SaltedOutpointHasher>
         m_frozen_spends GUARDED_BY(m_frozen_mutex);
     std::set<SnowstormHolding::Key> m_frozen_keys GUARDED_BY(m_frozen_mutex);
+    //! The counters /metrics shows, published by the owner at the end of each
+    //! pass (with -metrics only). A strict leaf.
+    mutable StdMutex m_metric_mutex;
+    SnowstormMetricValues m_metric_values GUARDED_BY(m_metric_mutex);
+    void PublishMetricValues();
     //! A frozen body wasn't in the mempool, so a conflict with it may be.
     bool m_frozen_outside_mempool GUARDED_BY(m_frozen_mutex){false};
     std::map<SnowstormHolding::Key, uint64_t> m_hold_evictable GUARDED_BY(m_frozen_mutex);
@@ -1160,6 +1171,10 @@ private:
         uint64_t journal_records{0};
         uint64_t covered_by_mark{0};
         uint64_t tips{0};
+        //! Tip resets Snowstorm was on for (ss::rounds_may_open), and those it was
+        //! off for with a peer to poll: the estimate did not cover the peers
+        uint64_t tips_on{0};
+        uint64_t tips_refused{0};
         uint64_t captures{0};
         uint64_t resyncs{0};
         uint64_t repairs{0};
@@ -1638,9 +1653,45 @@ void SnowstormHost::OwnerThread() {
                       (handled_at - busy_from) / 1000, m_pass_apply_max_us / 1000,
                       m_pass_apply_max_kind);
         }
+        if (GetNodeMetrics()) PublishMetricValues();
         m_owner_pass_from.store(0);
         m_owner_phase.store(0);
     }
+}
+
+void SnowstormHost::PublishMetricValues() {
+    SnowstormMetricValues v;
+    v.pollable_peers = m_pollable;
+    v.polled_per_round =
+        ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size));
+    v.tips = m_counters.tips;
+    v.tips_on = m_counters.tips_on;
+    v.tips_refused = m_counters.tips_refused;
+    v.network_size_at_tip = m_tip_network_size.load();
+    v.rounds_may_open = m_rounds_open.load(std::memory_order_relaxed);
+    v.frozen_batches = m_counters.frozen_batches;
+    v.frozen_bodies = m_counters.frozen_bodies;
+    for (size_t i{0}; i < v.frames_sent.size(); ++i) {
+        v.frames_sent[i] = m_diag.sent.kinds[i].frames;
+        v.bytes_sent[i] = m_diag.sent.kinds[i].bytes;
+        v.frames_received[i] = m_diag.received.kinds[i].frames;
+        v.bytes_received[i] = m_diag.received.kinds[i].bytes;
+    }
+    const ss::Counters c{m_core->counters()};
+    static_assert(SnowstormMetricValues::MAX_POLLED == ss::MAX_POLLED_COUNTED);
+    v.rounds[0] = c.rounds_succeeded;
+    v.rounds[1] = c.rounds_failed_silent;
+    v.rounds[2] = c.rounds_failed_abstained;
+    v.rounds[3] = c.rounds_failed_other;
+    v.run_resets = c.run_resets_polled_change;
+    v.contested_bounds = c.contested_bounds_reached;
+    v.prefix_isolated_rounds = c.prefix_isolated_rounds;
+    v.repairs_started = c.repairs_started;
+    v.repairs_completed = c.repairs_completed;
+    v.repairs_aborted = c.repair_aborted;
+    v.repairs_short_of_reporters = c.repairs_short_of_reporters;
+    StdLockGuard lock(m_metric_mutex);
+    m_metric_values = v;
 }
 
 ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
@@ -2750,6 +2801,19 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
+        const uint32_t polled{
+            ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))};
+        if (m_snowstorm_on.load(std::memory_order_relaxed)) {
+            ++m_counters.tips_on;
+        } else if (polled != 0) {
+            // Peers to poll, but the estimate does not cover them (may_freeze)
+            ++m_counters.tips_refused;
+        }
+        if (auto *metrics{GetNodeMetrics()}) {
+            metrics->snowstorm_tip_polled_peers.Record(polled);
+        }
+    }
+    {
         StdLockGuard frozen_lock(m_frozen_mutex);
         m_frozen_tip = tip;
         m_frozen_spends.clear();
@@ -2907,6 +2971,13 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     const snowstorm::Time now{ClockNow()};
     ++m_counters.frozen_batches;
     m_counters.frozen_bodies += frozen.batch.size();
+    if (auto *metrics{GetNodeMetrics()}) {
+        const size_t series{SnowstormPolledSeries(frozen.polled)};
+        metrics->snowstorm_freeze_rounds.Record(frozen.rounds, series);
+        metrics->snowstorm_freeze_seconds.Record(
+            uint64_t(std::max<snowstorm::Time>(0, frozen.frozen - frozen.cut)),
+            series);
+    }
     const std::array<uint8_t, 32> expected_prefix{
         m_frozen_head ? m_frozen_head->overlay_root
                       : m_commitment->empty()->root()};
@@ -5011,6 +5082,30 @@ UniValue SnowstormHost::BuildInfo() const {
     core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
     core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);
     core.pushKV("prefix_isolated_rounds", c.prefix_isolated_rounds);
+    core.pushKV("run_resets_polled_change", c.run_resets_polled_change);
+    core.pushKV("contested_sets", c.contested_sets);
+    core.pushKV("contested_bounds_reached", c.contested_bounds_reached);
+    core.pushKV("repairs_started", c.repairs_started);
+    core.pushKV("repairs_completed", c.repairs_completed);
+    core.pushKV("repairs_aborted", c.repair_aborted);
+    core.pushKV("repairs_short_of_reporters", c.repairs_short_of_reporters);
+    {
+        // Round ends by number polled: only the numbers that occurred
+        UniValue rounds{UniValue::VARR};
+        for (size_t n{0}; n <= ss::MAX_POLLED_COUNTED; ++n) {
+            const uint64_t total{c.rounds_succeeded[n] + c.rounds_failed_silent[n] +
+                                 c.rounds_failed_abstained[n] + c.rounds_failed_other[n]};
+            if (total == 0) continue;
+            UniValue r{UniValue::VOBJ};
+            r.pushKV("polled", uint64_t(n));
+            r.pushKV("succeeded", c.rounds_succeeded[n]);
+            r.pushKV("failed_silent", c.rounds_failed_silent[n]);
+            r.pushKV("failed_abstained", c.rounds_failed_abstained[n]);
+            r.pushKV("failed_other", c.rounds_failed_other[n]);
+            rounds.push_back(std::move(r));
+        }
+        core.pushKV("rounds", std::move(rounds));
+    }
     info.pushKV("core", std::move(core));
 
     UniValue batches{UniValue::VARR};
@@ -5034,6 +5129,8 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("journal_records", o.journal_records);
     host.pushKV("covered_by_mark", o.covered_by_mark);
     host.pushKV("tips", o.tips);
+    host.pushKV("tips_on", o.tips_on);
+    host.pushKV("tips_refused", o.tips_refused);
     host.pushKV("captures", o.captures);
     host.pushKV("resyncs", o.resyncs);
     host.pushKV("repairs", o.repairs);
