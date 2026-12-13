@@ -327,10 +327,7 @@ class SnowstormMesh:
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
         self.wait_for_pollable(indices, count, timeout=timeout)
-        miner = self.nodes[indices[0] if miner is None else miner]
-        tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
-        self.wait_until(lambda: all(
-            self.nodes[i].getbestblockhash() == tip for i in indices), timeout=timeout)
+        tip = self.mine_until_on(indices, miner=miner, timeout=timeout)
         self.wait_on_tip(indices, timeout=timeout)
         self.wait_for_links(indices, timeout=timeout)
         # Every peer answered: none was replaced as silent.
