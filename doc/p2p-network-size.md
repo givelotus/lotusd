@@ -53,7 +53,9 @@ Snowstorm reads it for one decision (contract v5.44, the owner's decision of
 rounds only when those peers and itself are about the whole network:
 `(n + 1) * 3/2 >= E`, for `n` peers polled and the estimate `E` sampled as
 the tip arrived (`may_freeze`, `src/snowstorm/include/snowstorm/v2/evidence.h`).
-With no estimate, or one they do not cover, the node is off for the tip:
+An estimate made only of the node's own claims (every settled minimum its
+own: no peer's claim has reached it, or no peer speaks this message) counts
+as none. With no estimate, or one they do not cover, the node is off for the tip:
 ordinary relay and ordinary block templates. Within a tip, a drop below K to
 peers that do not cover the tip's estimate pauses rounds until they do. At K
 or more the estimate is not consulted. It never changes the sample size and
