@@ -554,9 +554,21 @@ double MiningPoolManager::EstimateWorkerHashrateLocked(
     return (expected_hashes_per_share * 1000.0) / static_cast<double>(avg_ms);
 }
 
+bool MiningPoolManager::AssembleAgainForMempool(
+    std::chrono::microseconds since_built,
+    std::chrono::microseconds build_took) {
+    // Below this a build costs less than the bookkeeping is worth, and a job
+    // is never older than the mempool.
+    static constexpr std::chrono::milliseconds CHEAP_BUILD{50};
+    static constexpr int BUILD_SHARE{20};
+    return build_took < CHEAP_BUILD || since_built >= BUILD_SHARE * build_took;
+}
+
 struct MiningPoolManager::AssembledTemplateCache {
     BlockHash tip;
     unsigned int transactions_updated{0};
+    std::chrono::steady_clock::time_point built_at;
+    std::chrono::microseconds build_took{0};
     ::node::TemplatePolicyState policy;
     std::shared_ptr<const ::node::MiningTemplateSnapshot> tmpl;
 };
@@ -587,12 +599,19 @@ MiningPoolManager::AssembledTemplate(const Config &config,
         ::node::TemplatePolicyStateOn(mempool, tip->GetBlockHash())};
     const unsigned int transactions_updated = mempool.GetTransactionsUpdated();
     std::lock_guard<std::mutex> lock(m_assembled_mutex);
-    // Kept while nothing it was built from changed: the tip, what the host
-    // froze, and the mempool. A job is never older than the mempool, as with
-    // the published template.
+    // Kept while the tip and what the host froze are what it was built
+    // from: either changing replaces it at once, so a job never holds a
+    // transaction that spends an input of a frozen payment. The mempool
+    // alone replaces it at once while a build is cheap, and no more often
+    // than AssembleAgainForMempool allows once it is not.
+    const auto started{std::chrono::steady_clock::now()};
     if (m_assembled && m_assembled->tip == tip->GetBlockHash() &&
         m_assembled->policy == policy &&
-        m_assembled->transactions_updated == transactions_updated) {
+        (m_assembled->transactions_updated == transactions_updated ||
+         !AssembleAgainForMempool(
+             std::chrono::duration_cast<std::chrono::microseconds>(
+                 started - m_assembled->built_at),
+             m_assembled->build_took))) {
         return m_assembled->tmpl;
     }
     // A pool's coinbase is a version 7 coinbase; the job replaces this one's
@@ -615,6 +634,9 @@ MiningPoolManager::AssembledTemplate(const Config &config,
     next->tip = tip->GetBlockHash();
     next->transactions_updated = transactions_updated;
     next->policy = policy;
+    next->built_at = std::chrono::steady_clock::now();
+    next->build_took = std::chrono::duration_cast<std::chrono::microseconds>(
+        next->built_at - started);
     auto tmpl = std::make_shared<::node::MiningTemplateSnapshot>(
         ::node::MiningTemplateOf(*built, *tip,
                                  publisher.AllocateTemplateId()));
