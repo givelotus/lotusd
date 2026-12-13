@@ -14,6 +14,7 @@ transactions afterwards.
 from decimal import Decimal
 
 from test_framework.messages import CTxOut, ToHex
+from test_framework.messages import id_order
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -42,7 +43,7 @@ class ReindexLargeBlockTest(BitcoinTestFramework):
             tx.vout.append(CTxOut(0, CScript([OP_RETURN, b"x" * TX_BYTES])))
             txs.append(tx)
         # A block lists its transactions in the order of their ids.
-        txs.sort(key=lambda tx: tx.txid_hex)
+        txs.sort(key=lambda tx: id_order(tx.txid_hex))
         raws = [ToHex(tx) for tx in txs]
         assert all(len(raw) // 2 > TX_BYTES for raw in raws)
         big = self.generateblock(

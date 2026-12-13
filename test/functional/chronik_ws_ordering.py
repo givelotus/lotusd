@@ -12,7 +12,7 @@ from test_framework.address import (
 )
 from test_framework.avatools import AvaP2PInterface, can_find_inv_in_poll
 from test_framework.fees import legacy_cost, quiet_relay_fee
-from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, id_order
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_CHECKSIG, CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -222,7 +222,7 @@ class ChronikWsOrdering(BitcoinTestFramework):
         actual_ws_msgs = [ws.recv() for i in range(len(p2sh_txids) + 3)]
         actual_ws_msgs = sorted(actual_ws_msgs, key=lambda m: m.tx.txid[::-1])
 
-        expected_ws_txids = sorted([p2pkh_txid, p2pk_txid, other_txid] + p2sh_txids)
+        expected_ws_txids = sorted([p2pkh_txid, p2pk_txid, other_txid] + p2sh_txids, key=id_order)
         expected_ws_msgs = [
             ws_tx_msg(txid, pb.TX_CONFIRMED) for txid in expected_ws_txids
         ]
@@ -242,7 +242,7 @@ class ChronikWsOrdering(BitcoinTestFramework):
         actual_ws_msgs = [ws.recv() for i in range(len(p2sh_txids) + 3)]
         actual_ws_msgs = sorted(actual_ws_msgs, key=lambda m: m.tx.txid[::-1])
 
-        expected_ws_txids = sorted([p2pkh_txid, p2pk_txid, other_txid] + p2sh_txids)
+        expected_ws_txids = sorted([p2pkh_txid, p2pk_txid, other_txid] + p2sh_txids, key=id_order)
         expected_ws_msgs = [
             ws_tx_msg(txid, pb.TX_FINALIZED) for txid in expected_ws_txids
         ]
