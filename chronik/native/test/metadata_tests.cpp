@@ -206,15 +206,15 @@ BOOST_AUTO_TEST_CASE(schema_version_fresh_db) {
     VerifySchemaVersion(*f.store, logs.Fn());
     BOOST_REQUIRE_EQUAL(logs.lines.size(), 1u);
     BOOST_CHECK_EQUAL(logs.lines[0],
-                      "Chronik has version 13, initialized DB with that version\n");
+                      "Chronik has version 14, initialized DB with that version\n");
     {
         auto txn = f.store->BeginRead();
-        BOOST_CHECK_EQUAL(*f.Reader(*txn).GetSchemaVersion(), 13u);
+        BOOST_CHECK_EQUAL(*f.Reader(*txn).GetSchemaVersion(), 14u);
     }
     // Reopen: the DB now has the current version
     logs.lines.clear();
     VerifySchemaVersion(*f.store, logs.Fn());
-    BOOST_CHECK_EQUAL(logs.lines.at(0), "Chronik has version 13, DB has version 13\n");
+    BOOST_CHECK_EQUAL(logs.lines.at(0), "Chronik has version 14, DB has version 14\n");
 }
 
 BOOST_AUTO_TEST_CASE(schema_version_errors) {
@@ -228,18 +228,18 @@ BOOST_AUTO_TEST_CASE(schema_version_errors) {
     }
     {
         Fixture f;
-        f.PutMeta(meta_fields::kSchemaVersion, PostcardU64(14));
+        f.PutMeta(meta_fields::kSchemaVersion, PostcardU64(15));
         CheckThrowsText([&] { VerifySchemaVersion(*f.store, logs.Fn()); },
-                        "Chronik outdated: Chronik has version 13, but the "
-                        "database has version 14. Upgrade your node to the "
+                        "Chronik outdated: Chronik has version 14, but the "
+                        "database has version 15. Upgrade your node to the "
                         "appropriate version.");
     }
     {
         Fixture f;
-        f.PutMeta(meta_fields::kSchemaVersion, PostcardU64(12));
+        f.PutMeta(meta_fields::kSchemaVersion, PostcardU64(13));
         CheckThrowsText([&] { VerifySchemaVersion(*f.store, logs.Fn()); },
-                        "DB outdated: Chronik has version 13, but the database "
-                        "has version 12. -reindex/-chronikreindex to reindex "
+                        "DB outdated: Chronik has version 14, but the database "
+                        "has version 13. -reindex/-chronikreindex to reindex "
                         "the database to the new version.");
     }
     {
@@ -357,7 +357,7 @@ BOOST_AUTO_TEST_CASE(plugin_data_refused) {
     Logs logs;
     Fixture f;
     BOOST_CHECK_NO_THROW(RefuseIfPluginData(*f.store));
-    f.PutMeta(meta_fields::kSchemaVersion, PostcardU64(13));
+    f.PutMeta(meta_fields::kSchemaVersion, PostcardU64(14));
     f.Put(schema::kPluginMeta, Bytes{1}, Bytes{2});
     PrepareDbParams params;
     params.enable_token_index = false;
@@ -379,7 +379,7 @@ BOOST_AUTO_TEST_CASE(prepare_db_sequence) {
     {
         auto txn = f.store->BeginRead();
         auto r = f.Reader(*txn);
-        BOOST_CHECK_EQUAL(*r.GetSchemaVersion(), 13u);
+        BOOST_CHECK_EQUAL(*r.GetSchemaVersion(), 14u);
         BOOST_CHECK(r.IsTokenIndexEnabled());
         BOOST_CHECK(*r.IsLokadIdIndexEnabled());
         BOOST_CHECK(!*r.IsScripthashIndexEnabled());
