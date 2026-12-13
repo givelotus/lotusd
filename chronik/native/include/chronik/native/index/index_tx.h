@@ -32,9 +32,10 @@ struct IndexTx {
     bool is_coinbase{};
     /**
      * [`TxNum`]s of the inputs of the tx. Either references tx from the DB or
-     * other txs within the new block. Empty for coinbase txs.
+     * other txs within the new block. Empty for coinbase txs. One entry per
+     * input; nullopt for a mint input, which spends no coin.
      */
-    std::vector<TxNum> input_nums;
+    std::vector<std::optional<TxNum>> input_nums;
 
     bool operator==(const IndexTx &other) const {
         return tx == other.tx && tx_num == other.tx_num &&

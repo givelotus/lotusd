@@ -22,6 +22,11 @@ void ScriptGroup::InputMembers(const GroupQuery &query, const GroupAux *,
     }
     const std::vector<TxInput> &inputs = query.tx->inputs;
     for (size_t idx = 0; idx < inputs.size(); ++idx) {
+        // A mint input spends no coin: not a member, and no end of the
+        // inputs either.
+        if (inputs[idx].is_mint) {
+            continue;
+        }
         // Rust `?`: iteration ends at the first input without a coin
         if (!inputs[idx].coin) {
             return;

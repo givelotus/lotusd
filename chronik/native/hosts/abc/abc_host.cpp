@@ -158,7 +158,7 @@ template <typename TxInT> Bytes InputScript(const TxInT &input) {
     return Bytes(input.scriptSig.begin(), input.scriptSig.end());
 }
 
-/** Lotus V2 mint inputs (flags 3) spend no coin and are not indexed. */
+/** Lotus mint inputs (flags 3) name a token and spend no coin. */
 template <typename TxInT> bool IsMintInput(const TxInT &input) {
     if constexpr (requires { input.nFlags; }) {
         return input.nFlags == 3;
@@ -226,6 +226,21 @@ size_t GetFirstUndoOffset(const CBlock &block, size_t block_undo_pos) {
     return block_undo_pos + GetSizeOfCompactSize(block.vtx.size() - 1);
 }
 
+/**
+ * An input as the node has it, without its spent coin: every input of the
+ * transaction, in the node's order, a mint input marked.
+ */
+TxInput ConvertInput(const CTxIn &input) {
+    TxInput in;
+    in.prev_out.txid = ToHash(input.prevout.GetTxId());
+    in.prev_out.out_idx = input.prevout.GetN();
+    in.script = InputScript(input);
+    in.sequence = input.nSequence;
+    in.expired_spend = input.IsExpiredSpend();
+    in.is_mint = IsMintInput(input);
+    return in;
+}
+
 } // namespace
 
 Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
@@ -235,18 +250,11 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
     out.version = int32_t(tx.nVersion);
     out.inputs.reserve(tx.vin.size());
     for (size_t idx = 0; idx < tx.vin.size(); ++idx) {
-        const CTxIn &input = tx.vin[idx];
-        if (!is_coinbase && IsMintInput(input)) {
-            // Like the Rust bridge; spent_coins stays indexed by vin index.
-            continue;
-        }
-        TxInput in;
-        in.prev_out.txid = ToHash(input.prevout.GetTxId());
-        in.prev_out.out_idx = input.prevout.GetN();
-        in.script = InputScript(input);
-        in.sequence = input.nSequence;
-        in.expired_spend = input.IsExpiredSpend();
-        if (!is_coinbase) {
+        TxInput in = ConvertInput(tx.vin[idx]);
+        if (in.is_mint) {
+            // A mint input spends no coin; the node's spent-coin record at
+            // its index is a placeholder (MintInputCoin), so none is set.
+        } else if (!is_coinbase) {
             if (idx >= spent_coins.size()) {
                 throw std::runtime_error("Missing coin for input");
             }
@@ -578,19 +586,10 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
         if (node_tx) {
             const CTransaction ctx{std::move(*node_tx)};
             Tx tx = ConvertTx(/*is_coinbase=*/true, ctx, {});
-            const bool is_coinbase = ctx.IsCoinBase();
+            // Coins unresolved: looked up when broadcast.
             tx.inputs.clear();
             for (const CTxIn &input : ctx.vin) {
-                if (!is_coinbase && IsMintInput(input)) {
-                    continue;
-                }
-                TxInput in;
-                in.prev_out.txid = ToHash(input.prevout.GetTxId());
-                in.prev_out.out_idx = input.prevout.GetN();
-                in.script = InputScript(input);
-                in.sequence = input.nSequence;
-                in.expired_spend = input.IsExpiredSpend();
-                tx.inputs.push_back(std::move(in));
+                tx.inputs.push_back(ConvertInput(input));
             }
             tx.raw = std::move(out.tx.raw);
             out.tx = std::move(tx);
@@ -631,6 +630,10 @@ SpentCoinLookup AbcHost::LookupSpentCoins(Tx &tx) const {
         m_node.chainman->GetChainstateForIndexing().CoinsTip();
     CCoinsViewMemPool coin_view(&coins_cache, *m_node.mempool);
     for (TxInput &input : tx.inputs) {
+        if (input.is_mint) {
+            // Names a token, not a coin.
+            continue;
+        }
         const COutPoint outpoint(::TxId(FromHash(input.prev_out.txid)),
                                  input.prev_out.out_idx);
         // Remember if coin was already cached
