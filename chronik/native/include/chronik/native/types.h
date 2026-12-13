@@ -27,14 +27,18 @@ using Bytes = std::vector<uint8_t>;
 using ByteView = std::span<const uint8_t>;
 
 /**
- * 32-byte hash in the node's INTERNAL (little-endian) byte order, exactly as
- * the Rust Chronik stores them (TxId::to_bytes / BlockHash::to_bytes).
+ * 32-byte hash in digest order: the bytes as hashed and as sent on the wire.
+ * This is also the order it is written in hex (HashToHex) and stored in the
+ * protobuf bytes fields.
  */
 struct Hash32 {
     std::array<uint8_t, 32> b{};
     auto operator<=>(const Hash32 &) const = default;
     bool IsNull() const { return *this == Hash32{}; }
-    /** Bytes in reversed (big-endian, display) order. */
+    /**
+     * The bytes last first. This is the order of some index keys on disk and
+     * of the token id inside an SLP message. It is never a display form.
+     */
     std::array<uint8_t, 32> Reversed() const {
         std::array<uint8_t, 32> r;
         for (size_t i = 0; i < 32; ++i) {
