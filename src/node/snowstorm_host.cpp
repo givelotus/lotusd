@@ -417,8 +417,6 @@ struct AdmissionWork {
     NodeId donor{-1};
     //! The tip its fetch token was issued for
     BlockHash tip;
-    //! When it was queued (-snowstormtestadmitdelayms counts from here)
-    std::chrono::steady_clock::time_point queued{std::chrono::steady_clock::now()};
 };
 
 /** The real core. */
@@ -725,12 +723,6 @@ private:
     SnowstormPolicy &m_policy;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
-    //! -snowstormtestadmitdelayms (regtest only): how long each relayed body
-    //! waits in the admission queue before it is validated, so tests can let a
-    //! freeze overtake an admission. Bodies fetched for frozen absent members
-    //! are not delayed and go ahead of delayed ones, so recovery runs at normal
-    //! speed. Off (0) by default.
-    const std::chrono::milliseconds m_test_admit_delay;
     //! -snowstormsilentpolllimit
     const uint32_t m_silent_poll_limit;
     //! The core's longest round: a poll with no reply after this has timed out.
@@ -1198,7 +1190,6 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_chainman(deps.chainman), m_policy(deps.policy),
       m_hold_hook(std::move(hold_hook)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
-      m_test_admit_delay(args.GetIntArg("-snowstormtestadmitdelayms", 0)),
       m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
           args.GetIntArg("-snowstormsilentpolllimit", DEFAULT_SILENT_POLL_LIMIT), 1,
           std::numeric_limits<uint32_t>::max()))),
@@ -4136,24 +4127,6 @@ void SnowstormHost::AdmissionThread() {
             WAIT_LOCK(m_admission_mutex, lock);
             while (m_admission_queue.empty() && !m_stop.load()) {
                 m_admission_cv.wait(lock);
-            }
-            // The test delay holds relayed bodies only: a body fetched for an
-            // absent member goes ahead of them, undelayed.
-            while (!m_stop.load() && m_test_admit_delay.count() > 0) {
-                const auto absent{std::find_if(
-                    m_admission_queue.begin(), m_admission_queue.end(),
-                    [](const AdmissionWork &w) { return w.fetch_id & ABSENT_FETCH_BIT; })};
-                if (absent != m_admission_queue.end()) {
-                    std::rotate(m_admission_queue.begin(), absent, std::next(absent));
-                    break;
-                }
-                if (m_admission_queue.empty()) {
-                    m_admission_cv.wait(lock);
-                    continue;
-                }
-                const auto due{m_admission_queue.front().queued + m_test_admit_delay};
-                if (std::chrono::steady_clock::now() >= due) break;
-                m_admission_cv.wait_until(lock, due);
             }
             if (m_stop.load()) return;
             work = std::move(m_admission_queue.front());
