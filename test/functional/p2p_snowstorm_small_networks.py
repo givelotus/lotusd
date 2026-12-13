@@ -9,8 +9,8 @@ The sample size is 37 here (regtest's default), and no network in this test
 reaches it, so a round polls every pollable peer the node has, and opens only
 when (peers + 1) * 3/2 covers the tip's estimate (snowstorm::v2::may_freeze).
 
-- Two nodes whose estimate still counts all eight (every window block has
-  the eight nodes' claims): Snowstorm is off for the tip, and a payment goes
+- Two nodes whose estimate still counts all eight (every window block arrived
+  while the eight were connected, and has their claims): Snowstorm is off for the tip, and a payment goes
   into the next block by ordinary selection.
 - The same two nodes once the blocks they mine alone have brought the
   estimate down to what they cover: each polls its one peer, and a payment
@@ -33,6 +33,8 @@ round), not seconds.
 from test_framework.snowstorm import (
     ABSTAIN_RESOURCE_LIMITED,
     MESH_ARGS,
+    NETSIZE_MIN_ESTIMATE_BLOCKS,
+    NETSIZE_SETTLED_DEPTH,
     SnowstormMesh,
     SnowstormPeer,
 )
@@ -124,6 +126,10 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
         for i in range(1, NODES):
             self.connect_nodes(i, 0)
         self.sync_blocks()
+        # The estimate counts only blocks that arrive with peers, one at a
+        # time: enough of them for every node's window to count all eight.
+        for _ in range(NETSIZE_MIN_ESTIMATE_BLOCKS + NETSIZE_SETTLED_DEPTH + 3):
+            self.generate(self.nodes[0], 1)
 
         pair = [0, 1]
         self.log.info("Two nodes, with an estimate of all eight: off, and mined ordinarily")

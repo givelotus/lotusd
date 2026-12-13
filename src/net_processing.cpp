@@ -3907,9 +3907,15 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew,
         return;
     }
 
-    // The network-size window follows the tip.
+    // The network-size window follows the tip. At the front: no better
+    // header known, so this block is new to the network as well (a header
+    // that arrived since makes it look behind, which only costs a block).
     if (auto *gossip{netsize::GetGossip()}) {
-        gossip->OnTip(*pindexNew);
+        const bool at_front{WITH_LOCK(::cs_main, {
+            const CBlockIndex *best{m_chainman.m_best_header};
+            return !best || best->nChainWork <= pindexNew->nChainWork;
+        })};
+        gossip->OnTip(*pindexNew, at_front);
     }
 
     // A new tip is a new short-id epoch (new key).

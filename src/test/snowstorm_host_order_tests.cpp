@@ -259,6 +259,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
 
     //! The estimate the host reads; 0 for none
     std::atomic<double> network_size{0};
+    //! SnowstormDependencies::counted_in_estimate, as the host starts
+    bool counted_in_estimate{true};
 
     void StartHost() {
         host = node::MakeSnowstormHostWithCore(
@@ -266,11 +268,12 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             node::SnowstormDependencies{*m_node.connman, *m_node.peerman,
                                         *m_node.mempool, *m_node.chainman,
                                         *policy,
-                                        [this]() -> std::optional<double> {
+                                        [this](const BlockHash &, int) -> std::optional<double> {
                                             const double size{network_size.load()};
                                             if (size > 0) return size;
                                             return std::nullopt;
-                                        }},
+                                        },
+                                        counted_in_estimate},
             [this](ss::Config) -> std::unique_ptr<node::SnowstormCore> {
                 return std::make_unique<FakeCore>(state);
             },
@@ -3950,7 +3953,8 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
     const auto exclusive{[&] { return Info()["host"]["exclusive_relay"].get_bool(); }};
     const auto polled{[&] { return Info()["host"]["polled_per_round"].getInt<int>(); }};
-    const auto tip_estimate{[&]() -> uint32_t {
+    const auto may_open{[&] { return Info()["host"]["rounds_may_open"].get_bool(); }};
+    const auto tip_estimate{[&]() -> double {
         std::lock_guard lock{state->mutex};
         for (auto it{state->events.rbegin()}; it != state->events.rend(); ++it) {
             if (const auto *t{std::get_if<ss::TipChanged>(&*it)}) return t->network_size;
@@ -3964,19 +3968,21 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     NextTip();
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
-    BOOST_CHECK_EQUAL(tip_estimate(), 0U);
-    // An estimate ten nodes don't cover: off.
+    BOOST_CHECK_EQUAL(tip_estimate(), 0);
+    // An estimate ten nodes don't cover: off. It is compared unrounded.
     network_size = 15.2;
     NextTip();
     BOOST_CHECK(!on());
-    BOOST_CHECK_EQUAL(tip_estimate(), 16U);
-    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].getInt<int>(), 16);
+    BOOST_CHECK(!may_open());
+    BOOST_CHECK_EQUAL(tip_estimate(), 15.2);
+    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 15.2);
     // One they cover: on. Losing the estimate within the tip changes nothing.
     network_size = 14.9;
     NextTip();
     network_size = 0;
-    BOOST_CHECK_EQUAL(tip_estimate(), 15U);
+    BOOST_CHECK_EQUAL(tip_estimate(), 14.9);
     BOOST_CHECK(on());
+    BOOST_CHECK(may_open());
     BOOST_CHECK(exclusive());
     BOOST_CHECK_EQUAL(polled(), 9);
     for (NodeId peer{100}; peer < 128; ++peer) {
@@ -3991,15 +3997,44 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 38);
     BOOST_CHECK_EQUAL(polled(), 37);
+    // Losing peers within the tip keeps it on, but once the rest no longer
+    // cover the estimate (8 and the node, against 14.9) rounds pause, and so
+    // does exclusive relay, at once; regaining them resumes both.
+    for (NodeId peer{100}; peer <= 128; ++peer) host->OnPeerGone(peer);
+    host->OnPeerGone(PEER_A);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 8);
+    BOOST_CHECK(on());
+    BOOST_CHECK(!may_open());
+    BOOST_CHECK(!exclusive());
+    host->OnPeerReady(PEER_A, std::chrono::milliseconds{1}, /*outbound=*/true);
+    Settle();
+    BOOST_CHECK(may_open());
+    BOOST_CHECK(exclusive());
     // Losing every one within the tip keeps it on, and the next tip turns it off.
     for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) host->OnPeerGone(peer);
-    for (NodeId peer{100}; peer <= 128; ++peer) host->OnPeerGone(peer);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 0);
     BOOST_CHECK(on());
+    BOOST_CHECK(!may_open());
     NextTip();
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
+}
+
+// A node that makes no network-size claims is not one of the nodes the estimate
+// counts, so its peers alone must cover it: n * F >= E, not (n + 1) * F >= E.
+BOOST_AUTO_TEST_CASE(a_node_the_estimate_does_not_count_compares_its_peers_alone) {
+    counted_in_estimate = false;
+    StartHost();
+    const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
+    // Nine peers: 13.5 covers 13.4 and not 13.6 (a counted node's 15 would).
+    network_size = 13.6;
+    NextTip();
+    BOOST_CHECK(!on());
+    network_size = 13.4;
+    NextTip();
+    BOOST_CHECK(on());
 }
 
 // Only outbound peers may be sampled, since an attacker chooses who connects

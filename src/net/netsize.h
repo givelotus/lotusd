@@ -22,7 +22,8 @@
  * uniform on [0, 1) and that only its own key can produce; nodes pass on the
  * smallest id they have seen for the block. With T nodes the smallest id of
  * a block is about 1/(T+1), so recent blocks' minima give an estimate of T.
- * It is a metric only: nothing in the node reads it to decide anything.
+ * No consensus rule reads it; Snowstorm's gate below its sample size does
+ * (net/netsize_gossip.h, doc/p2p-network-size.md).
  *
  * The id is a verifiable random function of the node's key and the block
  * hash (the block hash is the salt: nobody knows it before the block

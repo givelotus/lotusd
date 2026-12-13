@@ -3759,7 +3759,9 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     // The estimated network size: the node's own key, claims to and from
     // peers that set NODE_NETWORK_SIZE. A metric, and Snowstorm's gate below
-    // its sample size (node::SnowstormDependencies::netsize).
+    // its sample size (node::SnowstormDependencies::network_size). What it
+    // counts is the nodes a Snowstorm node could poll: a node claims only
+    // when it runs Snowstorm and listens; any node relays.
     {
         std::string error;
         auto key{netsize::LoadOrCreateKey(
@@ -3775,7 +3777,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                         pnode, NetMsg::Make(NetMsgType::NETSIZE, claim));
                     return true;
                 });
-            });
+            },
+            /*claims=*/snowstorm_policy && fListen);
         netsize::SetGossip(node.netsize.get());
         nLocalServices = ServiceFlags(nLocalServices | NODE_NETWORK_SIZE);
     }
@@ -3794,14 +3797,11 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 args, node::SnowstormDependencies{*node.connman, *node.peerman,
                                                   *node.mempool, chainman,
                                                   *snowstorm_policy,
-                                                  [&node]() -> std::optional<double> {
-                                                      // An estimate of this node
-                                                      // alone is none: no peer's
-                                                      // claim has reached it.
+                                                  [&node](const BlockHash &tip, int height) -> std::optional<double> {
                                                       if (!node.netsize) return std::nullopt;
-                                                      const auto est{node.netsize->GetEstimate()};
-                                                      return est.others ? est.size : std::nullopt;
-                                                  }});
+                                                      return node.netsize->GetEstimate(tip, height).size;
+                                                  },
+                                                  /*counted_in_estimate=*/node.netsize && node.netsize->Claims()});
         } catch (const std::invalid_argument &e) {
             return InitError(
                 Untranslated(strprintf("Invalid Snowstorm option: %s", e.what())));

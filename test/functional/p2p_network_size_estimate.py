@@ -14,9 +14,12 @@ Twelve runs gave 6.3 to 12.3 (geometric mean 8.6, spread 18% on the log
 scale), and 2.7 to 3.0 claims sent per node per block. A factor of 2
 either way is about 3.8 standard deviations.
 
-Also: a restarted node keeps its key; a peer sending a claim with a bad
-proof is disconnected; one sending a claim that improves nothing is not;
-a peer that does not advertise NODE_NETWORK_SIZE is never sent a claim.
+Also: a restarted node keeps its key, and has no estimate until 16 blocks
+that arrived since it started are settled, never one from its own claims;
+a peer sending a claim with a bad proof is disconnected, even one that
+would improve nothing, until it has sent a valid claim; one sending a valid
+claim that improves nothing is not; a peer that does not advertise
+NODE_NETWORK_SIZE is never sent a claim.
 """
 
 import random
@@ -54,19 +57,24 @@ class NetworkSizeEstimateTest(BitcoinTestFramework):
         time.sleep(1.05)  # past the rendering cache
         return scrape(self.nodes[0])
 
-    def settled_minima(self, node):
+    def settled_minima(self, node, seen_at_tip=False):
         info = node.getnetworksizeinfo()
         tip = info["blocks"][0]["height"]
         return {
             b["hash"]: b["min_id"]
             for b in info["blocks"]
             if "min_id" in b and tip - b["height"] >= SETTLED_DEPTH
+            and (b["seen_at_tip"] or not seen_at_tip)
         }
 
-    def wait_for_agreement(self):
+    def wait_for_agreement(self, seen_at_tip=False):
+        """Every node has the same minimum for each settled block (with
+        `seen_at_tip`: of the blocks every node saw arrive at its tip)"""
         def agree():
-            minima = [self.settled_minima(n) for n in self.nodes]
-            return all(m == minima[0] for m in minima)
+            minima = [self.settled_minima(n, seen_at_tip) for n in self.nodes]
+            common = set.intersection(*(set(m) for m in minima))
+            return all({h: m[h] for h in common} == {h: minima[0][h] for h in common}
+                       for m in minima)
 
         self.wait_until(agree)
 
@@ -134,6 +142,51 @@ class NetworkSizeEstimateTest(BitcoinTestFramework):
         assert_equal(nodes[7].getnetworksizeinfo()["pubkey"], pubkey)
         assert (nodes[7].chain_path / "netsize_key").exists()
         self.connect_nodes(7, 6)
+
+        self.log.info("A restarted node's estimate is the network's, never its own")
+        # Only blocks that arrive after it starts count: none until 16 of
+        # them are settled, then within a factor of 4 (3.8 standard
+        # deviations at 16 blocks), and within FACTOR once they fill the
+        # window.
+        first = None
+        for i in range(WINDOW_BLOCKS + SETTLED_DEPTH + 3):
+            self.generate(nodes[i % 7], 1)
+            # Its blocks from before it started, not seen at its tip, have
+            # the minima its peers sent since, not all of them.
+            self.wait_for_agreement(seen_at_tip=True)
+            est = nodes[7].getnetworkinfo()["estimated_network_size"]
+            self.log.debug(f"Block {i + 1} after the restart: estimate {est}")
+            if est is None:
+                assert first is None, i
+                continue
+            if first is None:
+                first = i + 1
+            assert 8 / 4 < float(est) < 8 * 4, est
+        self.log.info(f"First estimate {first} blocks after the restart")
+        assert MIN_ESTIMATE_BLOCKS + SETTLED_DEPTH <= first <= MIN_ESTIMATE_BLOCKS + SETTLED_DEPTH + 3
+        assert 8 / FACTOR < float(est) < 8 * FACTOR, est
+        assert_equal(
+            nodes[7].getnetworkinfo()["estimated_network_size_blocks"],
+            WINDOW_BLOCKS - SETTLED_DEPTH,
+        )
+
+        self.log.info("A broken proof from a peer that has sent no valid claim is misbehaviour, whatever its id")
+        # Its id is no smaller than the block's minimum, so it would improve
+        # nothing: still checked, since the peer is not yet a source.
+        garbage = nodes[7].add_p2p_connection(
+            ClaimCollector(), services=P2P_SERVICES | NODE_NETWORK_SIZE
+        )
+        target = nodes[7].getnetworksizeinfo()["blocks"][SETTLED_DEPTH]
+        block = bytes.fromhex(target["hash"])[::-1]
+        while True:
+            sk = random.randrange(1, netsize.N)
+            if netsize.gamma_id(sk, block) >= int(target["min_id"], 16):
+                break
+        claim = netsize.make_claim(sk, block)
+        claim["s"] = ((int.from_bytes(claim["s"], "big") + 1) % netsize.N or 1).to_bytes(32, "big")
+        with nodes[7].assert_debug_log(["Misbehaving", "netsize"]):
+            garbage.send_without_ping(msg_netsize(claim))
+            garbage.wait_for_disconnect()
 
         self.test_peers()
 
