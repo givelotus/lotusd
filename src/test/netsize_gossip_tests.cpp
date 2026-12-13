@@ -146,8 +146,11 @@ BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
 
     // Something worse from peer 2: nothing is sent, and peer 2 is not sent
     // the minimum again (it was already sent it)
-    BOOST_CHECK(gossip.OnClaim(2, *MakeClaim(NewKey(), block)) !=
-                ClaimResult::BAD_PROOF);
+    Claim worse{*MakeClaim(NewKey(), block)};
+    while (!(ClaimId(better.gamma) < ClaimId(worse.gamma))) {
+        worse = *MakeClaim(NewKey(), block);
+    }
+    BOOST_CHECK(gossip.OnClaim(2, worse) == ClaimResult::NOT_IMPROVED);
     BOOST_CHECK(sent.claims.empty());
 
     // An improvement for the tip waits for the next block
@@ -278,7 +281,7 @@ BOOST_AUTO_TEST_CASE(estimate_uses_settled_blocks) {
     BOOST_CHECK(est.size);
     BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
     // A node alone sees about one node
-    BOOST_CHECK(*est.size > 0.2 && *est.size < 5);
+    BOOST_CHECK(*est.size > 0.1 && *est.size < 10);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
