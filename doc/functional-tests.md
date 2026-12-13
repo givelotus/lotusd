@@ -51,7 +51,8 @@ test/functional/test_runner.py --extended
 ```
 A test named on the command line always runs, extended or not. The runner
 records each test's duration in the build directory (`test/durations.json`)
-and starts the longest tests first in later runs.
+and starts the longest tests first in later runs. In a new build directory
+it starts the extended tests first.
 
 By default, the test_runner will run many tests in parallel. To specify
 how many jobs to run, append `--jobs=n` (at most 45, so that tests running
