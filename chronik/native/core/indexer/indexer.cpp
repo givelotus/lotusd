@@ -351,7 +351,7 @@ IndexerImpl::IndexerImpl(const Host &host, IndexerParams params,
     }
     m_mempool = std::make_unique<mem::Mempool>(
         m_script_group, m_config.token_index, m_config.lokad_id_index,
-        m_tokens ? m_tokens->MakeMempoolHook() : nullptr);
+        m_tokens ? m_tokens->MakeMempoolHook() : nullptr, m_ext_groups);
     m_writers = std::make_unique<Writers>(*m_store, *m_script_group,
                                           m_lokad_id_group, m_tokens.get(),
                                           m_ext_groups);
