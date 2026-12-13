@@ -215,8 +215,8 @@ BOOST_AUTO_TEST_CASE(the_evidence_of_a_round_follows_the_number_polled) {
     }
 }
 
-// A poll needs 37 outbound peers by default, so a Snowstorm node aims for far
-// more than the 16 full-relay connections of a node without it.
+// A full round samples 37 outbound peers on mainnet, so a Snowstorm node aims
+// for far more than the 16 full-relay connections of a node without it.
 BOOST_AUTO_TEST_CASE(outbound_target_fills_what_avalanche_leaves) {
     using node::SnowstormOutboundFullRelay;
     // The default node: 150 Avalanche, 2 block relay only, 98 full relay.
