@@ -162,6 +162,11 @@ namespace metric_labels {
             "exempt_manual"};
         return labels;
     }
+    const std::vector<std::string> &SnowstormPolled() {
+        static const std::vector<std::string> labels{
+            "1", "2", "3", "4", "5", "6", "7-14", "15-36", "37+"};
+        return labels;
+    }
     const std::vector<std::string> &ChronikEndpoints() {
         // Route families of chronik-http's router (server.rs), by first
         // path segment, then not_found (no route) and other.
@@ -279,6 +284,14 @@ namespace {
         0.0005, 0.001, 0.0025, 0.005, 0.01, 0.015, 0.02,
         0.05,   0.1,   0.25,   0.5,   1,    5};
 
+    //! Peers polled per round
+    const std::vector<double> SNOWSTORM_POLLED_BUCKETS{0, 1,  2,  3,  4,
+                                                       5, 6, 14, 36, 63};
+    //! Rounds per epoch to its freeze
+    const std::vector<double> SNOWSTORM_ROUND_BUCKETS{
+        1, 2, 3, 4, 5, 6, 7, 8, 10, 14, 20, 30, 42, 60, 100, 200, 500};
+    const std::vector<std::string> SNOWSTORM_WIRE_KINDS{
+        "poll", "match", "reply", "diff", "abstain", "other"};
     std::vector<std::string> SortedWithOther(std::vector<std::string> v) {
         std::sort(v.begin(), v.end());
         v.erase(std::unique(v.begin(), v.end()), v.end());
@@ -981,6 +994,98 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           registry, MetricName("netsize_sources"),
           "Connected peers that have delivered a netsize claim whose proof "
           "checked (getnetworksizeinfo sources).")},
+      snowstorm_pollable_peers{Add<Gauge>(
+          registry, MetricName("snowstorm_pollable_peers"),
+          "Outbound Snowstorm peers past initial block download that a round "
+          "may poll (D; getsnowstorminfo host.pollable_peers).")},
+      snowstorm_polled_peers{Add<Gauge>(
+          registry, MetricName("snowstorm_polled_peers"),
+          "Peers a round polls now: min(D, sample size) "
+          "(host.polled_per_round).")},
+      snowstorm_tip_polled_peers{Add<EventHistogram>(
+          registry, MetricName("snowstorm_tip_polled_peers"),
+          "Peers polled per round at each tip reset, min(D, sample size); 0 "
+          "means no pollable peer.",
+          SNOWSTORM_POLLED_BUCKETS, /*divisor=*/1)},
+      snowstorm_tips{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_tips_total"),
+          "Tip resets seen by the Snowstorm host (several blocks connected "
+          "together count once), by state: on, no_peer (no pollable peer, as "
+          "during initial block download), refused (peers to poll, below the "
+          "sample size, but the network-size estimate at the tip does not "
+          "say they and this node are the whole network).",
+          std::vector<LabelDim>{{"state", {"on", "no_peer", "refused"}}})},
+      snowstorm_network_size_at_tip{Add<Gauge>(
+          registry, MetricName("snowstorm_network_size_at_tip"),
+          "The network-size estimate sampled for the current tip; 0 with none "
+          "(host.network_size_at_tip).")},
+      snowstorm_rounds_may_open{Add<Gauge>(
+          registry, MetricName("snowstorm_rounds_may_open"),
+          "1 while rounds may open, else 0: off for the tip, or paused within "
+          "it when the peers no longer cover the estimate "
+          "(host.rounds_may_open).")},
+      snowstorm_freeze_rounds{Add<EventHistogram>(
+          registry, MetricName("snowstorm_freeze_rounds"),
+          "Rounds opened in the epoch that froze, per frozen batch, by the "
+          "number polled by the round that froze it.",
+          SNOWSTORM_ROUND_BUCKETS, /*divisor=*/1,
+          std::vector<LabelDim>{{"polled", L::SnowstormPolled()}})},
+      snowstorm_freeze_seconds{Add<EventHistogram>(
+          registry, MetricName("snowstorm_freeze_seconds"),
+          "Time from the cut that started an epoch to its freeze, per frozen "
+          "batch, by the number polled by the round that froze it.",
+          FINALIZATION_BUCKETS, /*divisor=*/1e6,
+          std::vector<LabelDim>{{"polled", L::SnowstormPolled()}})},
+      snowstorm_frozen_batches{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_frozen_batches_total"),
+          "Batches frozen (getsnowstorminfo frozen.batches).")},
+      snowstorm_frozen_transactions{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_frozen_transactions_total"),
+          "Transactions frozen, bodies and absent members "
+          "(frozen.bodies).")},
+      snowstorm_rounds{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_rounds_total"),
+          "Snowstorm rounds ended, by number polled and result: succeeded "
+          "(root success), failed_silent (some polled peer had not answered "
+          "at the deadline), failed_abstained (none silent, some abstained), "
+          "failed_other (disagreement, or the working set moved).",
+          std::vector<LabelDim>{{"polled", L::SnowstormPolled()},
+                                {"result",
+                                 {"succeeded", "failed_silent",
+                                  "failed_abstained", "failed_other"}}})},
+      snowstorm_run_resets{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_run_resets_total"),
+          "Rounds that cleared a running root or item run because they "
+          "polled a different number of peers (core.run_resets_polled_change).")},
+      snowstorm_contested_bounds{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_contested_bounds_total"),
+          "Conflict sets still split at the contested bound, marked until the "
+          "tip (core.contested_bounds_reached).")},
+      snowstorm_prefix_isolated_rounds{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_prefix_isolated_rounds_total"),
+          "Rounds in which more polled peers held a different epoch prefix "
+          "than the round could lose and still succeed: this node is on "
+          "another epoch than its peers (core.prefix_isolated_rounds).")},
+      snowstorm_repairs{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_repairs_total"),
+          "Body repair: sessions started, completed (no range left "
+          "differing), aborted; and failed rounds that wanted one but had "
+          "fewer same-ID reporters than it needs, max(2, ceil(n/8)) "
+          "(short_of_reporters).",
+          std::vector<LabelDim>{{"outcome",
+                                 {"started", "completed", "aborted",
+                                  "short_of_reporters"}}})},
+      snowstorm_frames{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_frames_total"),
+          "Snowstorm core frames (polls, replies, ...), by direction and wire "
+          "kind (getsnowstorminfo diag.sent / diag.received).",
+          std::vector<LabelDim>{{"direction", {"sent", "received"}},
+                                {"kind", SNOWSTORM_WIRE_KINDS}})},
+      snowstorm_bytes{Add<CollectedCounter>(
+          registry, MetricName("snowstorm_bytes_total"),
+          "Payload bytes of those frames, by direction and wire kind.",
+          std::vector<LabelDim>{{"direction", {"sent", "received"}},
+                                {"kind", SNOWSTORM_WIRE_KINDS}})},
       p2p_discouragements{Add<Counter>(
           registry, MetricName("p2p_discouragements_total"),
           "Peers punished for misbehaving: discouraged (disconnected, and "

@@ -154,6 +154,49 @@ struct SnowstormFrozenView {
 };
 
 /**
+ * The host's and the core's counters that /metrics shows, as the owner thread
+ * last published them (once per pass, with -metrics only). Each is a copy of
+ * the variable getsnowstorminfo reads: nothing is counted twice.
+ */
+struct SnowstormMetricValues {
+    //! Round counts are kept by number polled up to this (63 at most)
+    static constexpr size_t MAX_POLLED{63};
+    //! D, and min(D, K) (host.pollable_peers, host.polled_per_round)
+    uint64_t pollable_peers{0};
+    uint64_t polled_per_round{0};
+    //! Tip resets, those Snowstorm was on for, and those it was off for with
+    //! a peer to poll (host.tips, host.tips_on, host.tips_refused)
+    uint64_t tips{0};
+    uint64_t tips_on{0};
+    uint64_t tips_refused{0};
+    //! host.network_size_at_tip, host.rounds_may_open
+    double network_size_at_tip{0};
+    bool rounds_may_open{false};
+    //! frozen.batches, frozen.bodies
+    uint64_t frozen_batches{0};
+    uint64_t frozen_bodies{0};
+    //! Core frames by wire kind (poll, match, reply, diff, abstain, other):
+    //! diag.sent and diag.received
+    std::array<uint64_t, 6> frames_sent{};
+    std::array<uint64_t, 6> bytes_sent{};
+    std::array<uint64_t, 6> frames_received{};
+    std::array<uint64_t, 6> bytes_received{};
+    //! Round ends by number polled (index), by result: succeeded,
+    //! failed_silent, failed_abstained, failed_other (core.rounds)
+    std::array<std::array<uint64_t, MAX_POLLED + 1>, 4> rounds{};
+    //! core.run_resets_polled_change, core.contested_bounds_reached
+    uint64_t run_resets{0};
+    uint64_t contested_bounds{0};
+    //! core.prefix_isolated_rounds
+    uint64_t prefix_isolated_rounds{0};
+    //! core.repairs_started, _completed, _aborted, _short_of_reporters
+    uint64_t repairs_started{0};
+    uint64_t repairs_completed{0};
+    uint64_t repairs_aborted{0};
+    uint64_t repairs_short_of_reporters{0};
+};
+
+/**
  * The daemon's view of the Snowstorm host. Everything here only queues work for
  * the owner thread, or reads immutable published state, and may be called with
  * any lock held: it takes nothing but the host's leaf mutexes and never waits.
@@ -235,6 +278,9 @@ public:
      * so the caller must hold no lock.
      */
     virtual void FillInfo(UniValue &out) = 0;
+
+    /** The counters for /metrics as last published; takes a leaf mutex only. */
+    virtual SnowstormMetricValues MetricValues() const = 0;
 };
 
 /**
