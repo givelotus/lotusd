@@ -516,8 +516,9 @@ public:
     }
     void OnCleared() override { m_journal->OnCleared(); }
     void BeginTipSection() override { m_journal->BeginTipSection(); }
-    void EndTipSection(bool changed, const BlockHash &tip, int height) override {
-        m_journal->EndTipSection(changed, tip, height);
+    void EndTipSection(bool changed, const BlockHash &tip, int height,
+                       const BlockHash &connected_on, uint64_t block_txs) override {
+        m_journal->EndTipSection(changed, tip, height, connected_on, block_txs);
     }
     std::shared_ptr<const TemplateLayer>
     TemplateOverlay(const BlockHash &tip) const override {
@@ -697,7 +698,15 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main);
     void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     std::vector<ss::AdmittedEntry> BuildLiveSet();
-    void ResetTip(const BlockHash &tip, int height) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void ResetTip(const BlockHash &tip, int height, uint32_t consumed = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    /**
+     * Contract §11.3 [2026-12-13]: how many of this tip's frozen layers, from
+     * the first, the block `mark` connected on it holds exactly: every member
+     * of layers 1..k is in `mined` and the block holds nothing else. Zero for
+     * any other block, a disconnect, a reorg or coalesced marks.
+     */
+    uint32_t ConsumedLayers(const SnowstormJournal::TipMark &mark,
+                            const std::set<TxId> &mined) const;
     void RepairMembership() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void HandleFrozen(ss::Frozen &frozen) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void HandleMisbehavior(const ss::PeerMisbehaved &action);
@@ -1175,6 +1184,8 @@ private:
         uint64_t repairs{0};
         uint64_t ghost_removals{0};
         uint64_t frozen_batches{0};
+        //! Contract §11.3 [2026-12-13]: batches kept frozen across a block
+        uint64_t carried_batches{0};
         uint64_t frozen_bodies{0};
         //! Outbound peers disconnected for leaving polls unanswered
         uint64_t silent_peers_replaced{0};
@@ -2774,7 +2785,25 @@ void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
     std::atomic_store(&m_view, std::shared_ptr<const SnowstormFrozenView>{std::move(view)});
 }
 
-void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
+uint32_t SnowstormHost::ConsumedLayers(const SnowstormJournal::TipMark &mark,
+                                       const std::set<TxId> &mined) const {
+    if (!m_have_tip || mark.connected_on.IsNull() || mark.connected_on != m_tip) return 0;
+    std::vector<const SnowstormFrozenLayer *> layers;
+    for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) layers.push_back(layer.get());
+    uint64_t held{0};
+    for (size_t j{layers.size()}; j-- > 0;) {
+        const SnowstormFrozenLayer &layer{*layers[j]};
+        if (layer.absent != 0) return 0;
+        for (const auto &tx : layer.batch) {
+            if (!mined.count(tx->GetId())) return 0;
+        }
+        held += layer.batch.size();
+        if (held + 1 == mark.block_txs) return uint32_t(layers.size() - j);
+    }
+    return 0;
+}
+
+void SnowstormHost::ResetTip(const BlockHash &tip, int height, uint32_t consumed) {
     const bool first{!m_have_tip};
     const ss::TipChangeKind kind{!first && height < m_tip_height
                                      ? ss::TipChangeKind::disconnected
@@ -2844,6 +2873,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     changed.seq = ++m_core_seq;
     changed.kind = kind;
     changed.surviving = BuildLiveSet();
+    changed.consumed_epochs = consumed;
     std::vector<uint64_t> stale;
     stale.reserve(m_fetches.size());
     for (const auto &[id, fetch] : m_fetches) {
@@ -2949,13 +2979,20 @@ void SnowstormHost::DrainJournal() {
     };
     size_t next{0};
     if (drained.mark) {
+        std::set<TxId> mined;
         for (; next < drained.records.size() &&
                drained.records[next].seq < drained.mark->seq;
              ++next) {
             ++m_counters.covered_by_mark;
-            apply_to_shadow(drained.records[next], /*forward=*/false);
+            const auto &record{drained.records[next]};
+            if (record.kind == SnowstormJournal::Kind::REMOVE &&
+                record.why == MemPoolRemovalReason::BLOCK) {
+                mined.insert(record.tx->GetId());
+            }
+            apply_to_shadow(record, /*forward=*/false);
         }
-        ResetTip(drained.mark->hash, drained.mark->height);
+        ResetTip(drained.mark->hash, drained.mark->height,
+                 ConsumedLayers(*drained.mark, mined));
     }
     for (; next < drained.records.size(); ++next) {
         apply_to_shadow(drained.records[next], /*forward=*/true);
@@ -2964,14 +3001,20 @@ void SnowstormHost::DrainJournal() {
 
 void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     const snowstorm::Time now{ClockNow()};
-    ++m_counters.frozen_batches;
-    m_counters.frozen_bodies += frozen.batch.size();
-    if (auto *metrics{GetNodeMetrics()}) {
-        const size_t series{SnowstormPolledSeries(frozen.polled)};
-        metrics->snowstorm_freeze_rounds.Record(frozen.rounds, series);
-        metrics->snowstorm_freeze_seconds.Record(
-            uint64_t(std::max<snowstorm::Time>(0, frozen.frozen - frozen.cut)),
-            series);
+    // A carried batch was frozen, and counted, on the tip before; it took no
+    // rounds on this one.
+    if (frozen.carried) {
+        ++m_counters.carried_batches;
+    } else {
+        ++m_counters.frozen_batches;
+        m_counters.frozen_bodies += frozen.batch.size();
+        if (auto *metrics{GetNodeMetrics()}) {
+            const size_t series{SnowstormPolledSeries(frozen.polled)};
+            metrics->snowstorm_freeze_rounds.Record(frozen.rounds, series);
+            metrics->snowstorm_freeze_seconds.Record(
+                uint64_t(std::max<snowstorm::Time>(0, frozen.frozen - frozen.cut)),
+                series);
+        }
     }
     const std::array<uint8_t, 32> expected_prefix{
         m_frozen_head ? m_frozen_head->overlay_root
@@ -3009,7 +3052,8 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
         const auto hash{Bytes32(tx->GetHash())};
         m_retained.emplace(snowstorm::short_id({m_keys.k0, m_keys.k1}, hash), tx);
         auto shadow{m_shadow.find(KeyOfTx(*tx))};
-        if (shadow != m_shadow.end()) {
+        // A carried batch's members were timed when it first froze.
+        if (shadow != m_shadow.end() && !frozen.carried) {
             m_latency[m_latency_next] = now - shadow->second.admitted_at;
             m_latency_next = (m_latency_next + 1) % LATENCY_SAMPLES;
             ++m_latency_count;
@@ -5303,6 +5347,7 @@ UniValue SnowstormHost::BuildInfo() const {
 
     UniValue frozen_info{UniValue::VOBJ};
     frozen_info.pushKV("batches", o.frozen_batches);
+    frozen_info.pushKV("carried", o.carried_batches);
     frozen_info.pushKV("bodies", o.frozen_bodies);
     frozen_info.pushKV("absent", o.frozen_absent);
     frozen_info.pushKV("absent_requests", o.absent_requests);
