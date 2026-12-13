@@ -473,7 +473,9 @@ public:
         return m_snowstorm_on.load(std::memory_order_relaxed);
     }
     bool ReconcilesExclusively() const override {
-        return m_exclusive && IsOnForTip();
+        // Not while rounds are paused within a tip: nothing would spread what
+        // is withheld.
+        return m_exclusive && IsOnForTip() && m_rounds_open.load(std::memory_order_relaxed);
     }
     void OnPeerReady(NodeId peer, std::chrono::microseconds rtt, bool outbound) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
@@ -547,10 +549,15 @@ private:
     // Owner.
     ss::ApiError Apply(const ss::Event &event) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    //! Follow the peer count, and announce what reconciliation can no longer spread.
+    //! On or off for a new tip, from the peer count and the estimate.
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    //! The network-size estimate now, rounded up; 0 with none
-    uint32_t NetworkSizeNow() const;
+    //! Within a tip, follow the peer count: rounds pause or resume, and so does
+    //! exclusive relay.
+    void UpdateRoundsGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! Announce what reconciliation no longer spreads, once exclusive relay ends.
+    void AnnounceUnreconciled() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! The network-size estimate for a tip at `height`; 0 with none
+    double NetworkSizeNow(int height) const;
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
@@ -728,7 +735,7 @@ private:
     ChainstateManager &m_chainman;
     SnowstormPolicy &m_policy;
     //! The estimate's source, or unset (SnowstormDependencies::network_size)
-    std::function<std::optional<double>()> m_network_size;
+    std::function<std::optional<double>(int)> m_network_size;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
     //! -snowstormsilentpolllimit
@@ -753,7 +760,10 @@ private:
     //! was delivered. Off runs the ordinary policy and relay for the whole tip.
     std::atomic<bool> m_snowstorm_on{false};
     //! The estimate sampled for the current tip, TipChanged::network_size
-    std::atomic<uint32_t> m_tip_network_size{0};
+    std::atomic<double> m_tip_network_size{0};
+    //! On for the tip and ss::may_freeze holds now: rounds may open, as the
+    //! core's can_open_round has it. Exclusive relay follows this.
+    std::atomic<bool> m_rounds_open{false};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
     //! K, the core's Config::sample_size: -snowstormsamplesize or the network's.
@@ -1758,29 +1768,44 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     connected.caps.protocol_version = ss::WIRE_VERSION;
     connected.caps.rtt = ev.rtt_us;
     connected.caps.pollable = peer->second.pollable;
-    if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) ++m_pollable;
+    if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) {
+        ++m_pollable;
+        UpdateRoundsGate();
+    }
 }
 
-uint32_t SnowstormHost::NetworkSizeNow() const {
+double SnowstormHost::NetworkSizeNow(int height) const {
     if (!m_network_size) return 0;
-    const auto size{m_network_size()};
-    if (!size || !(*size > 0)) return 0;
-    constexpr uint32_t most{std::numeric_limits<uint32_t>::max()};
-    if (*size >= double(most)) return most;
-    return uint32_t(std::ceil(*size));
+    const auto size{m_network_size(height)};
+    return size && *size > 0 ? *size : 0;
 }
 
 void SnowstormHost::UpdateRelayGate() {
     // On or off is fixed for a tip, so this runs only as a TipChanged goes out.
     // The core decides by the same rule from the same count and the same
     // estimate, which the TipChanged carries.
+    const bool was{ReconcilesExclusively()};
     const bool on{ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
                                  uint32_t(m_sample_size), m_tip_network_size.load())};
-    const bool had{m_snowstorm_on.exchange(on, std::memory_order_relaxed)};
-    if (!had || on || !m_exclusive) return;
-    // These were left to reconciliation, which is off for the new tip. What
-    // froze has reached the peers that voted for it, so only the rest needs
-    // announcing, and each peer's known filter stops repeats.
+    m_snowstorm_on.store(on, std::memory_order_relaxed);
+    m_rounds_open.store(on, std::memory_order_relaxed);
+    if (was && !ReconcilesExclusively()) AnnounceUnreconciled();
+}
+
+void SnowstormHost::UpdateRoundsGate() {
+    const bool was{ReconcilesExclusively()};
+    m_rounds_open.store(m_snowstorm_on.load(std::memory_order_relaxed) &&
+                            ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
+                                           uint32_t(m_sample_size), m_tip_network_size.load()),
+                        std::memory_order_relaxed);
+    if (was && !ReconcilesExclusively()) AnnounceUnreconciled();
+}
+
+void SnowstormHost::AnnounceUnreconciled() {
+    // These were left to reconciliation, which no longer runs: off for the new
+    // tip, or paused within this one. What froze has reached the peers that
+    // voted for it, so only the rest needs announcing, and each peer's known
+    // filter stops repeats.
     JobRelay relay;
     for (const auto &[_, entry] : m_shadow) {
         // Held bodies only go out in answer to a body request.
@@ -1795,7 +1820,10 @@ void SnowstormHost::UpdateRelayGate() {
 void SnowstormHost::Handle(EvPeerGone &ev) {
     const auto gone_peer{m_peers.find(ev.peer)};
     if (gone_peer == m_peers.end()) return;
-    if (gone_peer->second.pollable && m_pollable > 0) --m_pollable;
+    if (gone_peer->second.pollable && m_pollable > 0) {
+        --m_pollable;
+        UpdateRoundsGate();
+    }
     m_peers.erase(gone_peer);
     Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
     std::vector<uint64_t> absent_gone;
@@ -2699,7 +2727,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_absent_by_fetch.clear();
     m_absent_waiting.clear();
     // The estimate is sampled once per tip; the core reads the same value.
-    m_tip_network_size = NetworkSizeNow();
+    m_tip_network_size = NetworkSizeNow(height);
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
@@ -5004,10 +5032,8 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("sample_size", uint64_t(m_sample_size));
     host.pushKV("polled_per_round",
                 uint64_t(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))));
-    host.pushKV("network_size_at_tip", uint64_t(m_tip_network_size.load()));
-    host.pushKV("rounds_may_open",
-                ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
-                               uint32_t(m_sample_size), m_tip_network_size.load()));
+    host.pushKV("network_size_at_tip", m_tip_network_size.load());
+    host.pushKV("rounds_may_open", m_rounds_open.load());
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
