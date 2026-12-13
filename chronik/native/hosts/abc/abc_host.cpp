@@ -118,68 +118,15 @@ template <typename TxOutT>
 constexpr bool kV2Outputs = requires(const TxOutT &o) { o.vBranches; };
 
 /**
- * Script of an output as Chronik indexes it. A Lotus V2 native output
- * (empty or one-byte scriptPubKey with branches) becomes the synthetic
- * native output frame `flags || value LE8 || [token_id] || [state_root] ||
- * branches || paths`, byte for byte as the Rust bridge's
- * BridgeTxOutputScript builds it, so the script group keys and responses
- * match Rust.
+ * Script of an output as Chronik indexes it: the node's scriptPubKey. A
+ * Lotus V2 output's is its wire encoding, 0x6a-prefixed for a burn
+ * (CTxOut::V2ScriptPubKey, set when the node reads the output).
  */
 template <typename TxOutT> Bytes OutputScript(const TxOutT &output) {
-    if constexpr (requires {
-                      output.vBranches;
-                      output.nFlags;
-                      output.tokenId;
-                      output.vPaths;
-                  }) {
-        if (output.scriptPubKey.size() <= 1 && !output.vBranches.empty()) {
-            uint8_t flags = output.nFlags & 0x07;
-            const bool has_token =
-                !output.tokenId.IsNull() || (flags & 1) != 0;
-            if (has_token) {
-                flags |= 1;
-            }
-            const bool is_burn = (flags & 2) != 0;
-            Bytes out;
-            out.push_back(flags);
-            const uint64_t val = static_cast<uint64_t>(
-                std::max<int64_t>(0, output.nValue / Amount::satoshi()));
-            for (int i = 0; i < 8; ++i) {
-                out.push_back(static_cast<uint8_t>((val >> (8 * i)) & 0xff));
-            }
-            if (has_token) {
-                out.insert(out.end(), output.tokenId.begin(),
-                           output.tokenId.end());
-            }
-            if constexpr (requires { output.stateRoot; }) {
-                if (flags & 0x04) {
-                    out.insert(out.end(), output.stateRoot.begin(),
-                               output.stateRoot.end());
-                }
-            } else {
-                flags &= 0x03;
-                out[0] = flags;
-            }
-            out.push_back(static_cast<uint8_t>(output.vBranches.size()));
-            for (const auto &branch : output.vBranches) {
-                out.insert(out.end(), branch.begin(), branch.end());
-            }
-            if (is_burn) {
-                out.push_back(0);
-            } else if (!output.vPaths.empty()) {
-                out.push_back(static_cast<uint8_t>(output.vPaths.size()));
-                for (const auto &path : output.vPaths) {
-                    out.push_back(static_cast<uint8_t>(path.size()));
-                    out.insert(out.end(), path.begin(), path.end());
-                }
-            } else {
-                out.push_back(static_cast<uint8_t>(output.vBranches.size()));
-                for (size_t idx = 0; idx < output.vBranches.size(); ++idx) {
-                    out.push_back(1);
-                    out.push_back(static_cast<uint8_t>(idx));
-                }
-            }
-            return out;
+    if constexpr (requires { output.vBranches; output.ToV2Output(); }) {
+        if (output.scriptPubKey.empty() && !output.vBranches.empty()) {
+            const CScript script = TxOutT::V2ScriptPubKey(output.ToV2Output());
+            return Bytes(script.begin(), script.end());
         }
     }
     return Bytes(output.scriptPubKey.begin(), output.scriptPubKey.end());
@@ -316,23 +263,17 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
     }
     FillV2StateRoots(out);
     out.locktime = tx.nLockTime;
+    // The size of the transaction's own bytes.
+    out.wire_size = uint32_t(::GetSerializeSize(tx));
     if constexpr (kV2Outputs<CTxOut>) {
-        // Lotus V2: the Rust Chronik reports the size of the legacy-shaped
-        // serialization of the converted tx (TxMut::ser_len over the
-        // native-frame output scripts and V2 input scripts), not that of the
-        // native V2 wire; keep its value.
-        out.wire_size = uint32_t(SerializeLegacyTx(out).size());
-        // The legacy-shaped serialization of a converted version 7 tx is not
-        // its wire form, so keep the node's bytes for /raw-tx of a mempool
-        // tx, which has no block file to load them from.
+        // Keep the node's bytes for /raw-tx of a mempool tx, which has no
+        // block file to load them from.
         if (tx.nVersion == 7) {
             DataStream wire{};
             wire << tx;
             const auto bytes = MakeUCharSpan(wire);
             out.raw.assign(bytes.begin(), bytes.end());
         }
-    } else {
-        out.wire_size = uint32_t(::GetSerializeSize(tx));
     }
     return out;
 }
@@ -651,7 +592,6 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
                 in.expired_spend = input.IsExpiredSpend();
                 tx.inputs.push_back(std::move(in));
             }
-            tx.wire_size = uint32_t(SerializeLegacyTx(tx).size());
             tx.raw = std::move(out.tx.raw);
             out.tx = std::move(tx);
             return out;

@@ -140,15 +140,8 @@ template <typename TxOutT> cn::Bytes ExpectedScript(const TxOutT &output) {
     return cn::Bytes(output.scriptPubKey.begin(), output.scriptPubKey.end());
 }
 
-/**
- * Expected Tx::wire_size: the node's serialization size, except on V2 where
- * the adapter keeps the Rust Chronik's size of the legacy-shaped
- * serialization of the converted tx.
- */
-uint32_t ExpectedWireSize(const CTransaction &tx, const cn::Tx &expected) {
-    if constexpr (kV2Outputs) {
-        return uint32_t(cn::SerializeLegacyTx(expected).size());
-    }
+/** Expected Tx::wire_size: the size of the node's bytes of the tx. */
+uint32_t ExpectedWireSize(const CTransaction &tx, const cn::Tx &) {
     return uint32_t(::GetSerializeSize(tx));
 }
 
