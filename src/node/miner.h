@@ -212,6 +212,15 @@ std::vector<bool> SelectForFeeFloor(
     uint64_t dust_limit,
     const std::vector<std::pair<const CTransaction *, Amount>> &txs);
 
+class BlockManager;
+/**
+ * SelectForFeeFloor for a block built on `prev`, with the monetary state, size
+ * limit and dust limit that follow it. Under cs_main.
+ */
+std::vector<bool> SelectForFeeFloorOn(
+    const CBlockIndex &prev, const BlockManager &blockman,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs);
+
 class BlockAssembler {
 private:
     BlockFitter blockFitter;

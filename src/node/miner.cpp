@@ -834,20 +834,24 @@ std::vector<bool> SelectForFeeFloor(
     return kept;
 }
 
-std::vector<bool> BlockAssembler::SelectAtFeeFloor(
-    const CBlockIndex *pindexPrev,
-    const std::vector<std::pair<const CTransaction *, Amount>> &txs) const {
+std::vector<bool> SelectForFeeFloorOn(
+    const CBlockIndex &prev, const BlockManager &blockman,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
     lotus::v2::MonetaryState parent;
-    if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
-                                     uint64_t(pindexPrev->nHeight), parent)) {
+    if (!GetV2CommittedMonetaryState(prev.GetBlockHash(),
+                                     uint64_t(prev.nHeight), parent)) {
         throw std::runtime_error(strprintf(
             "%s: parent monetary state is unavailable", __func__));
     }
     return SelectForFeeFloor(
-        parent, m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit,
-        V2DustLimitAfter(pindexPrev->GetBlockHash(),
-                         uint64_t(pindexPrev->nHeight)),
-        txs);
+        parent, blockman.NextBlockSizeLimit(&prev).limit,
+        V2DustLimitAfter(prev.GetBlockHash(), uint64_t(prev.nHeight)), txs);
+}
+
+std::vector<bool> BlockAssembler::SelectAtFeeFloor(
+    const CBlockIndex *pindexPrev,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs) const {
+    return SelectForFeeFloorOn(*pindexPrev, m_chainstate.m_blockman, txs);
 }
 
 void BlockAssembler::TrimToFeeFloor(const CBlockIndex *pindexPrev) {
