@@ -10,6 +10,8 @@
 #include <span.h>
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 #include <system_error>
@@ -249,6 +251,76 @@ MDBX_dbi OpenTable(MDBX_txn *txn, const char *name, bool create, bool &found) {
     return dbi;
 }
 
+// Structural check of every page and B-tree entry in the MDBX environment.
+// Called only when opening a store after an unclean shutdown (non-empty
+// mdbx.lck): clean closes truncate mdbx.lck to 0 bytes in libmdbx's
+// lck_destroy(), so a clean open skips this check completely.
+void CheckStructure(MDBX_env *env, const std::string &dir_name) {
+    struct ChkContext {
+        MDBX_chk_context_t base{};
+        std::string first_issue;
+        size_t issues{0};
+    };
+    ChkContext chk;
+    MDBX_chk_callbacks_t cb{};
+    cb.issue = [](MDBX_chk_context_t *c, const char *object,
+                  uint64_t entry_number, const char *issue,
+                  const char *extra_fmt, va_list extra_args) {
+        auto *self = reinterpret_cast<ChkContext *>(c);
+        ++self->issues;
+        if (!self->first_issue.empty()) {
+            return;
+        }
+        std::string msg;
+        if (object) {
+            msg += object;
+            if (entry_number != UINT64_MAX) {
+                msg += " #" + std::to_string(entry_number);
+            }
+            if (issue) {
+                msg += ": ";
+                msg += issue;
+            }
+        } else if (issue) {
+            msg += issue;
+        }
+        if (extra_fmt) {
+            char buf[256];
+            va_list args_copy;
+            va_copy(args_copy, extra_args);
+            const int n =
+                std::vsnprintf(buf, sizeof(buf), extra_fmt, args_copy);
+            va_end(args_copy);
+            if (n > 0) {
+                if (!msg.empty()) {
+                    msg += " (";
+                    msg += buf;
+                    msg += ")";
+                } else {
+                    msg = buf;
+                }
+            }
+        }
+        self->first_issue = std::move(msg);
+    };
+    cb.check_break = [](MDBX_chk_context_t *c) -> bool {
+        return reinterpret_cast<ChkContext *>(c)->issues != 0;
+    };
+
+    const int rc = mdbx_env_chk(env, &cb, &chk.base, MDBX_CHK_DEFAULTS,
+                                MDBX_chk_error, 0);
+    if (chk.issues != 0 || chk.base.result.total_problems != 0) {
+        throw UtxoTreeStoreError(
+            "utxo tree store in " + dir_name +
+            " failed structural check after unclean shutdown" +
+            (chk.first_issue.empty() ? "" : ": " + chk.first_issue));
+    }
+    if (rc != MDBX_SUCCESS) {
+        ThrowMdbx(rc, "structural check of " + dir_name +
+                          " after unclean shutdown");
+    }
+}
+
 } // namespace
 
 // A read transaction borrowed from the pool for the duration of one call.
@@ -321,6 +393,7 @@ UtxoTreeStore::~UtxoTreeStore() {
 void UtxoTreeStore::Open(const std::filesystem::path &dir,
                          const Hash &chain_id) {
     const std::string dir_name = dir.string();
+    m_checked_on_open = false;
 
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -328,6 +401,17 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
         throw UtxoTreeStoreError("utxo tree store: cannot create " + dir_name +
                                  ": " + ec.message());
     }
+
+    // libmdbx truncates mdbx.lck to 0 bytes on a clean close (lck_destroy) and
+    // leaves it non-empty while open or after an unclean shutdown. Probe it
+    // before mdbx_env_open() reinitializes the lock region.
+    const std::filesystem::path lck_path = dir / "mdbx.lck";
+    const std::filesystem::path dat_path = dir / "mdbx.dat";
+    std::error_code probe_ec;
+    const bool has_dat = std::filesystem::exists(dat_path, probe_ec);
+    const auto lck_size =
+        has_dat ? std::filesystem::file_size(lck_path, probe_ec) : 0;
+    const bool unclean_shutdown = has_dat && !probe_ec && lck_size > 0;
 
     Check(mdbx_env_create(&m_env), "mdbx_env_create");
     Check(mdbx_env_set_maxreaders(m_env, 256), "mdbx_env_set_maxreaders");
@@ -362,6 +446,21 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
 #endif
     if (open_rc != MDBX_SUCCESS) {
         ThrowMdbx(open_rc, "open " + dir_name);
+    }
+
+    if (unclean_shutdown) {
+        m_checked_on_open = true;
+        try {
+            CheckStructure(m_env, dir_name);
+        } catch (...) {
+            // Closing cleanly truncates mdbx.lck to 0 bytes, which would mask
+            // the unclean-shutdown state on a retry against the same damaged
+            // store. Restore mdbx.lck to non-empty so retries keep checking.
+            Close();
+            std::error_code restore_ec;
+            std::filesystem::resize_file(lck_path, lck_size, restore_ec);
+            throw;
+        }
     }
 
     struct Table {
