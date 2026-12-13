@@ -39,7 +39,7 @@ uint32_t GetNextWorkRequired(const CBlockIndex *pindexPrev,
     // height, its parent's time and the genesis block alone.
     const CBlockIndex *genesis = pindexPrev->GetAncestor(0);
     assert(genesis != nullptr);
-    const lotus::v2::AsertInteger pow_limit{"0x" + params.powLimit.GetHex()};
+    const lotus::v2::AsertInteger pow_limit{"0x" + UintToArith256(params.powLimit).GetHex()};
     const auto genesis_target =
         lotus::v2::DecodeCompactTarget(genesis->nBits, pow_limit);
     assert(genesis_target);

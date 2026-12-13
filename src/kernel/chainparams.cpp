@@ -201,7 +201,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = Uint256FromNumericHex(
             "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -321,7 +321,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = Uint256FromNumericHex(
             "00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -427,7 +427,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = Uint256FromNumericHex(
             "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -463,7 +463,7 @@ public:
                 Hash32FromHex(REGTEST_FUND_KEY)))));
 
         // The best chain should have at least this much work.
-        consensus.nMinimumChainWork = uint256S("0x00");
+        consensus.nMinimumChainWork = Uint256FromNumericHex("0x00");
 
         // By default assume that the signatures in ancestors of this block are
         // valid.
