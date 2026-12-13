@@ -553,7 +553,6 @@ void SetupServerArgs(NodeContext &node) {
     std::vector<std::string> hidden_args = {
         "-dbcrashratio",
         "-testblockconnectpauseheight",
-        "-snowstormtestadmitdelayms",
         "-forcecompactdb",
         "-maxaddrtosend",
         "-parkdeepreorg",
@@ -2674,13 +2673,6 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
              std::numeric_limits<int>::max())) {
         return InitError(Untranslated(
             "-testblockconnectpauseheight requires regtest and a positive block height."));
-    }
-    if (args.IsArgSet("-snowstormtestadmitdelayms") &&
-        (chain != ChainType::REGTEST ||
-         args.GetIntArg("-snowstormtestadmitdelayms", 0) < 0 ||
-         args.GetIntArg("-snowstormtestadmitdelayms", 0) > 60'000)) {
-        return InitError(Untranslated("-snowstormtestadmitdelayms requires regtest and "
-                                      "a delay of 0 to 60000 ms."));
     }
     bilingual_str errors;
     for (const auto &arg : args.GetUnsuitableSectionOnlyArgs()) {
