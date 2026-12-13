@@ -8,7 +8,8 @@ Ten nodes at a sample size of 9, each with the other nine as outbound peers,
 poll exactly the sample size: the case where nothing changed when nodes below
 their sample size began polling every peer. A payment spreads through rounds
 alone and freezes in one batch at every node. A node at the default of 37 among
-the same nine peers polls all nine, with the same threshold. The size is odd, so
+the same nine peers polls all nine, with the same threshold, once its
+network-size estimate is one the ten nodes cover. The size is odd, so
 that no round of it can be a tie, and from 7 to 63: any other value stops the
 node at startup.
 """
@@ -82,9 +83,11 @@ class SnowstormSampleSizeTest(SnowstormMesh, BitcoinTestFramework):
         self.restart_node(last, extra_args=self.common)
         self.connect_mesh()
         self.wait_for_pollable([last], SIZE)
-        tip = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
-        self.wait_on_tip(tip=tip)
+        # Below its sample size it opens rounds once its estimate, which its
+        # peers' claims bring, is one ten nodes cover.
+        self.mine_until_on(miner=0)
         info = self.info(self.nodes[last])
+        assert 0 < info["host"]["network_size_at_tip"] <= 15
         assert_equal(info["host"]["sample_size"], 37)
         assert_equal(info["host"]["polled_per_round"], SIZE)
         assert info["snowstorm_on"]
