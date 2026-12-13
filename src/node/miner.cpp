@@ -264,6 +264,68 @@ TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
             policy.RestrictsOrdinarySelection(tip)};
 }
 
+namespace {
+//! The block TestTemplateValidity last checked in full, by what makes its
+//! transactions after the coinbase valid or not.
+struct CheckedTransactions {
+    BlockHash prev;
+    uint32_t bits{0};
+    uint32_t header_version{0};
+    std::vector<uint256> tx_hashes;
+    //! The block's size without its coinbase's frame.
+    uint64_t size_without_coinbase{0};
+
+    static CheckedTransactions Of(const CBlock &block) {
+        CheckedTransactions checked;
+        checked.prev = block.hashPrevBlock;
+        checked.bits = block.nBits;
+        checked.header_version = uint32_t(block.nHeaderVersion);
+        checked.tx_hashes.reserve(block.vtx.size() - 1);
+        for (size_t i = 1; i < block.vtx.size(); ++i) {
+            checked.tx_hashes.push_back(block.vtx[i]->GetHash());
+        }
+        checked.size_without_coinbase =
+            block.GetSize() -
+            BlockFramedTxSize(::GetSerializeSize(*block.vtx[0]));
+        return checked;
+    }
+    bool operator==(const CheckedTransactions &) const = default;
+};
+std::optional<CheckedTransactions> g_checked_transactions GUARDED_BY(cs_main);
+} // namespace
+
+bool TestTemplateValidity(
+    BlockValidationState &state, Chainstate &chainstate, const CBlock &block,
+    CBlockIndex *pindexPrev,
+    const std::vector<lotus::v2::MonetaryOrdinaryTx> &accounting) {
+    AssertLockHeld(cs_main);
+    const CChainParams &params{chainstate.m_chainman.GetParams()};
+    CheckedTransactions offered{CheckedTransactions::Of(block)};
+    if (g_checked_transactions == offered) {
+        LogDebug(BCLog::BENCH,
+                 "TestTemplateValidity(): %u transactions already checked on "
+                 "%s, checking the header and coinbase\n",
+                 offered.tx_hashes.size(), offered.prev.ToString());
+        std::vector<std::optional<uint64_t>> costs;
+        costs.reserve(block.vtx.size());
+        for (const CTransactionRef &tx : block.vtx) {
+            costs.push_back(V2TransactionLinearCost(*tx));
+        }
+        return TestBlockHeaderAndCoinbase(state, params, chainstate, block,
+                                          pindexPrev, GetAdjustedTime,
+                                          accounting, costs);
+    }
+    if (!TestBlockValidity(state, params, chainstate, block, pindexPrev,
+                           GetAdjustedTime,
+                           BlockValidationOptions()
+                               .withCheckPoW(false)
+                               .withCheckMerkleRoot(false))) {
+        return false;
+    }
+    g_checked_transactions = std::move(offered);
+    return true;
+}
+
 MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
                                         const CBlockIndex &prev,
                                         uint64_t template_id) {
@@ -736,12 +798,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
 
     BlockValidationState state;
     if (test_block_validity &&
-        !TestBlockValidity(
-            state, chainParams, m_chainstate, *pblock, pindexPrev,
-            GetAdjustedTime,
-            BlockValidationOptions()
-                .withCheckPoW(false)
-                .withCheckMerkleRoot(false))) {
+        !TestTemplateValidity(state, m_chainstate, *pblock, pindexPrev,
+                              accounting)) {
         if (m_used_policy_overlay) {
             // The overlay never decides validity. Mine without it.
             m_mempool->Policy().CountTemplate(TemplateOutcome::INVALID);
