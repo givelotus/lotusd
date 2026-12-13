@@ -245,7 +245,7 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
     const bool track = keys.size() <= limits_.max_set_size && per_body_ok && inputs <= limits_.max_indexed_inputs;
     reset_for_tip(event, track);
     // §8.1: on or off for the whole tip, from D now.
-    on_ = pollable_peers() >= config_.sample_size;
+    on_ = gate_open();
     if (!track) {
         resync_pending_ = true;
         error_ = ApiError::capacity;
