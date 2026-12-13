@@ -15,7 +15,7 @@ from test_framework.blocktools import (
     GENESIS_CB_SCRIPT_PUBKEY,
     create_block,
 )
-from test_framework.hash import hex_be_sha256
+from test_framework.hash import sha256
 from test_framework.messages import CTransaction, FromHex, ToHex
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_CHECKSIG, CScript
@@ -27,9 +27,9 @@ from test_framework.wallet import MiniWallet, MiniWalletMode
 # history. The first block's coinbase pays this script and stands in for it:
 # one script with exactly one confirmed transaction.
 STAND_IN_SCRIPT = bytes.fromhex("76a914" + 20 * "5a" + "88ac")
-STAND_IN_SCRIPTHASH = hex_be_sha256(STAND_IN_SCRIPT)
-LEGACY_GENESIS_CB_SCRIPTHASH = hex_be_sha256(GENESIS_CB_SCRIPT_PUBKEY)
-SCRIPTHASH_P2SH_OP_TRUE_HEX = hex_be_sha256(P2SH_OP_TRUE)
+STAND_IN_SCRIPTHASH = sha256(STAND_IN_SCRIPT).hex()
+LEGACY_GENESIS_CB_SCRIPTHASH = sha256(GENESIS_CB_SCRIPT_PUBKEY).hex()
+SCRIPTHASH_P2SH_OP_TRUE_HEX = sha256(P2SH_OP_TRUE).hex()
 
 
 class ChronikScriptHashTest(BitcoinTestFramework):
@@ -137,7 +137,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                 utxos=[
                     pb.ScriptUtxo(
                         outpoint=pb.OutPoint(
-                            txid=bytes.fromhex(stand_in_txid)[::-1],
+                            txid=bytes.fromhex(stand_in_txid),
                             out_idx=0,
                         ),
                         block_height=1,
@@ -249,7 +249,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         script = CScript(
             bytes.fromhex("76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac")
         )
-        scripthash_hex = hex_be_sha256(script)
+        scripthash_hex = sha256(script).hex()
         assert_equal(
             scripthash_hex,
             "8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161",
@@ -278,7 +278,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         # We do have one such unconfirmed tx.
         proto = self.chronik.script("scripthash", scripthash_hex).unconfirmed_txs().ok()
         assert_equal(proto.num_txs, 1)
-        assert_equal(proto.txs[0].txid, bytes.fromhex(txid)[::-1])
+        assert_equal(proto.txs[0].txid, bytes.fromhex(txid))
 
         proto = self.chronik.script("scripthash", scripthash_hex).utxos().ok()
         assert_equal(len(proto.utxos), 1)
@@ -291,7 +291,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         # Use a different wallet to have a clean history
         wallet = MiniWallet(self.node, mode=MiniWalletMode.RAW_P2PK)
         script_pubkey = wallet.get_scriptPubKey()
-        scripthash_hex1 = hex_be_sha256(script_pubkey)
+        scripthash_hex1 = sha256(script_pubkey).hex()
 
         def assert_blank_history(scripthash_hex):
             assert_equal(
@@ -326,11 +326,11 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         self.generate(self.node, 1)
 
         def is_txid_in_history(txid: str, history_page) -> bool:
-            return any(tx.txid[::-1].hex() == txid for tx in history_page.txs)
+            return any(tx.txid.hex() == txid for tx in history_page.txs)
 
         def is_utxo_in_utxos(utxo: dict, script_utxos) -> bool:
             return any(
-                txo.outpoint.txid[::-1].hex() == utxo["txid"]
+                txo.outpoint.txid.hex() == utxo["txid"]
                 and txo.outpoint.out_idx == utxo["vout"]
                 for txo in script_utxos.utxos
             )
@@ -415,7 +415,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
             "script, leaving the first script's history blank."
         )
         script_pubkey = b"\x21\x03" + 32 * b"\xff" + b"\xac"
-        scripthash_hex2 = hex_be_sha256(script_pubkey)
+        scripthash_hex2 = sha256(script_pubkey).hex()
 
         funding_txid, funding_out_idx = self.op_true_wallet.send_to(
             from_node=self.node, scriptPubKey=script_pubkey, amount=50_000_000
@@ -472,17 +472,17 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                 tx.txid
                 for tx in self.chronik.script("p2pk", GENESIS_CB_PK).history().ok().txs
             ],
-            [bytes.fromhex(self.valid_pk_txid)[::-1]],
+            [bytes.fromhex(self.valid_pk_txid)],
         )
         script = CScript([self.invalid_pk, OP_CHECKSIG])
         txid, out_idx = self.invalid_pk_outpoint
         for script_type, payload in [
             ("p2pk", self.invalid_pk.hex()),
             ("other", script.hex()),
-            ("scripthash", hex_be_sha256(script)),
+            ("scripthash", sha256(script).hex()),
         ]:
             history = self.chronik.script(script_type, payload).history().ok()
-            assert_equal([tx.txid for tx in history.txs], [bytes.fromhex(txid)[::-1]])
+            assert_equal([tx.txid for tx in history.txs], [bytes.fromhex(txid)])
             assert_equal(
                 self.chronik.script(script_type, payload).utxos().ok(),
                 pb.ScriptUtxos(
@@ -490,7 +490,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                     utxos=[
                         pb.ScriptUtxo(
                             outpoint=pb.OutPoint(
-                                txid=bytes.fromhex(txid)[::-1], out_idx=out_idx
+                                txid=bytes.fromhex(txid), out_idx=out_idx
                             ),
                             block_height=block_height,
                             sats=1000,
