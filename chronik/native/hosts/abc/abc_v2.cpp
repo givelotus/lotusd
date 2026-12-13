@@ -19,6 +19,7 @@
 #include <lotus_v2/transaction.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/kernel_notifications.h>
 #include <node/snapshot.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -451,6 +452,9 @@ void AbcV2ServiceExtension::Connect(const Block &block, WriteTxn *) {
     ffi::NativeBlock native;
     try {
         native = ConvertV2NativeBlock(cblock, *bindex, raw);
+    } catch (const V2StateCacheError &failure) {
+        StopOnTreeStore(failure);
+        return;
     } catch (const std::exception &e) {
         m_host.Log(LogLevel::InfoNoRateLimit,
                    std::string("Chronik branch index did not index a block: ") +
@@ -467,6 +471,8 @@ void AbcV2ServiceExtension::Connect(const Block &block, WriteTxn *) {
             m_service->PublishAuthority(native.anchor);
         } catch (const std::exception &) {
         }
+    } catch (const V2StateCacheError &failure) {
+        StopOnTreeStore(failure);
     } catch (const std::exception &e) {
         Log(std::string("Chronik connect_block skipped: ") + e.what() +
             "\n");
@@ -489,6 +495,13 @@ void AbcV2ServiceExtension::Disconnect(const Block &block, WriteTxn *) {
 }
 
 void AbcV2ServiceExtension::Close() { SetService(nullptr); }
+
+void AbcV2ServiceExtension::StopOnTreeStore(
+    const V2StateCacheError &failure) const {
+    if (m_node.notifications) {
+        StopOnTreeStoreFailure(*m_node.notifications, failure);
+    }
+}
 
 std::shared_ptr<lotus_v2::V2Service> AbcV2ServiceExtension::Service() const {
     std::lock_guard<std::mutex> lock(m_service_mutex);
