@@ -1531,6 +1531,11 @@ static RPCHelpMan getblocktemplate() {
                     DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
                 node.avalanche->isPreconsensusActivated(nullptr);
 
+            // While a Snowstorm host runs the published snapshot carries no
+            // template: the block assembler builds it, further down, from
+            // what the host froze (node::AssemblerBuildsTemplates).
+            const bool assembler_templates = node::AssemblerBuildsTemplates();
+
             // A new tip is announced (g_best_block, which ends a longpoll)
             // before its snapshot is published, so the latest snapshot can
             // still be the block before. Its template is not the one to
@@ -1546,7 +1551,7 @@ static RPCHelpMan getblocktemplate() {
                  (!best_block.IsNull() &&
                   snap->best_block_hash != best_block)) &&
                 configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining) {
+                !avalanche_preconsensus_mining && !assembler_templates) {
                 LOCK(cs_main);
                 node::PublishChainTipSnapshot(chainman, &mempool);
                 snap = publisher.Load();
@@ -1560,7 +1565,7 @@ static RPCHelpMan getblocktemplate() {
                    snap->chainman_ptr == &chainman &&
                    snap->mining_template.template_valid &&
                    configured_block_version == lotus::v2::kHeaderVersion &&
-                   !avalanche_preconsensus_mining) {
+                   !avalanche_preconsensus_mining && !assembler_templates) {
                 snap->EnsureMiningTemplate();
                 const node::MiningTemplateSnapshot &tmpl =
                     snap->mining_template;
@@ -1795,7 +1800,14 @@ static RPCHelpMan getblocktemplate() {
             static CBlockIndex *pindexPrev;
             static int64_t time_start;
             static std::unique_ptr<CBlockTemplate> pblocktemplate;
+            // What the mempool policy froze when the template was built: a
+            // template from before a freeze is not kept past it.
+            static node::TemplatePolicyState policy_state;
+            const node::TemplatePolicyState policy_state_now{
+                node::TemplatePolicyStateOn(
+                    mempool, active_chain.Tip()->GetBlockHash())};
             if (pindexPrev != active_chain.Tip() || has_custom_miner_address ||
+                !(policy_state == policy_state_now) ||
                 (pblocktemplate &&
                  uint32_t(pblocktemplate->block.vtx[0]->nVersion) !=
                      gbt_options.coinbase_version) ||
@@ -1822,6 +1834,7 @@ static RPCHelpMan getblocktemplate() {
 
                 // Need to update only after we know CreateNewBlock succeeded
                 pindexPrev = pindexPrevNew;
+                policy_state = policy_state_now;
             }
 
             CHECK_NONFATAL(pindexPrev);
@@ -1839,31 +1852,9 @@ static RPCHelpMan getblocktemplate() {
                 *pblock, pindexPrev->GetBlockHash(), pblock->nHeight,
                 uint64_t(pindexPrev->GetMedianTimePast()), false);
 
-            node::MiningTemplateSnapshot fallback_tmpl{};
-            fallback_tmpl.template_id = publisher.AllocateTemplateId();
-            fallback_tmpl.prev_block_hash = pblock->hashPrevBlock;
-            fallback_tmpl.next_height = int(pblock->nHeight);
-            fallback_tmpl.nHeaderVersion = pblock->nHeaderVersion;
-            fallback_tmpl.nBits = pblock->nBits;
-            fallback_tmpl.parent_mtp = pindexPrev->GetMedianTimePast();
-            fallback_tmpl.min_time = fallback_tmpl.parent_mtp + 1;
-            std::vector<lotus::v2::TxIdentityPair> id_pairs;
-            if (pblock->vtx.size() > 1) {
-                id_pairs.reserve(pblock->vtx.size() - 1);
-                fallback_tmpl.non_coinbase_txs.reserve(pblock->vtx.size() - 1);
-                for (size_t i = 1; i < pblock->vtx.size(); ++i) {
-                    fallback_tmpl.non_coinbase_txs.push_back(pblock->vtx[i]);
-                    lotus::v2::TxIdentityPair pair{};
-                    std::memcpy(pair.tx_hash.data(),
-                                pblock->vtx[i]->GetHash().begin(), 32);
-                    std::memcpy(pair.tx_id.data(),
-                                pblock->vtx[i]->GetId().begin(), 32);
-                    id_pairs.push_back(pair);
-                }
-            }
-            fallback_tmpl.subtree_a_root =
-                lotus::v2::TransactionSubtreeARoot(id_pairs);
-            fallback_tmpl.template_valid = true;
+            const node::MiningTemplateSnapshot fallback_tmpl{
+                node::MiningTemplateOf(*pblocktemplate, *pindexPrev,
+                                       publisher.AllocateTemplateId())};
             publisher.RecordMiningTemplate(fallback_tmpl);
             uint256 hashSubtreeARoot;
             std::memcpy(hashSubtreeARoot.begin(),
