@@ -129,6 +129,35 @@ one `_bucket` per bound plus `+Inf`, a `_sum` and a `_count`.
 | `fullnode_netsize_peers` | gauge | `direction` (2) | 2 | Connected full-relay peers that advertise the `netsize` service (`peers_inbound`, `peers_outbound`). |
 | `fullnode_netsize_sources` | gauge | | 1 | Of those, the ones that have delivered a claim whose proof checked (`sources`): a block counts in the estimate only if it arrived at the tip while one was connected. |
 
+### Snowstorm
+
+The counters are the host's and the core's own (`getsnowstorminfo`),
+copied once per owner pass into a record that a scrape reads under a leaf
+mutex; the histograms are recorded on the owner thread where the event
+happens. Labels by number polled `n` bucket it: `1` to `6` (every peer
+polled, all must agree), `7-14`, `15-36`, `37+` (`polled`, 9 values). All
+are zero, or absent for histograms, with `-snowstorm=0`.
+
+| Name | Type | Labels | Max series | Meaning |
+|---|---|---|---|---|
+| `fullnode_snowstorm_pollable_peers` | gauge | | 1 | D: outbound Snowstorm peers past initial block download (`host.pollable_peers`). |
+| `fullnode_snowstorm_polled_peers` | gauge | | 1 | Peers a round polls now, min(D, K) (`host.polled_per_round`). |
+| `fullnode_snowstorm_tip_polled_peers` | histogram | | 1 | Number polled at each tip reset, min(D, sample size); the `le="0"` bucket counts tips with no pollable peer. |
+| `fullnode_snowstorm_tips_total` | counter | `state` (`on`, `no_peer`, `refused`) | 3 | Tip resets seen by the host (`host.tips`, `host.tips_on`, `host.tips_refused`); blocks connected together count once. `no_peer`: no pollable peer, which includes the node's own initial block download (see `fullnode_initial_block_download`). `refused`: peers to poll, below the sample size, but the network-size estimate at the tip does not say they and this node are the whole network (`snowstorm::v2::may_freeze`). |
+| `fullnode_snowstorm_network_size_at_tip` | gauge | | 1 | The network-size estimate sampled for the current tip; 0 with none (`host.network_size_at_tip`). |
+| `fullnode_snowstorm_rounds_may_open` | gauge | | 1 | 1 while rounds may open, else 0: off for the tip, or paused within it when the peers no longer cover the estimate (`host.rounds_may_open`). |
+| `fullnode_snowstorm_freeze_rounds` | histogram | `polled` (9) | 9 | Per frozen batch: rounds opened in its epoch, by the number polled by the round that froze it. |
+| `fullnode_snowstorm_freeze_seconds` | histogram | `polled` (9) | 9 | Per frozen batch: time from the cut that started the epoch to the freeze. |
+| `fullnode_snowstorm_frozen_batches_total` | counter | | 1 | Batches frozen (`frozen.batches`). |
+| `fullnode_snowstorm_frozen_transactions_total` | counter | | 1 | Transactions frozen (`frozen.bodies`). |
+| `fullnode_snowstorm_rounds_total` | counter | `polled` (9), `result` (4) | 36 | Rounds ended (`core.rounds`): `succeeded` (root success), `failed_silent` (a polled peer had not answered at the deadline), `failed_abstained` (none silent, one abstained), `failed_other` (disagreement, or the working set moved). |
+| `fullnode_snowstorm_run_resets_total` | counter | | 1 | Rounds that cleared a running root or item run because they polled a different number of peers (`core.run_resets_polled_change`). |
+| `fullnode_snowstorm_contested_bounds_total` | counter | | 1 | Conflict sets still split at the contested bound (`core.contested_bounds_reached`). |
+| `fullnode_snowstorm_prefix_isolated_rounds_total` | counter | | 1 | Rounds in which more polled peers held a different epoch prefix than the round could lose and still succeed: this node was on another epoch than its peers, behind or ahead (`core.prefix_isolated_rounds`). |
+| `fullnode_snowstorm_repairs_total` | counter | `outcome` (`started`, `completed`, `aborted`, `short_of_reporters`) | 4 | Body repair sessions started, completed (no range left differing), aborted; and failed rounds with same-ID reporters, but fewer than the max(2, ceil(n/8)) a repair needs (`core.repairs_*`). |
+| `fullnode_snowstorm_frames_total` | counter | `direction` (`sent`, `received`), `kind` (`poll`, `match`, `reply`, `diff`, `abstain`, `other`) | 12 | Core frames (`diag.sent`, `diag.received`): sent covers this node's polls and its answers to others' polls. |
+| `fullnode_snowstorm_bytes_total` | counter | `direction` (2), `kind` (6) | 12 | Payload bytes of those frames. |
+
 ### Chain
 
 | Name | Type | Labels | Max series | Meaning |
