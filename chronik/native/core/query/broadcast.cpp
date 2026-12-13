@@ -18,7 +18,7 @@ namespace chronik::native::query {
 
 namespace {
 
-/** Host-decoded tx with all input coins set (Rust: Some(Coin) per input). */
+/** Host-decoded tx with a coin set on every input but a mint input. */
 struct LookedUpTx {
     Tx tx;
     std::vector<OutPoint> to_uncache;
@@ -28,7 +28,7 @@ struct LookedUpTx {
 std::vector<OutPoint> LookupCoins(const Host &host, Tx &tx) {
     SpentCoinLookup lookup = host.LookupSpentCoins(tx);
     for (TxInput &input : tx.inputs) {
-        if (!input.coin) {
+        if (!input.coin && !input.is_mint) {
             input.coin = Coin{};
         }
     }
