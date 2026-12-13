@@ -8,8 +8,9 @@ With -snowstorm=1, Avalanche's pre-consensus defaults off, and asking for it is 
 startup error, since the two could finalize different sides of one double spend.
 Avalanche itself stays on, for block voting and staking.
 
-Two nodes are too few to turn Snowstorm on, so transactions move by ordinary
-relay here. feature_snowstorm_conflict runs some of its mesh with Avalanche on,
+Node 0 connects out to node 1, so node 0 polls its one peer and node 1, with no
+outbound peer, is off for its tip and abstains: nothing freezes, and
+transactions reach node 1 by ordinary relay. feature_snowstorm_conflict runs some of its mesh with Avalanche on,
 and requires a double spend to freeze there. feature_snowstorm_avalanche_txs
 covers what a Snowstorm node refuses of Avalanche: the startup options in full,
 finalizetransaction, and mempool batches.
@@ -58,11 +59,15 @@ class SnowstormAvalancheTest(BitcoinTestFramework):
 
         wallet = MiniWallet(self.nodes[0])
         self.generate(wallet, 110)
+        # A tip once node 1 is out of initial download and can be polled.
+        self.wait_until(lambda: self.nodes[0].getsnowstorminfo()["host"]["pollable_peers"] == 1)
+        self.generate(self.nodes[0], 1)
         txid = wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
 
-        self.log.info("With Snowstorm off, it relays and mines it with Avalanche on")
-        for node in self.nodes:
-            assert_equal(node.getsnowstorminfo()["snowstorm_on"], False)
+        self.log.info("With Avalanche on beside Snowstorm, it relays and mines it")
+        # Node 0 polls its one outbound peer; node 1 has none, so it is off.
+        assert_equal(self.nodes[0].getsnowstorminfo()["snowstorm_on"], True)
+        assert_equal(self.nodes[1].getsnowstorminfo()["snowstorm_on"], False)
         self.wait_until(lambda: txid in self.nodes[1].getrawmempool())
         block = self.generate(self.nodes[1], 1)[0]
         assert txid in self.nodes[1].getblock(block)["tx"]

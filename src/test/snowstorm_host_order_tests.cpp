@@ -278,8 +278,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             }
             return false;
         }));
-        // Nine outbound peers. Snowstorm stays off for want of 37, which
-        // this scripted core doesn't care about.
+        // Nine outbound peers, announced after the first tip went out, so
+        // Snowstorm is off for that tip; this scripted core doesn't care.
         for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
             host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
         }
@@ -451,8 +451,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         Settle();
     }
 
-    //! Brings the node to the 37 outbound peers that turn Snowstorm on, and
-    //! moves to the tip that does.
+    //! Brings the node to the 37 outbound peers of a full sample, and moves to
+    //! a tip that is on.
     void TurnSnowstormOn() {
         for (NodeId peer{200}; peer < 228; ++peer) {
             host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
@@ -3890,19 +3890,23 @@ BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {
     BOOST_CHECK_EQUAL(FetchCounter("serve_dropped"), 0);
 }
 
-// Snowstorm is on for a tip exactly when at least 37 pollable peers were
-// announced when its TipChanged went out, and it stays so for the whole tip.
-// Off, the host relays ordinarily.
+// Snowstorm is on for a tip exactly when ss::may_freeze held when its TipChanged
+// went out: a pollable peer, and below the sample size (37 here) an estimate the
+// peers and the node cover. It stays so for the whole tip, and the TipChanged
+// carries the estimate the host sampled. A round polls every pollable peer
+// below 37 and samples 37 from there. Off, the host relays ordinarily.
 BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     StartHost();
     const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
     const auto exclusive{[&] { return Info()["host"]["exclusive_relay"].get_bool(); }};
-    // Nine peers: off, and ordinary relay.
+    const auto polled{[&] { return Info()["host"]["polled_per_round"].getInt<int>(); }};
+    // The first tip went out before the nine peers: off, and ordinary relay.
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
     NextTip();
-    BOOST_CHECK(!on());
-    // Reaching 37 within a tip changes nothing until the next one.
+    BOOST_CHECK(on());
+    BOOST_CHECK(exclusive());
+    BOOST_CHECK_EQUAL(polled(), 9);
     for (NodeId peer{100}; peer < 128; ++peer) {
         host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
     }
@@ -3910,13 +3914,16 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     host->OnPeerReady(99, std::chrono::milliseconds{1}, /*outbound=*/false);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 37);
-    BOOST_CHECK(!on());
-    NextTip();
-    BOOST_CHECK(on());
-    BOOST_CHECK(exclusive());
-    // Losing one within the tip keeps it on, and the next tip turns it off.
-    host->OnPeerGone(100);
+    BOOST_CHECK_EQUAL(polled(), 37);
+    host->OnPeerReady(128, std::chrono::milliseconds{1}, /*outbound=*/true);
     Settle();
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 38);
+    BOOST_CHECK_EQUAL(polled(), 37);
+    // Losing every one within the tip keeps it on, and the next tip turns it off.
+    for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) host->OnPeerGone(peer);
+    for (NodeId peer{100}; peer <= 128; ++peer) host->OnPeerGone(peer);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 0);
     BOOST_CHECK(on());
     NextTip();
     BOOST_CHECK(!on());

@@ -43,11 +43,14 @@ namespace node {
  * messages. */
 static constexpr bool DEFAULT_SNOWSTORM{true};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
-//! -snowstormsamplesize: the outbound Snowstorm peers a node polls each round,
-//! and the count below which Snowstorm is off for a tip. It is this node's own:
-//! no message carries it, so nodes may differ. Odd values only, so that no
-//! round can be a tie. The largest is the last odd size the built-in run table
-//! covers. The default is the network's, CChainParams::SnowstormSampleSize.
+//! -snowstormsamplesize: K, the outbound Snowstorm peers a node polls each
+//! round once it has that many; with fewer it polls every one it has
+//! (snowstorm::v2::polled_peers) when the network-size estimate says they
+//! and the node are about the whole network (snowstorm::v2::may_freeze), and
+//! opens no round otherwise. It is this node's own: no message carries
+//! it, so nodes may differ. Odd values only, so that no round of K can be a
+//! tie. The largest is the last odd size the built-in run table covers. The
+//! default is the network's, CChainParams::SnowstormSampleSize.
 static constexpr int64_t MIN_SNOWSTORM_SAMPLE_SIZE{7};
 static constexpr int64_t MAX_SNOWSTORM_SAMPLE_SIZE{63};
 //! A value of -snowstormsamplesize as a sample size, or why it is refused.
