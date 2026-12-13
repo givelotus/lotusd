@@ -5,6 +5,7 @@
 
 #include <rpc/blockchain.h>
 
+#include <arith_uint256.h>
 #include <avalanche/processor.h>
 #include <blockfilter.h>
 #include <chain.h>
@@ -171,6 +172,8 @@ UniValue blockheaderToJSON(const CBlockIndex &tip, const CBlockIndex &blockindex
     result.pushKV("nonce", blockindex.nNonce);
     result.pushKV("bits", strprintf("%08x", blockindex.nBits));
     result.pushKV("difficulty", GetDifficulty(blockindex));
+    // Chain work is a number: arith_uint256 writes it most significant
+    // digit first. It is not a hash and is never written as one.
     result.pushKV("chainwork", blockindex.nChainWork.GetHex());
     result.pushKV("nTx", tx_count ? *tx_count : blockindex.nTx);
 
@@ -1532,7 +1535,8 @@ RPCHelpMan getblockchaininfo() {
                        snap.next_block_size_limit.window_blocks);
             obj.pushKV("verificationprogress", snap.verification_progress);
             obj.pushKV("initialblockdownload", snap.initial_block_download);
-            obj.pushKV("chainwork", snap.chainwork.GetHex());
+            // A number, written most significant digit first.
+            obj.pushKV("chainwork", UintToArith256(snap.chainwork).GetHex());
             obj.pushKV("size_on_disk", snap.size_on_disk);
             obj.pushKV("pruned", snap.pruned);
 
