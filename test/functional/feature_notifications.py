@@ -133,9 +133,7 @@ class NotificationsTest(BitcoinTestFramework):
                 self.nodes[0].sethdseed(
                     seed=self.nodes[1].dumpprivkey(
                         keyhash_to_p2pkh(
-                            bytes.fromhex(self.nodes[1].getwalletinfo()["hdseedid"])[
-                                ::-1
-                            ]
+                            bytes.fromhex(self.nodes[1].getwalletinfo()["hdseedid"])
                         )
                     )
                 )
