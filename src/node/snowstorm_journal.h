@@ -57,6 +57,11 @@ public:
         uint64_t seq{0};
         BlockHash hash;
         int height{0};
+        //! The tip `hash` was connected on, alone; null after a disconnect or
+        //! when marks coalesced
+        BlockHash connected_on;
+        //! `hash`'s transactions, its coinbase included
+        uint64_t block_txs{0};
     };
     struct Drained {
         std::vector<Record> records;
@@ -78,8 +83,9 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void OnCleared() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void BeginTipSection() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void EndTipSection(bool changed, const BlockHash &tip, int height)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void EndTipSection(bool changed, const BlockHash &tip, int height,
+                       const BlockHash &connected_on = BlockHash{},
+                       uint64_t block_txs = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
      * Record a body entering the holding set, under the same lock as the
