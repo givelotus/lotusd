@@ -127,13 +127,22 @@ struct TxInput {
     /** scriptSig, or host-defined (V2: coinbase data / witness[0].script). */
     Bytes script{};
     uint32_t sequence{};
-    /** Spent coin; Coin{} for coinbase (as Rust), nullopt if unresolved (decoded txs). */
+    /**
+     * Spent coin; Coin{} for coinbase (as Rust), nullopt if unresolved
+     * (decoded txs) and for a mint input, which spends no coin.
+     */
     std::optional<Coin> coin{};
     /**
      * The input took the coin under the expiry rule, without its script
      * (hosts whose coins expire).
      */
     bool expired_spend{};
+    /**
+     * A mint input (Lotus flags 3): it names a token (prev_out = token id,
+     * 0) and spends no coin. Served in its place among the tx's inputs;
+     * every index skips it where it reads a spent coin or outpoint.
+     */
+    bool is_mint{};
     bool operator==(const TxInput &) const = default;
 };
 

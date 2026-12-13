@@ -157,6 +157,10 @@ SpentTokensResult MempoolTokens::FetchTxSpentTokensBatch(
     std::vector<std::optional<TxNum>> input_tx_nums(tx.inputs.size());
     for (size_t input_idx = 0; input_idx < tx.inputs.size(); ++input_idx) {
         const TxInput &input = tx.inputs[input_idx];
+        if (input.is_mint) {
+            // Spends no coin, so no token.
+            continue;
+        }
         const TxId &input_txid = input.prev_out.txid;
         const size_t out_idx = input.prev_out.out_idx;
 
