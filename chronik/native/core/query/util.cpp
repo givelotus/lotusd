@@ -459,6 +459,7 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
         }
         p->set_sequence_no(input.sequence);
         p->set_expired_spend(input.expired_spend);
+        p->set_is_mint(input.is_mint);
         if (params.token) {
             if (auto token = params.token->InputTokenProto(input_idx)) {
                 *p->mutable_token() = std::move(*token);

@@ -84,6 +84,19 @@ BOOST_AUTO_TEST_CASE(test_prepare_indexed_txs) {
             "), out_idx: 0 }");
 }
 
+// A mint input names a token, not a tx: it keeps its place among the
+// inputs with no tx num, and is never looked up.
+BOOST_AUTO_TEST_CASE(test_prepare_indexed_txs_mint_input) {
+    TestDb db("indexed_txs_mint");
+    // tx 3: input 0 mints token 99 (no tx has that id), input 1 spends tx 1
+    std::vector<Tx> txs = {MakeTx(1, {}), MakeTx(2, {}), MakeTx(3, {99, 1})};
+    txs[2].inputs[0].is_mint = true;
+    auto txn = db->BeginRead();
+    const std::vector<IndexTx> index_txs = PrepareIndexedTxs(*db, *txn, 0, txs);
+    BOOST_CHECK(index_txs[2].input_nums ==
+                (std::vector<std::optional<TxNum>>{std::nullopt, 0}));
+}
+
 BOOST_AUTO_TEST_CASE(test_prepare_indexed_txs_cached) {
     TestDb db("indexed_txs_cached");
     TxNumCache cache(TxNumCacheSettings{2, 10});
@@ -96,7 +109,8 @@ BOOST_AUTO_TEST_CASE(test_prepare_indexed_txs_cached) {
     const std::vector<Tx> block1 = {MakeTx(3, {}), MakeTx(4, {2, 1})};
     const auto index1 = PrepareIndexedTxsCached(
         *db, *txn, 2, test::TxPtrs(block1), cache, PrepareUpdateMode::Read);
-    BOOST_CHECK(index1[1].input_nums == (std::vector<TxNum>{1, 0}));
+    BOOST_CHECK(index1[1].input_nums ==
+                (std::vector<std::optional<TxNum>>{1, 0}));
     BOOST_CHECK(cache.Get(TxIdNum(4)) == std::nullopt);
     // Delete clears the cache
     PrepareIndexedTxsCached(*db, *txn, 0, test::TxPtrs(block0), cache,
