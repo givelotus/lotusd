@@ -111,8 +111,14 @@ class SnowstormReconciliationTest(SnowstormMesh, BitcoinTestFramework):
             assert wire["received"]["poll"]["frames"] > 0
             assert wire["sent"]["poll"]["frames"] > 0
         assert sum(self.info(n)["fetches"]["served"] for n in self.nodes) > 0
+            # And getpeerinfo counts the frames under their own names.
+            for peer in n.getpeerinfo():
+                assert peer["bytesrecv_per_msg"].get("snowstorm", 0) > 0
+                assert_equal(peer["bytesrecv_per_msg"].get("*other*", 0), 0)
         for n in self.nodes[1:]:
             fetches = self.info(n)["fetches"]
+            assert sum(p["bytesrecv_per_msg"].get("ssbody", 0)
+                       for p in n.getpeerinfo()) > 0
             assert fetches["registered"] > 0
             assert fetches["admitted"] + fetches["refused"] + fetches["not_found"] > 0
 
