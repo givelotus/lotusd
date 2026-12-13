@@ -26,9 +26,10 @@
  *   v2_branch_history, v2_branch_history_num_txs, v2_branch_utxo,
  *   v2_asset_history, v2_asset_history_num_txs, v2_asset_utxo.
  *
- * Rust also keeps mempool indexes of both groups, read only by the Electrum
- * server; the native implementation has no Electrum server and does not
- * keep them.
+ * The core mempool keeps both groups' unconfirmed history and UTXOs, like
+ * every extension group's, and the core /script/:type/:payload routes serve
+ * them under the script types registered below ("branch", "asset"), with
+ * the confirmed part from these tables.
  */
 namespace chronik::native::lotus_v2 {
 
@@ -118,9 +119,9 @@ private:
 
 /**
  * Extension indexing the V2 groups in the legacy env (inside the core's
- * write txn), with the subscriptions of ws.rs: WsSub script types
- * "branch" and "taproot" (32-byte branch root) and "asset" (32-byte
- * asset ID).
+ * write txn), with the script types of ws.rs: "branch" and "taproot"
+ * (32-byte branch root) and "asset" (32-byte asset ID), for WsSub script
+ * subscriptions and the /script/:type/:payload routes.
  */
 class LegacyGroupsExtension final : public Extension {
 public:
