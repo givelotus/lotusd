@@ -4,10 +4,11 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Shared pieces of the Snowstorm functional tests.
 
-A node takes part in Snowstorm on a tip only if it had at least SAMPLE_SIZE
-outbound Snowstorm peers when the tip arrived. A test that needs voting therefore
-runs MESH_SIZE nodes, each with an outbound link to every other, and turns
-Snowstorm on with a block once the links are up. SnowstormMesh does that for a
+A node takes part in Snowstorm on a tip if it had an outbound Snowstorm peer
+when the tip arrived. A round polls SAMPLE_SIZE of its outbound peers, or every
+one when it has fewer. A test of the default sample therefore runs MESH_SIZE
+nodes, each with an outbound link to every other, and turns Snowstorm on with a
+block once the links are up. SnowstormMesh does that for a
 BitcoinTestFramework. SnowstormPeer is a test peer that offers the feature, for a
 test that needs a node's peer count without the nodes behind it.
 """
@@ -22,8 +23,8 @@ from test_framework.messages import msg_sendinvshort
 from test_framework.p2p import NetworkThread, P2PInterface
 from test_framework.util import assert_equal
 
-#: The core polls this many peers a round unless -snowstormsamplesize says
-#: otherwise, and needs that many outbound ones.
+#: Regtest's sample size: the core polls this many peers a round unless
+#: -snowstormsamplesize says otherwise, and every one when it has fewer.
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
