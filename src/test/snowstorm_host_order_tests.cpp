@@ -251,12 +251,20 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         }
     }
 
+    //! The estimate the host reads; 0 for none
+    std::atomic<double> network_size{0};
+
     void StartHost() {
         host = node::MakeSnowstormHostWithCore(
             args,
             node::SnowstormDependencies{*m_node.connman, *m_node.peerman,
                                         *m_node.mempool, *m_node.chainman,
-                                        *policy},
+                                        *policy,
+                                        [this]() -> std::optional<double> {
+                                            const double size{network_size.load()};
+                                            if (size > 0) return size;
+                                            return std::nullopt;
+                                        }},
             [this](ss::Config) -> std::unique_ptr<node::SnowstormCore> {
                 return std::make_unique<FakeCore>(state);
             },
@@ -3890,19 +3898,42 @@ BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {
     BOOST_CHECK_EQUAL(FetchCounter("serve_dropped"), 0);
 }
 
-// Snowstorm is on for a tip exactly when a pollable peer was announced when its
-// TipChanged went out, and it stays so for the whole tip. A round polls every
-// pollable peer below the sample size (37 here) and samples 37 from there.
-// Off, the host relays ordinarily.
+// Snowstorm is on for a tip exactly when ss::may_freeze held when its TipChanged
+// went out: a pollable peer, and below the sample size (37 here) an estimate the
+// peers and the node cover. It stays so for the whole tip, and the TipChanged
+// carries the estimate the host sampled. A round polls every pollable peer
+// below 37 and samples 37 from there. Off, the host relays ordinarily.
 BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     StartHost();
     const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
     const auto exclusive{[&] { return Info()["host"]["exclusive_relay"].get_bool(); }};
     const auto polled{[&] { return Info()["host"]["polled_per_round"].getInt<int>(); }};
+    const auto tip_estimate{[&]() -> uint32_t {
+        std::lock_guard lock{state->mutex};
+        for (auto it{state->events.rbegin()}; it != state->events.rend(); ++it) {
+            if (const auto *t{std::get_if<ss::TipChanged>(&*it)}) return t->network_size;
+        }
+        return 0;
+    }};
     // The first tip went out before the nine peers: off, and ordinary relay.
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
+    // Nine peers and no estimate: off.
     NextTip();
+    BOOST_CHECK(!on());
+    BOOST_CHECK(!exclusive());
+    BOOST_CHECK_EQUAL(tip_estimate(), 0U);
+    // An estimate ten nodes don't cover: off.
+    network_size = 15.2;
+    NextTip();
+    BOOST_CHECK(!on());
+    BOOST_CHECK_EQUAL(tip_estimate(), 16U);
+    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].getInt<int>(), 16);
+    // One they cover: on. Losing the estimate within the tip changes nothing.
+    network_size = 14.9;
+    NextTip();
+    network_size = 0;
+    BOOST_CHECK_EQUAL(tip_estimate(), 15U);
     BOOST_CHECK(on());
     BOOST_CHECK(exclusive());
     BOOST_CHECK_EQUAL(polled(), 9);
