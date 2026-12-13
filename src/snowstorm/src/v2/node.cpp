@@ -296,6 +296,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.last_journal_seq = last_seq_;
     s.root_run_length = root_run_length_;
     s.root_run_score = root_run_score_;
+    s.adoption_run_length = adoption_run_.length;
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);

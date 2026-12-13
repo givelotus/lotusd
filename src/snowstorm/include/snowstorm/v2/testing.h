@@ -21,17 +21,8 @@ void set_initial_claims(InitialClaims capacity) noexcept;
 InitialClaims initial_claims() noexcept;
 /** How many times a peel in this process has rerun with a larger reservation. Never reset. */
 std::uint64_t claim_regrowths() noexcept;
-/** §8.4 [v5.44]: the FINAL-in yield's evidence, for comparing the contract's rule with variants on
- * the same seeds. Unlike the controls above, the variants change what a node decides; only the
- * default is the contract's. */
-enum class FinalInYield : std::uint8_t {
-    /** The default: a qualifying run of rounds with `a` replies on one other root. */
-    quorum,
-    /** The same with the conflict plurality floor in place of `a`. */
-    plurality_floor,
-    /** No yield: FINAL-in is immutable within the tip, as before v5.44. */
-    off,
-};
-void set_final_in_yield(FinalInYield mode) noexcept;
-FinalInYield final_in_yield() noexcept;
+/** §8.3 [v5.44]: whether a node may freeze by adoption, for comparing with and without it on the
+ * same seeds. Unlike the controls above, turning it off changes what a node decides; on is the
+ * contract's. */
+void set_batch_adoption(bool enabled) noexcept;
 } // namespace snowstorm::v2::testing

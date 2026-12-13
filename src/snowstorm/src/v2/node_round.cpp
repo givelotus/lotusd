@@ -96,6 +96,7 @@ void SnowstormNode::Impl::open_round() {
     round.retained.clear();
     round.capture.clear();
     round.advertised.clear();
+    round.asserted_unadvertised.clear();
     round.candidates.clear();
     // Reserved exactly, so that capacity stays within §12 and never doubles past the limit.
     const auto captured = static_cast<std::size_t>(std::count_if(items_.begin(), items_.end(), [](const auto &entry) {
@@ -301,7 +302,6 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     // Nothing since the last walk moved W, so the full walk leaves everything as it is.
     check_fixed_point();
     std::vector<TxKey> seeds;
-    yield_final_in(seeds);
     score_items(seeds);
     // §8.5 [v5.41]: the simulator's round-end replacement, after the tally and before W (sim 8750-8765).
     // The members that can take a role are the seeds, their direct rivals, as an incumbent's votes can be
@@ -371,8 +371,11 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     if (round_.prefix_mismatches > round_.k - round_.threshold) ++counters_.prefix_isolated_rounds;
     // §7.5: waiting records retry at each round end.
     retry_waiting_records();
-    // 6. Freeze. Steps 7 and 8 are the timer computed when this call finishes.
+    // 6. Freeze, of W or else by adoption. Steps 7 and 8 are the timer computed when this call finishes.
+    tally_adoption();
+    const auto epoch_before = epoch_;
     evaluate_freeze();
+    if (epoch_ == epoch_before) adopt_batch();
     std::vector<detail::CaptureRecord>{}.swap(round_.capture);
     std::vector<ShortId>{}.swap(round_.advertised);
     std::vector<ShortId>{}.swap(round_.candidates);

@@ -26,15 +26,7 @@ void SnowstormNode::Impl::note_late_record(const Slot &slot) {
 }
 void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVote vote) {
     if (vote == rules::ItemVote::abstain) return;
-    if (vote == rules::ItemVote::yes) ++record.yes;
-    else {
-        ++record.no;
-        // §8.4 [v5.44]: who voted NO on a FINAL-in item, for its yield at the round end.
-        if (const auto found = items_.find(record.id);
-            found != items_.end() && found->second.lifetime == record.lifetime && found->second.finality == Finality::final_in) {
-            record.no_slots.push_back(static_cast<std::uint32_t>(&slot - round_.slots.data()));
-        }
-    }
+    if (vote == rules::ItemVote::yes) ++record.yes; else ++record.no;
     slot.observed = true;
 }
 PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit) {
