@@ -102,10 +102,11 @@ struct TxOutput {
      */
     Bytes state_root{};
     /**
-     * Lotus V2: the output carries a token (HAS_TOKEN), so `sats` is a
-     * token quantity, not native atoms. Host-provided; false elsewhere.
+     * Lotus: the id of the token the output carries (HAS_TOKEN), so `sats`
+     * is a quantity of that token, not native atoms. Host-provided; nullopt
+     * elsewhere.
      */
-    bool has_token{};
+    std::optional<Hash32> token_id{};
     bool operator==(const TxOutput &) const = default;
 };
 
@@ -114,7 +115,7 @@ struct TxOutput {
  * Every native total of a block or transaction adds this and nothing else.
  */
 inline int64_t NativeSats(const TxOutput &output) {
-    return output.has_token ? 0 : output.sats;
+    return output.token_id ? 0 : output.sats;
 }
 
 struct Coin {
