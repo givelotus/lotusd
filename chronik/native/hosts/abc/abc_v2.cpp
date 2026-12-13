@@ -22,6 +22,7 @@
 #include <node/snapshot.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <streams.h>
 #include <sync.h>
 #include <tinyformat.h>
 #include <validation.h>
@@ -49,67 +50,10 @@ ffi::WireRange Range(const lotus::v2::ChronikWireRange &r) {
     return ffi::WireRange{.offset = r.offset, .length = r.length};
 }
 
-/** The Rust bridge's normalization of the coinbase tx. */
-void NormalizeCoinbase(lotus::v2::Transaction &v2tx) {
-    v2tx.lock = 0;
-    if (v2tx.inputs.size() != 1) {
-        v2tx.inputs.resize(1);
-    }
-    auto &cb_in = v2tx.inputs[0];
-    cb_in.prev_txid.fill(0);
-    cb_in.prev_index = std::numeric_limits<uint32_t>::max();
-    cb_in.sequence = std::numeric_limits<uint32_t>::max();
-    cb_in.flags = 2;
-    cb_in.path_index = 0;
-    cb_in.witnesses.clear();
-    if (cb_in.coinbase_data.size() > 8192) {
-        cb_in.coinbase_data.resize(8192);
-    }
-    if (cb_in.has_coinbase_data && cb_in.coinbase_data.empty()) {
-        cb_in.has_coinbase_data = false;
-    } else if (!cb_in.has_coinbase_data) {
-        cb_in.coinbase_data.clear();
-    }
-    for (auto &out : v2tx.outputs) {
-        out.flags &= static_cast<uint8_t>(~1U);
-        out.token_id.fill(0);
-    }
-}
-
-/** The Rust bridge's normalization of the inputs of a non-coinbase tx. */
-void NormalizeInputs(lotus::v2::Transaction &v2tx) {
-    for (auto &in : v2tx.inputs) {
-        in.has_coinbase_data = false;
-        in.coinbase_data.clear();
-        if (in.flags == 4) {
-            // An expired spend is its outpoint and nothing else.
-            continue;
-        }
-        if (in.flags != 1 && in.flags != 3) {
-            in.flags = 1;
-        }
-        if (in.flags == 1) {
-            if (in.path_index >= lotus::v2::MAX_OUTPUT_PATHS) {
-                in.path_index = 0;
-            }
-            if (in.sequence != std::numeric_limits<uint32_t>::max() &&
-                (in.sequence & ~0x40ffffU) != 0) {
-                in.sequence = std::numeric_limits<uint32_t>::max();
-            }
-            if (in.witnesses.empty()) {
-                lotus::v2::BranchWitness w;
-                w.script = {0x4e};
-                in.witnesses.push_back(std::move(w));
-            } else if (in.witnesses.size() > lotus::v2::MAX_OUTPUT_BRANCHES) {
-                in.witnesses.resize(lotus::v2::MAX_OUTPUT_BRANCHES);
-            }
-        }
-        for (auto &w : in.witnesses) {
-            if (w.script.size() > lotus::v2::DefaultTxProfile.max_script_bytes) {
-                w.script.resize(lotus::v2::DefaultTxProfile.max_script_bytes);
-            }
-        }
-    }
+/** Where a block's bytes are in the node's block files. */
+FlatFilePos BlockPos(const CBlockIndex &bindex) {
+    LOCK(::cs_main);
+    return FlatFilePos(bindex.nFile, bindex.nDataPos);
 }
 
 } // namespace
@@ -126,44 +70,70 @@ ffi::Binding GetV2Binding() {
 
 ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
                                 uint32_t n, uint32_t file_num,
-                                uint64_t data_pos) {
+                                uint64_t data_pos,
+                                std::span<const uint8_t> wire) {
+    const auto fail = [&](const std::string &what) {
+        return std::runtime_error("Chronik cannot index transaction " +
+                                  ctx.GetId().GetHex() + ": " + what);
+    };
     std::vector<uint8_t> fact_wire;
     std::vector<lotus::v2::ChronikFullInput> fact_inputs;
     std::vector<std::vector<uint8_t>> output_wires;
     uint64_t lock = ctx.nLockTime;
     if (ctx.nVersion < 7) {
         auto facts = lotus::v2::MakeChronikLegacyFacts(ctx, coinbase);
+        if (!std::equal(facts.wire.begin(), facts.wire.end(), wire.begin(),
+                        wire.end())) {
+            throw fail("its bytes are not the block's");
+        }
         fact_wire = std::move(facts.wire);
         fact_inputs = std::move(facts.inputs);
         output_wires = std::move(facts.outputs);
     } else {
-        lotus::v2::Transaction v2tx = ctx.ToV2Transaction();
-        if (coinbase) {
-            NormalizeCoinbase(v2tx);
-        } else {
-            NormalizeInputs(v2tx);
-        }
-
-        std::vector<uint8_t> tx_wire;
+        // The transaction as it is in its block: its own bytes, read by the
+        // node's parser. Nothing is converted, defaulted or re-encoded.
+        const std::vector<uint8_t> frame(wire.begin(), wire.end());
+        lotus::v2::Transaction v2tx;
         std::string err;
-        if (!lotus::v2::EncodeTransaction(v2tx, lotus::v2::DefaultTxProfile,
-                                          tx_wire, err)) {
-            throw std::runtime_error("EncodeTransaction failed: " + err);
+        if (!lotus::v2::DecodeTransaction(frame, lotus::v2::DefaultTxProfile,
+                                          v2tx, err)) {
+            throw fail("it does not parse: " + err);
+        }
+        lotus::v2::Hash32 txid{}, txhash{};
+        if (!lotus::v2::ComputeTransactionIdentities(
+                v2tx, lotus::v2::DefaultTxProfile, GetActiveV2ChainId(), txid,
+                txhash, err)) {
+            throw fail("no identity: " + err);
+        }
+        if (txid != HashArray(ctx.GetId()) ||
+            txhash != HashArray(ctx.GetHash())) {
+            throw fail("its bytes have another identity");
         }
         if (!lotus::v2::MakeChronikExplorerFacts(
-                v2tx, lotus::v2::DefaultTxProfile,
-                std::span<const uint8_t>(tx_wire.data(), tx_wire.size()),
-                fact_wire, fact_inputs, err)) {
-            throw std::runtime_error("MakeChronikExplorerFacts failed: " + err);
+                v2tx, lotus::v2::DefaultTxProfile, wire, fact_wire,
+                fact_inputs, err)) {
+            throw fail(err);
         }
-
         lock = v2tx.lock;
+        // The outputs are the frame's tail: slice each one from the bytes.
+        size_t tail = 0;
+        std::vector<size_t> sizes;
         for (const auto &out : v2tx.outputs) {
-            std::vector<uint8_t> wire;
-            if (!lotus::v2::EncodeOutput(out, wire, err)) {
-                throw std::runtime_error("EncodeOutput failed: " + err);
+            size_t size = 0;
+            if (!lotus::v2::ComputeOutputSerializedSize(out, size, err)) {
+                throw fail("output size: " + err);
             }
-            output_wires.push_back(std::move(wire));
+            sizes.push_back(size);
+            tail += size;
+        }
+        if (tail > wire.size()) {
+            throw fail("output bounds");
+        }
+        size_t at = wire.size() - tail;
+        for (const size_t size : sizes) {
+            output_wires.emplace_back(wire.begin() + at,
+                                      wire.begin() + at + size);
+            at += size;
         }
     }
 
@@ -213,7 +183,8 @@ ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
 }
 
 ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
-                                      const CBlockIndex &bindex) {
+                                      const CBlockIndex &bindex,
+                                      std::span<const uint8_t> raw_block) {
     if (bindex.nHeight < 0) {
         throw std::runtime_error("Block height cannot be negative");
     }
@@ -229,20 +200,16 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
                                                     : ::BlockHash()),
                           .height = height - 1};
 
-    std::array<uint8_t, lotus::v2::HEADER_SIZE> header_wire{};
-    lotus::v2::SerializeHeader(block.GetBlockHeader().ToV2Header(),
-                               header_wire);
-    if (height == 0) {
-        std::fill_n(header_wire.begin(), 32, uint8_t{0});
-    } else {
-        std::copy_n(out.parent.block_id.begin(), 32, header_wire.begin());
-    }
-    for (size_t i = 0; i < 8; ++i) {
-        header_wire[62 + i] = static_cast<uint8_t>((height >> (8 * i)) & 0xffU);
+    // The block's own bytes: its header first, then its transactions.
+    if (raw_block.size() < lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE) {
+        throw std::runtime_error("Chronik cannot index block " +
+                                 bindex.GetBlockHash().GetHex() +
+                                 ": its bytes are shorter than a header");
     }
     static_assert(lotus::v2::HEADER_SIZE == std::tuple_size_v<
                                                 decltype(out.header_wire)>);
-    out.header_wire = header_wire;
+    std::copy_n(raw_block.begin(), lotus::v2::HEADER_SIZE,
+                out.header_wire.begin());
 
     uint32_t file_num = 0;
     uint64_t block_data_pos = 0;
@@ -260,8 +227,15 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
         const CTransaction &ctx = *block.vtx[n];
         const size_t tx_size = ::GetSerializeSize(ctx);
         data_pos += GetSizeOfCompactSize(tx_size);
+        const uint64_t at = data_pos - block_data_pos;
+        if (at > raw_block.size() || tx_size > raw_block.size() - at) {
+            throw std::runtime_error("Chronik cannot index transaction " +
+                                     ctx.GetId().GetHex() +
+                                     ": it lies outside its block's bytes");
+        }
         out.transactions.push_back(ConvertV2NativeTx(
-            ctx, height == 0 || n == 0, uint32_t(n), file_num, data_pos));
+            ctx, height == 0 || n == 0, uint32_t(n), file_num, data_pos,
+            raw_block.subspan(at, tx_size)));
         data_pos += tx_size;
     }
     return out;
@@ -319,8 +293,19 @@ public:
             throw std::runtime_error(
                 "transaction identity at block-file position");
         }
+        // The transaction's own bytes, as they are in the block file.
+        std::vector<uint8_t> wire(::GetSerializeSize(tx));
+        {
+            AutoFile file{m_node.chainman->m_blockman.OpenBlockFile(
+                FlatFilePos(int(pos.file_num), pos.data_pos), true)};
+            if (file.IsNull()) {
+                throw std::runtime_error("Reading tx data from disk failed");
+            }
+            file.read(MakeWritableByteSpan(wire));
+        }
         return lotus_v2::NodeTx::From(lotus_v2::ConvertNativeTx(
-            ConvertV2NativeTx(tx, coinbase, 0, pos.file_num, pos.data_pos),
+            ConvertV2NativeTx(tx, coinbase, 0, pos.file_num, pos.data_pos,
+                              wire),
             lotus_v2::Anchor{}));
     }
 
@@ -424,10 +409,12 @@ void AbcV2ServiceExtension::Resync() {
         }
         const CBlockIndex *bindex = active_at(uint64_t(h));
         CBlock block;
-        if (!bindex || !chainman.m_blockman.ReadBlock(block, *bindex)) {
+        std::vector<uint8_t> raw;
+        if (!bindex || !chainman.m_blockman.ReadBlock(block, *bindex) ||
+            !chainman.m_blockman.ReadRawBlock(raw, BlockPos(*bindex))) {
             throw ChronikError(strprintf("Cannot read resync block at height %d", h));
         }
-        ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex);
+        ffi::NativeBlock native = ConvertV2NativeBlock(block, *bindex, raw);
         if (h == 0) {
             v2.InitializeGenesis(native);
         } else {
@@ -452,14 +439,22 @@ void AbcV2ServiceExtension::Connect(const Block &block, WriteTxn *) {
         return;
     }
     CBlock cblock;
-    if (!m_node.chainman->m_blockman.ReadBlock(cblock, *bindex)) {
+    std::vector<uint8_t> raw;
+    if (!m_node.chainman->m_blockman.ReadBlock(cblock, *bindex) ||
+        !m_node.chainman->m_blockman.ReadRawBlock(raw, BlockPos(*bindex))) {
+        m_host.Log(LogLevel::InfoNoRateLimit,
+                   "Chronik branch index did not index block " +
+                       bindex->GetBlockHash().GetHex() +
+                       ": cannot read it\n");
         return;
     }
     ffi::NativeBlock native;
     try {
-        native = ConvertV2NativeBlock(cblock, *bindex);
-    } catch (const std::exception &) {
-        // Rust: `if let Ok(native_block) = bridge_v2_native_block(..)`
+        native = ConvertV2NativeBlock(cblock, *bindex, raw);
+    } catch (const std::exception &e) {
+        m_host.Log(LogLevel::InfoNoRateLimit,
+                   std::string("Chronik branch index did not index a block: ") +
+                       e.what() + "\n");
         return;
     }
     try {
