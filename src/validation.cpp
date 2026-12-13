@@ -9106,9 +9106,14 @@ public:
     ~MempoolTipSection() NO_THREAD_SAFETY_ANALYSIS {
         if (!m_pool) return;
         const CBlockIndex *tip{m_chainstate.m_chain.Tip()};
-        m_pool->Policy().EndTipSection(tip != m_start,
-                                       tip ? tip->GetBlockHash() : BlockHash{},
-                                       tip ? tip->nHeight : -1);
+        // Only one block connected on the start: a disconnect leaves the
+        // start out of the new tip's ancestry, so it can't be its parent.
+        const bool one_block{tip && m_start && tip->pprev == m_start};
+        m_pool->Policy().EndTipSection(
+            tip != m_start, tip ? tip->GetBlockHash() : BlockHash{},
+            tip ? tip->nHeight : -1,
+            one_block ? m_start->GetBlockHash() : BlockHash{},
+            tip ? tip->nTx : 0);
     }
 
 private:
@@ -14018,7 +14023,9 @@ util::Result<CBlockIndex *> ChainstateManager::ActivateSnapshot(
         pool->Policy().BeginTipSection();
         pool->Policy().EndTipSection(/*changed=*/true,
                                      tip ? tip->GetBlockHash() : BlockHash{},
-                                     tip ? tip->nHeight : -1);
+                                     tip ? tip->nHeight : -1,
+                                     /*connected_on=*/BlockHash{},
+                                     tip ? tip->nTx : 0);
     }
     // The manager identity is unchanged, but RPC readers must observe the
     // newly active snapshot before loadtxoutset returns.
