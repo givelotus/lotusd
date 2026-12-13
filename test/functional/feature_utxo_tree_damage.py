@@ -338,6 +338,27 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.heal()
         return outcome
 
+    def met_by_call(self, what, damage, call, extra_args=None):
+        """`damage` alters the store of the stopped node; the node is started
+        alone and `call` is the first to read what was damaged. The call must
+        not be answered as if nothing happened: the node stops, naming the
+        store."""
+        damage()
+        offset = os.path.getsize(self.victim.debug_log_path)
+        self.victim.start(extra_args=extra_args)
+        self.victim.wait_for_rpc_connection()
+        try:
+            answer = call()
+        except JSONRPCException as e:
+            self.log.debug(f"{what}: answered {e.error}")
+        else:
+            raise AssertionError(f"{what}: answered over a damaged store: {answer}")
+        outcome, said = self.stopped(offset)
+        assert not REJECTED.search(said)
+        self.outcomes.setdefault(outcome, []).append(what)
+        self.log.info(f"  {what}: {outcome}")
+        self.heal()
+
     def used_bytes(self):
         """Offsets of the bytes MDBX has written beyond its three meta pages."""
         with open(self.store_file(), "rb") as store:
@@ -401,6 +422,31 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             relay_first=lambda: self.relay_one(self.spendable()[0]),
         )
         assert_equal(outcome, STOPPED)
+
+        # The same damage, first met by a call that used to answer it as "the
+        # fee cannot be priced" and run on.
+        self.log.info("A damaged block state first met by getfeerateinfo")
+        height = self.peer.getblockcount() - 3
+        offsets = [place + 4 for place in self.state_of_block(height)]
+        self.met_by_call(
+            f"state of block {height}, getfeerateinfo",
+            lambda: self.flip(offsets),
+            lambda: self.victim.getfeerateinfo(),
+        )
+        if self.is_wallet_compiled():
+            self.log.info("A damaged block state first met by a wallet's fee")
+            self.start_node(0)
+            self.victim.createwallet("fees")
+            address = self.victim.getnewaddress()
+            self.stop_node(0)
+            height = self.peer.getblockcount() - 3
+            offsets = [place + 4 for place in self.state_of_block(height)]
+            self.met_by_call(
+                f"state of block {height}, a wallet's send",
+                lambda: self.flip(offsets),
+                lambda: self.victim.sendtoaddress(address, 1),
+                extra_args=self.extra_args[0] + ["-wallet=fees"],
+            )
 
         self.log.info("A byte flipped somewhere in what the store has written")
         for _ in range(10):
