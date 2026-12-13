@@ -187,15 +187,19 @@ void Gossip::Send(const std::vector<std::pair<NodeId, Claim>> &out) {
 
 Estimate Gossip::GetEstimate() const {
     std::vector<double> minima;
+    size_t others{0};
     {
         LOCK(m_mutex);
         for (const auto &[hash, slot] : m_window) {
             if (slot.best && m_tip_height - slot.height >= SETTLED_DEPTH) {
                 minima.push_back(IdFraction(slot.best_id));
+                if (slot.best->pubkey != m_pubkey) ++others;
             }
         }
     }
-    return EstimateFromMinima(std::move(minima));
+    Estimate est{EstimateFromMinima(std::move(minima))};
+    est.others = others;
+    return est;
 }
 
 std::vector<Gossip::BlockMinimum> Gossip::GetMinima() const {
