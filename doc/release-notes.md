@@ -164,6 +164,21 @@ Lotus:
   and `GET /status` publishes `coin_lifespan`: the tip height, the target block
   interval and the minimum and maximum lifespan in blocks. The rent that buys
   blocks beyond the minimum is `rent_atoms_per_block_q32` of the same reply.
+- Chronik gives every transaction and coin a `tx_status`: unconfirmed (in
+  the mempool), frozen (in the mempool and a member of a complete frozen
+  Snowstorm layer on the node's current tip) or confirmed (in a block). It is
+  on `Tx`, `ScriptUtxo` and `Utxo` of the core routes and on every output
+  record of the confirmed index, read when the reply is built; a node with
+  Snowstorm off for its tip reports nothing frozen. `is_final` keeps its
+  Avalanche meaning.
+- `/branches/utxos` and `/branches/outputs` report the mempool. The first
+  page (a request without a cursor) lists in `unconfirmed_items`, all of
+  them and in outpoint order, the mempool outputs that match the filter, in
+  the same record shape with no `creation`. Cursors and the snapshot token
+  cover the confirmed `items` alone, which the mempool does not change. A
+  coin a mempool transaction spends, confirmed or not, carries
+  `unconfirmed_spend` with that transaction, its input and its status; a
+  wallet must not spend it again.
 - Chronik reports an expired spend as such. From a coin's expiry height
   anyone may spend it with an input that names the coin and carries no
   witness. The coin's record names the transaction and input that took it and
