@@ -93,6 +93,8 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"sealedblock", StreamClass::BLOCK},
         {"getblockundo", StreamClass::BLOCK},
         {"blockundo", StreamClass::BLOCK},
+        // Network-size claims name a block: after it, on its stream.
+        {"netsize", StreamClass::BLOCK},
         {"getutxoroots", StreamClass::BLOCK},
         {"utxoroots", StreamClass::BLOCK},
         {"getutxoshard", StreamClass::BLOCK},
