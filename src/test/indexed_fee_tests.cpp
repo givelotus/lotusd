@@ -1684,6 +1684,16 @@ BOOST_AUTO_TEST_CASE(a_trimmed_parent_takes_its_child_out_of_the_template) {
     BOOST_CHECK(*block.vtx[1] == *other);
     BOOST_CHECK_EQUAL(Verdict(block), "valid");
 
+    // The block it must not build: the child without its parent.
+    CBlock orphaned = CreateBlock({CMutableTransaction(*child)}, pay_to, Active());
+    std::vector<MonetaryOrdinaryTx> accounting{V2OrdinaryAccounting(*child, full)};
+    accounting.back().cost = Cost(child);
+    LOCK(cs_main);
+    BlockValidationState state;
+    BOOST_CHECK(!::node::TestTemplateValidity(state, Active(), orphaned,
+                                              Active().m_chain.Tip(),
+                                              accounting));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
