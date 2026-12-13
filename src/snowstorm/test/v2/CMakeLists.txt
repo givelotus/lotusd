@@ -98,7 +98,7 @@ endif()
 add_custom_target(snowstorm-v2-compile DEPENDS snowstorm-v2-acceptance-objects snowstorm-v2-oracle-self-tests)
 
 # The acceptance runner, for when the node library exists. It is deliberately outside `check`
-# and outside the frozen v1 registration until the freeze procedure generates a manifest.
+# and outside the v1 registration.
 if(TARGET snowstorm)
     add_executable(test-snowstorm-v2 EXCLUDE_FROM_ALL
         $<TARGET_OBJECTS:snowstorm-v2-acceptance-objects>
