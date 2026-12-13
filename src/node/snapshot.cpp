@@ -1199,6 +1199,10 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     try {
         next->next_dust_limit =
             V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
+    } catch (const V2StateCacheError &failure) {
+        // As for the tree below: the tip is published, and the node stops.
+        next->next_dust_limit = NodeV2MonetaryProfile().dust_limit;
+        StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
     } catch (const std::runtime_error &) {
         // The tip's state is not held, so no block can be built on it yet.
         next->next_dust_limit = NodeV2MonetaryProfile().dust_limit;

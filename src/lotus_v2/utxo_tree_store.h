@@ -16,6 +16,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct MDBX_env;
@@ -55,9 +56,19 @@ namespace lotus::v2 {
 
 // Any storage failure: an MDBX error, or a store whose contents break the
 // layout above. "Not found" is never an exception; it is an empty optional.
-class UtxoTreeStoreError : public std::runtime_error {
+//
+// Deliberately not a std::runtime_error: code that answers a runtime_error as
+// an ordinary failure (a state that is not held, a request that cannot be
+// answered) and runs on must not catch this one. After it the node cannot
+// trust its tree; whoever catches it stops the node (StopOnTreeStoreFailure
+// in validation.h).
+class UtxoTreeStoreError : public std::exception {
 public:
-    using std::runtime_error::runtime_error;
+    explicit UtxoTreeStoreError(std::string what) : m_what(std::move(what)) {}
+    const char *what() const noexcept override { return m_what.c_str(); }
+
+private:
+    std::string m_what;
 };
 
 struct UtxoTreeBlockState {
