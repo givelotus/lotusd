@@ -60,8 +60,11 @@ struct Fixture {
         auto rtxn = db->BeginRead();
         const SpentByReader reader(*db, *rtxn);
         for (const IndexTx &tx : index_txs) {
-            for (const TxNum input_tx_num : tx.input_nums) {
-                reader.ByTxNum(input_tx_num);
+            for (const std::optional<TxNum> &input_tx_num : tx.input_nums) {
+                if (!input_tx_num) {
+                    continue;
+                }
+                reader.ByTxNum(*input_tx_num);
                 merge::CheckForErrors();
             }
         }
@@ -88,6 +91,24 @@ struct Fixture {
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(index_spent_by_tests)
+
+// A spend after a mint input is recorded at its own index in the node's
+// inputs; the mint input records nothing.
+BOOST_AUTO_TEST_CASE(test_spent_by_after_mint_input) {
+    Fixture f;
+    f.ConnectBlock({MakeInputsTx(0, {{0x00, UINT32_MAX, -1}}, {-1, -1})});
+    std::vector<Tx> block1 = {
+        MakeInputsTx(1, {{0x00, UINT32_MAX, -1}}, {-1}),
+        // input 0 mints token 0x77 (no such tx), input 1 spends 0:1
+        MakeInputsTx(2, {{0x77, 0, -1}, {0, 1, -1}}, {-1}),
+    };
+    block1[1].inputs[0].is_mint = true;
+    block1[1].inputs[0].coin.reset();
+    f.ConnectBlock(block1);
+    BOOST_CHECK(f.ByTxNum(0) == Entries({SB(1, 2, 1)}));
+    f.DisconnectBlock(block1);
+    BOOST_CHECK(f.ByTxNum(0) == std::nullopt);
+}
 
 BOOST_AUTO_TEST_CASE(test_spent_by) {
     ErrorMsg([] { merge::CheckForErrors(); });
