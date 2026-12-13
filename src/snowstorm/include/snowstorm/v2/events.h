@@ -102,7 +102,9 @@ struct TipChanged {
     std::vector<AdmittedEntry> surviving;
     /** §8.1 [v5.44]: the host's network-size estimate as the tip arrived, rounded up; 0 for none.
      * One value for the whole tip: `may_freeze` reads it for every round. */
-    std::uint32_t network_size{};
+    std::uint32_t network_size{};    /** §11.3 [2026-12-13]: how many of the old tip's frozen batches, from the first, the connected
+     * block holds exactly; 0 for any other block, a disconnect or a reorg. Later batches stay frozen. */
+    std::uint32_t consumed_epochs{};
 };
 /** §11.2: the host lost journal entries on this tip. Stale only for a wrong context. */
 struct JournalOverflowed {
@@ -156,6 +158,8 @@ struct Frozen {
     std::vector<FrozenEntry> batch;
     /** §5.5: the host may pin this for block lookup and template construction. */
     CommitmentViewRef overlay_view;
+    /** §11.3 [2026-12-13]: a batch the old tip froze, kept frozen on this tip without a vote. */
+    bool carried{};
 };
 /** §1.3: the host picks any penalty; the core disconnects nothing. */
 struct PeerMisbehaved {
