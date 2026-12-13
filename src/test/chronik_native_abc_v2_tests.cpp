@@ -19,6 +19,7 @@
 #include <node/blockstorage.h>
 #include <primitives/v2_outputs.h>
 #include <streams.h>
+#include <util/strencodings.h>
 #include <validation.h>
 
 #include <test/util/setup_common.h>
@@ -335,6 +336,13 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         BOOST_CHECK_EQUAL(pb.fee_rate().floor_atoms_per_kcu(),
                           node_rate.floor_atoms_per_kcu);
         BOOST_CHECK_GT(pb.fee_rate().floor_atoms_per_kcu(), 0U);
+        // The block the quote prices: the tip it was read from.
+        const BlockHash tip_hash =
+            WITH_LOCK(cs_main, return chainman.ActiveTip()->GetBlockHash());
+        BOOST_CHECK(std::equal(host_rate->block_id.begin(),
+                               host_rate->block_id.end(), tip_hash.begin()));
+        BOOST_CHECK(pb.fee_rate().block_id() ==
+                    std::string(tip_hash.begin(), tip_hash.end()));
 
         // The size limit of the next block is the node's own number.
         const lotus::v2::BlockSizeLimitInfo node_limit{
@@ -351,12 +359,17 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
 
         const cn::HttpResponse json = status({{"Accept", "application/json"}});
         const std::string text(json.body.begin(), json.body.end());
+        std::array<uint8_t, 32> tip_hash_rev{};
+        std::reverse_copy(tip_hash.begin(), tip_hash.end(),
+                          tip_hash_rev.begin());
         BOOST_CHECK(
             text.find(strprintf("\"fee_rate\":{\"atoms_per_kcu\":\"%d\","
                                 "\"height\":\"%d\","
-                                "\"floor_atoms_per_kcu\":\"%d\"}",
+                                "\"floor_atoms_per_kcu\":\"%d\","
+                                "\"block_id\":\"%s\"}",
                                 node_rate.atoms_per_kcu, node_rate.height,
-                                node_rate.floor_atoms_per_kcu)) !=
+                                node_rate.floor_atoms_per_kcu,
+                                EncodeBase64(tip_hash_rev))) !=
             std::string::npos);
 
         mineBlocks(1);
