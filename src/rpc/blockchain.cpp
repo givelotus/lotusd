@@ -2140,6 +2140,13 @@ static RPCHelpMan getblockmonetarystate() {
                  "bytes on such a network)"},
                 {RPCResult::Type::STR_HEX, "history_root",
                  "The header history root the block commits with the record"},
+                {RPCResult::Type::STR_HEX, "utxo_root", /*optional=*/true,
+                 "The root of the coin tree the block commits in its state "
+                 "root, when this node still holds the block's record. The "
+                 "tree holds the coins of the parent's coinbase and not "
+                 "those of the block's own, which enter with the next "
+                 "block, so it is the same whatever the block's coinbase "
+                 "pays"},
                 {RPCResult::Type::STR, "bootstrap_reserve",
                  "Remaining bootstrap reserve in atoms"},
                 {RPCResult::Type::STR, "tail_subsidy",
@@ -2193,6 +2200,10 @@ static RPCHelpMan getblockmonetarystate() {
             result.pushKV("core", HexStr(Span<const uint8_t>(record.data(),
                                                              record.size())));
             result.pushKV("history_root", HexStr(monetary.history_root));
+            lotus::v2::Hash utxo_root;
+            if (GetRecordedBlockUtxoRoot(hash, utxo_root)) {
+                result.pushKV("utxo_root", HexStr(utxo_root));
+            }
             result.pushKV(
                 "bootstrap_reserve",
                 lotus::v2::MonetaryInteger(
@@ -3499,6 +3510,10 @@ static RPCHelpMan setfastsyncpivot() {
                  {"utxoshard_hex", RPCArg::Type::STR_HEX,
                   RPCArg::Optional::OMITTED, "Hex-encoded UTXOSHARD message"},
              }},
+            {"block_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+             "The serialized pivot block, needed with shards when this node "
+             "has not stored it: the pivot's own coinbase coins are not in "
+             "its coin tree and come from the block"},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
@@ -3587,9 +3602,21 @@ static RPCHelpMan setfastsyncpivot() {
                             strprintf("Fast-sync shard verification failed: %s",
                                       err));
                     }
+                    std::optional<CBlock> pivot_block;
+                    if (!request.params[3].isNull()) {
+                        pivot_block.emplace();
+                        if (!DecodeHexBlk(*pivot_block,
+                                          request.params[3].get_str()) ||
+                            pivot_block->GetHash() != block_hash) {
+                            throw JSONRPCError(
+                                RPC_DESERIALIZATION_ERROR,
+                                "block_hex is not the pivot block");
+                        }
+                    }
                     if (!active_chainstate.ActivateVerifiedFastSyncPivot(
                             pindex_pivot, assembled_utxo.Coins(),
-                            assembled_monetary, err)) {
+                            assembled_monetary, err,
+                            pivot_block ? &*pivot_block : nullptr)) {
                         throw JSONRPCError(RPC_VERIFY_ERROR, err);
                     }
                     coins_imported = assembled_utxo.Coins().size();

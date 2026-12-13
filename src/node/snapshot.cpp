@@ -1218,8 +1218,19 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         next->has_utxo_snapshot = true;
     } else {
         next->tip_mon_state = lotus::v2::GetInitialV2MonetaryState();
-        next->has_utxo_snapshot = GetV2BlockStateSnapshot(
-            tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
+        // Every coin that exists after the tip: its tree and the coins of
+        // its coinbase, which enter the tree with the next block.
+        try {
+            next->has_utxo_snapshot = GetV2ChildBaseState(
+                tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
+        } catch (const V2StateCacheError &failure) {
+            // Putting the tip's coinbase coins into its tree reads the
+            // tree store. The tip is published without a tree, so that no
+            // reader is left with the last tip's, and the node stops.
+            next->tip_utxo_root.reset();
+            next->has_utxo_snapshot = false;
+            StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
+        }
     }
 
     if (mempool) {

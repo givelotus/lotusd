@@ -152,8 +152,12 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
     lotus::v2::HeaderHistoryFrontier tip_frontier{};
     BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
         tip->nHeight, tip_frontier));
-    ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary,
-                                       tip_frontier, tip->nBits);
+    // The tip's own coinbase coins stay beside its tree, as they were.
+    std::vector<lotus::v2::Coin> tip_pending;
+    BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), tip_pending));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        tip->GetBlockHash(), state_coins, monetary, tip_frontier, tip_pending,
+        tip->nBits));
     if (auto *pool = chainman.ActiveChainstate().GetMempool()) {
         LOCK(pool->cs);
         pool->ConnectBlockReset(tip->GetBlockHash(), tip->nHeight + 1,
@@ -3697,7 +3701,9 @@ BOOST_AUTO_TEST_CASE(
         const auto st = v2_handler->GetFastSyncSwarmStatus();
         BOOST_CHECK_EQUAL(st.state, FastSyncSwarmState::PIVOT_ACTIVE_PEELING);
         BOOST_CHECK_EQUAL(st.verified_shards, non_empty_d8.size() + 1);
-        BOOST_CHECK_EQUAL(st.coins_imported, 6U);
+        // The pivot's tree: the coinbase coins of blocks 1 to 5. Block 6's
+        // own enters with block 7 and came from the pivot block.
+        BOOST_CHECK_EQUAL(st.coins_imported, 5U);
 
         LOCK(cs_main);
         Chainstate &cs = m_node.chainman->ActiveChainstate();

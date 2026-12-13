@@ -514,20 +514,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xf2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f")},
+                 AssumeutxoHash{uint256S("0x491845b6923047afaa7d6524941983f02773c99acd9889b4d5a5ad56f53e1911")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x1faed04c8bcf307db66810f13af7d9f870e0adc2b7f04586e773055493c5e4e1")},
+                 BlockHash{uint256S("0x5a53a5d92b21e0c450be3d57f1524d86a6ff36115df330b6506511d14ef6f48e")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x650fed6ad70e9ad82193236b41a6dd5ac5c1"
-                                         "a4c66e29795437eba5b002112efe")},
+                 AssumeutxoHash{uint256S("0xec1e1152bdf15a265eb70d0c7abc8dec8d2a"
+                                         "a36121896f1dc0be858003c8d4db")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x106d5e73ab34e582e4c839d7e494c8ff7ceb"
-                                    "99be0331b3a598407a3bfd5133d2")},
+                 BlockHash{uint256S("0x0a9dec5af6969c75233836adfed0bdda62df"
+                                    "30ff24a2f7b77d2d46ff48c5a3cc")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
