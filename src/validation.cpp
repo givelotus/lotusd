@@ -8243,6 +8243,11 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
             m_chainman.m_options.signals->ChainStateFlushed(
                 this->GetRole(), m_chain.GetLocator());
         }
+    } catch (const V2StateCacheError &e) {
+        // Also at shutdown, where nothing above this catches it.
+        return FatalError(m_chainman.GetNotifications(), state,
+                          std::string("System error while flushing: ") +
+                              e.what());
     } catch (const std::runtime_error &e) {
         return FatalError(m_chainman.GetNotifications(), state,
                           std::string("System error while flushing: ") +
