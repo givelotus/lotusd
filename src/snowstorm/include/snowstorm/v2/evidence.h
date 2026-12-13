@@ -45,9 +45,14 @@ inline constexpr std::uint32_t MIN_SAMPLE_SIZE{7};
 constexpr std::uint32_t polled_peers(std::uint32_t d, std::uint32_t k) noexcept { return d < k ? d : k; }
 /** §8.1 [v5.44]: a round that polls fewer peers than this needs every one of them: the root
  * succeeds and an item side wins only when all of them answer and agree, and a run qualifies
- * by its length alone (`unanimous_run_length`). From this many up, the table's row for the
+ * after `UNANIMOUS_RUN_LENGTH` such rounds in a row. From this many up, the table's row for the
  * number polled decides, as it does for K. */
 inline constexpr std::uint32_t UNANIMOUS_BELOW{MIN_SAMPLE_SIZE};
+/** §8.3 [v5.44, the owner's decision of 2026-12-13, superseding a length formula]: below
+ * UNANIMOUS_BELOW polled, the root run and an item run alike qualify after this many unanimous
+ * rounds in a row. The table's lengths are for fresh random samples; polling the same fixed
+ * peers again adds no new evidence, and safety there rests on unanimity. */
+inline constexpr std::uint32_t UNANIMOUS_RUN_LENGTH{3};
 /** §8.1: whether a node may sample K peers. K is odd, so that no round can be a tie. A node also
  * needs its run table to cover K. */
 constexpr bool valid_sample_size(std::uint32_t k) noexcept {
@@ -98,15 +103,10 @@ private:
 /** §8.3: the built-in table, for K in 3..64 at beta=1/5 and epsilon=10^-9. Its digest is
  * recorded only when two independently written generators agree (Stage B). */
 const RunTable &default_run_table() noexcept;
-/** §8.3 [v5.44]: for a round that polled n peers, n below UNANIMOUS_BELOW, the least run length
- * r>=3 with p0^(n*r) <= b, where b is epsilon for the root and epsilon/2 for an item side: the
- * chance that n peers answering at p0 agree in r rounds in a row. Every success in such a run
- * polls all n and has the same score, so this length is the whole test. Exact integers. 0 for n
- * outside 1..UNANIMOUS_BELOW-1, an empty table, or a length past MAX_RUN_LENGTH. */
-std::uint32_t unanimous_run_length(const RunTable &table, std::uint32_t n, RunScope scope) noexcept;
 /** §§8.3, 8.6 [v5.44]: the evidence of a round that polled n peers. From UNANIMOUS_BELOW up, the
  * table's row for n (`threshold`, `score`, `max_run_length`, `run_qualifies`). Below it, the
- * success threshold is n, a success scores 1, and a run qualifies at `unanimous_run_length`. */
+ * success threshold is n, a success scores 1, and a run qualifies at UNANIMOUS_RUN_LENGTH, for
+ * the root and an item side alike; zero polled scores nothing and never qualifies. */
 std::uint32_t round_threshold(const RunTable &table, std::uint32_t n) noexcept;
 std::uint64_t round_score(const RunTable &table, std::uint32_t n, std::uint32_t y) noexcept;
 std::uint32_t round_max_run_length(const RunTable &table, std::uint32_t n, RunScope scope) noexcept;
