@@ -1221,7 +1221,9 @@ static RPCHelpMan getblocktemplate() {
                           }},
                          {RPCResult::Type::ELISION, "", ""},
                      }},
-                    {RPCResult::Type::STR, "target", "The hash target"},
+                    {RPCResult::Type::STR, "target",
+                     "The hash target: a number, in hex with its most "
+                     "significant digit first"},
                     {RPCResult::Type::NUM_TIME, "mintime",
                      "The minimum timestamp appropriate for the next block "
                      "time, expressed in " +
@@ -2396,6 +2398,7 @@ static RPCHelpMan getrawunsolvedblock() {
                 arith_uint256().SetCompact(pblock->nBits);
             UniValue result(UniValue::VOBJ);
             result.pushKV("blockhex", HexStr(ssBlock));
+            // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
             PushRTT(result, chainparams.GetConsensus(), pindexPrevNew->nBits,
                     pindexPrevNew->GetBlockTime(),
