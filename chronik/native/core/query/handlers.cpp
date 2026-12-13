@@ -312,7 +312,67 @@ struct Ctx {
                                         indexer.IsTokenIndexEnabled(),
                                         indexer.IsScripthashIndexEnabled()};
     }
+    query::GroupHistoryQuery ExtHistory(const IndexerSnapshot &snap,
+                                        const GroupDef &group) const {
+        return query::GroupHistoryQuery{snap, group,
+                                        snap.Mempool().ExtHistory(group),
+                                        indexer.IsTokenIndexEnabled(),
+                                        indexer.IsScripthashIndexEnabled()};
+    }
+    query::GroupUtxosQuery ExtUtxos(const IndexerSnapshot &snap,
+                                    const GroupDef &group) const {
+        return query::GroupUtxosQuery{snap, group,
+                                      snap.Mempool().ExtUtxos(group),
+                                      indexer.IsTokenIndexEnabled(),
+                                      indexer.IsScripthashIndexEnabled()};
+    }
 };
+
+/** A /script/:type/:payload member of an extension's indexed group. */
+struct ExtScriptMember {
+    const GroupDef &group;
+    Bytes member;
+};
+
+/**
+ * The extension group serving script type `script_type` with raw binary
+ * payload bytes (e.g. from binary protobuf batch routes).
+ */
+std::optional<ExtScriptMember> FindExtScriptBytes(const Ctx &ctx,
+                                                  std::string_view script_type,
+                                                  ByteView payload) {
+    const WsScriptType *type = ctx.indexer.Subs().FindWsScriptType(
+        std::string(script_type), payload.size());
+    if (!type || !type->indexed_group) {
+        return std::nullopt;
+    }
+    return ExtScriptMember{*type->indexed_group,
+                           Bytes(payload.begin(), payload.end())};
+}
+
+/**
+ * The extension group serving script type `script_type` with this hex URL
+ * payload (e.g. Lotus "branch", "taproot", or "asset"): 32-byte standalone
+ * hashes in URL paths arrive byte-reversed and are reversed back to internal
+ * digest order. nullopt for the core script types.
+ */
+std::optional<ExtScriptMember> FindExtScript(const Ctx &ctx,
+                                             std::string_view script_type,
+                                             std::string_view payload_hex) {
+    std::optional<Bytes> payload = HexDecode(payload_hex);
+    if (!payload) {
+        return std::nullopt;
+    }
+    const WsScriptType *type = ctx.indexer.Subs().FindWsScriptType(
+        std::string(script_type), payload->size());
+    if (!type || !type->indexed_group) {
+        return std::nullopt;
+    }
+    if (payload->size() == 32) {
+        std::reverse(payload->begin(), payload->end());
+    }
+    return ExtScriptMember{*type->indexed_group, std::move(*payload)};
+}
 
 enum class HistoryKind { Confirmed, History, Unconfirmed };
 
@@ -345,6 +405,15 @@ HttpResponse GroupHistoryRoute(const Ctx &ctx, const HttpRequest &req,
  */
 HttpResponse ScriptHistoryRoute(const Ctx &ctx, const HttpRequest &req,
                                 const PathParams &p, HistoryKind kind) {
+    if (std::optional<ExtScriptMember> ext = FindExtScript(ctx, p[0], p[1])) {
+        GroupMemberArg member;
+        member.member = ext->member;
+        return GroupHistoryRoute(
+            ctx, req, kind, [&] { return member; },
+            [&](const IndexerSnapshot &snap) {
+                return ctx.ExtHistory(snap, ext->group);
+            });
+    }
     return GroupHistoryRoute(
         ctx, req, kind, [&] { return GetGroupMember(p[0], p[1]); },
         [&](const IndexerSnapshot &snap) { return ctx.ScriptHistory(snap); });
@@ -642,6 +711,24 @@ void RegisterQueryRoutes(Router &router, const RouteContext &route_ctx) {
                [ctx](const HttpRequest &req, const PathParams &p) {
                    const UtxoPageParams page =
                        GetUtxoPageParams(req.QueryParams());
+                   if (std::optional<ExtScriptMember> ext =
+                           FindExtScript(ctx, p[0], p[1])) {
+                       // The member (e.g. the branch root) stands for the
+                       // script: each coin's own output is on /tx.
+                       IndexerSnapshot snap = ctx.indexer.Snapshot();
+                       query::UtxoPlan<proto::ScriptUtxo> plan =
+                           ctx.ExtUtxos(snap, ext->group)
+                               .ValueUtxos(ext->member, page.page_num,
+                                           page.page_size);
+                       snap.Unlock();
+                       const uint32_t num_pages =
+                           page.NumPages(plan.num_entries);
+                       query::FinishUtxos(ctx.host, plan);
+                       proto::ScriptUtxos utxos =
+                           MakeScriptUtxos(ext->member, std::move(plan));
+                       utxos.set_num_pages(num_pages);
+                       return HttpResponse::Protobuf(utxos);
+                   }
                    IndexerSnapshot snap = ctx.indexer.Snapshot();
                    const query::GroupUtxosQuery script_utxos =
                        ctx.ScriptUtxos(snap);
