@@ -8711,6 +8711,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
 
     if (g_active_script_pipeline != nullptr) {
         m_chain.SetTip(*pindexNew);
+        m_last_connected = pthisBlock;
         g_active_script_pipeline->connected_blocks.push_back(
             ScriptPipelineBatch::ConnectedBlock{
                 pindexNew, pthisBlock,
@@ -8759,6 +8760,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
 
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
+    m_last_connected = pthisBlock;
     SyncHeaderHistoryTreeToChain();
     UpdateTip(pindexNew);
 
@@ -9098,24 +9100,28 @@ public:
         AssertLockHeld(m_pool->cs);
         m_pool->Policy().BeginTipSection();
         m_start = chainstate.m_chain.Tip();
+        m_start_changes = chainstate.m_chain.Changes();
     }
     ~MempoolTipSection() NO_THREAD_SAFETY_ANALYSIS {
         if (!m_pool) return;
         const CBlockIndex *tip{m_chainstate.m_chain.Tip()};
-        // Only one block connected on the start: a disconnect leaves the
-        // start out of the new tip's ancestry, so it can't be its parent.
-        const bool one_block{tip && m_start && tip->pprev == m_start};
+        // The section did nothing but connect the tip on the start: the tip
+        // was set once, to a child of the start, by ConnectTip.
+        const auto &last{m_chainstate.m_last_connected};
+        const bool one_block{
+            tip && m_start && tip->pprev == m_start &&
+            m_chainstate.m_chain.Changes() == m_start_changes + 1 && last &&
+            last->GetHash() == tip->GetBlockHash()};
         m_pool->Policy().EndTipSection(
             tip != m_start, tip ? tip->GetBlockHash() : BlockHash{},
-            tip ? tip->nHeight : -1,
-            one_block ? m_start->GetBlockHash() : BlockHash{},
-            tip ? tip->nTx : 0);
+            tip ? tip->nHeight : -1, one_block ? last : nullptr);
     }
 
 private:
     Chainstate &m_chainstate;
     CTxMemPool *m_pool{nullptr};
     const CBlockIndex *m_start{nullptr};
+    uint64_t m_start_changes{0};
 };
 } // namespace
 
@@ -14008,8 +14014,7 @@ util::Result<CBlockIndex *> ChainstateManager::ActivateSnapshot(
         pool->Policy().EndTipSection(/*changed=*/true,
                                      tip ? tip->GetBlockHash() : BlockHash{},
                                      tip ? tip->nHeight : -1,
-                                     /*connected_on=*/BlockHash{},
-                                     tip ? tip->nTx : 0);
+                                     /*connected=*/nullptr);
     }
     // The manager identity is unchanged, but RPC readers must observe the
     // newly active snapshot before loadtxoutset returns.

@@ -105,6 +105,9 @@ struct TipChanged {
     std::uint32_t network_size{};    /** §11.3 [2026-12-13]: how many of the old tip's frozen batches, from the first, the connected
      * block holds exactly; 0 for any other block, a disconnect or a reorg. Later batches stay frozen. */
     std::uint32_t consumed_epochs{};
+    /** §11.3 [2026-12-13]: how many of the batches after those stay frozen, from the first: those the host can
+     * still mine on the new tip together. The core keeps fewer when a member is gone from `surviving`. */
+    std::uint32_t kept_epochs{};
 };
 /** §11.2: the host lost journal entries on this tip. Stale only for a wrong context. */
 struct JournalOverflowed {
