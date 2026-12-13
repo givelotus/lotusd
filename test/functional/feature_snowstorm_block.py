@@ -119,7 +119,10 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         template = node0.getblocktemplate()
         assert_equal(sorted(t["txid"] for t in template["transactions"]), sorted(txids))
         built = self.info(node0)["template"]["frozen"]
+        built = self.info(node0)["template"]["frozen"]
 
+        # getblocktemplate itself built from the frozen overlay.
+        assert self.info(node0)["template"]["frozen"] > built
         self.log.info("Mine it: every mesh node takes the block and empties its mempool")
         start = time.time()
         block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
