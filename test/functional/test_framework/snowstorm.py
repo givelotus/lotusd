@@ -266,6 +266,27 @@ class SnowstormMesh:
             raise
         return tip
 
+    def wait_for_links(self, indices=None, *, timeout=120):
+        """Until each link of `indices` has carried all that was sent on it so far
+
+        A node tells each peer what it can do now, and until the peer has read
+        that, the link is not yet one of reconciliation alone. A link's messages
+        are read in the order sent, so a ping sent now is answered once all
+        before it was read, however much that is.
+        """
+        indices = list(range(self.num_nodes) if indices is None else indices)
+
+        def pings(node):
+            return {p["id"]: p["bytessent_per_msg"].get("ping", 0) for p in node.getpeerinfo()}
+        before = {i: pings(self.nodes[i]) for i in indices}
+        for i in indices:
+            self.nodes[i].ping()
+
+        def answered(i):
+            return all(p["bytessent_per_msg"].get("ping", 0) > before[i].get(p["id"], 0)
+                       and "pingwait" not in p for p in self.nodes[i].getpeerinfo())
+        self.wait_until(lambda: all(answered(i) for i in indices), timeout=timeout)
+
     def turn_snowstorm_on(self, indices=None, *, miner=None, timeout=120,
                           count=SAMPLE_SIZE):
         """Once each node has its `count` outbound peers, mine the tip that turns Snowstorm on
@@ -279,6 +300,7 @@ class SnowstormMesh:
         self.wait_until(lambda: all(
             self.nodes[i].getbestblockhash() == tip for i in indices), timeout=timeout)
         self.wait_on_tip(indices, timeout=timeout)
+        self.wait_for_links(indices, timeout=timeout)
         # Every peer answered: none was replaced as silent.
         assert_equal([self.info(self.nodes[i])["host"]["silent_peers_replaced"]
                       for i in indices], [0] * len(indices))
