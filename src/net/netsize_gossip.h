@@ -36,6 +36,10 @@ struct Estimate {
     std::optional<double> size;
     //! Settled blocks with a minimum (the blocks behind the estimate)
     size_t blocks{0};
+    //! Of those, the blocks whose minimum is another node's: with none, the
+    //! estimate counts this node alone (no peer speaks this message, or none
+    //! has been heard from yet)
+    size_t others{0};
 };
 
 /**
