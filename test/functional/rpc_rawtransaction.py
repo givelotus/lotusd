@@ -915,7 +915,16 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.log.info(
             "sendrawtransaction/testmempoolaccept with tx that is already in the chain"
         )
-        self.generate(self.nodes[2], 1)
+        # With Snowstorm on for the tip, a block holds frozen transactions
+        # only: wait until the miner's whole mempool is frozen.
+        miner = self.nodes[2]
+
+        def all_frozen():
+            ss = miner.getsnowstorminfo()
+            return (not ss["snowstorm_on"]
+                    or miner.getmempoolinfo()["size"] <= ss["frozen"]["overlay_size"])
+        self.wait_until(all_frozen)
+        self.generate(miner, 1)
         for node in self.nodes:
             testres = node.testmempoolaccept([rawTxSigned["hex"]])[0]
             assert_equal(testres["allowed"], False)
