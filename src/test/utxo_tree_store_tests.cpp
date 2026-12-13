@@ -410,6 +410,25 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     BOOST_CHECK_EQUAL(UtxoTreeStore(dir, CHAIN_A).NodeCount(), 2U);
 }
 
+BOOST_AUTO_TEST_CASE(a_store_failure_is_not_a_runtime_error) {
+    // Code that answers a runtime_error as "cannot be priced" or "not held"
+    // and runs on must not catch a failure of the store.
+    const fs::path dir = m_args.GetDataDirBase() / "utxo_tree_not_runtime";
+    { UtxoTreeStore store(dir, CHAIN_A); }
+    bool as_runtime_error = false;
+    bool as_store_error = false;
+    try {
+        UtxoTreeStore other(dir, CHAIN_B);
+    } catch (const std::runtime_error &) {
+        as_runtime_error = true;
+    } catch (const UtxoTreeStoreError &e) {
+        as_store_error = std::string(e.what()).find("different chain") !=
+                         std::string::npos;
+    }
+    BOOST_CHECK(!as_runtime_error);
+    BOOST_CHECK(as_store_error);
+}
+
 BOOST_AUTO_TEST_CASE(corruption_is_reported) {
     const fs::path base = m_args.GetDataDirBase();
     const TreeHash n1 = MakeHash(0x10, 1);
