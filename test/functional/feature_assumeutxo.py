@@ -161,7 +161,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             with open(bad_snapshot_path, "wb") as f:
                 f.write(
                     valid_snapshot_contents[:11]
-                    + bytes.fromhex(bad_block_hash)[::-1]
+                    + bytes.fromhex(bad_block_hash)
                     + valid_snapshot_contents[43:]
                 )
 
