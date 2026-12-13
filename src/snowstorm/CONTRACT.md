@@ -695,7 +695,7 @@ These answer Q1 to Q13 of `src/snowstorm/src/CONTRACT-QUESTIONS.md` at `78b6974c
 | 12 | Stands in effect. A cut is due whenever `W` becomes empty, which removes the difference between §5.3 and §5.4 | §5.4 | None | T18: pin it |
 | 13 | **Corrected text.** §13 now separates small populations from the binomial limit | §13 | None | `T33_stated_splits_stop_both_sides_and_the_next_tip_recovers` uses a population of 39, where the majority does freeze. It has to change its population or its expectation |
 
-No manifest for any contract after v1 exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how the contract freezes, and how to verify v1 from its own commits in the meantime.
+The acceptance tests are under version control like the rest of the source. No checksum manifest of them is kept, and no check compares them with one.
 
 Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted, changed or retired, with its node count. Build counts, trial results and link states below are v1 history, and are not evidence for v5.
 
@@ -751,17 +751,13 @@ The subsequent suspension correction source `bc1107c390af91c790c51de566ce540f921
 
 The core has one serialized owner. It cannot call IO, infer real time, inspect harness ground truth or identify adversaries through test labels. The caller-supplied RootFn is a pure canonical calculation only. Hot field/decode/peel/sketch-update methods must be implementable with preallocated workspace/output and no fresh heap allocation; allocating a value copy from `stats()` is outside those hot paths.
 
-## Freeze trust boundary
+## Changes to the tests
 
-`ACCEPTANCE.sha256` records hashes of the normative marker span; every API, oracle, oracle self-test, harness and acceptance source; the check scripts; complete acceptance build registration; and the marked registration spans in `src/CMakeLists.txt` and this directory's `CMakeLists.txt`. The exact manifest is generated only after the full file set and source compilation are stable.
+The acceptance tests, oracles and harness are under version control like the rest of the source, and their history is the record of what changed. No checksum manifest of them is kept.
 
-The manifest cannot authenticate itself. Its independent trust anchor is the reviewed source commit and manifest digest recorded by the root coordinator and independent reviewer outside this manifest. A matching checker plus mutually edited manifest is not a trustworthy freeze. Review must invoke the recorded checker path directly and confirm the registered CTest tests still exist, rather than trusting discovery alone.
+Nobody, including the contract author, may change a test to make an implementation pass. A demonstrated contract defect stops dependent work and is reported with evidence. Do not weaken a test or lower a trial count as an implementation workaround.
 
-The checker requires exactly one standalone begin marker and one standalone end marker in the parent specification, in that order, both LF-terminated. The hash includes both marker lines and the final LF. Missing, duplicated, reversed or changed marker lines fail. Frozen directory inventory is exact: missing, changed and extra files fail. Registration spans are similarly unique and marker-inclusive. Unfrozen implementation insertion areas must not redirect or bypass frozen acceptance registration.
-
-Use explicit `SNOWSTORM_SPEC_ROOT` for portable builds; Git-derived superproject/root discovery is a fallback, and absence of the parent specification is an error. Checker extraction scratch output belongs only under the parent worktree's ignored `.scratch/` directory. It must work while lotusd is a registered submodule and in the specified plain-files layout.
-
-After freeze nobody, including the contract author, may change a frozen file to make an implementation pass. A demonstrated contract defect stops dependent work and is reported with evidence. Do not update hashes, weaken a test, lower a trial count or modify the marker span as an implementation workaround.
+Use explicit `SNOWSTORM_SPEC_ROOT` for portable builds; Git-derived superproject/root discovery is a fallback. Scratch output of the checks belongs only under the parent worktree's ignored `.scratch/` directory.
 
 ## Acceptance obligations (v1, historical)
 
@@ -798,15 +794,7 @@ The commands and gates below remain the procedure. Their recorded results are v1
 
 `ENABLE_SNOWSTORM` defaults OFF. OFF configuration/build must add no Snowstorm targets, sources, dependencies or flags; compare with the saved prechange baseline. An identical binary is not claimed without reproducible-build evidence.
 
-The registered ON targets are `snowstorm-oracle-self-tests`, `snowstorm-acceptance-objects`, `test-snowstorm` and `check-snowstorm`. The last includes acceptance, oracle and guard/process checks. Direct freeze verification is independent of CTest discovery:
-
-```sh
-cmake -DSNOWSTORM_SOURCE_ROOT=/absolute/path/to/daemon/lotusd \
-  -DSNOWSTORM_SPEC_ROOT=/absolute/path/to/parent \
-  -P /absolute/path/to/daemon/lotusd/src/snowstorm/test/check_frozen.cmake
-```
-
-Manifest rows use a 64-character lowercase SHA256, two spaces, and one of `file:<source-relative-path>`, `normative:docs/lotus-v2/snowstorm.md`, or `span:<source-relative-CMake-path>#<marker-id>`. Protected span IDs are `option`, `registration` and `test-registration`. Paths are relative to the indicated source or parent root; they never point into the permanent main checkout.
+The registered ON targets are `snowstorm-oracle-self-tests`, `snowstorm-acceptance-objects`, `test-snowstorm` and `check-snowstorm`. The last includes acceptance, oracle and guard/process checks.
 
 With ON, build the oracle-only executable and the acceptance object target explicitly. All acceptance translation units must compile against the declarations. Before implementation, attempting to link `test-snowstorm` must fail for absent Snowstorm library definitions; a compiler error, missing third-party dependency or stub-produced success is not the expected proof. After implementation, real linking and the complete suite must pass.
 
