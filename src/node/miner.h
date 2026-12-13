@@ -35,6 +35,7 @@ class Processor;
 }
 
 namespace node {
+class BlockManager;
 struct MiningTemplateSnapshot;
 static const bool DEFAULT_PRINTPRIORITY = false;
 /**
@@ -224,6 +225,24 @@ MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
 std::vector<bool> SelectForFeeFloor(
     const lotus::v2::MonetaryState &parent, uint64_t block_size_limit,
     uint64_t dust_limit,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs);
+
+/**
+ * SelectForFeeFloor for a block built on pindexPrev, whose size limit
+ * blockman gives. Throws std::runtime_error when the parent's monetary state
+ * is unavailable.
+ */
+std::vector<bool> SelectAtFeeFloor(
+    const BlockManager &blockman, const CBlockIndex *pindexPrev,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs);
+
+/**
+ * Whether a block built on pindexPrev can hold all of these transactions
+ * together at its fee floor: SelectAtFeeFloor keeps every one. A frozen
+ * overlay that does not gives way to the one before it.
+ */
+bool PassesFeeFloor(
+    const BlockManager &blockman, const CBlockIndex *pindexPrev,
     const std::vector<std::pair<const CTransaction *, Amount>> &txs);
 
 class BlockAssembler {
