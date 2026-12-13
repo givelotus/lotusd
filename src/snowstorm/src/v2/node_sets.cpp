@@ -785,6 +785,7 @@ void SnowstormNode::Impl::advance_conflict_clocks(Time logical_end, std::vector<
                 if (!counted) {
                     counted = true;
                     ++counters_.contested_sets;
+                    ++counters_.contested_bounds_reached;
                 }
             }
         }
@@ -1831,6 +1832,10 @@ void SnowstormNode::Impl::freeze() {
     batch.size = frozen.batch.size();
     batch.cut = epoch_started_.value_or(now_);
     batch.frozen = now_;
+    frozen.rounds = epoch_rounds_;
+    frozen.cut = batch.cut;
+    frozen.frozen = batch.frozen;
+    frozen.polled = round_.k;
     batches_.push_back(std::move(batch));
     walk_stale_ = true;
     prefix_index_.emplace(prefix_root_, k);
