@@ -613,6 +613,8 @@ private:
     /** §8.6 [v5.44]: the number polled that the root and item runs were scored at. A round that
      * polls another number clears them: a run's scores and thresholds are one row's. */
     std::uint32_t runs_k_{};
+    /** Experiment: the peers polled when the tip arrived; no freeze while a round polls fewer. */
+    std::uint32_t tip_polled_{};
     std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
     std::uint64_t candidate_ids_{};
     /** §§3.1, 8.5: key-only members with no inputs, as no body of their TxId was tracked. Each

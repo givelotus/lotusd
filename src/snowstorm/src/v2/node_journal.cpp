@@ -246,6 +246,7 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
     reset_for_tip(event, track);
     // §8.1: on or off for the whole tip, from D now: on with any peer to poll.
     on_ = polled() != 0;
+    tip_polled_ = polled();
     if (!track) {
         resync_pending_ = true;
         error_ = ApiError::capacity;

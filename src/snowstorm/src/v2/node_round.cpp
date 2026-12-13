@@ -378,6 +378,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
 }
 void SnowstormNode::Impl::evaluate_freeze() {
     if (is_idle() || resync_pending_ || final_in_pending()) return;
+    if (round_.k < tip_polled_) return;
     if (!round_run_qualifies(*table_, round_.k, RunScope::root, root_run_length_, root_run_score_)) return;
     freeze();
 }
