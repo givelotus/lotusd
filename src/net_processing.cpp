@@ -7386,7 +7386,7 @@ void PeerManagerImpl::ProcessMessage(
         if (auto *gossip{netsize::GetGossip()};
             gossip && (peer->m_their_services & NODE_NETWORK_SIZE) &&
             !pfrom.IsBlockOnlyConn() && !pfrom.IsFeelerConn()) {
-            gossip->AddPeer(pfrom.GetId());
+            gossip->AddPeer(pfrom.GetId(), pfrom.IsInboundConn());
         }
         return;
     }
@@ -7428,7 +7428,8 @@ void PeerManagerImpl::ProcessMessage(
         vRecv >> claim;
         if (gossip->OnClaim(pfrom.GetId(), claim) ==
             netsize::ClaimResult::BAD_PROOF) {
-            Misbehaving(*peer, "netsize claim with a bad proof");
+            Misbehaving(*peer, node::MisbehaviorReason::NETSIZE,
+                        "netsize claim with a bad proof");
         }
         return;
     }
