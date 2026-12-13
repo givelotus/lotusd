@@ -1527,10 +1527,20 @@ static RPCHelpMan getblocktemplate() {
                     DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
                 node.avalanche->isPreconsensusActivated(nullptr);
 
+            // A new tip is announced (g_best_block, which ends a longpoll)
+            // before its snapshot is published, so the latest snapshot can
+            // still be the block before. Its template is not the one to
+            // return: publish the tip's.
+            const BlockHash best_block{WITH_LOCK(
+                g_best_block_mutex, return g_best_block
+                                               ? g_best_block->GetBlockHash()
+                                               : BlockHash{})};
             auto snap = publisher.Load();
             if ((!snap || !snap->chain_valid ||
                  snap->chainman_ptr != &chainman ||
-                 !snap->mining_template.template_valid) &&
+                 !snap->mining_template.template_valid ||
+                 (!best_block.IsNull() &&
+                  snap->best_block_hash != best_block)) &&
                 configured_block_version == lotus::v2::kHeaderVersion &&
                 !avalanche_preconsensus_mining) {
                 LOCK(cs_main);
@@ -1538,11 +1548,15 @@ static RPCHelpMan getblocktemplate() {
                 snap = publisher.Load();
             }
 
-            if (snap && snap->chain_valid &&
-                snap->chainman_ptr == &chainman &&
-                snap->mining_template.template_valid &&
-                configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining) {
+            // Runs once, or again when a block arrived while the template
+            // was put together: the caller asked for a template, not for a
+            // reason to ask again.
+            int stale_templates{0};
+            while (snap && snap->chain_valid &&
+                   snap->chainman_ptr == &chainman &&
+                   snap->mining_template.template_valid &&
+                   configured_block_version == lotus::v2::kHeaderVersion &&
+                   !avalanche_preconsensus_mining) {
                 snap->EnsureMiningTemplate();
                 const node::MiningTemplateSnapshot &tmpl =
                     snap->mining_template;
@@ -1617,6 +1631,7 @@ static RPCHelpMan getblocktemplate() {
                 // Overlay membership authenticates neither scripts nor input
                 // provenance. Validate the pinned selection once; warm reads
                 // retain the native cached-root path without writer locks.
+                bool parent_changed{false};
                 {
                     std::lock_guard<std::mutex> validation_lock(*tmpl.validation_mutex);
                     if (!tmpl.validated) {
@@ -1628,19 +1643,31 @@ static RPCHelpMan getblocktemplate() {
                         auto &chainstate = chainman.ActiveChainstate();
                         auto *tip = chainstate.m_chain.Tip();
                         if (!tip || tip->GetBlockHash() != tmpl.prev_block_hash) {
-                            throw JSONRPCError(RPC_VERIFY_ERROR,
-                                               "Template parent changed during "
-                                               "assembly; retry");
+                            parent_changed = true;
+                        } else {
+                            BlockValidationState state;
+                            if (!TestBlockValidity(state, chainparams, chainstate, candidate,
+                                    tip, GetAdjustedTime,
+                                    BlockValidationOptions(config).withCheckPoW(false)
+                                                                  .withCheckMerkleRoot(true))) {
+                                throw JSONRPCError(RPC_VERIFY_ERROR, "getblocktemplate: " + state.ToString());
+                            }
+                            tmpl.validated = true;
                         }
-                        BlockValidationState state;
-                        if (!TestBlockValidity(state, chainparams, chainstate, candidate,
-                                tip, GetAdjustedTime,
-                                BlockValidationOptions(config).withCheckPoW(false)
-                                                              .withCheckMerkleRoot(true))) {
-                            throw JSONRPCError(RPC_VERIFY_ERROR, "getblocktemplate: " + state.ToString());
-                        }
-                        tmpl.validated = true;
                     }
+                }
+                if (parent_changed) {
+                    // The template's locks are released: the snapshot is let
+                    // go of here. Start again from the new tip's.
+                    if (++stale_templates > 3) {
+                        throw JSONRPCError(RPC_VERIFY_ERROR,
+                                           "Template parent changed during "
+                                           "assembly; retry");
+                    }
+                    LOCK(cs_main);
+                    node::PublishChainTipSnapshot(chainman, &mempool);
+                    snap = publisher.Load();
+                    continue;
                 }
                 DataStream ss_header{};
                 ss_header << candidate_header;
