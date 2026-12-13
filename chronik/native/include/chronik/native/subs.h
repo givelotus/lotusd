@@ -56,6 +56,8 @@
  */
 namespace chronik::native {
 
+class GroupDef;
+
 /** Height type used by Chronik (chronik-db io::BlockHeight = i32). */
 using SubsBlockHeight = int32_t;
 
@@ -603,8 +605,10 @@ private:
 };
 
 /**
- * A WsSub script subscription type served by an extension group instead of
- * the core script group (Rust: a ws.rs WsSubType added by a tier).
+ * A script type served by an extension group instead of the core script
+ * group (Rust: a ws.rs WsSubType added by a tier): WsSub script
+ * subscriptions, and the HTTP /script/:type/:payload routes when the type
+ * names an indexed group.
  */
 struct WsScriptType {
     /** WsSubScript.script_type, e.g. "branch". */
@@ -615,6 +619,11 @@ struct WsScriptType {
     size_t group = 0;
     /** Used in debug logs: "WS subscribe to <log_name> <payload hex>". */
     std::string log_name;
+    /**
+     * The extension group the core indexes for this type (history, UTXOs,
+     * and their mempool parts), or nullptr: subscriptions only.
+     */
+    const GroupDef *indexed_group = nullptr;
 };
 
 /**
