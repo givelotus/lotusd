@@ -66,6 +66,7 @@ using node::BlockAssembler;
 using node::BlockFitter;
 using node::CBlockTemplate;
 using node::IsCoinbaseVersion;
+using node::MayHandOutBlockTemplate;
 using node::NodeContext;
 using node::UpdateTime;
 using util::ToString;
@@ -1402,7 +1403,8 @@ static RPCHelpMan getblocktemplate() {
                                    "Bitcoin is not connected!");
             }
 
-            if (chainman.IsInitialBlockDownload()) {
+            if (!MayHandOutBlockTemplate(config.GetChainParams(),
+                                         chainman.IsInitialBlockDownload())) {
                 throw JSONRPCError(
                     RPC_CLIENT_IN_INITIAL_DOWNLOAD, PACKAGE_NAME
                     " is in initial sync and waiting for blocks...");
@@ -2353,7 +2355,8 @@ static RPCHelpMan getrawunsolvedblock() {
             }
 
             ChainstateManager &chainman = EnsureChainman(node);
-            if (!isTestnet && chainman.IsInitialBlockDownload()) {
+            if (!MayHandOutBlockTemplate(chainparams,
+                                         chainman.IsInitialBlockDownload())) {
                 throw JSONRPCError(
                     RPC_CLIENT_IN_INITIAL_DOWNLOAD, PACKAGE_NAME
                     " is in initial sync and waiting for blocks...");
@@ -2593,6 +2596,8 @@ static RPCHelpMan getminingjob() {
 
             try {
                 co_return pool->GetMiningJobJSON(config, node, worker_id);
+            } catch (const lotus::v2::node::MiningInitialSync &e) {
+                throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, e.what());
             } catch (const lotus::v2::node::MiningJobRetry &e) {
                 // Not a failure of the request: the chain moved under the
                 // job. The code tells a client to ask again.

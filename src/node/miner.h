@@ -80,6 +80,16 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script);
 /** Pad the coinbase input so that the transaction is MIN_TX_SIZE bytes. */
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase);
 
+/**
+ * Whether a block template may be handed out (getblocktemplate,
+ * getrawunsolvedblock, the pool's jobs) while the node is in initial sync.
+ * On a test chain it may: a fresh test chain is in initial sync until it
+ * has a recent block, and only mining gives it one. Elsewhere a template is
+ * handed out only once initial sync is over.
+ */
+bool MayHandOutBlockTemplate(const CChainParams &chainparams,
+                             bool in_initial_sync);
+
 /** Who a coinbase pays besides its miner. */
 struct CoinbasePayees {
     //! The staking reward winner, named by its payout script. Without an

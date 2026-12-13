@@ -833,6 +833,14 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
             req->WriteReply(HTTP_OK, job_json.write() + "\n");
         }
         co_return true;
+    } catch (const lotus::v2::node::MiningInitialSync &e) {
+        req->WriteHeader("Content-Type", "application/json");
+        req->WriteHeader("Retry-After", "10");
+        UniValue err(UniValue::VOBJ);
+        err.pushKV("error", e.what());
+        err.pushKV("code", "initial_sync");
+        req->WriteReply(HTTP_SERVICE_UNAVAILABLE, err.write() + "\n");
+        co_return false;
     } catch (const lotus::v2::node::MiningJobRetry &e) {
         // Not a failure of the request: the chain moved under the job. The
         // status, the header and the code all tell a client to ask again.
