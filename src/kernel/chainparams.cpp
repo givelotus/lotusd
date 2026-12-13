@@ -256,6 +256,7 @@ public:
             ChainParamsConstants::MAINNET_ASSUMED_BLOCKCHAIN_SIZE;
         m_assumed_chain_state_size =
             ChainParamsConstants::MAINNET_ASSUMED_CHAINSTATE_SIZE;
+        m_snowstorm_sample_size = 37;
 
         m_v2_chain_id = V2_MAINNET_CHAIN_ID;
         m_monetary_network = lotus::v2::MonetaryNetwork::Mainnet;
@@ -373,6 +374,8 @@ public:
             ChainParamsConstants::TESTNET_ASSUMED_BLOCKCHAIN_SIZE;
         m_assumed_chain_state_size =
             ChainParamsConstants::TESTNET_ASSUMED_CHAINSTATE_SIZE;
+        // The reset testnet has about 15 nodes.
+        m_snowstorm_sample_size = 15;
 
         m_v2_chain_id = V2_TESTNET_CHAIN_ID;
         m_monetary_network = lotus::v2::MonetaryNetwork::Testnet;
@@ -486,6 +489,7 @@ public:
         nPruneAfterHeight = opts.fastprune ? 100 : 1000;
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
+        m_snowstorm_sample_size = 37;
 
         if (opts.regtest_block_size_floor) {
             consensus.blockSizeLimit.floor = *opts.regtest_block_size_floor;
