@@ -35,6 +35,7 @@ class Processor;
 }
 
 namespace node {
+struct MiningTemplateSnapshot;
 static const bool DEFAULT_PRINTPRIORITY = false;
 /**
  * Version of the coinbase transactions this node builds. 1 and 2 are legacy
@@ -153,7 +154,50 @@ struct CBlockTemplate {
     std::vector<CBlockTemplateEntry> entries;
 };
 
-/** Generate a new block, without valid proof-of-work */
+/**
+ * The one rule for what a block template on this node is built from.
+ *
+ * A Snowstorm host freezes payments. A block built on its tip holds the
+ * overlay the host froze, and leaves out whatever spends an input of a frozen
+ * body. BlockAssembler::CreateNewBlock is the one selection that asks the
+ * host (through the mempool policy); the selection the snapshot publisher
+ * runs over the mempool does not, and a block from it could contradict what
+ * was frozen. So while a host runs, CreateNewBlock builds every template:
+ * `generate` always did, the snapshot publishes none (node/snapshot.cpp),
+ * getblocktemplate builds with it (rpc/mining.cpp), and the mining pool gets
+ * its template from it (node/mining_pool.cpp). Without a host the published
+ * template serves getblocktemplate and the pool as before.
+ */
+bool AssemblerBuildsTemplates();
+
+/**
+ * What CreateNewBlock would build on `tip` from, besides the mempool's own
+ * transactions: the policy's overlays and whether it restricts ordinary
+ * selection. A template kept for reuse is out of date when this changes.
+ */
+struct TemplatePolicyState {
+    std::shared_ptr<const TemplateLayer> overlay;
+    std::shared_ptr<const TemplateLayer> latest;
+    bool restricts{false};
+
+    bool operator==(const TemplatePolicyState &other) const {
+        return overlay == other.overlay && latest == other.latest &&
+               restricts == other.restricts;
+    }
+};
+TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
+                                          const BlockHash &tip);
+
+/**
+ * The record of a template CreateNewBlock built on `prev`, in the form the
+ * snapshot publishes one: what getblocktemplate and the pool keep of a
+ * template to recognise a block submitted against it, and what the pool
+ * builds a job from. The roots are worked out on first use (EnsureRoots).
+ */
+MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
+                                        const CBlockIndex &prev,
+                                        uint64_t template_id);
+
 /**
  * On a network with a fee floor: which of these transactions, each with its
  * fee, a block can hold together, given its parent's monetary state, its
