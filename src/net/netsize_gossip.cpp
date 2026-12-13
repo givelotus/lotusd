@@ -35,9 +35,9 @@ namespace {
     }
 } // namespace
 
-Gossip::Gossip(CKey key, SendFn send)
+Gossip::Gossip(CKey key, SendFn send, bool claims)
     : m_key{std::move(key)}, m_pubkey{PubKeyOf(m_key)},
-      m_send{std::move(send)} {}
+      m_send{std::move(send)}, m_claims{claims} {}
 
 void Gossip::AddPeer(NodeId peer) {
     std::vector<std::pair<NodeId, Claim>> out;
@@ -52,9 +52,10 @@ void Gossip::AddPeer(NodeId peer) {
 void Gossip::RemovePeer(NodeId peer) {
     LOCK(m_mutex);
     m_peer_known.erase(peer);
+    m_sources.erase(peer);
 }
 
-void Gossip::OnTip(const CBlockIndex &tip) {
+void Gossip::OnTip(const CBlockIndex &tip, bool at_front) {
     // The window: the tip and the blocks below it on its chain
     std::vector<std::pair<BlockHash, int>> blocks;
     for (const CBlockIndex *b{&tip}; b && blocks.size() < WINDOW_BLOCKS;
@@ -64,18 +65,23 @@ void Gossip::OnTip(const CBlockIndex &tip) {
     std::vector<BlockHash> entered;
     {
         LOCK(m_mutex);
+        // Only the tip can be seen at the tip: every block below it that
+        // enters now was a tip elsewhere before this node had it.
+        const bool seen{at_front && !m_sources.empty()};
         std::map<BlockHash, Slot> window;
         for (const auto &[hash, height] : blocks) {
             auto it{m_window.find(hash)};
             if (it != m_window.end()) {
                 window.emplace(hash, std::move(it->second));
             } else {
-                window.emplace(hash, Slot{height, std::nullopt, {}});
+                window.emplace(hash, Slot{height, std::nullopt, {},
+                                          seen && hash == blocks[0].first});
                 entered.push_back(hash);
             }
         }
         m_window = std::move(window);
         m_tip_height = tip.nHeight;
+        m_tip = tip.GetBlockHash();
         for (auto &[peer, known] : m_peer_known) {
             for (auto it{known.begin()}; it != known.end();) {
                 it = m_window.count(it->first) ? std::next(it)
@@ -83,11 +89,13 @@ void Gossip::OnTip(const CBlockIndex &tip) {
             }
         }
     }
-    // Our own claims, outside the lock (curve operations)
+    // Our own claims outside the lock (curve operations)
     std::vector<Claim> own;
-    for (const BlockHash &hash : entered) {
-        if (auto claim{MakeClaim(m_key, hash)}) {
-            own.push_back(std::move(*claim));
+    if (m_claims) {
+        for (const BlockHash &hash : entered) {
+            if (auto claim{MakeClaim(m_key, hash)}) {
+                own.push_back(std::move(*claim));
+            }
         }
     }
     std::vector<std::pair<NodeId, Claim>> out;
@@ -101,10 +109,27 @@ void Gossip::OnTip(const CBlockIndex &tip) {
     Send(out);
 }
 
+bool Gossip::TakeChecked(NodeId from, const Claim &claim,
+                         const arith_uint256 &id,
+                         std::vector<std::pair<NodeId, Claim>> &out) {
+    // The sender has it: never send it back
+    if (auto peer{m_peer_known.find(from)}; peer != m_peer_known.end()) {
+        auto [known, fresh]{peer->second.try_emplace(claim.block, id)};
+        if (!fresh && id < known->second) {
+            known->second = id;
+        }
+    }
+    if (!Improve(claim, id)) return false;
+    Collect(out, &claim.block, std::nullopt);
+    return true;
+}
+
 ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
     ++m_received;
     // The id gamma carries, before any curve operation: a claim that would
-    // not improve anything is not checked at all.
+    // not improve anything is not checked, once its sender has delivered a
+    // checked claim. Until then every claim it sends is checked, and a bad
+    // one is the sender's fault. Nothing changes before the check.
     const arith_uint256 id{ClaimId(claim.gamma)};
     {
         LOCK(m_mutex);
@@ -112,7 +137,8 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
         if (slot == m_window.end()) {
             return ClaimResult::UNKNOWN_BLOCK;
         }
-        if (slot->second.best && !(id < slot->second.best_id)) {
+        if (slot->second.best && !(id < slot->second.best_id) &&
+            m_sources.count(from)) {
             return ClaimResult::NOT_IMPROVED;
         }
     }
@@ -122,21 +148,14 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
     std::vector<std::pair<NodeId, Claim>> out;
     {
         LOCK(m_mutex);
-        // The sender has it: never send it back
-        if (auto peer{m_peer_known.find(from)}; peer != m_peer_known.end()) {
-            auto [known, fresh]{peer->second.try_emplace(claim.block, id)};
-            if (!fresh && id < known->second) {
-                known->second = id;
-            }
-        }
+        if (m_peer_known.count(from)) m_sources.insert(from);
         // The window may have moved, or a better claim come, meanwhile.
         if (!m_window.count(claim.block)) {
             return ClaimResult::UNKNOWN_BLOCK;
         }
-        if (!Improve(claim, id)) {
+        if (!TakeChecked(from, claim, id, out)) {
             return ClaimResult::NOT_IMPROVED;
         }
-        Collect(out, &claim.block, std::nullopt);
     }
     Send(out);
     return ClaimResult::IMPROVED;
@@ -185,28 +204,46 @@ void Gossip::Send(const std::vector<std::pair<NodeId, Claim>> &out) {
     }
 }
 
-Estimate Gossip::GetEstimate() const {
+Estimate Gossip::EstimateBelow(int height) const {
     std::vector<double> minima;
-    size_t others{0};
-    {
-        LOCK(m_mutex);
-        for (const auto &[hash, slot] : m_window) {
-            if (slot.best && m_tip_height - slot.height >= SETTLED_DEPTH) {
-                minima.push_back(IdFraction(slot.best_id));
-                if (slot.best->pubkey != m_pubkey) ++others;
-            }
+    size_t seen_at_tip{0};
+    for (const auto &[hash, slot] : m_window) {
+        const int depth{height - slot.height};
+        if (!slot.seen_at_tip || depth < SETTLED_DEPTH || depth >= WINDOW_BLOCKS) {
+            continue;
         }
+        ++seen_at_tip;
+        if (slot.best) minima.push_back(IdFraction(slot.best_id));
     }
     Estimate est{EstimateFromMinima(std::move(minima))};
-    est.others = others;
+    est.seen_at_tip = seen_at_tip;
+    // A node that makes no claims has a minimum only where a peer sent one:
+    // most of the blocks seen at the tip must have one, or a peer could pick
+    // them.
+    if (est.blocks * 2 <= seen_at_tip) est.size.reset();
     return est;
+}
+
+Estimate Gossip::GetEstimate() const {
+    LOCK(m_mutex);
+    return EstimateBelow(m_tip_height);
+}
+
+Estimate Gossip::GetEstimate(const BlockHash &tip, int height) const {
+    LOCK(m_mutex);
+    if (const auto it{m_window.find(tip)};
+        it != m_window.end() ? it->second.height == height
+                             : height == m_tip_height + 1) {
+        return EstimateBelow(height);
+    }
+    return {};
 }
 
 std::vector<Gossip::BlockMinimum> Gossip::GetMinima() const {
     LOCK(m_mutex);
     std::vector<BlockMinimum> out;
     for (const auto &[hash, slot] : m_window) {
-        BlockMinimum m{hash, slot.height, std::nullopt, false};
+        BlockMinimum m{hash, slot.height, std::nullopt, false, slot.seen_at_tip};
         if (slot.best) {
             m.min_id = slot.best_id;
             m.own = slot.best->pubkey == m_pubkey;
