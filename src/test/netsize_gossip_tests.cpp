@@ -278,20 +278,123 @@ BOOST_AUTO_TEST_CASE(estimate_uses_settled_blocks) {
     BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS - 1);
     gossip.OnTip(chain.Extend(rng));
     est = gossip.GetEstimate();
-    BOOST_CHECK(est.size);
     BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
-    // A node alone sees about one node
-    BOOST_CHECK(*est.size > 0.1 && *est.size < 10);
-    // and every minimum is its own: Snowstorm's gate takes that as none
-    BOOST_CHECK_EQUAL(est.others, 0U);
-    // A peer's better claim for a settled block counts as another's
+    // A node alone has no estimate: every block is its own minimum alone
+    BOOST_CHECK(!est.size);
+    BOOST_CHECK_EQUAL(est.covered, 0U);
+    // One peer's claim covers one block: still none
     gossip.AddPeer(1);
     const auto minima{gossip.GetMinima()};
     const Gossip::BlockMinimum &deep{minima.back()};
     BOOST_CHECK(gossip.OnClaim(1, ClaimBelow(deep.block, deep.min_id)) == ClaimResult::IMPROVED);
     est = gossip.GetEstimate();
-    BOOST_CHECK_EQUAL(est.others, 1U);
+    BOOST_CHECK_EQUAL(est.covered, 1U);
+    BOOST_CHECK(!est.size);
     BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
+    // A claim that improves nothing covers its block too
+    const Gossip::BlockMinimum &next{minima[minima.size() - 2]};
+    BOOST_CHECK(gossip.OnClaim(1, MakeClaim(NewKey(), next.block).value()) != ClaimResult::BAD_PROOF);
+    BOOST_CHECK_EQUAL(gossip.GetEstimate().covered, 2U);
+}
+
+namespace {
+/** Every claim `from` sent to `to_id`, delivered to `to` */
+void Deliver(Sent &sent, NodeId to_id, Gossip &to, NodeId from_id) {
+    auto claims{std::move(sent.claims)};
+    sent.claims.clear();
+    for (const auto &[peer, claim] : claims) {
+        if (peer == to_id) to.OnClaim(from_id, claim);
+    }
+}
+} // namespace
+
+// A node that comes back to a chain it has must take its peers' minima for
+// that chain at once, not count its own claims alone for a window's length.
+BOOST_AUTO_TEST_CASE(a_restarted_node_takes_its_peers_minima) {
+    FastRandomContext rng{true};
+    Chain chain{WINDOW_BLOCKS + 10, rng};
+    // Eight others, as one gossip holding the best of eight keys per block
+    Sent sent_b;
+    Gossip b{NewKey(), sent_b.Fn()};
+    b.OnTip(chain.Tip());
+    for (int i = 0; i < 7; ++i) {
+        for (const auto &m : b.GetMinima()) b.OnClaim(9, MakeClaim(NewKey(), m.block).value());
+    }
+    for (const bool seeded : {true, false}) {
+        Sent sent_a;
+        Gossip a{NewKey(), sent_a.Fn()};
+        // Seeded: the window is set from the chain before peers connect.
+        // Not: the peer's claims arrive first, and are held for the window.
+        if (seeded) a.OnTip(chain.Tip());
+        a.AddPeer(1);
+        sent_b.claims.clear();
+        b.RemovePeer(2);
+        b.AddPeer(2);
+        Deliver(sent_b, 2, a, 1);
+        if (!seeded) {
+            BOOST_CHECK(!a.GetEstimate().size);
+            a.OnTip(chain.Tip());
+        }
+        const auto est{a.GetEstimate()};
+        BOOST_CHECK_EQUAL(est.blocks, size_t(WINDOW_BLOCKS - SETTLED_DEPTH));
+        BOOST_CHECK_EQUAL(est.covered, est.blocks);
+        BOOST_REQUIRE(est.size);
+        BOOST_CHECK(*est.size > 3 && *est.size < 30);
+        // Settled blocks agree with the peer's, the tip's below it excepted
+        const auto ours{a.GetMinima()}, theirs{b.GetMinima()};
+        for (size_t i = 1; i < ours.size(); ++i) {
+            BOOST_CHECK(ours[i].min_id <= theirs[i].min_id);
+        }
+    }
+}
+
+// Blocks that enter the window while a peer is connected are covered at once.
+BOOST_AUTO_TEST_CASE(blocks_entering_with_a_peer_are_covered) {
+    FastRandomContext rng{true};
+    Chain chain{MIN_ESTIMATE_BLOCKS + SETTLED_DEPTH, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.AddPeer(1);
+    gossip.OnTip(chain.Tip());
+    const auto est{gossip.GetEstimate()};
+    BOOST_CHECK_EQUAL(est.covered, MIN_ESTIMATE_BLOCKS);
+    BOOST_CHECK(est.size);
+}
+
+// The estimate for a tip is the same whether or not the gossip has seen it.
+BOOST_AUTO_TEST_CASE(estimate_for_a_height) {
+    FastRandomContext rng{true};
+    Chain chain{WINDOW_BLOCKS + 5, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.AddPeer(1);
+    gossip.OnTip(chain.Tip());
+    const int height{chain.Tip().nHeight};
+    const auto before{gossip.GetEstimate(height + 1)};
+    BOOST_CHECK_EQUAL(gossip.GetEstimate(height).blocks, size_t(WINDOW_BLOCKS - SETTLED_DEPTH));
+    gossip.OnTip(chain.Extend(rng));
+    const auto after{gossip.GetEstimate()};
+    BOOST_CHECK_EQUAL(before.blocks, after.blocks);
+    BOOST_CHECK_EQUAL(before.covered, after.covered);
+    BOOST_CHECK(before.size == after.size);
+}
+
+// A node that could not be polled relays claims but makes none.
+BOOST_AUTO_TEST_CASE(a_node_that_does_not_claim) {
+    FastRandomContext rng{true};
+    Chain chain{20, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn(), /*claims=*/false};
+    gossip.AddPeer(1);
+    gossip.AddPeer(2);
+    gossip.OnTip(chain.Tip());
+    for (const auto &m : gossip.GetMinima()) BOOST_CHECK(!m.min_id);
+    BOOST_CHECK(sent.claims.empty());
+    const auto deep{gossip.GetMinima().back()};
+    BOOST_CHECK(gossip.OnClaim(1, MakeClaim(NewKey(), deep.block).value()) == ClaimResult::IMPROVED);
+    // Passed on to the other peer
+    BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
+    BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
