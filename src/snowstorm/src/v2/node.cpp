@@ -159,6 +159,12 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     for (const auto &[peer, state] : peers_) count += state.compatible && state.pollable;
     return count;
 }
+std::uint32_t SnowstormNode::Impl::polled() const noexcept {
+    return polled_peers(pollable_peers(), config_.sample_size);
+}
+bool SnowstormNode::Impl::gate_open() const noexcept {
+    return may_freeze(polled(), config_.sample_size, tip_network_size_);
+}
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
     return has_tip_ && on_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
 }

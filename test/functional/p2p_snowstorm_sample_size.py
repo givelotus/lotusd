@@ -4,11 +4,14 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """-snowstormsamplesize sets how many outbound peers a node polls each round.
 
-Ten nodes at a sample size of 9, each with the other nine as outbound peers, turn
-Snowstorm on at the next tip, which the default of 37 never does on a network
-this small. A payment then spreads through rounds alone and freezes in one batch
-at every node. The size is odd, so that no round can be a tie, and from 7 to 63:
-any other value stops the node at startup.
+Ten nodes at a sample size of 9, each with the other nine as outbound peers,
+poll exactly the sample size: the case where nothing changed when nodes below
+their sample size began polling every peer. A payment spreads through rounds
+alone and freezes in one batch at every node. A node at the default of 37 among
+the same nine peers polls all nine, with the same threshold, once its
+network-size estimate is one the ten nodes cover. The size is odd, so
+that no round of it can be a tie, and from 7 to 63: any other value stops the
+node at startup.
 """
 from test_framework.snowstorm import MESH_ARGS, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
@@ -75,17 +78,25 @@ class SnowstormSampleSizeTest(SnowstormMesh, BitcoinTestFramework):
         # The block is still on its way to the other nodes.
         self.wait_on_tip(tip=tip)
 
-        self.log.info("A node at the default of 37 stays off among the same peers")
+        self.log.info("A node at the default of 37 among the same peers polls all nine")
         last = NODES - 1
         self.restart_node(last, extra_args=self.common)
         self.connect_mesh()
         self.wait_for_pollable([last], SIZE)
-        tip = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
-        self.wait_until(lambda: self.info(self.nodes[last])["tip"] == tip, timeout=60)
+        # Below its sample size it opens rounds once its estimate, which its
+        # peers' claims bring, is one ten nodes cover.
+        self.mine_until_on(miner=0)
         info = self.info(self.nodes[last])
         assert_equal(info["host"]["sample_size"], 37)
-        assert not info["snowstorm_on"]
-        assert not info["host"]["in_rounds"]
+        assert_equal(info["host"]["polled_per_round"], SIZE)
+        assert info["snowstorm_on"]
+        assert info["host"]["in_rounds"]
+        assert_equal(self.frozen(self.nodes[last]), (0, []))
+        wallet.send_self_transfer(from_node=self.nodes[0])
+        self.wait_until(lambda: self.frozen(self.nodes[last])[0] >= 1, timeout=120)
+        core = self.info(self.nodes[last])["core"]
+        assert_equal(core["round_k"], SIZE)
+        assert_equal(core["round_threshold"], 6)
 
         self.log.info("An even or out-of-range size stops the node at startup")
         self.stop_node(last)
