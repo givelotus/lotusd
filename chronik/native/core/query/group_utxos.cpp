@@ -43,6 +43,30 @@ template <typename P> void FinishUtxosImpl(const Host &host, UtxoPlan<P> &plan) 
     }
     plan.preconsensus.clear();
 
+    // Status is read now: a freeze changes it without a mempool event.
+    std::vector<size_t> mempool;
+    std::vector<TxId> mempool_txids;
+    for (size_t idx = 0; idx < plan.utxos.size(); ++idx) {
+        P &utxo = plan.utxos[idx];
+        const std::string &txid = utxo.outpoint().txid();
+        if (utxo.block_height() >= 0) {
+            utxo.set_tx_status(TxStatusOf(true, false));
+            continue;
+        }
+        if (txid.size() != TxId{}.b.size()) {
+            continue;
+        }
+        TxId id;
+        std::copy(txid.begin(), txid.end(), id.b.begin());
+        mempool.push_back(idx);
+        mempool_txids.push_back(id);
+    }
+    const std::vector<bool> frozen = host.AreFrozen(mempool_txids);
+    for (size_t i = 0; i < mempool.size(); ++i) {
+        plan.utxos[mempool[i]].set_tx_status(
+            TxStatusOf(false, i < frozen.size() && frozen[i]));
+    }
+
     // A confirmed coin's token is read from its script.
     for (const auto &[idx, script] : plan.coin_scripts) {
         P &utxo = plan.utxos[idx];
