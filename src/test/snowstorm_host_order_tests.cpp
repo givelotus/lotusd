@@ -7,6 +7,9 @@
 #include <lotus_v2/transaction.h>
 #include <primitives/v2_outputs.h>
 #include <net/snowstorm_net.h>
+#include <lotus_v2/address.h>
+#include <node/miner.h>
+#include <node/mining_pool.h>
 #include <node/snapshot.h>
 #include <node/snowstorm.h>
 #include <node/snowstorm_core.h>
@@ -33,6 +36,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -4103,6 +4107,94 @@ BOOST_AUTO_TEST_CASE(an_absent_child_is_given_up_with_its_parent) {
     BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 2);
     BOOST_CHECK(!InMempool(child));
     BOOST_CHECK(!Overlay());
+}
+
+BOOST_AUTO_TEST_CASE(no_mempool_template_while_host_runs) {
+    // The published snapshot's template is selected over the mempool without
+    // asking the host. While a host runs the block assembler builds every
+    // template (node::AssemblerBuildsTemplates), and the snapshot carries none.
+    const auto publish{[&] {
+        LOCK(cs_main);
+        node::PublishChainTipSnapshot(*m_node.chainman, m_node.mempool.get());
+    }};
+    auto &publisher{node::GetGlobalSnapshotPublisher()};
+    publish();
+    BOOST_CHECK(!node::AssemblerBuildsTemplates());
+    BOOST_CHECK(publisher.Load()->mining_template.template_valid);
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+    BOOST_CHECK(node::AssemblerBuildsTemplates());
+    publish();
+    const auto snapshot{publisher.Load()};
+    BOOST_CHECK(!snapshot->mining_template.template_valid);
+    BOOST_CHECK(snapshot->mining_template_ready);
+    // Nothing later fills it in.
+    snapshot->EnsureMiningTemplate();
+    BOOST_CHECK(!snapshot->mining_template.template_valid);
+    node::SetSnowstorm(nullptr);
+    publish();
+    BOOST_CHECK(publisher.Load()->mining_template.template_valid);
+}
+
+BOOST_AUTO_TEST_CASE(the_pool_assembles_again_for_the_mempool_within_a_share_of_time) {
+    using namespace std::chrono_literals;
+    using Pool = lotus::v2::node::MiningPoolManager;
+    // A cheap build is repeated for every change of the mempool.
+    BOOST_CHECK(Pool::AssembleAgainForMempool(0us, 0us));
+    BOOST_CHECK(Pool::AssembleAgainForMempool(1us, 49'999us));
+    // A dear one only when twenty times its duration has passed.
+    BOOST_CHECK(!Pool::AssembleAgainForMempool(0us, 50ms));
+    BOOST_CHECK(!Pool::AssembleAgainForMempool(999'999us, 50ms));
+    BOOST_CHECK(Pool::AssembleAgainForMempool(1s, 50ms));
+    BOOST_CHECK(!Pool::AssembleAgainForMempool(13s, 700ms));
+    BOOST_CHECK(Pool::AssembleAgainForMempool(14s, 700ms));
+}
+
+BOOST_AUTO_TEST_CASE(a_pool_job_holds_the_frozen_overlay_and_nothing_else) {
+    // The pool builds its jobs from a template. While a host runs that
+    // template is the block assembler's: the overlay the host froze, without
+    // the mempool's other transactions.
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+    const auto frozen{NewTx(1000)};
+    const auto other{NewTx(1000)};
+    AdmitDirectly(frozen);
+    AdmitDirectly(other);
+    BOOST_REQUIRE(InMempool(frozen));
+    BOOST_REQUIRE(InMempool(other));
+
+    const auto pubkey{coinbaseKey.GetPubKey()};
+    ArgsManager pool_args;
+    pool_args.ForceSetArg(
+        "-pooladdress",
+        lotus::v2::EncodeKeyHashAddress(
+            lotus::v2::AddressNetwork::REGTEST,
+            lotus::v2::NativeKeyHash(
+                std::span<const uint8_t, 32>(pubkey.data() + 1, 32))));
+    lotus::v2::node::MiningPoolManager pool;
+    pool.Configure(pool_args, GetConfig());
+    const auto job_txs{[&] {
+        lotus::v2::node::PoolJob job;
+        pool.GetMiningJobJSON(GetConfig(), m_node, "default", &job);
+        std::set<TxId> ids;
+        for (const auto &tx : job.template_txs) ids.insert(tx->GetId());
+        return ids;
+    }};
+    // Nothing frozen yet: selection is ordinary.
+    BOOST_CHECK(job_txs() == (std::set<TxId>{frozen->GetId(), other->GetId()}));
+
+    const int64_t built{Info()["template"]["frozen"].getInt<int64_t>()};
+    Freeze({frozen});
+    BOOST_REQUIRE(Overlay());
+    // The freeze replaces the template the pool kept, at once.
+    BOOST_CHECK(job_txs() == std::set<TxId>{frozen->GetId()});
+    BOOST_CHECK_GT(Info()["template"]["frozen"].getInt<int64_t>(), built);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
