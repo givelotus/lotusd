@@ -42,6 +42,8 @@ class TestSpec:
     variants: List[str] = dataclasses.field(default_factory=lambda: ["default"])
     # The variants that run only with --extended
     extended: List[str] = dataclasses.field(default_factory=list)
+    # The runner's job slots the test takes while it runs
+    job_slots: int = 1
     error: Optional[str] = None
 
     def to_json(self):
@@ -111,6 +113,7 @@ def discover_file(tests_dir, file) -> List[TestSpec]:
             setup_clean_chain=static_bool(cls, "setup_clean_chain"),
             variants=list(cls.variants),
             extended=extended_variants(cls),
+            job_slots=cls.job_slots,
         )
         for cls in sorted(classes, key=lambda c: c.__name__)
     ]
@@ -180,6 +183,7 @@ from test_framework.test_framework import BitcoinTestFramework
 class LongTest(BitcoinTestFramework):
     num_nodes = 1
     extended = True
+    job_slots = 8
     def run_test(self):
         pass
 """,
@@ -207,6 +211,8 @@ class LongTest(BitcoinTestFramework):
         self.assertEqual(specs[("imports_other_test.py", "Derived")].extended, ["two"])
         self.assertEqual(specs[("long_test.py", "LongTest")].extended, ["default"])
         self.assertEqual(specs[("plain_test.py", "PlainTest")].extended, [])
+        self.assertEqual(specs[("long_test.py", "LongTest")].job_slots, 8)
+        self.assertEqual(specs[("plain_test.py", "PlainTest")].job_slots, 1)
         # The abstract base is skipped, its subclass found
         self.assertNotIn(("abstract_test.py", "Base"), specs)
         concrete = specs[("abstract_test.py", "Concrete")]

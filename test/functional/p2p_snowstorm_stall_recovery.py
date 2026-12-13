@@ -20,7 +20,7 @@ number of rounds.
 import time
 
 from test_framework.authproxy import JSONRPCException
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import MESH_ARGS, MESH_JOB_SLOTS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.wallet import MiniWallet
 
@@ -36,6 +36,7 @@ MAX_ROUND_SECS = 16
 class SnowstormStallRecoveryTest(SnowstormMesh, BitcoinTestFramework):
     # A mesh of 38 or more nodes: too heavy to run beside the default list.
     extended = True
+    job_slots = MESH_JOB_SLOTS
 
     def set_test_params(self):
         self.num_nodes = MESH_SIZE

@@ -13,7 +13,7 @@ the network.
 """
 import time
 
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import MESH_ARGS, MESH_JOB_SLOTS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -31,6 +31,7 @@ SNOWSTORM_ARGS = MESH_ARGS + [
 class SnowstormReconciliationTest(SnowstormMesh, BitcoinTestFramework):
     # A mesh of 38 or more nodes: too heavy to run beside the default list.
     extended = True
+    job_slots = MESH_JOB_SLOTS
 
     def set_test_params(self):
         self.num_nodes = MESH_SIZE
@@ -110,15 +111,15 @@ class SnowstormReconciliationTest(SnowstormMesh, BitcoinTestFramework):
             wire = self.info(n)["diag"]
             assert wire["received"]["poll"]["frames"] > 0
             assert wire["sent"]["poll"]["frames"] > 0
-        assert sum(self.info(n)["fetches"]["served"] for n in self.nodes) > 0
             # And getpeerinfo counts the frames under their own names.
             for peer in n.getpeerinfo():
                 assert peer["bytesrecv_per_msg"].get("snowstorm", 0) > 0
                 assert_equal(peer["bytesrecv_per_msg"].get("*other*", 0), 0)
+        assert sum(self.info(n)["fetches"]["served"] for n in self.nodes) > 0
         for n in self.nodes[1:]:
-            fetches = self.info(n)["fetches"]
             assert sum(p["bytesrecv_per_msg"].get("ssbody", 0)
                        for p in n.getpeerinfo()) > 0
+            fetches = self.info(n)["fetches"]
             assert fetches["registered"] > 0
             assert fetches["admitted"] + fetches["refused"] + fetches["not_found"] > 0
 
