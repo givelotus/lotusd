@@ -282,6 +282,16 @@ BOOST_AUTO_TEST_CASE(estimate_uses_settled_blocks) {
     BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
     // A node alone sees about one node
     BOOST_CHECK(*est.size > 0.1 && *est.size < 10);
+    // and every minimum is its own: Snowstorm's gate takes that as none
+    BOOST_CHECK_EQUAL(est.others, 0U);
+    // A peer's better claim for a settled block counts as another's
+    gossip.AddPeer(1);
+    const auto minima{gossip.GetMinima()};
+    const Gossip::BlockMinimum &deep{minima.back()};
+    BOOST_CHECK(gossip.OnClaim(1, ClaimBelow(deep.block, deep.min_id)) == ClaimResult::IMPROVED);
+    est = gossip.GetEstimate();
+    BOOST_CHECK_EQUAL(est.others, 1U);
+    BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
