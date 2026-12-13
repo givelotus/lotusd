@@ -19,7 +19,12 @@ import time
 from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE
 from test_framework.messages import MSG_TX
 from test_framework.p2p import P2PInterface, p2p_lock
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import (
+    MESH_ARGS,
+    MESH_JOB_SLOTS,
+    MESH_SIZE,
+    SnowstormMesh,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.wallet import MiniWallet
 
@@ -45,6 +50,9 @@ class InvCounter(P2PInterface):
 
 
 class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
+    # A whole mesh: as heavy as several ordinary tests side by side.
+    job_slots = MESH_JOB_SLOTS
+
     def set_test_params(self):
         self.num_nodes = NODES
         self.setup_clean_chain = True
