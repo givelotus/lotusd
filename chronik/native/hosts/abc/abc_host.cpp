@@ -247,7 +247,7 @@ void FillV2StateRoots(Tx &tx) {
 }
 
 TxOutput ConvertOutput(const CTxOut &output) {
-    return TxOutput{
+    TxOutput out{
         .sats = output.nValue / Amount::satoshi(),
         .script = OutputScript(output),
     };
