@@ -5,6 +5,7 @@
 #include <arith_uint256.h>
 
 #include <uint256.h>
+#include <util/string.h>
 
 #include <test/util/setup_common.h>
 
@@ -24,7 +25,8 @@ static inline arith_uint256 arith_uint256V(const std::vector<uint8_t> &vch) {
     return UintToArith256(uint256(vch));
 }
 static inline arith_uint256 arith_uint256S(const std::string &str) {
-    return UintToArith256(uint256S(str));
+    // Numeric hex, most significant digit first.
+    return ArithFromUserHex(util::TrimStringView(str)).value();
 }
 
 const uint8_t R1Array[] =
