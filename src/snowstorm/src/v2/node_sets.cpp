@@ -1807,6 +1807,22 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
     deferred = open_bodies_;
     recompute_candidate();
 }
+void SnowstormNode::Impl::record_batch(std::vector<ShortId> ids, std::uint64_t size, const Root &overlay_root, Time cut) {
+    detail::BatchRecord batch;
+    batch.epoch = epoch_;
+    batch.overlay_root = overlay_root;
+    batch.prefix_root = prefix_root_;
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    ids.shrink_to_fit();
+    batch.ids = std::move(ids);
+    batch.size = size;
+    batch.cut = cut;
+    batch.frozen = now_;
+    batches_.push_back(std::move(batch));
+    walk_stale_ = true;
+    prefix_index_.emplace(prefix_root_, epoch_);
+}
 /** §5.5: atomic within one call. */
 void SnowstormNode::Impl::freeze() {
     ensure_working_view();
@@ -1819,21 +1835,12 @@ void SnowstormNode::Impl::freeze() {
     frozen.overlay_root = working_root_;
     frozen.overlay_view = working_view_;
     frozen.batch.reserve(w_bodies_);
-    detail::BatchRecord batch;
-    batch.epoch = k;
-    batch.overlay_root = working_root_;
-    batch.prefix_root = prefix_root_;
-    collect_candidates(batch.ids);
-    batch.ids.shrink_to_fit();
+    std::vector<ShortId> ids;
+    collect_candidates(ids);
     for (const auto &body : bodies_) {
         if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.key_only() ? nullptr : body.tx});
     }
-    batch.size = frozen.batch.size();
-    batch.cut = epoch_started_.value_or(now_);
-    batch.frozen = now_;
-    batches_.push_back(std::move(batch));
-    walk_stale_ = true;
-    prefix_index_.emplace(prefix_root_, k);
+    record_batch(std::move(ids), frozen.batch.size(), working_root_, epoch_started_.value_or(now_));
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();
     // §5.5: a refused ID ends here. One in E_k stays in O_k as an absent member: its key, no body.
@@ -1847,6 +1854,7 @@ void SnowstormNode::Impl::freeze() {
         if (body.in_w) {
             drop_adopted_inputs(&body);
             body.cls = BodyClass::frozen;
+            body.frozen_in = static_cast<std::uint32_t>(k);
             // §5.4 [v5.41]: a rollover keeps each incumbent that isn't frozen, so a frozen body holds no role.
             body.incumbent = false;
             --active_bodies_;
