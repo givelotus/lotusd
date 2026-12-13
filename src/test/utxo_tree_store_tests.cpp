@@ -350,29 +350,75 @@ BOOST_AUTO_TEST_CASE(open_checks_chain_and_schema) {
     { BOOST_CHECK_EQUAL(UtxoTreeStore(dir, CHAIN_A).NodeCount(), 2U); }
 
     const std::vector<uint8_t> meta_key{'s', 't', 'o', 'r', 'e'};
-    // An unknown schema version (the byte after the 8-byte magic).
     std::vector<uint8_t> meta(8 + 4 + 32, 0);
     std::memcpy(meta.data(), "UTXOTREE", 8);
-    meta[8] = 6;
     std::copy(CHAIN_A.begin(), CHAIN_A.end(), meta.begin() + 12);
-    RawEdit(dir, "meta", meta_key, meta);
-    BOOST_CHECK_EXCEPTION(UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
-                          names_dir);
-    // A store of an older schema is refused, and the message says why: 3
-    // has no check on its values, and the block records of 3 and 4 do not
-    // hold the coinbase coins that wait for the next block. (The node adds
-    // what to do, as for every store it cannot use.)
-    for (const uint8_t older : {uint8_t{3}, uint8_t{4}}) {
-        meta[8] = older;
+    // A newer schema version (the bytes after the 8-byte magic) is refused,
+    // says so, and is left as it is.
+    for (const uint32_t newer : {uint32_t{6}, uint32_t{0x01000005}}) {
+        for (int i = 0; i < 4; ++i) {
+            meta[8 + i] = uint8_t(newer >> (8 * i));
+        }
         RawEdit(dir, "meta", meta_key, meta);
         BOOST_CHECK_EXCEPTION(
             UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
             [&](const UtxoTreeStoreError &e) {
-                const std::string what = e.what();
                 return names_dir(e) &&
-                       what.find("written by another version") !=
+                       std::string(e.what()).find("written by a newer "
+                                                  "version") !=
                            std::string::npos;
             });
+    }
+    meta[9] = meta[10] = meta[11] = 0;
+    meta[8] = 5;
+    RawEdit(dir, "meta", meta_key, meta);
+    BOOST_CHECK_EQUAL(UtxoTreeStore(dir, CHAIN_A).NodeCount(), 2U);
+
+    // A store of an older schema of another chain is refused like any store
+    // of another chain, and kept.
+    meta[8] = 4;
+    std::copy(CHAIN_B.begin(), CHAIN_B.end(), meta.begin() + 12);
+    RawEdit(dir, "meta", meta_key, meta);
+    BOOST_CHECK_EXCEPTION(
+        UtxoTreeStore(dir, CHAIN_A), UtxoTreeStoreError,
+        [&](const UtxoTreeStoreError &e) {
+            return names_dir(e) &&
+                   std::string(e.what()).find("different chain") !=
+                       std::string::npos;
+        });
+    std::copy(CHAIN_A.begin(), CHAIN_A.end(), meta.begin() + 12);
+    meta[8] = 5;
+    RawEdit(dir, "meta", meta_key, meta);
+    BOOST_CHECK_EQUAL(UtxoTreeStore(dir, CHAIN_A).NodeCount(), 2U);
+
+    // A store of an older schema of this chain (3 has no check on its
+    // values; the block records of 3 and 4 do not hold the coinbase coins
+    // that wait for the next block) is removed, and an empty store of this
+    // schema takes its place.
+    for (const uint8_t older : {uint8_t{0}, uint8_t{3}, uint8_t{4}}) {
+        {
+            UtxoTreeStore store(dir, CHAIN_A);
+            BOOST_CHECK(!store.ReplacedSchema());
+            if (store.NodeCount() == 0) {
+                FlushTo(store, {}, {n1, n2}, MakeHash(0xB0, 1), 1);
+            }
+            BOOST_CHECK_EQUAL(store.NodeCount(), 2U);
+        }
+        meta[8] = older;
+        RawEdit(dir, "meta", meta_key, meta);
+        {
+            UtxoTreeStore store(dir, CHAIN_A);
+            BOOST_CHECK_EQUAL(store.ReplacedSchema().value_or(99), older);
+            BOOST_CHECK_EQUAL(store.NodeCount(), 0U);
+            BOOST_CHECK_EQUAL(store.BlockStateCount(), 0U);
+            BOOST_CHECK(!store.FlushedBlock());
+        }
+        // The new store is of this schema: it opens as it is.
+        BOOST_CHECK(!UtxoTreeStore(dir, CHAIN_A).ReplacedSchema());
+    }
+    {
+        UtxoTreeStore store(dir, CHAIN_A);
+        FlushTo(store, {}, {n1, n2}, MakeHash(0xB0, 1), 1);
     }
     // A truncated schema record.
     RawEdit(dir, "meta", meta_key, std::vector<uint8_t>{'U', 'T'});
