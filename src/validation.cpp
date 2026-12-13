@@ -4855,6 +4855,14 @@ CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
       m_catcherview(&m_dbview) {
     if (!m_tree_store_dir.empty()) {
         OpenBlockStateStore(m_tree_store_dir);
+        if (const auto older =
+                GetBlockStateStoreInfo(m_tree_store_dir).replaced_schema) {
+            LogPrintf("UTXO tree store: the store in %s was of an older "
+                      "format (schema %d) and has been removed; the tree is "
+                      "being rebuilt from the blocks on disk, each checked "
+                      "against its header\n",
+                      m_tree_store_dir, *older);
+        }
     }
 }
 
@@ -12050,6 +12058,16 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
                       BlockName(tip));
         }
         if (!EnsureBlockState(tip, error)) {
+            if (before.replaced_schema) {
+                // The tree can only be rebuilt from blocks that are valid
+                // under this version's rules.
+                error += " The tree store was of an older format (schema " +
+                         std::to_string(*before.replaced_schema) +
+                         ") and has been rebuilt from the blocks on disk; if "
+                         "those blocks were made by an older version under "
+                         "older rules, the chain on disk cannot be used by "
+                         "this version.";
+            }
             error += remedy;
             return false;
         }

@@ -100,8 +100,13 @@ struct UtxoTreeBlockState {
 class UtxoTreeStore {
 public:
     // Opens the store in `dir`, creating the directory and an empty store
-    // when there is none. An existing store must carry this schema and this
-    // chain id; anything else throws an error naming the directory.
+    // when there is none. The directory is the store's own. An existing store
+    // must carry this chain id and this schema, with one exception: a store
+    // of this chain with an OLDER schema is removed, with everything in the
+    // directory, and an empty store takes its place (ReplacedSchema says
+    // so); the caller derives its contents again. Anything else (another
+    // chain, a newer schema, a record this version cannot read, damage)
+    // throws an error naming the directory and leaves the store as it is.
     UtxoTreeStore(const std::filesystem::path &dir, const Hash &chain_id);
     ~UtxoTreeStore();
 
@@ -176,6 +181,10 @@ public:
     uint64_t NodeCount() const;
     uint64_t BlockStateCount() const;
 
+    // The schema of the older store this one replaced when it was opened;
+    // empty when it opened the store it found, or found none.
+    std::optional<uint32_t> ReplacedSchema() const { return m_replaced_schema; }
+
     // Calls `fn` for every stored node in hash order. The record is only
     // valid during the call. For tests and consistency checks: it reads the
     // whole store.
@@ -196,6 +205,7 @@ private:
     uint32_t m_nodes{0};
     uint32_t m_block_states{0};
     uint32_t m_meta{0};
+    std::optional<uint32_t> m_replaced_schema;
 
     // One flush at a time.
     std::mutex m_flush_mutex;
