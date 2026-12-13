@@ -374,6 +374,55 @@ std::optional<ExtScriptMember> FindExtScript(const Ctx &ctx,
     return ExtScriptMember{*type->indexed_group, std::move(*payload)};
 }
 
+/**
+ * The script a /script route or a batch row names: an extension group's
+ * member (found by FindExtScript) or a core script.
+ */
+struct ScriptTarget {
+    /** The extension group, or nullptr for a core script. */
+    const GroupDef *ext_group = nullptr;
+    GroupMemberArg member;
+
+    static ScriptTarget Find(const Ctx &ctx, std::string_view script_type,
+                             std::string_view payload_hex) {
+        ScriptTarget target;
+        if (std::optional<ExtScriptMember> ext =
+                FindExtScript(ctx, script_type, payload_hex)) {
+            target.ext_group = &ext->group;
+            target.member.member = std::move(ext->member);
+        } else {
+            target.member = GetGroupMember(script_type, payload_hex);
+        }
+        return target;
+    }
+
+    query::GroupHistoryQuery History(const Ctx &ctx,
+                                     const IndexerSnapshot &snap) const {
+        return ext_group ? ctx.ExtHistory(snap, *ext_group)
+                         : ctx.ScriptHistory(snap);
+    }
+
+    /**
+     * A page of the UTXOs and the script they are listed under: the member
+     * itself (e.g. the branch root) for an extension group, whose coins' own
+     * outputs are on /tx.
+     */
+    std::pair<Bytes, query::UtxoPlan<proto::ScriptUtxo>>
+    Utxos(const Ctx &ctx, const IndexerSnapshot &snap, size_t page_num,
+          size_t page_size) const {
+        if (ext_group) {
+            return {*member.member,
+                    ctx.ExtUtxos(snap, *ext_group)
+                        .ValueUtxos(*member.member, page_num, page_size)};
+        }
+        const query::GroupUtxosQuery script_utxos = ctx.ScriptUtxos(snap);
+        const script::Script script =
+            script_utxos.Script(member, ctx.indexer.Params().decompress_pubkey);
+        return {script.bytecode(),
+                script_utxos.ValueUtxos(script.view(), page_num, page_size)};
+    }
+};
+
 enum class HistoryKind { Confirmed, History, Unconfirmed };
 
 /** Group history routes: parse member, then page params, then query. */
@@ -461,29 +510,40 @@ proto::ScriptUtxos MakeScriptUtxos(const Bytes &script,
     return result;
 }
 
+/**
+ * The script a batch row names, carrying raw binary protobuf payload bytes
+ * (extension 32-byte hashes stay in internal digest order without reversal).
+ */
+ScriptTarget BatchTarget(const Ctx &ctx, const proto::ScriptRef &script_req) {
+    const ByteView payload(
+        reinterpret_cast<const uint8_t *>(script_req.payload().data()),
+        script_req.payload().size());
+    if (std::optional<ExtScriptMember> ext =
+            FindExtScriptBytes(ctx, script_req.script_type(), payload)) {
+        ScriptTarget target;
+        target.ext_group = &ext->group;
+        target.member.member = std::move(ext->member);
+        return target;
+    }
+    ScriptTarget target;
+    target.member =
+        GetGroupMember(script_req.script_type(), HexEncode(payload));
+    return target;
+}
+
 HttpResponse ScriptBatchUtxos(const Ctx &ctx, const HttpRequest &req) {
     const auto request =
         ParseProtobufRequest<proto::ScriptBatchUtxosRequest>(req);
     const auto &scripts = request.params().scripts();
     CheckBatchScriptValidity(scripts);
     IndexerSnapshot snap = ctx.indexer.Snapshot();
-    const query::GroupUtxosQuery script_utxos = ctx.ScriptUtxos(snap);
     std::vector<std::pair<Bytes, query::UtxoPlan<proto::ScriptUtxo>>> plans;
     plans.reserve(size_t(scripts.size()));
     // The batch shares one page, which bounds how long the lock is held
     size_t num_entries = 0;
     for (const proto::ScriptRef &script_req : scripts) {
-        const std::string payload_hex =
-            HexEncode(ByteView(reinterpret_cast<const uint8_t *>(
-                                   script_req.payload().data()),
-                               script_req.payload().size()));
-        const GroupMemberArg member =
-            GetGroupMember(script_req.script_type(), payload_hex);
-        const script::Script script = script_utxos.Script(
-            member, ctx.indexer.Params().decompress_pubkey);
-        plans.emplace_back(script.bytecode(),
-                           script_utxos.ValueUtxos(
-                               script.view(), 0, query::MAX_UTXOS_PAGE_SIZE));
+        plans.push_back(BatchTarget(ctx, script_req)
+                            .Utxos(ctx, snap, 0, query::MAX_UTXOS_PAGE_SIZE));
         num_entries += plans.back().second.num_entries;
         if (num_entries > query::MAX_UTXOS_PAGE_SIZE) {
             throw ChronikError(
@@ -512,8 +572,6 @@ HttpResponse ScriptBatchSummary(const Ctx &ctx, const HttpRequest &req) {
     const auto &scripts = request.params().scripts();
     CheckBatchScriptValidity(scripts);
     IndexerSnapshot snap = ctx.indexer.Snapshot();
-    const query::GroupHistoryQuery script_history = ctx.ScriptHistory(snap);
-    const query::GroupUtxosQuery script_utxos = ctx.ScriptUtxos(snap);
     struct Row {
         query::TxPagePlan history;
         uint32_t num_utxos = 0;
@@ -526,27 +584,20 @@ HttpResponse ScriptBatchSummary(const Ctx &ctx, const HttpRequest &req) {
     for (const proto::ScriptRef &script_req : scripts) {
         std::optional<query::TxPagePlan> history;
         try {
-            const std::string payload_hex =
-                HexEncode(ByteView(reinterpret_cast<const uint8_t *>(
-                                       script_req.payload().data()),
-                                   script_req.payload().size()));
-            const GroupMemberArg member =
-                GetGroupMember(script_req.script_type(), payload_hex);
+            const ScriptTarget target = BatchTarget(ctx, script_req);
             // As a best effort we use the default page size to load these
             // txs and extract the latest tx from this.
-            history =
-                script_history.RevHistory(member, 0, query::DEFAULT_PAGE_SIZE);
+            history = target.History(ctx, snap).RevHistory(
+                target.member, 0, query::DEFAULT_PAGE_SIZE);
             if (history->deferred) {
                 partial = std::move(history);
                 break;
             }
-            const script::Script script = script_utxos.Script(
-                member, ctx.indexer.Params().decompress_pubkey);
             const uint32_t num_utxos =
-                uint32_t(script_utxos
-                             .ValueUtxos(script.view(), 0,
-                                         std::numeric_limits<size_t>::max())
-                             .utxos.size());
+                uint32_t(target
+                             .Utxos(ctx, snap, 0,
+                                    std::numeric_limits<size_t>::max())
+                             .second.utxos.size());
             rows.push_back(Row{std::move(*history), num_utxos});
         } catch (...) {
             deferred = std::current_exception();
@@ -711,38 +762,16 @@ void RegisterQueryRoutes(Router &router, const RouteContext &route_ctx) {
                [ctx](const HttpRequest &req, const PathParams &p) {
                    const UtxoPageParams page =
                        GetUtxoPageParams(req.QueryParams());
-                   if (std::optional<ExtScriptMember> ext =
-                           FindExtScript(ctx, p[0], p[1])) {
-                       // The member (e.g. the branch root) stands for the
-                       // script: each coin's own output is on /tx.
-                       IndexerSnapshot snap = ctx.indexer.Snapshot();
-                       query::UtxoPlan<proto::ScriptUtxo> plan =
-                           ctx.ExtUtxos(snap, ext->group)
-                               .ValueUtxos(ext->member, page.page_num,
-                                           page.page_size);
-                       snap.Unlock();
-                       const uint32_t num_pages =
-                           page.NumPages(plan.num_entries);
-                       query::FinishUtxos(ctx.host, plan);
-                       proto::ScriptUtxos utxos =
-                           MakeScriptUtxos(ext->member, std::move(plan));
-                       utxos.set_num_pages(num_pages);
-                       return HttpResponse::Protobuf(utxos);
-                   }
+                   const ScriptTarget target =
+                       ScriptTarget::Find(ctx, p[0], p[1]);
                    IndexerSnapshot snap = ctx.indexer.Snapshot();
-                   const query::GroupUtxosQuery script_utxos =
-                       ctx.ScriptUtxos(snap);
-                   const GroupMemberArg member = GetGroupMember(p[0], p[1]);
-                   const script::Script script = script_utxos.Script(
-                       member, ctx.indexer.Params().decompress_pubkey);
-                   query::UtxoPlan<proto::ScriptUtxo> plan =
-                       script_utxos.ValueUtxos(script.view(), page.page_num,
-                                               page.page_size);
+                   auto [script, plan] = target.Utxos(
+                       ctx, snap, page.page_num, page.page_size);
                    snap.Unlock();
                    const uint32_t num_pages = page.NumPages(plan.num_entries);
                    query::FinishUtxos(ctx.host, plan);
                    proto::ScriptUtxos utxos =
-                       MakeScriptUtxos(script.bytecode(), std::move(plan));
+                       MakeScriptUtxos(script, std::move(plan));
                    utxos.set_num_pages(num_pages);
                    return HttpResponse::Protobuf(utxos);
                });
