@@ -111,7 +111,7 @@ inline bool TimeTxidLessBe(const std::pair<int64_t, TxId> &a,
     return HashLessBe(a.second, b.second);
 }
 
-/** Rust `Sha256d::from_be_hex` (TxId/BlockHash/TokenId FromStr). */
+/** A txid, block hash or token id from its 64 byte-reversed hex digits. */
 std::optional<Hash32> ParseHashBeHex(std::string_view hex);
 
 /** Rust `HashOrHeight::from_str`: "400: Not a hash or height: {0}" */
