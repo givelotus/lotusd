@@ -30,6 +30,8 @@ public:
     virtual snowstorm::v2::Stats stats() const = 0;
     //! Replies matched to a poll still open in its round, without copying stats().
     virtual uint64_t CorrelatedPollReplies() const = 0;
+    //! The monotone counters alone, in constant time (for metrics)
+    virtual snowstorm::v2::Counters counters() const { return stats().counters; }
 };
 
 using SnowstormCoreFactory =
