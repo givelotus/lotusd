@@ -80,6 +80,9 @@ BOOST_AUTO_TEST_CASE(claim_validation) {
     BOOST_CHECK(own.block == tip);
     BOOST_REQUIRE(own.min_id);
     BOOST_CHECK(own.own);
+    // One change per block for the own claims
+    const uint64_t own_changes{gossip.m_minimum_changes.load()};
+    BOOST_CHECK_GT(own_changes, 0U);
 
     // Good and smaller: improved
     const Claim good{ClaimBelow(tip, own.min_id)};
@@ -118,6 +121,20 @@ BOOST_AUTO_TEST_CASE(claim_validation) {
         chain.blocks[chain.blocks.size() - WINDOW_BLOCKS].GetBlockHash()};
     BOOST_CHECK(gossip.OnClaim(1, ClaimBelow(last, std::nullopt)) !=
                 ClaimResult::UNKNOWN_BLOCK);
+
+    // What checking took: two bad proofs; the first good claim checked and
+    // the second copy of it not, nor the two unknown blocks; the last claim
+    // is checked only if it happens to beat the block's own id.
+    BOOST_CHECK_EQUAL(gossip.m_received.load(), 7U);
+    BOOST_CHECK_EQUAL(gossip.m_bad_proof.load(), 2U);
+    BOOST_CHECK_EQUAL(gossip.m_verified.load() + gossip.m_unverified.load(),
+                      5U);
+    BOOST_CHECK_GE(gossip.m_verified.load(), 1U);
+    BOOST_CHECK_GE(gossip.m_unverified.load(), 3U);
+    BOOST_CHECK_GT(gossip.m_verify_ns.load(), 0U);
+    // Each verified claim changed its block's minimum
+    BOOST_CHECK_EQUAL(gossip.m_minimum_changes.load() - own_changes,
+                      gossip.m_verified.load());
 }
 
 BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
@@ -132,7 +149,11 @@ BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
     // A new peer is sent the minimum of every block of the window but the
     // tip
     gossip.AddPeer(1);
-    gossip.AddPeer(2);
+    gossip.AddPeer(2, /*inbound=*/true);
+    // Added twice: counted once
+    gossip.AddPeer(2, /*inbound=*/true);
+    BOOST_CHECK_EQUAL(gossip.m_peers_outbound.load(), 1U);
+    BOOST_CHECK_EQUAL(gossip.m_peers_inbound.load(), 1U);
     BOOST_CHECK_EQUAL(sent.claims.size(), 2 * (chain.blocks.size() - 1));
     sent.claims.clear();
 
@@ -173,6 +194,9 @@ BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
 
     // A gone peer is sent nothing
     gossip.RemovePeer(2);
+    gossip.RemovePeer(2);
+    BOOST_CHECK_EQUAL(gossip.m_peers_inbound.load(), 0U);
+    BOOST_CHECK_EQUAL(gossip.m_peers_outbound.load(), 1U);
     gossip.OnTip(chain.Extend(rng), true);
     BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
     BOOST_CHECK_EQUAL(sent.claims[0].first, 1);
