@@ -4046,6 +4046,11 @@ BOOST_AUTO_TEST_CASE(a_frozen_absent_member_nobody_serves_stays_absent) {
 // Each is asked for at once, and the child's body can come first, its parent
 // still missing. The child waits for that fetch rather than being given up, and
 // once the parent is admitted so is the child, and the batch is whole.
+//
+// This is the whole proof of that path. Through the daemon it can't be staged:
+// the core keeps a refused transaction as an absent member only if the refusal
+// falls between the node's own cut and the freeze of that same round, which
+// the clocks of the node and of its peers decide. Here the core is scripted.
 BOOST_AUTO_TEST_CASE(an_absent_child_waits_for_its_absent_parent) {
     StartHost();
     const auto present{NewTx()};
@@ -4079,8 +4084,13 @@ BOOST_AUTO_TEST_CASE(an_absent_child_waits_for_its_absent_parent) {
         return admitted == 2;
     }));
     Settle();
+    BOOST_CHECK_EQUAL(FrozenCounter("absent"), 2);
     BOOST_CHECK_EQUAL(FrozenCounter("absent_filled"), 2);
     BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 0);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_parent_waits"), 1);
+    // The first peer asked had both: neither was asked of a second, so neither
+    // was absent for longer than one fetch.
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_requests"), 2);
     // Every member is in place, so the overlay, with the frozen root, is usable.
     const auto overlay{Overlay()};
     BOOST_REQUIRE(overlay);
