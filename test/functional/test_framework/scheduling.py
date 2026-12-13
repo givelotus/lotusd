@@ -12,8 +12,7 @@ slots as it takes are free.
 
 Tests start in the order they are given. A test that does not fit yet is
 waited for; no later test overtakes it, so a heavy test is never kept waiting
-by a stream of light ones. The runner puts the heaviest tests first, where
-they fill the slots between them.
+by a stream of light ones. The runner gives the longest tests first.
 """
 
 import threading
