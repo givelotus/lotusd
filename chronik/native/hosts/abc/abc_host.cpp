@@ -798,13 +798,17 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
         return std::nullopt;
     }
     try {
+        // One tip under one lock: the rate, its height and its block id all
+        // belong to the same block.
         LOCK(cs_main);
-        const V2IndexedFeeRate rate =
-            GetV2IndexedFeeRate(m_node.chainman->ActiveTip());
-        return IndexedFeeRate{
+        const CBlockIndex *tip = m_node.chainman->ActiveTip();
+        const V2IndexedFeeRate rate = GetV2IndexedFeeRate(tip);
+        IndexedFeeRate out{
             rate.atoms_per_kcu, uint64_t(rate.height),
             rate.floor_atoms_per_kcu, rate.dust_limit_atoms,
             lotus::v2::MonetaryInteger(rate.rent.per_block).str()};
+        std::copy_n(tip->GetBlockHash().begin(), 32, out.block_id.begin());
+        return out;
     } catch (const V2StateCacheError &failure) {
         StopOnTreeStore(failure);
         return std::nullopt;
