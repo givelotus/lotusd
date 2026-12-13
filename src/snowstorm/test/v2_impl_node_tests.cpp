@@ -6,6 +6,7 @@
 #include <snowstorm/v2/testing.h>
 #include <snowstorm/v2/node.h>
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <chrono>
 #include <bit>
@@ -84,8 +85,10 @@ Config base_config(std::uint64_t seed, std::uint64_t m = 256) {
 }
 const ShortIdKey KEY{11, 22};
 TipContext tip_context() { TipContext tip{}; tip.fill(7); return tip; }
-TipChanged tip_event(std::vector<AdmittedEntry> surviving, JournalSeq seq = 1) {
+/** `network_size`: the host's estimate for the tip (§8.1 [v5.44]); 0, none, closes rounds below K. */
+TipChanged tip_event(std::vector<AdmittedEntry> surviving, JournalSeq seq = 1, std::uint32_t network_size = 0) {
     TipChanged tip;
+    tip.network_size = network_size;
     tip.context = tip_context();
     tip.key = KEY;
     tip.seq = seq;
@@ -193,7 +196,7 @@ struct Net {
             pool[short_id(KEY, body->tx_hash())] = body;
             entries.push_back({body, next_incarnation++});
         }
-        drive(index, tip_event(std::move(entries), ++seq[index]));
+        drive(index, tip_event(std::move(entries), ++seq[index], std::uint32_t(nodes.size())));
     }
     void serve_fetches() {
         if (!answer_fetches) return;
@@ -2502,7 +2505,7 @@ BOOST_AUTO_TEST_CASE(no_round_with_no_peer_to_poll) {
     // Not pollable: it can still poll this node.
     node.apply(PeerConnected{2, {WIRE_VERSION, 100, false}}, 0);
     const auto known = tx(1);
-    node.apply(tip_event({{known, 1}}), 0);
+    node.apply(tip_event({{known, 1}}, 1, 3), 0);
     BOOST_REQUIRE(node.stats().snowstorm_on);
     node.apply(PeerDisconnected{1}, 0);
     const auto idle = node.apply(TimerFired{}, 1000000);
@@ -2573,7 +2576,7 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_off_for_a_tip_with_no_pollable_peer) {
     BOOST_CHECK(!node.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, 0U);
     // The next tip starts with it: on, the tip's cut runs, and a round polls it.
-    node.apply(tip_event({{known, 3}, {later, 4}}, 5), 3000001);
+    node.apply(tip_event({{known, 3}, {later, 4}}, 5, 2), 3000001);
     stats = node.stats();
     BOOST_CHECK(stats.snowstorm_on);
     BOOST_CHECK_EQUAL(stats.counters.cuts_performed, 1U);
@@ -6846,7 +6849,7 @@ BOOST_AUTO_TEST_CASE(a_sample_size_of_nine_polls_all_of_eight_peers) {
     SnowstormNode node(config);
     for (PeerId peer = 1; peer < K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const auto known = tx(1);
-    node.apply(tip_event({{known, 1}}), 0);
+    node.apply(tip_event({{known, 1}}, 1, K), 0);
     BOOST_CHECK(node.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 1000000)).size(), K - 1);
     BOOST_CHECK_EQUAL(node.stats().round.k, K - 1);
@@ -6856,7 +6859,7 @@ BOOST_AUTO_TEST_CASE(a_sample_size_of_nine_polls_all_of_eight_peers) {
     BOOST_CHECK_EQUAL(node.stats().round.k, K);
     BOOST_CHECK_EQUAL(node.stats().round.threshold, 6U);
     auto usual = connected_node(K);
-    usual.apply(tip_event({{known, 1}}), 0);
+    usual.apply(tip_event({{known, 1}}, 1, K + 1), 0);
     BOOST_CHECK(usual.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(polls_in(usual.apply(TimerFired{}, 1000000)).size(), K);
 }
@@ -6943,7 +6946,7 @@ BOOST_AUTO_TEST_CASE(below_seven_polled_a_freeze_takes_every_peer) {
             auto node = connected_node(4);
             const auto common = tx(1);
             const auto w = sorted_ids({common});
-            node.apply(tip_event({{common, 1}}), 0);
+            node.apply(tip_event({{common, 1}}, 1, 5), 0);
             BOOST_REQUIRE(node.stats().snowstorm_on);
             Time now = 1000000;
             auto polls = polls_of(node.apply(TimerFired{}, now));
@@ -6981,7 +6984,7 @@ BOOST_AUTO_TEST_CASE(below_seven_polled_a_freeze_takes_every_peer) {
     }
     auto alone = connected_node(1);
     const auto common = tx(1);
-    alone.apply(tip_event({{common, 1}}), 0);
+    alone.apply(tip_event({{common, 1}}, 1, 2), 0);
     BOOST_REQUIRE(alone.stats().snowstorm_on);
     Time now = 0;
     BOOST_CHECK_EQUAL(rounds_to_freeze(alone, common, now, 100), 3);
@@ -6993,7 +6996,7 @@ BOOST_AUTO_TEST_CASE(below_seven_polled_a_freeze_takes_every_peer) {
 BOOST_AUTO_TEST_CASE(a_change_in_the_number_polled_clears_the_run) {
     auto node = connected_node(2);
     const auto common = tx(1);
-    node.apply(tip_event({{common, 1}}), 0);
+    node.apply(tip_event({{common, 1}}, 1, 4), 0);
     Time now = 0;
     BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 2), 0);
     BOOST_CHECK_EQUAL(node.stats().root_run_length, 2U);
@@ -7014,9 +7017,74 @@ BOOST_AUTO_TEST_CASE(a_tip_with_no_pollable_peer_is_off) {
     BOOST_CHECK(abstain_reason(node.apply(WireMessage{1, frame(prefix_poll(node.stats(), 1, 4))}, 1000001)) == AbstainReason::resource_limited);
     node.apply(PeerConnected{2, {WIRE_VERSION, 100, true}}, 1000002);
     BOOST_CHECK(!node.stats().snowstorm_on);
-    node.apply(tip_event({{known, 2}}, 2), 1000003);
+    node.apply(tip_event({{known, 2}}, 2, 2), 1000003);
     BOOST_CHECK(node.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 2000000)).size(), 1U);
+}
+/** §8.1 [v5.44, the owner's decision of 2026-12-13]: below K a round opens only when the
+ * estimate says the peers and the node are about the whole network, (n + 1) * 3/2 >= E. */
+BOOST_AUTO_TEST_CASE(may_freeze_below_the_sample_size_needs_the_estimate) {
+    // At or above K the estimate is not consulted.
+    for (const std::uint32_t estimate : {0U, 1U, 37U, 1000000U}) {
+        BOOST_CHECK(may_freeze(37, 37, estimate));
+        BOOST_CHECK(may_freeze(15, 15, estimate));
+    }
+    // No peer: never.
+    BOOST_CHECK(!may_freeze(0, 37, 1));
+    BOOST_CHECK(!may_freeze(0, 0, 0));
+    // Below K with no estimate: never.
+    for (std::uint32_t n = 1; n < 37; ++n) BOOST_CHECK(!may_freeze(n, 37, 0));
+    // The boundary: (n + 1) * 3 >= 2 * E.
+    BOOST_CHECK(may_freeze(1, 37, 3));   // 2 nodes cover an estimate of 3
+    BOOST_CHECK(!may_freeze(1, 37, 4));
+    BOOST_CHECK(may_freeze(3, 37, 6));   // 4 nodes cover 6
+    BOOST_CHECK(!may_freeze(3, 37, 7));
+    BOOST_CHECK(may_freeze(19, 37, 30)); // half of a 39-node mesh: 20 * 1.5 = 30
+    BOOST_CHECK(!may_freeze(19, 37, 31));
+    BOOST_CHECK(!may_freeze(4, 37, 39)); // a rejoining node with 4 peers of 39
+    BOOST_CHECK(may_freeze(36, 37, 55));
+    BOOST_CHECK(!may_freeze(36, 37, 56));
+    BOOST_CHECK(!may_freeze(36, 37, std::numeric_limits<std::uint32_t>::max()));
+    BOOST_CHECK(may_freeze(std::numeric_limits<std::uint32_t>::max() - 1, std::numeric_limits<std::uint32_t>::max(),
+                           std::numeric_limits<std::uint32_t>::max()));
+}
+/** §8.1 [v5.44]: a tip below K with no estimate, or one its peers do not cover, is off: no round, no
+ * cut, polls answered REPLY_ABSTAIN(resource_limited). An estimate the peers cover at the next tip
+ * turns it on. */
+BOOST_AUTO_TEST_CASE(below_the_sample_size_a_tip_without_a_covering_estimate_is_off) {
+    for (const std::uint32_t estimate : {0U, 9U}) {
+        BOOST_TEST_CONTEXT("estimate " << estimate) {
+            auto node = connected_node(4);
+            const auto known = tx(1);
+            node.apply(PeerConnected{5, {WIRE_VERSION, 100, false}}, 0);
+            node.apply(tip_event({{known, 1}}, 1, estimate), 0);
+            BOOST_CHECK(!node.stats().snowstorm_on);
+            BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, 0U);
+            BOOST_CHECK(polls_in(node.apply(TimerFired{}, 1000000)).empty());
+            BOOST_CHECK(abstain_reason(node.apply(WireMessage{5, frame(prefix_poll(node.stats(), 1, 4))}, 1000001)) == AbstainReason::resource_limited);
+            node.apply(tip_event({{known, 2}}, 2, 7), 1000003);
+            BOOST_CHECK(node.stats().snowstorm_on);
+            BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 2000000)).size(), 4U);
+        }
+    }
+}
+/** §8.1 [v5.44]: within a tip that's on, dropping below K to peers that do not cover the tip's
+ * estimate pauses rounds, as a drop to no peer does; peers back to K resume them. The estimate is
+ * the tip's: it does not change within the tip. */
+BOOST_AUTO_TEST_CASE(below_the_sample_size_within_a_tip_rounds_pause_until_the_peers_cover_the_estimate) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1);
+    node.apply(tip_event({{known, 1}}, 1, 39), 0);
+    BOOST_REQUIRE(node.stats().snowstorm_on);
+    BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 1000000)).size(), std::size_t{PEERS});
+    // A split: 33 of 37 peers go. 5 nodes do not cover 39.
+    for (PeerId peer = 5; peer <= PEERS; ++peer) node.apply(PeerDisconnected{peer}, 30000000);
+    BOOST_CHECK(polls_in(node.apply(TimerFired{}, 60000000)).empty());
+    BOOST_CHECK(!node.stats().round.open);
+    BOOST_CHECK(node.stats().snowstorm_on);
+    // Peers back to 25: 26 * 1.5 = 39 covers the tip's estimate.
+    for (PeerId peer = 5; peer <= 25; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 60000001);
+    BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 90000000)).size(), 25U);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
