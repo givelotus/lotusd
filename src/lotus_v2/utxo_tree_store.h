@@ -185,6 +185,10 @@ public:
     // empty when it opened the store it found, or found none.
     std::optional<uint32_t> ReplacedSchema() const { return m_replaced_schema; }
 
+    // True when Open() ran the structural check because the previous session
+    // did not close cleanly (non-empty mdbx.lck). Clean opens skip the check.
+    bool CheckedOnOpen() const { return m_checked_on_open; }
+
     // Calls `fn` for every stored node in hash order. The record is only
     // valid during the call. For tests and consistency checks: it reads the
     // whole store.
@@ -206,6 +210,7 @@ private:
     uint32_t m_block_states{0};
     uint32_t m_meta{0};
     std::optional<uint32_t> m_replaced_schema;
+    bool m_checked_on_open{false};
 
     // One flush at a time.
     std::mutex m_flush_mutex;

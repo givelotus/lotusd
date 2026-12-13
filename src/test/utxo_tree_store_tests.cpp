@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -514,6 +515,242 @@ BOOST_AUTO_TEST_CASE(corruption_is_reported) {
         BOOST_CHECK(!store.ReadNode(n2).has_value());
         UtxoTreeStore::Flush flush(store);
         BOOST_CHECK_THROW(flush.DeleteNode(n2), UtxoTreeStoreError);
+    }
+}
+
+namespace {
+
+constexpr size_t MDBX_PAGE_SIZE = 4096;
+constexpr size_t MDBX_PAGE_HDR = 20;
+constexpr uint16_t MDBX_P_LEAF = 0x02;
+
+uint16_t ReadLE16(const uint8_t *p) {
+    return uint16_t(p[0]) | (uint16_t(p[1]) << 8);
+}
+
+uint64_t ReadLE64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) {
+        v |= uint64_t(p[i]) << (8 * i);
+    }
+    return v;
+}
+
+// Find the latest-txnid leaf page and entry index holding `target_key` in
+// `mdbx_dat`. Returns {page_file_offset, entry_index}.
+std::optional<std::pair<size_t, uint16_t>>
+FindLeafEntry(const fs::path &mdbx_dat, const TreeHash &target_key) {
+    std::ifstream in(mdbx_dat, std::ios::binary);
+    if (!in) {
+        return std::nullopt;
+    }
+    std::vector<uint8_t> buf((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+    const size_t npages = buf.size() / MDBX_PAGE_SIZE;
+    std::optional<std::pair<size_t, uint16_t>> best;
+    uint64_t best_txnid = 0;
+    for (size_t p = 3; p < npages; ++p) {
+        const uint8_t *pg = buf.data() + p * MDBX_PAGE_SIZE;
+        const uint16_t flags = ReadLE16(pg + 10);
+        if ((flags & MDBX_P_LEAF) == 0 || (flags & ~MDBX_P_LEAF) != 0) {
+            continue;
+        }
+        const uint64_t txnid = ReadLE64(pg);
+        const uint16_t lower = ReadLE16(pg + 12);
+        const uint16_t nkeys = lower / 2;
+        for (uint16_t i = 0; i < nkeys; ++i) {
+            const uint16_t ptr = ReadLE16(pg + MDBX_PAGE_HDR + 2 * i);
+            if (MDBX_PAGE_HDR + ptr + 8 + target_key.size() > MDBX_PAGE_SIZE) {
+                continue;
+            }
+            const uint8_t *node = pg + MDBX_PAGE_HDR + ptr;
+            const uint16_t ksize = ReadLE16(node + 6);
+            if (ksize == target_key.size() &&
+                std::memcmp(node + 8, target_key.data(), target_key.size()) ==
+                    0) {
+                if (!best || txnid >= best_txnid) {
+                    best_txnid = txnid;
+                    best = {p * MDBX_PAGE_SIZE, i};
+                }
+            }
+        }
+    }
+    return best;
+}
+
+void XorFileByte(const fs::path &path, size_t offset, uint8_t mask) {
+    std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+    BOOST_REQUIRE(f.good());
+    f.seekg(static_cast<std::streamoff>(offset));
+    char byte = 0;
+    f.read(&byte, 1);
+    BOOST_REQUIRE(f.good());
+    byte = static_cast<char>(static_cast<uint8_t>(byte) ^ mask);
+    f.seekp(static_cast<std::streamoff>(offset));
+    f.write(&byte, 1);
+    BOOST_REQUIRE(f.good());
+}
+
+// Snapshot `dir` while a store is open, preserving the non-empty mdbx.lck that
+// libmdbx leaves behind when a process terminates without closing the env.
+void CopyStoreDir(const fs::path &src, const fs::path &dst) {
+    std::error_code ec;
+    fs::remove_all(dst, ec);
+    fs::create_directories(dst);
+    for (const char *name : {"mdbx.dat", "mdbx.lck"}) {
+        fs::copy_file(src / name, dst / name,
+                      fs::copy_options::overwrite_existing);
+    }
+}
+
+} // namespace
+
+// A flipped byte in an MDBX leaf page's entry offset table (entries[i] beyond
+// the 4 KiB page) is caught on open after an unclean shutdown (non-empty
+// mdbx.lck) and reported as UtxoTreeStoreError instead of crashing; removing
+// the damaged store rebuilds cleanly; a clean open skips the structural check.
+BOOST_AUTO_TEST_CASE(corrupt_leaf_page_entry_offset_is_refused) {
+    const fs::path clean_dir =
+        m_args.GetDataDirBase() / "utxo_tree_corrupt_entry_ptr_clean";
+    const fs::path crash_dir =
+        m_args.GetDataDirBase() / "utxo_tree_corrupt_entry_ptr_crash";
+    const TreeHash block = MakeHash(0xB0, 1);
+    std::vector<TreeHash> keys;
+    keys.reserve(300);
+    for (uint32_t i = 0; i < 300; ++i) {
+        TreeHash k{};
+        k[0] = uint8_t(0x40 + (i >> 8));
+        k[1] = uint8_t(i & 0xFF);
+        k[31] = 1;
+        keys.push_back(k);
+    }
+    const std::vector<uint8_t> rec(191, 0x5A);
+    {
+        UtxoTreeStore store(clean_dir, CHAIN_A);
+        UtxoTreeStore::Flush flush(store);
+        for (const TreeHash &k : keys) {
+            flush.PutNode(k, rec);
+        }
+        flush.PutBlockState(block, 1, std::vector<uint8_t>{1, 0x5A});
+        flush.Commit(block);
+        // Snapshot while still open: mdbx.lck is non-empty, matching a crash.
+        CopyStoreDir(clean_dir, crash_dir);
+    }
+
+    // Clean close truncated mdbx.lck to 0 bytes; clean open pays no check.
+    BOOST_REQUIRE_EQUAL(fs::file_size(clean_dir / "mdbx.lck"), 0U);
+    {
+        UtxoTreeStore clean_open(clean_dir, CHAIN_A);
+        BOOST_CHECK(!clean_open.CheckedOnOpen());
+        BOOST_CHECK_EQUAL(clean_open.NodeCount(), keys.size());
+    }
+
+    // Corrupt entries[2]'s high byte on a full leaf page in the crashed copy.
+    BOOST_REQUIRE_GT(fs::file_size(crash_dir / "mdbx.lck"), 0U);
+    const fs::path dat = crash_dir / "mdbx.dat";
+    const auto loc = FindLeafEntry(dat, keys[150]);
+    BOOST_REQUIRE(loc.has_value());
+    XorFileByte(dat, loc->first + MDBX_PAGE_HDR + 2 * 2 + 1, 0xFF);
+
+    const auto names_dir = [&](const UtxoTreeStoreError &e) {
+        return std::string(e.what()).find(fs::PathToString(crash_dir)) !=
+               std::string::npos;
+    };
+    // Unclean open catches the corrupt page and throws UtxoTreeStoreError.
+    BOOST_CHECK_EXCEPTION(UtxoTreeStore(crash_dir, CHAIN_A), UtxoTreeStoreError,
+                          names_dir);
+    // Retrying without removing the damaged store still catches and refuses it.
+    BOOST_CHECK_GT(fs::file_size(crash_dir / "mdbx.lck"), 0U);
+    BOOST_CHECK_EXCEPTION(UtxoTreeStore(crash_dir, CHAIN_A), UtxoTreeStoreError,
+                          names_dir);
+
+    // Removing the damaged store rebuilds cleanly.
+    fs::remove_all(crash_dir);
+    {
+        UtxoTreeStore rebuilt(crash_dir, CHAIN_A);
+        BOOST_CHECK(!rebuilt.CheckedOnOpen());
+        BOOST_CHECK_EQUAL(rebuilt.NodeCount(), 0U);
+        BOOST_CHECK(!rebuilt.FlushedBlock().has_value());
+        UtxoTreeStore::Flush flush(rebuilt);
+        for (const TreeHash &k : keys) {
+            flush.PutNode(k, rec);
+        }
+        flush.PutBlockState(block, 1, std::vector<uint8_t>{1, 0x5A});
+        flush.Commit(block);
+    }
+    {
+        UtxoTreeStore verified(crash_dir, CHAIN_A);
+        BOOST_CHECK(!verified.CheckedOnOpen());
+        BOOST_CHECK_EQUAL(verified.NodeCount(), keys.size());
+        BOOST_CHECK(verified.ReadNode(keys[150]) == rec);
+    }
+}
+
+// A flipped high byte in an inline leaf node's 32-bit data size (making
+// iov_len exceed the file inside MDBX's 8 TiB mmap) is caught on open after an
+// unclean shutdown and reported as UtxoTreeStoreError instead of faulting with
+// SIGBUS; removing the damaged store rebuilds cleanly; a clean open pays no
+// check.
+BOOST_AUTO_TEST_CASE(corrupt_leaf_node_data_size_is_refused) {
+    const fs::path clean_dir =
+        m_args.GetDataDirBase() / "utxo_tree_corrupt_dsize_clean";
+    const fs::path crash_dir =
+        m_args.GetDataDirBase() / "utxo_tree_corrupt_dsize_crash";
+    const TreeHash n1 = MakeHash(0x10, 1);
+    const TreeHash n2 = MakeHash(0x20, 1);
+    const TreeHash block = MakeHash(0xB0, 1);
+    {
+        UtxoTreeStore store(clean_dir, CHAIN_A);
+        FlushTo(store, {}, {n1, n2}, block, 1);
+        CopyStoreDir(clean_dir, crash_dir);
+    }
+
+    // Clean close truncated mdbx.lck to 0 bytes; clean open pays no check.
+    BOOST_REQUIRE_EQUAL(fs::file_size(clean_dir / "mdbx.lck"), 0U);
+    {
+        UtxoTreeStore clean_open(clean_dir, CHAIN_A);
+        BOOST_CHECK(!clean_open.CheckedOnOpen());
+        BOOST_CHECK_EQUAL(clean_open.NodeCount(), 2U);
+    }
+
+    // Corrupt byte 3 of node_t's 32-bit dsize (0x00 -> 0x01 adds 16 MiB).
+    BOOST_REQUIRE_GT(fs::file_size(crash_dir / "mdbx.lck"), 0U);
+    const fs::path dat = crash_dir / "mdbx.dat";
+    const auto loc = FindLeafEntry(dat, n1);
+    BOOST_REQUIRE(loc.has_value());
+    std::ifstream in(dat, std::ios::binary);
+    in.seekg(static_cast<std::streamoff>(loc->first + MDBX_PAGE_HDR +
+                                         2 * loc->second));
+    uint8_t ptr_bytes[2];
+    in.read(reinterpret_cast<char *>(ptr_bytes), 2);
+    in.close();
+    const uint16_t ptr = ReadLE16(ptr_bytes);
+    XorFileByte(dat, loc->first + MDBX_PAGE_HDR + ptr + 3, 0x01);
+
+    const auto names_dir = [&](const UtxoTreeStoreError &e) {
+        return std::string(e.what()).find(fs::PathToString(crash_dir)) !=
+               std::string::npos;
+    };
+    BOOST_CHECK_EXCEPTION(UtxoTreeStore(crash_dir, CHAIN_A), UtxoTreeStoreError,
+                          names_dir);
+    // Retrying without removing the damaged store still catches and refuses it.
+    BOOST_CHECK_GT(fs::file_size(crash_dir / "mdbx.lck"), 0U);
+    BOOST_CHECK_EXCEPTION(UtxoTreeStore(crash_dir, CHAIN_A), UtxoTreeStoreError,
+                          names_dir);
+
+    // Removing the damaged store rebuilds cleanly.
+    fs::remove_all(crash_dir);
+    {
+        UtxoTreeStore rebuilt(crash_dir, CHAIN_A);
+        BOOST_CHECK(!rebuilt.CheckedOnOpen());
+        BOOST_CHECK_EQUAL(rebuilt.NodeCount(), 0U);
+        FlushTo(rebuilt, {}, {n1, n2}, block, 1);
+    }
+    {
+        UtxoTreeStore verified(crash_dir, CHAIN_A);
+        BOOST_CHECK(!verified.CheckedOnOpen());
+        BOOST_CHECK_EQUAL(verified.NodeCount(), 2U);
+        BOOST_CHECK(verified.ReadNode(n1) == RecordOf(n1));
     }
 }
 
