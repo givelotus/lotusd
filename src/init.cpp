@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #if defined(HAVE_CONFIG_H)
+#include <arith_uint256.h>
 #include <config/bitcoin-config.h>
 #endif
 
@@ -849,8 +850,12 @@ void SetupServerArgs(NodeContext &node) {
         strprintf(
             "Minimum work assumed to exist on a valid chain in hex "
             "(default: %s, testnet: %s)",
-            defaultChainParams->GetConsensus().nMinimumChainWork.GetHex(),
-            testnetChainParams->GetConsensus().nMinimumChainWork.GetHex()),
+            UintToArith256(
+                defaultChainParams->GetConsensus().nMinimumChainWork)
+                .GetHex(),
+            UintToArith256(
+                testnetChainParams->GetConsensus().nMinimumChainWork)
+                .GetHex()),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::OPTIONS);
     argsman.AddArg(
