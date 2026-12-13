@@ -189,6 +189,20 @@ TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
                                           const BlockHash &tip);
 
 /**
+ * Whether a block built on the tip is valid. The transactions after its
+ * coinbase are checked in full (TestBlockValidity) once for a tip, bits and
+ * header version: a later block with the same ones, in the same order, is
+ * checked only for what can differ between the two, its header time, its
+ * declared size and its coinbase (TestBlockHeaderAndCoinbase). accounting
+ * is V2OrdinaryAccounting of each of those transactions with its fee.
+ */
+bool TestTemplateValidity(
+    BlockValidationState &state, Chainstate &chainstate, const CBlock &block,
+    CBlockIndex *pindexPrev,
+    const std::vector<lotus::v2::MonetaryOrdinaryTx> &accounting)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+/**
  * The record of a template CreateNewBlock built on `prev`, in the form the
  * snapshot publishes one: what getblocktemplate and the pool keep of a
  * template to recognise a block submitted against it, and what the pool
