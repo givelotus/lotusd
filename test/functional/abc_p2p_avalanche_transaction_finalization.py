@@ -58,6 +58,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "-avalanchestakingpreconsensus=0",
             # Off by default
             "-avalanchepreconsensus=1",
+            # Pre-consensus and Snowstorm are competing protocols.
+            "-snowstorm=0",
         ]
     ]
 
