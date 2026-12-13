@@ -47,20 +47,21 @@ constexpr std::uint32_t polled_peers(std::uint32_t d, std::uint32_t k) noexcept 
  * (`netsize::EstimateFromMinima`; lane notes NOTES-snowstorm-small-networks.md, "Estimate gate"):
  * a whole small network is gated on about 2% of tips with a full 61-block window and 13% with
  * the 16-block minimum, and an exact half of a network split within a tip passes on about 5%. */
-inline constexpr std::uint32_t ESTIMATE_COVER_NUM{3}, ESTIMATE_COVER_DEN{2};
+inline constexpr double ESTIMATE_COVER{1.5};
 /** §8.1 [v5.44, the owner's decision of 2026-12-13]: whether a round that polls `n` peers
- * (`polled_peers(D, K)`) may open, given the tip's network-size estimate `estimate` (0: none).
+ * (`polled_peers(D, K)`) may open, given the tip's network-size estimate `estimate` (0 or less:
+ * none; compared unrounded, so F is 3/2 at every size).
  * At K, yes: the estimate isn't consulted. Below K, only when the n peers and the node cover the
  * estimate, `(n + 1) * F >= estimate`: a node below its sample size polls every peer only when its
  * peers are about the whole network, and with no estimate it opens no round. A round that may not
  * open polls nothing, moves no preference and freezes nothing. At a tip's arrival this is the
  * on or off decision; within a tip it pauses rounds. This is the one rule for "enough peers":
  * the core and the host both read it. */
-constexpr bool may_freeze(std::uint32_t n, std::uint32_t k, std::uint32_t estimate) noexcept {
+constexpr bool may_freeze(std::uint32_t n, std::uint32_t k, double estimate) noexcept {
     if (n == 0) return false;
     if (n >= k) return true;
-    if (estimate == 0) return false;
-    return (std::uint64_t{n} + 1) * ESTIMATE_COVER_NUM >= std::uint64_t{estimate} * ESTIMATE_COVER_DEN;
+    if (!(estimate > 0)) return false;
+    return (double(n) + 1) * ESTIMATE_COVER >= estimate;
 }
 /** §8.1 [v5.44]: a round that polls fewer peers than this needs every one of them: the root
  * succeeds and an item side wins only when all of them answer and agree, and a run qualifies
