@@ -522,11 +522,24 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
     result.set_is_final(
         params.is_final_preconsensus ||
         (params.block && params.avalanche.IsFinalHeight(params.block->height)));
+    result.set_tx_status(TxStatusOf(params.block != nullptr, params.is_frozen));
     return result;
 }
 
 bool IsFinalPreconsensus(const Host &host, const TxId &txid) {
     return host.IsFinalizedPreConsensus(txid).value_or(false);
+}
+
+proto::TxStatus TxStatusOf(bool confirmed, bool frozen) {
+    if (confirmed) {
+        return proto::TX_STATUS_CONFIRMED;
+    }
+    return frozen ? proto::TX_STATUS_FROZEN : proto::TX_STATUS_UNCONFIRMED;
+}
+
+bool IsFrozen(const Host &host, const TxId &txid) {
+    const std::vector<bool> frozen = host.AreFrozen({txid});
+    return !frozen.empty() && frozen[0];
 }
 
 // -------------------------------------------------------- tx rendering ----
@@ -555,7 +568,7 @@ proto::Tx RenderTx(const RenderCtx &ctx, const TxJob &job,
         return MakeTxProto(MakeTxProtoParams{
             *mjob->tx, outputs_spent, mjob->time_first_seen, false, nullptr,
             ctx.avalanche, mjob->token ? &*mjob->token : nullptr,
-            is_final_preconsensus});
+            is_final_preconsensus, IsFrozen(ctx.host, mjob->tx->txid)});
     }
     const DbTxJob &djob = std::get<DbTxJob>(job);
     Tx tx;
