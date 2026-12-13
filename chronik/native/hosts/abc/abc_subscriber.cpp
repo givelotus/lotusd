@@ -19,6 +19,7 @@
 #include <node/metrics.h>
 #include <primitives/block.h>
 #include <shutdown.h>
+#include <kernel/mempool_policy.h>
 #include <txmempool.h>
 #include <undo.h>
 #include <util/bounded_task_queue.h>
@@ -26,9 +27,54 @@
 #include <validationinterface.h>
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
+#include <unordered_set>
 
 namespace chronik::native::abc {
+
+namespace {
+
+TxId ChronikTxId(const CTransactionRef &tx) {
+    TxId txid;
+    std::memcpy(txid.b.data(), tx->GetId().begin(), 32);
+    return txid;
+}
+
+} // namespace
+
+FrozenChange DiffFrozen(const std::shared_ptr<const TemplateLayer> &before,
+                        const std::shared_ptr<const TemplateLayer> &after) {
+    FrozenChange change;
+    // A freeze extends the chain: only the layers above `before` are new.
+    for (auto layer = after; layer; layer = layer->prev) {
+        if (layer == before) {
+            return change;
+        }
+        for (const CTransactionRef &tx : layer->batch) {
+            change.frozen.push_back(ChronikTxId(tx));
+        }
+    }
+    // Otherwise a replaced chain (a new tip): compare the members once each.
+    change.frozen.clear();
+    std::unordered_set<TxId, Hash32Hasher> old_members;
+    for (auto layer = before; layer; layer = layer->prev) {
+        for (const CTransactionRef &tx : layer->batch) {
+            old_members.insert(ChronikTxId(tx));
+        }
+    }
+    for (auto layer = after; layer; layer = layer->prev) {
+        for (const CTransactionRef &tx : layer->batch) {
+            const TxId txid = ChronikTxId(tx);
+            if (old_members.erase(txid) == 0) {
+                change.frozen.push_back(txid);
+            }
+        }
+    }
+    change.unfrozen.assign(old_members.begin(), old_members.end());
+    std::sort(change.unfrozen.begin(), change.unfrozen.end());
+    return change;
+}
 
 namespace {
 
@@ -251,6 +297,21 @@ private:
                 TxId txid;
                 std::memcpy(txid.b.data(), tx->GetId().begin(), 32);
                 m_service->HandleTxFinalized(txid);
+            });
+        });
+    }
+
+    void FrozenSetChanged(std::shared_ptr<const TemplateLayer> before,
+                          std::shared_ptr<const TemplateLayer> after) override {
+        Enqueue([this, before = std::move(before), after = std::move(after)]() {
+            OkOrAbort(m_host, "handle_frozen_set_changed", [&] {
+                const FrozenChange change = DiffFrozen(before, after);
+                if (!change.frozen.empty()) {
+                    m_service->HandleTxsFrozenChanged(change.frozen, true);
+                }
+                if (!change.unfrozen.empty()) {
+                    m_service->HandleTxsFrozenChanged(change.unfrozen, false);
+                }
             });
         });
     }
