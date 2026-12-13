@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
+#include <common/args.h>
 #include <crypto/common.h>
 #include <crypto/sha256.h>
 #include <lotus_v2/tx_merklix.h>
@@ -88,7 +90,6 @@ BOOST_AUTO_TEST_CASE(sample_size_option_is_odd_and_bounded) {
         BOOST_REQUIRE(size);
         BOOST_CHECK_EQUAL(*size, value);
     }
-    BOOST_CHECK_EQUAL(node::DEFAULT_SNOWSTORM_SAMPLE_SIZE, 37);
     for (const int64_t value : {8, 36, 38, 62}) {
         const auto size{SnowstormSampleSize(value)};
         BOOST_REQUIRE(!size);
@@ -104,6 +105,31 @@ BOOST_AUTO_TEST_CASE(sample_size_option_is_odd_and_bounded) {
         BOOST_CHECK(util::ErrorString(size).original.find(
                         "it must be from 7 to 63") != std::string::npos);
     }
+}
+
+// Each network has its own sample size, 15 on the testnet and 37 on mainnet
+// and regtest, and -snowstormsamplesize overrides it on any of them.
+BOOST_AUTO_TEST_CASE(sample_size_is_the_networks_unless_set) {
+    ArgsManager args;
+    const auto main{CreateChainParams(args, ChainType::MAIN)};
+    const auto test{CreateChainParams(args, ChainType::TESTNET)};
+    const auto reg{CreateChainParams(args, ChainType::REGTEST)};
+    BOOST_CHECK_EQUAL(main->SnowstormSampleSize(), 37U);
+    BOOST_CHECK_EQUAL(test->SnowstormSampleSize(), 15U);
+    BOOST_CHECK_EQUAL(reg->SnowstormSampleSize(), 37U);
+    for (const auto *params : {main.get(), test.get(), reg.get()}) {
+        const auto size{node::SnowstormSampleSize(args, *params)};
+        BOOST_REQUIRE(size);
+        BOOST_CHECK_EQUAL(*size, params->SnowstormSampleSize());
+        // Every network's own value is one the option would take.
+        BOOST_CHECK(node::SnowstormSampleSize(int64_t(*size)));
+    }
+    args.ForceSetArg("-snowstormsamplesize", "9");
+    for (const auto *params : {main.get(), test.get(), reg.get()}) {
+        BOOST_CHECK_EQUAL(*node::SnowstormSampleSize(args, *params), 9U);
+    }
+    args.ForceSetArg("-snowstormsamplesize", "8");
+    BOOST_CHECK(!node::SnowstormSampleSize(args, *test));
 }
 
 // A poll needs 37 outbound peers by default, so a Snowstorm node aims for far
