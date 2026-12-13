@@ -106,7 +106,10 @@ struct TxOutput {
     bool operator==(const TxOutput &) const = default;
 };
 
-/** Native atoms of an output, with token quantities excluded. */
+/**
+ * The native atoms of an output or coin: `sats`, or zero for a token output.
+ * Every native total of a block or transaction adds this and nothing else.
+ */
 inline int64_t NativeSats(const TxOutput &output) {
     return output.has_token ? 0 : output.sats;
 }

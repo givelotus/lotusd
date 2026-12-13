@@ -300,7 +300,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
             const Coin &prev_coin = txundo->vprevout[i];
             const CTxOut &prev_txout = prev_coin.GetTxOut();
 
-            amt_total_in += prev_txout.nValue;
+            amt_total_in += prev_txout.NativeValue();
             switch (verbosity) {
                 case TxVerbosity::SHOW_TXID:
                 case TxVerbosity::SHOW_DETAILS:
@@ -355,7 +355,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
         vout.push_back(std::move(out));
 
         if (have_undo) {
-            amt_total_out += txout.nValue;
+            amt_total_out += txout.NativeValue();
         }
     }
 
