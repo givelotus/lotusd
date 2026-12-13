@@ -100,16 +100,14 @@ public:
     /**
      * @name Hex representation
      *
-     * The reverse-byte hex representation is a convenient way to view the blob
-     * as a number, because it is consistent with the way the base_uint class
-     * converts blobs to numbers.
+     * A blob is written in hex with its bytes reversed: the first two digits
+     * are the last byte of m_data. For a hash, the bytes in memory, on disk
+     * and on the wire remain in digest order, while every text form reverses
+     * the bytes first before encoding.
      *
-     * @note base_uint treats the blob as an array of bytes with the numerically
-     * least significant byte first and the most significant byte last. Because
-     * numbers are typically written with the most significant digit first and
-     * the least significant digit last, the reverse hex display of the blob
-     * corresponds to the same numeric value that base_uint interprets from the
-     * blob.
+     * Numbers (chain work, proof-of-work targets and limits) keep their own
+     * numeric hex on arith_uint256, most significant digit first; see
+     * arith_uint256.h.
      * @{*/
     std::string GetHex() const;
 
@@ -117,16 +115,14 @@ public:
      * Unlike FromHex this accepts any invalid input, thus it is fragile
      * and deprecated
      *
-     * - Hex numbers that don't specify enough bytes to fill the internal array
-     *   will be treated as setting the beginning of it, which corresponds to
-     *   the least significant bytes when converted to base_uint.
+     * - Hex is reversed by byte: the rightmost two digits are the first byte
+     *   of m_data. Hex that doesn't specify enough bytes leaves the tail of
+     *   m_data zero.
      *
-     * - Hex numbers specifying too many bytes will have the numerically most
-     *   significant bytes (the beginning of the string) narrowed away.
+     * - Digits past the blob's width are discarded from the left.
      *
-     * - An odd count of hex digits will result in the high bits of the leftmost
-     *   byte being zero.
-     *   "0x123" => {0x23, 0x1, 0x0, ..., 0x0}
+     * - An odd count of hex digits places the leftmost digit in the low half
+     *   of the last populated byte.
      */
     void SetHexDeprecated(std::string_view str);
     std::string ToString() const { return GetHex(); }
@@ -157,7 +153,7 @@ public:
 
 namespace detail {
 /**
- * Writes the hex string (treated as little-endian) into a new uintN_t object
+ * Writes the hex string (byte-reversed) into a new uintN_t object
  * and only returns a value iff all of the checks pass:
  *   - Input length is uintN_t::size()*2
  *   - All characters are hex
@@ -175,7 +171,9 @@ template <class uintN_t> std::optional<uintN_t> FromHex(std::string_view str) {
  *        and pads the input with leading zeroes if it is shorter than
  *        the expected length of uintN_t::size()*2.
  *
- *        Designed to be used when dealing with user input.
+ *        Designed to be used when dealing with user input of a hash, where
+ *        "0" stands for the null hash. The padding does not make this a
+ *        number parser: for a number use ArithFromUserHex.
  */
 template <class uintN_t>
 std::optional<uintN_t> FromUserHex(std::string_view input) {
@@ -229,7 +227,7 @@ public:
 /**
  * DEPRECATED. Unlike FromHex this accepts any invalid input, thus it is
  * fragile and deprecated!
- * uint256 from std::string_view,  containing byte-reversed hex encoding.
+ * uint256 from std::string_view, containing byte-reversed hex.
  * This is not a uint256 constructor because of historical fears of uint256(0)
  * resolving to a NULL string and crashing.
  */
