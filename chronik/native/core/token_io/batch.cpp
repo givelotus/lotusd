@@ -132,9 +132,10 @@ ProcessedTokenTxBatch BatchProcessor::Verify(BatchDbData db_data) {
     std::map<TxNum, std::vector<TxNum>> dependents;
     for (const auto &[tx_num, batch_tx] : prepared_txs) {
         auto &node_deps = deps[tx_num];
-        for (const TxNum input_num : batch_tx.tx->input_nums) {
-            if (input_num != tx_num && prepared_txs.count(input_num)) {
-                node_deps.insert(input_num);
+        for (const std::optional<TxNum> &input_num : batch_tx.tx->input_nums) {
+            if (input_num && *input_num != tx_num &&
+                prepared_txs.count(*input_num)) {
+                node_deps.insert(*input_num);
             }
         }
     }
@@ -313,7 +314,11 @@ void BatchProcessor::ProcessNonTokenTx(
     };
     const size_t n = std::min(tx.input_nums.size(), tx.tx->inputs.size());
     for (size_t i = 0; i < n; ++i) {
-        const TxNum input_tx_num = tx.input_nums[i];
+        if (!tx.input_nums[i]) {
+            db_inputs.push_back(DbToken::NoToken());
+            continue;
+        }
+        const TxNum input_tx_num = *tx.input_nums[i];
         const size_t out_idx = tx.tx->inputs[i].prev_out.out_idx;
         const DbTokenTx *db_token_tx = nullptr;
         if (const auto it = processed_batch.db_token_txs.find(input_tx_num);
@@ -385,7 +390,11 @@ std::vector<std::optional<SpentToken>> BatchProcessor::TxTokenInputs(
     const size_t n = std::min(tx.input_nums.size(), tx.tx->inputs.size());
     inputs.reserve(n);
     for (size_t i = 0; i < n; ++i) {
-        inputs.push_back(TokenOutput(tx.input_nums[i],
+        if (!tx.input_nums[i]) {
+            inputs.push_back(std::nullopt);
+            continue;
+        }
+        inputs.push_back(TokenOutput(*tx.input_nums[i],
                                      tx.tx->inputs[i].prev_out.out_idx,
                                      db_data, valid_txs));
     }

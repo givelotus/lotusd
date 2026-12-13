@@ -1834,8 +1834,8 @@ BOOST_AUTO_TEST_CASE(test_v2_native_output_frames) {
     BOOST_CHECK(legacyFrame(empty).script.empty());
 }
 
-// V2 inputs show their coinbase data or first branch witness script; mint
-// inputs spend no coin and are not indexed. Legacy inputs show their
+// V2 inputs show their coinbase data or first branch witness script; a mint
+// input keeps its place, marked, with no coin. Legacy inputs show their
 // scriptSig.
 BOOST_AUTO_TEST_CASE(test_v2_input_scripts_and_mints) {
     CMutableTransaction coinbase;
@@ -1869,22 +1869,32 @@ BOOST_AUTO_TEST_CASE(test_v2_input_scripts_and_mints) {
     tx.vin[2].nFlags = 1;
     tx.vin[2].vWitnesses = {opTwo};
     tx.vout = {V0LeafOutput(SATOSHI, CScript() << OP_1)};
+    // The node's spent coins hold a placeholder at the mint input's index
+    // (MintInputCoin): a zero-value, empty-script coin.
     const std::vector<::Coin> coins = {
         ::Coin(CTxOut(10 * SATOSHI, CScript() << OP_3), 5, false),
-        ::Coin(),
+        ::Coin(CTxOut(Amount::zero(), CScript()), 1, false),
         ::Coin(CTxOut(20 * SATOSHI, CScript() << OP_4), 6, true),
     };
     const cn::Tx out =
         cn::abc::ConvertTx(/*is_coinbase=*/false, CTransaction(tx), coins);
-    BOOST_REQUIRE_EQUAL(out.inputs.size(), 2u);
+    BOOST_REQUIRE_EQUAL(out.inputs.size(), 3u);
     BOOST_CHECK_EQUAL(HexStr(out.inputs[0].script), "ac51");
     BOOST_CHECK_EQUAL(out.inputs[0].prev_out.out_idx, 0u);
     BOOST_CHECK_EQUAL(out.inputs[0].coin->output.sats, 10);
-    // The mint input is skipped; spent coins stay indexed by vin index.
-    BOOST_CHECK_EQUAL(HexStr(out.inputs[1].script), "52");
-    BOOST_CHECK_EQUAL(out.inputs[1].prev_out.out_idx, 2u);
-    BOOST_CHECK_EQUAL(out.inputs[1].coin->output.sats, 20);
-    BOOST_CHECK(out.inputs[1].coin->is_coinbase);
+    BOOST_CHECK(!out.inputs[0].is_mint);
+    // The mint input: as the node has it, no coin.
+    BOOST_CHECK(out.inputs[1].is_mint);
+    BOOST_CHECK(!out.inputs[1].coin);
+    BOOST_CHECK(out.inputs[1].prev_out.txid == ToHash(uint256S("02")));
+    BOOST_CHECK_EQUAL(out.inputs[1].prev_out.out_idx, 0u);
+    BOOST_CHECK_EQUAL(HexStr(out.inputs[1].script), HexStr(mintWitness.script));
+    BOOST_CHECK_EQUAL(out.inputs[1].sequence, tx.vin[1].nSequence);
+    BOOST_CHECK_EQUAL(HexStr(out.inputs[2].script), "52");
+    BOOST_CHECK_EQUAL(out.inputs[2].prev_out.out_idx, 2u);
+    BOOST_CHECK_EQUAL(out.inputs[2].coin->output.sats, 20);
+    BOOST_CHECK(out.inputs[2].coin->is_coinbase);
+    BOOST_CHECK(!out.inputs[2].is_mint);
 
     // A legacy transaction's input shows its scriptSig.
     CMutableTransaction legacy;

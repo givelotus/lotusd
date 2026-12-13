@@ -24,7 +24,7 @@ import struct
 
 from test_framework.messages import XEC, lotus_v2_branch_leaf, ser_compact_size
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, chronik_sub_script
 from test_framework.v7tx import regtest_native_address
 
 OP_TRUE = b"\x4e"
@@ -224,20 +224,11 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         self.differ(f"{name} /tx txid", core.txid[::-1].hex(), txid)
         self.differ(f"{name} /tx version", core.version, tx["version"])
         self.differ(f"{name} /tx size", core.size, len(wire))
-        # The core TxInput has no field that marks an input spending no coin,
-        # so the core routes leave mint inputs out (the explorer routes show
-        # them, kind "mint"). Every other input is compared as mined.
-        spends = [mined for mined in ins if mined["flags"] != MINT_FLAG]
-        self.differ(f"{name} /tx input count", len(core.inputs), len(spends))
-        for i, (served, mined) in enumerate(zip(core.inputs, spends)):
-            self.differ(
-                f"{name} /tx input {i} prev_out",
-                (served.prev_out.txid.hex(), served.prev_out.out_idx),
-                (mined["prev_txid"].hex(), mined["prev_index"]),
-            )
-            self.differ(
-                f"{name} /tx input {i} sequence", served.sequence_no, mined["sequence"]
-            )
+        # Every input, in the node's order; a mint input is marked and has
+        # no spent coin. The node's own view: getblock verbosity 3.
+        node_vin = node.getblock(block_hash, 3)["tx"][index]["vin"]
+        self.differ(f"{name} node vin count", len(node_vin), len(ins))
+        self.check_core_inputs(name, "/tx", core, ins, node_vin)
         self.differ(f"{name} /tx output count", len(core.outputs), len(outs))
         # A core output script is the node's scriptPubKey of the output: its
         # wire bytes, 0x6a-prefixed for a burn.
@@ -353,7 +344,46 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         self.differ(f"{name} explorer /wire", served_wire, wire)
         return txid
 
+    def check_core_inputs(self, name, route, core, ins, node_vin):
+        """A core Tx's inputs against the bytes and the node's vin."""
+        self.differ(f"{name} {route} input count", len(core.inputs), len(ins))
+        for i, (served, mined, rpc) in enumerate(zip(core.inputs, ins, node_vin)):
+            where = f"{name} {route} input {i}"
+            self.differ(
+                f"{where} prev_out",
+                (served.prev_out.txid.hex(), served.prev_out.out_idx),
+                (mined["prev_txid"].hex(), mined["prev_index"]),
+            )
+            if "coinbase" not in rpc:
+                self.differ(
+                    f"{where} node prev_out",
+                    (served.prev_out.txid[::-1].hex(), served.prev_out.out_idx),
+                    (rpc["txid"], rpc["vout"]),
+                )
+            self.differ(f"{where} sequence", served.sequence_no, mined["sequence"])
+            self.differ(f"{where} node sequence", served.sequence_no, rpc["sequence"])
+            self.differ(f"{where} is_mint", served.is_mint, mined["flags"] == MINT_FLAG)
+            if mined["flags"] == MINT_FLAG:
+                # Spends no coin: nothing about a spent coin is served, and
+                # the node has none either.
+                self.differ(f"{where} mint output_script", served.output_script, b"")
+                self.differ(f"{where} mint sats", served.sats, 0)
+                self.differ(f"{where} node mint prevout", "prevout" in rpc, False)
+            elif "prevout" in rpc:
+                self.differ(
+                    f"{where} spent sats",
+                    served.sats,
+                    int(rpc["prevout"]["value"] * XEC),
+                )
+                self.differ(
+                    f"{where} spent output_script",
+                    served.output_script.hex(),
+                    rpc["prevout"]["scriptPubKey"]["hex"],
+                )
+
     def run_test(self):
+        from test_framework.chronik.client import pb
+
         node = self.nodes[0]
         self.differences = []
         root = lotus_v2_branch_leaf(OP_TRUE)
@@ -375,12 +405,40 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
                 [output(share, root)] + [output(share, os.urandom(32)) for _ in range(19)],
             )
         )
-        mint = node.sendrawtransaction(
-            v7(
-                [mint_input(token_id, MINT_SCRIPT), spend_input(cb2, 0, OP_TRUE)],
-                [output(v2 - FEE, root), output(1000, root, token_id)],
-            )
+        # The mint input comes first, so a missing input shifts the spend.
+        cb2_script = bytes.fromhex(
+            node.getblock(node.getblockhash(2), 2)["tx"][0]["vout"][0]["scriptPubKey"]["hex"]
         )
+        chronik = node.get_chronik_client()
+        ws = chronik.ws()
+        chronik_sub_script(ws, node, "other", cb2_script)
+        mint_hex = v7(
+            [mint_input(token_id, MINT_SCRIPT), spend_input(cb2, 0, OP_TRUE)],
+            [output(v2 - FEE, root), output(1000, root, token_id)],
+        )
+        mint = node.sendrawtransaction(mint_hex)
+        node.syncwithvalidationinterfacequeue()
+        mint_ins = parse_v7(bytes.fromhex(mint_hex))["inputs"]
+        self.log.info("The unconfirmed mint: every input on /tx, history and WS")
+        node_vin = node.getrawtransaction(mint, True)["vin"]
+        assert_equal(len(node_vin), 2)
+        assert_equal(node.decoderawtransaction(mint_hex)["vin"], node_vin)
+        self.check_core_inputs("mempool mint", "/tx", chronik.tx(mint).ok(), mint_ins, node_vin)
+        listed = [
+            t
+            for t in chronik.script("other", cb2_script.hex()).unconfirmed_txs().ok().txs
+            if t.txid[::-1].hex() == mint
+        ]
+        assert_equal(len(listed), 1)
+        self.check_core_inputs("mempool mint", "history", listed[0], mint_ins, node_vin)
+        # The spent coin's script subscription hears of the mint: its spend
+        # is a member though a mint input comes before it.
+        while True:
+            msg = ws.recv()
+            if msg.tx.txid[::-1].hex() == mint:
+                assert_equal(msg.tx.msg_type, pb.TX_ADDED_TO_MEMPOOL)
+                break
+        ws.close()
         transfer = node.sendrawtransaction(
             v7(
                 [spend_input(cb3, 0, OP_TRUE), spend_input(bytes.fromhex(mint)[::-1], 1, OP_TRUE)],
@@ -389,6 +447,24 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         )
         self.mine(1)
         first_block = node.getbestblockhash()
+        self.log.info("The mined mint on the script's history")
+        mined_vin = [
+            t["vin"] for t in node.getblock(first_block, 3)["tx"] if t["txid"] == mint
+        ][0]
+        listed = [
+            t
+            for t in chronik.script("other", cb2_script.hex()).history(page_size=200).ok().txs
+            if t.txid[::-1].hex() == mint
+        ]
+        assert_equal(len(listed), 1)
+        self.check_core_inputs("mined mint", "history", listed[0], mint_ins, mined_vin)
+        # Chronik's num_inputs counts every input of every tx, the coinbase's
+        # too (getblockstats "ins" leaves the coinbase out).
+        self.differ(
+            "first block num_inputs",
+            chronik.block(first_block).ok().block_info.num_inputs,
+            sum(len(t["vin"]) for t in node.getblock(first_block, 2)["tx"]),
+        )
 
         self.log.info("Mine to the payment's expiry and take its coin")
         expiry = node.gettxout(payment, 0)["expiryheight"]

@@ -205,6 +205,12 @@ message TxInput {
     // expiry height on, anyone may spend it with an input that names the
     // coin and has no script. False for a spend by the coin's own script.
     bool expired_spend = 11;
+    // Whether this is a mint input (Lotus input flags 3): it names a token
+    // and spends no coin. prev_out is as the node has it (txid = the token
+    // id, out_idx = 0), input_script is the mint witness script, and
+    // output_script, sats and is_legacy are unset. A coinbase input is told
+    // by Tx.is_coinbase instead.
+    bool is_mint = 12;
 }
 
 // CTxOut, creates a new coin.
