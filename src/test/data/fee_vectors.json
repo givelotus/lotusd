@@ -1,5 +1,5 @@
 {
-  "schema": "lotus/fee-vectors/9",
+  "schema": "lotus/fee-vectors/10",
   "generator": "tools/lotus-v2-reference/vectors/gen_fee_vectors.py",
   "status": "Consensus: token_burn_atoms (C14a), the fee floor (fee_floor_vectors, and fee_floor_atoms in consensus_block_alone) and consensus_block_alone (C16). Relay and wallet fee policy (mempool admission): everything else.",
   "rules": "docs/lotus decisions/resources-and-parameters.md (P05, the fee floor and the relay and wallet fee); consensus.md C14a, C14b, C16, C24",
@@ -278,11 +278,11 @@
       "name": "testnet-genesis",
       "network": "testnet",
       "description": "Testnet genesis state: the tip work is the reference work, so the factor is 1.",
-      "genesis_work": "4295032833",
-      "monetary_state_hex": "0000687679f9dd46020000000000000000c025cb2e0200000100010001000000000000000000000000000000000000000000000000000000000008000800080000000000000000000000000000000000000000000000000000000000",
+      "genesis_work": "858993459",
+      "monetary_state_hex": "0000687679f9dd46020000000000000000c025cb2e0200003333333300000000000000000000000000000000000000000000000000000000000098999999010000000000000000000000000000000000000000000000000000000000",
       "subsidy": "12413580322265",
-      "tip_work": "4295032833",
-      "reference_work": "4295032833",
+      "tip_work": "858993459",
+      "reference_work": "858993459",
       "reference_subsidy": "12413580322265",
       "index_reduced": "1/1",
       "index_approx": "1.000000000",
@@ -298,61 +298,61 @@
       "name": "testnet-h=1",
       "network": "testnet",
       "description": "Testnet after one block at the proof-of-work limit.",
-      "genesis_work": "4295032833",
-      "monetary_state_hex": "271a82fe5df0dd460200000000000000b6853f16030000000000020000000000000000000000000000000000000000000000000000000000ffff08000700080000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026836098480",
+      "genesis_work": "858993459",
+      "monetary_state_hex": "271a82fe5df0dd46020000000000000026e10fe7060000000000020000000000000000000000000000000000000000000000000000000000cdcc66669999010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10043224316192",
       "tip_work": "131072",
-      "reference_work": "4295024641",
+      "reference_work": "858991820",
       "reference_subsidy": "12413580322265",
-      "index_reduced": "538318851427998783071/20338409999998976",
-      "index_approx": "26468.089266960",
-      "floor_base_per_kcu": "601954",
+      "index_reduced": "13479761771928158671/2542301249999872",
+      "index_approx": "5302.189019468",
+      "floor_base_per_kcu": "269420",
       "block_size_limit": "32000000",
       "recent_block_cost": "0",
-      "floor_rate_per_kcu": "601954",
-      "rate_per_kcu": "2407816",
-      "dust_limit_atoms": "1626902",
-      "rent_per_block_q32": "698748931182"
+      "floor_rate_per_kcu": "269420",
+      "rate_per_kcu": "1077680",
+      "dust_limit_atoms": "728162",
+      "rent_per_block_q32": "312742903793"
     },
     {
       "name": "testnet-h=115",
       "network": "testnet",
       "description": "Testnet after 115 blocks at the proof-of-work limit.",
-      "genesis_work": "4295032833",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
+      "genesis_work": "858993459",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
       "tip_work": "131072",
-      "reference_work": "4294090869",
+      "reference_work": "858805092",
       "reference_subsidy": "12413580322265",
-      "index_reduced": "4305498283439605623453/162707279999991808",
-      "index_approx": "26461.620423129",
-      "floor_base_per_kcu": "601881",
+      "index_reduced": "215623530400171519539/40676819999997952",
+      "index_approx": "5300.894475040",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "recent_block_cost": "0",
-      "floor_rate_per_kcu": "601881",
-      "rate_per_kcu": "2407524",
-      "dust_limit_atoms": "1626703",
-      "rent_per_block_q32": "698663538280"
+      "floor_rate_per_kcu": "269387",
+      "rate_per_kcu": "1077548",
+      "dust_limit_atoms": "728073",
+      "rent_per_block_q32": "312704722931"
     },
     {
       "name": "testnet-h=115-F=1/2",
       "network": "testnet",
       "description": "The same tip with recent blocks half full.",
-      "genesis_work": "4295032833",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
+      "genesis_work": "858993459",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
       "tip_work": "131072",
-      "reference_work": "4294090869",
+      "reference_work": "858805092",
       "reference_subsidy": "12413580322265",
-      "index_reduced": "4305498283439605623453/162707279999991808",
-      "index_approx": "26461.620423129",
-      "floor_base_per_kcu": "601881",
+      "index_reduced": "215623530400171519539/40676819999997952",
+      "index_approx": "5300.894475040",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "recent_block_cost": "32000000",
-      "floor_rate_per_kcu": "1213854",
-      "rate_per_kcu": "4855415",
-      "dust_limit_atoms": "1626703",
-      "rent_per_block_q32": "698663538280"
+      "floor_rate_per_kcu": "882361",
+      "rate_per_kcu": "3529441",
+      "dust_limit_atoms": "728073",
+      "rent_per_block_q32": "312704722931"
     },
     {
       "name": "regtest-launch-genesis",
@@ -5198,1203 +5198,1203 @@
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "0",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 0,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
+      "dust_limit_atoms": "728073",
       "floor_fee_atoms": "0",
       "removal_discount_atoms": "0",
       "fee_atoms": "0"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "0",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
+      "dust_limit_atoms": "728073",
       "floor_fee_atoms": "0",
       "removal_discount_atoms": "0",
       "fee_atoms": "0"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "602",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "270",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2408"
+      "fee_atoms": "1078"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "602",
-      "removal_discount_atoms": "1806",
-      "fee_atoms": "602"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "270",
+      "removal_discount_atoms": "808",
+      "fee_atoms": "270"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "602",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "270",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2408"
+      "fee_atoms": "1078"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 65535,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "602",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "270",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2408"
+      "fee_atoms": "1078"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1",
       "token_outputs": 1,
-      "token_burn_atoms": "3253406",
+      "token_burn_atoms": "1456146",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "602",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "270",
       "removal_discount_atoms": "0",
-      "fee_atoms": "3255814"
+      "fee_atoms": "1457224"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "37",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "22270",
-      "removal_discount_atoms": "66809",
-      "fee_atoms": "22270"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "9968",
+      "removal_discount_atoms": "29902",
+      "fee_atoms": "9968"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "38",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "22872",
-      "removal_discount_atoms": "68614",
-      "fee_atoms": "22872"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "10237",
+      "removal_discount_atoms": "30710",
+      "fee_atoms": "10237"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "101",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "60790",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "27209",
       "removal_discount_atoms": "0",
-      "fee_atoms": "243160"
+      "fee_atoms": "108833"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "389",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "234132",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "104792",
       "removal_discount_atoms": "0",
-      "fee_atoms": "936527"
+      "fee_atoms": "419167"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "472",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 2,
       "coins_created": 1,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "284088",
-      "removal_discount_atoms": "852264",
-      "fee_atoms": "284088"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "127151",
+      "removal_discount_atoms": "381452",
+      "fee_atoms": "127151"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "830",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "499562",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "223592",
       "removal_discount_atoms": "0",
-      "fee_atoms": "1998245"
+      "fee_atoms": "894365"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "830",
       "token_outputs": 2,
-      "token_burn_atoms": "6506812",
+      "token_burn_atoms": "2912292",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "499562",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "223592",
       "removal_discount_atoms": "0",
-      "fee_atoms": "8505057"
+      "fee_atoms": "3806657"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "999",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "601280",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "269118",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2405117"
+      "fee_atoms": "1076471"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1000",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "601881",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "269387",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2407524"
+      "fee_atoms": "1077548"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1001",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "602483",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "269657",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2409932"
+      "fee_atoms": "1078626"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1294",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 2,
       "coins_created": 1,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "778835",
-      "removal_discount_atoms": "1626703",
-      "fee_atoms": "1488634"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "348587",
+      "removal_discount_atoms": "728073",
+      "fee_atoms": "666275"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1356",
       "token_outputs": 1,
-      "token_burn_atoms": "3253406",
+      "token_burn_atoms": "1456146",
       "coins_spent": 3,
       "coins_created": 2,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "816151",
-      "removal_discount_atoms": "1626703",
-      "fee_atoms": "4891306"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "365289",
+      "removal_discount_atoms": "728073",
+      "fee_atoms": "2189229"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1448",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 2,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "871524",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "390073",
       "removal_discount_atoms": "0",
-      "fee_atoms": "3486095"
+      "fee_atoms": "1560290"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1454",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "875135",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "391689",
       "removal_discount_atoms": "0",
-      "fee_atoms": "3500540"
+      "fee_atoms": "1566755"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1537",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "925092",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "414048",
       "removal_discount_atoms": "0",
-      "fee_atoms": "3700365"
+      "fee_atoms": "1656192"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "1537",
       "token_outputs": 1,
-      "token_burn_atoms": "3253406",
+      "token_burn_atoms": "1456146",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "925092",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "414048",
       "removal_discount_atoms": "0",
-      "fee_atoms": "6953771"
+      "fee_atoms": "3112338"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "2377",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1430672",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "640333",
       "removal_discount_atoms": "0",
-      "fee_atoms": "5722685"
+      "fee_atoms": "2561332"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "2441",
       "token_outputs": 2,
-      "token_burn_atoms": "6506812",
+      "token_burn_atoms": "2912292",
       "coins_spent": 0,
       "coins_created": 3,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1469192",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "657574",
       "removal_discount_atoms": "0",
-      "fee_atoms": "12383579"
+      "fee_atoms": "5542587"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "2441",
       "token_outputs": 3,
-      "token_burn_atoms": "9760218",
+      "token_burn_atoms": "4368438",
       "coins_spent": 0,
       "coins_created": 3,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1469192",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "657574",
       "removal_discount_atoms": "0",
-      "fee_atoms": "15636985"
+      "fee_atoms": "6998733"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "6302",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 10,
       "coins_created": 1,
       "coins_removed": 9,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "3793055",
-      "removal_discount_atoms": "11379162",
-      "fee_atoms": "3793055"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1697677",
+      "removal_discount_atoms": "5093031",
+      "fee_atoms": "1697677"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "53722",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 100,
       "coins_created": 1,
       "coins_removed": 99,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "32334252",
-      "removal_discount_atoms": "97002753",
-      "fee_atoms": "32334252"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "14472009",
+      "removal_discount_atoms": "43416025",
+      "fee_atoms": "14472009"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "61922",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 68,
       "coins_created": 0,
       "coins_removed": 68,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "37269676",
-      "removal_discount_atoms": "110615804",
-      "fee_atoms": "38462898"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "16680982",
+      "removal_discount_atoms": "49508964",
+      "fee_atoms": "17214964"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "61922",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 69,
       "coins_created": 0,
       "coins_removed": 69,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "37269676",
-      "removal_discount_atoms": "111809026",
-      "fee_atoms": "37269676"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "16680982",
+      "removal_discount_atoms": "50042946",
+      "fee_atoms": "16680982"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "61922",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 100,
       "coins_created": 1,
       "coins_removed": 99,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "37269676",
-      "removal_discount_atoms": "111809026",
-      "fee_atoms": "37269676"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "16680982",
+      "removal_discount_atoms": "50042946",
+      "fee_atoms": "16680982"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "61922",
       "token_outputs": 3,
-      "token_burn_atoms": "9760218",
+      "token_burn_atoms": "4368438",
       "coins_spent": 65535,
       "coins_created": 3,
       "coins_removed": 65532,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "37269676",
-      "removal_discount_atoms": "111809026",
-      "fee_atoms": "47029894"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "16680982",
+      "removal_discount_atoms": "50042946",
+      "fee_atoms": "21049420"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "122908",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "73975990",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "33109818",
       "removal_discount_atoms": "0",
-      "fee_atoms": "295903960"
+      "fee_atoms": "132439270"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "122908",
       "token_outputs": 255,
-      "token_burn_atoms": "829618530",
+      "token_burn_atoms": "371317230",
       "coins_spent": 0,
       "coins_created": 256,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "73975990",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "33109818",
       "removal_discount_atoms": "0",
-      "fee_atoms": "1125522490"
+      "fee_atoms": "503756500"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "160288",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 256,
       "coins_created": 256,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "96474302",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "43179504",
       "removal_discount_atoms": "0",
-      "fee_atoms": "385897207"
+      "fee_atoms": "172718014"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "524288",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "315558986",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "141236372",
       "removal_discount_atoms": "0",
-      "fee_atoms": "1262235943"
+      "fee_atoms": "564945486"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "544871",
       "token_outputs": 256,
-      "token_burn_atoms": "832871936",
+      "token_burn_atoms": "372773376",
       "coins_spent": 0,
       "coins_created": 256,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "327947503",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "146781165",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2144661946"
+      "fee_atoms": "959898033"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "4294967295",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "2585059210482",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1157008354699",
       "removal_discount_atoms": "0",
-      "fee_atoms": "10340236841928"
+      "fee_atoms": "4628033418793"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "18446744073709551615",
       "token_outputs": 65535,
-      "token_burn_atoms": "213211962210",
+      "token_burn_atoms": "95428528110",
       "coins_spent": 0,
       "coins_created": 65535,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "11102744769828378635588",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "4969313045784394980911",
       "removal_discount_atoms": "0",
-      "fee_atoms": "44410979079526726504562"
+      "fee_atoms": "19877252183233008451751"
     },
     {
       "rate_vector": "testnet-h=115",
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
       "transaction_cost_cu": "18446744073709551615",
       "token_outputs": 65535,
-      "token_burn_atoms": "213211962210",
+      "token_burn_atoms": "95428528110",
       "coins_spent": 65535,
       "coins_created": 0,
       "coins_removed": 65535,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "11102744769828378635588",
-      "removal_discount_atoms": "106605981105",
-      "fee_atoms": "44410979079420120523457"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "4969313045784394980911",
+      "removal_discount_atoms": "47714264055",
+      "fee_atoms": "19877252183185294187696"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "0",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 0,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
+      "dust_limit_atoms": "728073",
       "floor_fee_atoms": "0",
       "removal_discount_atoms": "0",
       "fee_atoms": "0"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "0",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
+      "dust_limit_atoms": "728073",
       "floor_fee_atoms": "0",
       "removal_discount_atoms": "0",
       "fee_atoms": "0"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1214",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "883",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4856"
+      "fee_atoms": "3530"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1214",
-      "removal_discount_atoms": "3642",
-      "fee_atoms": "1214"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "883",
+      "removal_discount_atoms": "2647",
+      "fee_atoms": "883"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1214",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "883",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4856"
+      "fee_atoms": "3530"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 65535,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1214",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "883",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4856"
+      "fee_atoms": "3530"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1",
       "token_outputs": 1,
-      "token_burn_atoms": "3253406",
+      "token_burn_atoms": "1456146",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1214",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "883",
       "removal_discount_atoms": "0",
-      "fee_atoms": "3258262"
+      "fee_atoms": "1459676"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "37",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "44913",
-      "removal_discount_atoms": "134738",
-      "fee_atoms": "44913"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "32648",
+      "removal_discount_atoms": "97942",
+      "fee_atoms": "32648"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "38",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 0,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "46127",
-      "removal_discount_atoms": "138379",
-      "fee_atoms": "46127"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "33530",
+      "removal_discount_atoms": "100589",
+      "fee_atoms": "33530"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "101",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "122600",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "89119",
       "removal_discount_atoms": "0",
-      "fee_atoms": "490397"
+      "fee_atoms": "356474"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "389",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "472190",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "343239",
       "removal_discount_atoms": "0",
-      "fee_atoms": "1888757"
+      "fee_atoms": "1372953"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "472",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 2,
       "coins_created": 1,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "572940",
-      "removal_discount_atoms": "1626703",
-      "fee_atoms": "665053"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "416475",
+      "removal_discount_atoms": "728073",
+      "fee_atoms": "937824"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "830",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1007499",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "732360",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4029995"
+      "fee_atoms": "2929437"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "830",
       "token_outputs": 2,
-      "token_burn_atoms": "6506812",
+      "token_burn_atoms": "2912292",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1007499",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "732360",
       "removal_discount_atoms": "0",
-      "fee_atoms": "10536807"
+      "fee_atoms": "5841729"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "999",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1212641",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "881479",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4850560"
+      "fee_atoms": "3525912"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1000",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1213854",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "882361",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4855415"
+      "fee_atoms": "3529441"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1001",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1215068",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "883244",
       "removal_discount_atoms": "0",
-      "fee_atoms": "4860271"
+      "fee_atoms": "3532971"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1294",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 2,
       "coins_created": 1,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1570728",
-      "removal_discount_atoms": "1626703",
-      "fee_atoms": "4656205"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1141776",
+      "removal_discount_atoms": "728073",
+      "fee_atoms": "3839024"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1356",
       "token_outputs": 1,
-      "token_burn_atoms": "3253406",
+      "token_burn_atoms": "1456146",
       "coins_spent": 3,
       "coins_created": 2,
       "coins_removed": 1,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1645987",
-      "removal_discount_atoms": "1626703",
-      "fee_atoms": "8210646"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1196482",
+      "removal_discount_atoms": "728073",
+      "fee_atoms": "5513995"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1448",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 2,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1757661",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1277659",
       "removal_discount_atoms": "0",
-      "fee_atoms": "7030641"
+      "fee_atoms": "5110631"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1454",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1764944",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1282953",
       "removal_discount_atoms": "0",
-      "fee_atoms": "7059774"
+      "fee_atoms": "5131808"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1537",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1865694",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1356189",
       "removal_discount_atoms": "0",
-      "fee_atoms": "7462773"
+      "fee_atoms": "5424751"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "1537",
       "token_outputs": 1,
-      "token_burn_atoms": "3253406",
+      "token_burn_atoms": "1456146",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "1865694",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "1356189",
       "removal_discount_atoms": "0",
-      "fee_atoms": "10716179"
+      "fee_atoms": "6880897"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "2377",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 2,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "2885331",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "2097373",
       "removal_discount_atoms": "0",
-      "fee_atoms": "11541322"
+      "fee_atoms": "8389482"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "2441",
       "token_outputs": 2,
-      "token_burn_atoms": "6506812",
+      "token_burn_atoms": "2912292",
       "coins_spent": 0,
       "coins_created": 3,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "2963018",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "2153844",
       "removal_discount_atoms": "0",
-      "fee_atoms": "18358881"
+      "fee_atoms": "11527658"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "2441",
       "token_outputs": 3,
-      "token_burn_atoms": "9760218",
+      "token_burn_atoms": "4368438",
       "coins_spent": 0,
       "coins_created": 3,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "2963018",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "2153844",
       "removal_discount_atoms": "0",
-      "fee_atoms": "21612287"
+      "fee_atoms": "12983804"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "6302",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 10,
       "coins_created": 1,
       "coins_removed": 9,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "7649708",
-      "removal_discount_atoms": "14640327",
-      "fee_atoms": "15958499"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "5560640",
+      "removal_discount_atoms": "6552657",
+      "fee_atoms": "15689881"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "53722",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 100,
       "coins_created": 1,
       "coins_removed": 99,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "65210665",
-      "removal_discount_atoms": "161043597",
-      "fee_atoms": "99799008"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "47402198",
+      "removal_discount_atoms": "72079227",
+      "fee_atoms": "117529403"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "61922",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 68,
       "coins_created": 0,
       "coins_removed": 68,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "75164268",
-      "removal_discount_atoms": "110615804",
-      "fee_atoms": "190041204"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "54637558",
+      "removal_discount_atoms": "49508964",
+      "fee_atoms": "169041082"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "61922",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 69,
       "coins_created": 0,
       "coins_removed": 69,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "75164268",
-      "removal_discount_atoms": "112242507",
-      "fee_atoms": "188414501"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "54637558",
+      "removal_discount_atoms": "50237037",
+      "fee_atoms": "168313009"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "61922",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 100,
       "coins_created": 1,
       "coins_removed": 99,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "75164268",
-      "removal_discount_atoms": "161043597",
-      "fee_atoms": "139613411"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "54637558",
+      "removal_discount_atoms": "72079227",
+      "fee_atoms": "146470819"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "61922",
       "token_outputs": 3,
-      "token_burn_atoms": "9760218",
+      "token_burn_atoms": "4368438",
       "coins_spent": 65535,
       "coins_created": 3,
       "coins_removed": 65532,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "75164268",
-      "removal_discount_atoms": "225492740",
-      "fee_atoms": "84924486"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "54637558",
+      "removal_discount_atoms": "163912488",
+      "fee_atoms": "59005996"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "122908",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "149192368",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "108449226",
       "removal_discount_atoms": "0",
-      "fee_atoms": "596769347"
+      "fee_atoms": "433796535"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "122908",
       "token_outputs": 255,
-      "token_burn_atoms": "829618530",
+      "token_burn_atoms": "371317230",
       "coins_spent": 0,
       "coins_created": 256,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "149192368",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "108449226",
       "removal_discount_atoms": "0",
-      "fee_atoms": "1426387877"
+      "fee_atoms": "805113765"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "160288",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 256,
       "coins_created": 256,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "194566230",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "141431880",
       "removal_discount_atoms": "0",
-      "fee_atoms": "778264760"
+      "fee_atoms": "565727040"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "524288",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "636409086",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "462611284",
       "removal_discount_atoms": "0",
-      "fee_atoms": "2545635820"
+      "fee_atoms": "1850443564"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "544871",
       "token_outputs": 256,
-      "token_burn_atoms": "832871936",
+      "token_burn_atoms": "372773376",
       "coins_spent": 0,
       "coins_created": 256,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "661393843",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "480772921",
       "removal_discount_atoms": "0",
-      "fee_atoms": "3478446763"
+      "fee_atoms": "2295863424"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "4294967295",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 0,
       "coins_created": 1,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "5213463230905",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "3789711637384",
       "removal_discount_atoms": "0",
-      "fee_atoms": "20853848628653"
+      "fee_atoms": "15158833664633"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "18446744073709551615",
       "token_outputs": 65535,
-      "token_burn_atoms": "213211962210",
+      "token_burn_atoms": "95428528110",
       "coins_spent": 0,
       "coins_created": 65535,
       "coins_removed": 0,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "22391654080848634066075",
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "16276687547622433672564",
       "removal_discount_atoms": "0",
-      "fee_atoms": "89566597876863674516956"
+      "fee_atoms": "65106694850352942089708"
     },
     {
       "rate_vector": "testnet-h=115-F=1/2",
-      "rate_per_kcu": "4855415",
-      "floor_rate_per_kcu": "1213854",
+      "rate_per_kcu": "3529441",
+      "floor_rate_per_kcu": "882361",
       "transaction_cost_cu": "18446744073709551615",
       "token_outputs": 65535,
-      "token_burn_atoms": "213211962210",
+      "token_burn_atoms": "95428528110",
       "coins_spent": 65535,
       "coins_created": 0,
       "coins_removed": 65535,
-      "dust_limit_atoms": "1626703",
-      "floor_fee_atoms": "22391654080848634066075",
-      "removal_discount_atoms": "106605981105",
-      "fee_atoms": "89566597876757068535851"
+      "dust_limit_atoms": "728073",
+      "floor_fee_atoms": "16276687547622433672564",
+      "removal_discount_atoms": "47714264055",
+      "fee_atoms": "65106694850305227825653"
     },
     {
       "rate_vector": "regtest-launch-h=101",
@@ -14201,14 +14201,14 @@
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "0",
-      "numerator": "693921548114273664761856000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "310582065361524686323712000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601881",
+      "floor_rate_per_kcu": "269387",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14216,49 +14216,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601881"
+          "floor_fee_atoms": "269387"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378635588"
+          "floor_fee_atoms": "4969313045784394980911"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "830",
-      "numerator": "693921548114273664761856000000000000000003748737382204460742234833760220000000000000",
+      "numerator": "310582065361524686323712000000000000000003754865283420683036742197802580000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14266,49 +14266,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378635588"
+          "floor_fee_atoms": "4969313045784394980911"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "640000",
-      "numerator": "693921548114274026006944778635588856352604160000000000000000000000000000000000000000",
+      "numerator": "310582065361525048159312727909339094046474240000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14316,49 +14316,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828384415510"
+          "floor_fee_atoms": "4969313045784400770280"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "6400000",
-      "numerator": "693921909359362443397444856352604160000000000000000000000000000000000000000000000000",
+      "numerator": "310582427197125414233051094046474240000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14366,49 +14366,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54956"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269695"
+          "floor_fee_atoms": "16681002"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474352"
+          "floor_fee_atoms": "43179554"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585060556225"
+          "floor_fee_atoms": "1157009702641"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102750549749799093758"
+          "floor_fee_atoms": "4969318835154006627460"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "16000000",
-      "numerator": "695299588766657986313584640000000000000000000000000000000000000000000000000000000000",
+      "numerator": "311962358638227221339176960000000000000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "603077",
+      "floor_rate_per_kcu": "270585",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14416,49 +14416,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "604"
+          "floor_fee_atoms": "271"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "123028"
+          "floor_fee_atoms": "55200"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "500554"
+          "floor_fee_atoms": "224585"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "603077"
+          "floor_fee_atoms": "270585"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37343689"
+          "floor_fee_atoms": "16755116"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96665888"
+          "floor_fee_atoms": "43371403"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2590192811954"
+          "floor_fee_atoms": "1162150347850"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11124793420266527780415"
+          "floor_fee_atoms": "4991397738211635541157"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "32000000",
-      "numerator": "1399478362135046299246919680000000000000000000000000000000000000000000000000000000000",
+      "numerator": "1017292223033222614241771520000000000000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "1213854",
+      "floor_rate_per_kcu": "882361",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14466,49 +14466,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "1214"
+          "floor_fee_atoms": "883"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "247627"
+          "floor_fee_atoms": "180002"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "1007499"
+          "floor_fee_atoms": "732360"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "1213854"
+          "floor_fee_atoms": "882361"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "75164267"
+          "floor_fee_atoms": "54637518"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "194566228"
+          "floor_fee_atoms": "141431776"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "5213463164156"
+          "floor_fee_atoms": "3789708848285"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "22391653794160740786737"
+          "floor_fee_atoms": "16276675568531561826986"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "48000000",
-      "numerator": "27817895708994874767436677120000000000000000000000000000000000000000000000000000000000",
+      "numerator": "27478894630697521395720519680000000000000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "24128179",
+      "floor_rate_per_kcu": "23834142",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14516,49 +14516,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "24129"
+          "floor_fee_atoms": "23835"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "4922149"
+          "floor_fee_atoms": "4862165"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "20026389"
+          "floor_fee_atoms": "19782338"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "24128179"
+          "floor_fee_atoms": "23834142"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "1494065061"
+          "floor_fee_atoms": "1475857729"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "3867457455"
+          "floor_fee_atoms": "3820326922"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "103629736984216"
+          "floor_fee_atoms": "102366859556361"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "445086331343917996254859"
+          "floor_fee_atoms": "439662314091160342307695"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "57600000",
-      "numerator": "140647670491581686252292932660090634240000000000000000000000000000000000000000000000000",
+      "numerator": "140493107436976916785806014038786703360000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "121992408",
+      "floor_rate_per_kcu": "121858346",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14566,49 +14566,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "121993"
+          "floor_fee_atoms": "121859"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "24886452"
+          "floor_fee_atoms": "24859103"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "101253699"
+          "floor_fee_atoms": "101142428"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "121992408"
+          "floor_fee_atoms": "121858346"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "7554013884"
+          "floor_fee_atoms": "7545712492"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "19553919081"
+          "floor_fee_atoms": "19532430539"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "523953402261565"
+          "floor_fee_atoms": "523377610013880"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "2250362727865306979914695"
+          "floor_fee_atoms": "2247889718991630668451038"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "63999999",
-      "numerator": "361938959526662428031032115300182957268205528761824604879132818019661854677109245260000",
+      "numerator": "362146131910142691613712954147864630672588866043551010505861430155760413561449247140000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "313932005",
+      "floor_rate_per_kcu": "314111699",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14616,49 +14616,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "313933"
+          "floor_fee_atoms": "314112"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "64042130"
+          "floor_fee_atoms": "64078787"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "260563565"
+          "floor_fee_atoms": "260712710"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "313932005"
+          "floor_fee_atoms": "314111699"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "19439297613"
+          "floor_fee_atoms": "19450424588"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "50319533215"
+          "floor_fee_atoms": "50348335910"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "1348327694246143"
+          "floor_fee_atoms": "1349099471516252"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "5791023352426598848182582"
+          "floor_fee_atoms": "5794338110562283065505296"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "64000000",
-      "numerator": "361939010326749862521114460160000000000000000000000000000000000000000000000000000000000",
+      "numerator": "362146182793270863780370186240000000000000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "313932050",
+      "floor_rate_per_kcu": "314111743",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14666,49 +14666,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "313933"
+          "floor_fee_atoms": "314112"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "64042139"
+          "floor_fee_atoms": "64078796"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "260563601"
+          "floor_fee_atoms": "260712747"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "313932050"
+          "floor_fee_atoms": "314111743"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "19439300341"
+          "floor_fee_atoms": "19450427320"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "50319540277"
+          "floor_fee_atoms": "50348342984"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "1348327883491216"
+          "floor_fee_atoms": "1349099661070676"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "5791024165227997800023900"
+          "floor_fee_atoms": "5794338924692333820171812"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "64000001",
-      "numerator": "361939061126843647022522991978953443373677738231250643760721715161544774783370754740000",
+      "numerator": "362146233676405396338446463618921536640107366464429635544957542103208773733270752860000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "313932094",
+      "floor_rate_per_kcu": "314111787",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14716,49 +14716,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "313933"
+          "floor_fee_atoms": "314112"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "64042147"
+          "floor_fee_atoms": "64078805"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "260563638"
+          "floor_fee_atoms": "260712783"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "313932094"
+          "floor_fee_atoms": "314111787"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "19439303070"
+          "floor_fee_atoms": "19450430053"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "50319547340"
+          "floor_fee_atoms": "50348350059"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "1348328072736313"
+          "floor_fee_atoms": "1349099850625123"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "5791024978029498352046436"
+          "floor_fee_atoms": "5794339738822486341101032"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "32000000",
       "block_cost_cu": "128000000",
-      "numerator": "184958179376209535768117295185920000000000000000000000000000000000000000000000000000000000",
+      "numerator": "185260138154754943140838118522880000000000000000000000000000000000000000000000000000000000",
       "denominator": "1152921504606846976000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "160425647919",
+      "floor_rate_per_kcu": "160687555410",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14766,49 +14766,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "160425648"
+          "floor_fee_atoms": "160687556"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "32726832176"
+          "floor_fee_atoms": "32780261304"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "133153287773"
+          "floor_fee_atoms": "133370670991"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "160425647919"
+          "floor_fee_atoms": "160687555410"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "9933876970436"
+          "floor_fee_atoms": "9950094806091"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "25714306253628"
+          "floor_fee_atoms": "25756286881539"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "689022911090946212"
+          "floor_fee_atoms": "690147795198934920"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "2959330870019352572129451076"
+          "floor_fee_atoms": "2964162210476079090092722341"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "0",
-      "numerator": "616326144000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "275852288000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601881",
+      "floor_rate_per_kcu": "269387",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14816,49 +14816,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601881"
+          "floor_fee_atoms": "269387"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378635588"
+          "floor_fee_atoms": "4969313045784394980911"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "830",
-      "numerator": "616326144000000000000000000000000000000000000000000000003748737382204460742234833760220000000000000",
+      "numerator": "275852288000000000000000000000000000000000000000000000003754865283420683036742197802580000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14866,49 +14866,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378635588"
+          "floor_fee_atoms": "4969313045784394980911"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "20000000",
-      "numerator": "616326144000000010267202946426880000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "275852288000000010283986305464320000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14916,49 +14916,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378820546"
+          "floor_fee_atoms": "4969313045784395166170"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "200000000",
-      "numerator": "616326154267202946426880000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "275852298283986305464320000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -14966,49 +14966,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680983"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474304"
+          "floor_fee_atoms": "43179506"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059253546"
+          "floor_fee_atoms": "1157008397833"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744954785864090250"
+          "floor_fee_atoms": "4969313231044222553600"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "500000000",
-      "numerator": "616365310271005351562500000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "275891518294439179687500000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601920",
+      "floor_rate_per_kcu": "269426",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15016,49 +15016,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122792"
+          "floor_fee_atoms": "54963"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499593"
+          "floor_fee_atoms": "223624"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601920"
+          "floor_fee_atoms": "269426"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37272044"
+          "floor_fee_atoms": "16683355"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96480433"
+          "floor_fee_atoms": "43185645"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585223485729"
+          "floor_fee_atoms": "1157172898480"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11103450326642399408223"
+          "floor_fee_atoms": "4970019755942066678838"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "1000000000",
-      "numerator": "636379274754740000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "295938198752860000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "621465",
+      "floor_rate_per_kcu": "289003",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15066,49 +15066,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "622"
+          "floor_fee_atoms": "290"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "126779"
+          "floor_fee_atoms": "58957"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "515816"
+          "floor_fee_atoms": "239872"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "621465"
+          "floor_fee_atoms": "289003"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "38482303"
+          "floor_fee_atoms": "17895591"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "99613244"
+          "floor_fee_atoms": "46323577"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2669168137000"
+          "floor_fee_atoms": "1241254770493"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11463989858607014224425"
+          "floor_fee_atoms": "5331148646512304319985"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "1500000000",
-      "numerator": "1387235856198334804687500000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "1048022173446373789062500000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "1354723",
+      "floor_rate_per_kcu": "1023460",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15116,49 +15116,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "1355"
+          "floor_fee_atoms": "1024"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "276364"
+          "floor_fee_atoms": "208786"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "1124420"
+          "floor_fee_atoms": "849472"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "1354723"
+          "floor_fee_atoms": "1023460"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "83887128"
+          "floor_fee_atoms": "63374638"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "217145763"
+          "floor_fee_atoms": "164048221"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "5818488899242"
+          "floor_fee_atoms": "4395723593152"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "24990219540199246399405"
+          "floor_fee_atoms": "18879489079236425295368"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "1800000000",
-      "numerator": "4594050930166942652344320000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "4260079291332290226452480000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "4486378",
+      "floor_rate_per_kcu": "4160234",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15166,49 +15166,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "4487"
+          "floor_fee_atoms": "4161"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "915222"
+          "floor_fee_atoms": "848688"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "3723694"
+          "floor_fee_atoms": "3452994"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "4486378"
+          "floor_fee_atoms": "4160234"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "277805490"
+          "floor_fee_atoms": "257609991"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "719112535"
+          "floor_fee_atoms": "666835537"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "19268846188117"
+          "floor_fee_atoms": "17868067607792"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "82759064228883693876520"
+          "floor_fee_atoms": "76742766036051475731955"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "1999999999",
-      "numerator": "10883529044224466833483866410036289143371983162684568411919863864297629171678396353565266869245260000",
+      "numerator": "10559838547186381717966436641197023873611032115038323935731972023029548851949706393531394089247140000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "10628447",
+      "floor_rate_per_kcu": "10312343",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15216,49 +15216,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "10629"
+          "floor_fee_atoms": "10313"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "2168204"
+          "floor_fee_atoms": "2103718"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "8821611"
+          "floor_fee_atoms": "8559245"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "10628447"
+          "floor_fee_atoms": "10312343"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "658134654"
+          "floor_fee_atoms": "638560862"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "1703612406"
+          "floor_fee_atoms": "1652944728"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "45648829393679"
+          "floor_fee_atoms": "44291173047506"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "196060229392181117238655"
+          "floor_fee_atoms": "190229139784804754177255"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "2000000000",
-      "numerator": "10883529090426880000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "10559838593464320000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "10628447",
+      "floor_rate_per_kcu": "10312343",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15266,49 +15266,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "10629"
+          "floor_fee_atoms": "10313"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "2168204"
+          "floor_fee_atoms": "2103718"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "8821611"
+          "floor_fee_atoms": "8559245"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "10628447"
+          "floor_fee_atoms": "10312343"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "658134657"
+          "floor_fee_atoms": "638560865"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "1703612413"
+          "floor_fee_atoms": "1652944735"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "45648829587466"
+          "floor_fee_atoms": "44291173241610"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "196060230224489800120014"
+          "floor_fee_atoms": "190229140618473976587019"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "2000000001",
-      "numerator": "10883529136629293351325786625647551018336463243538791615031543870072930829043516353605373130754740000",
+      "numerator": "10559838639742258467145316857160736288361752196024716091263492028814291148773386393571565910752860000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "10628447",
+      "floor_rate_per_kcu": "10312343",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15316,49 +15316,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "10629"
+          "floor_fee_atoms": "10313"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "2168204"
+          "floor_fee_atoms": "2103718"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "8821611"
+          "floor_fee_atoms": "8559245"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "10628447"
+          "floor_fee_atoms": "10312343"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "658134660"
+          "floor_fee_atoms": "638560868"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "1703612421"
+          "floor_fee_atoms": "1652944743"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "45648829781253"
+          "floor_fee_atoms": "44291173435714"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "196060231056798486330608"
+          "floor_fee_atoms": "190229141452143202331461"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "1000000000",
       "block_cost_cu": "4000000000",
-      "numerator": "5257424234714562560000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "5265676840685731840000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "1024000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "5134203355",
+      "floor_rate_per_kcu": "5142262540",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15366,49 +15366,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "5134204"
+          "floor_fee_atoms": "5142263"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "1047377485"
+          "floor_fee_atoms": "1049021559"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "4261388784"
+          "floor_fee_atoms": "4268077908"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "5134203355"
+          "floor_fee_atoms": "5142262540"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "317920140100"
+          "floor_fee_atoms": "318419180986"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "822951187241"
+          "floor_fee_atoms": "824242977969"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "22051235492226026"
+          "floor_fee_atoms": "22085849430453266"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "94709335297556476178661684"
+          "floor_fee_atoms": "94858001030262850177308636"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "0",
-      "numerator": "127232998091904208758374400000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "56946332675369049836748800000000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601881",
+      "floor_rate_per_kcu": "269387",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15416,49 +15416,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601881"
+          "floor_fee_atoms": "269387"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378635588"
+          "floor_fee_atoms": "4969313045784394980911"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "830",
-      "numerator": "127232998091904208758374400000000000000000000000000000000000003748737382204460742234833760220000000000000",
+      "numerator": "56946332675369049836748800000000000000000000000000000000000003754865283420683036742197802580000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15466,49 +15466,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378635588"
+          "floor_fee_atoms": "4969313045784394980911"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "68000000",
-      "numerator": "127232998091904209381768087030018740675092152320000000000000000000000000000000000000000000000000000000000",
+      "numerator": "56946332675369050461161522119291953356844564480000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15516,49 +15516,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474302"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059210482"
+          "floor_fee_atoms": "1157008354699"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744769828378689988"
+          "floor_fee_atoms": "4969313045784395035399"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "680000000",
-      "numerator": "127232998715297895788393140675092152320000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "56946333299781771956040753356844564480000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601882",
+      "floor_rate_per_kcu": "269388",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15566,49 +15566,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122784"
+          "floor_fee_atoms": "54955"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499562"
+          "floor_fee_atoms": "223592"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601882"
+          "floor_fee_atoms": "269388"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37269676"
+          "floor_fee_atoms": "16680982"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96474303"
+          "floor_fee_atoms": "43179504"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585059223148"
+          "floor_fee_atoms": "1157008367385"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102744824227639063430"
+          "floor_fee_atoms": "4969313100272579561113"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "1700000000",
-      "numerator": "127235376150097530057891745780000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "56948714620872739762718331420000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "601893",
+      "floor_rate_per_kcu": "269399",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15616,49 +15616,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "602"
+          "floor_fee_atoms": "270"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "122787"
+          "floor_fee_atoms": "54958"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "499571"
+          "floor_fee_atoms": "223601"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "601893"
+          "floor_fee_atoms": "269399"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37270372"
+          "floor_fee_atoms": "16681680"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "96476105"
+          "floor_fee_atoms": "43181310"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2585107526732"
+          "floor_fee_atoms": "1157056749928"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11102952286538384745187"
+          "floor_fee_atoms": "4969520901713121950889"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "3400000000",
-      "numerator": "128450563886884714111255439360000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "58165888773258291933148887040000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "607641",
+      "floor_rate_per_kcu": "275157",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15666,49 +15666,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "608"
+          "floor_fee_atoms": "276"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "123959"
+          "floor_fee_atoms": "56132"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "504342"
+          "floor_fee_atoms": "228380"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "607641"
+          "floor_fee_atoms": "275157"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "37626331"
+          "floor_fee_atoms": "17038220"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "97397520"
+          "floor_fee_atoms": "44104231"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "2609797130046"
+          "floor_fee_atoms": "1181786712285"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "11208993325351506749952"
+          "floor_fee_atoms": "5075735281292603610050"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "5100000000",
-      "numerator": "174040317511047347158291387740000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "103830166024497862695035739860000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "823305",
+      "floor_rate_per_kcu": "491173",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15716,49 +15716,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "824"
+          "floor_fee_atoms": "492"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "167955"
+          "floor_fee_atoms": "100200"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "683344"
+          "floor_fee_atoms": "407674"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "823305"
+          "floor_fee_atoms": "491173"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "50980691"
+          "floor_fee_atoms": "30414411"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "131965908"
+          "floor_fee_atoms": "78729127"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "3536067942470"
+          "floor_fee_atoms": "2109571660126"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "15187296172878633860240"
+          "floor_fee_atoms": "9060541290917345073398"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "6120000000",
-      "numerator": "368748485160587026949882791771876884480000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "298856614816646254740022712667833630720000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "1744381",
+      "floor_rate_per_kcu": "1413754",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15766,49 +15766,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "1745"
+          "floor_fee_atoms": "1414"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "355854"
+          "floor_fee_atoms": "288406"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "1447836"
+          "floor_fee_atoms": "1173416"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "1744381"
+          "floor_fee_atoms": "1413754"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "108015504"
+          "floor_fee_atoms": "87542455"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "279603194"
+          "floor_fee_atoms": "226607749"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "7492055380375"
+          "floor_fee_atoms": "6072025782079"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "32178132846021118412333"
+          "floor_fee_atoms": "26079152160568830495923"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "6799999999",
-      "numerator": "750626684296843070026135795314469926434971322855265912541135176564538469001541656858002170034869245260000",
+      "numerator": "681359053968232400874782604167333247192741914755167473998797596393977399333205588387338054946089247140000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "3550871",
+      "floor_rate_per_kcu": "3223198",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15816,49 +15816,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "3551"
+          "floor_fee_atoms": "3224"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "724378"
+          "floor_fee_atoms": "657533"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "2947223"
+          "floor_fee_atoms": "2675254"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "3550871"
+          "floor_fee_atoms": "3223198"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "219877023"
+          "floor_fee_atoms": "199586830"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "569161981"
+          "floor_fee_atoms": "516639865"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "15250874010479"
+          "floor_fee_atoms": "13843527422293"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "65502005125670952077687"
+          "floor_fee_atoms": "59457497553870498257213"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "6800000000",
-      "numerator": "750626685121922949433466552320000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "681359054794661003193593364480000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "3550871",
+      "floor_rate_per_kcu": "3223198",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15866,49 +15866,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "3551"
+          "floor_fee_atoms": "3224"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "724378"
+          "floor_fee_atoms": "657533"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "2947223"
+          "floor_fee_atoms": "2675254"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "3550871"
+          "floor_fee_atoms": "3223198"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "219877023"
+          "floor_fee_atoms": "199586830"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "569161982"
+          "floor_fee_atoms": "516639866"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "15250874027242"
+          "floor_fee_atoms": "13843527439084"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "65502005197669973189831"
+          "floor_fee_atoms": "59457497625987213100354"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "6800000001",
-      "numerator": "750626685947002829811479520963967559118748891413214433462970521565053231488700797645202210141130754740000",
+      "numerator": "681359055621089606484673069269072908626802850561169497133553033325116270954156870128138095117910752860000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "3550871",
+      "floor_rate_per_kcu": "3223198",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15916,49 +15916,49 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "3551"
+          "floor_fee_atoms": "3224"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "724378"
+          "floor_fee_atoms": "657533"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "2947223"
+          "floor_fee_atoms": "2675254"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "3550871"
+          "floor_fee_atoms": "3223198"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "219877023"
+          "floor_fee_atoms": "199586830"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "569161983"
+          "floor_fee_atoms": "516639867"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "15250874044006"
+          "floor_fee_atoms": "13843527455875"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "65502005269668994386680"
+          "floor_fee_atoms": "59457497698103928028338"
         }
       ]
     },
     {
       "rate_vector": "testnet-h=115",
       "network": "testnet",
-      "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-      "subsidy": "10026565377370",
-      "floor_base_per_kcu": "601881",
+      "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+      "subsidy": "10042955376430",
+      "floor_base_per_kcu": "269387",
       "block_size_limit": "3400000000",
       "block_cost_cu": "13600000000",
-      "numerator": "319304800757461499434405556387840000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "numerator": "319756260057752849168541165813760000000000000000000000000000000000000000000000000000000000000000000000000000",
       "denominator": "211392282015721062400000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-      "floor_rate_per_kcu": "1510484668",
+      "floor_rate_per_kcu": "1512620315",
       "transactions": [
         {
           "transaction_cost_cu": "0",
@@ -15966,35 +15966,35 @@
         },
         {
           "transaction_cost_cu": "1",
-          "floor_fee_atoms": "1510485"
+          "floor_fee_atoms": "1512621"
         },
         {
           "transaction_cost_cu": "204",
-          "floor_fee_atoms": "308138873"
+          "floor_fee_atoms": "308574545"
         },
         {
           "transaction_cost_cu": "830",
-          "floor_fee_atoms": "1253702274"
+          "floor_fee_atoms": "1255474861"
         },
         {
           "transaction_cost_cu": "1000",
-          "floor_fee_atoms": "1510484668"
+          "floor_fee_atoms": "1512620315"
         },
         {
           "transaction_cost_cu": "61922",
-          "floor_fee_atoms": "93532231565"
+          "floor_fee_atoms": "93664475101"
         },
         {
           "transaction_cost_cu": "160288",
-          "floor_fee_atoms": "242112566343"
+          "floor_fee_atoms": "242454884935"
         },
         {
           "transaction_cost_cu": "4294967295",
-          "floor_fee_atoms": "6487482245391525"
+          "floor_fee_atoms": "6496654779560160"
         },
         {
           "transaction_cost_cu": "18446744073709551615",
-          "floor_fee_atoms": "27863524083824724790407969"
+          "floor_fee_atoms": "27902919818109627272136124"
         }
       ]
     },
@@ -25778,10 +25778,10 @@
       "template": "keyhash",
       "scenario": "testnet,h=115",
       "description": "Standard payment (address type 1, keyhash): one 10 XPI coin, 3 XPI paid, change back.",
-      "scenario_description": "The public testnet 115 blocks after genesis, every block mined at the proof-of-work limit 0x1e7fffff (work 131,072). Its reference work starts at the work of its genesis target, 32,768 times higher, and has barely moved, so I is about 26,000 and every indexed amount about 160 times its launch value, until the average comes down over 2^19 blocks.",
+      "scenario_description": "The public testnet 115 blocks after genesis, every block mined at the proof-of-work limit 0x1e7fffff (work 131,072). Its reference work starts at the work of its genesis target 0x1d050000, about 6,554 times higher, and has barely moved, so I is about 5,300 and every indexed amount about 73 times its launch value, until the average comes down over 2^19 blocks.",
       "size_bytes": 287,
-      "transaction_hex": "0700000000000000000000000100020006fac525c6c07ea27ad1757ce97da08702b1ed54cb838aa7638dc1bf7783f63f00000000ffffffff010001257aba20f9f2a0b353f482f415281da3a00929d08a7d9a6498054f5ef6623b5580e607f792bb0002400c2f92922a06935b69f1e04a9925ab6141d33e2f5c954770e6d40b83952bcc260b3c9d23e594bf206daddc80fb0001fadccf15f7e835d7311974e4d5781c782f2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179800c0c62d0000000000011ab73900ea2d2d1fd0299add2cf4efb02728b16a678a8946ec3621e84dbe4714010100001b524c000000000001ca8f5799ed929f3228759c15646b8bf67e407ebf477261f4021093dce28f4f48010100",
-      "txid": "99b6e0e9395b7083ae1833d23151947f1b22dd27ca2cf0cb8f859e98a958e835",
+      "transaction_hex": "0700000000000000000000000100020006fac525c6c07ea27ad1757ce97da08702b1ed54cb838aa7638dc1bf7783f63f00000000ffffffff010001257aba20f9f2a0b353f482f415281da3a00929d08a7d9a6498054f5ef6623b5580e607f792bb000240d29786dfb9413c335f70deb14cdd50565567cad69369a54a67db5cc08c28b642ad20edf69b0744364e9526979bac70e97212128a63811d7c87120e378f2b87412079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179800c0c62d0000000000011ab73900ea2d2d1fd0299add2cf4efb02728b16a678a8946ec3621e84dbe471401010000232a5d000000000001ca8f5799ed929f3228759c15646b8bf67e407ebf477261f4021093dce28f4f48010100",
+      "txid": "fcaae0c3ce98112b4da2101419a3e0de7bb8901f54cbd7594185c1bfd19144d7",
       "spent_coins": [
         {
           "input": 0,
@@ -25803,45 +25803,45 @@
       },
       "network": "testnet",
       "inputs": {
-        "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-        "subsidy": "10026565377370",
+        "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+        "subsidy": "10042955376430",
         "tip_work": "131072",
-        "reference_work": "4294090869",
+        "reference_work": "858805092",
         "reference_subsidy": "12413580322265",
-        "index_reduced": "4305498283439605623453/162707279999991808",
-        "index_approx": "26461.620423129",
-        "floor_base_per_kcu": "601881",
+        "index_reduced": "215623530400171519539/40676819999997952",
+        "index_approx": "5300.894475040",
+        "floor_base_per_kcu": "269387",
         "block_size_limit": "32000000",
         "recent_block_cost": "0",
-        "floor_rate_per_kcu": "601881",
-        "rate_per_kcu": "2407524",
-        "dust_limit_atoms": "1626703",
-        "rent_per_block_q32": "698663538280"
+        "floor_rate_per_kcu": "269387",
+        "rate_per_kcu": "1077548",
+        "dust_limit_atoms": "728073",
+        "rent_per_block_q32": "312704722931"
       },
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
-      "cost_fee_atoms": "1998245",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
+      "cost_fee_atoms": "894365",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "floor_fee_atoms": "499562",
+      "floor_fee_atoms": "223592",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "1998245",
-      "fee_paid_atoms": "1998245",
+      "relay_fee_atoms": "894365",
+      "fee_paid_atoms": "894365",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff0200002c5ced7d1e09000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000fc79d04e2209000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
         "block_cost_cu": 1036,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "499562",
-        "burned_fees_atoms": "999123",
+        "fee_floor_atoms": "223592",
+        "burned_fees_atoms": "447183",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "10026566376492"
+        "coinbase_payout_atoms": "10042955823612"
       }
     },
     {
@@ -25850,10 +25850,10 @@
       "template": "bare-key",
       "scenario": "testnet,h=115",
       "description": "Token transfer: a 1,000-unit token coin and a 100 XPI fee coin in; 600 units paid, 400 units and the native change back (resources.token_transfer shape, bare-key coins and outputs).",
-      "scenario_description": "The public testnet 115 blocks after genesis, every block mined at the proof-of-work limit 0x1e7fffff (work 131,072). Its reference work starts at the work of its genesis target, 32,768 times higher, and has barely moved, so I is about 26,000 and every indexed amount about 160 times its launch value, until the average comes down over 2^19 blocks.",
+      "scenario_description": "The public testnet 115 blocks after genesis, every block mined at the proof-of-work limit 0x1e7fffff (work 131,072). Its reference work starts at the work of its genesis target 0x1d050000, about 6,554 times higher, and has barely moved, so I is about 5,300 and every indexed amount about 73 times its launch value, until the average comes down over 2^19 blocks.",
       "size_bytes": 505,
-      "transaction_hex": "070000000000000000000000020003005dae31ffb17e4bc03f0b55f37eb80b9659c0b7f2128052b0d11f52169cc5402400000000ffffffff010001222079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bb000140c3db9b5487daf0549444baa8e658b1dffcd926e60ec97ce4f19a44e06483ae2f4b8f2dc9bc778b5d2311defcb30370246c9a6907c43d7445978c5d9316bbf0e688850d251a61a1ea1c70c28a8b6d911f1149b19b87cbe75ebe9c432fa07cbcc300000000ffffffff010001222079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bb000140fe8fb3e221f863236c71d89b6b0e45ec40a3ecfa8d902c8835823798dbb0f55f44120571ac9ce5ab02d2fef59b18d7c7fc7dc47bb8ab7ad0177242fa515b84b101580200000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d010f2e291bd65f382bca830596ace15a231a0cf4c6c70316ed61fe9c5c8483205101010001900100000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100005e6a5b050000000001658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100",
-      "txid": "0030dcfbb7a7eb554156fb6835f886c0e1cdd4aa0ba99c07ace53f1f254017f8",
+      "transaction_hex": "070000000000000000000000020003005dae31ffb17e4bc03f0b55f37eb80b9659c0b7f2128052b0d11f52169cc5402400000000ffffffff010001222079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bb00014037f88b662d0a1ce3b67e241fa1e25200b6aae8be2c3b2f07773a744564b0c01950eece7125417cd5d062f237743b8ab25c85747a73dfc85e224f6fea2bf4fdf788850d251a61a1ea1c70c28a8b6d911f1149b19b87cbe75ebe9c432fa07cbcc300000000ffffffff010001222079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bb00014090b0e3fda1a030671bcc517bdaaae992c25d09a170b76189f342a4c3a4ffbdbe811d73fe30f2b0729d2340a1d8aeaa49c504224b46cec0b023932bdfb699981301580200000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d010f2e291bd65f382bca830596ace15a231a0cf4c6c70316ed61fe9c5c8483205101010001900100000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba01010000aebeb0050000000001658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100",
+      "txid": "b20dd2a46fc22931a12660abeae4af6c17b3a84986da261178e249d9a77818b3",
       "spent_coins": [
         {
           "input": 0,
@@ -25885,45 +25885,45 @@
       },
       "network": "testnet",
       "inputs": {
-        "monetary_state_hex": "a7f6e83e26e2d94602000000000000005f8455160300000000000200000000000000000000000000000000000000000000000000000000007f4dae0395ff070000000000000000000000000000000000000000000000000000000000",
-        "subsidy": "10026565377370",
+        "monetary_state_hex": "a7f6e83e26e2d9460200000000000000330e41e7060000000000020000000000000000000000000000000000000000000000000000000000e6d6219b8299010000000000000000000000000000000000000000000000000000000000",
+        "subsidy": "10042955376430",
         "tip_work": "131072",
-        "reference_work": "4294090869",
+        "reference_work": "858805092",
         "reference_subsidy": "12413580322265",
-        "index_reduced": "4305498283439605623453/162707279999991808",
-        "index_approx": "26461.620423129",
-        "floor_base_per_kcu": "601881",
+        "index_reduced": "215623530400171519539/40676819999997952",
+        "index_approx": "5300.894475040",
+        "floor_base_per_kcu": "269387",
         "block_size_limit": "32000000",
         "recent_block_cost": "0",
-        "floor_rate_per_kcu": "601881",
-        "rate_per_kcu": "2407524",
-        "dust_limit_atoms": "1626703",
-        "rent_per_block_q32": "698663538280"
+        "floor_rate_per_kcu": "269387",
+        "rate_per_kcu": "1077548",
+        "dust_limit_atoms": "728073",
+        "rent_per_block_q32": "312704722931"
       },
-      "rate_per_kcu": "2407524",
-      "floor_rate_per_kcu": "601881",
-      "cost_fee_atoms": "3616102",
+      "rate_per_kcu": "1077548",
+      "floor_rate_per_kcu": "269387",
+      "cost_fee_atoms": "1618478",
       "token_outputs": 2,
-      "token_burn_atoms": "6506812",
+      "token_burn_atoms": "2912292",
       "coins_spent": 2,
       "coins_created": 3,
       "coins_removed": 0,
-      "floor_fee_atoms": "904026",
+      "floor_fee_atoms": "404620",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "10122914",
-      "fee_paid_atoms": "10122914",
+      "relay_fee_atoms": "4530770",
+      "fee_paid_atoms": "4530770",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff0200000db4f97d1e09000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff0200004500d64e2209000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
         "block_cost_cu": 1708,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "904026",
-        "burned_fees_atoms": "1808051",
+        "fee_floor_atoms": "404620",
+        "burned_fees_atoms": "809239",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "10026567185421"
+        "coinbase_payout_atoms": "10042956185669"
       }
     }
   ]
