@@ -293,6 +293,8 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
         }
     }
     for (const CTxIn &txin : tx.vin) {
+        // A mint names its token, not a coin: the entry claimed nothing.
+        if (txin.nFlags == 3) continue;
         // A removed entry only ever gives up its own claims.
         const auto removed_claim{m_next_tx.extractEntry(txin.prevout)};
         Assume(removed_claim && removed_claim->value.get() == &tx);
@@ -395,6 +397,8 @@ void CTxMemPool::removeConflicts(const CTransaction &tx) {
     // Remove transactions which depend on inputs of tx, recursively
     AssertLockHeld(cs);
     for (const CTxIn &txin : tx.vin) {
+        // A mint names its token, not a coin: nothing conflicts with it.
+        if (txin.nFlags == 3) continue;
         if (auto txConflictRef = mapNextTx.get(txin.prevout).value_or(nullptr)) {
             const CTransaction &txConflict = *txConflictRef;
             if (txConflict != tx) {
