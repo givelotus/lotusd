@@ -32,6 +32,7 @@ from test_framework.messages import (
     CTxOut,
     FromHex,
     ToHex,
+    id_order,
 )
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_NOP, OP_RETURN, OP_TRUE, CScript
@@ -1273,13 +1274,13 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
                 conf_hist = [tx for tx in hist if tx["height"] > 0]
                 # We use no coinbase tx in this test, otherwise this should be
                 # accounted for (a coinbase tx should remain at first position)
-                conf_hist.sort(key=lambda tx: tx["tx_hash"])
+                conf_hist.sort(key=lambda tx: id_order(tx["tx_hash"]))
                 conf_hist.sort(key=lambda tx: tx["height"])
 
                 # Extract unconfirmed txs and sort by descending height then
                 # txid
                 unconf_hist = [tx for tx in hist if tx["height"] <= 0]
-                unconf_hist.sort(key=lambda tx: tx["tx_hash"])
+                unconf_hist.sort(key=lambda tx: id_order(tx["tx_hash"]))
                 unconf_hist.sort(key=lambda tx: tx["height"], reverse=True)
 
                 # The full history is made of confirmed txs first then
