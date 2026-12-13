@@ -386,9 +386,13 @@ public:
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
-        // Lotus V2 testnet has no DNS seeders or fixed seeds yet.
         vFixedSeeds.clear();
         vSeeds.clear();
+        // The testnet's public node, a first peer for a node that knows none.
+        // It is not a seeder: finding no seeder records under the name,
+        // ThreadDNSAddressSeed connects to the name itself to fetch addresses,
+        // and address gossip gives the rest.
+        vSeeds.emplace_back("testnet.lotus.net");
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<uint8_t>(1, 111);
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<uint8_t>(1, 196);
