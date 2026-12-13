@@ -312,7 +312,8 @@ class SnowstormMesh:
         self.wait_until(lambda: all(answered(i) for i in indices), timeout=timeout)
 
     def mine_until_on(self, indices=None, *, miner=None, timeout=120,
-                      max_blocks=NETSIZE_MIN_ESTIMATE_BLOCKS + NETSIZE_SETTLED_DEPTH + 60):
+                      max_blocks=NETSIZE_MIN_ESTIMATE_BLOCKS + NETSIZE_SETTLED_DEPTH + 60,
+                      address=None):
         """Mine one block at a time until Snowstorm is on for the tip at each node of `indices`
 
         With its sample size of peers a node is on for the first tip. Below it a
@@ -321,12 +322,16 @@ class SnowstormMesh:
         blocks the estimate needs: NETSIZE_MIN_ESTIMATE_BLOCKS settled
         NETSIZE_SETTLED_DEPTH deep, with another node's id among their minima.
         A whole small network's estimate exceeds what its nodes cover on a few
-        tips in a hundred, so a few more blocks may be needed. Returns the tip.
+        tips in a hundred, so a few more blocks may be needed. Pass `address`
+        for nodes whose coinbase must pay a native address. Returns the tip.
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
         miner = self.nodes[indices[0] if miner is None else miner]
         for mined in range(1, max_blocks + 1):
-            tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
+            if address is None:
+                tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
+            else:
+                tip = self.generatetoaddress(miner, 1, address, sync_fun=self.no_op)[0]
             self.wait_until(lambda: all(
                 self.nodes[i].getbestblockhash() == tip and self.info(self.nodes[i])["tip"] == tip
                 for i in indices), timeout=timeout)
