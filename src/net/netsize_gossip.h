@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <map>
 #include <optional>
 #include <utility>
@@ -30,16 +31,27 @@ static constexpr int WINDOW_BLOCKS{64};
 static constexpr int SETTLED_DEPTH{3};
 /** Fewer settled blocks with a minimum than this: no estimate */
 static constexpr size_t MIN_ESTIMATE_BLOCKS{16};
+/**
+ * Claims a peer may have waiting for blocks not yet in the window, oldest
+ * dropped first: a peer ahead of this node, or one that connected before
+ * its window was set, would otherwise have them dropped and never resend.
+ */
+static constexpr size_t HELD_CLAIMS_PER_PEER{WINDOW_BLOCKS};
 
 struct Estimate {
-    //! Estimated number of nodes; nullopt with too few blocks
+    //! Estimated number of nodes, from the covered blocks; nullopt unless
+    //! at least MIN_ESTIMATE_BLOCKS are covered and they are more than half
+    //! of the settled blocks. The one definition every user reads: the
+    //! metric, getnetworkinfo and Snowstorm's gate.
     std::optional<double> size;
-    //! Settled blocks with a minimum (the blocks behind the estimate)
+    //! Settled blocks with a minimum
     size_t blocks{0};
-    //! Of those, the blocks whose minimum is another node's: with none, the
-    //! estimate counts this node alone (no peer speaks this message, or none
-    //! has been heard from yet)
-    size_t others{0};
+    //! Of those, the covered ones: exchanged with a peer, so that their
+    //! minimum is the network's and not this node's alone. A block is
+    //! covered when it entered the window while a peer was connected, or a
+    //! peer has sent a claim for it since. A node alone, or one whose window
+    //! was filled while it had no peer, has an estimate of none.
+    size_t covered{0};
 };
 
 /**
@@ -76,7 +88,10 @@ class Gossip {
 public:
     using SendFn = std::function<void(NodeId, const Claim &)>;
 
-    Gossip(CKey key, SendFn send);
+    /** With `claims` false the node relays others' claims but makes none:
+     * it is not counted (Snowstorm off, or not listening, so that no peer
+     * could poll it). */
+    Gossip(CKey key, SendFn send, bool claims = true);
 
     /** A peer that understands the message: it is sent the current minima */
     void AddPeer(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -92,7 +107,12 @@ public:
     ClaimResult OnClaim(NodeId from, const Claim &claim)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
-    Estimate GetEstimate() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** The estimate for a tip at `height` (default: the window's tip): the
+     * settled blocks are those SETTLED_DEPTH to WINDOW_BLOCKS - 1 below it,
+     * so a caller that knows its tip gets the same blocks whether or not this
+     * gossip has seen that tip yet. */
+    Estimate GetEstimate(std::optional<int> height = std::nullopt) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     struct BlockMinimum {
         BlockHash block;
@@ -117,6 +137,8 @@ private:
         int height{0};
         std::optional<Claim> best;
         arith_uint256 best_id;
+        //! Covered (Estimate::covered)
+        bool exchanged{false};
     };
 
     /** Take a checked claim if it improves its block; true if it did */
@@ -127,16 +149,24 @@ private:
                  const BlockHash *only, std::optional<NodeId> peer)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Send(const std::vector<std::pair<NodeId, Claim>> &out);
+    /** Take a peer's checked claim for a block in the window; true if it
+     * improved the block's minimum (and was queued for the other peers) */
+    bool TakeChecked(NodeId from, const Claim &claim, const arith_uint256 &id,
+                     std::vector<std::pair<NodeId, Claim>> &out)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
 
     const CKey m_key;
     const Point m_pubkey;
     const SendFn m_send;
+    const bool m_claims;
 
     mutable Mutex m_mutex;
     int m_tip_height GUARDED_BY(m_mutex){-1};
     std::map<BlockHash, Slot> m_window GUARDED_BY(m_mutex);
     std::map<NodeId, std::map<BlockHash, arith_uint256>>
         m_peer_known GUARDED_BY(m_mutex);
+    //! Per peer, its claims for blocks not (yet) in the window, unchecked
+    std::map<NodeId, std::deque<Claim>> m_held GUARDED_BY(m_mutex);
 };
 
 namespace detail {
