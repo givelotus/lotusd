@@ -616,7 +616,7 @@ private:
      * polls another number clears them: a run's scores and thresholds are one row's. */
     std::uint32_t runs_k_{};
     /** §8.1 [v5.44]: TipChanged::network_size of the current tip. */
-    std::uint32_t tip_network_size_{};
+    double tip_network_size_{};
     std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
     std::uint64_t candidate_ids_{};
     /** §§3.1, 8.5: key-only members with no inputs, as no body of their TxId was tracked. Each
