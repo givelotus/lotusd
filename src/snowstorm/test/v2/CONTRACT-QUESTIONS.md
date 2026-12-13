@@ -232,7 +232,7 @@ v5.37 records three owner decisions: "a refusing node follows the majority", "si
 
 ## From contract v5.39
 
-v5.39 gives the core a refused ID's key. Its two interface changes trail in the contract's headers (V2-FREEZE-PROCEDURE), so `harness/v539.h` detects each, like `stats_v537.h`: `BodyOutcome::body_txid`, and `CommitmentFunction::apply` over `TxKey` spans.
+v5.39 gives the core a refused ID's key. Its two interface changes trail in the contract's headers, so `harness/v539.h` detects each, like `stats_v537.h`: `BodyOutcome::body_txid`, and `CommitmentFunction::apply` over `TxKey` spans.
 
 - **body_txid.** The harness fills it on `refused` rows from the refused body's TxId, as the daemon fills it from the parsed body, and never on other rows unless a case asks. `BodyRule::body_txid` and `omit_txid` let a case send another value or none. A case that needs the field fails with "not declared" until `BodyOutcome` has it. The audit keys a refused ID by the txid the refusal carried.
 - **Commitment spans.** `TestCommitment` and T28's `GuardedCommitment` declare both overloads with no `override`, so they compile against either declaration, and `v539::apply_through` calls whichever `CommitmentFunction` declares. The discipline audit also flags a result holding one TxId under two keys, which §1.6 rules out and v5.39's one-key rule makes reachable.
