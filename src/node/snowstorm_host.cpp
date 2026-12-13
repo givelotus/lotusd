@@ -5104,6 +5104,10 @@ bool SnowstormCompiled() {
     return true;
 }
 
+bool SnowstormDecidesTransactions(const ArgsManager &args) {
+    return args.GetBoolArg("-snowstorm", DEFAULT_SNOWSTORM);
+}
+
 std::unique_ptr<SnowstormInterface> MakeSnowstormHost(const ArgsManager &args,
                                                       SnowstormDependencies deps) {
     return MakeSnowstormHostWithCore(args, deps, [](ss::Config config) {

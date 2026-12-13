@@ -2626,9 +2626,6 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     const CChainParams &chainparams = config.GetChainParams();
-    const bool snowstorm_explicit{args.IsArgSet("-snowstorm")};
-    const bool snowstorm_requested{
-        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)};
     const bool avalanche_tx_preconsensus{
         args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED) &&
         (args.GetBoolArg("-avalanchepreconsensus",
@@ -2641,18 +2638,24 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         !sample_size) {
         return InitError(util::ErrorString(sample_size));
     }
-    if (snowstorm_requested && snowstorm_explicit) {
-        if (!node::SnowstormCompiled()) {
-            return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
-        }
+    if (args.IsArgSet("-snowstorm") &&
+        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        !node::SnowstormCompiled()) {
+        return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
+    }
+    // Snowstorm is on by default: these are refused for the default too.
+    if (node::SnowstormDecidesTransactions(args)) {
         if (avalanche_tx_preconsensus) {
             return InitError(Untranslated(
-                "-snowstorm is incompatible with Avalanche transaction "
-                "pre-consensus (-avalanchepreconsensus / "
-                "-avalanchepreconsensusmining)"));
+                "Avalanche transaction pre-consensus (-avalanchepreconsensus, "
+                "-avalanchepreconsensusmining) cannot run while Snowstorm "
+                "decides transactions on this node (Snowstorm is on by "
+                "default). Pass -snowstorm=0 to use pre-consensus."));
         }
         if (!args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
-            return InitError(Untranslated("-snowstorm requires -txrelayshortids=1"));
+            return InitError(Untranslated(
+                "Snowstorm needs -txrelayshortids=1 (Snowstorm is on by "
+                "default). Pass -snowstorm=0 to relay without short ids."));
         }
     }
 
@@ -2823,9 +2826,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     int nBind = std::max(nUserBind, size_t(1));
     // Snowstorm is on by default, and a Snowstorm node has its own default
     // limit. An explicit -maxconnections wins.
-    const bool snowstorm_limits{
-        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
-        node::SnowstormCompiled()};
+    const bool snowstorm_limits{node::SnowstormDecidesTransactions(args)};
     nUserMaxConnections = args.GetIntArg(
         "-maxconnections",
         snowstorm_limits ? node::SNOWSTORM_MAX_CONNECTIONS
@@ -3573,17 +3574,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     if (const auto err{ApplyArgsManOptions(args, chainparams, mempool_opts)}) {
         return InitError(*err);
     }
-    // A Snowstorm host binds to its mempool's policy once it is built.
-    const bool avalanche_tx_preconsensus{
-        args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED) &&
-        (args.GetBoolArg("-avalanchepreconsensus",
-                         DEFAULT_AVALANCHE_PRECONSENSUS) ||
-         args.GetBoolArg("-avalanchepreconsensusmining",
-                         DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
+    // A Snowstorm host binds to its mempool's policy once it is built. The
+    // options it cannot run with were refused at startup.
     std::shared_ptr<node::SnowstormPolicy> snowstorm_policy;
-    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
-        node::SnowstormCompiled() && !avalanche_tx_preconsensus &&
-        args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
+    if (node::SnowstormDecidesTransactions(args)) {
         snowstorm_policy = std::make_shared<node::SnowstormPolicy>();
         mempool_opts.policy = snowstorm_policy;
     }

@@ -51,6 +51,8 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
                 "-avaminavaproofsnodecount=0",
                 "-avalanchestakingrewards=1",
                 "-avalanchetreasury=1",
+                # Mempool batches are Avalanche pre-consensus: Snowstorm off.
+                "-snowstorm=0",
             ],
         ]
 
