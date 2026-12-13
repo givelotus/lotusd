@@ -163,7 +163,10 @@ void Gossip::Collect(std::vector<std::pair<NodeId, Claim>> &out,
             continue;
         }
         for (const auto &[hash, slot] : m_window) {
-            if (!slot.best || (only && hash != *only)) {
+            // Not the tip itself: a peer may not have connected it yet, and
+            // would drop the claim. It goes out with the next block.
+            if (!slot.best || (only && hash != *only) ||
+                slot.height >= m_tip_height) {
                 continue;
             }
             auto [k, fresh]{known.try_emplace(hash, slot.best_id)};
