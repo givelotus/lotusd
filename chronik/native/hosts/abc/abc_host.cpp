@@ -23,6 +23,7 @@
 #include <protocol.h>
 #include <node/coin.h>
 #include <node/context.h>
+#include <node/kernel_notifications.h>
 #include <node/transaction.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -746,10 +747,20 @@ BroadcastResult AbcHost::Broadcast(std::span<const uint8_t> raw,
         }
         result.ok = true;
         result.txid = ToHash(tx_ref->GetId());
+    } catch (const V2StateCacheError &failure) {
+        // The node's own tree store failed: not the transaction's fault.
+        result.error = failure.what();
+        StopOnTreeStore(failure);
     } catch (const std::exception &e) {
         result.error = e.what();
     }
     return result;
+}
+
+void AbcHost::StopOnTreeStore(const V2StateCacheError &failure) const {
+    if (m_node.notifications) {
+        StopOnTreeStoreFailure(*m_node.notifications, failure);
+    }
 }
 
 int64_t AbcHost::CalcMaxFee(size_t tx_size) const {
@@ -794,6 +805,9 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
             rate.atoms_per_kcu, uint64_t(rate.height),
             rate.floor_atoms_per_kcu, rate.dust_limit_atoms,
             lotus::v2::MonetaryInteger(rate.rent.per_block).str()};
+    } catch (const V2StateCacheError &failure) {
+        StopOnTreeStore(failure);
+        return std::nullopt;
     } catch (const std::runtime_error &) {
         // The tip cannot be priced: report no rate.
         return std::nullopt;

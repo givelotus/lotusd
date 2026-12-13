@@ -12,6 +12,10 @@
 #include <memory>
 #include <vector>
 
+namespace lotus::v2 {
+class UtxoTreeStoreError;
+}
+
 class CBlock;
 class CBlockIndex;
 class CBlockUndo;
@@ -88,6 +92,9 @@ public:
     hosts::FlatFileCacheStats FileCacheStats() const;
 
 private:
+    // A failure of the node's tree store stops the node (validation.h).
+    void StopOnTreeStore(const lotus::v2::UtxoTreeStoreError &failure) const;
+
     const node::NodeContext &m_node;
     HostCapabilities m_caps;
     /**
