@@ -88,7 +88,7 @@ public:
     void Disconnect(const Block &block, WriteTxn *) override;
     void Close() override;
     /** Unified bare-root confirmed-index routes over the current service. */
-    void RegisterRoutes(Router &router) override;
+    void RegisterRoutes(Router &router, const IndexerImpl *indexer) override;
 
     /** The service, once opened (shared with the HTTP layer). */
     std::shared_ptr<lotus_v2::V2Service> Service() const;
