@@ -6,8 +6,12 @@
 #include <arith_uint256.h>
 
 #include <crypto/common.h>
+#include <tinyformat.h>
 #include <uint256.h>
+#include <util/strencodings.h>
+#include <util/string.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -148,7 +152,14 @@ template <unsigned int BITS> double base_uint<BITS>::getdouble() const {
 }
 
 template <unsigned int BITS> std::string base_uint<BITS>::GetHex() const {
-    return ArithToUint256(*this).GetHex();
+    // A number: most significant digit first, independent of how hashes
+    // format their bytes.
+    std::string hex;
+    hex.reserve(WIDTH * 8);
+    for (int i = WIDTH - 1; i >= 0; i--) {
+        hex += strprintf("%08x", pn[i]);
+    }
+    return hex;
 }
 
 template <unsigned int BITS> std::string base_uint<BITS>::ToString() const {
@@ -237,6 +248,28 @@ arith_uint256 arith_uint256::fromDouble(double d) {
         d -= fact * b.pn[i];
     }
     return b;
+}
+
+std::optional<arith_uint256> ArithFromUserHex(std::string_view hex) {
+    hex = util::RemovePrefixView(hex, "0x");
+    if (hex.size() > 64 ||
+        !std::all_of(hex.begin(), hex.end(),
+                     [](char c) { return ::HexDigit(c) != -1; })) {
+        return std::nullopt;
+    }
+    arith_uint256 number;
+    // The last digit is the least significant.
+    uint32_t index = 0;
+    for (auto it = hex.rbegin(); it != hex.rend(); ++it, ++index) {
+        number.pn[index / 8] |= uint32_t(::HexDigit(*it)) << (4 * (index % 8));
+    }
+    return number;
+}
+
+uint256 Uint256FromNumericHex(std::string_view hex) {
+    const std::optional<arith_uint256> number = ArithFromUserHex(hex);
+    assert(number);
+    return ArithToUint256(*number);
 }
 
 uint256 ArithToUint256(const arith_uint256 &a) {
