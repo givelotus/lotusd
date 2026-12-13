@@ -130,6 +130,17 @@ public:
 };
 
 /**
+ * The node is in initial sync, so no job is handed out
+ * (::node::MayHandOutBlockTemplate). The caller should ask again later.
+ */
+class MiningInitialSync : public std::runtime_error {
+public:
+    MiningInitialSync()
+        : std::runtime_error(
+              "The node is in initial sync and waiting for blocks") {}
+};
+
+/**
  * Built-in non-custodial HTTP/SSE Mining Pool & Newsletter Hashpower
  * Paywall Engine for lotusd.
  */
