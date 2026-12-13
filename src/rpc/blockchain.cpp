@@ -2392,7 +2392,7 @@ static RPCHelpMan getblockstats() {
                 Amount tx_total_out = Amount::zero();
                 if (loop_outputs) {
                     for (const CTxOut &out : tx->vout) {
-                        tx_total_out += out.nValue;
+                        tx_total_out += out.NativeValue();
                         utxo_size_inc +=
                             GetSerializeSize(out) + PER_UTXO_OVERHEAD;
                     }
@@ -2434,7 +2434,7 @@ static RPCHelpMan getblockstats() {
                         const CTxOut &prevoutput =
                             txundo.vprevout[j].GetTxOut();
 
-                        tx_total_in += prevoutput.nValue;
+                        tx_total_in += prevoutput.NativeValue();
                         utxo_size_inc -=
                             GetSerializeSize(prevoutput) + PER_UTXO_OVERHEAD;
                     }
