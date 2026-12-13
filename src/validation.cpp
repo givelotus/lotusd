@@ -10977,6 +10977,50 @@ static bool ContextualCheckBlockHeader(
 }
 
 /**
+ * The rule the coinbase version selects, for a block at a height of at least
+ * 1. A V2 coinbase (version 7) commits to the parent block and height in its
+ * input. A legacy coinbase (version 1 or 2) carries the BIP34 height in its
+ * scriptSig and is valid only where the network allows it (regtest).
+ */
+static bool ContextualCheckCoinbase(const CTransaction &coinbase,
+                                    BlockValidationState &state,
+                                    const Consensus::Params &params,
+                                    const CBlockIndex *pindexPrev,
+                                    int nHeight) {
+    if (coinbase.nVersion == 7) {
+        if (pindexPrev == nullptr) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 "bad-cb-height", "missing parent block");
+        }
+        lotus::v2::Hash32 parent_id{};
+        std::memcpy(parent_id.data(), pindexPrev->GetBlockHash().begin(), 32);
+        std::string cb_err;
+        if (!lotus::v2::CheckCoinbaseContext(coinbase.ToV2Transaction(),
+                                             parent_id, uint64_t(nHeight),
+                                             cb_err)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 "bad-cb-height", cb_err);
+        }
+    } else if ((coinbase.nVersion == 1 || coinbase.nVersion == 2) &&
+               params.allowLegacyTransactions) {
+        CScript expect = CScript() << nHeight;
+        if (coinbase.vin[0].scriptSig.size() < expect.size() ||
+            !std::equal(expect.begin(), expect.end(),
+                        coinbase.vin[0].scriptSig.begin())) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 "bad-cb-height",
+                                 "block height mismatch in coinbase");
+        }
+    } else {
+        return state.Invalid(
+            BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-version",
+            strprintf("coinbase version %u is not allowed on this network",
+                      uint32_t(coinbase.nVersion)));
+    }
+    return true;
+}
+
+/**
  * NOTE: This function is not currently invoked by ConnectBlock(), so we
  * should consider upgrade issues if we change which consensus rules are
  * enforced in this function (eg by adding a new consensus rule). See comment
@@ -11036,43 +11080,10 @@ static bool ContextualCheckBlock(const CBlock &block,
         }
     }
 
-    // The coinbase version selects the coinbase rule. A V2 coinbase (version
-    // 7) commits to the parent block and height in its input. A legacy
-    // coinbase (version 1 or 2) carries the BIP34 height in its scriptSig and
-    // is valid only where the network allows it (regtest).
-    if (nHeight >= 1) {
-        const CTransaction &coinbase = *block.vtx[0];
-        if (coinbase.nVersion == 7) {
-            if (pindexPrev == nullptr) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                     "bad-cb-height", "missing parent block");
-            }
-            lotus::v2::Hash32 parent_id{};
-            std::memcpy(parent_id.data(),
-                        pindexPrev->GetBlockHash().begin(), 32);
-            std::string cb_err;
-            if (!lotus::v2::CheckCoinbaseContext(coinbase.ToV2Transaction(),
-                                                 parent_id, uint64_t(nHeight),
-                                                 cb_err)) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                     "bad-cb-height", cb_err);
-            }
-        } else if ((coinbase.nVersion == 1 || coinbase.nVersion == 2) &&
-                   params.allowLegacyTransactions) {
-            CScript expect = CScript() << nHeight;
-            if (coinbase.vin[0].scriptSig.size() < expect.size() ||
-                !std::equal(expect.begin(), expect.end(),
-                            coinbase.vin[0].scriptSig.begin())) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                     "bad-cb-height",
-                                     "block height mismatch in coinbase");
-            }
-        } else {
-            return state.Invalid(
-                BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-version",
-                strprintf("coinbase version %u is not allowed on this network",
-                          uint32_t(coinbase.nVersion)));
-        }
+    if (nHeight >= 1 &&
+        !ContextualCheckCoinbase(*block.vtx[0], state, params, pindexPrev,
+                                 nHeight)) {
+        return false;
     }
 
     return true;
@@ -11674,6 +11685,73 @@ bool TestBlockValidity(
     }
 
     assert(state.IsValid());
+    return true;
+}
+
+bool TestBlockHeaderAndCoinbase(
+    BlockValidationState &state, const CChainParams &params,
+    Chainstate &chainstate, const CBlock &block, CBlockIndex *pindexPrev,
+    const std::function<NodeClock::time_point()> &adjusted_time_callback,
+    const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs) {
+    AssertLockHeld(cs_main);
+    assert(pindexPrev && pindexPrev == chainstate.m_chain.Tip());
+    if (block.vtx.empty()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-cb-missing", "first tx is not coinbase");
+    }
+    // The header's time and bits, its height and the size it declares.
+    if (!ContextualCheckBlockHeader(block, state, chainstate.m_blockman,
+                                    chainstate.m_chainman, pindexPrev,
+                                    adjusted_time_callback())) {
+        return false;
+    }
+    const CTransaction &coinbase = *block.vtx[0];
+    const Consensus::Params &consensus = params.GetConsensus();
+    const int nHeight = pindexPrev->nHeight + 1;
+    TxValidationState tx_state;
+    if (!CheckCoinbase(coinbase, tx_state) ||
+        !ContextualCheckTransaction(consensus, coinbase, tx_state, nHeight,
+                                    pindexPrev->GetMedianTimePast())) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             tx_state.GetRejectReason(),
+                             tx_state.GetDebugMessage());
+    }
+    if (!ContextualCheckCoinbase(coinbase, state, consensus, pindexPrev,
+                                 nHeight)) {
+        return false;
+    }
+    uint64_t dust_limit;
+    try {
+        dust_limit = V2DustLimitAfter(pindexPrev->GetBlockHash(),
+                                      uint64_t(pindexPrev->nHeight));
+    } catch (const std::runtime_error &failure) {
+        return state.Error(failure.what());
+    }
+    if (!CheckNativeOutputMinimum(coinbase, dust_limit, tx_state)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             tx_state.GetRejectReason(),
+                             strprintf("transaction %s",
+                                       coinbase.GetId().ToString()));
+    }
+    const uint64_t size_limit{
+        chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
+    if (!V2BlockScriptCostWithinBudget(block, size_limit)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-script-cost",
+                             "the block's scripts cost more than a block may "
+                             "hold");
+    }
+    // The claim, the coinbase's size and the fee floor.
+    const V2IssuanceResult issuance = CheckV2BlockIssuance(
+        block, pindexPrev, nullptr, transactions, tx_linear_costs, size_limit);
+    if (issuance.local_fault) {
+        return state.Error(issuance.debug);
+    }
+    if (issuance.invalid) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             issuance.reject_reason, issuance.debug);
+    }
     return true;
 }
 

@@ -14,6 +14,7 @@
 #include <node/snowstorm.h>
 #include <node/snowstorm_core.h>
 #include <node/snowstorm_holding.h>
+#include <consensus/merkle.h>
 #include <core_memusage.h>
 #include <sync.h>
 #include <txmempool.h>
@@ -34,6 +35,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -4326,6 +4328,150 @@ BOOST_AUTO_TEST_CASE(a_pool_job_holds_the_frozen_overlay_and_nothing_else) {
     // The freeze replaces the template the pool kept, at once.
     BOOST_CHECK(job_txs() == std::set<TxId>{frozen->GetId()});
     BOOST_CHECK_GT(Info()["template"]["frozen"].getInt<int64_t>(), built);
+}
+
+namespace {
+//! Counts the log lines holding `text` while it lives.
+class LogLinesWith {
+public:
+    explicit LogLinesWith(std::string text) : m_text{std::move(text)} {
+        // Lines logged before are written by the logger thread now.
+        LogInstance().Flush();
+        m_callback = LogInstance().PushBackCallback(
+            [this](const std::string &line) {
+                if (line.find(m_text) != std::string::npos) ++m_count;
+            });
+    }
+    ~LogLinesWith() { LogInstance().DeleteCallback(m_callback); }
+    //! The count since the last call.
+    int Take() {
+        // Lines are written by the logger thread.
+        LogInstance().Flush();
+        return m_count.exchange(0);
+    }
+
+private:
+    const std::string m_text;
+    std::atomic<int> m_count{0};
+    std::list<std::function<void(const std::string &)>>::iterator m_callback;
+};
+
+std::vector<lotus::v2::MonetaryOrdinaryTx>
+AccountingOf(const node::CBlockTemplate &built) {
+    std::vector<lotus::v2::MonetaryOrdinaryTx> accounting;
+    for (size_t i = 1; i < built.entries.size(); ++i) {
+        accounting.push_back(
+            V2OrdinaryAccounting(*built.entries[i].tx, built.entries[i].fees));
+    }
+    return accounting;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_template_is_checked_in_full_once_per_tip_and_overlay) {
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+    const auto a{NewTx(1000)}, b{NewTx(1000)}, c{NewTx(1000)};
+    for (const auto &tx : {a, b, c}) AdmitDirectly(tx);
+    FreezeOn(0, 1, {a});
+    BOOST_REQUIRE(Overlay());
+    LogLinesWith remembered{"already checked on"};
+    const auto build{[&](const CTxOut &payout) {
+        return node::BlockAssembler{node::BlockFitter(GetConfig()),
+                                    m_node.chainman->ActiveChainstate(),
+                                    m_node.mempool.get(),
+                                    node::BlockAssembler::Options{},
+                                    nullptr}
+            .CreateNewBlock(payout);
+    }};
+    const CTxOut anyone{OpTrueOutput(Amount::zero())};
+    const CTxOut other{V0LeafOutput(Amount::zero(), CScript() << OP_TRUE)};
+
+    const auto first{build(anyone)};
+    BOOST_CHECK_EQUAL(remembered.Take(), 0);
+    BOOST_REQUIRE_EQUAL(first->block.vtx.size(), 2U);
+    BOOST_CHECK(first->block.vtx[1] == a);
+    // Another payee: the transactions are not checked again, and the block
+    // differs only in its coinbase and what holds it.
+    const auto second{build(other)};
+    BOOST_CHECK_EQUAL(remembered.Take(), 1);
+    BOOST_REQUIRE_EQUAL(second->block.vtx.size(), 2U);
+    BOOST_CHECK(second->block.vtx[1] == a);
+    BOOST_CHECK(*first->block.vtx[0] != *second->block.vtx[0]);
+    BOOST_CHECK(first->block.hashStateRoot == second->block.hashStateRoot);
+    BOOST_CHECK_EQUAL(first->block.nBits, second->block.nBits);
+
+    // What a coinbase or a time can get wrong is still checked on a block
+    // whose transactions were.
+    const auto check{[&](CBlock block) {
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+        block.SetSize(GetSerializeSize(block));
+        LOCK(cs_main);
+        BlockValidationState state;
+        node::TestTemplateValidity(state, m_node.chainman->ActiveChainstate(),
+                                   block, m_node.chainman->ActiveTip(),
+                                   AccountingOf(*second));
+        return state.IsValid() ? std::string{} : state.GetRejectReason();
+    }};
+    const auto with_coinbase{[&](const std::function<void(CMutableTransaction &)>
+                                     &change) {
+        CBlock block{second->block};
+        CMutableTransaction coinbase{*block.vtx[0]};
+        change(coinbase);
+        block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+        return block;
+    }};
+    BOOST_CHECK_EQUAL(check(second->block), "");
+    BOOST_CHECK_EQUAL(check(with_coinbase([&](CMutableTransaction &coinbase) {
+                          const auto payees{node::GetCoinbasePayees(
+                              nullptr, Params().GetConsensus(),
+                              second->block.hashPrevBlock,
+                              int(second->block.nHeight) - 1)};
+                          node::PayCoinbaseShares(
+                              coinbase, other, payees,
+                              node::SplitCoinbaseClaim(
+                                  payees, CTransaction{coinbase}.GetValueOut() + SATOSHI));
+                      })),
+                      "bad-cb-amount");
+    BOOST_CHECK_EQUAL(check(with_coinbase([&](CMutableTransaction &coinbase) {
+                          coinbase.vin = node::CreateCoinbaseShell(
+                                             7, second->block.hashPrevBlock,
+                                             int(second->block.nHeight) + 1)
+                                             .vin;
+                      })),
+                      "bad-cb-height");
+    CBlock early{second->block};
+    early.SetBlockTime(
+        WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()
+                               ->GetMedianTimePast()));
+    BOOST_CHECK_EQUAL(check(early), "time-too-old");
+    CBlock late{second->block};
+    late.SetBlockTime(GetTime() + 3 * 60 * 60);
+    BOOST_CHECK_EQUAL(check(late), "time-too-new");
+    BOOST_CHECK_EQUAL(remembered.Take(), 5);
+
+    // A freeze on top: the template still holds the overlay before it.
+    FreezeOn(1, 2, {b});
+    BOOST_CHECK(build(anyone)->block.vtx.at(1) == a);
+    BOOST_CHECK_EQUAL(remembered.Take(), 1);
+    // Another: the template moves on and is checked in full, once.
+    FreezeOn(2, 3, {c});
+    BOOST_CHECK_EQUAL(build(anyone)->block.vtx.size(), 3U);
+    BOOST_CHECK_EQUAL(remembered.Take(), 0);
+    BOOST_CHECK_EQUAL(build(other)->block.vtx.size(), 3U);
+    BOOST_CHECK_EQUAL(remembered.Take(), 1);
+
+    // A new tip, with nothing frozen on it: ordinary selection, remembered
+    // by the transactions it selected.
+    CreateAndProcessBlock({}, GetScriptForDestination(
+                                  PKHash(coinbaseKey.GetPubKey())));
+    Settle();
+    const auto ordinary{build(anyone)};
+    BOOST_CHECK_EQUAL(remembered.Take(), 0);
+    BOOST_CHECK(build(other)->block.vtx.size() == ordinary->block.vtx.size());
+    BOOST_CHECK_EQUAL(remembered.Take(), 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
