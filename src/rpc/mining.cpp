@@ -1142,10 +1142,11 @@ static RPCHelpMan getblocktemplate() {
                                "transaction data encoded in hexadecimal "
                                "(byte-for-byte)"},
                               {RPCResult::Type::STR_HEX, "txid",
-                               "transaction id encoded in little-endian "
-                               "hexadecimal"},
+                               "transaction id: the hex of its bytes in "
+                               "digest order"},
                               {RPCResult::Type::STR_HEX, "hash",
-                               "hash encoded in little-endian hexadecimal"},
+                               "transaction hash: the hex of its bytes in "
+                               "digest order"},
                               {RPCResult::Type::ARR,
                                "depends",
                                "array of numbers",
@@ -1221,7 +1222,9 @@ static RPCHelpMan getblocktemplate() {
                           }},
                          {RPCResult::Type::ELISION, "", ""},
                      }},
-                    {RPCResult::Type::STR, "target", "The hash target"},
+                    {RPCResult::Type::STR, "target",
+                     "The hash target: a number, in hex with its most "
+                     "significant digit first"},
                     {RPCResult::Type::NUM_TIME, "mintime",
                      "The minimum timestamp appropriate for the next block "
                      "time, expressed in " +
@@ -1734,6 +1737,7 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("longpollid",
                               snap->best_block_hash.GetHex() +
                                   ToString(snap->transactions_updated));
+                // A target is a number: most significant digit first.
                 result.pushKV("target", hashTarget.GetHex());
                 result.pushKV("mintime", tmpl.min_time);
                 result.pushKV("mutable", std::move(aMutable));
@@ -1958,6 +1962,7 @@ static RPCHelpMan getblocktemplate() {
             result.pushKV("longpollid",
                           active_chain.Tip()->GetBlockHash().GetHex() +
                               ToString(nTransactionsUpdatedLast));
+            // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
             result.pushKV("mintime",
                           int64_t(pindexPrev->GetMedianTimePast()) + 1);
@@ -2297,7 +2302,8 @@ static RPCHelpMan getrawunsolvedblock() {
                 {RPCResult::Type::STR_HEX, "blockhex",
                  "Serialized block as hex."},
                 {RPCResult::Type::STR_HEX, "target",
-                 "The difficulty target of the block (consensus). See rtt "
+                 "The difficulty target of the block (consensus): a number, "
+                 "in hex with its most significant digit first. See rtt "
                  "for the target this node's policy holds the block to."},
                 RTTResultDoc(),
             },
@@ -2366,6 +2372,7 @@ static RPCHelpMan getrawunsolvedblock() {
                 arith_uint256().SetCompact(pblock->nBits);
             UniValue result(UniValue::VOBJ);
             result.pushKV("blockhex", HexStr(ssBlock));
+            // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
             PushRTT(result, chainparams.GetConsensus(), pindexPrevNew->nBits,
                     pindexPrevNew->GetBlockTime(),
