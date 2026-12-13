@@ -111,6 +111,9 @@ namespace metric_labels {
     const std::vector<std::string> &MisbehaviorReasons();
     //! Index = DiscourageOutcome
     const std::vector<std::string> &DiscourageOutcomes();
+    //! Snowstorm's number polled, bucketed: 1 to 6, 7-14, 15-36, 37+
+    //! (index = SnowstormPolledSeries)
+    const std::vector<std::string> &SnowstormPolled();
     //! Chronik HTTP endpoints, index = ChronikEndpointIndex()
     const std::vector<std::string> &ChronikEndpoints();
     //! 0 = 2xx, 1 = 4xx, 2 = 5xx, 3 = other
@@ -314,6 +317,34 @@ struct NodeMetrics {
     metrics::Gauge &netsize_peers;
     //! getnetworksizeinfo sources
     metrics::Gauge &netsize_sources;
+    // Snowstorm (node/snowstorm.h): gauges and counters copied from the
+    // host's published SnowstormMetricValues at scrape time; histograms
+    // recorded by the host's owner thread where the event happens
+    metrics::Gauge &snowstorm_pollable_peers;
+    metrics::Gauge &snowstorm_polled_peers;
+    //! Number polled at each tip reset (0: no pollable peer)
+    metrics::EventHistogram &snowstorm_tip_polled_peers;
+    //! By state: 0 = on, 1 = no_peer, 2 = refused
+    metrics::CollectedCounter &snowstorm_tips;
+    metrics::Gauge &snowstorm_network_size_at_tip;
+    metrics::Gauge &snowstorm_rounds_may_open;
+    //! By SnowstormPolled: rounds opened in the epoch that froze, and the
+    //! time from its cut to the freeze (microseconds)
+    metrics::EventHistogram &snowstorm_freeze_rounds;
+    metrics::EventHistogram &snowstorm_freeze_seconds;
+    metrics::CollectedCounter &snowstorm_frozen_batches;
+    metrics::CollectedCounter &snowstorm_frozen_transactions;
+    //! By SnowstormPolled x result (succeeded, failed_silent,
+    //! failed_abstained, failed_other)
+    metrics::CollectedCounter &snowstorm_rounds;
+    metrics::CollectedCounter &snowstorm_run_resets;
+    metrics::CollectedCounter &snowstorm_contested_bounds;
+    metrics::CollectedCounter &snowstorm_prefix_isolated_rounds;
+    //! By outcome: started, completed, aborted, short_of_reporters
+    metrics::CollectedCounter &snowstorm_repairs;
+    //! By direction (0 = sent, 1 = received) x wire kind
+    metrics::CollectedCounter &snowstorm_frames;
+    metrics::CollectedCounter &snowstorm_bytes;
     //! By DiscourageOutcome
     metrics::Counter &p2p_discouragements;
     //! By MisbehaviorReason
@@ -521,6 +552,13 @@ enum class SealedHeaderOutcome : size_t {
 };
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
 
+/** Series of a Snowstorm metric labelled by the number polled */
+inline size_t SnowstormPolledSeries(uint64_t polled) noexcept {
+    if (polled <= 6) return polled == 0 ? 0 : size_t(polled - 1);
+    if (polled <= 14) return 6;
+    if (polled <= 36) return 7;
+    return 8;
+}
 inline void CountSealedHeader(SealedHeaderOutcome outcome) noexcept {
     if (auto *m{GetNodeMetrics()}) {
         m->sealed_headers.Add(size_t(outcome));
