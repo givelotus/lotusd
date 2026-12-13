@@ -27,6 +27,8 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             # This is disabled by default on the test framework
             "-avalanchepreconsensus=1",
+            # Pre-consensus and Snowstorm are competing protocols.
+            "-snowstorm=0",
             "-avalanchepreconsensusmining=1",
         ],
     ]
