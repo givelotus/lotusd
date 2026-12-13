@@ -28,6 +28,10 @@ from test_framework.util import assert_equal
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
+# The node's network-size estimate (net/netsize_gossip.h): a block counts once
+# this deep, and with fewer such blocks than MIN_ESTIMATE_BLOCKS there is none.
+NETSIZE_SETTLED_DEPTH = 3
+NETSIZE_MIN_ESTIMATE_BLOCKS = 16
 #: The test runner's job slots a test of a whole mesh takes (`job_slots`):
 #: 38 or 39 nodes load the machine like eight ordinary tests, so with 16
 #: parallel jobs two such tests run at once, not nine.
@@ -288,18 +292,42 @@ class SnowstormMesh:
                        and "pingwait" not in p for p in self.nodes[i].getpeerinfo())
         self.wait_until(lambda: all(answered(i) for i in indices), timeout=timeout)
 
+    def mine_until_on(self, indices=None, *, miner=None, timeout=120,
+                      max_blocks=NETSIZE_MIN_ESTIMATE_BLOCKS + NETSIZE_SETTLED_DEPTH + 60):
+        """Mine one block at a time until Snowstorm is on for the tip at each node of `indices`
+
+        With its sample size of peers a node is on for the first tip. Below it a
+        node opens rounds only for a tip whose network-size estimate its peers
+        and itself cover (snowstorm::v2::may_freeze), so this first mines the
+        blocks the estimate needs: NETSIZE_MIN_ESTIMATE_BLOCKS settled
+        NETSIZE_SETTLED_DEPTH deep, with another node's id among their minima.
+        A whole small network's estimate exceeds what its nodes cover on a few
+        tips in a hundred, so a few more blocks may be needed. Returns the tip.
+        """
+        indices = list(range(self.num_nodes) if indices is None else indices)
+        miner = self.nodes[indices[0] if miner is None else miner]
+        for mined in range(1, max_blocks + 1):
+            tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
+            self.wait_until(lambda: all(
+                self.nodes[i].getbestblockhash() == tip and self.info(self.nodes[i])["tip"] == tip
+                for i in indices), timeout=timeout)
+            if all(self.info(self.nodes[i])["snowstorm_on"] for i in indices):
+                if mined > 1:
+                    self.log.debug("Snowstorm on after %d blocks, estimates %s", mined,
+                                   [self.info(self.nodes[i])["host"]["network_size_at_tip"]
+                                    for i in indices])
+                return tip
+        self.wait_on_tip(indices, tip=tip, timeout=1)
+
     def turn_snowstorm_on(self, indices=None, *, miner=None, timeout=120,
                           count=SAMPLE_SIZE):
-        """Once each node has its `count` outbound peers, mine the tip that turns Snowstorm on
+        """Once each node has its `count` outbound peers, mine until Snowstorm is on for the tip
 
         Returns that tip.
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
         self.wait_for_pollable(indices, count, timeout=timeout)
-        miner = self.nodes[indices[0] if miner is None else miner]
-        tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
-        self.wait_until(lambda: all(
-            self.nodes[i].getbestblockhash() == tip for i in indices), timeout=timeout)
+        tip = self.mine_until_on(indices, miner=miner, timeout=timeout)
         self.wait_on_tip(indices, timeout=timeout)
         self.wait_for_links(indices, timeout=timeout)
         # Every peer answered: none was replaced as silent.
