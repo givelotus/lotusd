@@ -6,6 +6,8 @@
 
 #include <core/ws/ws_handler.h>
 
+#include <core/query/query.h>
+
 #include <chronik/native/codec/hex.h>
 #include <chronik/native/error.h>
 #include <chronik/native/proto.h>
@@ -207,7 +209,7 @@ Bytes BlockMsgBytes(const BlockMsg &block_msg) {
         }
         for (const TxOutput &output : tx.outputs) {
             proto::TxOutput *out = data->add_coinbase_outputs();
-            out->set_sats(output.sats);
+            query::SetOutputValue(*out, output);
             out->set_output_script(
                 std::string(output.script.begin(), output.script.end()));
         }
