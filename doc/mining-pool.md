@@ -17,6 +17,17 @@ Pool jobs, workers and counters are in memory and reset on restart. The
 shares the pool has not paid are kept on disk, in `pool_unpaid_shares.dat` in
 the node's data directory (see "Who is paid").
 
+A job's transactions come from the node's block template, and where that
+template comes from is one rule for the whole node
+(`node::AssemblerBuildsTemplates` in `src/node/miner.h`), the same for
+`generate`, `getblocktemplate` and the pool. While Snowstorm runs, which is the
+default, the block assembler builds it: the job holds the overlay the node
+froze and nothing else, or, before anything usable is frozen, the mempool's
+transactions without those that spend an input of a frozen payment. The pool
+keeps that template until the tip or the mempool changes or the node freezes
+more. With `-snowstorm=0` jobs are
+built from the template the node publishes with each mempool change.
+
 Pool state and configuration are protected by the manager mutex. Share nonce
 deduplication, the unpaid shares and the block-submission claim happen under that
 mutex. Block validation runs after releasing it; shutdown waits for validation
