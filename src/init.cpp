@@ -251,8 +251,14 @@ void Interrupt(NodeContext &node) {
     InterruptTorControl();
     InterruptMapPort();
 #if ENABLE_CHRONIK
-    // Interrupting Chronik resumes a paused indexer. Do this before any
-    // shutdown step waits for validation callbacks blocked on the queue.
+    // Chronik serves its own HTTP and Electrum interfaces, whose handlers reach
+    // into peerman (to broadcast txs), the mempool and the chainstate: stop
+    // serving them with the other interfaces. Interrupting also resumes a
+    // paused indexer, and it must come before anything below that waits for
+    // the scheduler thread: while Chronik's event queue is full, that thread
+    // waits in a validation callback for the indexer to make room. The
+    // indexer itself keeps running until chronik::Stop() in Shutdown, so it
+    // doesn't miss any validation interface event.
     if (node.args->GetBoolArg("-chronik", DEFAULT_CHRONIK)) {
         chronik::Interrupt();
     }
@@ -310,17 +316,6 @@ void Shutdown(NodeContext &node) {
     // harmlessly into the (still allocated) metrics until exit.
     StopHTTPMetrics();
     node::StopNodeMetricsCollectors();
-
-#if ENABLE_CHRONIK
-    // Chronik serves its own HTTP and Electrum interfaces, whose handlers reach
-    // into peerman (to broadcast txs), the mempool and the chainstate. Stop
-    // serving requests together with the other interfaces, while all of these
-    // are still alive. The Chronik indexer keeps running until chronik::Stop()
-    // below, so it doesn't miss any validation interface event.
-    if (node.args->GetBoolArg("-chronik", DEFAULT_CHRONIK)) {
-        chronik::Interrupt();
-    }
-#endif
 
     for (const auto &client : node.chain_clients) {
         client->flush();
