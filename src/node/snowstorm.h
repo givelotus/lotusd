@@ -330,8 +330,11 @@ public:
     void BeginTipSection() override {
         if (auto *host{Bound()}) host->BeginTipSection();
     }
-    void EndTipSection(bool changed, const BlockHash &tip, int height) override {
-        if (auto *host{Bound()}) host->EndTipSection(changed, tip, height);
+    void EndTipSection(bool changed, const BlockHash &tip, int height,
+                       const BlockHash &connected_on, uint64_t block_txs) override {
+        if (auto *host{Bound()}) {
+            host->EndTipSection(changed, tip, height, connected_on, block_txs);
+        }
     }
     size_t SizeLimit(size_t max_size, size_t usage) override {
         auto *host{Bound()};

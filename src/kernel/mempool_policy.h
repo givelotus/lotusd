@@ -98,10 +98,13 @@ public:
     /**
      * The section has ended, after its block removals, re-admissions and
      * post-reorg trim. `changed` says whether the tip differs from the start
-     * of the section.
+     * of the section. `connected_on` is the start's tip when the section did
+     * nothing but connect `tip` on it, else null; `block_txs` is the
+     * transaction count of `tip`, its coinbase included.
      */
-    virtual void EndTipSection(bool changed, const BlockHash &tip,
-                               int height) {}
+    virtual void EndTipSection(bool changed, const BlockHash &tip, int height,
+                               const BlockHash &connected_on,
+                               uint64_t block_txs) {}
 
     /**
      * The mempool's own size limit, given its memory use, when it limits its
