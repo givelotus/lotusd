@@ -568,6 +568,11 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const CChainParams &chainparams = config.GetChainParams();
     const Consensus::Params &consensusParams = chainparams.GetConsensus();
 
+    if (!::node::MayHandOutBlockTemplate(chainparams,
+                                         chainman.IsInitialBlockDownload())) {
+        throw MiningInitialSync();
+    }
+
     ::node::SnapshotPublisher &publisher =
         node.snapshot_publisher ? *node.snapshot_publisher
                                 : ::node::GetGlobalSnapshotPublisher();
