@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <net/relay_inventory_queue.h>
+#include <net/netsize_gossip.h>
 #include <net/txrelay_index.h>
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
@@ -3076,6 +3077,7 @@ void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {
 void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
     NodeId nodeid = node.GetId();
     if (auto *snowstorm{node::GetSnowstorm()}) snowstorm->OnPeerGone(nodeid);
+    if (auto *gossip{netsize::GetGossip()}) gossip->RemovePeer(nodeid);
     m_v2_protocol_handler.RemovePeer(nodeid);
     {
         LOCK(cs_main);
@@ -3912,6 +3914,11 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew,
     // Don't relay inventory during initial block download.
     if (fInitialDownload) {
         return;
+    }
+
+    // The network-size window follows the tip.
+    if (auto *gossip{netsize::GetGossip()}) {
+        gossip->OnTip(*pindexNew);
     }
 
     // A new tip is a new short-id epoch (new key).
@@ -7360,6 +7367,12 @@ void PeerManagerImpl::ProcessMessage(
                                                   pfrom.MetricTransport()));
         }
         pfrom.fSuccessfullyConnected = true;
+        // Network-size claims, to full-relay peers that understand them
+        if (auto *gossip{netsize::GetGossip()};
+            gossip && (peer->m_their_services & NODE_NETWORK_SIZE) &&
+            !pfrom.IsBlockOnlyConn() && !pfrom.IsFeelerConn()) {
+            gossip->AddPeer(pfrom.GetId());
+        }
         return;
     }
 
@@ -7388,6 +7401,19 @@ void PeerManagerImpl::ProcessMessage(
         }
         if (auto reason{snowstorm->OnMessage(pfrom.GetId(), msg_type, vRecv)}) {
             Misbehaving(*peer, *reason);
+        }
+        return;
+    }
+    if (msg_type == NetMsgType::NETSIZE) {
+        auto *gossip{netsize::GetGossip()};
+        if (!gossip || pfrom.IsBlockOnlyConn()) {
+            return;
+        }
+        netsize::Claim claim;
+        vRecv >> claim;
+        if (gossip->OnClaim(pfrom.GetId(), claim) ==
+            netsize::ClaimResult::BAD_PROOF) {
+            Misbehaving(*peer, "netsize claim with a bad proof");
         }
         return;
     }
