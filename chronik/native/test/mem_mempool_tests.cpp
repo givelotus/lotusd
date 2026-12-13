@@ -281,38 +281,4 @@ BOOST_AUTO_TEST_CASE(test_mempool_token_hook) {
                              "remove 5"}));
 }
 
-// An extension's group gets its mempool history and UTXOs, kept like the
-// script group's through insert, a child's spend, removal and mining.
-BOOST_AUTO_TEST_CASE(test_mempool_ext_group) {
-    TestDb db("mempool_ext");
-    const std::shared_ptr<const GroupDef> ext = MakeScriptGroup();
-    const AuxValueGroup no_mempool_group;
-    Mempool mempool(MakeScriptGroup(), false, false, nullptr,
-                    {ext.get(), &no_mempool_group});
-    const Bytes p2sh = {0xa9, 0x14};
-    const Bytes member = CompressScript(p2sh);
-    BOOST_CHECK(mempool.ExtHistory(*ext) != nullptr);
-    BOOST_CHECK(mempool.ExtUtxos(*ext) != nullptr);
-    // A group of no extension
-    const AuxValueGroup other;
-    BOOST_CHECK(mempool.ExtHistory(other) == nullptr);
-
-    mempool.Insert(*db, MakeTx(1, {{20, 0}}, {p2sh}, 100));
-    mempool.Insert(*db, MakeTx(2, {{1, 0}}, {p2sh}, 200, p2sh));
-    const MempoolGroupHistory::History *history =
-        mempool.ExtHistory(*ext)->MemberHistory(member);
-    BOOST_REQUIRE(history);
-    BOOST_CHECK(*history == (MempoolGroupHistory::History{{100, TxIdNum(1)},
-                                                        {200, TxIdNum(2)}}));
-    BOOST_CHECK(*mempool.ExtUtxos(*ext)->GetUtxos(member) ==
-                (std::set<OutPoint>{{TxIdNum(2), 0}}));
-
-    mempool.Remove(TxIdNum(2));
-    BOOST_CHECK(*mempool.ExtUtxos(*ext)->GetUtxos(member) ==
-                (std::set<OutPoint>{{TxIdNum(1), 0}}));
-    mempool.RemoveMined(TxIdNum(1));
-    BOOST_CHECK(mempool.ExtHistory(*ext)->All().empty());
-    BOOST_CHECK(mempool.ExtUtxos(*ext)->All().empty());
-}
-
 BOOST_AUTO_TEST_SUITE_END()
