@@ -93,6 +93,8 @@ struct BranchFilter {
     /** Bounds are checked before sorting/copying; throws InvalidFilter. */
     BranchFilter Canonicalize(const Limits &limits) const;
     bool Matches(const Output &output) const;
+    /** The public positions of `output` holding a root a selector names. */
+    std::vector<uint8_t> MatchingPositions(const Output &output) const;
     /** SHA256 commitment of the canonical filter and query kind. */
     Hash32 Digest(QueryKind kind, const Limits &limits,
                   const Sha256Fn &sha256) const;

@@ -8,7 +8,10 @@
 // and carries a restart-safe snapshot token. Errors use the canonical
 // LotusError protobuf envelope.
 
+#include <chronik/native/extension.h>
+#include <chronik/native/mem/mempool.h>
 #include <chronik/native/proto.h>
+#include <core/query/query.h>
 
 #include <ext/lotus_v2/db/asset.h>
 #include <ext/lotus_v2/db/branch.h>
@@ -22,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 
 namespace chronik::native::lotus_v2::http {
@@ -697,6 +701,7 @@ proto::LotusOutputRecord MakeOutputRecord(const OutputRecord &r) {
         // from the node, or clears it.
         pb.set_expiry_height(EXPIRY_HEIGHT_PENDING);
     }
+    pb.set_tx_status(native::query::TxStatusOf(true, false));
     return pb;
 }
 
@@ -758,6 +763,130 @@ void AttachCoinExpiry(google::protobuf::Message &msg, const V2HttpState &s) {
         if (heights[i]) {
             pending[i]->set_expiry_height(*heights[i]);
         }
+    }
+}
+
+/** What a /branches/* request asks of the mempool. */
+struct BranchMempoolQuery {
+    qb::BranchFilter filter;
+    qb::QueryKind kind;
+    /** No cursor: the unconfirmed matches are listed, all of them. */
+    bool first_page = false;
+};
+
+/**
+ * Add what the mempool knows to a /branches/* page: on every page, a mark on
+ * each record a mempool tx spends; on the first, the mempool's own matching
+ * outputs, found through the branch group's mempool history (the data
+ * /script/branch serves) and marked the same way. Statuses are asked of the
+ * node last, outside the indexer's lock. Called without the database lock.
+ */
+void AttachUnconfirmed(proto::BranchQueryResponse &resp, const V2HttpState &s,
+                       const BranchMempoolQuery &q) {
+    if (!s.node.mempool) {
+        return;
+    }
+    std::vector<proto::LotusUnconfirmedSpend *> spends;
+    std::vector<TxId> spend_txids;
+    std::vector<TxId> created_txids;
+    const bool read = s.node.mempool([&](const mem::Mempool &mempool,
+                                         const GroupDef &branch) {
+        const auto mark = [&](proto::LotusOutputRecord &record) {
+            native::TxId txid;
+            if (record.txid().size() != txid.b.size()) {
+                return;
+            }
+            std::copy(record.txid().begin(), record.txid().end(),
+                      txid.b.begin());
+            const mem::MempoolSpentBy::Entries *entries =
+                mempool.SpentBy().OutputsSpent(txid);
+            if (!entries) {
+                return;
+            }
+            const auto it = entries->find(record.out_idx());
+            if (it == entries->end()) {
+                return;
+            }
+            proto::LotusUnconfirmedSpend *spend =
+                record.mutable_unconfirmed_spend();
+            spend->set_txid(BytesStr(it->second.txid.b));
+            spend->set_input_index(it->second.input_idx);
+            spends.push_back(spend);
+            spend_txids.push_back(TxId{it->second.txid});
+        };
+        for (proto::BranchMatch &item : *resp.mutable_items()) {
+            mark(*item.mutable_record());
+        }
+        const mem::MempoolGroupHistory *history = mempool.ExtHistory(branch);
+        if (!q.first_page || !history) {
+            return;
+        }
+        // Every tx with an output holding a root the filter names; the
+        // filter itself then decides.
+        std::set<native::TxId> txids;
+        const auto add = [&](const Hash32 &root) {
+            const Bytes member = branch.SerMember(ByteView(root.b));
+            if (const auto *txs = history->MemberHistory(member)) {
+                for (const auto &[time_first_seen, txid] : *txs) {
+                    txids.insert(txid);
+                }
+            }
+        };
+        for (const Hash32 &root : q.filter.any_branch) {
+            add(root);
+        }
+        for (const qb::PositionClause &clause : q.filter.positions) {
+            for (const Hash32 &root : clause.roots) {
+                add(root);
+            }
+        }
+        for (const native::TxId &txid : txids) {
+            const mem::MempoolTx *entry = mempool.GetTx(txid);
+            if (!entry || entry->tx->version < 7) {
+                continue;
+            }
+            const std::vector<TxOutput> &outputs = entry->tx->outputs;
+            for (size_t i = 0; i < outputs.size(); ++i) {
+                const std::optional<Output> out =
+                    Output::Decode(outputs[i].script);
+                if (!out || out->legacy_script) {
+                    continue;
+                }
+                const bool eligible = q.kind.utxos
+                                          ? !out->IsBurn()
+                                          : q.kind.include_burn ||
+                                                !out->IsBurn();
+                if (!eligible || !q.filter.Matches(*out)) {
+                    continue;
+                }
+                proto::BranchMatch *item = resp.add_unconfirmed_items();
+                proto::LotusOutputRecord *record = item->mutable_record();
+                FillOutputFields(*out, record);
+                record->set_txid(BytesStr(txid.b));
+                record->set_out_idx(uint32_t(i));
+                for (const uint8_t p : q.filter.MatchingPositions(*out)) {
+                    item->add_matching_positions(p);
+                }
+                mark(*record);
+                created_txids.push_back(TxId{txid});
+            }
+        }
+    });
+    if (!read) {
+        throw Unavailable();
+    }
+    std::vector<TxId> txids = created_txids;
+    txids.insert(txids.end(), spend_txids.begin(), spend_txids.end());
+    std::vector<bool> frozen =
+        s.node.frozen ? s.node.frozen(txids) : std::vector<bool>{};
+    frozen.resize(txids.size(), false);
+    for (size_t i = 0; i < created_txids.size(); ++i) {
+        resp.mutable_unconfirmed_items(int(i))->mutable_record()->set_tx_status(
+            native::query::TxStatusOf(false, frozen[i]));
+    }
+    for (size_t i = 0; i < spends.size(); ++i) {
+        spends[i]->set_tx_status(native::query::TxStatusOf(
+            false, frozen[created_txids.size() + i]));
     }
 }
 
@@ -1139,7 +1268,7 @@ Error BranchError(const qb::QueryError &e) {
 std::unique_ptr<google::protobuf::Message>
 Branches(std::string_view path, Params params, const HttpRequest &req,
          const ReadSnapshot &v, const Context &c, const qb::Sha256Fn &sha256,
-         WireFormat format) {
+         WireFormat format, std::optional<BranchMempoolQuery> &mempool_query) {
     for (const auto &[k, val] : params) {
         if (k != "snapshot_token") {
             throw Invalid();
@@ -1220,6 +1349,8 @@ Branches(std::string_view path, Params params, const HttpRequest &req,
         throw Unavailable();
     }
 
+    mempool_query =
+        BranchMempoolQuery{filter, kind, /*first_page=*/pb_req.cursor().empty()};
     auto resp = std::make_unique<proto::BranchQueryResponse>();
     c.FillEnvelope(*resp);
     for (const qb::Match &m : page.matches) {
@@ -1343,9 +1474,11 @@ Wire(const TxId &id, const Request &r, const ReadSnapshot &v,
 std::unique_ptr<google::protobuf::Message>
 Dispatch(std::string_view path, Params params, const HttpRequest &req,
          const ReadSnapshot &v, const Context &c, AssetReadBudget &budget,
-         const qb::Sha256Fn &sha256, WireFormat format) {
+         const qb::Sha256Fn &sha256, WireFormat format,
+         std::optional<BranchMempoolQuery> &mempool_query) {
     if (path.starts_with("/branches/")) {
-        return Branches(path, std::move(params), req, v, c, sha256, format);
+        return Branches(path, std::move(params), req, v, c, sha256, format,
+                        mempool_query);
     }
     if (!req.body.empty()) {
         throw Invalid();
@@ -1967,10 +2100,11 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     const Context context{stamp, s.service_epoch, view->binding, view->anchor,
                           finalized_height};
     std::unique_ptr<google::protobuf::Message> msg;
+    std::optional<BranchMempoolQuery> mempool_query;
     HttpResponse result;
     try {
         msg = Dispatch(path, std::move(params), req, *view, context, budget,
-                       sha256, format);
+                       sha256, format, mempool_query);
         // The capped encoder runs before the final stamp observation.
         EncodeMessage(*msg, format, RESPONSE_CAP);
     } catch (const Error &e) {
@@ -1992,6 +2126,18 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     view.reset();
     lock.unlock();
     AttachCoinExpiry(*msg, s);
+    if (mempool_query) {
+        try {
+            AttachUnconfirmed(
+                static_cast<proto::BranchQueryResponse &>(*msg), s,
+                *mempool_query);
+            EncodeMessage(*msg, format, RESPONSE_CAP);
+        } catch (const Error &e) {
+            return Failure(e, &context, format);
+        } catch (const std::exception &) {
+            return Failure(Unavailable(), nullptr, format);
+        }
+    }
     if (index_error() || Observe(s) != stamp) {
         return Failure(Unavailable(), nullptr, format);
     }

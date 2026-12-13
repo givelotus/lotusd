@@ -1278,7 +1278,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     {
         cn::abc::AbcV2ServiceExtension ext(m_node, host);
         cn::Router router;
-        ext.RegisterRoutes(router);
+        ext.RegisterRoutes(router, /*indexer=*/nullptr);
         ext.Open(m_path_root / "indexes", /*wipe=*/false);
         ext.Resync();
         cn::HttpRequest request;

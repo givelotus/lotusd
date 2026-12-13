@@ -300,7 +300,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_routes, TestChain100Setup) {
     const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
     cn::abc::AbcV2ServiceExtension ext(m_node, host);
     cn::Router router;
-    ext.RegisterRoutes(router);
+    ext.RegisterRoutes(router, /*indexer=*/nullptr);
     auto get = [&](const std::string &path,
                    std::vector<cn::HttpHeader> headers = {}) {
         cn::HttpRequest req;
@@ -377,7 +377,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
     const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
     cn::abc::AbcV2ServiceExtension ext(m_node, host);
     cn::Router router;
-    ext.RegisterRoutes(router);
+    ext.RegisterRoutes(router, /*indexer=*/nullptr);
     auto status = [&](std::vector<cn::HttpHeader> headers = {}) {
         cn::HttpRequest req;
         req.method = "GET";

@@ -6,6 +6,8 @@ syntax = "proto3";
 
 package chronik;
 
+import "chronik.proto";
+
 // Confirmed-index anchor (block ID + height).
 message LotusAnchor {
     // 32-byte block ID in native wire order.
@@ -205,7 +207,16 @@ message LotusBranchPath {
     repeated uint32 indices = 1;
 }
 
-// Confirmed output record (native or legacy).
+// A spend of an output by a transaction still in the mempool.
+message LotusUnconfirmedSpend {
+    // 32-byte spending txid.
+    bytes txid = 1;
+    uint32 input_index = 2;
+    // TX_STATUS_UNCONFIRMED or TX_STATUS_FROZEN.
+    TxStatus tx_status = 3;
+}
+
+// Output record (native or legacy).
 message LotusOutputRecord {
     // 32-byte creating txid.
     bytes txid = 1;
@@ -232,6 +243,13 @@ message LotusOutputRecord {
     // this height on, anyone may. Present only for a coin the node holds
     // unspent; absent for spent outputs and burns.
     optional uint64 expiry_height = 16;
+    // Status of the creating tx: TX_STATUS_CONFIRMED on every record of the
+    // confirmed index; only `unconfirmed_items` of /branches/* carry the
+    // other two, and those records have no `creation`.
+    TxStatus tx_status = 17;
+    // Set on /branches/* records when a mempool tx spends the output. A
+    // wallet must not spend such a coin again.
+    LotusUnconfirmedSpend unconfirmed_spend = 18;
 }
 
 // Byte range within a serialized transaction wire frame.
@@ -276,6 +294,12 @@ message BranchQueryResponse {
     bool exhausted = 6;
     uint64 posting_reads = 7;
     uint64 work = 8;
+    // Outputs created by mempool txs that match the filter, in outpoint
+    // order, on the first page only (a request without a cursor), complete.
+    // A cursor and the snapshot token cover `items` alone. For
+    // /branches/utxos an unconfirmed output spent in the mempool is still
+    // listed, marked by `unconfirmed_spend`, like a confirmed one.
+    repeated BranchMatch unconfirmed_items = 9;
 }
 
 // Response for GET /outputs/:txid/:out_idx.

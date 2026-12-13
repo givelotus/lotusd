@@ -9,17 +9,30 @@ its keyhash program. Chronik serves the root's history and coins on
 /script/branch/:root/{history,confirmed-txs,unconfirmed-txs,utxos}, the same
 routes and the same index (group history and UTXOs with their mempool parts)
 as a script, the same script type the WebSocket "branch" subscription takes,
-and the same rows on /script/batch/{utxos,summary}.
+and the same rows on /script/batch/{utxos,summary}. The native service's
+/branches/{utxos,outputs} list the root's mempool outputs apart from the
+confirmed pages, in `unconfirmed_items` on the first page, and mark a coin a
+mempool tx spends with `unconfirmed_spend`.
 
-1. Two nodes, as two fresh regtest nodes run on this branch: node 1 links out
-   to node 0, polls it, and Snowstorm is on there; node 0, with no outbound
-   peer, is off. Avalanche has no quorum. A payment made on node 1 shows in
+Every tx and coin carries a status: TX_STATUS_UNCONFIRMED in the mempool,
+TX_STATUS_FROZEN once Snowstorm froze it at the node answering, and
+TX_STATUS_CONFIRMED in a block.
+
+1. Two nodes: node 1 links out to node 0 and polls it; node 0, with no
+   outbound peer, is off. Avalanche has no quorum. A payment made on node 1 shows in
    node 0's unconfirmed view of the address; a conflicting block mined by
-   node 0 takes it out of both views.
-2. Node 0 alone, once for each address type: the test pays the address,
-   spends that coin before it is mined (a keyhash coin with a signature),
-   mints a token to it, lets a conflicting block take a third payment out of
-   the mempool, mines, and disconnects the block again.
+   node 0 takes it out of both views; node 1 cannot freeze with node 0 off,
+   so it is unconfirmed at both. Then node 0 links out to node 1 as well,
+   Snowstorm is on at both once mine_until_on has mined enough blocks for
+   the network-size estimate to cover them (snowstorm_on_both), and another
+   payment, to a keyhash address of its own, is frozen at both once they
+   freeze it and confirmed once mined; a spend of that confirmed coin marks
+   the coin spent by an unconfirmed (here frozen) tx, on every page, while
+   its own output is listed apart on the first.
+2. Node 0 alone, Snowstorm off, once for each address type: the test pays
+   the address, spends that coin before it is mined (a keyhash coin with a
+   signature), mints a token to it, lets a conflicting block take a third
+   payment out of the mempool, mines, and disconnects the block again.
 
 At each step every served field is compared with the node's own view
 (getrawtransaction, gettxout with the mempool). A token coin is served with
@@ -33,7 +46,11 @@ transactions never seen unconfirmed first, then newest first seen first, a
 tie in the reverse of the block's order.
 """
 
+import base64
+import json
 import struct
+import urllib.error
+import urllib.request
 
 from test_framework.key import ECKey
 from test_framework.messages import (
@@ -44,8 +61,9 @@ from test_framework.messages import (
     lotus_v2_branch_leaf,
     ser_compact_size,
 )
+from test_framework.snowstorm import SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, chronik_port
 from test_framework.v7tx import (
     bip340_sign,
     coin_of,
@@ -60,6 +78,18 @@ WALLET_SCRIPT = b"\x4f\x79\x4e"
 # One mint script, so one token, per run of the scenario.
 MINT_SCRIPTS = {0: b"\x79\x4e", 1: b"\x79\x4f\x79\x4e"}
 FEE = 100_000
+UNCONFIRMED = "TX_STATUS_UNCONFIRMED"
+FROZEN = "TX_STATUS_FROZEN"
+CONFIRMED = "TX_STATUS_CONFIRMED"
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def json_status(message) -> str:
+    # A reader may leave out the default, TX_STATUS_UNCONFIRMED.
+    return message.get("tx_status", UNCONFIRMED)
 
 
 def ser_bytes(b: bytes) -> bytes:
@@ -113,7 +143,7 @@ def node_value(value, fields) -> tuple:
 class NativeWallet:
     """The coins of one native address, of type 0 or 1."""
 
-    def __init__(self, address_type: int):
+    def __init__(self, address_type: int, secret: int = 7):
         self.address_type = address_type
         if address_type == 0:
             self.script = WALLET_SCRIPT
@@ -121,7 +151,7 @@ class NativeWallet:
             self.address = regtest_native_address(self.root)
         else:
             self.key = ECKey()
-            self.key.set(bytes([7] * 32), True)
+            self.key.set(bytes([secret] * 32), True)
             self.xonly = self.key.get_pubkey().get_bytes()[1:]
             self.script = keyhash_program(self.xonly)
             self.root = lotus_v2_branch_leaf(self.script)
@@ -142,7 +172,7 @@ class NativeWallet:
         return tx.serialize().hex()
 
 
-class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
+class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
     requires = {"chronik"}
 
     def set_test_params(self):
@@ -195,11 +225,13 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
             assert_equal(served_value(served), node_value(vout["value"], vout["output"]))
             assert_equal(served.output_script.hex(), vout["scriptPubKey"]["hex"])
         if "blockhash" in rpc and rpc.get("confirmations", 0) > 0:
+            assert_equal(served_tx.tx_status, self.pb.TX_STATUS_CONFIRMED)
             assert_equal(served_tx.block.hash[::-1].hex(), rpc["blockhash"])
             assert_equal(
                 served_tx.block.height, node.getblock(rpc["blockhash"])["height"]
             )
         else:
+            assert served_tx.tx_status != self.pb.TX_STATUS_CONFIRMED
             assert not served_tx.HasField("block")
 
     def check_utxo(self, node, utxo, txid, n):
@@ -207,10 +239,12 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         assert_equal(served_value(utxo), node_value(txout["value"], txout["output"]))
         assert_equal(utxo.is_coinbase, txout["coinbase"])
         if txout["confirmations"] == 0:
+            assert utxo.tx_status != self.pb.TX_STATUS_CONFIRMED
             assert_equal(utxo.block_height, -1)
             assert not utxo.HasField("expiry_height")
         else:
             tip = node.getblockcount()
+            assert_equal(utxo.tx_status, self.pb.TX_STATUS_CONFIRMED)
             assert_equal(utxo.block_height, tip - txout["confirmations"] + 1)
             assert_equal(utxo.expiry_height, txout["expiryheight"])
 
@@ -273,7 +307,108 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
             self.log.info(f"served {served()}, expected {expected}")
             raise
 
+    def branches(self, node, route, root, page_size=None):
+        """POST /branches/{route} for the root, as JSON, every page:
+        (confirmed items, unconfirmed items), each sorted
+        [(txid, n, status, unconfirmed spend)], an unconfirmed spend being
+        (txid, input index, status) or None. Only the first page lists
+        unconfirmed items."""
+        url = f"http://127.0.0.1:{chronik_port(node.index)}/branches/{route}"
+        body = {"any_branch": [b64(root[::-1])]}
+        if page_size is not None:
+            body["page_size"] = page_size
+
+        def entry(item, confirmed):
+            record = item["record"]
+            assert_equal(item["matching_positions"], [0])
+            assert_equal("creation" in record, confirmed)
+            assert_equal(json_status(record) == CONFIRMED, confirmed)
+            spend = record.get("unconfirmed_spend")
+            if spend is not None:
+                spend = (
+                    base64.b64decode(spend["txid"]).hex(),
+                    spend.get("input_index", 0),
+                    json_status(spend),
+                )
+            return (
+                base64.b64decode(record["txid"]).hex(),
+                record.get("out_idx", 0),
+                json_status(record),
+                spend,
+            )
+
+        confirmed, unconfirmed = [], None
+        while True:
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode(),
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                page = json.load(response)
+            if unconfirmed is None:
+                unconfirmed = [entry(i, False) for i in page.get("unconfirmed_items", [])]
+            else:
+                assert_equal(page.get("unconfirmed_items", []), [])
+            confirmed += [entry(i, True) for i in page.get("items", [])]
+            if not page.get("next_cursor"):
+                return sorted(confirmed), sorted(unconfirmed)
+            body["cursor"] = page["next_cursor"]
+
+    def wait_for_branches(self, node, root, utxos, outputs=None, page_size=None):
+        """Until /branches/utxos serves `utxos` and /branches/outputs serves
+        `outputs` (default: the same), each (confirmed, unconfirmed) as
+        branches() returns them."""
+        expected = {
+            "utxos": tuple(sorted(x) for x in utxos),
+            "outputs": tuple(sorted(x) for x in (outputs or utxos)),
+        }
+
+        def served():
+            try:
+                return {r: self.branches(node, r, root, page_size) for r in expected}
+            except urllib.error.HTTPError as e:
+                # 503 while the confirmed index catches up with the tip.
+                assert_equal(e.code, 503)
+                return None
+
+        try:
+            self.wait_until(lambda: served() == expected, timeout=20)
+        except AssertionError:
+            self.log.info(f"served {served()}, expected {expected}")
+            raise
+
+    def snowstorm_on_both(self, a, b):
+        """Snowstorm on for the tip at both nodes, each with the other as its
+        outbound peer: mine until the network-size estimate covers them."""
+        self.connect_nodes(0, 1)
+        self.wait_until(lambda: b.getsnowstorminfo()["host"]["pollable_peers"] == 1)
+        self.mine_until_on(miner=1, address=self.payer_address)
+
+    def freeze(self, node, txids):
+        """Until Snowstorm at `node` froze its whole mempool, `txids` among
+        it: the one step that needs two fresh regtest nodes to freeze."""
+        def frozen():
+            mempool = node.getrawmempool()
+            ss = node.getsnowstorminfo()
+            return set(txids) <= set(mempool) and len(mempool) <= ss["frozen"]["overlay_size"]
+        try:
+            self.wait_until(frozen, timeout=60)
+        except AssertionError:
+            ss = node.getsnowstorminfo()
+            self.log.info(f"mempool {node.getrawmempool()}, snowstorm {ss}")
+            raise
+
+    def check_statuses(self, node, statuses):
+        """The core surfaces give each txid its status: /tx, and the branch
+        coins it created."""
+        for txid, status in statuses.items():
+            assert_equal(self.pb.TxStatus.Name(node.get_chronik_client().tx(txid).ok().tx_status), status)
+
     def run_test(self):
+        from test_framework.chronik.client import pb
+
+        self.pb = pb
         payer = lotus_v2_branch_leaf(OP_TRUE)
         self.payer_address = regtest_native_address(payer)
         self.payer = payer
@@ -292,16 +427,18 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         return txid, value
 
     def two_nodes(self, a, b):
-        self.log.info("Two nodes: Snowstorm on at node 1 (A), off at node 0 (B)")
+        self.log.info("Two nodes: node 1 (A) links out to node 0 (B), which is off")
         self.wait_until(lambda: a.getsnowstorminfo()["host"]["pollable_peers"] == 1)
         self.generatetoaddress(b, 1, self.payer_address)
-        for node, on in ((b, False), (a, True)):
-            ss = node.getsnowstorminfo()
-            assert_equal(ss["enabled"], True)
-            assert_equal(ss["snowstorm_on"], on)
+        # A is on or off as the network-size estimate allows; with B off it
+        # freezes nothing either way.
+        assert_equal(b.getsnowstorminfo()["snowstorm_on"], False)
+        for node in (a, b):
+            assert_equal(node.getsnowstorminfo()["enabled"], True)
             assert_equal(node.getavalancheinfo()["ready_to_poll"], False)
 
-        wallet = NativeWallet(0)
+        # A keyhash address of its own, apart from the scenario's.
+        wallet = NativeWallet(1, secret=8)
         root = wallet.root
         cb, value = self.take_coinbase(b)
         cb_coin = self.coin(b, cb, 0)
@@ -311,6 +448,9 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
             self.wait_for_history(node, "branch", root, [pay], [])
             self.check_tx(node, node.get_chronik_client().tx(pay).ok(), [cb_coin])
             self.check_utxos(node, "branch", root, [(pay, 0)])
+            # A cannot freeze with B off: unconfirmed at both.
+            self.wait_for_branches(node, root, ([], [(pay, 0, UNCONFIRMED, None)]))
+            self.check_statuses(node, {pay: UNCONFIRMED})
 
         self.log.info("A conflicting block mined by B takes it out of A's view")
         conflict = v7([spend_input(cb, 0, OP_TRUE)], [output(value - 2 * FEE, self.payer)])
@@ -321,6 +461,50 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
             self.wait_for_history(node, "branch", root, [], [])
             node.get_chronik_client().tx(pay).err(404)
             self.check_utxos(node, "branch", root, [])
+            self.wait_for_branches(node, root, ([], []))
+
+        self.log.info("Snowstorm on at both: a payment frozen at both")
+        self.snowstorm_on_both(a, b)
+        cb, value = self.take_coinbase(b)
+        half = (value - FEE) // 2
+        pay = a.sendrawtransaction(
+            v7([spend_input(cb, 0, OP_TRUE)], [output(half, root), output(half, root)])
+        )
+        for node in (a, b):
+            self.freeze(node, [pay])
+        for node, status in ((b, FROZEN), (a, FROZEN)):
+            self.wait_for_branches(node, root, ([], [(pay, 0, status, None), (pay, 1, status, None)]))
+            self.check_statuses(node, {pay: status})
+            for utxo in self.served(node, "branch", root).utxos().ok().utxos:
+                assert_equal(self.pb.TxStatus.Name(utxo.tx_status), status)
+
+        self.log.info("Confirmed at both once mined")
+        self.generatetoaddress(a, 1, self.payer_address)
+        mined = [(pay, 0, CONFIRMED, None), (pay, 1, CONFIRMED, None)]
+        for node in (a, b):
+            self.wait_for_branches(node, root, (mined, []))
+            self.check_statuses(node, {pay: CONFIRMED})
+
+        self.log.info("An unconfirmed spend marks the confirmed coin, on every page")
+        spend = a.sendrawtransaction(wallet.spend(a, pay, 0, [output(half - FEE, root)]))
+        self.wait_for_history(b, "branch", root, [spend], [pay])
+        for node in (a, b):
+            self.freeze(node, [spend])
+        for node, status in ((b, FROZEN), (a, FROZEN)):
+            confirmed = [(pay, 0, CONFIRMED, (spend, 0, status)), (pay, 1, CONFIRMED, None)]
+            outputs = (confirmed, [(spend, 0, status, None)])
+            for page_size in (None, 1):
+                self.wait_for_branches(node, root, outputs, page_size=page_size)
+            self.check_statuses(node, {pay: CONFIRMED, spend: status})
+            # The core view leaves the spent coin out.
+            self.check_utxos(node, "branch", root, [(pay, 1), (spend, 0)])
+
+        self.generatetoaddress(a, 1, self.payer_address)
+        mined = [(pay, 1, CONFIRMED, None), (spend, 0, CONFIRMED, None)]
+        for node in (a, b):
+            self.wait_for_branches(
+                node, root, (mined, []), ([(pay, 0, CONFIRMED, None)] + mined, [])
+            )
 
     def scenario(self, node, wallet):
         from test_framework.chronik.client import pb
@@ -353,6 +537,7 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         self.check_tx(node, chronik.tx(pay).ok(), [cb1_coin])
         self.check_tx(node, self.served(node, "branch", root).unconfirmed_txs().ok().txs[0], [cb1_coin])
         self.check_utxos(node, "branch", root, [(pay, 0)])
+        self.wait_for_branches(node, root, ([], [(pay, 0, UNCONFIRMED, None)]))
 
         self.log.info("Its coin spent before it is mined: a chain of two")
         pay_coin = self.coin(node, pay, 0)
@@ -363,6 +548,8 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         self.wait_for_history(node, "branch", root, [pay, spend], [])
         self.check_tx(node, chronik.tx(spend).ok(), [pay_coin])
         self.check_utxos(node, "branch", root, [(spend, 0)])
+        chain = [(pay, 0, UNCONFIRMED, (spend, 0, UNCONFIRMED)), (spend, 0, UNCONFIRMED, None)]
+        self.wait_for_branches(node, root, ([], chain))
 
         self.log.info("A token minted to the address: native sats 0, its token apart")
         cb2, v2 = self.take_coinbase(node)
@@ -384,6 +571,8 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         # The coin's own script (its output frame) on the script index.
         token_frame = output(1000, root, token_id)
         self.check_utxos(node, "other", token_frame, [(mint, 1)])
+        unconfirmed = chain + [(mint, 1, UNCONFIRMED, None)]
+        self.wait_for_branches(node, root, ([], unconfirmed))
 
         self.log.info("A payment a conflicting block takes out of the mempool")
         cb3, v3 = self.take_coinbase(node)
@@ -402,6 +591,7 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         self.wait_for_history(node, "branch", root, [pay, spend, mint], [])
         chronik.tx(doomed).err(404)
         self.check_utxos(node, "branch", root, [(spend, 0), (mint, 1)])
+        self.wait_for_branches(node, root, ([], unconfirmed))
 
         self.log.info("Mined: the same transactions, now confirmed, in block order")
         block = self.generatetoaddress(node, 1, self.payer_address, sync_fun=no_sync)[0]
@@ -418,6 +608,9 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         self.check_utxos(node, "branch", root, [(spend, 0), (mint, 1)])
         self.check_utxos(node, "asset", token_id, [(mint, 1)])
         self.check_utxos(node, "other", token_frame, [(mint, 1)])
+        coins = [(spend, 0, CONFIRMED, None), (mint, 1, CONFIRMED, None)]
+        self.wait_for_branches(node, root, (coins, []), ([(pay, 0, CONFIRMED, None)] + coins, []))
+        self.check_statuses(node, {pay: CONFIRMED, spend: CONFIRMED, mint: CONFIRMED})
 
         self.log.info("The block disconnected: unconfirmed again")
         node.invalidateblock(block)
@@ -437,6 +630,8 @@ class ChronikBranchUnconfirmedTest(BitcoinTestFramework):
         self.check_utxos(node, "branch", root, [(spend, 0), (mint, 1)])
         self.check_utxos(node, "asset", token_id, [(mint, 1)])
         assert_equal(node.getbestblockhash(), conflict_block)
+        self.wait_for_branches(node, root, ([], unconfirmed))
+        self.check_statuses(node, {pay: UNCONFIRMED, spend: UNCONFIRMED, mint: UNCONFIRMED})
         ws.close()
 
         # Leave an empty mempool for the next run.
