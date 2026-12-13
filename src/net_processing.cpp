@@ -3782,6 +3782,7 @@ void PeerManagerImpl::BlockConnected(
     if (role == ChainstateRole::BACKGROUND) {
         return;
     }
+    m_v2_protocol_handler.NoteBlockConnected(pindex->GetBlockHash());
     LOCK(m_tx_download_mutex);
     m_txdownloadman.BlockConnected(pblock);
 }
@@ -8190,6 +8191,7 @@ void PeerManagerImpl::ProcessMessage(
             return;
         }
 
+        const uint64_t message_bytes{vRecv.size()};
         CBlockHeaderAndShortTxIDs cmpctblock;
         try {
             vRecv >> cmpctblock;
@@ -8201,6 +8203,9 @@ void PeerManagerImpl::ProcessMessage(
 
         bool received_new_header = false;
         const auto blockhash = cmpctblock.header.GetHash();
+        m_v2_protocol_handler.NoteBlockRelayPart(
+            blockhash, lotus::v2::net::BlockRelayTracker::Part::COMPACT,
+            message_bytes);
 
         {
             LOCK(cs_main);
@@ -8403,6 +8408,8 @@ void PeerManagerImpl::ProcessMessage(
                         // We will try to round-trip any compact blocks we get
                         // on failure, as long as it's first...
                         req.blockhash = pindex->GetBlockHash();
+                        m_v2_protocol_handler.NoteBlockRelayMissing(
+                            req.blockhash, req.indices.size());
                         MakeAndPushMessage(pfrom, NetMsgType::GETBLOCKTXN, req);
                     } else if (pfrom.m_bip152_highbandwidth_to &&
                                (!pfrom.IsInboundConn() ||
@@ -8416,6 +8423,8 @@ void PeerManagerImpl::ProcessMessage(
                         // - it's not the final parallel download slot (which we
                         // may reserve for first outbound)
                         req.blockhash = pindex->GetBlockHash();
+                        m_v2_protocol_handler.NoteBlockRelayMissing(
+                            req.blockhash, req.indices.size());
                         MakeAndPushMessage(pfrom, NetMsgType::GETBLOCKTXN, req);
                     } else {
                         // Give up for this peer and wait for other peer(s)
@@ -8516,8 +8525,12 @@ void PeerManagerImpl::ProcessMessage(
             return;
         }
 
+        const uint64_t message_bytes{vRecv.size()};
         BlockTransactions resp;
         vRecv >> resp;
+        m_v2_protocol_handler.NoteBlockRelayPart(
+            resp.blockhash, lotus::v2::net::BlockRelayTracker::Part::TXNS,
+            message_bytes);
 
         return ProcessCompactBlockTxns(config, pfrom, *peer, resp);
     }
@@ -8582,8 +8595,12 @@ void PeerManagerImpl::ProcessMessage(
             return;
         }
 
+        const uint64_t message_bytes{vRecv.size()};
         std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
         vRecv >> *pblock;
+        m_v2_protocol_handler.NoteBlockRelayPart(
+            pblock->GetHash(), lotus::v2::net::BlockRelayTracker::Part::FULL,
+            message_bytes);
 
         LogEvent(BCLog::NET, "peer_block_received",
                  "received block {block_hash} peer={peer_id}")
