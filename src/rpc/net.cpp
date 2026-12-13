@@ -1184,6 +1184,27 @@ static RPCHelpMan getnetworksizeinfo() {
                       {RPCResult::Type::STR_HEX, "pubkey", "This node's key"},
                       {RPCResult::Type::NUM, "sent", "Claims sent"},
                       {RPCResult::Type::NUM, "received", "Claims received from peers that advertise the service (from any other a claim is ignored)"},
+                      {RPCResult::Type::NUM, "unverified",
+                       "Received claims dropped before the proof check (they "
+                       "name a block outside the window, or improve nothing "
+                       "and their sender has delivered a checked claim)"},
+                      {RPCResult::Type::NUM, "verified",
+                       "Received claims whose proof was checked and good"},
+                      {RPCResult::Type::NUM, "bad_proof",
+                       "Received claims with a bad proof (the sender is "
+                       "punished)"},
+                      {RPCResult::Type::NUM, "minimum_changes",
+                       "Times a block's smallest id changed (own claims "
+                       "included)"},
+                      {RPCResult::Type::NUM, "verify_ns",
+                       "Wall time spent checking proofs, in nanoseconds"},
+                      {RPCResult::Type::NUM, "peers_inbound",
+                       "Inbound peers that speak the message"},
+                      {RPCResult::Type::NUM, "peers_outbound",
+                       "Outbound peers that speak the message"},
+                      {RPCResult::Type::NUM, "sources",
+                       "Connected peers that have delivered a claim whose "
+                       "proof checked"},
                       {RPCResult::Type::ARR,
                        "blocks",
                        "The window, newest first",
@@ -1221,6 +1242,14 @@ static RPCHelpMan getnetworksizeinfo() {
             obj.pushKV("pubkey", HexStr(gossip.PubKey()));
             obj.pushKV("sent", gossip.m_sent.load());
             obj.pushKV("received", gossip.m_received.load());
+            obj.pushKV("unverified", gossip.m_unverified.load());
+            obj.pushKV("verified", gossip.m_verified.load());
+            obj.pushKV("bad_proof", gossip.m_bad_proof.load());
+            obj.pushKV("minimum_changes", gossip.m_minimum_changes.load());
+            obj.pushKV("verify_ns", gossip.m_verify_ns.load());
+            obj.pushKV("peers_inbound", gossip.m_peers_inbound.load());
+            obj.pushKV("peers_outbound", gossip.m_peers_outbound.load());
+            obj.pushKV("sources", uint64_t(gossip.Sources()));
             UniValue blocks(UniValue::VARR);
             for (const auto &m : gossip.GetMinima()) {
                 UniValue b(UniValue::VOBJ);

@@ -617,6 +617,7 @@ BOOST_AUTO_TEST_CASE(misbehavior_reasons) {
         {"avahello-max-elements-too-low", R::AVALANCHE},
         {"avaproofs-bad-indexes", R::AVALANCHE_PROOF},
         {"too-many-invalid-avaproofs", R::AVALANCHE_PROOF},
+        {"netsize claim with a bad proof", R::NETSIZE},
         {"", R::OTHER},
         {"something new", R::OTHER},
     };

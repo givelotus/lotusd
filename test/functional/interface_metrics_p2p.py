@@ -110,7 +110,7 @@ class P2PMetricsTest(BitcoinTestFramework):
             ),
             1,
         )
-        assert_equal(len(s.series(m("p2p_misbehavior_total"))), 10)
+        assert_equal(len(s.series(m("p2p_misbehavior_total"))), 11)
 
 
 if __name__ == "__main__":
