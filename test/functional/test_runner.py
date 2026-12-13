@@ -1280,10 +1280,12 @@ def get_tests_to_run(
     """
     Returns the test jobs to run: every variant of each test, unless
     only_variants[test] names some, and without the extended ones unless
-    run_extended. The tests that take the most job slots come first, so that
-    they fill the slots between them; among tests of one weight the longest
-    (from earlier runs' durations, else the extended ones) come first, to
-    make the best use of parallel jobs.
+    run_extended. The longest come first, from earlier runs' durations: a run
+    cannot end before its longest test does, however many jobs there are. An
+    extended test never run here counts as the longest, any other as a
+    minute. Among equals the tests of fewer job slots come first: they start
+    beside each other, while one that takes many slots holds back everything
+    behind it until that many are free.
     """
     known = {x["name"]: x["time"] for x in durations.existing_timings}
 
@@ -1304,7 +1306,12 @@ def get_tests_to_run(
             name = test_name if i == 0 else f"{test_name}[{variant}]"
             jobs.append((name, variant in extended, job_slots))
 
-    jobs.sort(key=lambda job: (-job[2], -known.get(job[0], 0), not job[1], job[0]))
+    def start_order(job):
+        name, extended, job_slots = job
+        never_run_and_long = extended and name not in known
+        return (not never_run_and_long, -known.get(name, 60), job_slots, name)
+
+    jobs.sort(key=start_order)
     return [name for name, _, _ in jobs]
 
 
