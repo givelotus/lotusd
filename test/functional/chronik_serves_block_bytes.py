@@ -157,6 +157,27 @@ def parse_v7(wire: bytes) -> dict:
     return tx
 
 
+def served_value(served) -> tuple:
+    """(native sats, token id hex, token quantity) of a served output, input
+    or coin: a token's quantity is never in `sats`."""
+    if served.HasField("token"):
+        return served.sats, served.token.token_id, served.token.atoms
+    return served.sats, "", 0
+
+
+def node_value(value: int, token_id) -> tuple:
+    """The same triple from the node's value and token id (None: native)."""
+    return (0, token_id[::-1].hex(), value) if token_id else (value, "", 0)
+
+
+def frame_token_id(script: bytes):
+    """The token id of a version 7 output frame, or None."""
+    r = Reader(script)
+    flags = r.int(1)
+    r.int(8)
+    return r.take(32) if flags & 1 else None
+
+
 def b64(field) -> bytes:
     return base64.b64decode(field) if field else b""
 
@@ -234,7 +255,11 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         # wire bytes, 0x6a-prefixed for a burn.
         vout = node.getblock(block_hash, 2)["tx"][index]["vout"]
         for i, (served, mined) in enumerate(zip(core.outputs, outs)):
-            self.differ(f"{name} /tx output {i} sats", served.sats, mined["value"])
+            self.differ(
+                f"{name} /tx output {i} value",
+                served_value(served),
+                node_value(mined["value"], mined["flags"] & 1 and mined["token_id"]),
+            )
             self.differ(
                 f"{name} /tx output {i} output_script",
                 served.output_script.hex(),
@@ -370,10 +395,14 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
                 self.differ(f"{where} mint sats", served.sats, 0)
                 self.differ(f"{where} node mint prevout", "prevout" in rpc, False)
             elif "prevout" in rpc:
+                spk = bytes.fromhex(rpc["prevout"]["scriptPubKey"]["hex"])
                 self.differ(
-                    f"{where} spent sats",
-                    served.sats,
-                    int(rpc["prevout"]["value"] * XEC),
+                    f"{where} spent value",
+                    served_value(served),
+                    node_value(
+                        int(rpc["prevout"]["value"] * XEC),
+                        None if served.is_legacy else frame_token_id(spk),
+                    ),
                 )
                 self.differ(
                     f"{where} spent output_script",
