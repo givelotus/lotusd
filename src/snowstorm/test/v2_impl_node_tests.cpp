@@ -7178,12 +7178,15 @@ void freeze_layers(Net &net, const std::vector<std::vector<TxHandle>> &layers, s
         for (std::size_t i = 0; i < reach; ++i) BOOST_REQUIRE_EQUAL(net.frozen[i][l].batch.size(), layers[l].size());
     }
 }
-/** A connected block on the old tip: `surviving` is the new tip's live set. */
-Actions carry_tip(Net &net, std::size_t i, const std::vector<TxHandle> &surviving, std::uint32_t consumed) {
+/** A connected block on the old tip: `surviving` is the new tip's live set, and the host allows `kept`
+ * batches after the `consumed` ones. */
+Actions carry_tip(Net &net, std::size_t i, const std::vector<TxHandle> &surviving, std::uint32_t consumed,
+                  std::uint32_t kept = UINT32_MAX) {
     std::vector<AdmittedEntry> entries;
     for (const auto &body : surviving) entries.push_back({body, net.next_incarnation++});
     auto event = tip_event(std::move(entries), ++net.seq[i], std::uint32_t(net.nodes.size()));
     event.consumed_epochs = consumed;
+    event.kept_epochs = kept;
     const auto before = net.frozen[i].size();
     net.drive(i, event);
     return Actions(std::make_move_iterator(net.frozen[i].begin() + static_cast<std::ptrdiff_t>(before)),
@@ -7293,6 +7296,7 @@ BOOST_AUTO_TEST_CASE(a_tip_that_is_off_keeps_nothing) {
     for (PeerId peer = 1; peer <= 60; ++peer) net.drive(0, PeerDisconnected{peer});
     auto event = tip_event(std::move(entries), ++net.seq[0], 0);
     event.consumed_epochs = 1;
+    event.kept_epochs = 1;
     net.drive(0, event);
     const auto s = net.nodes[0].stats();
     BOOST_CHECK(!s.snowstorm_on);
@@ -7325,6 +7329,70 @@ BOOST_AUTO_TEST_CASE(a_node_behind_at_the_carry_converges_to_the_kept_chain) {
     BOOST_CHECK_EQUAL(caught_up.batch.size(), l2.size());
     BOOST_CHECK_EQUAL(net.nodes[0].stats().epoch, 2U);
     BOOST_CHECK_EQUAL(net.nodes[8].stats().epoch, 2U);
+}
+/** §11.3 [2026-12-13]: the host's count of batches the new tip can still mine bounds what is kept, and
+ * the first cut on the new tip selects only what no kept batch holds. */
+BOOST_AUTO_TEST_CASE(the_host_bounds_the_kept_batches_and_the_cut_takes_the_rest) {
+    const std::vector<TxHandle> l1{tx(1)}, l2{tx(2)}, l3{tx(3), tx(4)};
+    const auto u = tx(5);
+    for (const std::uint32_t allowed : {0U, 1U, 2U}) {
+        BOOST_TEST_CONTEXT("kept_epochs " << allowed) {
+            Net net(9);
+            freeze_layers(net, {l1, l2, l3});
+            const auto carried = carry_tip(net, 0, joined({l2, l3, {u}}), 1, allowed);
+            const auto s = net.nodes[0].stats();
+            BOOST_REQUIRE_EQUAL(carried.size(), allowed);
+            BOOST_CHECK_EQUAL(s.batches.size(), allowed);
+            if (allowed >= 1) BOOST_CHECK(s.batches[0].overlay_root == root_of({l2}));
+            if (allowed == 2) BOOST_CHECK(s.batches[1].overlay_root == root_of({l2, l3}));
+            // The cut that follows takes u and every member of a batch not kept, never a kept one.
+            for (const auto &body : joined({l2, l3})) {
+                const bool kept = allowed == 2 || (allowed == 1 && body == l2[0]);
+                BOOST_CHECK(body_of(s, body).body_class == (kept ? BodyClass::frozen : BodyClass::active));
+            }
+            BOOST_CHECK(body_of(s, u).body_class == BodyClass::active);
+        }
+    }
+}
+/** §11.3 [2026-12-13]: a batch's members are those its epoch froze, never every body of one of its IDs.
+ * Twins of one short ID froze in two batches; a block of the first keeps the second whole, with the root
+ * of the twin it holds. */
+BOOST_AUTO_TEST_CASE(a_kept_batch_holds_its_own_members_when_ids_collide_across_batches) {
+    const auto twin_a = colliding(1, COLLIDING_A), twin_b = colliding(2, COLLIDING_B);
+    BOOST_REQUIRE_EQUAL(id_of(twin_a), id_of(twin_b));
+    Net net(9);
+    freeze_layers(net, {{twin_a}, {twin_b}});
+    const auto carried = carry_tip(net, 0, {twin_b}, 1);
+    const auto s = net.nodes[0].stats();
+    BOOST_REQUIRE_EQUAL(carried.size(), 1U);
+    BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
+    BOOST_CHECK(s.batches[0].overlay_root == root_of({{twin_b}}));
+    BOOST_CHECK_EQUAL(s.batches[0].size, 1U);
+}
+/** §11.3 [2026-12-13] with §8.5: two members of a kept batch whose IDs collide under the new tip's key can't
+ * be a batch frozen there, which holds one body per ID, so it and every later one start over in U. One
+ * before it stays. */
+BOOST_AUTO_TEST_CASE(a_kept_batch_with_two_members_of_one_id_on_the_new_tip_starts_over) {
+    const TxHandle h1 = std::make_shared<Hashed>(30, pair_hash(HASH_PAIRS[0].first, HASH_PAIRS[0].tag), std::vector<OutPointKey>{{make_id(70, 3), 0}});
+    const TxHandle h2 = std::make_shared<Hashed>(31, pair_hash(HASH_PAIRS[0].second, HASH_PAIRS[0].tag), std::vector<OutPointKey>{{make_id(71, 3), 0}});
+    BOOST_REQUIRE_EQUAL(short_id(COLLISION_KEY, h1->tx_hash()), short_id(COLLISION_KEY, h2->tx_hash()));
+    BOOST_REQUIRE_NE(id_of(h1), id_of(h2));
+    const std::vector<TxHandle> l1{tx(1)}, l2{tx(2)}, l3{h1, h2}, l4{tx(3)};
+    Net net(9);
+    freeze_layers(net, {l1, l2, l3, l4});
+    std::vector<AdmittedEntry> entries;
+    for (const auto &body : joined({l2, l3, l4})) entries.push_back({body, net.next_incarnation++});
+    auto event = tip_event(std::move(entries), ++net.seq[0], std::uint32_t(net.nodes.size()));
+    event.key = COLLISION_KEY;
+    event.consumed_epochs = 1;
+    event.kept_epochs = 3;
+    const auto before = net.frozen[0].size();
+    net.drive(0, event);
+    BOOST_REQUIRE_EQUAL(net.frozen[0].size(), before + 1);
+    const auto s = net.nodes[0].stats();
+    BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
+    BOOST_CHECK(s.batches[0].overlay_root == root_of({l2}));
+    for (const auto &body : joined({l3, l4})) BOOST_CHECK(body_of(s, body).body_class != BodyClass::frozen);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
