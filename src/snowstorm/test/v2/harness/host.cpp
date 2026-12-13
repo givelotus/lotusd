@@ -120,7 +120,7 @@ public:
         std::shared_ptr<const TestCommitment> commitment;
         TipSpec tip;
         bool has_tip{};
-        /** §8.1 (v5.37): on for the current tip, from D>=37 at its TipChanged. Off until the first tip. */
+        /** §8.1 (v5.44): on for the current tip, from D>=1 at its TipChanged. Off until the first tip. */
         bool snowstorm_on{};
         /** §5.5 (v5.37): frozen absent members of this tip, keys a Frozen named with no body. Each stays in O_k. */
         std::set<TxKey> absent;
@@ -711,10 +711,11 @@ public:
             require(s.epoch == s.batches.size() + 1, "epoch differs from batches plus one");
             require(s.prefix_root == oracle_root(frozen_keys(owner, s)), "prefix root differs from frozen membership");
         }
-        // §8.1 (v5.37): K is 37, and a tip that's off opens no round.
+        // §8.1 (v5.44): a round polls min(D, K) of its D peers, K=37, and a tip that's off opens no round.
         if (s.round.open) {
             require(owner.snowstorm_on, "a round open on a tip that is off (§8.1)");
-            require(s.round.k == SNOWSTORM_K && s.round.slots.size() == SNOWSTORM_K, "a round that doesn't sample K=37 (§8.1)");
+            const auto k = s.round.population < SNOWSTORM_K ? s.round.population : SNOWSTORM_K;
+            require(k != 0 && s.round.k == k && s.round.slots.size() == k, "a round that doesn't poll min(D, 37) (§8.1)");
         }
         // §12: limits.
         const auto &l = s.limits;
@@ -1188,7 +1189,8 @@ public:
         if (std::holds_alternative<TipChanged>(event)) {
             std::size_t d = 0;
             for (const auto &[peer, endpoint] : node(n).peers) d += endpoint.active && endpoint.counts_toward_d;
-            node(n).snowstorm_on = d >= SNOWSTORM_K;
+            // §8.1 (v5.44): on with any peer to poll.
+            node(n).snowstorm_on = d != 0;
         }
         auto actions = call_inner(n, name, event);
         node(n).last_actions = actions;
