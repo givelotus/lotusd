@@ -9,8 +9,10 @@ Chronik indexes node events on its own worker thread, through a queue of
 bounded size. This test stalls the worker (by pausing indexing) and sends more
 transactions than the queue can hold. The thread that delivers the events must
 then wait for space: the node keeps running and serving RPCs, and once
-indexing resumes, Chronik indexes every transaction, in order, and the blocks
-that follow. The queue's counters at /metrics show the wait and the depth.
+indexing resumes, Chronik indexes every transaction, in the order the node
+accepted them (as its websocket reports them), and the blocks that follow.
+The queue's counters at /metrics show the wait and the depth. Last, the node
+stops cleanly while a sender is waiting for the stalled queue.
 """
 
 import time
@@ -20,12 +22,12 @@ from test_framework.address import (
     P2SH_OP_TRUE,
     SCRIPTSIG_OP_TRUE,
 )
-from test_framework.metrics import m, scrape
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
+from test_framework.metrics import m, scrape
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, chronik_sub_to_txs
 
 QUEUE_LIMIT = 4
 NUM_TXS = 5 * QUEUE_LIMIT
@@ -73,6 +75,11 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         assert_equal(before.value(m("chronik_queue_full_waits_total")), 0)
         assert_equal(before.value(m("chronik_queue_depth")), 0)
 
+        # Chronik reports each transaction it indexes on a websocket, in the
+        # order it indexes them.
+        ws = chronik.ws()
+        chronik_sub_to_txs(ws, node)
+
         self.log.info("Stall the Chronik worker")
         chronik.pause().ok()
 
@@ -109,6 +116,16 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         )
         for tx in txs:
             chronik.tx(tx.txid_hex).ok()
+        from test_framework.chronik.client import pb
+
+        self.log.info("...in the order the node accepted them")
+        received = [ws.recv() for _ in txs]
+        assert all(msg.tx.msg_type == pb.TX_ADDED_TO_MEMPOOL for msg in received)
+        assert_equal(
+            [msg.tx.txid for msg in received],
+            [bytes.fromhex(tx.txid_hex)[::-1] for tx in txs],
+        )
+        ws.close()
 
         self.log.info("Every event that waited is counted, with its wait")
         s = self.fresh_scrape()
@@ -141,6 +158,27 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         assert_equal(chronik.block(blockhash).ok().block_info.num_txs, NUM_TXS + 1)
         assert_equal(len(chronik.unconfirmed_txs().ok().txs), 0)
         assert_equal(chronik.blockchain_info().ok().tip_height, 102)
+
+        self.log.info("The node stops while a sender waits for the queue")
+        more = []
+        prev_txid = txs[-1].txid_int
+        for _ in range(NUM_TXS):
+            value -= 10_000
+            tx = CTransaction()
+            tx.vin = [CTxIn(COutPoint(prev_txid, 0), SCRIPTSIG_OP_TRUE)]
+            tx.vout = [CTxOut(value, P2SH_OP_TRUE)]
+            pad_tx(tx)
+            more.append(tx)
+            prev_txid = tx.txid_int
+        chronik.pause().ok()
+        peer.send_txs_and_test(more, node)
+        self.wait_until(
+            lambda: self.fresh_scrape().value(m("chronik_queue_depth")) == QUEUE_LIMIT
+        )
+        assert_equal(node.getmempoolinfo()["size"], NUM_TXS)
+        start = time.time()
+        self.stop_node(0)
+        self.log.info(f"...stopped cleanly in {time.time() - start:.1f} s")
 
 
 if __name__ == "__main__":
