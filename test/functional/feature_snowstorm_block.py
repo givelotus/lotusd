@@ -116,8 +116,9 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
 
     def test_block_on_overlay(self, wallet):
         node0 = self.nodes[0]
-        self.log.info("A template holds exactly the frozen overlay")
+        self.log.info("A template holds exactly the frozen overlay before the newest")
         txids, root = self.freeze(wallet, 6)
+        closer = self.close_overlay(wallet, self.mesh())
         built = self.info(node0)["template"]["frozen"]
         template = node0.getblocktemplate()
         assert_equal(sorted(t["txid"] for t in template["transactions"]), sorted(txids))
@@ -125,7 +126,7 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         assert self.info(node0)["template"]["frozen"] > built
         built = self.info(node0)["template"]["frozen"]
 
-        self.log.info("Mine it: every mesh node takes the block and empties its mempool")
+        self.log.info("Mine it: every mesh node takes the block, and keeps the newest overlay")
         start = time.time()
         block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
         block = node0.getblock(block_hash, 1)
@@ -135,12 +136,18 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_settled_on_tip(self.mesh())
         self.log.info("All mesh nodes on the block %.3fs after mining", time.time() - start)
         for n in self.mesh()[1:]:
-            assert_equal(n.getmempoolinfo()["size"], 0)
+            assert_equal(n.getrawmempool(), [closer])
         self.assert_shadow_is_mempool(self.mesh())
 
         self.log.info("The node with no overlay takes it too")
         leaf = self.nodes[LEAF]
         self.wait_until(lambda: leaf.getbestblockhash() == block_hash, timeout=20)
+        self.log.info("The newest overlay, frozen alone on the new tip, makes the next block")
+        self.wait_until(lambda: all(self.info(n)["frozen"]["overlay_size"] == 1
+                                    for n in self.mesh()), timeout=60)
+        block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
+        assert_equal(node0.getblock(block_hash, 1)["tx"][1:], [closer])
+        self.wait_settled_on_tip(self.mesh())
         self.log.info("A coinbase-only block reaches every node")
         self.generate(node0, 1, sync_fun=self.no_op)
         self.wait_settled_on_tip(self.mesh())
@@ -162,7 +169,7 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         # Selection is ordinary or an older overlay; what's mined is still valid.
         node0.prioritisetransaction(txid=txids[0], fee_delta=10**9)
         # Mine the set and return to a clean tip.
-        self.generate(node0, 1, sync_fun=self.no_op)
+        self.mine_all_frozen(wallet, self.mesh())
         self.wait_settled_on_tip(self.mesh())
         self.wait_until(lambda: node0.getmempoolinfo()["size"] == 0, timeout=20)
         self.wait_until(lambda: all(n.getbestblockhash() == node0.getbestblockhash()
@@ -209,6 +216,13 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         # Whatever froze, a block still reaches the restarted node and validates.
         self.generate(node0, 1, sync_fun=self.no_op)
         self.wait_settled_on_tip(self.mesh())
+        # On the new tip every node is on: what is left freezes everywhere,
+        # and is mined.
+        self.wait_until(lambda: all(self.info(n)["frozen"]["overlay_size"]
+                                    == n.getmempoolinfo()["size"] for n in self.mesh()),
+                        timeout=60)
+        self.mine_all_frozen(wallet, self.mesh())
+        self.wait_settled_on_tip(self.mesh())
         self.wait_until(lambda: all(n.getbestblockhash() == node0.getbestblockhash()
                                     for n in self.nodes), timeout=30)
         self.assert_shadow_is_mempool(self.mesh())
@@ -217,7 +231,9 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         self.log.info("Disconnecting a block keeps its transactions and refreezes them")
         node0 = self.nodes[0]
         txids, _ = self.freeze(wallet, 5, expected_total=5)
+        closer = self.close_overlay(wallet, self.mesh())
         block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
+        assert_equal(sorted(node0.getblock(block_hash, 1)["tx"][1:]), sorted(txids))
         self.wait_settled_on_tip(self.mesh())
         generations = [self.info(n)["core_tip_generation"] for n in self.mesh()]
         for n in self.mesh():
@@ -229,19 +245,25 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
             assert info["core_tip_generation"] > generations[i]
         self.assert_shadow_is_mempool(self.mesh())
         def refrozen():
-            return all(self.info(n)["frozen"]["overlay_size"] == len(txids)
+            return all(self.info(n)["frozen"]["overlay_size"] == len(txids) + 1
                        for n in self.mesh())
         self.wait_until(refrozen, timeout=60)
         roots = {self.info(n)["frozen"]["overlay_root"] for n in self.mesh()}
         assert_equal(len(roots), 1)
-        self.log.info("All refroze %d survivors under one root", len(txids))
+        self.log.info("All refroze %d survivors under one root", len(txids) + 1)
         for n in self.mesh():
             n.reconsiderblock(block_hash)
         self.wait_settled_on_tip(self.mesh())
         self.assert_shadow_is_mempool(self.mesh())
         for n in self.mesh():
-            self.wait_until(lambda: n.getmempoolinfo()["size"] == 0, timeout=30)
+            self.wait_until(lambda: n.getrawmempool() == [closer], timeout=30)
         self.wait_until(lambda: self.nodes[LEAF].getbestblockhash() == block_hash, timeout=30)
+        # The closing transaction, frozen alone on this tip, makes the next block.
+        self.wait_until(lambda: all(self.info(n)["frozen"]["overlay_size"] == 1
+                                    for n in self.mesh()), timeout=60)
+        block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
+        assert_equal(node0.getblock(block_hash, 1)["tx"][1:], [closer])
+        self.wait_settled_on_tip(self.mesh())
 
     def test_competing_chain(self, wallet):
         self.log.info("Losing a chain to a heavier one settles on one TipChanged per section")

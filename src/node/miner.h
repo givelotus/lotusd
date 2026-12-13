@@ -305,13 +305,16 @@ private:
      */
     void TrimToFeeFloor(const CBlockIndex *pindexPrev);
     /**
-     * Fill the template from the newest usable overlay the mempool's policy
-     * gives. A member in neither the live pool nor the held set, or with
-     * another body there, or an input that spends neither a member nor a coin
-     * of the chain, makes that overlay unusable, and an older one is tried.
+     * Fill the template with the overlay the mempool's policy gives, in
+     * block order, and nothing else. A member in neither the live pool nor
+     * the held set, or with another body there, or an input that spends
+     * neither a member nor a coin of the chain, or members that don't all
+     * meet the fee floor together, makes that overlay unusable, and an older
+     * one is tried, up to eight.
      * @return whether an overlay was used; otherwise nothing has changed.
      */
-    bool addPolicyOverlay(const CTxMemPool &mempool, const BlockHash &tip)
+    bool addPolicyOverlay(const CTxMemPool &mempool,
+                          const CBlockIndex *pindexPrev)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main, mempool.cs);
     //! This template holds the policy's overlay.
     bool m_used_policy_overlay{false};

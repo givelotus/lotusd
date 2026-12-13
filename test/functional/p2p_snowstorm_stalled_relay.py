@@ -122,6 +122,9 @@ class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_until(lambda: slow.getbestblockhash() == tip, timeout=60)
         self.wait_until(lambda: all(cut_off_id in n.getrawmempool()
                                     for n in self.nodes[:SLOW]), timeout=60)
+        self.wait_until(lambda: self.info(miner)["frozen"]["overlay_size"]
+                        == miner.getmempoolinfo()["size"], timeout=150)
+        self.close_overlay(self.wallet, [miner])
         self.wait_until(lambda: cut_off_id in {
             tx["txid"] for tx in miner.getblocktemplate()["transactions"]}, timeout=150)
 

@@ -308,10 +308,10 @@ std::optional<int64_t> BlockAssembler::m_last_block_num_txs{std::nullopt};
 std::optional<int64_t> BlockAssembler::m_last_block_size{std::nullopt};
 
 bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
-                                      const BlockHash &tip) {
+                                      const CBlockIndex *pindexPrev) {
     AssertLockHeld(mempool.cs);
     MempoolPolicy &policy{mempool.Policy()};
-    auto overlay{policy.TemplateOverlay(tip)};
+    auto overlay{policy.TemplateOverlay(pindexPrev->GetBlockHash())};
     if (!overlay) {
         policy.CountTemplate(TemplateOutcome::NO_OVERLAY);
         return false;
@@ -379,12 +379,25 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 }
             }
         }
-        if (usable) {
-            blockFitter = fitter;
-            pblocktemplate->entries.insert(pblocktemplate->entries.end(),
-                                           selected.begin(), selected.end());
-            return true;
+        if (!usable) continue;
+        // The overlay is the template as it is, in block order: nothing of
+        // it is trimmed. One whose members don't all meet the fee floor
+        // together gives way to the one before it.
+        std::sort(selected.begin(), selected.end(),
+                  [](const CBlockTemplateEntry &a, const CBlockTemplateEntry &b) {
+                      return a.tx->GetId() < b.tx->GetId();
+                  });
+        std::vector<std::pair<const CTransaction *, Amount>> offered;
+        offered.reserve(selected.size());
+        for (const auto &entry : selected) {
+            offered.emplace_back(entry.tx.get(), entry.fees);
         }
+        const std::vector<bool> kept{SelectAtFeeFloor(pindexPrev, offered)};
+        if (std::find(kept.begin(), kept.end(), false) != kept.end()) continue;
+        blockFitter = fitter;
+        pblocktemplate->entries.insert(pblocktemplate->entries.end(),
+                                       selected.begin(), selected.end());
+        return true;
     }
     policy.CountTemplate(TemplateOutcome::UNUSABLE);
     return false;
@@ -475,7 +488,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             m_mempool->Policy().RestrictsOrdinarySelection(pindexPrev->GetBlockHash())};
         m_used_policy_overlay =
             !shouldAddFinalizedTxs && !m_skip_policy_overlay &&
-            addPolicyOverlay(*m_mempool, pindexPrev->GetBlockHash());
+            addPolicyOverlay(*m_mempool, pindexPrev);
 
         auto try_use_overlay_layer =
             [&](const lotus::v2::MempoolOverlayLayer &layer)
@@ -583,7 +596,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
 
     // Canonical ordering is naturally enforced when using the radix tree or
     // the CTOR-sorted Merklix speculative overlay.
-    if (!shouldAddFinalizedTxs && !use_speculative_overlay) {
+    if (!shouldAddFinalizedTxs && !use_speculative_overlay &&
+        !m_used_policy_overlay) {
         // We make sure transactions are canonically ordered.
         std::sort(std::begin(pblocktemplate->entries) + 1,
                   std::end(pblocktemplate->entries),
@@ -595,8 +609,9 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     // rate that the block's whole cost fixes. A speculative overlay was
     // taken only if all of it meets the floor together. This runs on the
     // ordered template, so that among transactions paying the same rate
-    // every assembler keeps the same ones.
-    if (!use_speculative_overlay) {
+    // every assembler keeps the same ones. A frozen overlay was taken only
+    // if all of it meets the floor.
+    if (!use_speculative_overlay && !m_used_policy_overlay) {
         TrimToFeeFloor(pindexPrev);
     }
 
