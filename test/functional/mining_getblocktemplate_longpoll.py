@@ -5,6 +5,7 @@
 
 import random
 import threading
+import time
 
 from test_framework.avatools import (
     AvalancheVoteError,
@@ -12,10 +13,13 @@ from test_framework.avatools import (
     get_ava_p2p_interface,
 )
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import get_rpc_proxy
+from test_framework.util import assert_equal, get_rpc_proxy
 from test_framework.wallet import MiniWallet
 
 QUORUM_NODE_COUNT = 16
+# Seconds between starting a block and asking for the template after it,
+# times 0 to 4
+LONGPOLL_RACE_DELAY = 0.001
 
 
 class LongpollThread(threading.Thread):
@@ -91,6 +95,28 @@ class GetBlockTemplateLPTest(BitcoinTestFramework):
         # wait 5 seconds or until thread exits
         thr.join(5)
         assert not thr.is_alive()
+
+        self.log.info(
+            "Test that a longpoll a new block ends returns a template on that block"
+        )
+        # A block is announced a moment before the template that builds on it
+        # is published. A longpoll that arrives in that moment must wait for
+        # the new template: not answer with the old one, and not fail. The
+        # request races the block here; the moment itself is microseconds.
+        for i in range(25):
+            longpollid = self.nodes[0].getblocktemplate()["longpollid"]
+            mined = []
+            miner = threading.Thread(
+                target=lambda: mined.extend(
+                    self.generate(miniwallets[1], 1, sync_fun=self.no_op)
+                )
+            )
+            miner.start()
+            time.sleep(LONGPOLL_RACE_DELAY * (i % 5))
+            template = self.nodes[0].getblocktemplate({"longpollid": longpollid})
+            miner.join()
+            assert_equal(template["previousblockhash"], mined[0])
+        self.sync_all()
 
         self.log.info(
             "Test that introducing a new transaction into the mempool will terminate"
