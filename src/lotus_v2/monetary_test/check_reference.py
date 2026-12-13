@@ -195,7 +195,7 @@ print(f"{len(rows)} Python/native moving-reference vectors passed ({accepted} ac
 rows, expected = [], []
 vector_file = Path(sys.argv[2]).resolve() / "vectors" / "fee_vectors.json"
 shared = json.loads(vector_file.read_text(encoding="utf-8"))
-assert shared["schema"] == "lotus/fee-vectors/9", shared["schema"]
+assert shared["schema"] == "lotus/fee-vectors/11", shared["schema"]
 vp = shared["profile"]
 VP = Profile(boot_shift=vp["boot_shift"], dust_limit=vp["dust_limit"],
              genesis_tail=int(vp["genesis_tail"]), genesis_work=int(vp["genesis_work"]),
