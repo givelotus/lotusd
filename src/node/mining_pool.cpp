@@ -61,6 +61,15 @@
 namespace lotus::v2::node {
 
 namespace {
+
+/**
+ * A target is a number the block hash is compared with, so it is written as
+ * a number: most significant digit first. It is held in a uint256 as the
+ * bytes proof of work reads, least significant first.
+ */
+std::string TargetHex(const uint256 &target) {
+    return UintToArith256(target).GetHex();
+}
 PoolPayee PayeeOf(const CTxOut &payout) {
     return payout.vBranches.at(0);
 }
@@ -90,7 +99,7 @@ UniValue ShareSubmissionResult::ToUniValue() const {
         obj.pushKV("share_hash", share_hash.GetHex());
     }
     if (!share_target.IsNull()) {
-        obj.pushKV("share_target", share_target.GetHex());
+        obj.pushKV("share_target", TargetHex(share_target));
     }
     obj.pushKV("accepted_shares", accepted_shares);
     obj.pushKV("rejected_shares", rejected_shares);
@@ -785,9 +794,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("nonce_prefix", static_cast<uint64_t>(worker.nonce_prefix));
     result.pushKV("nonce_prefix_hex",
                   strprintf("%06x", worker.nonce_prefix));
-    result.pushKV("share_target", worker.share_target.GetHex());
-    result.pushKV("network_target", network_target.GetHex());
-    result.pushKV("target", worker.share_target.GetHex());
+    result.pushKV("share_target", TargetHex(worker.share_target));
+    result.pushKV("network_target", TargetHex(network_target));
+    result.pushKV("target", TargetHex(worker.share_target));
     result.pushKV("coinbase_tx_hex", EncodeHexTx(*coinbaseRef));
     result.pushKV("coinbase_outputs", std::move(coinbase_outputs));
     result.pushKV("operator_fee_bps", job_slot.operator_fee_bps);
@@ -1193,7 +1202,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         const bool is_sub = (key.rfind("sub:", 0) == 0);
         obj.pushKV("worker_id", key);
         obj.pushKV("nonce_prefix", uint64_t(0));
-        obj.pushKV("share_target", m_initial_share_target.GetHex());
+        obj.pushKV("share_target", TargetHex(m_initial_share_target));
         obj.pushKV("accepted_shares", uint64_t(0));
         obj.pushKV("rejected_shares", uint64_t(0));
         obj.pushKV("worker_blocks_found", uint64_t(0));
@@ -1221,7 +1230,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
     obj.pushKV("worker_id", w.worker_id);
     obj.pushKV("nonce_prefix", static_cast<uint64_t>(w.nonce_prefix));
     obj.pushKV("nonce_prefix_hex", strprintf("%06x", w.nonce_prefix));
-    obj.pushKV("share_target", w.share_target.GetHex());
+    obj.pushKV("share_target", TargetHex(w.share_target));
     obj.pushKV("accepted_shares", w.accepted_shares);
     obj.pushKV("rejected_shares", w.rejected_shares);
     obj.pushKV("worker_blocks_found", w.blocks_found);
