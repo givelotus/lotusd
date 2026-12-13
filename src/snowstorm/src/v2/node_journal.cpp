@@ -243,6 +243,7 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
     if (std::adjacent_find(keys.begin(), keys.end()) != keys.end()) { error_ = ApiError::host_contract_error; return; }
     // §11.3: a tip cannot be refused. Beyond M it moves, tracks none and waits for a resync.
     const bool track = keys.size() <= limits_.max_set_size && per_body_ok && inputs <= limits_.max_indexed_inputs;
+    const auto kept = kept_batches(event.consumed_epochs);
     reset_for_tip(event, track);
     // §8.1: on or off for the whole tip, from D now.
     on_ = gate_open();
@@ -251,6 +252,67 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
         error_ = ApiError::capacity;
         return;
     }
+    // §11.3 [2026-12-13]: only a tip that's on keeps them, since only it can freeze after them.
+    if (on_) carry_batches(kept);
     if (config_.auto_cut && on_) perform_cut();
+}
+std::vector<std::vector<TxKey>> SnowstormNode::Impl::kept_batches(std::uint32_t consumed) const {
+    std::vector<std::vector<TxKey>> kept;
+    if (consumed == 0) return kept;
+    for (std::size_t i = consumed; i < batches_.size(); ++i) {
+        std::vector<TxKey> members;
+        for (const auto id : batches_[i].ids) {
+            for (auto it = by_id_.lower_bound(id); it != by_id_.end() && it->first == id; ++it) {
+                if (it->second->cls == BodyClass::frozen && !it->second->key_only()) members.push_back(it->second->key());
+            }
+        }
+        // An absent member has no body to carry, and nothing after it can follow.
+        if (members.size() != batches_[i].size) break;
+        std::sort(members.begin(), members.end());
+        kept.push_back(std::move(members));
+    }
+    return kept;
+}
+void SnowstormNode::Impl::carry_batches(const std::vector<std::vector<TxKey>> &kept) {
+    for (const auto &keys : kept) {
+        std::vector<BodyPtr> members;
+        for (const auto &key : keys) {
+            const auto found = bodies_.find(key);
+            // A member that left the pool in the tip change: this batch and every later one start over in U.
+            if (found == bodies_.end() || found->cls != BodyClass::open) return;
+            members.push_back(&*found);
+        }
+        Frozen frozen;
+        frozen.tip = tip_;
+        frozen.tip_generation = generation_;
+        frozen.epoch = epoch_;
+        frozen.prefix_root = prefix_root_;
+        frozen.carried = true;
+        const auto view = commitment_->apply(prefix_view_, keys, {});
+        frozen.overlay_root = view->root();
+        frozen.overlay_view = view;
+        detail::BatchRecord batch;
+        batch.epoch = epoch_;
+        batch.overlay_root = frozen.overlay_root;
+        batch.prefix_root = prefix_root_;
+        batch.size = members.size();
+        batch.cut = batch.frozen = now_;
+        for (const auto body : members) {
+            body->cls = BodyClass::frozen;
+            body->incumbent = false;
+            --open_bodies_;
+            ++frozen_bodies_;
+            batch.ids.push_back(body->id);
+            frozen.batch.push_back({body->key(), body->incarnation, body->tx});
+        }
+        std::sort(batch.ids.begin(), batch.ids.end());
+        prefix_index_.emplace(prefix_root_, epoch_);
+        batches_.push_back(std::move(batch));
+        prefix_view_ = working_view_ = view;
+        prefix_root_ = working_root_ = frozen.overlay_root;
+        ++epoch_;
+        walk_stale_ = true;
+        out_.emplace_back(std::move(frozen));
+    }
 }
 } // namespace snowstorm::v2
