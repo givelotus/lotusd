@@ -18,6 +18,9 @@
 
 class CBlock;
 class CBlockIndex;
+namespace lotus::v2 {
+class UtxoTreeStoreError;
+} // namespace lotus::v2
 class CTransaction;
 namespace node {
 struct NodeContext;
@@ -92,6 +95,8 @@ public:
 
 private:
     void Log(const std::string &msg) const;
+    /** A failure of the node's own tree store stops the node. */
+    void StopOnTreeStore(const lotus::v2::UtxoTreeStoreError &failure) const;
     void SetService(std::shared_ptr<lotus_v2::V2Service> service);
 
     const node::NodeContext &m_node;
