@@ -46,12 +46,23 @@ is shown as `fullnode_estimated_network_size` (absent while unknown) and
 `fullnode_estimated_network_size_blocks` ([metrics](metrics.md)), and as
 `estimated_network_size` (null while unknown) and
 `estimated_network_size_blocks` in `getnetworkinfo`. No consensus rule reads
-it and nothing in the node acts on it.
+it.
+
+Snowstorm reads it for one decision (contract v5.44, the owner's decision of
+2026-12-13). A node with fewer pollable peers than its sample size K opens
+rounds only when those peers and itself are about the whole network:
+`(n + 1) * 3/2 >= E`, for `n` peers polled and the estimate `E` sampled as
+the tip arrived (`may_freeze`, `src/snowstorm/include/snowstorm/v2/evidence.h`).
+With no estimate, or one they do not cover, the node is off for the tip:
+ordinary relay and ordinary block templates. Within a tip, a drop below K to
+peers that do not cover the tip's estimate pauses rounds until they do. At K
+or more the estimate is not consulted. It never changes the sample size and
+never stops polling a node that has K peers; it is sampled once per tip, so
+every round of a tip uses one value.
 
 Intended, not implemented: a node may use it to raise its Snowstorm sample
 size above the default on a large network, up to 63. It must not use it to
-lower the sample size or stop polling: inflating the estimate is cheap, and
-under that use only makes nodes poll more peers.
+lower the sample size.
 
 ## Attacks and limits
 
@@ -65,6 +76,17 @@ under that use only makes nodes poll more peers.
   relays the smallest valid claim it has seen. Suppression needs a full
   eclipse; Snowstorm polls only outbound peers. Accepting claims from
   inbound peers is safe: an extra claim can only lower a minimum.
+- Against the Snowstorm gate: inflating the estimate only stops a network
+  smaller than K from freezing, so its nodes fall back to ordinary relay and
+  mining (liveness, not safety); a node with K peers is unaffected.
+  Deflating it, to let a part of a network freeze as if it were the whole,
+  needs the eclipse above.
+- The gate's factor 3/2 against the estimate's spread (exact simulation of
+  the estimator, 3,000 to 4,000 trials a case): a whole small network is
+  gated on about 2% of tips with a full 61-block window and 13% with the
+  16-block minimum; an exact half of a network split within a tip passes on
+  about 5%, rising as the halves mine apart (about 50% after 30 blocks, when
+  each half is in effect a network of its own).
 - The median ignores an occasional false id, not a persistent one.
 - It counts nodes that speak this message. It provides no Sybil resistance
   and is not a safety bound.
