@@ -201,11 +201,9 @@ class HTTPMetricsTest(BitcoinTestFramework):
         assert_equal(samples.value(m("block_prefetch_errors_total")), 0)
         for _ in range(10):
             wallet.send_self_transfer(from_node=node)
-        # With Snowstorm on for the tip, a block holds frozen transactions only.
-        def all_frozen():
-            ss = node.getsnowstorminfo()
-            return not ss["snowstorm_on"] or ss["frozen"]["overlay_size"] >= 10
-        self.wait_until(all_frozen)
+        # Node 1 has no outbound peer, so it is off for every tip and answers
+        # no poll: node 0 freezes nothing, and its block takes the ten by
+        # ordinary selection whether Snowstorm is on there or not.
         self.generate(node, 1)
         self.wait_until(
             lambda: (
