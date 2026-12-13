@@ -23,6 +23,19 @@ All its decisions are provisional. Rules marked [SIM] rest on a simulation model
 | Peel work bound | §12 | `peeler_engine.cpp` | Bounds by hand | T12, T23 |
 | Holding set and loser drop | §§1.5, 7.6, 11.3 | Host only | Host cases | T40, T41, daemon boundary cases |
 
+## What contract v5.44 changes for the node and tests
+
+The owner's decision of 2026-12-13: a node below its sample size polls every peer it has. **Where this section differs from the sections below, this section wins:** every statement below that a round opens only with `D>=K`, that a tip is on from `D>=K`, or that every round samples exactly K reads as: a round polls `polled_peers(D, K) = min(D, K)` peers, opens when that is nonzero, and a tip is on when it is nonzero at its `TipChanged`. [DECISIONS.md](docs/DECISIONS.md) records the decision and the one choice made in the lane.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Peers polled (§8.1) | Agreement semantics, local | `polled_peers` (`evidence.h`) is the one rule; the core and the host read it. K is still odd, 7 to 63, and the node's own | Node lane, daemon |
+| Thresholds (§§8.2, 8.3) | Agreement semantics, local | Those of the number polled, `n`: from 7 up the existing derivation at `n`, even `n` included; at `n=K` nothing changes. Below 7, `a=n` and `t_in=n`, so a freeze, a FINAL and staying IN take every polled peer, and the root run and an item run alike qualify after `UNANIMOUS_RUN_LENGTH` = 3 unanimous rounds in a row (`evidence.h`; the owner's decision of 2026-12-13, superseding a length formula); `round_threshold`, `round_score`, `round_max_run_length` and `round_run_qualifies` are the lookups | Node lane |
+| Runs (§8.6) | Agreement semantics, local | A round that polls another `n` than the runs were scored at clears the root run and every item run | Node lane |
+| Daemon default | Host | `-snowstormsamplesize` defaults to the network's `CChainParams::SnowstormSampleSize`: 15 on the testnet, 37 on mainnet and regtest | Daemon |
+
+**Tests:** `a_round_polls_every_peer_below_the_sample_size`, `the_evidence_of_a_round_follows_the_number_polled` and `sample_size_is_the_networks_unless_set` in the daemon's `snowstorm_host_tests.cpp`; the T30 cases of `acceptance/onoff_tests.cpp` and the small-network cases of `test/v2_impl_node_tests.cpp`; the daemon's `p2p_snowstorm_small_networks.py`, `p2p_snowstorm_few_peers.py` and `p2p_snowstorm_sample_size.py`.
+
 ## What contract v5.42 changes for the node and tests
 
 The owner's decision of 2026-12-12: the sample size is each node's own. **Where this section differs from the sections below, this section wins:** every statement below that K is 37, that `D>=37` turns a tip on, or that a network needs 38 nodes reads as K, `D>=K` and `K+1`, with K the node's `Config::sample_size`, 37 unless set. §8.1 of the v5.42 specification says the same, and its marker-inclusive span has SHA256 `19c3db1188c714e667703143f86548a611f613527d09ad74637a9e126d0e9a7f`. The number 5.41 is skipped: the node's code cites §8.5 rules as v5.41, and no v5.41 text was found. [DECISIONS.md](docs/DECISIONS.md) records the decision.
