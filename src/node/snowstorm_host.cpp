@@ -40,6 +40,7 @@
 #include <deque>
 #include <future>
 #include <map>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <thread>
@@ -548,6 +549,8 @@ private:
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     //! Follow the peer count, and announce what reconciliation can no longer spread.
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! The network-size estimate now, rounded up; 0 with none
+    uint32_t NetworkSizeNow() const;
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
@@ -721,6 +724,8 @@ private:
     CTxMemPool &m_mempool;
     ChainstateManager &m_chainman;
     SnowstormPolicy &m_policy;
+    //! The estimate's source, or unset (SnowstormDependencies::network_size)
+    std::function<std::optional<double>()> m_network_size;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
     //! -snowstormsilentpolllimit
@@ -1189,6 +1194,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
                              SnowstormHoldHook hold_hook)
     : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
       m_chainman(deps.chainman), m_policy(deps.policy),
+      m_network_size(std::move(deps.network_size)),
       m_hold_hook(std::move(hold_hook)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
       m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
@@ -1750,6 +1756,15 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     connected.caps.rtt = ev.rtt_us;
     connected.caps.pollable = peer->second.pollable;
     if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) ++m_pollable;
+}
+
+uint32_t SnowstormHost::NetworkSizeNow() const {
+    if (!m_network_size) return 0;
+    const auto size{m_network_size()};
+    if (!size || !(*size > 0)) return 0;
+    constexpr uint32_t most{std::numeric_limits<uint32_t>::max()};
+    if (*size >= double(most)) return most;
+    return uint32_t(std::ceil(*size));
 }
 
 void SnowstormHost::UpdateRelayGate() {
@@ -2663,6 +2678,8 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_absent.clear();
     m_absent_by_fetch.clear();
     m_absent_waiting.clear();
+    // Sample the estimate once per tip for RPC reporting.
+    m_tip_network_size = NetworkSizeNow();
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {

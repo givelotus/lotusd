@@ -3793,7 +3793,15 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             node.snowstorm = node::MakeSnowstormHost(
                 args, node::SnowstormDependencies{*node.connman, *node.peerman,
                                                   *node.mempool, chainman,
-                                                  *snowstorm_policy});
+                                                  *snowstorm_policy,
+                                                  [&node]() -> std::optional<double> {
+                                                      // An estimate of this node
+                                                      // alone is none: no peer's
+                                                      // claim has reached it.
+                                                      if (!node.netsize) return std::nullopt;
+                                                      const auto est{node.netsize->GetEstimate()};
+                                                      return est.others ? est.size : std::nullopt;
+                                                  }});
         } catch (const std::invalid_argument &e) {
             return InitError(
                 Untranslated(strprintf("Invalid Snowstorm option: %s", e.what())));

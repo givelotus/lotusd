@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -312,6 +313,9 @@ struct SnowstormDependencies {
     ChainstateManager &chainman;
     //! The policy `mempool` was built with
     SnowstormPolicy &policy;
+    //! The network-size estimate (net/netsize_gossip.h), read as each tip
+    //! arrives; unset, or no estimate yet, closes rounds below the sample size
+    std::function<std::optional<double>()> network_size;
 };
 
 /** Whether this binary contains the Snowstorm host. */
