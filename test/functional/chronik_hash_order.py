@@ -132,8 +132,13 @@ class ChronikHashOrderTest(BitcoinTestFramework):
             f"404: Token {txid.hex()} not found in the index",
         )
 
-        # Nothing was sent for the reversed id.
-        other_ws.sub_txid(tip.hex())
+        # Nothing was sent for the reversed id: the first message the other
+        # connection gets is the next block, subscribed to only now.
+        other_ws.sub_to_blocks()
+        [after] = self.generate(node, 1)
+        message = other_ws.recv()
+        assert message.HasField("block"), message
+        assert_equal(message.block.block_hash, bytes.fromhex(after))
         ws.close()
         other_ws.close()
 
