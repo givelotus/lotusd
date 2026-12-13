@@ -10,6 +10,7 @@ import decimal
 import random
 import time
 
+from test_framework.messages import id_order
 from test_framework.test_framework import BitcoinTestFramework
 
 
@@ -103,7 +104,7 @@ class CTORMiningTest(BitcoinTestFramework):
             expectedFeeSats = int(txnMetadata["fee"] * 10**2)
             expectedSigChecks = txnMetadata["sigchecks"]
 
-            txid_decoded = int(txid, 16)
+            txid_decoded = id_order(txid)
 
             # Assert we got the expected metadata
             assert expectedFeeSats == txn["fee"]
