@@ -15,7 +15,11 @@
 #include <node/snowstorm_core.h>
 #include <node/snowstorm_holding.h>
 #include <consensus/merkle.h>
+#include <core_io.h>
 #include <core_memusage.h>
+#include <pow/pow.h>
+#include <rpc/request.h>
+#include <rpc/server.h>
 #include <sync.h>
 #include <txmempool.h>
 #include <univalue.h>
@@ -4472,6 +4476,145 @@ BOOST_AUTO_TEST_CASE(a_template_is_checked_in_full_once_per_tip_and_overlay) {
     BOOST_CHECK_EQUAL(remembered.Take(), 0);
     BOOST_CHECK(build(other)->block.vtx.size() == ordinary->block.vtx.size());
     BOOST_CHECK_EQUAL(remembered.Take(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(template_requests_are_served_from_one_cached_template) {
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+    m_node.args->ForceSetArg("-gbtwithoutpeers", "1");
+    struct Unpeer {
+        ArgsManager &args;
+        ~Unpeer() { args.ForceSetArg("-gbtwithoutpeers", "0"); }
+    } unpeer{*m_node.args};
+    SetMockTime(GetTime());
+    const auto a{NewTx(1000)}, b{NewTx(1000)}, c{NewTx(1000)};
+    for (const auto &tx : {a, b, c}) AdmitDirectly(tx);
+    FreezeOn(0, 1, {a});
+    BOOST_REQUIRE(Overlay());
+    const auto pubkey{coinbaseKey.GetPubKey()};
+    const std::string address{lotus::v2::EncodeKeyHashAddress(
+        lotus::v2::AddressNetwork::REGTEST,
+        lotus::v2::NativeKeyHash(
+            std::span<const uint8_t, 32>(pubkey.data() + 1, 32)))};
+    const auto call{[&](const std::string &method, UniValue params) {
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = method;
+        request.params = std::move(params);
+        return tableRPC.execute(GetConfig(), request);
+    }};
+    const auto gbt{[&](std::optional<std::string> miner) {
+        UniValue options(UniValue::VOBJ);
+        if (miner) options.pushKV("mineraddress", *miner);
+        UniValue params(UniValue::VARR);
+        params.push_back(std::move(options));
+        return call("getblocktemplate", std::move(params));
+    }};
+    // The block a reply describes.
+    const auto block_of{[](const UniValue &reply) {
+        CBlock block;
+        BOOST_REQUIRE(DecodeHexBlockHeader(block,
+                                           reply["headerhex"].get_str()));
+        CMutableTransaction coinbase;
+        BOOST_REQUIRE(
+            DecodeHexTx(coinbase, reply["coinbasetxhex"].get_str()));
+        block.vtx.push_back(MakeTransactionRef(std::move(coinbase)));
+        for (const UniValue &entry : reply["transactions"].getValues()) {
+            CMutableTransaction tx;
+            BOOST_REQUIRE(DecodeHexTx(tx, entry["data"].get_str()));
+            block.vtx.push_back(MakeTransactionRef(std::move(tx)));
+        }
+        return block;
+    }};
+    LogLinesWith assembling{"CreateNewBlock(): total size"};
+    LogLinesWith remembered{"already checked on"};
+    // What the block assembler builds now for the same payee and time. It
+    // is not counted.
+    const auto assembled{[&](const CBlock &served) {
+        CTxOut payout{served.vtx[0]->vout[0]};
+        payout.nValue = Amount::zero();
+        CBlock fresh{node::BlockAssembler{node::BlockFitter(GetConfig()),
+                                          m_node.chainman->ActiveChainstate(),
+                                          m_node.mempool.get(),
+                                          node::BlockAssembler::Options{},
+                                          nullptr}
+                         .CreateNewBlock(payout)
+                         ->block};
+        fresh.SetBlockTime(served.GetBlockTime());
+        assembling.Take();
+        remembered.Take();
+        return fresh;
+    }};
+    const auto same_bytes{[](const CBlock &x, const CBlock &y) {
+        DataStream a{}, b{};
+        a << x;
+        b << y;
+        return a.str() == b.str();
+    }};
+    const UniValue first{gbt(std::nullopt)};
+    BOOST_CHECK_EQUAL(assembling.Take(), 1);
+    BOOST_CHECK_EQUAL(remembered.Take(), 0);
+    const CBlock first_block{block_of(first)};
+    BOOST_REQUIRE_EQUAL(first_block.vtx.size(), 2U);
+    BOOST_CHECK(first_block.vtx[1]->GetId() == a->GetId());
+    BOOST_CHECK(same_bytes(first_block, assembled(first_block)));
+
+    // Again: nothing is assembled, checked or worked out again.
+    SetMockTime(GetTime() + 1);
+    const UniValue repeat{gbt(std::nullopt)};
+    BOOST_CHECK_EQUAL(assembling.Take(), 0);
+    BOOST_CHECK_EQUAL(remembered.Take(), 0);
+    BOOST_CHECK_EQUAL(repeat["templateid"].getInt<int64_t>(),
+                      first["templateid"].getInt<int64_t>());
+    const CBlock repeat_block{block_of(repeat)};
+    // Only the time moved.
+    BOOST_CHECK_EQUAL(repeat_block.GetBlockTime(),
+                      first_block.GetBlockTime() + 1);
+    BOOST_CHECK(same_bytes(repeat_block, assembled(repeat_block)));
+
+    // Another payee: the coinbase is built for it and checked with the
+    // header, and the transactions are not checked again.
+    const UniValue paid{gbt(address)};
+    BOOST_CHECK_EQUAL(assembling.Take(), 0);
+    BOOST_CHECK_EQUAL(remembered.Take(), 1);
+    const CBlock paid_block{block_of(paid)};
+    BOOST_CHECK(paid_block.vtx[0]->GetHash() != first_block.vtx[0]->GetHash());
+    BOOST_CHECK(same_bytes(paid_block, assembled(paid_block)));
+
+    // A new freeze makes a new template, checked in full once.
+    FreezeOn(1, 2, {b});
+    FreezeOn(2, 3, {c});
+    const UniValue frozen{gbt(std::nullopt)};
+    BOOST_CHECK_EQUAL(assembling.Take(), 1);
+    BOOST_CHECK_EQUAL(remembered.Take(), 0);
+    const CBlock frozen_block{block_of(frozen)};
+    BOOST_CHECK_EQUAL(frozen_block.vtx.size(), 3U);
+    BOOST_CHECK(same_bytes(frozen_block, assembled(frozen_block)));
+
+    // A block from the cached template is accepted.
+    CBlock block{block_of(gbt(address))};
+    while (!CheckProofOfWork(block.GetHash(), block.nBits,
+                             Params().GetConsensus())) {
+        ++block.nNonce;
+    }
+    DataStream mined{};
+    mined << block;
+    UniValue submit(UniValue::VARR);
+    submit.push_back(HexStr(mined));
+    BOOST_CHECK(call("submitblock", submit).isNull());
+    BOOST_CHECK(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()
+                                       ->GetBlockHash()) == block.GetHash());
+
+    // A new tip makes a new template.
+    Settle();
+    const UniValue next{gbt(std::nullopt)};
+    BOOST_CHECK_EQUAL(assembling.Take(), 1);
+    const CBlock next_block{block_of(next)};
+    BOOST_CHECK(next_block.hashPrevBlock == block.GetHash());
+    BOOST_CHECK(same_bytes(next_block, assembled(next_block)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
