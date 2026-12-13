@@ -114,6 +114,8 @@ namespace metric_labels {
     //! Snowstorm's number polled, bucketed: 1 to 6, 7-14, 15-36, 37+
     //! (index = SnowstormPolledSeries)
     const std::vector<std::string> &SnowstormPolled();
+    //! Index = BlockRebuildSource
+    const std::vector<std::string> &BlockRebuildSources();
     //! Chronik HTTP endpoints, index = ChronikEndpointIndex()
     const std::vector<std::string> &ChronikEndpoints();
     //! 0 = 2xx, 1 = 4xx, 2 = 5xx, 3 = other
@@ -345,6 +347,24 @@ struct NodeMetrics {
     //! By direction (0 = sent, 1 = received) x wire kind
     metrics::CollectedCounter &snowstorm_frames;
     metrics::CollectedCounter &snowstorm_bytes;
+
+    // Block rebuilds from sealed headers (net/v2_protocol_handler.h)
+    //! By BlockRebuildSource x parent_frozen (0 = false, 1 = true)
+    metrics::Counter &block_rebuilds;
+    //! Frozen layers below the newest complete one, per frozen rebuild
+    metrics::EventHistogram &block_rebuild_layers_back;
+    //! By BlockRebuildSource: sealed header to the block's connection
+    metrics::EventHistogram &block_relay_seconds;
+    //! By BlockRebuildSource: payload bytes received for the block's relay
+    metrics::EventHistogram &block_relay_received_bytes;
+    //! By BlockRebuildSource: the blocks' declared sizes
+    metrics::Counter &block_relay_block_bytes;
+    //! Fallbacks by what was fetched: compact_block, missing_transactions,
+    //! full_block, none
+    metrics::Counter &block_rebuild_fallback_fetches;
+    //! Per fallback block: transactions asked for by getblocktxn
+    metrics::EventHistogram &block_rebuild_missing_transactions;
+
     //! By DiscourageOutcome
     metrics::Counter &p2p_discouragements;
     //! By MisbehaviorReason
@@ -559,6 +579,26 @@ inline size_t SnowstormPolledSeries(uint64_t polled) noexcept {
     if (polled <= 36) return 7;
     return 8;
 }
+
+/**
+ * How a block announced by a sealed header was rebuilt: from this node's
+ * newest complete frozen Snowstorm overlay on its parent, an older one, a
+ * frozen Avalanche pre-consensus epoch layer, a set a peer announced, the
+ * whole mempool (its speculative overlay or a scan), as the empty set; or
+ * not rebuilt: the compact block was requested (fallback), or the block was
+ * left to the block downloader (not_requested).
+ */
+enum class BlockRebuildSource : size_t {
+    FROZEN_NEWEST,
+    FROZEN_OLDER,
+    AVALANCHE_EPOCH,
+    ANNOUNCED,
+    MEMPOOL,
+    EMPTY,
+    FALLBACK,
+    NOT_REQUESTED,
+};
+
 inline void CountSealedHeader(SealedHeaderOutcome outcome) noexcept {
     if (auto *m{GetNodeMetrics()}) {
         m->sealed_headers.Add(size_t(outcome));
