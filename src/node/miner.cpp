@@ -7,6 +7,8 @@
 #include <node/miner.h>
 
 #include <node/metrics.h>
+#include <node/snapshot.h>
+#include <node/snowstorm.h>
 #include <primitives/v2_outputs.h>
 
 #include <avalanche/avalanche.h>
@@ -25,6 +27,7 @@
 #include <feerate.h>
 #include <logging.h>
 #include <logging/values.h>
+#include <lotus_v2/commitment.h>
 #include <lotus_v2/node_profile.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
@@ -248,6 +251,57 @@ BlockAssembler::BlockAssembler(const Config &config, Chainstate &chainstate,
         nHeight = pindexPrev->nHeight + 1;
         m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
     }
+}
+
+bool AssemblerBuildsTemplates() {
+    return GetSnowstorm() != nullptr;
+}
+
+TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
+                                          const BlockHash &tip) {
+    const MempoolPolicy &policy{mempool.Policy()};
+    return {policy.TemplateOverlay(tip), policy.LatestFrozenOverlay(tip),
+            policy.RestrictsOrdinarySelection(tip)};
+}
+
+MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
+                                        const CBlockIndex &prev,
+                                        uint64_t template_id) {
+    const CBlock &block{built.block};
+    MiningTemplateSnapshot tmpl{};
+    tmpl.template_id = template_id;
+    tmpl.prev_block_hash = block.hashPrevBlock;
+    tmpl.next_height = int(block.nHeight);
+    tmpl.nHeaderVersion = block.nHeaderVersion;
+    tmpl.nBits = block.nBits;
+    tmpl.parent_mtp = prev.GetMedianTimePast();
+    tmpl.min_time = tmpl.parent_mtp + 1;
+    // The coinbase claims what the block's rule entitles it to.
+    for (const CTxOut &out : block.vtx.at(0)->vout) {
+        tmpl.block_reward += out.nValue;
+    }
+    std::vector<lotus::v2::TxIdentityPair> id_pairs;
+    const size_t count{block.vtx.size() - 1};
+    id_pairs.reserve(count);
+    tmpl.non_coinbase_txs.reserve(count);
+    tmpl.tx_fees.reserve(count);
+    tmpl.tx_sigchecks.reserve(count);
+    for (size_t i = 1; i < block.vtx.size(); ++i) {
+        const CTransactionRef &tx{block.vtx[i]};
+        tmpl.non_coinbase_txs.push_back(tx);
+        tmpl.tx_fees.push_back(built.entries.at(i).fees);
+        tmpl.tx_sigchecks.push_back(built.entries.at(i).sigChecks);
+        tmpl.total_fees += built.entries.at(i).fees;
+        tmpl.total_sigchecks += built.entries.at(i).sigChecks;
+        tmpl.non_cb_serialized_size += BlockFramedTxSize(tx->GetTotalSize());
+        lotus::v2::TxIdentityPair pair{};
+        std::memcpy(pair.tx_hash.data(), tx->GetHash().begin(), 32);
+        std::memcpy(pair.tx_id.data(), tx->GetId().begin(), 32);
+        id_pairs.push_back(pair);
+    }
+    tmpl.subtree_a_root = lotus::v2::TransactionSubtreeARoot(id_pairs);
+    tmpl.template_valid = true;
+    return tmpl;
 }
 
 std::optional<int64_t> BlockAssembler::m_last_block_num_txs{std::nullopt};
