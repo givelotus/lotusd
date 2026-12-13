@@ -91,12 +91,16 @@ void SpentByWriter::Insert(WriteTxn &txn, std::span<const IndexTx> txs,
         }
         const size_t n = std::min(tx.tx->inputs.size(), tx.input_nums.size());
         for (size_t input_idx = 0; input_idx < n; ++input_idx) {
+            if (!tx.input_nums[input_idx]) {
+                // A mint input spends nothing.
+                continue;
+            }
             const SpentByEntry spent_by{
                 tx.tx->inputs[input_idx].prev_out.out_idx,
                 tx.tx_num,
                 uint32_t(input_idx),
             };
-            spent_by_map[tx.input_nums[input_idx]].push_back(spent_by);
+            spent_by_map[*tx.input_nums[input_idx]].push_back(spent_by);
         }
     }
     for (const auto &[tx_num, entries] : spent_by_map) {
@@ -153,7 +157,11 @@ void SpentByWriter::Delete(WriteTxn &txn, std::span<const IndexTx> txs,
         }
         const size_t n = std::min(tx.tx->inputs.size(), tx.input_nums.size());
         for (size_t input_idx = 0; input_idx < n; ++input_idx) {
-            const TxNum input_tx_num = tx.input_nums[input_idx];
+            if (!tx.input_nums[input_idx]) {
+                // A mint input spends nothing.
+                continue;
+            }
+            const TxNum input_tx_num = *tx.input_nums[input_idx];
             const SpentByEntry spent_by{
                 tx.tx->inputs[input_idx].prev_out.out_idx,
                 tx.tx_num,
