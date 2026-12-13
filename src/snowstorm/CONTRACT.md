@@ -30,7 +30,7 @@ The owner's decision of 2026-12-13: a node below its sample size polls every pee
 | Item | Class | Change | Owner |
 |---|---|---|---|
 | Peers polled (§8.1) | Agreement semantics, local | `polled_peers` (`evidence.h`) is the one rule; the core and the host read it. K is still odd, 7 to 63, and the node's own | Node lane, daemon |
-| Thresholds (§§8.2, 8.3) | Agreement semantics, local | Those of the number polled, `n`: from 7 up the existing derivation at `n`, even `n` included; at `n=K` nothing changes. Below 7, `a=n` and `t_in=n`, so a freeze, a FINAL and staying IN take every polled peer, and a run qualifies at `unanimous_run_length` (`evidence.h`); `round_threshold`, `round_score`, `round_max_run_length` and `round_run_qualifies` are the lookups | Node lane |
+| Thresholds (§§8.2, 8.3) | Agreement semantics, local | Those of the number polled, `n`: from 7 up the existing derivation at `n`, even `n` included; at `n=K` nothing changes. Below 7, `a=n` and `t_in=n`, so a freeze, a FINAL and staying IN take every polled peer, and the root run and an item run alike qualify after `UNANIMOUS_RUN_LENGTH` = 3 unanimous rounds in a row (`evidence.h`; the owner's decision of 2026-12-13, superseding a length formula); `round_threshold`, `round_score`, `round_max_run_length` and `round_run_qualifies` are the lookups | Node lane |
 | Runs (§8.6) | Agreement semantics, local | A round that polls another `n` than the runs were scored at clears the root run and every item run | Node lane |
 | Daemon default | Host | `-snowstormsamplesize` defaults to the network's `CChainParams::SnowstormSampleSize`: 15 on the testnet, 37 on mainnet and regtest | Daemon |
 
