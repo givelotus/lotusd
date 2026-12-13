@@ -4063,10 +4063,9 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
     if (node.snowstorm) {
-        // Each poll samples -snowstormsamplesize outbound peers, the
-        // network's sample size unless set, and Snowstorm is off below that,
-        // so outbound peers are what it needs. Inbound ones are bounded by
-        // them.
+        // Each poll samples -snowstormsamplesize outbound peers (the
+        // network's sample size unless set), or every one with fewer, so
+        // outbound peers are what it needs. Inbound ones are bounded by them.
         connOptions.m_max_outbound_full_relay =
             node::SnowstormOutboundFullRelay(
                 connOptions.nMaxConnections,
