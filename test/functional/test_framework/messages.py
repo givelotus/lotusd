@@ -140,6 +140,17 @@ def hash_as_number(digest: bytes) -> int:
     return int.from_bytes(digest[:32], "little")
 
 
+def id_order(h) -> int:
+    """Sort key for the order the node keeps ids in: each id read as a
+    number, least significant byte first. Takes an id as hex, as bytes or
+    as the framework's integer."""
+    if isinstance(h, str):
+        h = bytes.fromhex(h)
+    elif isinstance(h, int):
+        h = h.to_bytes(32, "big")
+    return hash_as_number(h)
+
+
 def uint256_from_compact(c):
     nbytes = (c >> 24) & 0xFF
     v = (c & 0xFFFFFF) << (8 * (nbytes - 3))
