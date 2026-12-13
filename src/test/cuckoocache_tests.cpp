@@ -497,9 +497,9 @@ BOOST_FIXTURE_TEST_CASE(cuckoocache_generations, GenerationsTest) {
 BOOST_AUTO_TEST_CASE(cuckoocache_map_element) {
     // Check the hash is parsed properly.
     uint256 hash = uint256S(
-        "baadf00dcafebeef00000000bada550ff1ce00000000000000000000deadc0de");
+        "dec0adde00000000000000000000cef10f55daba00000000efbefeca0df0adba");
     uint256 key = uint256S(
-        "baadf00dcafebeef00000000bada550ff1ce00000000000000000000abadba5e");
+        "5ebaadab00000000000000000000cef10f55daba00000000efbefeca0df0adba");
     const TestMapElement e(hash);
 
     BOOST_CHECK_EQUAL(e.getValue(), 0xdeadc0de);
