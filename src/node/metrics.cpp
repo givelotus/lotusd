@@ -152,6 +152,7 @@ namespace metric_labels {
                                                      "bloom_filter",
                                                      "avalanche",
                                                      "avalanche_proof",
+                                                     "netsize",
                                                      "other"};
         return labels;
     }
@@ -203,6 +204,7 @@ namespace metric_labels {
 } // namespace metric_labels
 
 namespace {
+    using metrics::CollectedCounter;
     using metrics::Counter;
     using metrics::EventHistogram;
     using metrics::Gauge;
@@ -950,6 +952,35 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           registry, MetricName("estimated_network_size_blocks"),
           "Settled blocks with a smallest id, behind "
           "the estimated network size.")},
+      netsize_claims_sent{Add<CollectedCounter>(
+          registry, MetricName("netsize_claims_sent_total"),
+          "netsize claims sent to peers, this node's own and those it relays "
+          "(one per message; getnetworksizeinfo sent).")},
+      netsize_claims_received{Add<CollectedCounter>(
+          registry, MetricName("netsize_claims_received_total"),
+          "netsize claims received, by check: unverified (dropped before "
+          "the proof check: it names a block outside the window, or "
+          "improves nothing and its sender has delivered a checked claim), "
+          "verified (proof good), bad_proof (the sender is punished). They "
+          "add up to getnetworksizeinfo received.",
+          std::vector<LabelDim>{
+              {"check", {"unverified", "verified", "bad_proof"}}})},
+      netsize_minimum_changes{Add<CollectedCounter>(
+          registry, MetricName("netsize_minimum_changes_total"),
+          "Times a block's smallest id changed on this node (its own "
+          "claims and improvements received).")},
+      netsize_verify_seconds{Add<CollectedCounter>(
+          registry, MetricName("netsize_verify_seconds_total"),
+          "Wall time spent checking received netsize claims' proofs.",
+          std::vector<LabelDim>{}, /*divisor=*/1e9)},
+      netsize_peers{Add<Gauge>(
+          registry, MetricName("netsize_peers"),
+          "Connected peers that speak the netsize message, by direction.",
+          std::vector<LabelDim>{{"direction", L::Directions()}})},
+      netsize_sources{Add<Gauge>(
+          registry, MetricName("netsize_sources"),
+          "Connected peers that have delivered a netsize claim whose proof "
+          "checked (getnetworksizeinfo sources).")},
       p2p_discouragements{Add<Counter>(
           registry, MetricName("p2p_discouragements_total"),
           "Peers punished for misbehaving: discouraged (disconnected, and "
@@ -1187,6 +1218,9 @@ MisbehaviorReason ClassifyMisbehavior(std::string_view message) noexcept {
     }
     if (has("bloom filter") || has("filteradd")) {
         return R::BLOOM_FILTER;
+    }
+    if (has("netsize")) {
+        return R::NETSIZE;
     }
     if (has("avaproof")) {
         return R::AVALANCHE_PROOF;

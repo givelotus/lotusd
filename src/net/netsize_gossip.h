@@ -99,8 +99,12 @@ public:
      * could poll it). */
     Gossip(CKey key, SendFn send, bool claims = true);
 
-    /** A peer that understands the message: it is sent the current minima */
-    void AddPeer(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /**
+     * A peer that understands the message: it is sent the current minima.
+     * inbound: the connection's direction, for the peer counts.
+     */
+    void AddPeer(NodeId peer, bool inbound = false)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void RemovePeer(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -144,14 +148,36 @@ public:
     /** The window, newest first */
     std::vector<BlockMinimum> GetMinima() const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Connected peers that have delivered a claim whose proof checked */
+    size_t Sources() const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     const Point &PubKey() const { return m_pubkey; }
 
-    //! Claims sent, received from known peers, and checked (a proof
-    //! verified), for tests and benchmarks
+    //! Claims sent, and received from known peers (getnetworksizeinfo,
+    //! /metrics); from any other peer a claim is ignored, not counted
     std::atomic<uint64_t> m_sent{0};
     std::atomic<uint64_t> m_received{0};
+    //! Received claims whose proof was checked: m_verified + m_bad_proof
     std::atomic<uint64_t> m_checked{0};
+    //! Received claims by what checking them took; they add up to m_received.
+    //! Dropped before the proof check: they name a block outside the window,
+    //! or improve nothing and come from a peer that has delivered a checked
+    //! claim (m_sources).
+    std::atomic<uint64_t> m_unverified{0};
+    //! Proof checked and good: an improvement (unless a better claim or a
+    //! window move came meanwhile), or a claim from a peer not yet a source,
+    //! which is checked whether or not it improves.
+    std::atomic<uint64_t> m_verified{0};
+    //! Proof checked and bad: the sender is punished
+    std::atomic<uint64_t> m_bad_proof{0};
+    //! Times a block's minimum changed: own claims and received ones
+    std::atomic<uint64_t> m_minimum_changes{0};
+    //! Wall time spent checking received claims' proofs, in nanoseconds
+    std::atomic<uint64_t> m_verify_ns{0};
+    //! Peers that understand the message, by direction
+    std::atomic<uint64_t> m_peers_inbound{0};
+    std::atomic<uint64_t> m_peers_outbound{0};
 
 private:
     struct Slot {
@@ -191,6 +217,8 @@ private:
         m_peer_known GUARDED_BY(m_mutex);
     //! Connected peers that have delivered a claim whose proof checked
     std::set<NodeId> m_sources GUARDED_BY(m_mutex);
+    //! The peers of m_peer_known that connected to us
+    std::set<NodeId> m_peer_inbound GUARDED_BY(m_mutex);
 };
 
 namespace detail {
