@@ -7208,6 +7208,49 @@ BOOST_AUTO_TEST_CASE(a_final_in_spend_yields_to_a_batch_with_its_rival) {
     BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
     BOOST_CHECK_EQUAL(stats.counters.final_in_yields, 1U);
 }
+/** Review of the yield, trap 1: both spends of a coin tracked from the start, so the rival went
+ * FINAL-out on the rounds that took the node's spend FINAL-in. Every peer then answers from the batch
+ * holding the rival: the node must take that batch, not end with neither spend. */
+BOOST_AUTO_TEST_CASE(a_node_takes_the_batch_with_its_rival_after_the_rival_went_final_out) {
+    const auto a = tx(1);
+    const TxHandle mine = std::make_shared<Body>(10, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(11, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const auto batch_root = root_of({a, theirs});
+    const auto batch = sorted_ids({a, theirs}), mine_set = sorted_ids({a, mine});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {mine, 2}, {theirs, 3}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, mine, mine_set);
+    BOOST_REQUIRE(item_of(node.stats(), id_of(theirs)).finality == Finality::final_out);
+    bool frozen = false;
+    for (int round = 0; round < 120 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK(stats.batches.at(0).overlay_root == batch_root);
+}
+/** Review of the yield, trap 2: at testnet's K=15 a quorum of 12 (a=10 <= 12 < g=13) answers from
+ * the batch holding the rival, for longer than the contested bound. The node must take the batch, not
+ * have the bound eject both spends. */
+BOOST_AUTO_TEST_CASE(a_node_takes_a_quorums_batch_with_its_rival_past_the_contested_bound) {
+    const auto a = tx(1);
+    const TxHandle mine = std::make_shared<Body>(10, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(11, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const auto batch_root = root_of({a, theirs});
+    const auto batch = sorted_ids({a, theirs}), mine_set = sorted_ids({a, mine});
+    auto config = base_config(5);
+    config.sample_size = 15;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 15; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{a, 1}, {mine, 2}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, mine, mine_set);
+    node.apply(TxAdmitted{{theirs, 3}, 2}, now);
+    bool frozen = false;
+    for (int round = 0; round < 200 && !frozen; ++round) frozen = froze_in(yield_round(node, now, 12, batch, batch_root, mine_set));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK(stats.batches.at(0).overlay_root == batch_root);
+}
 /** §8.4 [v5.44]: a model study of the FINAL-in yield on clustered meshes at or above K. Two
  * communities of N/2, each node linked to every node of its own and to `inter` of the other's; one
  * community starts with each spend of a coin. Counts the runs where both spends froze somewhere (a
