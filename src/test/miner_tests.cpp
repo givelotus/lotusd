@@ -1401,4 +1401,17 @@ BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_miner_and_default_treasury,
                 GetTreasuryRewardsAmount(coinbase.GetValueOut()));
 }
 
+// One rule says whether a template is handed out during initial sync, for
+// getblocktemplate, getrawunsolvedblock and the pool alike: on a test chain
+// it is, elsewhere only once initial sync is over.
+BOOST_AUTO_TEST_CASE(template_during_initial_sync) {
+    for (const auto &chain : {ChainType::MAIN, ChainType::TESTNET,
+                              ChainType::REGTEST}) {
+        const auto params{CreateChainParams(*m_node.args, chain)};
+        BOOST_CHECK(node::MayHandOutBlockTemplate(*params, false));
+        BOOST_CHECK_EQUAL(node::MayHandOutBlockTemplate(*params, true),
+                          chain != ChainType::MAIN);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
