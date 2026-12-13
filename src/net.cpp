@@ -3364,7 +3364,12 @@ void CConnman::ThreadDNSAddressSeed() {
         LogInfoEvent(BCLog::ALL, "dns_seed_loading",
                      "Loading addresses from DNS seed {name}")
             .Field(BCLog::LogField::Name, seed);
-        if (HaveNameProxy()) {
+        if (HaveNameProxy() ||
+            Lookup(seed, config->GetChainParams().GetDefaultPort(),
+                   /*fAllowLookup=*/false)
+                .has_value()) {
+            // Through a name proxy, or a seed given as an address: no seeder
+            // records to look up, so fetch addresses from the seed itself.
             AddAddrFetch(seed);
         } else {
             std::vector<CAddress> vAdd;
