@@ -216,7 +216,7 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
     def state_of_block(self, height):
         """Every copy, in the file, of where the stored state of the block at
         `height` begins: after its key (the block's hash) and its height."""
-        block = bytes.fromhex(self.peer.getblockhash(height))[::-1]
+        block = bytes.fromhex(self.peer.getblockhash(height))
         with open(self.store_file(), "rb") as store:
             data = store.read()
         places = [
