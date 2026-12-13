@@ -19,6 +19,7 @@
 #include <key_io.h>
 #include <net_processing.h>
 #include <node/context.h>
+#include <node/snowstorm.h>
 #include <policy/block/stakingrewards.h>
 #include <rpc/blockchain.h>
 #include <rpc/rawtransaction_util.h>
@@ -1947,6 +1948,16 @@ static RPCHelpMan finalizetransaction() {
             const NodeContext &node = EnsureAnyNodeContext(request.context);
             CTxMemPool &mempool = EnsureAnyMemPool(request.context);
             const ChainstateManager &chainman = EnsureChainman(node);
+
+            // Avalanche could finalize one side of a double spend while
+            // Snowstorm freezes the other.
+            if (node::SnowstormDecidesTransactions(EnsureArgsman(node))) {
+                throw JSONRPCError(
+                    RPC_MISC_ERROR,
+                    "finalizetransaction can't be used while Snowstorm "
+                    "decides transactions on this node (pass -snowstorm=0 "
+                    "to use it)");
+            }
 
             const TxId txid(ParseHashV(request.params[0], "txid"));
 
