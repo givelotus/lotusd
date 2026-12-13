@@ -142,6 +142,7 @@ public:
      * Block reconstruction (SnapBlock / SEALEDHEADER). Returns the newest
      * complete frozen overlay on `tip` without template lag so a receiver can
      * search its frozen prefix history (walking `prev`) for a matching root.
+     * Chronik reads the same layers for a transaction's frozen status.
      */
     virtual std::shared_ptr<const TemplateLayer>
     LatestFrozenOverlay(const BlockHash &tip) const {

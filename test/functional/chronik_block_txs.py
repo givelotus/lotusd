@@ -151,6 +151,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             ],
             lock_time=0,
             block=block_metadata,
+            tx_status=pb.TX_STATUS_CONFIRMED,
             size=len(tx_coinbase.serialize()),
             is_coinbase=True,
         )
@@ -187,6 +188,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             lock_time=0,
             size=len(tx1.serialize()),
             block=block_metadata,
+            tx_status=pb.TX_STATUS_CONFIRMED,
         )
 
         proto_tx2 = pb.Tx(
@@ -219,6 +221,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             lock_time=0,
             size=len(tx2.serialize()),
             block=block_metadata,
+            tx_status=pb.TX_STATUS_CONFIRMED,
         )
 
         sorted_tx1, sorted_tx2 = sorted(

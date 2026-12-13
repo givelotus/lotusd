@@ -131,6 +131,7 @@ class ChronikTxTest(BitcoinTestFramework):
                 timestamp=1333333355,
             )
         )
+        proto_tx.tx_status = pb.TX_STATUS_CONFIRMED
         assert_equal(chronik.tx(txid).ok(), proto_tx)
 
         node.setmocktime(1333333338)
@@ -216,6 +217,7 @@ class ChronikTxTest(BitcoinTestFramework):
                 timestamp=1333333500,
             )
         )
+        proto_tx2.tx_status = pb.TX_STATUS_CONFIRMED
 
         assert_equal(chronik.tx(conflict_tx.txid_hex).ok(), proto_tx2)
 

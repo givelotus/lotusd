@@ -76,6 +76,7 @@ public:
     CoinExpiryHeights(std::span<const OutPoint> outpoints) const override;
     std::optional<Hash32> CoinTokenId(ByteView script) const override;
     std::optional<bool> IsFinalizedPreConsensus(const TxId &) const override;
+    std::vector<bool> AreFrozen(const std::vector<TxId> &txids) const override;
     void SyncWithIndexer() const override;
 
     bool ShutdownRequested() const override;

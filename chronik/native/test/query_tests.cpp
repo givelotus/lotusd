@@ -16,6 +16,7 @@
 #include <chronik/native/token_index.h>
 #include <chronik/native/token_io/token_index.h>
 #include <chronik/native/tx/legacy_tx.h>
+#include <core/query/query.h>
 
 #include <test/fake_host.h>
 #include <test/index_test_util.h>
@@ -153,6 +154,15 @@ public:
             return std::nullopt;
         }
         return it->second;
+    }
+    /** Txids this host holds frozen. */
+    std::set<TxId> frozen;
+    std::vector<bool> AreFrozen(const std::vector<TxId> &txids) const override {
+        std::vector<bool> out;
+        for (const TxId &txid : txids) {
+            out.push_back(frozen.count(txid) > 0);
+        }
+        return out;
     }
     std::optional<bool>
     IsFinalizedPreConsensus(const TxId &txid) const override {
@@ -848,6 +858,44 @@ BOOST_AUTO_TEST_CASE(token_coin_value) {
     check_token(utxos.utxos(0));
     tx = Decode<proto::Tx>(env.Get("/tx/" + Hex(d.txid)));
     check_token(tx.outputs(0));
+}
+
+BOOST_AUTO_TEST_CASE(tx_status) {
+    // One rule: a block wins; in the mempool the host's answer at query time.
+    using query::TxStatusOf;
+    BOOST_CHECK_EQUAL(TxStatusOf(true, false), proto::TX_STATUS_CONFIRMED);
+    BOOST_CHECK_EQUAL(TxStatusOf(true, true), proto::TX_STATUS_CONFIRMED);
+    BOOST_CHECK_EQUAL(TxStatusOf(false, true), proto::TX_STATUS_FROZEN);
+    BOOST_CHECK_EQUAL(TxStatusOf(false, false), proto::TX_STATUS_UNCONFIRMED);
+
+    Env env("query-tx-status");
+    Tx d = env.fake.MakeSpend(
+        {{OutPoint{env.c->txid, 0}, Coin{env.c->outputs[0], -1, false}}},
+        {TxOutput{2000, th::P2pkh(0x5d)}});
+    d.txid.b.fill(0xd5);
+    env.ix->OnTxAddedToMempool(std::make_shared<const Tx>(d), env.c_time + 1);
+    const std::string utxos_path =
+        "/script/p2pkh/" + P2pkhHex(0x5d) + "/utxos";
+    const auto statuses = [&] {
+        const auto tx = Decode<proto::Tx>(env.Get("/tx/" + Hex(d.txid)));
+        const auto utxos = Decode<proto::ScriptUtxos>(env.Get(utxos_path));
+        BOOST_REQUIRE_EQUAL(utxos.utxos_size(), 1);
+        return std::make_pair(tx.tx_status(), utxos.utxos(0).tx_status());
+    };
+    const auto both = [](proto::TxStatus status) {
+        return std::make_pair(status, status);
+    };
+    BOOST_CHECK(statuses() == both(proto::TX_STATUS_UNCONFIRMED));
+    // A freeze is no mempool event: only the host's answer changes.
+    env.host.frozen.insert(d.txid);
+    BOOST_CHECK(statuses() == both(proto::TX_STATUS_FROZEN));
+    env.host.frozen.clear();
+    BOOST_CHECK(statuses() == both(proto::TX_STATUS_UNCONFIRMED));
+    env.host.frozen.insert(d.txid);
+    const Block block3 = env.fake.MakeBlock(2, {*env.c, d});
+    env.fake.Extend(block3);
+    env.ix->OnBlockConnected(block3);
+    BOOST_CHECK(statuses() == both(proto::TX_STATUS_CONFIRMED));
 }
 
 BOOST_AUTO_TEST_CASE(scripthash_routes) {

@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <set>
 #include <source_location>
 #include <stdexcept>
@@ -848,6 +849,46 @@ AbcHost::IsFinalizedPreConsensus(const TxId &txid) const {
     return WITH_LOCK(m_node.mempool->cs,
                      return m_node.mempool->isAvalancheFinalizedPreConsensus(
                          ::TxId{FromHash(txid)}));
+}
+
+std::vector<bool> AbcHost::AreFrozen(const std::vector<TxId> &txids) const {
+    std::vector<bool> frozen(txids.size(), false);
+    if (!m_node.mempool || txids.empty()) {
+        return frozen;
+    }
+    ::BlockHash tip;
+    {
+        LOCK(cs_main);
+        const CBlockIndex *index = m_node.chainman->ActiveTip();
+        if (!index) {
+            return frozen;
+        }
+        tip = index->GetBlockHash();
+    }
+    // The newest complete frozen layer on the tip, the one the block
+    // rebuilder reads: null without Snowstorm, while it is off for the tip,
+    // and before the first freeze on it. Layers are immutable once
+    // published, so the walk needs no lock.
+    std::shared_ptr<const TemplateLayer> layer =
+        WITH_LOCK(m_node.mempool->cs,
+                  return m_node.mempool->Policy().LatestFrozenOverlay(tip));
+    std::map<TxId, std::vector<size_t>> wanted;
+    for (size_t i = 0; i < txids.size(); ++i) {
+        wanted[txids[i]].push_back(i);
+    }
+    for (; layer && !wanted.empty(); layer = layer->prev) {
+        for (const CTransactionRef &tx : layer->batch) {
+            const auto it = wanted.find(ToHash(tx->GetId()));
+            if (it == wanted.end()) {
+                continue;
+            }
+            for (const size_t i : it->second) {
+                frozen[i] = true;
+            }
+            wanted.erase(it);
+        }
+    }
+    return frozen;
 }
 
 void AbcHost::SyncWithIndexer() const {

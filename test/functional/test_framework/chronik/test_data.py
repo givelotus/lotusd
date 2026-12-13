@@ -45,4 +45,5 @@ def genesis_cb_tx():
         # The size of the genesis coinbase's own bytes.
         size=115,
         is_coinbase=True,
+        tx_status=pb.TX_STATUS_CONFIRMED,
     )

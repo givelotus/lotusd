@@ -113,6 +113,9 @@ message Tx {
     TokenStatus token_status = 15;
     // Whether the transaction has been finalized by avalanche
     bool is_final = 16;
+    // Where the tx stands at this node when the response is built: in a
+    // block, frozen by Snowstorm, or only in the mempool. Read at query time.
+    TxStatus tx_status = 17;
 }
 
 // UTXO of a script.
@@ -139,6 +142,8 @@ message ScriptUtxo {
     // in the mempool, whose expiry is set by the block that confirms it, for
     // a coin the node no longer holds, and on nodes without coin expiry.
     optional uint64 expiry_height = 14;
+    // Status of the tx that created the UTXO (see TxStatus).
+    TxStatus tx_status = 15;
 }
 
 // UTXO, but with a script attached.
@@ -167,6 +172,8 @@ message Utxo {
     // in the mempool, whose expiry is set by the block that confirms it, for
     // a coin the node no longer holds, and on nodes without coin expiry.
     optional uint64 expiry_height = 10;
+    // Status of the tx that created the UTXO (see TxStatus).
+    TxStatus tx_status = 11;
 }
 
 // COutPoint, points to a coin being spent by an input.
@@ -258,6 +265,21 @@ enum TokenStatus {
     TOKEN_STATUS_NORMAL = 1;
     // Tx involves tokens but contains unintentional burns or failed parsings/colorings
     TOKEN_STATUS_NOT_NORMAL = 2;
+}
+
+// Where a transaction stands at the node answering, read when the response is
+// built. A freeze changes it without the tx entering or leaving the mempool,
+// so it is never stored. The Avalanche flag `is_final` is separate and keeps
+// its meaning.
+enum TxStatus {
+    // In the mempool, not frozen. Also what a reader sees from a server that
+    // does not report the status.
+    TX_STATUS_UNCONFIRMED = 0;
+    // In the mempool and a member of a complete frozen Snowstorm layer on this
+    // node's current tip. Never set while Snowstorm is off for the tip.
+    TX_STATUS_FROZEN = 1;
+    // In a block of the chain this node indexes.
+    TX_STATUS_CONFIRMED = 2;
 }
 
 // ALP token type

@@ -181,6 +181,15 @@ public:
     virtual std::optional<bool>
     IsFinalizedPreConsensus(const TxId &) const = 0;
     /**
+     * For each txid, in order, whether the node holds it frozen now: a member
+     * of a complete frozen Snowstorm layer on its current tip. Asked at query
+     * time and never stored, since a freeze changes nothing in the mempool.
+     * All false while Snowstorm is off for the tip, and on hosts without it.
+     */
+    virtual std::vector<bool> AreFrozen(const std::vector<TxId> &txids) const {
+        return std::vector<bool>(txids.size(), false);
+    }
+    /**
      * Waits until every event already published by the node has been applied
      * by Chronik.
      */

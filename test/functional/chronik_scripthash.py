@@ -141,6 +141,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                             out_idx=0,
                         ),
                         block_height=1,
+                        tx_status=pb.TX_STATUS_CONFIRMED,
                         is_coinbase=True,
                         sats=stand_in_tx.outputs[0].sats,
                         is_final=False,
@@ -493,6 +494,11 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                                 txid=bytes.fromhex(txid)[::-1], out_idx=out_idx
                             ),
                             block_height=block_height,
+                            tx_status=(
+                                pb.TX_STATUS_CONFIRMED
+                                if block_height >= 0
+                                else pb.TX_STATUS_UNCONFIRMED
+                            ),
                             sats=1000,
                             is_legacy=True,
                             # A confirmed coin carries the node's
