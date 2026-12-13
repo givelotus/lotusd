@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/common.h>
 #include <crypto/sha256.h>
 #include <lotus_v2/tx_merklix.h>
 #include <net.h>
@@ -10,6 +11,7 @@
 #include <net/snowstorm_net.h>
 #include <node/snowstorm_journal.h>
 #include <node/snowstorm_policy.h>
+#include <primitives/v2_outputs.h>
 #include <script/script.h>
 
 #include <test/util/random.h>
@@ -19,6 +21,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <thread>
 #include <vector>
 
@@ -168,6 +171,80 @@ BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     BOOST_CHECK(view->root() == TransactionSetRoot(second));
 }
 
+namespace {
+//! A version 7 transaction with these inputs and one output.
+CTransactionRef NativeTx(std::vector<CTxIn> inputs) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    mtx.vin = std::move(inputs);
+    lotus::v2::BranchWitness witness;
+    witness.script = {V2_OP_TRUE};
+    for (auto &in : mtx.vin) {
+        in.vWitnesses = {witness};
+    }
+    CTxOut out(1000 * SATOSHI, CScript());
+    out.vBranches = {lotus::v2::Hash32{}};
+    out.vPaths = {{0}};
+    mtx.vout = {std::move(out)};
+    return MakeTransactionRef(std::move(mtx));
+}
+
+//! An input with these flags: 1 spends an output, 3 mints under a token.
+CTxIn NativeInput(uint8_t flags, const uint256 &txid, uint32_t n) {
+    CTxIn in{COutPoint(TxId{txid}, n)};
+    in.nFlags = flags;
+    return in;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(mint_inputs_are_not_conflict_keys) {
+    // A mint spends nothing, so two transactions minting under one reference don't
+    // conflict for it. Only the ordinary spend beside it is a key.
+    const auto mixed{NativeTx({NativeInput(3, uint256S("02"), 0), NativeInput(1, uint256::ONE, 4)})};
+    const auto body{Handle(mixed)};
+    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
+    BOOST_CHECK(body->spent_inputs()[0].txid == Bytes32Of(uint256::ONE));
+    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 4U);
+
+    // The transaction identity refuses a body of mints alone, so none reaches this
+    // path. If that ever changes, this test should say so.
+    BOOST_CHECK_THROW(NativeTx({NativeInput(3, uint256S("02"), 0)}), std::ios_base::failure);
+}
+
+BOOST_AUTO_TEST_CASE(two_mints_of_one_token_share_no_conflict_key) {
+    // The core treats two bodies as conflicting when their keys intersect. Two
+    // transactions that mint the same token and spend different coins are both
+    // valid in one block, so they must have no key in common.
+    const uint256 token{uint256S("02")};
+    const auto first{Handle(NativeTx({NativeInput(1, uint256S("0a"), 0), NativeInput(3, token, 0)}))};
+    const auto second{Handle(NativeTx({NativeInput(1, uint256S("0b"), 0), NativeInput(3, token, 0)}))};
+    BOOST_REQUIRE(first->txid() != second->txid());
+    std::vector<snowstorm::v2::OutPointKey> shared;
+    std::set_intersection(first->spent_inputs().begin(), first->spent_inputs().end(),
+                          second->spent_inputs().begin(), second->spent_inputs().end(),
+                          std::back_inserter(shared));
+    BOOST_CHECK(shared.empty());
+}
+
+BOOST_AUTO_TEST_CASE(body_spending_nothing_gets_a_key_of_its_own) {
+    // The core requires every body to spend something. A transaction with no keys
+    // takes one derived from its TxId, which can't conflict with anything else.
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vout.emplace_back(Amount::zero(), CScript() << OP_TRUE);
+    const auto tx{MakeTransactionRef(mtx)};
+    const auto body{Handle(tx)};
+    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
+    std::array<uint8_t, 32> expected;
+    CSHA256().Write(tx->GetId().begin(), 32).Finalize(expected.data());
+    BOOST_CHECK(body->spent_inputs()[0].txid == expected);
+    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 0xFFFFFFFFu);
+
+    mtx.nLockTime = 1;
+    const auto other{Handle(MakeTransactionRef(mtx))};
+    BOOST_CHECK(!(other->spent_inputs()[0] == body->spent_inputs()[0]));
+}
+
 BOOST_AUTO_TEST_CASE(tx_handle_inputs_are_sorted) {
     FastRandomContext rng{/*fDeterministic=*/true};
     const auto handle{Handle(RandomTx(rng, 16))};
@@ -299,8 +376,9 @@ BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
     // A duplicate is an admission only of the very same body.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", true) == AdmissionVerdict::ADMITTED);
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", false) == AdmissionVerdict::REFUSED_CONTEXT);
+    // Another body of the same TxId conflicts with the one in the mempool.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "txn-already-in-mempool", false) ==
-                AdmissionVerdict::REFUSED_CONTEXT);
+                AdmissionVerdict::HOLD_CANDIDATE);
 }
 
 BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
@@ -316,6 +394,28 @@ BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
     uint64_t context_k0;
     std::memcpy(&context_k0, keys.context.data(), 8);
     BOOST_CHECK(context_k0 != keys.k0);
+}
+
+BOOST_AUTO_TEST_CASE(tip_keys_are_derived_under_the_lotus_domain_tags) {
+    // The context and the short-ID key are SHA-256 over a tag, the tip and the
+    // height as eight little-endian bytes. The tags name this network.
+    const BlockHash tip{uint256S("11")};
+    const int height{258};
+    const auto tagged{[&](const std::string &tag) {
+        uint8_t height_le[8] = {0x02, 0x01, 0, 0, 0, 0, 0, 0};
+        std::array<uint8_t, 32> digest;
+        CSHA256()
+            .Write(reinterpret_cast<const uint8_t *>(tag.data()), tag.size())
+            .Write(tip.begin(), 32)
+            .Write(height_le, sizeof(height_le))
+            .Finalize(digest.data());
+        return digest;
+    }};
+    const auto keys{node::snowstorm_policy::DeriveTipKeys(tip, height)};
+    BOOST_CHECK(keys.context == tagged("Lotus/snowstorm/context"));
+    const auto short_id_key{tagged("Lotus/snowstorm/short-id-key")};
+    BOOST_CHECK_EQUAL(keys.k0, ReadLE64(short_id_key.data()));
+    BOOST_CHECK_EQUAL(keys.k1, ReadLE64(short_id_key.data() + 8));
 }
 
 BOOST_AUTO_TEST_CASE(body_messages_round_trip_and_reject_bad_frames) {

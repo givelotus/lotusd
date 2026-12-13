@@ -151,10 +151,12 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
     bool has_mempool_parents,
     const std::vector<int32_t> *batch_parent_indices,
     const std::vector<txiter> *batch_iters,
-    std::span<const txiter> known_parent_iters) {
+    std::span<const txiter> known_parent_iters,
+    std::optional<uint64_t> reuse_entry_id) {
     AssertLockHeld(cs);
-    // get a guaranteed unique id (in case tests re-use the same object)
-    entry->SetEntryId(nextEntryId++);
+    // get a guaranteed unique id (in case tests re-use the same object), or
+    // the place of the entry this one replaces
+    entry->SetEntryId(reuse_entry_id ? *reuse_entry_id : nextEntryId++);
 
     // Update transaction for any feeDelta created by PrioritiseTransaction
     if (!mapDeltas.empty()) {
@@ -177,7 +179,7 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
     m_size.store(mapTx.size(), std::memory_order_release);
     // Sanity check: We should always end up inserting at the end of the
     // entry_id index
-    assert(&*mapTx.get<entry_id>().rbegin() == &*newit);
+    assert(reuse_entry_id || &*mapTx.get<entry_id>().rbegin() == &*newit);
     m_tx_tree.insert(entry);
 
     // Update cachedInnerUsage to include contained transaction's usage.
@@ -291,6 +293,8 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
         }
     }
     for (const CTxIn &txin : tx.vin) {
+        // A mint names its token, not a coin: the entry claimed nothing.
+        if (txin.nFlags == 3) continue;
         // A removed entry only ever gives up its own claims.
         const auto removed_claim{m_next_tx.extractEntry(txin.prevout)};
         Assume(removed_claim && removed_claim->value.get() == &tx);
@@ -393,6 +397,8 @@ void CTxMemPool::removeConflicts(const CTransaction &tx) {
     // Remove transactions which depend on inputs of tx, recursively
     AssertLockHeld(cs);
     for (const CTxIn &txin : tx.vin) {
+        // A mint names its token, not a coin: nothing conflicts with it.
+        if (txin.nFlags == 3) continue;
         if (auto txConflictRef = mapNextTx.get(txin.prevout).value_or(nullptr)) {
             const CTransaction &txConflict = *txConflictRef;
             if (txConflict != tx) {
@@ -1377,6 +1383,59 @@ void CTxMemPool::RemoveUnbroadcastTx(const TxId &txid, const bool unchecked) {
                    : BCLog::LogStatic(""));
 }
 
+std::optional<CTxMemPool::txiter>
+CTxMemPool::ReplaceVariant(const CTransactionRef &variant, int64_t sigchecks, unsigned int height,
+                           std::shared_ptr<const std::vector<Coin>> spent_coins) {
+    AssertLockHeld(cs);
+    const auto old{GetIter(variant->GetId())};
+    if (!old || (**old)->GetTx().GetHash() == variant->GetHash()) return std::nullopt;
+    // One snapshot for the whole replacement, never the pool without either.
+    ScopedSnapshotDefer snapshot_defer(*this);
+    // What the pool keeps about a TxId stays with it: whether it still awaits
+    // a first broadcast, and whether it was finalized.
+    const bool unbroadcast{(**old)->IsUnbroadcast()};
+    const bool finalized{finalizedTxs.get(variant->GetId()) != nullptr};
+    std::vector<TxId> children;
+    for (const auto &child : (**old)->GetMemPoolChildrenConst()) {
+        children.push_back(child.get()->GetTx().GetId());
+    }
+    const Amount fee{(**old)->GetFee()};
+    const LockPoints lock_points{(**old)->GetLockPoints()};
+    const uint64_t id{(**old)->GetEntryId()};
+    const int64_t time{(**old)->GetTime().count()};
+    const uint64_t sequence{(**old)->GetSequence()};
+    const TxHash replaced_hash{(**old)->GetTx().GetHash()};
+    // The children's links to it are severed here and made again below, under
+    // one hold of the lock.
+    RemoveStaged({*old}, MemPoolRemovalReason::CONFLICT);
+    CTxMemPoolEntry *made{
+        new CTxMemPoolEntry(variant, fee, time, height, sequence, sigchecks, lock_points)};
+    auto entry{CTxMemPoolEntryRef::acquire(made)};
+    const txiter it{addUnchecked(std::move(entry), /*has_mempool_parents=*/true, nullptr, nullptr,
+                                 {}, id)};
+    for (const TxId &txid : children) {
+        const auto child{mapTx.find(txid)};
+        if (child == mapTx.end()) continue;
+        UpdateParent(child, it, true);
+        UpdateChild(it, child, true);
+    }
+    // Held children spend its outputs as they spent the entry's, so their
+    // links follow it to the variant.
+    RelinkHeldChildren(PoolKey{variant->GetId(), replaced_hash}, PoolKey::Of(*variant));
+    if (finalized && finalizedTxs.insert(*it)) {
+        m_finalizedTxsFitter.addTx((*it)->GetTxSize(), (*it)->GetSigChecks(),
+                                   node::BlockFitter::ScriptCost((*it)->GetTx()),
+                                   (*it)->GetFee());
+    }
+    if (m_opts.signals) {
+        m_opts.signals->TransactionAddedToMempool(variant, std::move(spent_coins),
+                                                  GetAndIncrementSequence(), time);
+    }
+    if (unbroadcast) AddUnbroadcastTx(variant->GetId());
+    node::PublishMempoolSnapshot(*this);
+    return it;
+}
+
 void CTxMemPool::RemoveStaged(const setEntries &stage,
                               MemPoolRemovalReason reason) {
     AssertLockHeld(cs);
@@ -1674,6 +1733,8 @@ const HeldEntry *CTxMemPool::Hold(CTransactionRef tx, Amount fee,
     std::sort(parents.begin(), parents.end());
     parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
     for (const CTxIn &in : tx->vin) {
+        // A mint input spends no output.
+        if (in.nFlags == 3) continue;
         m_held_next[in.prevout].push_back(key);
     }
     for (const PoolKey &parent : parents) {
@@ -1695,6 +1756,8 @@ std::optional<HeldEntry> CTxMemPool::EvictHeld(const PoolKey &key) {
     HeldEntry entry{std::move(it->second)};
     m_held.erase(it);
     for (const CTxIn &in : entry.tx->vin) {
+        // A mint input spends no output.
+        if (in.nFlags == 3) continue;
         auto spenders{m_held_next.find(in.prevout)};
         if (spenders == m_held_next.end()) continue;
         auto &keys{spenders->second};
@@ -1741,6 +1804,22 @@ std::vector<PoolKey> CTxMemPool::HeldChildrenOf(const PoolKey &parent) const {
         children.push_back(it->second);
     }
     return children;
+}
+
+void CTxMemPool::RelinkHeldChildren(const PoolKey &from, const PoolKey &to) {
+    AssertLockHeld(cs);
+    for (const PoolKey &child : HeldChildrenOf(from)) {
+        HeldEntry &entry{m_held.at(child)};
+        m_held_usage -= HeldUsageOf(*entry.tx, entry.parents.size());
+        m_held_links.erase({from, child});
+        std::replace(entry.parents.begin(), entry.parents.end(), from, to);
+        // It may have linked to both.
+        std::sort(entry.parents.begin(), entry.parents.end());
+        entry.parents.erase(std::unique(entry.parents.begin(), entry.parents.end()),
+                            entry.parents.end());
+        m_held_links.emplace(to, child);
+        m_held_usage += HeldUsageOf(*entry.tx, entry.parents.size());
+    }
 }
 
 std::vector<PoolKey>
@@ -1813,6 +1892,8 @@ bool CTxMemPool::HeldConsistent() const {
     for (const auto &[key, entry] : m_held) {
         if (!(PoolKey::Of(*entry.tx) == key)) return false;
         for (const CTxIn &in : entry.tx->vin) {
+            // A mint input spends no output.
+            if (in.nFlags == 3) continue;
             const auto spenders{HeldSpendersOf(in.prevout)};
             if (std::count(spenders.begin(), spenders.end(), key) != 1) return false;
             ++spends;
