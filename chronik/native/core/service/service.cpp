@@ -287,6 +287,12 @@ void Service::HandleTxFinalized(const TxId &txid) {
                                           " finalized by pre-consensus\n");
 }
 
+void Service::HandleTxsFrozenChanged(const std::vector<TxId> &txids,
+                                     bool frozen) {
+    m_impl->BlockIfPaused();
+    m_impl->indexer->OnTxsFrozenChanged(txids, frozen);
+}
+
 void Service::HandleTxInvalidated(TxRef tx) {
     m_impl->BlockIfPaused();
     const TxId txid = tx->txid;
