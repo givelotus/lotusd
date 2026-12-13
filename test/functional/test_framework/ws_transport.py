@@ -90,6 +90,7 @@ P2P_V2_MESSAGE_TYPES = [
     "blockundo",
     "sendinvshort",
     "invshort",
+    "netsize",
 ]
 P2P_V2_IDS = {name.encode(): i + 1 for i, name in enumerate(P2P_V2_MESSAGE_TYPES)}
 P2P_ZSTD_DICT_VERSION = 2
