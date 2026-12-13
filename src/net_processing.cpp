@@ -186,6 +186,13 @@ static constexpr DataRequestParameters SHORTID_REQUEST_PARAMS{
     .getdata_interval = 2s,
     .bypass_request_limits_permissions = NetPermissionFlags::Relay,
 };
+/**
+ * How long a short-id request to a transaction's only announcer stays valid.
+ * The short getdata_interval above only decides when another announcer may be
+ * asked; with none, the request waits as long as a getdata for a transaction.
+ */
+static constexpr auto SHORTID_SOLE_ANNOUNCER_INTERVAL{
+    node::TX_REQUEST_PARAMS.getdata_interval};
 
 static constexpr DataRequestParameters PROOF_REQUEST_PARAMS{
     .max_peer_request_in_flight = 100,
@@ -2801,6 +2808,11 @@ void PeerManagerImpl::AddShortIdAnnouncement(
         preferred, bypass_limits);
     m_shortid_request.ReceivedInv(node.GetId(), request_key, preferred,
                                   request_time);
+    // Another announcer now exists: a request made to the only announcer
+    // waits for its answer at most the short interval from here.
+    m_shortid_request.CapRequestExpiry(
+        request_key, node.GetId(),
+        current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
 }
 
 void PeerManagerImpl::AddProofAnnouncement(
@@ -12220,6 +12232,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
     {
         LOCK(m_shortid_request_mutex);
+        std::vector<NodeId> announcers;
         for (const uint256 &key : m_shortid_request.GetRequestable(
                  pto->GetId(), current_time, nullptr)) {
             std::optional<uint64_t> short_id;
@@ -12252,10 +12265,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                                                std::vector<uint64_t>{});
             }
             group->second.push_back(*short_id);
+            // The short interval when another announcer can be asked.
+            announcers.clear();
+            m_shortid_request.GetCandidatePeers(key, announcers);
             m_shortid_requested.insert(ShortIdRequestedKey(pto->GetId(), key));
             m_shortid_request.RequestedData(
                 pto->GetId(), key,
-                current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
+                current_time + (announcers.size() > 1
+                                    ? SHORTID_REQUEST_PARAMS.getdata_interval
+                                    : SHORTID_SOLE_ANNOUNCER_INTERVAL));
         }
 
     }
