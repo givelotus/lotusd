@@ -35,8 +35,9 @@ ApplyArgsManOptions(const ArgsManager &args, ChainstateManager::Options &opts) {
     }
 
     if (auto value{args.GetArg("-minimumchainwork")}) {
-        if (auto min_work{uint256::FromUserHex(*value)}) {
-            opts.minimum_chain_work = UintToArith256(*min_work);
+        // A number, read most significant digit first.
+        if (auto min_work{ArithFromUserHex(*value)}) {
+            opts.minimum_chain_work = *min_work;
         } else {
             return strprintf(Untranslated("Invalid minimum work specified "
                                           "(%s), must be up to %d hex digits"),
