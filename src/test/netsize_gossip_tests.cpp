@@ -72,7 +72,7 @@ BOOST_AUTO_TEST_CASE(claim_validation) {
     Chain chain{100, rng};
     Sent sent;
     Gossip gossip{NewKey(), sent.Fn()};
-    gossip.OnTip(chain.Tip());
+    gossip.OnTip(chain.Tip(), true);
 
     const BlockHash tip{chain.Tip().GetBlockHash()};
     const auto own{gossip.GetMinima().front()};
@@ -124,7 +124,7 @@ BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
     Chain chain{10, rng};
     Sent sent;
     Gossip gossip{NewKey(), sent.Fn()};
-    gossip.OnTip(chain.Tip());
+    gossip.OnTip(chain.Tip(), true);
     const CBlockIndex &below{*chain.Tip().pprev};
     const BlockHash block{below.GetBlockHash()};
 
@@ -160,19 +160,19 @@ BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
     BOOST_CHECK(sent.claims.empty());
 
     // A new block: the previous tip's minimum to the peers that lack it
-    gossip.OnTip(chain.Extend(rng));
+    gossip.OnTip(chain.Extend(rng), true);
     BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
     BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
     BOOST_CHECK(sent.claims[0].second == at_tip);
     sent.claims.clear();
     // and then our claim for it, to each peer
-    gossip.OnTip(chain.Extend(rng));
+    gossip.OnTip(chain.Extend(rng), true);
     BOOST_CHECK_EQUAL(sent.claims.size(), 2U);
     sent.claims.clear();
 
     // A gone peer is sent nothing
     gossip.RemovePeer(2);
-    gossip.OnTip(chain.Extend(rng));
+    gossip.OnTip(chain.Extend(rng), true);
     BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
     BOOST_CHECK_EQUAL(sent.claims[0].first, 1);
 }
@@ -184,7 +184,7 @@ BOOST_AUTO_TEST_CASE(window_bounded_and_follows_reorg) {
     Gossip gossip{NewKey(), sent.Fn()};
     gossip.AddPeer(1);
     for (int i = 0; i < 10; ++i) {
-        gossip.OnTip(chain.Extend(rng));
+        gossip.OnTip(chain.Extend(rng), true);
     }
     // Claims for the whole window were made at the first tip and sent but
     // the tip's; then one per block.
@@ -201,7 +201,7 @@ BOOST_AUTO_TEST_CASE(window_bounded_and_follows_reorg) {
     sibling.phashBlock = &sibling_hash;
     sibling.nHeight = chain.Tip().nHeight;
     sibling.pprev = chain.Tip().pprev;
-    gossip.OnTip(sibling);
+    gossip.OnTip(sibling, true);
     const auto after{gossip.GetMinima()};
     BOOST_CHECK_EQUAL(after.size(), size_t(WINDOW_BLOCKS));
     BOOST_CHECK(after.front().block == sibling_hash);
@@ -265,118 +265,251 @@ BOOST_AUTO_TEST_CASE(estimator) {
     BOOST_CHECK(!EstimateFromMinima({}).size);
 }
 
-BOOST_AUTO_TEST_CASE(estimate_uses_settled_blocks) {
-    FastRandomContext rng{true};
-    Chain chain{MIN_ESTIMATE_BLOCKS + SETTLED_DEPTH - 1, rng};
-    Sent sent;
-    Gossip gossip{NewKey(), sent.Fn()};
-    gossip.OnTip(chain.Tip());
-    // Every block has a minimum (ours), but only those SETTLED_DEPTH deep
-    // count: one short of the minimum.
-    auto est{gossip.GetEstimate()};
-    BOOST_CHECK(!est.size);
-    BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS - 1);
-    gossip.OnTip(chain.Extend(rng));
-    est = gossip.GetEstimate();
-    BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
-    // A node alone has no estimate: every block is its own minimum alone
-    BOOST_CHECK(!est.size);
-    BOOST_CHECK_EQUAL(est.covered, 0U);
-    // One peer's claim covers one block: still none
-    gossip.AddPeer(1);
-    const auto minima{gossip.GetMinima()};
-    const Gossip::BlockMinimum &deep{minima.back()};
-    BOOST_CHECK(gossip.OnClaim(1, ClaimBelow(deep.block, deep.min_id)) == ClaimResult::IMPROVED);
-    est = gossip.GetEstimate();
-    BOOST_CHECK_EQUAL(est.covered, 1U);
-    BOOST_CHECK(!est.size);
-    BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
-    // A claim that improves nothing covers its block too
-    const Gossip::BlockMinimum &next{minima[minima.size() - 2]};
-    BOOST_CHECK(gossip.OnClaim(1, MakeClaim(NewKey(), next.block).value()) != ClaimResult::BAD_PROOF);
-    BOOST_CHECK_EQUAL(gossip.GetEstimate().covered, 2U);
-}
-
 namespace {
-/** Every claim `from` sent to `to_id`, delivered to `to` */
-void Deliver(Sent &sent, NodeId to_id, Gossip &to, NodeId from_id) {
-    auto claims{std::move(sent.claims)};
-    sent.claims.clear();
-    for (const auto &[peer, claim] : claims) {
-        if (peer == to_id) to.OnClaim(from_id, claim);
+/** The smallest of `nodes` fresh claims for `block` */
+Claim BestOf(const BlockHash &block, int nodes) {
+    Claim best{*MakeClaim(NewKey(), block)};
+    for (int i = 1; i < nodes; ++i) {
+        Claim c{*MakeClaim(NewKey(), block)};
+        if (ClaimId(c.gamma) < ClaimId(best.gamma)) best = c;
     }
+    return best;
 }
+/** An id no smaller than half the range, its proof broken: no curve work */
+Claim Garbage(const BlockHash &block) {
+    Claim c{*MakeClaim(NewKey(), block)};
+    while (ClaimId(c.gamma) < (arith_uint256{1} << 255)) c = *MakeClaim(NewKey(), block);
+    c.s[31] ^= 1;
+    return c;
+}
+/** A node and one peer, peer 1, that stands for `others` nodes: as each
+ * block arrives, the peer sends the best of their claims for the one
+ * before it, as a node does. */
+struct Network {
+    FastRandomContext rng{true};
+    Chain chain;
+    Sent sent;
+    Gossip gossip;
+    int others;
+    Network(int start, int others_, bool claims = true)
+        : chain{start, rng}, gossip{NewKey(), sent.Fn(), claims}, others{others_} {}
+    void Block(bool at_front = true) {
+        gossip.OnTip(chain.Extend(rng), at_front);
+        Feed(*chain.Tip().pprev);
+    }
+    void Feed(const CBlockIndex &block) {
+        if (others > 0) gossip.OnClaim(1, BestOf(block.GetBlockHash(), others));
+    }
+    size_t SeenAtTip() const {
+        size_t n{0};
+        for (const auto &m : gossip.GetMinima()) n += m.seen_at_tip;
+        return n;
+    }
+};
 } // namespace
 
-// A node that comes back to a chain it has must take its peers' minima for
-// that chain at once, not count its own claims alone for a window's length.
-BOOST_AUTO_TEST_CASE(a_restarted_node_takes_its_peers_minima) {
-    FastRandomContext rng{true};
-    Chain chain{WINDOW_BLOCKS + 10, rng};
-    // Eight others, as one gossip holding the best of eight keys per block
-    Sent sent_b;
-    Gossip b{NewKey(), sent_b.Fn()};
-    b.OnTip(chain.Tip());
-    for (int i = 0; i < 7; ++i) {
-        for (const auto &m : b.GetMinima()) b.OnClaim(9, MakeClaim(NewKey(), m.block).value());
+BOOST_AUTO_TEST_CASE(estimate_uses_settled_blocks_seen_at_the_tip) {
+    Network net{WINDOW_BLOCKS, 8};
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.gossip.AddPeer(1);
+    // The window as it starts was not seen at the tip, however its claims come.
+    for (const auto &m : net.gossip.GetMinima()) net.gossip.OnClaim(1, BestOf(m.block, 8));
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 0U);
+    BOOST_CHECK(!net.gossip.GetEstimate().size);
+    // From here each block is seen at the tip; the estimate needs 16 settled.
+    int blocks{0};
+    while (!net.gossip.GetEstimate().size) {
+        net.Block();
+        ++blocks;
     }
-    for (const bool seeded : {true, false}) {
-        Sent sent_a;
-        Gossip a{NewKey(), sent_a.Fn()};
-        // Seeded: the window is set from the chain before peers connect.
-        // Not: the peer's claims arrive first, and are held for the window.
-        if (seeded) a.OnTip(chain.Tip());
-        a.AddPeer(1);
-        sent_b.claims.clear();
-        b.RemovePeer(2);
-        b.AddPeer(2);
-        Deliver(sent_b, 2, a, 1);
-        if (!seeded) {
-            BOOST_CHECK(!a.GetEstimate().size);
-            a.OnTip(chain.Tip());
-        }
-        const auto est{a.GetEstimate()};
-        BOOST_CHECK_EQUAL(est.blocks, size_t(WINDOW_BLOCKS - SETTLED_DEPTH));
-        BOOST_CHECK_EQUAL(est.covered, est.blocks);
-        BOOST_REQUIRE(est.size);
-        BOOST_CHECK(*est.size > 3 && *est.size < 30);
-        // Settled blocks agree with the peer's, the tip's below it excepted
-        const auto ours{a.GetMinima()}, theirs{b.GetMinima()};
-        for (size_t i = 1; i < ours.size(); ++i) {
-            BOOST_CHECK(ours[i].min_id <= theirs[i].min_id);
-        }
-    }
+    BOOST_CHECK_EQUAL(blocks, int(MIN_ESTIMATE_BLOCKS) + SETTLED_DEPTH);
+    BOOST_CHECK_EQUAL(net.gossip.GetEstimate().blocks, MIN_ESTIMATE_BLOCKS);
+    for (int i = 0; i < WINDOW_BLOCKS; ++i) net.Block();
+    const auto est{net.gossip.GetEstimate()};
+    BOOST_CHECK_EQUAL(est.blocks, size_t(WINDOW_BLOCKS - SETTLED_DEPTH));
+    BOOST_REQUIRE(est.size);
+    BOOST_CHECK(*est.size > 3 && *est.size < 30);
 }
 
-// Blocks that enter the window while a peer is connected are covered at once.
-BOOST_AUTO_TEST_CASE(blocks_entering_with_a_peer_are_covered) {
-    FastRandomContext rng{true};
-    Chain chain{MIN_ESTIMATE_BLOCKS + SETTLED_DEPTH, rng};
-    Sent sent;
-    Gossip gossip{NewKey(), sent.Fn()};
-    gossip.AddPeer(1);
-    gossip.OnTip(chain.Tip());
-    const auto est{gossip.GetEstimate()};
-    BOOST_CHECK_EQUAL(est.covered, MIN_ESTIMATE_BLOCKS);
+// R2b 1(b, c): claims with any id and a broken proof, which cost the sender no
+// curve work, change nothing and are each the sender's fault.
+BOOST_AUTO_TEST_CASE(garbage_claims_change_nothing) {
+    Network net{WINDOW_BLOCKS, 0};
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.gossip.AddPeer(1);
+    const auto before{net.gossip.GetMinima()};
+    for (const auto &m : before) {
+        BOOST_CHECK(net.gossip.OnClaim(1, Garbage(m.block)) == ClaimResult::BAD_PROOF);
+    }
+    // Nor do they make the peer a source: no new block counts.
+    for (int i = 0; i < WINDOW_BLOCKS; ++i) {
+        net.gossip.OnTip(net.chain.Extend(net.rng), true);
+        BOOST_CHECK(net.gossip.OnClaim(1, Garbage(net.chain.Tip().pprev->GetBlockHash())) == ClaimResult::BAD_PROOF);
+    }
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 0U);
+    BOOST_CHECK(!net.gossip.GetEstimate().size);
+}
+
+// R2b 1(a), 5: a peer that sets the service bit and sends nothing, or a node
+// that relays but makes no claims and has nothing to relay, makes no block count.
+BOOST_AUTO_TEST_CASE(a_peer_that_sends_nothing_makes_no_block_count) {
+    Network net{WINDOW_BLOCKS, 0};
+    net.gossip.AddPeer(1);
+    for (int i = 0; i < 2 * WINDOW_BLOCKS; ++i) net.Block();
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 0U);
+    BOOST_CHECK(!net.gossip.GetEstimate().size);
+    // Once it delivers one valid claim (any, even one that improves nothing),
+    // the blocks after are seen at the tip.
+    const auto deep{net.gossip.GetMinima().back()};
+    Claim worse{*MakeClaim(NewKey(), deep.block)};
+    while (ClaimId(worse.gamma) < *deep.min_id) worse = *MakeClaim(NewKey(), deep.block);
+    BOOST_CHECK(net.gossip.OnClaim(1, worse) == ClaimResult::NOT_IMPROVED);
+    net.Block();
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 1U);
+    // A gone source counts no more.
+    net.gossip.RemovePeer(1);
+    net.Block();
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 1U);
+}
+
+// R2b 4 (restart): a restarted node has no estimate until 16 blocks that
+// arrived since are settled, however many claims its peers send for the rest.
+BOOST_AUTO_TEST_CASE(a_restarted_node_waits_for_blocks_seen_at_the_tip) {
+    Network net{WINDOW_BLOCKS + 10, 8};
+    net.gossip.AddPeer(1);
+    // Its first tip: the window, none of it seen at the tip (no source yet).
+    net.gossip.OnTip(net.chain.Tip(), true);
+    for (const auto &m : net.gossip.GetMinima()) net.gossip.OnClaim(1, BestOf(m.block, 8));
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 0U);
+    int blocks{0};
+    while (!net.gossip.GetEstimate().size && blocks < 100) {
+        net.Block();
+        ++blocks;
+    }
+    BOOST_TEST_MESSAGE("blocks to an estimate after a restart: " << blocks);
+    BOOST_CHECK_EQUAL(blocks, int(MIN_ESTIMATE_BLOCKS) + SETTLED_DEPTH);
+}
+
+// R2b 4 (IBD exit, hours offline, multi-block jumps): blocks that connect
+// behind the front are not seen at the tip, and of the blocks a jump brings in only the
+// tip can be.
+BOOST_AUTO_TEST_CASE(blocks_behind_the_front_are_not_seen_at_the_tip) {
+    Network net{WINDOW_BLOCKS, 8};
+    net.gossip.AddPeer(1);
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.Feed(*net.chain.Tip().pprev);
+    // Catching up one block at a time with better headers known: none counts.
+    for (int i = 0; i < 2 * WINDOW_BLOCKS; ++i) net.Block(/*at_front=*/false);
+    BOOST_CHECK_EQUAL(net.SeenAtTip(), 0U);
+    BOOST_CHECK(!net.gossip.GetEstimate().size);
+    // A jump of ten blocks to the front: the new tip alone.
+    for (int i = 0; i < 9; ++i) net.chain.Extend(net.rng);
+    net.gossip.OnTip(net.chain.Extend(net.rng), true);
+    const auto minima{net.gossip.GetMinima()};
+    BOOST_CHECK(minima[0].seen_at_tip);
+    for (size_t i = 1; i < minima.size(); ++i) BOOST_CHECK(!minima[i].seen_at_tip);
+}
+
+// R2b 4 (one-block disconnect): the block that comes back at the bottom of the
+// window was not seen at the tip, and the estimate for the tip is the same before the
+// gossip sees the disconnect and after.
+BOOST_AUTO_TEST_CASE(a_one_block_disconnect) {
+    Network net{WINDOW_BLOCKS, 8};
+    net.gossip.AddPeer(1);
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.Feed(*net.chain.Tip().pprev);
+    for (int i = 0; i < WINDOW_BLOCKS + 5; ++i) net.Block();
+    const CBlockIndex &back{*net.chain.Tip().pprev};
+    const auto first{net.gossip.GetEstimate(back.GetBlockHash(), back.nHeight)};
+    net.gossip.OnTip(back, true);
+    const auto after{net.gossip.GetEstimate(back.GetBlockHash(), back.nHeight)};
+    BOOST_CHECK_EQUAL(first.blocks, after.blocks);
+    BOOST_CHECK_EQUAL(first.seen_at_tip, after.seen_at_tip);
+    BOOST_CHECK(first.size == after.size);
+    BOOST_CHECK_EQUAL(after.seen_at_tip, size_t(WINDOW_BLOCKS - SETTLED_DEPTH - 1));
+    BOOST_CHECK(!net.gossip.GetMinima().back().seen_at_tip);
+}
+
+// R2b 3, 4 (reorganisations): the blocks below the new tip that a reorg
+// brings in were not seen at the tip; the common blocks keep theirs. Before the gossip
+// sees a tip that is not one above its own, that tip has no estimate.
+BOOST_AUTO_TEST_CASE(a_reorg_of_four) {
+    Network net{WINDOW_BLOCKS, 8};
+    net.gossip.AddPeer(1);
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.Feed(*net.chain.Tip().pprev);
+    for (int i = 0; i < WINDOW_BLOCKS; ++i) net.Block();
+    BOOST_REQUIRE(net.gossip.GetEstimate().size);
+    // A branch of four from four below the tip, the same height.
+    const CBlockIndex *fork{&net.chain.Tip()};
+    for (int i = 0; i < 4; ++i) fork = fork->pprev;
+    std::deque<BlockHash> hashes;
+    std::deque<CBlockIndex> branch;
+    const CBlockIndex *prev{fork};
+    for (int i = 0; i < 4; ++i) {
+        hashes.emplace_back(net.rng.rand256());
+        CBlockIndex &b{branch.emplace_back()};
+        b.phashBlock = &hashes.back();
+        b.nHeight = prev->nHeight + 1;
+        b.pprev = const_cast<CBlockIndex *>(prev);
+        prev = &b;
+    }
+    const CBlockIndex &tip{branch.back()};
+    BOOST_CHECK(!net.gossip.GetEstimate(tip.GetBlockHash(), tip.nHeight).size);
+    net.gossip.OnTip(tip, true);
+    const auto minima{net.gossip.GetMinima()};
+    BOOST_CHECK(minima[0].seen_at_tip);
+    for (size_t i = 1; i < 4; ++i) BOOST_CHECK(!minima[i].seen_at_tip);
+    for (size_t i = 4; i < minima.size(); ++i) BOOST_CHECK(minima[i].seen_at_tip);
+    const auto est{net.gossip.GetEstimate(tip.GetBlockHash(), tip.nHeight)};
+    // Settled: depth 3 to 63, of which depth 3 is the branch's first block.
+    BOOST_CHECK_EQUAL(est.seen_at_tip, size_t(WINDOW_BLOCKS - SETTLED_DEPTH - 1));
     BOOST_CHECK(est.size);
 }
 
-// The estimate for a tip is the same whether or not the gossip has seen it.
-BOOST_AUTO_TEST_CASE(estimate_for_a_height) {
-    FastRandomContext rng{true};
-    Chain chain{WINDOW_BLOCKS + 5, rng};
-    Sent sent;
-    Gossip gossip{NewKey(), sent.Fn()};
-    gossip.AddPeer(1);
-    gossip.OnTip(chain.Tip());
-    const int height{chain.Tip().nHeight};
-    const auto before{gossip.GetEstimate(height + 1)};
-    BOOST_CHECK_EQUAL(gossip.GetEstimate(height).blocks, size_t(WINDOW_BLOCKS - SETTLED_DEPTH));
-    gossip.OnTip(chain.Extend(rng));
-    const auto after{gossip.GetEstimate()};
+// The estimate for the next tip is the same whether or not the gossip has
+// seen it.
+BOOST_AUTO_TEST_CASE(estimate_for_the_next_tip) {
+    Network net{WINDOW_BLOCKS, 8};
+    net.gossip.AddPeer(1);
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.Feed(*net.chain.Tip().pprev);
+    for (int i = 0; i < WINDOW_BLOCKS; ++i) net.Block();
+    const CBlockIndex &next{net.chain.Extend(net.rng)};
+    const auto before{net.gossip.GetEstimate(next.GetBlockHash(), next.nHeight)};
+    net.gossip.OnTip(next, true);
+    const auto after{net.gossip.GetEstimate(next.GetBlockHash(), next.nHeight)};
     BOOST_CHECK_EQUAL(before.blocks, after.blocks);
-    BOOST_CHECK_EQUAL(before.covered, after.covered);
     BOOST_CHECK(before.size == after.size);
+    BOOST_CHECK(after.size == net.gossip.GetEstimate().size);
+    // Two above: none until it is seen.
+    net.chain.Extend(net.rng);
+    const CBlockIndex &far{net.chain.Extend(net.rng)};
+    BOOST_CHECK(!net.gossip.GetEstimate(far.GetBlockHash(), far.nHeight).size);
+}
+
+// R2b 4 (-listen=0): a node that makes no claims has a minimum only where a
+// peer sent one, and needs one for most of its blocks seen at the tip.
+BOOST_AUTO_TEST_CASE(a_node_that_does_not_claim_needs_most_blocks_seen_at_the_tip) {
+    Network net{WINDOW_BLOCKS, 8, /*claims=*/false};
+    net.gossip.AddPeer(1);
+    net.gossip.OnTip(net.chain.Tip(), true);
+    net.Feed(*net.chain.Tip().pprev);
+    // Blocks seen at the tip, the peer claiming for only one in three of them.
+    for (int i = 0; i < WINDOW_BLOCKS; ++i) {
+        net.gossip.OnTip(net.chain.Extend(net.rng), true);
+        if (i % 3 == 0) net.Feed(*net.chain.Tip().pprev);
+    }
+    auto est{net.gossip.GetEstimate()};
+    BOOST_CHECK_EQUAL(est.seen_at_tip, size_t(WINDOW_BLOCKS - SETTLED_DEPTH));
+    BOOST_CHECK_GE(est.blocks, MIN_ESTIMATE_BLOCKS);
+    BOOST_CHECK(!est.size);
+    // Claims for every one: an estimate.
+    for (int i = 0; i < WINDOW_BLOCKS; ++i) net.Block();
+    est = net.gossip.GetEstimate();
+    BOOST_CHECK_EQUAL(est.blocks, est.seen_at_tip);
+    BOOST_REQUIRE(est.size);
+    BOOST_CHECK(*est.size > 3 && *est.size < 30);
 }
 
 // A node that could not be polled relays claims but makes none.
@@ -387,7 +520,7 @@ BOOST_AUTO_TEST_CASE(a_node_that_does_not_claim) {
     Gossip gossip{NewKey(), sent.Fn(), /*claims=*/false};
     gossip.AddPeer(1);
     gossip.AddPeer(2);
-    gossip.OnTip(chain.Tip());
+    gossip.OnTip(chain.Tip(), true);
     for (const auto &m : gossip.GetMinima()) BOOST_CHECK(!m.min_id);
     BOOST_CHECK(sent.claims.empty());
     const auto deep{gossip.GetMinima().back()};
