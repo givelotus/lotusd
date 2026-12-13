@@ -269,6 +269,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		net_websocket_tests.cpp
 		net_webtransport_tests.cpp
 		netbase_tests.cpp
+		netsize_tests.cpp
 		op_reversebytes_tests.cpp
 		orphanage_tests.cpp
 		outside_mempool_tests.cpp
