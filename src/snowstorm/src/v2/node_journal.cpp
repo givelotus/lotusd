@@ -244,7 +244,8 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
     // §11.3: a tip cannot be refused. Beyond M it moves, tracks none and waits for a resync.
     const bool track = keys.size() <= limits_.max_set_size && per_body_ok && inputs <= limits_.max_indexed_inputs;
     reset_for_tip(event, track);
-    // §8.1: on or off for the whole tip, from D now.
+    // §8.1: on or off for the whole tip, from D and the estimate now.
+    tip_network_size_ = event.network_size;
     on_ = gate_open();
     if (!track) {
         resync_pending_ = true;
