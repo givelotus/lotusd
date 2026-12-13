@@ -32,7 +32,7 @@ namespace o = snowstorm_v2_oracle;
 namespace ow = oracle_wire;
 
 namespace {
-/** §6.12 (v5.36): Config::repair_serve_interval trails in the contract's headers (V2-FREEZE-PROCEDURE), so it's detected,
+/** §6.12 (v5.36): Config::repair_serve_interval trails in the contract's headers, so it's detected,
  * and a case that needs it fails with "not declared" until Config has it. */
 template <class C> constexpr bool has_serve_interval = requires(C c) { c.repair_serve_interval; };
 template <class C = Config> Time serve_interval() {
