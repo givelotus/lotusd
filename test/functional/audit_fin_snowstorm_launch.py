@@ -12,7 +12,12 @@ another node's template, and is mined.
 import time
 from decimal import Decimal
 
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import (
+    MESH_ARGS,
+    MESH_JOB_SLOTS,
+    MESH_SIZE,
+    SnowstormMesh,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -21,6 +26,9 @@ T = 600
 
 
 class FinSnowstormLaunchTest(SnowstormMesh, BitcoinTestFramework):
+    # A whole mesh: as heavy as several ordinary tests side by side.
+    job_slots = MESH_JOB_SLOTS
+
     def set_test_params(self):
         self.num_nodes = MESH_SIZE
         self.setup_clean_chain = True

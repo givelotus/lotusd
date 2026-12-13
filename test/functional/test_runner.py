@@ -36,6 +36,7 @@ from typing import Any, Dict, NamedTuple, Set, Tuple
 from test_framework import reporting, worker
 from test_framework.functional_prereqs import check_chronik_proto
 from test_framework.results import FAILED, PASSED, SKIPPED, JobResult, parse_job_name
+from test_framework.scheduling import SlotScheduler, most_at_once, simulate
 from test_framework.util import MAX_NODES, PORT_RANGE
 
 # Formatting. Default colors to empty strings.
@@ -96,6 +97,7 @@ TEST_FRAMEWORK_MODULES = [
     "muhash",
     "p2p_websocket",
     "results",
+    "scheduling",
     "script",
     "test_framework",
     "test_node",
@@ -321,6 +323,15 @@ def main():
     )
     parser.add_argument(
         "--exclude", "-x", help="specify a comma-separated-list of scripts to exclude."
+    )
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help=(
+            "do not run anything: print the order the selected tests would start"
+            " in with --jobs, the job slots each takes, and how many tests of"
+            " more than one slot would run at once"
+        ),
     )
     parser.add_argument(
         "--extended",
@@ -549,6 +560,11 @@ def main():
         test_list, durations, discovered, only_variants, run_extended
     )
 
+    if args.plan and test_list:
+        print_plan(test_list, discovered, durations, args.jobs)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        sys.exit(0)
+
     if not test_list:
         print(
             "No valid test scripts specified. Check that your test is in one of the"
@@ -760,7 +776,9 @@ def execute_test_processes(
     jsonl=None,
 ):
     update_queue = Queue()
-    job_queue = Queue()
+    # Tests start in list order, each when as many job slots as it takes
+    # (its `job_slots`, one unless declared) are free.
+    scheduler = SlotScheduler(num_jobs)
     failfast_event = threading.Event()
     test_results = []
 
@@ -875,18 +893,21 @@ def execute_test_processes(
         It also reports start and result messages to handle_update_messages
         """
         while True:
-            test = job_queue.get()
-            if test is None:
+            taken = scheduler.take()
+            if taken is None:
                 break
+            test, job_slots = taken
             # Signal that the test is starting to inform the poor waiting
             # programmer
             update_queue.put(test)
             test.on_progress = lambda event, test=test: update_queue.put(
                 Progress(test.test_num, test.test_case, event)
             )
-            result = test.run(slot)
-            update_queue.put(result)
-            job_queue.task_done()
+            try:
+                result = test.run(slot)
+                update_queue.put(result)
+            finally:
+                scheduler.release(job_slots)
 
     ##
     # Setup our threads, and start sending tasks
@@ -898,10 +919,12 @@ def execute_test_processes(
     resultCollector.start()
 
     # Start some worker threads
+    workers = []
     for slot in range(num_jobs):
         t = threading.Thread(target=handle_test_cases, args=(slot,))
         t.daemon = True
         t.start()
+        workers.append(t)
 
     # Push all our test cases into the job queue. A test file that could not
     # be imported, or defines no test, fails without being started.
@@ -911,7 +934,8 @@ def execute_test_processes(
             update_queue.put(TestCase(i, t, tests_dir, tmpdir, failfast_event, flags))
             update_queue.put(TestResult(i, t, "", "Failed", 0, "", error))
             continue
-        job_queue.put(
+        spec = (discovered or {}).get(parse_job_name(t)[0])
+        scheduler.put(
             TestCase(
                 i,
                 t,
@@ -919,21 +943,22 @@ def execute_test_processes(
                 tmpdir,
                 failfast_event,
                 flags,
-                spec=(discovered or {}).get(parse_job_name(t)[0]),
+                spec=spec,
                 timeout=test_timeout,
-            )
+            ),
+            (spec or {}).get("job_slots", 1),
         )
 
     # Wait for all the jobs to be completed
-    job_queue.join()
+    scheduler.close()
+    for t in workers:
+        t.join()
 
     # Wait for all the results to be compiled
     update_queue.join()
 
-    # Flush our queues so the threads exit
+    # Flush our queue so the collector exits
     update_queue.put(None)
-    for _ in range(num_jobs):
-        job_queue.put(None)
 
     return test_results
 
@@ -1255,8 +1280,12 @@ def get_tests_to_run(
     """
     Returns the test jobs to run: every variant of each test, unless
     only_variants[test] names some, and without the extended ones unless
-    run_extended. The longest tests (from earlier runs' durations, else the
-    extended ones) come first, to make the best use of parallel jobs.
+    run_extended. The longest come first, from earlier runs' durations: a run
+    cannot end before its longest test does, however many jobs there are. An
+    extended test never run here counts as the longest, any other as a
+    minute. Among equals the tests of fewer job slots come first: they start
+    beside each other, while one that takes many slots holds back everything
+    behind it until that many are free.
     """
     known = {x["name"]: x["time"] for x in durations.existing_timings}
 
@@ -1267,6 +1296,7 @@ def get_tests_to_run(
         spec = (discovered or {}).get(test_name, {})
         variants = spec.get("variants", [])
         extended = spec.get("extended", [])
+        job_slots = spec.get("job_slots", 1)
         wanted = (only_variants or {}).get(test_name)
         for i, variant in enumerate(variants or [None]):
             if wanted is not None and variant not in wanted:
@@ -1274,10 +1304,38 @@ def get_tests_to_run(
             if variant in extended and not run_extended:
                 continue
             name = test_name if i == 0 else f"{test_name}[{variant}]"
-            jobs.append((name, variant in extended))
+            jobs.append((name, variant in extended, job_slots))
 
-    jobs.sort(key=lambda job: (-known.get(job[0], 0), not job[1], job[0]))
-    return [name for name, _ in jobs]
+    def start_order(job):
+        name, extended, job_slots = job
+        never_run_and_long = extended and name not in known
+        return (not never_run_and_long, -known.get(name, 60), job_slots, name)
+
+    jobs.sort(key=start_order)
+    return [name for name, _, _ in jobs]
+
+
+def print_plan(test_list, discovered, durations, num_jobs):
+    """Print when each test would start with `num_jobs` job slots, from the
+    durations of earlier runs (a minute for a test never run here)."""
+    known = {x["name"]: x["time"] for x in durations.existing_timings}
+    jobs = [
+        (
+            name,
+            (discovered or {}).get(parse_job_name(name)[0], {}).get("job_slots", 1),
+            max(1, known.get(name, 60)),
+        )
+        for name in test_list
+    ]
+    schedule = simulate(num_jobs, jobs)
+    print(f"{'start':>7} {'end':>7} {'slots':>5}  test")
+    for start, end, name, slots in schedule:
+        print(f"{start:>7.0f} {end:>7.0f} {slots:>5}  {name}")
+    heavy, slots = most_at_once(schedule, lambda name, weight: weight > 1)
+    print(
+        f"\n{len(schedule)} tests on {num_jobs} job slots: at most {heavy} tests of"
+        f" more than one slot at once, at most {slots} slots in use"
+    )
 
 
 class RPCCoverage:
