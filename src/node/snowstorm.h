@@ -306,6 +306,16 @@ struct SnowstormDependencies {
 bool SnowstormCompiled();
 
 /**
+ * Whether Snowstorm decides between mempool transactions on this node: it is
+ * built in and -snowstorm is on (the default on every network). Avalanche
+ * then decides no transactions (no pre-consensus voting or mining, no
+ * finalizetransaction, no mempool batches), since it could finalize one side
+ * of a double spend while Snowstorm freezes the other; it still finalizes
+ * blocks.
+ */
+bool SnowstormDecidesTransactions(const ArgsManager &args);
+
+/**
  * Build the host from -snowstorm* arguments, returning null if the build
  * doesn't include it. It binds to the mempool's policy, so the caller must do
  * this before anything can change the mempool, and clear it with
