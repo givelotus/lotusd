@@ -62,6 +62,8 @@ struct RelayFeeRate {
     uint64_t dust_limit_atoms = 0;
     /** Rent rate of that block: atoms per block times 2^32, in decimal. */
     std::string rent_atoms_per_block_q32;
+    /** Block id (digest bytes) of the tip at `height`, read with the rate. */
+    std::array<uint8_t, 32> block_id{};
 };
 
 /** The consensus size limit of the block that follows the tip. */
