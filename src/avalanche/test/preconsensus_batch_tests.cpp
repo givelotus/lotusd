@@ -111,13 +111,14 @@ void RecordState(const CBlock &block, const CBlockIndex *parent) {
  * The processor reads -avalanchepreconsensus once, when it is constructed,
  * and the option is off by default. A test of the pre-consensus policy needs
  * it on before the fixture builds the processor: setting it in the test body
- * is too late.
+ * is too late. Snowstorm, which decides transactions instead, is turned off:
+ * startup refuses pre-consensus while it is on.
  */
 struct PreconsensusAvalancheTestChain100Setup
     : public AvalancheTestChain100Setup {
     PreconsensusAvalancheTestChain100Setup()
         : AvalancheTestChain100Setup(ChainType::REGTEST,
-                                     {"-avalanchepreconsensus=1"}) {}
+                                     {"-snowstorm=0", "-avalanchepreconsensus=1"}) {}
 };
 } // namespace
 
