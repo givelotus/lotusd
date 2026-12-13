@@ -1201,6 +1201,10 @@ static RPCHelpMan getnetworksizeinfo() {
                                  "Smallest id seen, as a 256-bit number"},
                                 {RPCResult::Type::BOOL, "own",
                                  "The smallest id is this node's"},
+                                {RPCResult::Type::BOOL, "seen_at_tip",
+                                 "This node saw it arrive as its new tip, "
+                                 "at the front, with a peer that had sent a "
+                                 "valid claim: it counts in the estimate"},
                             }},
                        }},
                   }},
@@ -1226,6 +1230,7 @@ static RPCHelpMan getnetworksizeinfo() {
                     b.pushKV("min_id", m.min_id->GetHex());
                 }
                 b.pushKV("own", m.own);
+                b.pushKV("seen_at_tip", m.seen_at_tip);
                 blocks.push_back(std::move(b));
             }
             obj.pushKV("blocks", std::move(blocks));
