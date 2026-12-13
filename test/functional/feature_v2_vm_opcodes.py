@@ -141,7 +141,7 @@ def ser_bytes(b: bytes) -> bytes:
 
 
 def spend_input(txid_hex: str, vout: int, script: bytes, args=()) -> bytes:
-    out = bytes.fromhex(txid_hex)[::-1] + struct.pack("<IIB", vout, 0xFFFFFFFF, 1)
+    out = bytes.fromhex(txid_hex) + struct.pack("<IIB", vout, 0xFFFFFFFF, 1)
     out += ser_compact_size(0) + ser_compact_size(1)  # path 0, one witness
     out += ser_bytes(script) + ser_compact_size(0)  # no siblings
     out += ser_compact_size(len(args)) + b"".join(ser_bytes(a) for a in args)
@@ -249,7 +249,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         import base64
 
         tip_b64 = base64.b64encode(
-            bytes.fromhex(self.node.getbestblockhash())[::-1]
+            bytes.fromhex(self.node.getbestblockhash())
         ).decode("ascii")
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -270,7 +270,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         self.chronik_synced()
         tx_pb = self.chronik_get(f"/tx/{txid}")
         assert b"\x3a\x20" + state in tx_pb
-        wire_txid = bytes.fromhex(txid)[::-1].hex()
+        wire_txid = txid
         record = self.chronik_get_json(f"/outputs/{wire_txid}/0")
         assert_equal(record["output"]["has_state"], True)
         assert_equal(
