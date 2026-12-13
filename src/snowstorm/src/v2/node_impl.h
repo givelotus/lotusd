@@ -285,6 +285,7 @@ public:
     Actions apply(const Event &event, Time now);
     ApiError last_error() const noexcept { return error_; }
     Stats stats() const;
+    const Counters &counters() const noexcept { return counters_; }
 
 private:
     // --- node.cpp.
