@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// Rounds: the sample of 37 (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
+// Rounds: the sample (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
 // 8.6) and the ordered round end (§8.7). No float reaches any of these decisions.
 #include "node_impl.h"
 #include "rng.h"
@@ -23,7 +23,7 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
-    return has_tip_ && on_ && !round_.open && pollable_peers() >= config_.sample_size && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
+    return has_tip_ && on_ && !round_.open && gate_open() && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
 }
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
@@ -32,9 +32,9 @@ void SnowstormNode::Impl::open_round() {
         if (state.compatible && state.pollable) population.push_back(peer);
     }
     const auto d = static_cast<std::uint32_t>(population.size());
-    // §8.1: every round samples exactly K, and none opens below it.
-    const auto k = config_.sample_size;
-    const auto threshold = table_->threshold(k);
+    // §8.1 [v5.44]: K of them from K up, every one below it.
+    const auto k = polled_peers(d, config_.sample_size);
+    const auto threshold = round_threshold(*table_, k);
     const auto n = k;
     auto rng = rng_state_;
     std::vector<std::uint32_t> drawn;
@@ -67,6 +67,16 @@ void SnowstormNode::Impl::open_round() {
         return;
     }
     rng_state_ = rng;
+    // §8.6 [v5.44]: a run is scored at one number polled.
+    if (runs_k_ != k) {
+        clear_root_run();
+        for (auto &[id, item] : items_) {
+            item.run_side = detail::RunSide::none;
+            item.run_length = 0;
+            item.run_score = 0;
+        }
+        runs_k_ = k;
+    }
 
     auto &round = round_;
     round.open = true;
@@ -160,7 +170,7 @@ void SnowstormNode::Impl::open_round() {
 void SnowstormNode::Impl::score_items(std::vector<TxKey> &seeds) {
     const auto k = round_.k;
     const auto a = round_.threshold;
-    const auto top = table_->max_run_length(k, RunScope::item_side);
+    const auto top = round_max_run_length(*table_, k, RunScope::item_side);
     const auto bars = vote_thresholds(k, a);
     const auto floor = rules::plurality_floor(config_.conflict_plurality_floor, k, a);
     std::vector<std::pair<ShortId, detail::RunSide>> staged;
@@ -193,9 +203,9 @@ void SnowstormNode::Impl::score_items(std::vector<TxKey> &seeds) {
         }
         if (item.run_length < top) {
             ++item.run_length;
-            item.run_score += table_->score(k, support);
+            item.run_score += round_score(*table_, k, support);
         }
-        if (rules::final_gate(run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
+        if (rules::final_gate(round_run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
     }
     for (const auto &[id, side] : staged) {
         // By key: FINAL-out erases a refused ID's member before the walk that reads these.
@@ -328,9 +338,9 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     const bool success = y >= round_.threshold;
     if (!changed) {
         if (success) {
-            if (root_run_length_ < table_->max_run_length(round_.k, RunScope::root)) {
+            if (root_run_length_ < round_max_run_length(*table_, round_.k, RunScope::root)) {
                 ++root_run_length_;
-                root_run_score_ += table_->score(round_.k, y);
+                root_run_score_ += round_score(*table_, round_.k, y);
             }
         } else {
             clear_root_run();
@@ -368,7 +378,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
 }
 void SnowstormNode::Impl::evaluate_freeze() {
     if (is_idle() || resync_pending_ || final_in_pending()) return;
-    if (!run_qualifies(*table_, round_.k, RunScope::root, root_run_length_, root_run_score_)) return;
+    if (!round_run_qualifies(*table_, round_.k, RunScope::root, root_run_length_, root_run_score_)) return;
     freeze();
 }
 } // namespace snowstorm::v2
