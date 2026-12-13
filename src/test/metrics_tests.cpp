@@ -324,6 +324,43 @@ BOOST_AUTO_TEST_CASE(function_counter_divisor) {
     BOOST_CHECK(r.find("\nevents_total 7\n") != std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(collected_counter) {
+    // A subsystem's own counters, copied in by a collector at each rendering
+    Registry reg;
+    std::atomic<uint64_t> sent{3}, received{5};
+    auto &c{reg.Add(std::make_unique<CollectedCounter>(
+        "claims_total", "C.",
+        std::vector<LabelDim>{{"direction", {"sent", "received"}}}))};
+    auto &plain{reg.Add(std::make_unique<CollectedCounter>("plain_total", "P."))};
+    BOOST_CHECK_EQUAL(c.NumSeries(), 2U);
+    reg.AddCollector([&] {
+        c.Set(sent.load(), 0);
+        c.Set(received.load(), 1);
+    });
+    std::string r{reg.Render()};
+    BOOST_CHECK(r.find("# TYPE claims_total counter\n") != std::string::npos);
+    BOOST_CHECK(r.find("\nclaims_total{direction=\"sent\"} 3\n") !=
+                std::string::npos);
+    BOOST_CHECK(r.find("\nclaims_total{direction=\"received\"} 5\n") !=
+                std::string::npos);
+    // Never set: zero, rendered
+    BOOST_CHECK(r.find("\nplain_total 0\n") != std::string::npos);
+    plain.Set(9);
+    sent = 4;
+    r = reg.Render();
+    BOOST_CHECK(r.find("\nclaims_total{direction=\"sent\"} 4\n") !=
+                std::string::npos);
+    BOOST_CHECK(r.find("\nplain_total 9\n") != std::string::npos);
+    BOOST_CHECK_EQUAL(c.Value(1), 5U);
+    // Nanoseconds shown in seconds
+    Registry reg2;
+    auto &ns{reg2.Add(std::make_unique<CollectedCounter>(
+        "busy_seconds_total", "B.", std::vector<LabelDim>{}, 1e9))};
+    ns.Set(2'500'000'000);
+    BOOST_CHECK(reg2.Render().find("\nbusy_seconds_total 2.5\n") !=
+                std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(chronik_queue_metrics) {
     // Chronik's queue counters, as /metrics shows them.
     BoundedTaskQueueStats &q{node::ChronikQueueStats()};
