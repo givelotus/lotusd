@@ -14,7 +14,7 @@ its voting on mempool transactions.
 """
 import time
 
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import MESH_ARGS, MESH_JOB_SLOTS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -37,6 +37,7 @@ AVALANCHE = (0, 1, 2)
 class SnowstormConflictTest(SnowstormMesh, BitcoinTestFramework):
     # A mesh of 38 or more nodes: too heavy to run beside the default list.
     extended = True
+    job_slots = MESH_JOB_SLOTS
 
     def add_options(self, parser):
         parser.add_argument("--contestedbound", type=int, default=0,
