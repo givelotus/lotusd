@@ -125,29 +125,44 @@ BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
     Sent sent;
     Gossip gossip{NewKey(), sent.Fn()};
     gossip.OnTip(chain.Tip());
-    const BlockHash tip{chain.Tip().GetBlockHash()};
+    const CBlockIndex &below{*chain.Tip().pprev};
+    const BlockHash block{below.GetBlockHash()};
 
-    // A new peer is sent the minimum of every block of the window
+    // A new peer is sent the minimum of every block of the window but the
+    // tip
     gossip.AddPeer(1);
     gossip.AddPeer(2);
-    BOOST_CHECK_EQUAL(sent.claims.size(), 2 * chain.blocks.size());
+    BOOST_CHECK_EQUAL(sent.claims.size(), 2 * (chain.blocks.size() - 1));
     sent.claims.clear();
 
-    // Peer 1 improves the tip: it goes to peer 2 only
-    const Claim better{ClaimBelow(tip, gossip.GetMinima().front().min_id)};
+    // Peer 1 improves a block: it goes to peer 2 only
+    const auto minima{gossip.GetMinima()};
+    const Claim better{ClaimBelow(block, minima[1].min_id)};
     BOOST_CHECK(gossip.OnClaim(1, better) == ClaimResult::IMPROVED);
     BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
     BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
     BOOST_CHECK(sent.claims[0].second == better);
     sent.claims.clear();
 
-    // Something worse from peer 2: nothing is sent, peer 2 is not sent
+    // Something worse from peer 2: nothing is sent, and peer 2 is not sent
     // the minimum again (it was already sent it)
-    BOOST_CHECK(gossip.OnClaim(2, *MakeClaim(NewKey(), tip)) !=
+    BOOST_CHECK(gossip.OnClaim(2, *MakeClaim(NewKey(), block)) !=
                 ClaimResult::BAD_PROOF);
     BOOST_CHECK(sent.claims.empty());
 
-    // A new block: one claim (ours) to each peer
+    // An improvement for the tip waits for the next block
+    const BlockHash tip{chain.Tip().GetBlockHash()};
+    const Claim at_tip{ClaimBelow(tip, minima[0].min_id)};
+    BOOST_CHECK(gossip.OnClaim(1, at_tip) == ClaimResult::IMPROVED);
+    BOOST_CHECK(sent.claims.empty());
+
+    // A new block: the previous tip's minimum to the peers that lack it
+    gossip.OnTip(chain.Extend(rng));
+    BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
+    BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
+    BOOST_CHECK(sent.claims[0].second == at_tip);
+    sent.claims.clear();
+    // and then our claim for it, to each peer
     gossip.OnTip(chain.Extend(rng));
     BOOST_CHECK_EQUAL(sent.claims.size(), 2U);
     sent.claims.clear();
@@ -168,12 +183,12 @@ BOOST_AUTO_TEST_CASE(window_bounded_and_follows_reorg) {
     for (int i = 0; i < 10; ++i) {
         gossip.OnTip(chain.Extend(rng));
     }
-    // Claims for the whole window were made at the first tip; then one
-    // per block.
+    // Claims for the whole window were made at the first tip and sent but
+    // the tip's; then one per block.
     const auto minima{gossip.GetMinima()};
     BOOST_CHECK_EQUAL(minima.size(), size_t(WINDOW_BLOCKS));
     BOOST_CHECK(minima.front().block == chain.Tip().GetBlockHash());
-    BOOST_CHECK_EQUAL(sent.claims.size(), size_t(WINDOW_BLOCKS) + 9);
+    BOOST_CHECK_EQUAL(sent.claims.size(), size_t(WINDOW_BLOCKS) - 1 + 9);
 
     // A reorganisation onto a sibling of the tip: the old tip leaves the
     // window, the sibling enters it.
