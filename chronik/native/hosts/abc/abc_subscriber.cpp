@@ -12,9 +12,11 @@
 #include <hosts/abc/abc_host.h>
 
 #include <blockindex.h>
+#include <common/args.h>
 #include <kernel/chain.h>
 #include <logging.h>
 #include <node/context.h>
+#include <node/metrics.h>
 #include <primitives/block.h>
 #include <shutdown.h>
 #include <txmempool.h>
@@ -23,6 +25,7 @@
 #include <util/validation_queue_memory.h>
 #include <validationinterface.h>
 
+#include <algorithm>
 #include <functional>
 
 namespace chronik::native::abc {
@@ -35,12 +38,26 @@ public:
                                      const AbcHost &host,
                                      std::shared_ptr<Service> service)
         : m_node(node), m_host(host), m_service(std::move(service)),
-          m_queue(MAX_QUEUE_BYTES, MAX_QUEUE_SIZE, [] {
-              LogPrintf("FATAL: Chronik worker queue overflow or worker "
-                        "failure; stopping node. "
-                        "Restart to resync Chronik from block files.\n");
-              StartShutdown();
-          }) {}
+          // A full queue makes the thread that delivers validation events
+          // wait until Chronik has room: Chronik misses no event and the
+          // node does not stop, but it is held back until Chronik catches up.
+          //
+          // TODO: let Chronik fall behind instead of holding back the node.
+          // Waiting here also delays validation and every other subscriber
+          // that shares the validation event thread. Instead, when the queue
+          // is full, Chronik should stop taking live events, let the node
+          // carry on, then catch up by indexing the blocks it missed from the
+          // chain and the transactions from the mempool, and take live
+          // events again from there.
+          m_queue(
+              MAX_QUEUE_BYTES, MaxQueuedEvents(node),
+              [] {
+                  LogPrintf("FATAL: Chronik worker failure; stopping node. "
+                            "Restart to resync Chronik from block files.\n");
+                  StartShutdown();
+              },
+              BoundedTaskQueue::Overflow::BLOCK, /*thread_name=*/{},
+              &node::ChronikQueueStats()) {}
 
     ~NativeChronikValidationInterface() { StopWorker(); }
 
@@ -76,14 +93,23 @@ private:
     static constexpr size_t MAX_QUEUE_BYTES = 256 * 1024 * 1024;
     static constexpr size_t TASK_OVERHEAD = 256;
 
+    /** The hidden test option -chronikmaxqueuedevents can lower the event
+     * limit, so that a test can fill the queue with a few transactions. */
+    static size_t MaxQueuedEvents(const node::NodeContext &node) {
+        const int64_t limit =
+            node.args ? node.args->GetIntArg("-chronikmaxqueuedevents",
+                                             MAX_QUEUE_SIZE)
+                      : MAX_QUEUE_SIZE;
+        return size_t(std::clamp<int64_t>(limit, 1, MAX_QUEUE_SIZE));
+    }
+
     const node::NodeContext &m_node;
     const AbcHost &m_host;
     std::shared_ptr<Service> m_service;
     BoundedTaskQueue m_queue;
 
     void Enqueue(std::function<void()> task, size_t bytes = 0) {
-        // Overflow is fatal: never block the shared ValidationSignals
-        // scheduler.
+        // Waits while the queue is full (see the constructor).
         m_queue.Enqueue(TASK_OVERHEAD + bytes, std::move(task));
     }
 

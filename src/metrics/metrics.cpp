@@ -469,7 +469,12 @@ std::string Registry::Render(std::chrono::milliseconds min_interval) {
                         if (const auto *fc{
                                 dynamic_cast<const FunctionCounter *>(
                                     metric.get())}) {
-                            AppendUInt(out, fc->Value());
+                            if (fc->Divisor() == 1) {
+                                AppendUInt(out, fc->Value());
+                            } else {
+                                AppendValue(out, double(fc->Value()) /
+                                                     fc->Divisor());
+                            }
                         } else {
                             AppendUInt(
                                 out,
