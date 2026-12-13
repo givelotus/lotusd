@@ -27,12 +27,12 @@ Source: `src/net/netsize.*` (key, id, proof), `src/net/netsize_gossip.*`
 ## Handling
 
 - Window: the last 64 blocks of the active chain; per block the smallest
-  valid claim seen. The window starts at the chain the node has when it
-  starts, before any peer connects. A claim for a block outside it is held
-  unchecked, up to 64 a peer (oldest dropped first), and taken if the block
-  enters the window; otherwise it is dropped silently.
+  valid claim seen. The window follows the tip past initial block download;
+  a claim for a block outside it is dropped silently, unchecked.
 - A claim that is not smaller than the block's minimum is ignored without
-  penalty and not checked. A smaller one with a bad proof is misbehaviour.
+  penalty and not checked, once its sender has delivered a claim whose proof
+  checked (a source). Until then every claim it sends is checked. Any claim
+  checked and found bad is misbehaviour. Nothing changes before the check.
 - A node forwards improvements only: a minimum goes to a peer only when it
   is smaller than what that peer is known to hold for the block, never back
   to its sender. Claims for the tip go out with the next block, so peers
@@ -46,13 +46,28 @@ Source: `src/net/netsize.*` (key, id, proof), `src/net/netsize_gossip.*`
 
 ## Purpose and use
 
-The estimate uses the covered window blocks at least 3 below the tip. A
-block is covered when it entered the window while a peer was connected, or
-a peer has sent a claim for it since: its minimum is then the network's,
-not the node's own. With fewer than 16 covered blocks, or covered blocks no
-more than half of the settled ones, there is none, so a node alone, or one
-whose window filled while it had no peer, has no estimate rather than an
-estimate of about one. For the median minimum `m` it is `ln 2 / -ln(1 - m)`.
+The estimate uses only window blocks at least 3 below the tip that this node
+saw arrive at the tip: a block that entered the window as the new tip, past
+initial block download, at the front (no better header known), while a
+source was connected. A node learns a block's true minimum only if it was
+connected while the block's claims were spreading; for such a block they
+come from its peers as the next block arrives. Every other block was not
+seen at the tip: the window a node starts with or finds after initial
+download, the blocks below a tip that a jump or a reorganisation brings in,
+a block that comes back at the bottom of the window after a disconnect,
+every block connected while better headers were known (catching up after
+hours offline). Their claims went out before the node had them. Which blocks
+were seen at the tip is fixed as they enter, before any claim for them, so
+no message can change it and it does not depend on a block's minimum. With
+fewer than 16 settled blocks seen at the tip that have a minimum, or those no
+more than half of the settled blocks seen at the tip (a node that makes no
+claims has a minimum only where a peer sent one), there is none. For the median minimum `m` it is `ln 2 / -ln(1 - m)`.
+
+The cost: after a start, the end of initial download or a long catch-up, a
+node has no estimate until 16 blocks it saw at the tip are settled, 19
+blocks, so a
+network smaller than its sample size runs without Snowstorm (ordinary relay
+and mining) for that long.
 Every reader (the metric, `getnetworkinfo`, Snowstorm) reads this one
 estimate. It
 is shown as `fullnode_estimated_network_size` (absent while unknown) and
@@ -66,9 +81,16 @@ Snowstorm reads it for one decision (contract v5.44, the owner's decision of
 rounds only when those peers and itself are about the whole network:
 `(n + 1) * 3/2 >= E`, for `n` peers polled and the estimate `E` sampled as
 the tip arrived (`may_freeze`, `src/snowstorm/include/snowstorm/v2/evidence.h`),
-compared unrounded. The host asks for the estimate of the tip's height, so
-the blocks behind it are that tip's settled blocks whether or not the
-gossip has processed the tip yet. With no estimate, or one they do not cover, the node is off for the tip:
+compared unrounded. A node that makes no claims is not one of the `E` nodes,
+so its peers alone must cover it, `n * 3/2 >= E` (the host adds 3/2 to its
+`E`). The host asks for the estimate of the tip it has, which is the same
+whether or not the gossip has processed that tip when the tip is one above
+the gossip's own (a block entering is never among its tip's settled
+blocks), or already in the window. For any other tip (a jump or a
+reorganisation the gossip has not yet seen) it is none, and the node is off
+for that tip. A tip one above the gossip's that is a reorganisation onto a
+branch four or more blocks long reads the old branch's settled blocks:
+those are blocks other nodes saw at the tip, so their minima are honest. With no estimate, or one they do not cover, the node is off for the tip:
 ordinary relay and ordinary block templates. Within a tip, a drop below K to
 peers that do not cover the tip's estimate pauses rounds until they do, and
 exclusive relay with them: what reconciliation would have spread is
@@ -90,8 +112,12 @@ lower the sample size.
   T = 1,000, F = 10.
 - Deflating: a peer can withhold its own ids (the estimate tends to the
   honest count) but cannot suppress honest ones, since every honest node
-  relays the smallest valid claim it has seen. Suppression needs a full
-  eclipse; Snowstorm polls only outbound peers. Accepting claims from
+  relays the smallest valid claim it has seen, and the claims for a block
+  seen at the tip come from every connected node after the node has it. A
+  peer cannot make a block count: setting the service bit, sending nothing,
+  sending claims with any id and a broken proof (each is checked and
+  penalised until the peer has sent a valid one) all leave it as it was.
+  Suppression needs a full eclipse; Snowstorm polls only outbound peers. Accepting claims from
   inbound peers is safe: an extra claim can only lower a minimum.
 - Against the Snowstorm gate: inflating the estimate only stops a network
   smaller than K from freezing, so its nodes fall back to ordinary relay and
