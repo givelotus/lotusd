@@ -554,6 +554,76 @@ double MiningPoolManager::EstimateWorkerHashrateLocked(
     return (expected_hashes_per_share * 1000.0) / static_cast<double>(avg_ms);
 }
 
+struct MiningPoolManager::AssembledTemplateCache {
+    BlockHash tip;
+    unsigned int transactions_updated{0};
+    ::node::TemplatePolicyState policy;
+    std::shared_ptr<const ::node::MiningTemplateSnapshot> tmpl;
+};
+
+std::shared_ptr<const ::node::MiningTemplateSnapshot>
+MiningPoolManager::AssembledTemplate(const Config &config,
+                                     ::node::NodeContext &node,
+                                     ChainstateManager &chainman) {
+    if (!node.mempool) {
+        throw MiningJobRetry();
+    }
+    const CTxMemPool &mempool = *node.mempool;
+    ::node::SnapshotPublisher &publisher =
+        node.snapshot_publisher ? *node.snapshot_publisher
+                                : ::node::GetGlobalSnapshotPublisher();
+    // Before cs_main: the pool's mutex is never held while taking it.
+    const CTxOut payout = [&] {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return GetFallbackPayoutLocked();
+    }();
+    LOCK(cs_main);
+    Chainstate &chainstate = chainman.ActiveChainstate();
+    const CBlockIndex *tip = chainstate.m_chain.Tip();
+    if (!tip) {
+        throw MiningJobRetry();
+    }
+    const ::node::TemplatePolicyState policy{
+        ::node::TemplatePolicyStateOn(mempool, tip->GetBlockHash())};
+    const unsigned int transactions_updated = mempool.GetTransactionsUpdated();
+    std::lock_guard<std::mutex> lock(m_assembled_mutex);
+    // Kept while nothing it was built from changed: the tip, what the host
+    // froze, and the mempool. A job is never older than the mempool, as with
+    // the published template.
+    if (m_assembled && m_assembled->tip == tip->GetBlockHash() &&
+        m_assembled->policy == policy &&
+        m_assembled->transactions_updated == transactions_updated) {
+        return m_assembled->tmpl;
+    }
+    // A pool's coinbase is a version 7 coinbase; the job replaces this one's
+    // outputs with its own.
+    ::node::BlockAssembler::Options options;
+    options.coinbase_version = 7;
+    std::unique_ptr<::node::CBlockTemplate> built;
+    try {
+        built = ::node::BlockAssembler{::node::BlockFitter(config), chainstate,
+                                       &mempool, options,
+                                       node.avalanche.get()}
+                    .CreateNewBlock(payout);
+    } catch (const std::runtime_error &) {
+        throw MiningJobRetry();
+    }
+    if (!built) {
+        throw MiningJobRetry();
+    }
+    auto next = std::make_shared<AssembledTemplateCache>();
+    next->tip = tip->GetBlockHash();
+    next->transactions_updated = transactions_updated;
+    next->policy = policy;
+    auto tmpl = std::make_shared<::node::MiningTemplateSnapshot>(
+        ::node::MiningTemplateOf(*built, *tip,
+                                 publisher.AllocateTemplateId()));
+    publisher.RecordMiningTemplate(*tmpl);
+    next->tmpl = std::move(tmpl);
+    m_assembled = std::move(next);
+    return m_assembled->tmpl;
+}
+
 UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
                                              ::node::NodeContext &node,
                                              const std::string &worker_id,
@@ -577,27 +647,40 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         node.snapshot_publisher ? *node.snapshot_publisher
                                 : ::node::GetGlobalSnapshotPublisher();
 
-    auto snap = publisher.Load();
-    {
-        LOCK(cs_main);
-        const CBlockIndex *tip = chainman.ActiveTip();
-        const BlockHash tip_hash = tip ? tip->GetBlockHash() : BlockHash();
-        if (!snap || !snap->chain_valid || snap->chainman_ptr != &chainman ||
-            !snap->mining_template.template_valid ||
-            snap->best_block_hash != tip_hash) {
-            ::node::PublishChainTipSnapshot(chainman, node.mempool.get());
-            snap = publisher.Load();
+    // Where the template comes from is one rule for the whole node: the
+    // block assembler while a Snowstorm host runs, so that a job holds what
+    // the host froze, and the published snapshot otherwise.
+    std::shared_ptr<const ::node::MiningTemplateSnapshot> assembled;
+    std::shared_ptr<const ::node::ChainAndMempoolSnapshot> snap;
+    if (::node::AssemblerBuildsTemplates()) {
+        assembled = AssembledTemplate(config, node, chainman);
+    } else {
+        snap = publisher.Load();
+        {
+            LOCK(cs_main);
+            const CBlockIndex *tip = chainman.ActiveTip();
+            const BlockHash tip_hash = tip ? tip->GetBlockHash() : BlockHash();
+            if (!snap || !snap->chain_valid ||
+                snap->chainman_ptr != &chainman ||
+                !snap->mining_template.template_valid ||
+                snap->best_block_hash != tip_hash) {
+                ::node::PublishChainTipSnapshot(chainman, node.mempool.get());
+                snap = publisher.Load();
+            }
         }
-    }
 
-    if (!snap || !snap->chain_valid || !snap->mining_template.template_valid) {
-        throw MiningJobRetry();
-    }
+        if (!snap || !snap->chain_valid ||
+            !snap->mining_template.template_valid) {
+            throw MiningJobRetry();
+        }
 
-    // A valid snapshot can still carry a deferred, empty template stub.
-    // Materialize this pinned snapshot before reading its selection or reward.
-    snap->EnsureMiningTemplate();
-    const ::node::MiningTemplateSnapshot &tmpl = snap->mining_template;
+        // A valid snapshot can still carry a deferred, empty template stub.
+        // Materialize this pinned snapshot before reading its selection or
+        // reward.
+        snap->EnsureMiningTemplate();
+    }
+    const ::node::MiningTemplateSnapshot &tmpl =
+        assembled ? *assembled : snap->mining_template;
     tmpl.EnsureRoots();
     // Who the coinbase pays besides the pool. The lookup may take Avalanche
     // locks, so run it outside both cs_main and the pool mutex.
