@@ -390,6 +390,8 @@ struct BlockStateStoreInfo {
     uint64_t flushed_height{0};
     // Memory of the tree nodes created since the last flush.
     uint64_t unflushed_bytes{0};
+    // The schema of an older store that opening replaced with an empty one.
+    std::optional<uint32_t> replaced_schema;
 };
 BlockStateStoreInfo GetBlockStateStoreInfo(const std::string &dir);
 struct BlockStateFlushResult {

@@ -86,6 +86,14 @@ void PutLE64(uint8_t *out, uint64_t value) {
     }
 }
 
+uint32_t GetLE32(const uint8_t *in) {
+    uint32_t value = 0;
+    for (int i = 0; i < 4; ++i) {
+        value |= uint32_t{in[i]} << (8 * i);
+    }
+    return value;
+}
+
 uint64_t GetLE64(const uint8_t *in) {
     uint64_t value = 0;
     for (int i = 0; i < 8; ++i) {
@@ -395,30 +403,61 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
                 Val(expected_meta.data(), expected_meta.size()), "write meta");
         } else {
             MDBX_val meta;
-            // A store of another layout need not have this layout's tables.
+            // Every schema so far keeps this record in this layout; a store
+            // of another layout need not have this layout's tables.
             if (!m_meta || !Get(txn, m_meta, KeyVal(META_KEY), meta,
                                 "read meta") ||
                 meta.iov_len != META_SIZE ||
-                std::memcmp(Bytes(meta), expected_meta.data(),
-                            sizeof(META_MAGIC) + 4) != 0) {
+                std::memcmp(Bytes(meta), META_MAGIC, sizeof(META_MAGIC)) !=
+                    0) {
                 throw UtxoTreeStoreError(
                     "utxo tree store in " + dir_name +
                     " was written by another version of this program and "
                     "cannot be read by this one");
+            }
+            // A store of another chain is never this node's to remove,
+            // whatever its schema.
+            if (std::memcmp(Bytes(meta) + sizeof(META_MAGIC) + 4,
+                            chain_id.data(), HASH_SIZE) != 0) {
+                throw UtxoTreeStoreError("utxo tree store in " + dir_name +
+                                         " belongs to a different chain");
+            }
+            const uint32_t schema = GetLE32(Bytes(meta) + sizeof(META_MAGIC));
+            if (schema > SCHEMA_VERSION) {
+                throw UtxoTreeStoreError(
+                    "utxo tree store in " + dir_name +
+                    " was written by a newer version of this program (schema " +
+                    std::to_string(schema) + "; this version reads schema " +
+                    std::to_string(SCHEMA_VERSION) +
+                    " and older) and is left as it is");
+            }
+            if (schema < SCHEMA_VERSION) {
+                // An older format holds nothing the node cannot derive again
+                // from its blocks: it is removed, and the store starts empty.
+                mdbx_txn_abort(txn);
+                txn = nullptr;
+                Close();
+                std::filesystem::remove_all(dir, ec);
+                if (ec) {
+                    throw UtxoTreeStoreError(
+                        "utxo tree store in " + dir_name + " has schema " +
+                        std::to_string(schema) +
+                        " and cannot be removed: " + ec.message());
+                }
+                Open(dir, chain_id);
+                m_replaced_schema = schema;
+                return;
             }
             if (found_count != std::size(tables)) {
                 throw UtxoTreeStoreError(
                     "utxo tree store in " + dir_name +
                     " is corrupt: some of its tables are missing");
             }
-            if (std::memcmp(Bytes(meta), expected_meta.data(), META_SIZE) !=
-                0) {
-                throw UtxoTreeStoreError("utxo tree store in " + dir_name +
-                                         " belongs to a different chain");
-            }
         }
     } catch (...) {
-        mdbx_txn_abort(txn);
+        if (txn) {
+            mdbx_txn_abort(txn);
+        }
         throw;
     }
     Check(mdbx_txn_commit(txn), "commit open transaction");
