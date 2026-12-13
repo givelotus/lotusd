@@ -198,10 +198,12 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         from_off = self.wallet.send_self_transfer(from_node=off)["txid"]
         self.wait_until(lambda: from_off in node0.getrawmempool(), timeout=60)
         self.wait_frozen(2)
+        closer = self.close_overlay(self.wallet, self.mesh())
+        self.wait_until(lambda: closer in off.getrawmempool(), timeout=60)
         self.log.info("Blocks do too")
         block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: off.getbestblockhash() == block, timeout=60)
-        assert_equal(off.getrawmempool(), [])
+        assert_equal(off.getrawmempool(), [closer])
         # The framework has keys for the first nodes only.
         block = self.generatetoaddress(off, 1, ADDRESS_ECREG_UNSPENDABLE,
                                        sync_fun=self.no_op)[0]
@@ -217,6 +219,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
                 assert_equal(peerinfo["bytesrecv_per_msg"].get(frame, 0), 0)
                 assert frame not in peerinfo["bytessent_per_msg"]
         self.assert_frames_from_mesh_only()
+        self.clear()
 
     def assert_frames_from_mesh_only(self):
         quiet = [p for p in self.nodes[0].getpeerinfo()
@@ -297,6 +300,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         self.assert_tokens_settled()
 
         self.log.info("A set with dependencies makes a block")
+        self.close_overlay(self.wallet, self.mesh(), sender=node0)
         before = self.info(node0)["template"]["frozen"]
         block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         assert_equal(self.info(node0)["template"]["frozen"], before + 1)
@@ -305,6 +309,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
             n.getbestblockhash() == block for n in self.mesh()), timeout=60)
         self.wait_until(lambda: all(
             self.info(n)["tip"] == block for n in self.mesh()), timeout=60)
+        self.clear()
 
     def scenario_conflict(self):
         self.log.info("Two spends of one coin on different sides of a partition")
@@ -456,7 +461,10 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: all(
             n.getbestblockhash() == block for n in self.mesh()), timeout=60)
-        assert_equal(len(node0.getblock(block)["tx"]) - 1, 16)
+        # What froze before the newest overlay: some, and at most the limit.
+        held = node0.getblock(block)["tx"][1:]
+        assert 0 < len(held) <= 16, len(held)
+        assert set(held) <= txids
         self.restart_mesh([])
         self.clear()
 
