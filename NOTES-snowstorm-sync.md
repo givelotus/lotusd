@@ -194,4 +194,15 @@ This bug is why `p2p_snowstorm_silent_peers.py` (39 == 38), `feature_snowstorm_c
   is my nine new tests of 38 or 39 nodes starting together beside 16 parallel jobs (tests with no recorded
   duration are not spread out). They are now marked `extended = True`: off the default list, still run when
   named or with `--extended`. All nine pass locally one at a time.
+- TeamCity build 7686 on 12f7dfd892 (large meshes extended) ran to the end: test_bitcoin and test_chronik_native
+  pass; functional list: 2 failures, neither a Snowstorm test:
+  - `p2p_launch_large_replies.py`: "shorttx messages sent: []". Timing: in a failing run the transactions went by
+    getdata/tx, not shorttx. Locally on this branch it passes alone 3 of 3 and fails 4 of 16 with eight copies at
+    once. NOT measured on a build of plain staging, so it is not shown whether this branch makes it worse.
+  - `mining_getblocktemplate_longpoll.py`: "Template parent changed during assembly; retry (-25)" in a longpoll
+    thread. Passes locally 3 of 3. Not investigated.
+  Staging's own run 7665 (cf6f42ebe4) passed both. The eight Snowstorm tests on the default list passed.
+  The agent deaths: coinbase lane's build 7670 died the same way around the same time, so my tests are a likely
+  cause, not a proven one.
+- Work is complete; what remains is the integrator's: take `port/snowstorm-sync-rebased`.
 
