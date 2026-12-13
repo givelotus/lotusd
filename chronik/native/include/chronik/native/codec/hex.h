@@ -23,7 +23,7 @@ std::optional<Bytes> HexDecode(std::string_view hex);
 inline std::string HexEncode(const Hash32 &h) {
     return HexEncode(ByteView(h.b.data(), h.b.size()));
 }
-/** Display (big-endian) hex of a hash, e.g. a txid as shown by the node. */
+/** Display (byte-reversed) hex of a hash, matching the node's RPC text form. */
 inline std::string HashToHex(const Hash32 &h) {
     return HexEncodeRev(ByteView(h.b.data(), h.b.size()));
 }
