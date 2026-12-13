@@ -6,6 +6,7 @@
 #define CHRONIK_NATIVE_CORE_QUERY_QUERY_H
 
 #include <chronik/native/avalanche.h>
+#include <chronik/native/codec/hex.h>
 #include <chronik/native/extension.h>
 #include <chronik/native/host.h>
 #include <chronik/native/index/blocks.h>
@@ -81,6 +82,22 @@ inline std::string BytesStr(ByteView bytes) {
 }
 inline std::string HashStr(const Hash32 &hash) {
     return BytesStr(ByteView(hash.b.data(), hash.b.size()));
+}
+
+/**
+ * The value of an output, a spent coin or a UTXO, the one place a served
+ * value is split: native atoms in `sats` (NativeSats), and for a Lotus token
+ * output its quantity in `token` (token_id = the id in hex, as the node
+ * writes it; atoms = the quantity; no token_type; entry_idx -1).
+ */
+template <typename P> void SetOutputValue(P &p, const TxOutput &output) {
+    p.set_sats(NativeSats(output));
+    if (output.token_id) {
+        proto::Token *token = p.mutable_token();
+        token->set_token_id(HashToHex(*output.token_id));
+        token->set_entry_idx(-1);
+        token->set_atoms(uint64_t(output.sats));
+    }
 }
 
 /**
@@ -348,6 +365,11 @@ template <typename P> struct UtxoPlan {
      * from these, so a page is shorter by its DB entries spent in the mempool.
      */
     size_t num_entries = 0;
+    /**
+     * Confirmed coins that are not legacy, with the script Chronik indexed
+     * for each, whose token the host reads in phase 2.
+     */
+    std::vector<std::pair<size_t, Bytes>> coin_scripts;
 };
 void FinishUtxos(const Host &host, UtxoPlan<proto::ScriptUtxo> &plan);
 void FinishUtxos(const Host &host, UtxoPlan<proto::Utxo> &plan);
