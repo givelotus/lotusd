@@ -42,6 +42,7 @@ def genesis_cb_tx():
             timestamp=TIME_GENESIS_BLOCK,
         ),
         time_first_seen=0,
-        size=117,
+        # The size of the genesis coinbase's own bytes.
+        size=115,
         is_coinbase=True,
     )
