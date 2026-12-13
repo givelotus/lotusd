@@ -127,6 +127,29 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert places, "the coin's record is not in the store"
         return places
 
+    def leaf_records(self, coin):
+        """Where the store file holds the leaf record of a coin, excluding
+        interior nodes that also carry its key in a child summary."""
+        txid = bytes.fromhex(coin["txid"])
+        vout = struct.pack("<I", coin["vout"])
+        with open(self.store_file(), "rb") as store:
+            data = store.read()
+        places = []
+        for needle in (txid, txid[::-1]):
+            for m in re.finditer(re.escape(needle), data):
+                pos = m.start()
+                if pos < 41 or data[pos - 1] != 0:
+                    continue
+                if data[pos + 32:pos + 36] != vout:
+                    continue
+                size, flags, key_size = struct.unpack(
+                    "<IHH", data[pos - 41:pos - 33]
+                )
+                if flags == 0 and key_size == 32 and size > 45:
+                    places.append(pos)
+        assert places, "the coin's leaf record is not in the store"
+        return places
+
     def interior_records(self):
         """Every copy of an interior node's record in the file: where its
         value starts, and the value."""
@@ -168,6 +191,12 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             for value, record in self.interior_records()
             if struct.unpack("<H", record[1:3])[0] >= 4
         ]
+        # Startup inserts the tip's pending coinbase into the tip's tree; pick
+        # a coin on the opposite half of the tree (bit 0 of the key) so startup
+        # never loads its parent interior node.
+        tip_cb = bytes.fromhex(
+            self.peer.getblock(self.peer.getbestblockhash(), 1)["tx"][0]
+        )
         for coin in sorted(self.spendable(), key=lambda c: c["txid"]):
             if coin["vout"] != 0:
                 continue
@@ -176,8 +205,15 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             for value, record in records:
                 for child in (0, 1):
                     at = 3 + SUMMARY * child + 32
+                    key = record[at:at + 32]
+                    if key == txid:
+                        cb_bit = tip_cb[0] & 1
+                    elif key == txid[::-1]:
+                        cb_bit = tip_cb[-1] & 1
+                    else:
+                        continue
                     if (
-                        record[at:at + 32] in (txid, txid[::-1])
+                        (key[0] & 1) != cb_bit
                         and record[at + 32:at + 34] == b"\x00\x01"
                     ):
                         offsets.append(value + at + 32)
@@ -474,7 +510,11 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
 
         self.log.info("A damaged coin met while answering a peer")
         coin = rng.choice(self.spendable())
-        self.flip([place + 36 for place in self.coin_records(coin)])
+        # Damage only the coin's leaf record, not interior nodes that also
+        # carry its key in a child summary: startup inserts the tip's pending
+        # coinbase and loads interior nodes along that path, never leaves, so
+        # the damage is met only when getutxoroots reads every leaf.
+        self.flip([place + 36 for place in self.leaf_records(coin)])
         offset = os.path.getsize(self.victim.debug_log_path)
         self.start_node(0)
         asker = self.victim.add_p2p_connection(FastSyncPeer())
