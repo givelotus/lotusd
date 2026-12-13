@@ -6,6 +6,7 @@
 #include <snowstorm/v2/testing.h>
 #include <snowstorm/v2/node.h>
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <chrono>
 #include <bit>
@@ -84,8 +85,10 @@ Config base_config(std::uint64_t seed, std::uint64_t m = 256) {
 }
 const ShortIdKey KEY{11, 22};
 TipContext tip_context() { TipContext tip{}; tip.fill(7); return tip; }
-TipChanged tip_event(std::vector<AdmittedEntry> surviving, JournalSeq seq = 1) {
+/** `network_size`: the host's estimate for the tip (§8.1 [v5.44]); 0, none, closes rounds below K. */
+TipChanged tip_event(std::vector<AdmittedEntry> surviving, JournalSeq seq = 1, std::uint32_t network_size = 0) {
     TipChanged tip;
+    tip.network_size = network_size;
     tip.context = tip_context();
     tip.key = KEY;
     tip.seq = seq;
@@ -193,7 +196,7 @@ struct Net {
             pool[short_id(KEY, body->tx_hash())] = body;
             entries.push_back({body, next_incarnation++});
         }
-        drive(index, tip_event(std::move(entries), ++seq[index]));
+        drive(index, tip_event(std::move(entries), ++seq[index], std::uint32_t(nodes.size())));
     }
     void serve_fetches() {
         if (!answer_fetches) return;
@@ -2502,7 +2505,7 @@ BOOST_AUTO_TEST_CASE(no_round_with_no_peer_to_poll) {
     // Not pollable: it can still poll this node.
     node.apply(PeerConnected{2, {WIRE_VERSION, 100, false}}, 0);
     const auto known = tx(1);
-    node.apply(tip_event({{known, 1}}), 0);
+    node.apply(tip_event({{known, 1}}, 1, 3), 0);
     BOOST_REQUIRE(node.stats().snowstorm_on);
     node.apply(PeerDisconnected{1}, 0);
     const auto idle = node.apply(TimerFired{}, 1000000);
@@ -2573,7 +2576,7 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_off_for_a_tip_with_no_pollable_peer) {
     BOOST_CHECK(!node.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, 0U);
     // The next tip starts with it: on, the tip's cut runs, and a round polls it.
-    node.apply(tip_event({{known, 3}, {later, 4}}, 5), 3000001);
+    node.apply(tip_event({{known, 3}, {later, 4}}, 5, 2), 3000001);
     stats = node.stats();
     BOOST_CHECK(stats.snowstorm_on);
     BOOST_CHECK_EQUAL(stats.counters.cuts_performed, 1U);
@@ -6846,7 +6849,7 @@ BOOST_AUTO_TEST_CASE(a_sample_size_of_nine_polls_all_of_eight_peers) {
     SnowstormNode node(config);
     for (PeerId peer = 1; peer < K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const auto known = tx(1);
-    node.apply(tip_event({{known, 1}}), 0);
+    node.apply(tip_event({{known, 1}}, 1, K), 0);
     BOOST_CHECK(node.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 1000000)).size(), K - 1);
     BOOST_CHECK_EQUAL(node.stats().round.k, K - 1);
@@ -6856,7 +6859,7 @@ BOOST_AUTO_TEST_CASE(a_sample_size_of_nine_polls_all_of_eight_peers) {
     BOOST_CHECK_EQUAL(node.stats().round.k, K);
     BOOST_CHECK_EQUAL(node.stats().round.threshold, 6U);
     auto usual = connected_node(K);
-    usual.apply(tip_event({{known, 1}}), 0);
+    usual.apply(tip_event({{known, 1}}, 1, K + 1), 0);
     BOOST_CHECK(usual.stats().snowstorm_on);
     BOOST_CHECK_EQUAL(polls_in(usual.apply(TimerFired{}, 1000000)).size(), K);
 }
