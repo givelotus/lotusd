@@ -123,7 +123,8 @@ message ScriptUtxo {
     int32 block_height = 2;
     // Whether the UTXO has been created in a coinbase tx.
     bool is_coinbase = 3;
-    // Value of the output, in satoshis.
+    // Native value of the output, in satoshis; 0 for a Lotus token coin,
+    // whose token id and quantity are in `token`.
     int64 sats = 5;
     // Whether the UTXO has been finalized by Avalanche.
     bool is_final = 10;
@@ -148,7 +149,8 @@ message Utxo {
     int32 block_height = 2;
     // Whether the UTXO has been created in a coinbase tx.
     bool is_coinbase = 3;
-    // Value of the output, in satoshis.
+    // Native value of the output, in satoshis; 0 for a Lotus token coin,
+    // whose token id and quantity are in `token`.
     int64 sats = 4;
     // Bytecode of the script of the output
     bytes script = 5;
@@ -191,7 +193,8 @@ message TxInput {
     bytes input_script = 2;
     // scriptPubKey, script of the output locking the coin.
     bytes output_script = 3;
-    // value of the output being spent, in satoshis.
+    // Native value of the output being spent, in satoshis; 0 for a Lotus
+    // token coin, whose token id and quantity are in `token`.
     int64 sats = 4;
     // nSequence of the input.
     uint32 sequence_no = 5;
@@ -215,7 +218,8 @@ message TxInput {
 
 // CTxOut, creates a new coin.
 message TxOutput {
-    // Value of the coin, in satoshis.
+    // Native value of the coin, in satoshis; 0 for a Lotus token output,
+    // whose token id and quantity are in `token`.
     int64 sats = 1;
     // scriptPubKey, script locking the output.
     bytes output_script = 2;
@@ -367,7 +371,9 @@ message GenesisInfo {
     uint32 decimals = 8;
 }
 
-// Token coloring an input or output
+// Token coloring an input or output. A Lotus token output (HAS_TOKEN) is
+// served with token_id = the token id in hex as the node writes it, atoms =
+// its quantity, entry_idx = -1 and no token_type; its `sats` is 0.
 message Token {
     // Hex token_id of the token, see `TokenInfo` for details
     string token_id = 1;

@@ -23,12 +23,12 @@ namespace {
 
 template <typename P>
 void SetCommon(P &utxo, const OutPoint &outpoint, BlockHeight block_height,
-               bool is_coinbase, int64_t sats, bool is_final,
+               bool is_coinbase, const TxOutput &value, bool is_final,
                const std::optional<token::SpentToken> &token) {
     *utxo.mutable_outpoint() = MakeOutpointProto(outpoint);
     utxo.set_block_height(block_height);
     utxo.set_is_coinbase(is_coinbase);
-    utxo.set_sats(sats);
+    SetOutputValue(utxo, value);
     utxo.set_is_final(is_final);
     if (token) {
         *utxo.mutable_token() = MakeUtxoTokenProto(token->token);
@@ -42,6 +42,16 @@ template <typename P> void FinishUtxosImpl(const Host &host, UtxoPlan<P> &plan) 
         }
     }
     plan.preconsensus.clear();
+
+    // A confirmed coin's token is read from its script.
+    for (const auto &[idx, script] : plan.coin_scripts) {
+        P &utxo = plan.utxos[idx];
+        if (std::optional<Hash32> token_id = host.CoinTokenId(script)) {
+            SetOutputValue(utxo, TxOutput{.sats = utxo.sats(),
+                                          .token_id = std::move(token_id)});
+        }
+    }
+    plan.coin_scripts.clear();
 
     // A confirmed coin's expiry height comes from the node's record of it.
     std::vector<size_t> confirmed;
@@ -161,7 +171,8 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
         P utxo;
         utxo.set_is_legacy(db_tx->entry.is_legacy);
         SetCommon(utxo, OutPoint{txid, out_idx}, db_tx->block_height,
-                  db_tx->entry.is_coinbase, db_utxo.sats, is_final_height,
+                  db_tx->entry.is_coinbase, TxOutput{.sats = db_utxo.sats},
+                  is_final_height,
                   ReadDbTokenOutput(snap.Store(), snap.Txn(), tx_num, out_idx,
                                     is_token_index_enabled));
         if constexpr (kOutput) {
@@ -169,6 +180,15 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
         }
         if (!is_final_height) {
             plan.preconsensus.emplace_back(plan.utxos.size(), txid);
+        }
+        if (!db_tx->entry.is_legacy) {
+            // The coin's script: stored with it in an Output group (the
+            // Lotus branch and asset groups); the member itself in the
+            // script group, the one Value group.
+            plan.coin_scripts.emplace_back(
+                plan.utxos.size(), group.UtxoData() == UtxoDataKind::Output
+                                       ? db_utxo.script
+                                       : Bytes(member.begin(), member.end()));
         }
         plan.utxos.push_back(std::move(utxo));
     }
@@ -202,7 +222,7 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
         }
         P utxo;
         utxo.set_is_legacy(mempool_tx->tx->version < 7);
-        SetCommon(utxo, mempool_outpoint, -1, false, output.sats, false, token);
+        SetCommon(utxo, mempool_outpoint, -1, false, output, false, token);
         if constexpr (kOutput) {
             utxo.set_script(BytesStr(output.script));
         }

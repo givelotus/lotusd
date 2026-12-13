@@ -145,6 +145,15 @@ public:
         return std::nullopt;
     }
     int64_t EstimateFeeRateSatsPerKb() const override { return 1000; }
+    /** Scripts this host reads as Lotus token coins, with their token. */
+    std::map<Bytes, Hash32> token_scripts;
+    std::optional<Hash32> CoinTokenId(ByteView script) const override {
+        auto it = token_scripts.find(Bytes(script.begin(), script.end()));
+        if (it == token_scripts.end()) {
+            return std::nullopt;
+        }
+        return it->second;
+    }
     std::optional<bool>
     IsFinalizedPreConsensus(const TxId &txid) const override {
         if (auto it = m_preconsensus.find(txid); it != m_preconsensus.end()) {
@@ -778,6 +787,67 @@ BOOST_AUTO_TEST_CASE(script_utxos_route) {
         env.Get("/script/p2pkh/" + P2pkhHex(7) + "/utxos"));
     BOOST_CHECK_EQUAL(utxos.script(), Str(th::P2pkh(7)));
     BOOST_CHECK_EQUAL(utxos.utxos_size(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(token_coin_value) {
+    // A Lotus token output (TxOutput::token_id): its quantity is never
+    // served as sats. Native sats 0, the token id and quantity in `token`,
+    // on /tx (output and spending input) and on /utxos, unconfirmed (from
+    // the mempool tx) and confirmed (from the host's reading of the coin's
+    // script).
+    Env env("query-token-coin");
+    Hash32 token_id;
+    token_id.b.fill(0x4b);
+    const Bytes token_script = th::P2pkh(0x4b);
+    env.host.token_scripts[token_script] = token_id;
+    TxOutput token_output{1000, token_script};
+    token_output.token_id = token_id;
+    Tx d = env.fake.MakeSpend(
+        {{OutPoint{env.c->txid, 0}, Coin{env.c->outputs[0], -1, false}}},
+        {token_output, TxOutput{2000, th::P2pkh(5)}});
+    d.version = 7;
+    d.txid.b.fill(0xd0);
+    env.ix->OnTxAddedToMempool(std::make_shared<const Tx>(d), env.c_time + 1);
+
+    const auto check_token = [&](const auto &value) {
+        BOOST_CHECK_EQUAL(value.sats(), 0);
+        BOOST_REQUIRE(value.has_token());
+        BOOST_CHECK_EQUAL(value.token().token_id(), Hex(token_id));
+        BOOST_CHECK_EQUAL(value.token().atoms(), 1000u);
+        BOOST_CHECK_EQUAL(value.token().entry_idx(), -1);
+        BOOST_CHECK(!value.token().has_token_type());
+    };
+    auto tx = Decode<proto::Tx>(env.Get("/tx/" + Hex(d.txid)));
+    check_token(tx.outputs(0));
+    BOOST_CHECK_EQUAL(tx.outputs(1).sats(), 2000);
+    BOOST_CHECK(!tx.outputs(1).has_token());
+    const std::string utxos_path =
+        "/script/p2pkh/" + P2pkhHex(0x4b) + "/utxos";
+    auto utxos = Decode<proto::ScriptUtxos>(env.Get(utxos_path));
+    BOOST_REQUIRE_EQUAL(utxos.utxos_size(), 1);
+    BOOST_CHECK_EQUAL(utxos.utxos(0).block_height(), -1);
+    check_token(utxos.utxos(0));
+
+    // Spent by e: the input's coin is the token coin.
+    Coin token_coin{token_output, -1, false};
+    Tx e = env.fake.MakeSpend({{OutPoint{d.txid, 0}, token_coin}},
+                              {TxOutput{1000, th::P2pkh(6)}});
+    e.txid.b.fill(0xe0);
+    env.ix->OnTxAddedToMempool(std::make_shared<const Tx>(e), env.c_time + 2);
+    tx = Decode<proto::Tx>(env.Get("/tx/" + Hex(e.txid)));
+    check_token(tx.inputs(0));
+    env.ix->OnTxRemovedFromMempool(e.txid);
+
+    // Mined: the confirmed coin is read back as a token coin.
+    const Block block3 = env.fake.MakeBlock(2, {*env.c, d});
+    env.fake.Extend(block3);
+    env.ix->OnBlockConnected(block3);
+    utxos = Decode<proto::ScriptUtxos>(env.Get(utxos_path));
+    BOOST_REQUIRE_EQUAL(utxos.utxos_size(), 1);
+    BOOST_CHECK_EQUAL(utxos.utxos(0).block_height(), 3);
+    check_token(utxos.utxos(0));
+    tx = Decode<proto::Tx>(env.Get("/tx/" + Hex(d.txid)));
+    check_token(tx.outputs(0));
 }
 
 BOOST_AUTO_TEST_CASE(scripthash_routes) {

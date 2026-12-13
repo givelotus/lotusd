@@ -9,6 +9,7 @@
 
 #include <chronik/native/http.h>
 #include <chronik/native/tx/legacy_tx.h>
+#include <ext/lotus_v2/groups/groups.h>
 #include <ext/lotus_v2/types.h>
 
 #include <blockindex.h>
@@ -168,51 +169,61 @@ template <typename TxInT> bool IsMintInput(const TxInT &input) {
 
 /**
  * The state root of a Lotus V2 HAS_STATE output, or empty: the Rust
- * make_tx_proto's v2_state_root, which decodes the indexed script as a
- * canonical V2 output frame (or `0x6a || frame`, see
- * decode_v2_output_script).
+ * make_tx_proto's v2_state_root.
  */
 Bytes V2StateRoot(ByteView script) {
-    std::optional<lotus_v2::Output> out = lotus_v2::Output::Decode(script);
-    if (!out && script.size() >= 44 && script[0] == 0x6a) {
-        out = lotus_v2::Output::Decode(script.subspan(1));
-    }
+    const std::optional<lotus_v2::Output> out =
+        lotus_v2::DecodeV2OutputScript(script);
     if (!out || !out->HasState()) {
         return {};
     }
     return Bytes(out->state_root.b.begin(), out->state_root.b.end());
 }
 
-/** Fill the V2 state roots of a transaction's own outputs. */
-void FillV2StateRoots(Tx &tx) {
+/** The token a Lotus V2 indexed output script carries, if any. */
+std::optional<Hash32> V2TokenId(ByteView script) {
+    const std::optional<lotus_v2::Output> out =
+        lotus_v2::DecodeV2OutputScript(script);
+    if (!out || !out->HasToken()) {
+        return std::nullopt;
+    }
+    return out->token_id;
+}
+
+/**
+ * Fill the facts a Lotus V2 output's frame holds (state root, token) for a
+ * transaction's own outputs.
+ */
+void FillV2OutputFacts(Tx &tx) {
     if (tx.version < 7) return;
     if constexpr (kV2Outputs<CTxOut>) {
         for (TxOutput &output : tx.outputs) {
             output.state_root = V2StateRoot(output.script);
+            output.token_id = V2TokenId(output.script);
         }
     }
 }
 
 TxOutput ConvertOutput(const CTxOut &output) {
-    TxOutput out{
+    return TxOutput{
         .sats = output.nValue / Amount::satoshi(),
         .script = OutputScript(output),
     };
-    if constexpr (requires { output.HasToken(); }) {
-        out.has_token = output.HasToken();
-    }
-    return out;
 }
 
 Coin ConvertCoin(const ::Coin &coin) {
     const int32_t height =
         coin.GetHeight() == 0x7fff'ffff ? -1 : int32_t(coin.GetHeight());
-    return Coin{
+    Coin out{
         .output = ConvertOutput(coin.GetTxOut()),
         .height = height,
         .is_coinbase = coin.IsCoinBase(),
         .is_legacy = coin.IsLegacy(),
     };
+    if (!out.is_legacy) {
+        out.output.token_id = V2TokenId(out.output.script);
+    }
+    return out;
 }
 
 size_t GetFirstBlockTxOffset(const CBlock &block, size_t block_data_pos) {
@@ -269,7 +280,7 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
     for (const CTxOut &output : tx.vout) {
         out.outputs.push_back(ConvertOutput(output));
     }
-    FillV2StateRoots(out);
+    FillV2OutputFacts(out);
     out.locktime = tx.nLockTime;
     // The size of the transaction's own bytes.
     out.wire_size = uint32_t(::GetSerializeSize(tx));
@@ -611,7 +622,7 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
                                   CScript(o.script.begin(), o.script.end()));
         }
         out.tx.txid = ToHash(CTransaction(mtx).GetId());
-        FillV2StateRoots(out.tx);
+        FillV2OutputFacts(out.tx);
     } else {
         // The txid is that of the decoded fields.
         const Bytes ser = SerializeLegacyTx(out.tx);
@@ -819,6 +830,13 @@ AbcHost::CoinExpiryHeights(std::span<const OutPoint> outpoints) const {
         }
     }
     return result;
+}
+
+std::optional<Hash32> AbcHost::CoinTokenId(ByteView script) const {
+    if constexpr (kV2Outputs<CTxOut>) {
+        return V2TokenId(script);
+    }
+    return std::nullopt;
 }
 
 std::optional<bool>
