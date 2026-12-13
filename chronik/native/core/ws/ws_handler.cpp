@@ -241,6 +241,11 @@ Bytes TxMsgBytes(const TxMsg &tx_msg) {
         case TxMsgType::Kind::Invalidated:
             tx->set_msg_type(proto::TX_INVALIDATED);
             break;
+        case TxMsgType::Kind::StatusChanged:
+            tx->set_msg_type(proto::TX_STATUS_CHANGED);
+            tx->set_tx_status(
+                query::TxStatusOf(false, tx_msg.msg_type.frozen));
+            break;
     }
     tx->set_txid(HashBytesStr(tx_msg.txid));
     return Encode(msg);
