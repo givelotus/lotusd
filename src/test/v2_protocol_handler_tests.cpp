@@ -473,6 +473,23 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     BOOST_CHECK_EQUAL(
         metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::INVALID)),
         0U);
+    // The rebuild sources split the same outcomes: no frozen overlay here,
+    // and the block holds nothing but its coinbase
+    {
+        using node::BlockRebuildSource;
+        const auto rebuilds{[&](BlockRebuildSource source) {
+            const auto &c{metrics.m.block_rebuilds};
+            const std::array<size_t, 2> no{size_t(source), 0};
+            const std::array<size_t, 2> yes{size_t(source), 1};
+            BOOST_CHECK_EQUAL(c.Value(c.SeriesIndex(yes)), 0U);
+            return c.Value(c.SeriesIndex(no));
+        }};
+        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::FALLBACK), 1U);
+        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::NOT_REQUESTED), 3U);
+        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::EMPTY), 1U);
+        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::MEMPOOL), 0U);
+        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::FROZEN_NEWEST), 0U);
+    }
 
     {
         LOCK(cs_main);
@@ -3952,6 +3969,44 @@ BOOST_AUTO_TEST_CASE(
     verify_cut({tx1, tx2, tx3});
     // Repeat to exercise the cached SubtreeARoot fast path.
     verify_cut({tx1, tx2});
+}
+
+BOOST_AUTO_TEST_CASE(block_relay_tracker) {
+    using Part = BlockRelayTracker::Part;
+    BlockRelayTracker tracker;
+    const auto t0{std::chrono::steady_clock::time_point{} + 1s};
+    const BlockHash a{uint256{1}}, b{uint256{2}};
+    // Untracked: nothing is kept
+    tracker.AddPart(a, Part::COMPACT, 100);
+    BOOST_CHECK(!tracker.Connected(a, t0));
+    BOOST_CHECK_EQUAL(tracker.Size(), 0U);
+
+    tracker.Start(a, /*source=*/6, t0, /*bytes=*/120, /*block_size=*/5000);
+    // A second header: its bytes count, the first outcome stays
+    tracker.Start(a, /*source=*/7, t0 + 1s, 120, 5000);
+    tracker.AddPart(a, Part::COMPACT, 300);
+    tracker.AddMissing(a, 2);
+    tracker.AddPart(a, Part::TXNS, 400);
+    tracker.AddPart(b, Part::FULL, 9999);
+    const auto done{tracker.Connected(a, t0 + 3s)};
+    BOOST_REQUIRE(done);
+    BOOST_CHECK_EQUAL(done->source, 6U);
+    BOOST_CHECK(done->elapsed == std::chrono::seconds{3});
+    BOOST_CHECK_EQUAL(done->bytes, 120U + 120U + 300U + 400U);
+    BOOST_CHECK_EQUAL(done->block_size, 5000U);
+    BOOST_CHECK(done->compact && done->txns && !done->full);
+    BOOST_CHECK_EQUAL(done->missing, 2U);
+    // Forgotten once connected
+    BOOST_CHECK(!tracker.Connected(a, t0 + 4s));
+    BOOST_CHECK_EQUAL(tracker.Size(), 0U);
+
+    // Bounded: the oldest goes first
+    for (size_t i = 0; i < BlockRelayTracker::MAX_BLOCKS + 1; ++i) {
+        tracker.Start(BlockHash{uint256{uint8_t(10 + i)}}, 0, t0, 1, 1);
+    }
+    BOOST_CHECK_EQUAL(tracker.Size(), BlockRelayTracker::MAX_BLOCKS);
+    BOOST_CHECK(!tracker.Connected(BlockHash{uint256{uint8_t(10)}}, t0));
+    BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
