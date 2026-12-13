@@ -1868,13 +1868,19 @@ BOOST_AUTO_TEST_CASE(test_v2_input_scripts_and_mints) {
     opTwo.script = {0x52};
     tx.vin[2].nFlags = 1;
     tx.vin[2].vWitnesses = {opTwo};
-    tx.vout = {V0LeafOutput(SATOSHI, CScript() << OP_1)};
+    // Output 1 carries the minted token: its value is a token quantity.
+    lotus::v2::Output token = V0LeafV2Output(1000 * SATOSHI, CScript() << OP_1);
+    token.flags |= 1;
+    token.token_id.fill(0x02);
+    tx.vout = {V0LeafOutput(SATOSHI, CScript() << OP_1),
+               CTxOut::FromV2Output(token)};
     // The node's spent coins hold a placeholder at the mint input's index
-    // (MintInputCoin): a zero-value, empty-script coin.
+    // (MintInputCoin): a zero-value, empty-script coin. Input 2 spends a
+    // token coin.
     const std::vector<::Coin> coins = {
         ::Coin(CTxOut(10 * SATOSHI, CScript() << OP_3), 5, false),
         ::Coin(CTxOut(Amount::zero(), CScript()), 1, false),
-        ::Coin(CTxOut(20 * SATOSHI, CScript() << OP_4), 6, true),
+        ::Coin(CTxOut::FromV2Output(token), 6, true),
     };
     const cn::Tx out =
         cn::abc::ConvertTx(/*is_coinbase=*/false, CTransaction(tx), coins);
@@ -1892,7 +1898,16 @@ BOOST_AUTO_TEST_CASE(test_v2_input_scripts_and_mints) {
     BOOST_CHECK_EQUAL(out.inputs[1].sequence, tx.vin[1].nSequence);
     BOOST_CHECK_EQUAL(HexStr(out.inputs[2].script), "52");
     BOOST_CHECK_EQUAL(out.inputs[2].prev_out.out_idx, 2u);
-    BOOST_CHECK_EQUAL(out.inputs[2].coin->output.sats, 20);
+    // The token is read from the output frame, for an output and a coin.
+    cn::Hash32 token_id;
+    token_id.b.fill(0x02);
+    BOOST_CHECK_EQUAL(out.inputs[2].coin->output.sats, 1000);
+    BOOST_CHECK(out.inputs[2].coin->output.token_id == token_id);
+    BOOST_CHECK(!out.inputs[0].coin->output.token_id);
+    BOOST_REQUIRE_EQUAL(out.outputs.size(), 2u);
+    BOOST_CHECK(!out.outputs[0].token_id);
+    BOOST_CHECK(out.outputs[1].token_id == token_id);
+    BOOST_CHECK_EQUAL(cn::NativeSats(out.outputs[1]), 0);
     BOOST_CHECK(out.inputs[2].coin->is_coinbase);
     BOOST_CHECK(!out.inputs[2].is_mint);
 
