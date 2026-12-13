@@ -15,8 +15,15 @@ has brought about. Here a few nodes validate each relayed body a set time after
 it is queued (-snowstormtestadmitdelayms, regtest only), with the wait settings
 left at their defaults; bodies fetched for absent members go ahead, undelayed. Of
 a burst of chains given to node 0, the rest of the mesh freezes members before
-those nodes have admitted them, children together with parents. Whether it does
-depends on where the burst falls in the rounds, so up to three bursts are sent.
+those nodes have admitted them, children together with parents.
+
+Whether it does depends on where the burst falls in the rounds, and on how long
+the mesh takes to freeze, which grows with the load on the machine. The delay
+can't simply be made long: a node takes on a frozen member as absent only in the
+round it is itself part of, and a node that admits nothing is part of none, so a
+freeze that has passed it by leaves it without the batch until the next block.
+The test therefore sends bursts until one brings an absent child waiting for its
+parent, up to BURSTS of them.
 
 The delayed nodes must then fill their absent members, children waiting for
 parents, none given up, and come to the same frozen root as the rest with every
@@ -32,14 +39,17 @@ from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
 FETCH_TIMEOUT_MS = 5000
-ADMIT_DELAY_MS = 3000
+# Under the fetch timeout, and as near it as leaves room: the longer the delay,
+# the likelier a freeze overtakes the admission.
+ADMIT_DELAY_MS = 4500
 # The delayed nodes: a few of the mesh.
 DELAYED = range(MESH_SIZE - 6, MESH_SIZE)
 CHAINS = 40
 DEPTH = 10
 SETTLE_SECS = 120
-# Most bursts sent for an absent child to wait for its parent
-BURSTS = 3
+# Most bursts sent for an absent child to wait for its parent. On a loaded
+# machine about half of the bursts bring one.
+BURSTS = 12
 
 
 class SnowstormAbsentParentTest(SnowstormMesh, BitcoinTestFramework):
