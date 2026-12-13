@@ -23,6 +23,7 @@
 //    the node's ScriptCompression, which is what the bridge exposed.
 
 #include <hosts/abc/abc_host.h>
+#include <hosts/abc/abc_subscriber.h>
 #include <hosts/abc/abc_v2.h>
 
 #include <chronik/native/codec/script_compress.h>
@@ -42,6 +43,7 @@
 #include <compressor.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <kernel/mempool_policy.h>
 #include <crypto/sha256.h>
 #include <feerate.h>
 #include <lotus_v2/output.h>
@@ -276,6 +278,54 @@ void CheckRuntimeError(F &&f, const std::string &expected) {
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(chronik_native_abc_tests)
+
+// A freeze extends the frozen chain: its new layers are the frozen txs. A
+// replaced chain (a new tip) is compared member by member: a tx in both
+// (carried across) has no event, one only in the old chain left the state.
+BOOST_AUTO_TEST_CASE(test_diff_frozen) {
+    const auto tx = [](uint32_t n) {
+        CMutableTransaction mtx;
+        mtx.nLockTime = n;
+        return MakeTransactionRef(mtx);
+    };
+    const auto id = [](const CTransactionRef &t) {
+        cn::TxId txid;
+        std::memcpy(txid.b.data(), t->GetId().begin(), 32);
+        return txid;
+    };
+    const auto layer = [](std::shared_ptr<const TemplateLayer> prev,
+                          std::vector<CTransactionRef> batch) {
+        auto l = std::make_shared<TemplateLayer>();
+        l->prev = std::move(prev);
+        l->batch = std::move(batch);
+        return std::shared_ptr<const TemplateLayer>(std::move(l));
+    };
+    const auto a = tx(1), b = tx(2), c = tx(3), d = tx(4);
+    const auto l1 = layer(nullptr, {a});
+    const auto l2 = layer(l1, {b, c});
+
+    auto change = cn::abc::DiffFrozen(nullptr, l1);
+    BOOST_CHECK(change.frozen == std::vector<cn::TxId>{id(a)});
+    BOOST_CHECK(change.unfrozen.empty());
+    change = cn::abc::DiffFrozen(l1, l2);
+    BOOST_CHECK((change.frozen == std::vector<cn::TxId>{id(b), id(c)}));
+    BOOST_CHECK(change.unfrozen.empty());
+
+    // A tip wipes everything: all three leave.
+    change = cn::abc::DiffFrozen(l2, nullptr);
+    BOOST_CHECK(change.frozen.empty());
+    std::vector<cn::TxId> all{id(a), id(b), id(c)};
+    std::sort(all.begin(), all.end());
+    BOOST_CHECK(change.unfrozen == all);
+
+    // A tip keeps c in a new chain and freezes d: only a and b leave.
+    const auto carried = layer(layer(nullptr, {c}), {d});
+    change = cn::abc::DiffFrozen(l2, carried);
+    BOOST_CHECK(change.frozen == std::vector<cn::TxId>{id(d)});
+    std::vector<cn::TxId> left{id(a), id(b)};
+    std::sort(left.begin(), left.end());
+    BOOST_CHECK(change.unfrozen == left);
+}
 
 // ---- bridgeprimitives_tests ----
 
