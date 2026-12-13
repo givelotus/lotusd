@@ -7111,6 +7111,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         try {
             dust_limit = V2DustLimitAfter(pindex->pprev->GetBlockHash(),
                                           uint64_t(pindex->pprev->nHeight));
+        } catch (const V2StateCacheError &failure) {
+            return FatalError(m_chainman.GetNotifications(), state,
+                              failure.what());
         } catch (const std::runtime_error &failure) {
             return state.Error(failure.what());
         }
@@ -7239,6 +7242,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     lotus::v2::RentRate rent{};
     try {
         rent = RentRateOfBlock(pindex);
+    } catch (const V2StateCacheError &failure) {
+        return FatalError(m_chainman.GetNotifications(), state, failure.what());
     } catch (const std::runtime_error &failure) {
         return state.Error(failure.what());
     }
@@ -8231,6 +8236,11 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
             m_chainman.m_options.signals->ChainStateFlushed(
                 this->GetRole(), m_chain.GetLocator());
         }
+    } catch (const V2StateCacheError &e) {
+        // Also at shutdown, where nothing above this catches it.
+        return FatalError(m_chainman.GetNotifications(), state,
+                          std::string("System error while flushing: ") +
+                              e.what());
     } catch (const std::runtime_error &e) {
         return FatalError(m_chainman.GetNotifications(), state,
                           std::string("System error while flushing: ") +
