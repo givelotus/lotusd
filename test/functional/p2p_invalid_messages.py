@@ -22,6 +22,7 @@ from test_framework.messages import (
     msg_ping,
     msg_version,
     ser_string,
+    uint256_from_compact,
 )
 from test_framework.p2p import P2PDataStore, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
@@ -411,7 +412,9 @@ class InvalidMessagesTest(BitcoinTestFramework):
         blockheader.nTime = int(time.time())
         blockheader.nBits = blockheader_tip.nBits
         blockheader.nHeight = blockheader_tip.nHeight + 1
-        while not blockheader.hash_hex.startswith("0"):
+        # Proof of work reads the block hash as a number.
+        target = uint256_from_compact(blockheader.nBits)
+        while blockheader.pow_int > target:
             blockheader.nNonce += 1
         peer = self.nodes[0].add_p2p_connection(P2PInterface())
         peer.send_and_ping(msg_headers([blockheader]))
@@ -421,7 +424,7 @@ class InvalidMessagesTest(BitcoinTestFramework):
         assert_equal(chaintips[0]["hash"], blockheader.hash_hex)
 
         # invalidate PoW
-        while not blockheader.hash_hex.startswith("f"):
+        while blockheader.pow_int <= target:
             blockheader.nNonce += 1
         with self.nodes[0].assert_debug_log(
             ["Misbehaving", "header with invalid proof of work"]
