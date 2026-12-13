@@ -5,6 +5,9 @@
 #include <snowstorm/v2/events.h>
 #include <snowstorm/v2/limits.h>
 #include <snowstorm/v2/wire.h>
+
+#include <array>
+#include <cstddef>
 /** @defgroup snowstorm_v2_stats Snowstorm contract v4 observation
  * CONTRACT ONLY. §10. Values are caller-owned copies from a const call. They let an
  * independent harness recompute the core's sets and votes. They are never core inputs.
@@ -136,6 +139,8 @@ struct CallObservation {
     bool candidate_changed{};
     bool root_run_cleared{};
 };
+/** Round counts by number polled are kept up to this many; more count here. */
+inline constexpr std::size_t MAX_POLLED_COUNTED{63};
 /** §§10,11.5: monotone counters. Each discarded input is counted, not penalized. */
 struct Counters {
     std::uint64_t stale_journal_events{};
@@ -181,6 +186,23 @@ struct Counters {
     std::uint64_t fallback_undecoded{};
     /** §§6.7,10: retained replies a rescue peel finished decoding. */
     std::uint64_t rescue_completions{};
+    /** §10: round ends, indexed by the number polled (63 at most), by result: a root success,
+     * or a failure in which some polled peer was silent at the deadline, else one in which
+     * some polled peer abstained, else any other failure (disagreement, W moving). */
+    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_succeeded{};
+    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_failed_silent{};
+    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_failed_abstained{};
+    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_failed_other{};
+    /** §8.6: rounds that cleared a nonempty root or item run because they polled a different
+     * number of peers than the runs were scored at. */
+    std::uint64_t run_resets_polled_change{};
+    /** §8.5: conflict sets that reached the contested bound (a subset of contested_sets, which
+     * also counts hold-limit marks). */
+    std::uint64_t contested_bounds_reached{};
+    /** §6.12: repair sessions that ended with no range left differing, and failed rounds whose
+     * same-ID reporters were at least one but fewer than the trigger requires. */
+    std::uint64_t repairs_completed{};
+    std::uint64_t repairs_short_of_reporters{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
