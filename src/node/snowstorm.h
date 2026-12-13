@@ -315,9 +315,15 @@ struct SnowstormDependencies {
     ChainstateManager &chainman;
     //! The policy `mempool` was built with
     SnowstormPolicy &policy;
-    //! The network-size estimate (net/netsize_gossip.h), read as each tip
-    //! arrives; unset, or no estimate yet, closes rounds below the sample size
-    std::function<std::optional<double>()> network_size;
+    //! The network-size estimate (net/netsize_gossip.h) for the given tip at
+    //! its height, read as that tip arrives; unset, or no estimate, closes
+    //! rounds below the sample size
+    std::function<std::optional<double>(const BlockHash &tip, int height)> network_size;
+    //! Whether this node makes network-size claims, so is one of the nodes
+    //! the estimate counts. The gate's `(n + 1) * F >= E` counts the node as
+    //! one of E; a node that is not compares its n peers alone, n * F >= E,
+    //! which is the same rule with E + F.
+    bool counted_in_estimate{true};
 };
 
 /** Whether this binary contains the Snowstorm host. */
