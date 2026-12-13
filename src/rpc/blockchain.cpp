@@ -32,6 +32,7 @@
 #include <node/utxo_snapshot.h>
 #include <primitives/transaction.h>
 #include <rpc/async_waiter.h>
+#include <rpc/rawtransaction_util.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -1240,6 +1241,7 @@ RPCHelpMan gettxout() {
                      }},
                     {RPCResult::Type::STR_HEX, "stateRoot", /*optional=*/true,
                      "HAS_STATE output state root (only if present)"},
+                    OutputFieldsDoc(/*optional=*/false),
                     {RPCResult::Type::BOOL, "coinbase", "Coinbase or not"},
                     {RPCResult::Type::NUM, "expiryheight", /*optional=*/true,
                      "Height from which anyone may spend this coin (only for "
@@ -1330,6 +1332,7 @@ RPCHelpMan gettxout() {
                     v2out.HasState()) {
                     ret.pushKV("stateRoot", HexStr(v2out.state_root));
                 }
+                ret.pushKV("output", OutputFieldsToUniv(snap_coin->GetTxOut()));
                 ret.pushKV("coinbase", snap_coin->IsCoinBase());
                 if (snap_coin->GetHeight() != MEMPOOL_HEIGHT) {
                     ret.pushKV("expiryheight",
@@ -1376,6 +1379,7 @@ RPCHelpMan gettxout() {
                 v2out.HasState()) {
                 ret.pushKV("stateRoot", HexStr(v2out.state_root));
             }
+            ret.pushKV("output", OutputFieldsToUniv(coin->GetTxOut()));
             ret.pushKV("coinbase", coin->IsCoinBase());
             if (coin->GetHeight() != MEMPOOL_HEIGHT) {
                 ret.pushKV("expiryheight", coin->GetExpirationHeight());
