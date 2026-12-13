@@ -23,6 +23,23 @@ All its decisions are provisional. Rules marked [SIM] rest on a simulation model
 | Peel work bound | §12 | `peeler_engine.cpp` | Bounds by hand | T12, T23 |
 | Holding set and loser drop | §§1.5, 7.6, 11.3 | Host only | Host cases | T40, T41, daemon boundary cases |
 
+## The owner's decision of 2026-12-13: a block of the first frozen batches keeps the rest
+
+"It should wipe everything UNDER the new tip — unless it's a tip that is not part of the miniblock list." **Where this section differs from §11.3 below, this section wins.** [DECISIONS.md](docs/DECISIONS.md) records the decision and the choices made in the lane.
+
+**§11.3, as decided.** `TipChanged` is the atomic reset of §11.3, with one exception. When the host finds that the connected block holds exactly the members of batches `E_1..E_k` of the `n` the old tip froze, and nothing else, it sets `TipChanged::consumed_epochs = k`; in every other case, for any other block, a disconnect, a reorg, or tip marks that coalesced, it is 0. With `k > 0`, and with Snowstorm on for the new tip and `surviving` tracked, the core refreezes `E_{k+1}..E_n` in order on the new tip as its epochs `1..n-k`, with no vote, from the empty prefix: each keeps its members, bodies and records, and its prefix root and overlay root are those of the same batches frozen afresh on the new tip (roots take no tip input). A kept batch with a member that is not in `surviving` (it left the pool in the tip change, or was a frozen absent member) starts over in `U`, and so does every batch after it. Each kept batch is a `Frozen` with `carried` set, before the tip's first cut. Everything else is discarded as before: all item, vote, round, record, mark and sizing state; bodies in no kept batch enter `U`; the epoch is `n-k+1`. A tip that is off keeps nothing.
+
+**The host's test (§1.5).** `k` is the largest `j` such that every member of layers `1..j` was removed from the mempool for the block in the tip section, and `nTx - 1 = |O_j|`, provided the tip mark says one block was connected on the old tip (`TipMark::connected_on`, null after a disconnect in the section and when marks coalesce). So a block of layers `1..k` and anything more, or of part of a layer, gives 0.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Tip (§11.3) | Agreement semantics, local | `TipChanged::consumed_epochs`; `kept_batches` and `carry_batches` in `node_journal.cpp`; `Frozen::carried` | Node lane |
+| Host (§1.5) | Host | `SnowstormHost::ConsumedLayers`; the tip mark's `connected_on` and `block_txs` (`snowstorm_journal.h`, `MempoolPolicy::EndTipSection`); `getsnowstorminfo` `frozen.carried` counts carried batches, `frozen.batches` only voted ones | Daemon |
+| Behind (§6.11) | Stated | A node that froze fewer batches than the block consumed plus kept keeps what its own chain allows (often nothing) and catches up by §6.11's first row; its item state is fresh at the tip, so no FINAL from the old tip holds it apart | None |
+| FINAL-in outside the peers' batch (§§6.11, 8.4) | Stated, open for the owner | An item FINAL-in here that the peers' batch for this epoch leaves out stays in `W`, so the node stays apart until the tip, as a FINAL-out in an honest race does (v5.36) | Owner |
+
+**Tests:** `a_block_of_the_first_batches_keeps_the_rest_frozen`, `a_kept_batch_missing_a_member_starts_over_with_every_later_one`, `a_tip_that_is_off_keeps_nothing`, `a_node_behind_at_the_carry_converges_to_the_kept_chain` and `historical_replies_bring_a_node_behind_to_the_batch_unless_it_is_final_in_outside_it` in `test/v2_impl_node_tests.cpp`; the daemon's `feature_snowstorm_layer_carry.py`.
+
 ## What contract v5.44 changes for the node and tests
 
 The owner's decisions of 2026-12-13: a node below its sample size polls every peer it has, provided those peers and itself are about the whole network by the node's network-size estimate. **Where this section differs from the sections below, this section wins:** every statement below that a round opens only with `D>=K`, that a tip is on from `D>=K`, or that every round samples exactly K reads as: a round polls `n = polled_peers(D, K) = min(D, K)` peers and opens when `may_freeze(n, K, E)` holds, and a tip is on when it holds at its `TipChanged`. `E` is the tip's `TipChanged::network_size`. [DECISIONS.md](docs/DECISIONS.md) records the decision and the one choice made in the lane.
