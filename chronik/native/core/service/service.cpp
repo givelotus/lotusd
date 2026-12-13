@@ -138,7 +138,7 @@ Service::Start(const Host &host, ServiceParams params,
                       });
     for (const auto &ext : indexer.Extensions()) {
         // (WS script types are registered by the indexer at startup.)
-        ext->RegisterRoutes(*impl->router);
+        ext->RegisterRoutes(*impl->router, &indexer);
     }
 
     impl->pool =
