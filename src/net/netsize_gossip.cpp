@@ -7,6 +7,7 @@
 #include <chain.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace netsize {
@@ -39,11 +40,18 @@ Gossip::Gossip(CKey key, SendFn send, bool claims)
     : m_key{std::move(key)}, m_pubkey{PubKeyOf(m_key)},
       m_send{std::move(send)}, m_claims{claims} {}
 
-void Gossip::AddPeer(NodeId peer) {
+void Gossip::AddPeer(NodeId peer, bool inbound) {
     std::vector<std::pair<NodeId, Claim>> out;
     {
         LOCK(m_mutex);
-        m_peer_known.try_emplace(peer);
+        if (m_peer_known.try_emplace(peer).second) {
+            if (inbound) {
+                m_peer_inbound.insert(peer);
+                ++m_peers_inbound;
+            } else {
+                ++m_peers_outbound;
+            }
+        }
         Collect(out, nullptr, peer);
     }
     Send(out);
@@ -51,7 +59,13 @@ void Gossip::AddPeer(NodeId peer) {
 
 void Gossip::RemovePeer(NodeId peer) {
     LOCK(m_mutex);
-    m_peer_known.erase(peer);
+    if (m_peer_known.erase(peer)) {
+        if (m_peer_inbound.erase(peer)) {
+            --m_peers_inbound;
+        } else {
+            --m_peers_outbound;
+        }
+    }
     m_held.erase(peer);
 }
 
@@ -111,10 +125,17 @@ void Gossip::OnTip(const CBlockIndex &tip) {
         }
     }
     std::vector<std::pair<NodeId, std::pair<Claim, arith_uint256>>> checked;
-    for (auto &[peer, claim] : held) {
-        if (const auto id{VerifyClaim(claim)}) {
-            checked.emplace_back(peer, std::make_pair(std::move(claim), *id));
+    if (!held.empty()) {
+        const auto verify_start{std::chrono::steady_clock::now()};
+        for (auto &[peer, claim] : held) {
+            if (const auto id{VerifyClaim(claim)}) {
+                checked.emplace_back(peer, std::make_pair(std::move(claim), *id));
+            }
         }
+        m_verify_ns += uint64_t(std::max<int64_t>(
+            0, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now() - verify_start)
+                   .count()));
     }
     std::vector<std::pair<NodeId, Claim>> out;
     {
@@ -162,6 +183,9 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
                 auto &held{m_held[from]};
                 held.push_back(claim);
                 if (held.size() > HELD_CLAIMS_PER_PEER) held.pop_front();
+                ++m_held_claims;
+            } else {
+                ++m_unverified;
             }
             return ClaimResult::UNKNOWN_BLOCK;
         }
@@ -170,12 +194,21 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
         // this could equally withhold its claims)
         slot->second.exchanged = true;
         if (slot->second.best && !(id < slot->second.best_id)) {
+            ++m_unverified;
             return ClaimResult::NOT_IMPROVED;
         }
     }
-    if (!VerifyClaim(claim)) {
+    const auto verify_start{std::chrono::steady_clock::now()};
+    const bool good{VerifyClaim(claim)};
+    m_verify_ns += uint64_t(std::max<int64_t>(
+        0, std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now() - verify_start)
+               .count()));
+    if (!good) {
+        ++m_bad_proof;
         return ClaimResult::BAD_PROOF;
     }
+    ++m_verified;
     std::vector<std::pair<NodeId, Claim>> out;
     {
         LOCK(m_mutex);
@@ -202,6 +235,7 @@ bool Gossip::Improve(const Claim &claim, const arith_uint256 &id) {
     }
     slot.best = claim;
     slot.best_id = id;
+    ++m_minimum_changes;
     return true;
 }
 
