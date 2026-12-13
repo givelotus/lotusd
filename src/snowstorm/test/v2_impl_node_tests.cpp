@@ -6925,11 +6925,9 @@ int rounds_to_freeze(SnowstormNode &node, const TxHandle &body, Time &now, int l
 /** §§8.1, 8.6 [v5.44]: below 7 polled peers a freeze takes every one. Of four peers, three matching and
  * one abstaining, or one silent until the deadline, is never a root success: the run stays at zero
  * however many rounds run, and nothing freezes. Four that all match freeze at exactly
- * unanimous_run_length(4) rounds, 11; one peer alone at 41. */
+ * UNANIMOUS_RUN_LENGTH rounds, 3; so does one peer alone. */
 BOOST_AUTO_TEST_CASE(below_seven_polled_a_freeze_takes_every_peer) {
-    const auto &table = default_run_table();
-    BOOST_REQUIRE_EQUAL(unanimous_run_length(table, 4, RunScope::root), 11U);
-    BOOST_REQUIRE_EQUAL(unanimous_run_length(table, 1, RunScope::root), 41U);
+    BOOST_REQUIRE_EQUAL(UNANIMOUS_RUN_LENGTH, 3U);
     const auto polls_of = [](const Actions &actions) {
         std::vector<std::pair<PeerId, Poll>> polls;
         for (const auto &action : actions) {
@@ -6970,12 +6968,12 @@ BOOST_AUTO_TEST_CASE(below_seven_polled_a_freeze_takes_every_peer) {
                 polls = polls_of(next);
             }
             BOOST_CHECK(node.stats().batches.empty());
-            // The open round, then more, with all four matching: the freeze comes at the eleventh.
+            // The open round, then more, with all four matching: the freeze comes at the third.
             BOOST_REQUIRE_EQUAL(polls.size(), 4U);
             bool frozen = false;
             for (const auto &[peer, poll] : polls) frozen = froze(node.apply(WireMessage{peer, match_frame(poll, w)}, now)) || frozen;
             BOOST_REQUIRE(!frozen);
-            BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 60), 10);
+            BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 60), 2);
         }
     }
     auto alone = connected_node(1);
@@ -6983,21 +6981,21 @@ BOOST_AUTO_TEST_CASE(below_seven_polled_a_freeze_takes_every_peer) {
     alone.apply(tip_event({{common, 1}}), 0);
     BOOST_REQUIRE(alone.stats().snowstorm_on);
     Time now = 0;
-    BOOST_CHECK_EQUAL(rounds_to_freeze(alone, common, now, 100), 41);
+    BOOST_CHECK_EQUAL(rounds_to_freeze(alone, common, now, 100), 3);
     BOOST_CHECK_EQUAL(alone.stats().round.k, 1U);
 }
-/** §8.6 [v5.44]: a run is scored at one number polled. Two peers matching for ten rounds, then a third:
- * the next round polls three, clears the run, and the freeze takes unanimous_run_length(3), 14
- * rounds of three, not the 11 left of two's 21. */
+/** §8.6 [v5.44]: a run is scored at one number polled. Two peers matching for two rounds, then a third:
+ * the next round polls three, clears the run, and the freeze takes three rounds of three, not the one
+ * left of two's three. */
 BOOST_AUTO_TEST_CASE(a_change_in_the_number_polled_clears_the_run) {
     auto node = connected_node(2);
     const auto common = tx(1);
     node.apply(tip_event({{common, 1}}), 0);
     Time now = 0;
-    BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 10), 0);
-    BOOST_CHECK_EQUAL(node.stats().root_run_length, 10U);
+    BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 2), 0);
+    BOOST_CHECK_EQUAL(node.stats().root_run_length, 2U);
     node.apply(PeerConnected{3, {WIRE_VERSION, 100, true}}, now);
-    BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 60), 14);
+    BOOST_CHECK_EQUAL(rounds_to_freeze(node, common, now, 60), 3);
     BOOST_CHECK_EQUAL(node.stats().round.k, 3U);
 }
 /** §8.1 [v5.44]: with no pollable peer a tip is off, as any tip below K was before: no round, no cut,

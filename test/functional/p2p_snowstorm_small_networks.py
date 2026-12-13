@@ -35,9 +35,9 @@ from test_framework.wallet import MiniWallet
 
 #: regtest's sample size, which no network here reaches.
 K = 37
-#: Rounds in a row in which n polled peers must all agree for the root to freeze
-#: (snowstorm::v2::unanimous_run_length at the default epsilon), n below 7.
-UNANIMOUS_ROUNDS = {1: 41, 2: 21, 3: 14, 4: 11, 5: 9, 6: 7}
+#: Rounds in a row in which every polled peer must agree for a run to qualify,
+#: below 7 polled (snowstorm::v2::UNANIMOUS_RUN_LENGTH).
+UNANIMOUS_RUN_LENGTH = 3
 NODES = 8
 ARGS = MESH_ARGS + [
     "-snowstorm=1", "-snowstormidlepollms=100",
@@ -139,7 +139,7 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
             # An abstention ends a round at once, so many rounds are cheap; a
             # silent peer holds each round to its deadline, which doubles, so
             # a few rounds show it: none is a success, and no run grows.
-            rounds = 2 * UNANIMOUS_ROUNDS[4] if peer is not SnowstormPeer else 4
+            rounds = 4 * UNANIMOUS_RUN_LENGTH if peer is not SnowstormPeer else 4
             start = [p.polls for p in extra]
             self.wait_until(lambda: all(p.polls >= s + rounds for p, s in zip(extra, start)),
                             timeout=300)
