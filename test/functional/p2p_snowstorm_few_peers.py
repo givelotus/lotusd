@@ -123,7 +123,9 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         self.log.info("Losing every one within the tip keeps it on, with no new rounds")
         self.drop(len(self.peers))
         self.wait_until(lambda: self.state()[1] == 0)
-        assert_equal(self.state(), (True, 0, True))
+        # On for the tip, but with rounds paused relay is ordinary at once.
+        assert_equal(self.state(), (True, 0, False))
+        assert not self.info(node)["host"]["rounds_may_open"]
         assert_equal(self.polled_per_round(), 0)
         self.wait_until(lambda: not self.info(node)["core"]["round_open"])
         self.assert_ordinary_relay()
