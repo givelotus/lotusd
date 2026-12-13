@@ -505,6 +505,52 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
             self.wait_for_branches(
                 node, root, (mined, []), ([(pay, 0, CONFIRMED, None)] + mined, [])
             )
+        self.ws_status_events(a, b, root)
+
+    def ws_status_events(self, a, b, root):
+        """A subscriber to the address and one to the txid each get the
+        freeze as it happens, the end of it when a block wipes the layer and
+        leaves the payment unconfirmed, the next freeze, and then the
+        ordinary confirmation alone: no event for leaving the frozen state
+        on the way into a block. Events can be missed (a dropped connection);
+        a client that reconnects reloads tx_status over HTTP."""
+        self.log.info("WebSocket: status changes reach address and txid subscribers")
+        pb = self.pb
+        chronik = a.get_chronik_client()
+        cb, value = self.take_coinbase(b)
+        raw = v7([spend_input(cb, 0, OP_TRUE)], [output(value - FEE, root)])
+        txid = a.decoderawtransaction(raw)["txid"]
+        by_address, by_txid = chronik.ws(), chronik.ws()
+        with a.assert_debug_log([f"WS subscribe to branch {root[::-1].hex()}"]):
+            by_address.sub_script("branch", root)
+        with a.assert_debug_log([f"WS subscribe to txid {txid}"]):
+            by_txid.sub_txid(txid)
+
+        def expect(msg_type, status=None):
+            msg = pb.MsgTx(msg_type=msg_type, txid=bytes.fromhex(txid)[::-1])
+            if status is not None:
+                msg.tx_status = status
+            for ws in (by_address, by_txid):
+                assert_equal(ws.recv().tx, msg)
+
+        assert_equal(a.sendrawtransaction(raw), txid)
+        expect(pb.TX_ADDED_TO_MEMPOOL)
+        expect(pb.TX_STATUS_CHANGED, pb.TX_STATUS_FROZEN)
+        self.check_statuses(a, {txid: FROZEN})
+
+        # A block without it starts the tip's frozen set over.
+        self.generateblock(a, self.payer_address, [])
+        assert txid in a.getrawmempool()
+        expect(pb.TX_STATUS_CHANGED, pb.TX_STATUS_UNCONFIRMED)
+        # Snowstorm freezes it again on the new tip.
+        expect(pb.TX_STATUS_CHANGED, pb.TX_STATUS_FROZEN)
+
+        self.generatetoaddress(a, 1, self.payer_address)
+        assert txid not in a.getrawmempool()
+        expect(pb.TX_CONFIRMED)
+        self.check_statuses(a, {txid: CONFIRMED})
+        by_address.close()
+        by_txid.close()
 
     def scenario(self, node, wallet):
         from test_framework.chronik.client import pb
