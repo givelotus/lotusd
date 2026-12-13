@@ -10,7 +10,9 @@ Avalanche itself stays on, for block voting and staking.
 
 Two nodes are too few to turn Snowstorm on, so transactions move by ordinary
 relay here. feature_snowstorm_conflict runs some of its mesh with Avalanche on,
-and requires a double spend to freeze there.
+and requires a double spend to freeze there. feature_snowstorm_avalanche_txs
+covers what a Snowstorm node refuses of Avalanche: the startup options in full,
+finalizetransaction, and mempool batches.
 """
 from test_framework.test_node import ErrorMatch
 from test_framework.test_framework import BitcoinTestFramework
@@ -45,7 +47,7 @@ class SnowstormAvalancheTest(BitcoinTestFramework):
         self.stop_node(last.index)
         last.assert_start_raises_init_error(
             extra_args=SNOWSTORM + ["-avalanche=1", "-avalanchepreconsensus=1"],
-            expected_msg="Error: -snowstorm is incompatible with Avalanche transaction pre-consensus",
+            expected_msg="cannot run while Snowstorm decides transactions on this node",
             match=ErrorMatch.PARTIAL_REGEX)
         # Turning it off by hand is what the default does anyway.
         self.start_node(last.index, extra_args=SNOWSTORM + [
