@@ -214,6 +214,19 @@ public:
     bool IsLegacy() const { return vBranches.empty(); }
 
     /**
+     * Whether the output carries a token (HAS_TOKEN, flags 0x01). Its nValue
+     * is then a quantity of that token, not native atoms.
+     */
+    bool HasToken() const { return (nFlags & 0x01) != 0; }
+
+    /**
+     * The native atoms of this output, or of the coin it becomes: nValue,
+     * or zero for a token output. Every native total of a transaction or a
+     * block (its value out, fee, inputs) adds this and nothing else.
+     */
+    Amount NativeValue() const { return HasToken() ? Amount::zero() : nValue; }
+
+    /**
      * Whether the output becomes a coin when its transaction confirms. A
      * burn output (IS_BURN, or a legacy unspendable script) does not: its
      * value is destroyed and nothing is stored for it.
