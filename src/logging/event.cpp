@@ -81,7 +81,7 @@ void FieldView::AppendText(std::string &out) const {
             return;
         }
         case FieldKind::HASH: {
-            // As uint256::GetHex: most significant byte first
+            // As uint256::GetHex: byte-reversed hex.
             static constexpr char HEX[]{"0123456789abcdef"};
             for (size_t i = data.size(); i-- > 0;) {
                 const uint8_t b{uint8_t(data[i])};
