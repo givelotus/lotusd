@@ -80,7 +80,7 @@ class SnowstormMintTest(SnowstormMesh, BitcoinTestFramework):
         cb = node.getblock(node.getblockhash(height), 2)["tx"][0]
         value = int(cb["vout"][0]["value"] * XEC)
         return v7(
-            [spend_input(bytes.fromhex(cb["txid"])[::-1], 0, OP_TRUE),
+            [spend_input(bytes.fromhex(cb["txid"]), 0, OP_TRUE),
              mint_input(self.token_id, MINT_SCRIPT)],
             [output(value - FEE, self.root), output(MINT_AMOUNT, self.root, self.token_id)])
 
