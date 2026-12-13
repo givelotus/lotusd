@@ -167,6 +167,16 @@ public:
     CoinExpiryHeights(std::span<const OutPoint> outpoints) const {
         return std::vector<std::optional<uint64_t>>(outpoints.size());
     }
+    /**
+     * The token a coin carries, read from the script Chronik indexed for it
+     * (Lotus: the output frame, which holds HAS_TOKEN and the token id);
+     * nullopt for a native coin and on hosts without such tokens. The same
+     * rule fills TxOutput::token_id of the host's own outputs. Asked only
+     * for coins that are not legacy.
+     */
+    virtual std::optional<Hash32> CoinTokenId(ByteView script) const {
+        return std::nullopt;
+    }
     /** nullopt <=> capability absent (Core/BCHN); core reports false. */
     virtual std::optional<bool>
     IsFinalizedPreConsensus(const TxId &) const = 0;
