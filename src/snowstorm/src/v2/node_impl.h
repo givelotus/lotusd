@@ -540,6 +540,12 @@ private:
     // --- node_journal.cpp.
     bool journal_stale(JournalSeq seq);
     void reset_for_tip(const TipChanged &event, bool track);
+    /** §11.3 [2026-12-13]: the member keys of each frozen batch after the first `consumed`, in order,
+     * stopping before any whose bodies are not all tracked. */
+    std::vector<std::vector<TxKey>> kept_batches(std::uint32_t consumed) const;
+    /** §11.3 [2026-12-13]: refreezes kept batches on the new tip, from its empty prefix, stopping at the
+     * first with a member not live here. */
+    void carry_batches(const std::vector<std::vector<TxKey>> &kept);
 
     // Configuration, fixed at construction. config_ comes first: it validates.
     Config config_;
