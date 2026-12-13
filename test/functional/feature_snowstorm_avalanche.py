@@ -61,7 +61,14 @@ class SnowstormAvalancheTest(BitcoinTestFramework):
         self.generate(wallet, 110)
         # A tip once node 1 is out of initial download and can be polled.
         self.wait_until(lambda: self.nodes[0].getsnowstorminfo()["host"]["pollable_peers"] == 1)
-        self.generate(self.nodes[0], 1)
+        # Below its sample size node 0 needs a network-size estimate, which
+        # counts only blocks it saw arrive at its tip, one at a time with
+        # node 1 connected: mined one by one until it is on.
+        for _ in range(60):
+            tip = self.generate(self.nodes[0], 1)[0]
+            self.wait_until(lambda: self.nodes[0].getsnowstorminfo()["tip"] == tip)
+            if self.nodes[0].getsnowstorminfo()["snowstorm_on"]:
+                break
         txid = wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
 
         self.log.info("With Avalanche on beside Snowstorm, it relays and mines it")
