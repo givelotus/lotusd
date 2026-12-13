@@ -104,6 +104,9 @@ message LotusFeeRate {
     // atoms_per_kcu, less the dust limit for each coin it removes, and
     // never less than its cost at this rate. Both products round up.
     uint64 floor_atoms_per_kcu = 3;
+    // 32-byte block ID (digest bytes) of the tip at `height`: the block the
+    // rate was computed on. Read with the rate and the height from one tip.
+    bytes block_id = 4;
 }
 
 // How long coins live on this network, and what a wallet needs to turn an
