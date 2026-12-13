@@ -56,6 +56,7 @@ MESH = MESH_SIZE + 1
 OFF = MESH
 TXRELAY_SNOWSTORM = 1 << 16
 SHORT_ID_PEER = NODE_NETWORK | NODE_TXRELAY_SHORTIDS
+FRAMES = ("snowstorm", "ssgetbody", "ssbody", "ssstate")
 
 
 class InvShortPeer(P2PInterface):
@@ -210,6 +211,17 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         assert_equal(self.info(node0)["host"]["peers"], 2 * (MESH - 1))
 
     def scenario_divergent_sets(self):
+        # No Snowstorm frame crossed a link of the node without it.
+        for peerinfo in off.getpeerinfo():
+            for frame in FRAMES:
+                assert_equal(peerinfo["bytesrecv_per_msg"].get(frame, 0), 0)
+                assert frame not in peerinfo["bytessent_per_msg"]
+        self.assert_frames_from_mesh_only()
+
+    def assert_frames_from_mesh_only(self):
+        quiet = [p for p in self.nodes[0].getpeerinfo()
+                 if not any(p["bytesrecv_per_msg"].get(f, 0) for f in FRAMES)]
+        assert_equal(len(quiet), 1)
         self.log.info("Different sets held while apart converge when they connect")
         self.disconnect_mesh()
         self.wait_until(lambda: all(
