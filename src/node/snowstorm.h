@@ -5,7 +5,9 @@
 #ifndef BITCOIN_NODE_SNOWSTORM_H
 #define BITCOIN_NODE_SNOWSTORM_H
 
+#include <common/args.h>
 #include <consensus/amount.h>
+#include <kernel/chainparams.h>
 #include <kernel/mempool_policy.h>
 #include <nodeid.h>
 #include <primitives/block.h>
@@ -45,8 +47,7 @@ static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
 //! and the count below which Snowstorm is off for a tip. It is this node's own:
 //! no message carries it, so nodes may differ. Odd values only, so that no
 //! round can be a tie. The largest is the last odd size the built-in run table
-//! covers.
-static constexpr int64_t DEFAULT_SNOWSTORM_SAMPLE_SIZE{37};
+//! covers. The default is the network's, CChainParams::SnowstormSampleSize.
 static constexpr int64_t MIN_SNOWSTORM_SAMPLE_SIZE{7};
 static constexpr int64_t MAX_SNOWSTORM_SAMPLE_SIZE{63};
 //! A value of -snowstormsamplesize as a sample size, or why it is refused.
@@ -65,6 +66,13 @@ inline util::Result<uint32_t> SnowstormSampleSize(int64_t value) {
                       value))};
     }
     return uint32_t(value);
+}
+//! The sample size this node runs with: -snowstormsamplesize if set, else the
+//! network's; or why the option's value is refused.
+inline util::Result<uint32_t> SnowstormSampleSize(const ArgsManager &args,
+                                                  const CChainParams &params) {
+    return SnowstormSampleSize(args.GetIntArg(
+        "-snowstormsamplesize", int64_t(params.SnowstormSampleSize())));
 }
 //! A Snowstorm node's connection limit, the default for -maxconnections.
 static constexpr int SNOWSTORM_MAX_CONNECTIONS{500};

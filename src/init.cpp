@@ -2631,9 +2631,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                          DEFAULT_AVALANCHE_PRECONSENSUS) ||
          args.GetBoolArg("-avalanchepreconsensusmining",
                          DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
-    if (const auto sample_size{node::SnowstormSampleSize(
-            args.GetIntArg("-snowstormsamplesize",
-                           node::DEFAULT_SNOWSTORM_SAMPLE_SIZE))};
+    if (const auto sample_size{node::SnowstormSampleSize(args, chainparams)};
         !sample_size) {
         return InitError(util::ErrorString(sample_size));
     }
@@ -4065,9 +4063,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
     if (node.snowstorm) {
-        // Each poll samples -snowstormsamplesize outbound peers, 37 unless
-        // set, and Snowstorm is off below that, so outbound peers are what it
-        // needs. Inbound ones are bounded by them.
+        // Each poll samples -snowstormsamplesize outbound peers, the
+        // network's sample size unless set, and Snowstorm is off below that,
+        // so outbound peers are what it needs. Inbound ones are bounded by
+        // them.
         connOptions.m_max_outbound_full_relay =
             node::SnowstormOutboundFullRelay(
                 connOptions.nMaxConnections,
