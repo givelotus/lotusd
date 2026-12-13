@@ -200,6 +200,11 @@ void PayCoinbaseShares(CMutableTransaction &coinbase,
     PadCoinbaseToMinSize(coinbase);
 }
 
+bool MayHandOutBlockTemplate(const CChainParams &chainparams,
+                             bool in_initial_sync) {
+    return !in_initial_sync || chainparams.IsTestChain();
+}
+
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase) {
     const uint64_t size = ::GetSerializeSize(coinbase);
     if (size >= MIN_TX_SIZE) {
