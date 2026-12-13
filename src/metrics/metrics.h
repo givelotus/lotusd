@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -152,9 +153,22 @@ public:
     double Value(size_t series = 0) const noexcept {
         return m_values[series].load(std::memory_order_relaxed);
     }
+    /**
+     * Start every series at NaN and render only series that are not NaN:
+     * for a value that may be unknown (absent rather than zero).
+     */
+    Gauge &HideWhenNaN() noexcept {
+        m_hide_nan = true;
+        for (size_t i = 0; i < NumSeries(); ++i) {
+            m_values[i].store(NAN, std::memory_order_relaxed);
+        }
+        return *this;
+    }
+    bool HidesNaN() const noexcept { return m_hide_nan; }
 
 private:
     std::unique_ptr<std::atomic<double>[]> m_values;
+    bool m_hide_nan{false};
 };
 
 /** One sample travelling through an event ring */
