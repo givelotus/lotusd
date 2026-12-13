@@ -19,6 +19,7 @@ from test_framework.messages import (
     CTransaction,
     CTxIn,
     CTxOut,
+    id_order,
 )
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
@@ -216,10 +217,10 @@ class ChronikWsScriptTest(BitcoinTestFramework):
 
         # For ws1, this sends a REMOVED_FROM_MEMPOOL for tx3, and two CONFIRMED
         check_tx_msgs(ws1, pb.TX_REMOVED_FROM_MEMPOOL, [tx3.txid_hex])
-        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex]))
+        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex], key=id_order))
 
         # For ws2, this only sends the CONFIRMED msgs
-        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2]))
+        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2], key=id_order))
 
         # Invalidate the block again
         node.invalidateblock(block.hash_hex)
@@ -276,21 +277,21 @@ class ChronikWsScriptTest(BitcoinTestFramework):
 
         # Mine txs in a block -> sends CONFIRMED
         tip = self.generate(node, 1)[-1]
-        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex]))
-        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2]))
+        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex], key=id_order))
+        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2], key=id_order))
 
         # Wait for Avalanche finalization of block -> sends TX_FINALIZED
         self.wait_until(lambda: has_finalized_tip(tip))
         check_tx_msgs(
             ws1,
             pb.TX_FINALIZED,
-            sorted([txid, tx3_conflict.txid_hex]),
+            sorted([txid, tx3_conflict.txid_hex], key=id_order),
             pb.TX_FINALIZATION_REASON_POST_CONSENSUS,
         )
         check_tx_msgs(
             ws2,
             pb.TX_FINALIZED,
-            sorted([txid, txid2]),
+            sorted([txid, txid2], key=id_order),
             pb.TX_FINALIZATION_REASON_POST_CONSENSUS,
         )
 
