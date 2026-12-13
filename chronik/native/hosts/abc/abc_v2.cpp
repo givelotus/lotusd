@@ -557,7 +557,7 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                         return lotus_v2::http::RelayFeeRate{
                             rate->atoms_per_kcu, rate->height,
                             rate->floor_atoms_per_kcu, rate->dust_limit_atoms,
-                            rate->rent_atoms_per_block_q32};
+                            rate->rent_atoms_per_block_q32, rate->block_id};
                     },
                     .block_size_limit =
                         [this]()
