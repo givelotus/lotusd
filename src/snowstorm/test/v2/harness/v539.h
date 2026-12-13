@@ -2,7 +2,7 @@
 // Distributed under the MIT software license; see COPYING.
 //
 // Contract v5.39's two interface changes, read through one adapter, as stats_v537.h does for v5.37's reports. The
-// contract's headers trail its span (V2-FREEZE-PROCEDURE), and the node lane makes both changes:
+// contract's headers trail its span, and the node lane makes both changes:
 //
 //   BodyOutcome::body_txid   std::optional<TxId>: required on `refused`, ignored on `not_found`, illegal on the
 //                            other rows (§7.3)
