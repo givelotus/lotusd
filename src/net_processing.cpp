@@ -98,6 +98,12 @@ static constexpr size_t TX_ADMISSION_MAX_BATCH{256};
 static constexpr auto TX_ADMISSION_IDLE_WAIT{100ms};
 static constexpr auto MAX_BLOCK_SYNC_DEFERRAL{1s};
 /**
+ * How long transaction announcements to a peer that advertises short-id relay
+ * wait for its sendinvshort after the handshake. An honest peer sends it at
+ * once; this bounds what one that never does can delay.
+ */
+static constexpr auto TXRELAY_FEATURES_WAIT{2s};
+/**
  * Headers download timeout.
  * Timeout = base + per_header * (expected number of headers)
  */
@@ -178,6 +184,13 @@ static constexpr DataRequestParameters SHORTID_REQUEST_PARAMS{
     .getdata_interval = 2s,
     .bypass_request_limits_permissions = NetPermissionFlags::Relay,
 };
+/**
+ * How long a short-id request to a transaction's only announcer stays valid.
+ * The short getdata_interval above only decides when another announcer may be
+ * asked; with none, the request waits as long as a getdata for a transaction.
+ */
+static constexpr auto SHORTID_SOLE_ANNOUNCER_INTERVAL{
+    node::TX_REQUEST_PARAMS.getdata_interval};
 
 static constexpr DataRequestParameters PROOF_REQUEST_PARAMS{
     .max_peer_request_in_flight = 100,
@@ -409,6 +422,14 @@ struct Peer {
      * sendinvshort that we also support: we may use them towards it.
      */
     std::atomic<uint64_t> m_txrelay_features{0};
+    /**
+     * Until when (relay tick clock) transaction announcements to this peer
+     * wait for its sendinvshort, or zero when none is awaited. The peer sends
+     * it in answer to our verack, so it is behind the handshake by a message:
+     * what is announced in between would go out as full inventory to a peer
+     * about to ask for short ids.
+     */
+    std::atomic<std::chrono::microseconds> m_txrelay_features_wait_until{0us};
     /** Whether the Snowstorm host has been told about this peer */
     std::atomic<bool> m_snowstorm_announced{false};
     /** What this peer last said in ssstate */
@@ -712,15 +733,6 @@ struct Peer {
      * nonzero, the peer's other messages wait (m_tx_admission_held_msg), so
      * they are handled after its transactions, as with serial admission.
      */
-    /**
-     * The last transactions this node refused from the peer, by reject key
-     * (node::TxRejectKey), to tell a peer that sends one of them again.
-     */
-    std::array<uint256, 16> m_refused_txs GUARDED_BY(
-        NetEventsInterface::g_msgproc_mutex){};
-    size_t m_refused_txs_next GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
-        0};
-
     size_t m_tx_admission_pending
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** A non-transaction message read while transactions were pending. */
@@ -2771,6 +2783,11 @@ void PeerManagerImpl::AddShortIdAnnouncement(
         preferred, bypass_limits);
     m_shortid_request.ReceivedInv(node.GetId(), request_key, preferred,
                                   request_time);
+    // Another announcer now exists: a request made to the only announcer
+    // waits for its answer at most the short interval from here.
+    m_shortid_request.CapRequestExpiry(
+        request_key, node.GetId(),
+        current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
 }
 
 void PeerManagerImpl::AddProofAnnouncement(
@@ -4269,12 +4286,13 @@ std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
     selected.reserve(txs.size());
     // A wire response is bounded to 4096 bodies by the handler. Lookup is
     // O(log(requests)) per body; no growing request/window scan or copy.
+    // A body this peer was asked for is taken whether or not its request
+    // has expired: expiry only lets another announcer be asked.
     LOCK(m_shortid_request_mutex);
-    const auto now{GetTime<std::chrono::microseconds>()};
     for (const auto &tx : txs) {
         const auto short_id{m_txrelay_index.ShortId(*epoch, tx->GetId())};
-        if (m_shortid_request.IsRequested(
-                peer_id, txrelay::ShortIdRequestKey(epoch_id, short_id), now)) {
+        if (m_shortid_request.WasRequested(
+                peer_id, txrelay::ShortIdRequestKey(epoch_id, short_id))) {
             selected.push_back(tx);
         }
     }
@@ -5834,11 +5852,6 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         return std::nullopt;
     }
 
-    if (peer && first_time_failure) {
-        peer->m_refused_txs[peer->m_refused_txs_next++ %
-                            peer->m_refused_txs.size()] =
-            node::TxRejectKey(*ptx);
-    }
     const auto &[add_extra_compact_tx, unique_parents, package_to_validate] =
         m_txdownloadman.MempoolRejectedTx(ptx, state, nodeid,
                                           first_time_failure);
@@ -5918,17 +5931,12 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // Whichever way it came, it answers this peer's announcements of its short
     // id. Other peers' stay registered until the transaction is accepted: this
     // copy may never get a verdict, or may fail where another would not.
-    const auto now{GetTime<std::chrono::microseconds>()};
-    bool solicited{
-        m_txdownloadman.GetTxRequestRef().IsRequested(pfrom.GetId(), txid, now)};
     {
         LOCK(m_shortid_request_mutex);
         ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
                               EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
             const uint256 key{txrelay::ShortIdRequestKey(
                 epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid))};
-            solicited |=
-                m_shortid_request.IsRequested(pfrom.GetId(), key, now);
             m_shortid_request.ReceivedResponse(pfrom.GetId(), key);
         });
     }
@@ -5944,17 +5952,12 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
         }
     }
     if (!should_validate) {
-        // A peer sends a transaction once, or when asked. One that sends
-        // again, unasked, the bytes this node refused from it is not
-        // relaying. A peer the operator trusted to force relay is left to
-        // the handling of that permission below.
-        if (const PeerRef peer{GetPeerRef(pfrom.GetId())};
-            peer && !solicited && !m_mempool.exists(txid) &&
-            !pfrom.HasPermission(NetPermissionFlags::ForceRelay) &&
-            std::find(peer->m_refused_txs.begin(), peer->m_refused_txs.end(),
-                      node::TxRejectKey(tx)) != peer->m_refused_txs.end()) {
-            Misbehaving(*peer, "refused transaction sent again");
-        }
+        // Already known: in the mempool, an orphan, recently confirmed, or
+        // refused since the tip last changed (the reject filters are reset
+        // then, so a block that makes it valid lets it in again). Dropped
+        // before validation, a copy sent again costs a lookup, and its sender
+        // is not punished: an honest peer sends one too, answering a request
+        // that timed out or another peer's copy cleared.
         if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
             // Always relay transactions received from peers with
             // forcerelay permission, even if they were already in the
@@ -7279,6 +7282,11 @@ void PeerManagerImpl::ProcessMessage(
             MakeAndPushMessage(pfrom, NetMsgType::SENDINVSHORT,
                                txrelay::SENDINVSHORT_VERSION,
                                OurTxRelayFeatures());
+            // A peer with this service bit answers our verack with its own
+            // sendinvshort. One that never does is announced to the stock
+            // way once the wait is over.
+            peer->m_txrelay_features_wait_until =
+                RelayTickNow() + TXRELAY_FEATURES_WAIT;
         }
 
         if (m_avalanche) {
@@ -7520,6 +7528,7 @@ void PeerManagerImpl::ProcessMessage(
             peer->GetTxRelay() && !pfrom.IsBlockOnlyConn()
                 ? flags & OurTxRelayFeatures()
                 : 0;
+        peer->m_txrelay_features_wait_until = 0us;
         MaybeAnnounceSnowstormPeer(pfrom, *peer);
         // Local opt-in, compact-block negotiation and permissions cannot prove
         // that the remote peer understands our private block/transaction wire.
@@ -11714,7 +11723,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
             }
-            const bool fSendTrickle = tick_now >= tx_relay->m_next_tx_tick;
+            // Nothing is announced before the peer has said how it takes
+            // announcements (see m_txrelay_features_wait_until). What is
+            // queued meanwhile stays queued, and the tick comes back for it.
+            const auto features_wait{
+                peer->m_txrelay_features_wait_until.load()};
+            const bool awaiting_features =
+                features_wait != 0us && tick_now < features_wait;
+            const bool fSendTrickle =
+                tick_now >= tx_relay->m_next_tx_tick && !awaiting_features;
             if (fSendTrickle) {
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
@@ -12173,6 +12190,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
     {
         LOCK(m_shortid_request_mutex);
+        std::vector<NodeId> announcers;
         for (const uint256 &key : m_shortid_request.GetRequestable(
                  pto->GetId(), current_time, nullptr)) {
             std::optional<uint64_t> short_id;
@@ -12205,9 +12223,14 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                                                std::vector<uint64_t>{});
             }
             group->second.push_back(*short_id);
+            // The short interval when another announcer can be asked.
+            announcers.clear();
+            m_shortid_request.GetCandidatePeers(key, announcers);
             m_shortid_request.RequestedData(
                 pto->GetId(), key,
-                current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
+                current_time + (announcers.size() > 1
+                                    ? SHORTID_REQUEST_PARAMS.getdata_interval
+                                    : SHORTID_SOLE_ANNOUNCER_INTERVAL));
         }
 
     }
