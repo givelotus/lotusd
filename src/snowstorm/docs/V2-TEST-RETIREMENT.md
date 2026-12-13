@@ -188,7 +188,7 @@ Other dispositions depend on simulation where marked: see the [SIM] rules in Â§Â
 
 ## New cases
 
-Every case below is required before a manifest can be generated. **Test authors must differ from both the implementer and the contract author.**
+Every case below is required. **Test authors must differ from both the implementer and the contract author.**
 
 An **independent oracle** is written from the span alone, in `test/oracle/`. It must not include a production header, as for the existing oracles. Oracles named below do not exist yet, and Stage B writes them. The harness must not derive expected values from the node.
 
