@@ -178,3 +178,8 @@ connections", after it passes. The wait-race fix (ce2639d39e) is in staging as 8
 This bug is why `p2p_snowstorm_silent_peers.py` (39 == 38), `feature_snowstorm_conflict_slow_join.py` (peers never
 0 after parting) and probably `p2p_snowstorm_few_peers.py` failed in the first item 5 run; rerun them.
 
+
+## Superseded
+
+This branch sits on an old staging base and cannot configure on TeamCity. The same series on current staging,
+with later fixes and the full notes, is `port/snowstorm-sync-rebased`. Continue from there.
