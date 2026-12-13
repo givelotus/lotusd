@@ -15,6 +15,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
+
+namespace chronik::native {
+class GroupDef;
+namespace mem {
+class Mempool;
+} // namespace mem
+} // namespace chronik::native
 
 /**
  * The unified confirmed Lotus index API (Protobuf + canonical Proto3 JSON)
@@ -128,6 +136,17 @@ struct NodeSources {
      * response describes one boundary.
      */
     std::function<std::optional<ChainFinality>()> chain_finality;
+    /**
+     * Runs `read` on Chronik's mempool and the branch group that indexes it
+     * (the data /script/branch serves), under the indexer's lock; false when
+     * the indexer cannot be read. Empty when the service has no indexer, and
+     * then /branches/* report nothing unconfirmed.
+     */
+    std::function<bool(
+        const std::function<void(const mem::Mempool &, const GroupDef &)> &)>
+        mempool;
+    /** Host::AreFrozen: for each txid, in order, whether it is frozen now. */
+    std::function<std::vector<bool>(const std::vector<TxId> &)> frozen;
 };
 
 /** Confirmed-index HTTP state shared across requests. */
