@@ -1017,6 +1017,10 @@ The core lane found that a refused ID is held as its key, sits in `W` and in `Fr
 - **The version.** v5.42, since the node's code already cites §8.5 rules as v5.41 and no v5.41 text was found on any branch. The specification is landed in the parent repository as `docs/lotus/snowstorm-core.md`, from the unmerged `snowstorm/node` branch, with §8.1 and the other statements of a fixed K revised.
 - **No manifest.** The acceptance tests are under version control like the rest of the source, and no checksum manifest of them is kept.
 
+## Contract v5.43, 2026-12-12: §8.5.1 states the incumbency rules the node runs
+
+- **What it is.** The specification's §8.5.1 states, from this node's code, the incumbency rules it marks [v5.41], whose draft text was not found. No node change.
+
 ## Contract v5.44, 2026-12-13: a node below its sample size polls every peer it has
 
 - **The owner's decision.** "It's on by default, but isn't polling unless we have at least 15 peers on testnet, or 37 on mainnet. I think it should always be on and polling." A node with fewer pollable peers than K polls every one of them; with K or more it samples K as before. Below 7 polled peers it freezes only when every one answers and agrees, down to one peer (a two-node network). The network-size estimate is not an input ("we can adjust that later after testnet"). The testnet's default K is 15; mainnet and regtest stay at 37 (`CChainParams::SnowstormSampleSize`, the daemon's default for `-snowstormsamplesize`).
