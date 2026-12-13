@@ -130,6 +130,12 @@ def uint256_from_str(s: bytes):
     return int.from_bytes(s[:32], "little")
 
 
+def hash_as_number(digest: bytes) -> int:
+    """A 32-byte digest as a little-endian integer (as proof of work and the
+    node's id ordering compare hashes)."""
+    return int.from_bytes(digest[:32], "little")
+
+
 def uint256_from_compact(c):
     nbytes = (c >> 24) & 0xFF
     v = (c & 0xFFFFFF) << (8 * (nbytes - 3))
@@ -1304,6 +1310,12 @@ class CBlockHeader:
     def hash_int(self) -> int:
         """Return block header hash as integer."""
         return uint256_from_str(self._hash_bytes())
+
+    @property
+    def pow_int(self) -> int:
+        """The header hash as the number proof of work compares with the
+        target."""
+        return self.hash_int
 
     @property
     def sha256(self) -> int:
