@@ -74,8 +74,8 @@ std::string ScriptTypeDebug(script::ScriptType type) {
     return "Other";
 }
 
-/** `s.parse::<TxId>()` (Sha256d::from_be_hex), errors with DataError text. */
-Hash32 ParseBeHash(std::string_view hex) {
+/** A hash from its hex in digest order; errors with DataError text. */
+Hash32 ParseHash(std::string_view hex) {
     auto bytes = script::HexDecode(hex);
     if (!bytes) {
         throw ChronikError(bytes.error().ToString());
@@ -85,7 +85,7 @@ Hash32 ParseBeHash(std::string_view hex) {
             script::DataError::InvalidLength(32, bytes.value().size())
                 .ToString());
     }
-    return Hash32::FromReversed(bytes.value());
+    return Hash32::FromBytes(bytes.value());
 }
 
 /** parse.rs parse_script_variant */
@@ -123,7 +123,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
             break;
         case proto::WsSub::kTxid:
             parsed.kind = SubKind::TxId;
-            parsed.txid = ParseBeHash(sub.txid().txid());
+            parsed.txid = ParseHash(sub.txid().txid());
             break;
         case proto::WsSub::kScript:
             // Script types of extensions (e.g. "branch") come first, as
@@ -143,7 +143,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
         case proto::WsSub::kTokenId: {
             parsed.kind = SubKind::TokenId;
             const token::TokenId token_id{
-                ParseBeHash(sub.token_id().token_id())};
+                ParseHash(sub.token_id().token_id())};
             if (token_id == token::TokenId{}) {
                 throw ChronikError("400: Invalid Token ID " +
                                    token_id.ToString());
