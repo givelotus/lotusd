@@ -1131,32 +1131,37 @@ AssembledRpcTemplateFor(const Config &config, NodeContext &node,
  * (AssembledRpcTemplateFor, with the same time): the same transactions
  * after the coinbase and the same bits, so the same state root, which does
  * not hold the coinbase; the request's time; and a coinbase paying
- * `payout`. A coinbase other than the template's changes the merkle root,
- * worked out from the root of the other transactions, and the size, and is
- * checked with the header (TestTemplateValidity, which checks the
- * transactions after the coinbase no more).
+ * `payout` and the payees as they are now (`payees`, which a staking reward
+ * winner or a treasury slate can change on the same tip). A coinbase other
+ * than the template's changes the merkle root, worked out from the root of
+ * the other transactions, and the size, and is checked with the header
+ * (TestTemplateValidity, which checks the transactions after the coinbase no
+ * more).
  */
 static CBlock BlockForRequest(const AssembledRpcTemplate &cached,
                               const CTxOut &payout, Chainstate &chainstate,
                               const avalanche::Processor *avalanche,
-                              int64_t adjusted_time)
+                              int64_t adjusted_time,
+                              node::CoinbasePayees &payees)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
     const CChainParams &params{chainstate.m_chainman.GetParams()};
     CBlock block{cached.built->block};
     UpdateTime(&block, params, cached.prev, adjusted_time);
     CHECK_NONFATAL(block.nBits == cached.built->block.nBits);
     block.nNonce = 0;
-    if (payout == cached.payout) {
-        return block;
-    }
+    // As CreateNewBlock takes them, under the chain lock: the Avalanche
+    // locks they take (the staking rewards and treasury ones) take no other.
+    payees = node::GetCoinbasePayees(avalanche, params.GetConsensus(),
+                                     block.hashPrevBlock, cached.prev->nHeight);
     CMutableTransaction coinbase{node::CreateCoinbaseShell(
         cached.coinbase_version, block.hashPrevBlock, int(block.nHeight))};
-    const node::CoinbasePayees payees{
-        node::GetCoinbasePayees(avalanche, params.GetConsensus(),
-                                block.hashPrevBlock, cached.prev->nHeight)};
     node::PayCoinbaseShares(
         coinbase, payout, payees,
         node::SplitCoinbaseClaim(payees, cached.tmpl->block_reward));
+    if (CTransaction{coinbase}.GetHash() == block.vtx[0]->GetHash()) {
+        // The coinbase the template was built and checked with.
+        return block;
+    }
     const uint64_t other_size{
         block.GetSize() - BlockFramedTxSize(GetSerializeSize(*block.vtx[0]))};
     block.vtx[0] = MakeTransactionRef(std::move(coinbase));
@@ -1939,6 +1944,7 @@ static RPCHelpMan getblocktemplate() {
             // the rest of the reply is put together without it.
             int64_t parent_mtp{0}, parent_time{0};
             uint32_t parent_bits{0};
+            node::CoinbasePayees payees;
             RTTHeaderReceivedTimes parent_received_times{};
             uint64_t size_limit{0};
             {
@@ -1949,7 +1955,8 @@ static RPCHelpMan getblocktemplate() {
                                                  gbt_options, adjustedTime);
                 block = BlockForRequest(*cached, coinbase_output,
                                         active_chainstate,
-                                        node.avalanche.get(), adjustedTime);
+                                        node.avalanche.get(), adjustedTime,
+                                        payees);
                 const CBlockIndex *prev{cached->prev};
                 parent_mtp = prev->GetMedianTimePast();
                 parent_time = prev->GetBlockTime();
@@ -1996,11 +2003,8 @@ static RPCHelpMan getblocktemplate() {
             UniValue aux(UniValue::VOBJ);
             UniValue coinbasetxn(UniValue::VOBJ);
 
-            // Compute the staking reward parameters
+            // The staking reward parameters, of the payees the coinbase pays.
             std::vector<CScript> stakingRewardsPayoutScripts;
-            const node::CoinbasePayees payees = node::GetCoinbasePayees(
-                node.avalanche.get(), consensusParams,
-                pblock->hashPrevBlock, int(pblock->nHeight) - 1);
             const node::CoinbaseShares shares =
                 node::SplitCoinbaseClaim(payees, coinbasevalue);
             if (shares.staking > Amount::zero()) {
@@ -2439,51 +2443,46 @@ static RPCHelpMan getrawunsolvedblock() {
                     " is in initial sync and waiting for blocks...");
             }
 
-            LOCK(cs_main);
             const CTxMemPool &mempool = EnsureMemPool(node);
-            Chainstate &active_chainstate = chainman.ActiveChainstate();
-            CChain &active_chain = active_chainstate.m_chain;
-
-            CBlockIndex *pindexPrevNew = active_chain.Tip();
-
             const auto options =
                 MiningRpcOptions(NullUniValue, chainman.GetConsensus());
             const CTxOut coinbase_output =
                 CoinbaseDestination(request.params[0].get_str(), chainparams,
                                     options.coinbase_version);
-            std::unique_ptr<CBlockTemplate> pblocktemplate =
-                BlockAssembler{BlockFitter(config), active_chainstate, &mempool,
-                               options, node.avalanche.get()}
-                    .CreateNewBlock(coinbase_output);
-            if (!pblocktemplate) {
-                throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
+            const int64_t adjustedTime =
+                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+            // The template getblocktemplate gives, with this coinbase.
+            CBlock block;
+            uint32_t parent_bits{0};
+            int64_t parent_time{0};
+            RTTHeaderReceivedTimes parent_received_times{};
+            {
+                LOCK(cs_main);
+                Chainstate &active_chainstate = chainman.ActiveChainstate();
+                const auto cached{AssembledRpcTemplateFor(
+                    config, node, active_chainstate, mempool, options,
+                    adjustedTime)};
+                node::CoinbasePayees payees;
+                block = BlockForRequest(*cached, coinbase_output,
+                                        active_chainstate,
+                                        node.avalanche.get(), adjustedTime,
+                                        payees);
+                parent_bits = cached->prev->nBits;
+                parent_time = cached->prev->GetBlockTime();
+                parent_received_times =
+                    GetRTTHeaderReceivedTimes(cached->prev);
             }
 
-            CHECK_NONFATAL(pindexPrevNew);
-
-            CBlock *pblock = &pblocktemplate->block;
-            int64_t adjustedTime =
-                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-            UpdateTime(pblock, chainparams, pindexPrevNew, adjustedTime);
-            pblock->nNonce = 0;
-            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
-            pblock->hashStateRoot = ComputeV2BlockStateRoot(
-                *pblock, pindexPrevNew->GetBlockHash(), pblock->nHeight,
-                uint64_t(pindexPrevNew->GetMedianTimePast()), false);
-            pblock->SetSize(GetSerializeSize(*pblock));
-
             DataStream ssBlock{};
-            ssBlock << *pblock;
-            arith_uint256 hashTarget =
-                arith_uint256().SetCompact(pblock->nBits);
+            ssBlock << block;
+            arith_uint256 hashTarget = arith_uint256().SetCompact(block.nBits);
             UniValue result(UniValue::VOBJ);
             result.pushKV("blockhex", HexStr(ssBlock));
             // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
-            PushRTT(result, chainparams.GetConsensus(), pindexPrevNew->nBits,
-                    pindexPrevNew->GetBlockTime(),
-                    GetRTTHeaderReceivedTimes(pindexPrevNew), pblock->nBits,
-                    pblock->GetBlockTime(), adjustedTime);
+            PushRTT(result, chainparams.GetConsensus(), parent_bits,
+                    parent_time, parent_received_times, block.nBits,
+                    block.GetBlockTime(), adjustedTime);
             return result;
         },
     };
