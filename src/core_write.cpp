@@ -219,6 +219,45 @@ void ScriptPubKeyToUniv(const CScript &scriptPubKey, UniValue &out,
     out.pushKV("addresses", a);
 }
 
+UniValue OutputFieldsToUniv(const CTxOut &txout) {
+    const lotus::v2::Output out = txout.ToV2Output();
+    UniValue fields(UniValue::VOBJ);
+    if (out.legacy_script) {
+        fields.pushKV("is_legacy", true);
+        fields.pushKV("value", out.value);
+        fields.pushKV("legacy_script", HexStr(*out.legacy_script));
+        return fields;
+    }
+    fields.pushKV("flags", uint64_t(out.flags));
+    fields.pushKV("value", out.value);
+    fields.pushKV("has_token", out.HasToken());
+    if (out.HasToken()) {
+        fields.pushKV("token_id",
+                      uint256(Span<const uint8_t>(out.token_id)).GetHex());
+    }
+    fields.pushKV("is_burn", out.IsBurn());
+    fields.pushKV("has_state", out.HasState());
+    if (out.HasState()) {
+        fields.pushKV("state_root",
+                      uint256(Span<const uint8_t>(out.state_root)).GetHex());
+    }
+    UniValue branches(UniValue::VARR);
+    for (const auto &branch : out.branches) {
+        branches.push_back(uint256(Span<const uint8_t>(branch)).GetHex());
+    }
+    fields.pushKV("branches", std::move(branches));
+    UniValue paths(UniValue::VARR);
+    for (const auto &path : out.paths) {
+        UniValue indices(UniValue::VARR);
+        for (const uint8_t index : path) {
+            indices.push_back(uint64_t(index));
+        }
+        paths.push_back(std::move(indices));
+    }
+    fields.pushKV("paths", std::move(paths));
+    return fields;
+}
+
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex, const CTxUndo *txundo,
               TxVerbosity verbosity,
@@ -306,6 +345,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
                            uint256(Span<const uint8_t>(v2out.state_root))
                                .GetHex());
             }
+            out.pushKV("output", OutputFieldsToUniv(txout));
         }
 
         if (is_change_func && is_change_func(txout)) {
