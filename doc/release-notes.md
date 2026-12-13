@@ -172,3 +172,9 @@ Lotus:
   hex with the most significant digit first: `chainwork`, the `target` of
   `getblocktemplate`, the pool's `share_target`, `network_target` and
   `target`, and `-minimumchainwork`.
+- `getblock`, `getrawtransaction`, `decoderawtransaction` and `gettxout` show
+  each version 7 output's own fields in an `output` object: `flags`, `value`
+  in atoms as an integer, `has_token` and `token_id`, `is_burn`, `has_state`
+  and `state_root`, the `branches` and the `paths`. `gettxout` shows it for
+  every coin; a coin in the inherited format has `is_legacy`, `value` and
+  `legacy_script`. The existing fields are unchanged.
