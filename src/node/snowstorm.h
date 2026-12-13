@@ -11,6 +11,7 @@
 #include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
+#include <protocol.h>
 #include <tinyformat.h>
 #include <util/result.h>
 #include <util/translation.h>
@@ -91,11 +92,11 @@ static constexpr int64_t DEFAULT_SNOWSTORM_STALLED_RELAY_S{30};
 //! half full (-snowstormwaitshare, -snowstormwaitsharepressure).
 static constexpr int64_t DEFAULT_SNOWSTORM_WAIT_SHARE{8};
 static constexpr bool DEFAULT_SNOWSTORM_WAIT_SHARE_PRESSURE{true};
-//! Wire names. These stay string-typed until the protocol stabilises.
-inline constexpr std::string_view SNOWSTORM_MSG_CORE{"snowstorm"};
-inline constexpr std::string_view SNOWSTORM_MSG_GETBODY{"ssgetbody"};
-inline constexpr std::string_view SNOWSTORM_MSG_BODY{"ssbody"};
-inline constexpr std::string_view SNOWSTORM_MSG_STATE{"ssstate"};
+//! Wire names: those the node lists among its message types (protocol.h).
+inline constexpr std::string_view SNOWSTORM_MSG_CORE{NetMsgType::SNOWSTORM};
+inline constexpr std::string_view SNOWSTORM_MSG_GETBODY{NetMsgType::SSGETBODY};
+inline constexpr std::string_view SNOWSTORM_MSG_BODY{NetMsgType::SSBODY};
+inline constexpr std::string_view SNOWSTORM_MSG_STATE{NetMsgType::SSSTATE};
 //! ssstate flags, sent whenever they change. A peer that hasn't said is neither.
 //! The sender is past initial block download, so it can answer for bodies.
 inline constexpr uint8_t SNOWSTORM_STATE_READY{1 << 0};
