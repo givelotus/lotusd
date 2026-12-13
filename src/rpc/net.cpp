@@ -10,6 +10,7 @@
 #include <chainparams.h>
 #include <clientversion.h>
 #include <config.h>
+#include <net/netsize_gossip.h>
 #include <net_permissions.h>
 #include <net_processing.h>
 #include <net_types.h> // For banmap_t
@@ -1089,6 +1090,17 @@ static RPCHelpMan getnetworkinfo() {
                           {RPCResult::Type::NUM, "score", "relative score"},
                       }},
                  }},
+                {RPCResult::Type::NUM, "estimated_network_size",
+                 "Estimated number of nodes that speak the netsize message, "
+                 "from the median of recent blocks' smallest ids; null "
+                 "with fewer than 16 settled blocks. Informational only: "
+                 "keys are free, so a peer can try many and inflate it, "
+                 "and peers that withhold their ids make it smaller. "
+                 "Nothing in the node acts on it.",
+                 {},
+                 /*skip_type_check=*/true},
+                {RPCResult::Type::NUM, "estimated_network_size_blocks",
+                 "Settled blocks with a smallest id behind the estimate"},
                 {RPCResult::Type::STR, "warnings",
                  "any network and blockchain warnings"},
             }},
@@ -1146,7 +1158,77 @@ static RPCHelpMan getnetworkinfo() {
                 }
             }
             obj.pushKV("localaddresses", std::move(localAddresses));
+            const netsize::Estimate estimate{
+                node.netsize ? node.netsize->GetEstimate()
+                             : netsize::Estimate{}};
+            obj.pushKV("estimated_network_size",
+                       estimate.size ? UniValue{*estimate.size} : UniValue{});
+            obj.pushKV("estimated_network_size_blocks",
+                       uint64_t(estimate.blocks));
             obj.pushKV("warnings", GetWarnings(false).original);
+            return obj;
+        },
+    };
+}
+
+static RPCHelpMan getnetworksizeinfo() {
+    return RPCHelpMan{
+        "getnetworksizeinfo",
+        "\nThe network-size window, for tests: the node's public key, the "
+        "smallest id of each block, and the claims sent and received.\n",
+        {},
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::STR_HEX, "pubkey", "This node's key"},
+                      {RPCResult::Type::NUM, "sent", "Claims sent"},
+                      {RPCResult::Type::NUM, "received", "Claims received"},
+                      {RPCResult::Type::ARR,
+                       "blocks",
+                       "The window, newest first",
+                       {
+                           {RPCResult::Type::OBJ,
+                            "",
+                            "",
+                            {
+                                {RPCResult::Type::STR_HEX, "hash",
+                                 "Block hash"},
+                                {RPCResult::Type::NUM, "height",
+                                 "Block height"},
+                                {RPCResult::Type::STR_HEX, "min_id",
+                                 /*optional=*/true,
+                                 "Smallest id seen, as a 256-bit number"},
+                                {RPCResult::Type::BOOL, "own",
+                                 "The smallest id is this node's"},
+                            }},
+                       }},
+                  }},
+        RPCExamples{HelpExampleCli("getnetworksizeinfo", "")},
+        [&](const RPCHelpMan &self, const Config &config,
+            const JSONRPCRequest &request) -> UniValue {
+            NodeContext &node = EnsureAnyNodeContext(request.context);
+            if (!node.netsize) {
+                throw JSONRPCError(RPC_CLIENT_P2P_DISABLED,
+                                   "Error: network size is not running");
+            }
+            const netsize::Gossip &gossip{*node.netsize};
+            UniValue obj(UniValue::VOBJ);
+            obj.pushKV("pubkey", HexStr(gossip.PubKey()));
+            obj.pushKV("sent", gossip.m_sent.load());
+            obj.pushKV("received", gossip.m_received.load());
+            UniValue blocks(UniValue::VARR);
+            for (const auto &m : gossip.GetMinima()) {
+                UniValue b(UniValue::VOBJ);
+                b.pushKV("hash", m.block.GetHex());
+                b.pushKV("height", m.height);
+                if (m.min_id) {
+                    b.pushKV("min_id", m.min_id->GetHex());
+                }
+                b.pushKV("own", m.own);
+                blocks.push_back(std::move(b));
+            }
+            obj.pushKV("blocks", std::move(blocks));
             return obj;
         },
     };
@@ -1598,6 +1680,7 @@ void RegisterNetRPCCommands(CRPCTable &t) {
         { "hidden",             addconnection,           },
         { "hidden",             addpeeraddress,          },
         { "hidden",             sendmsgtopeer            },
+        { "hidden",             getnetworksizeinfo,      },
     };
     // clang-format on
     for (const auto &c : commands) {
