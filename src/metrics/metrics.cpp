@@ -484,6 +484,10 @@ std::string Registry::Render(std::chrono::milliseconds min_interval) {
                         break;
                     }
                     case MetricType::GAUGE: {
+                        const auto &g{static_cast<const Gauge &>(*metric)};
+                        if (g.HidesNaN() && std::isnan(g.Value(i))) {
+                            break;
+                        }
                         out += name;
                         if (AppendLabels(out, m_const_labels, *metric, i)) {
                             out += '}';

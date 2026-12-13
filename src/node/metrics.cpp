@@ -938,6 +938,18 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
                             "Subnets banned (setban, or a ban by the node).")},
       p2p_banned{Add<Gauge>(registry, MetricName("p2p_banned_subnets"),
                             "Subnets currently on the ban list.")},
+      estimated_network_size{
+          Add<Gauge>(registry, MetricName("estimated_network_size"),
+                     "Estimated number of nodes that speak the netsize "
+                     "message, from recent blocks' smallest ids; absent with "
+                     "too few blocks. Keys are free, so a peer can inflate "
+                     "it; peers that withhold make it smaller. Informational "
+                     "only.")
+              .HideWhenNaN()},
+      estimated_network_size_blocks{Add<Gauge>(
+          registry, MetricName("estimated_network_size_blocks"),
+          "Settled blocks with a smallest id, behind "
+          "the estimated network size.")},
       p2p_discouragements{Add<Counter>(
           registry, MetricName("p2p_discouragements_total"),
           "Peers punished for misbehaving: discouraged (disconnected, and "
