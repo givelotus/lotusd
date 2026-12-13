@@ -4,7 +4,9 @@
 
 #include <hosts/abc/abc_v2.h>
 
+#include <chronik/native/indexer_impl.h>
 #include <ext/lotus_v2/db/model.h>
+#include <ext/lotus_v2/groups/groups.h>
 #include <ext/lotus_v2/http/v2_http.h>
 #include <ext/lotus_v2/service/service.h>
 
@@ -539,11 +541,45 @@ ChainFinalitySource(const node::NodeContext &node) {
     };
 }
 
-void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
+/**
+ * Chronik's mempool and the branch group indexing it, read under the
+ * indexer's lock; empty without an indexer or the groups extension.
+ */
+static decltype(lotus_v2::http::NodeSources::mempool)
+MempoolSource(const IndexerImpl *indexer) {
+    if (!indexer) {
+        return nullptr;
+    }
+    const GroupDef *branch = nullptr;
+    for (const auto &ext : indexer->Extensions()) {
+        if (const auto *groups =
+                dynamic_cast<const lotus_v2::LegacyGroupsExtension *>(
+                    ext.get())) {
+            branch = &groups->BranchGroup();
+        }
+    }
+    if (!branch) {
+        return nullptr;
+    }
+    return [indexer, branch](const auto &read) {
+        try {
+            const IndexerSnapshot snap = indexer->Snapshot();
+            read(snap.Mempool(), *branch);
+            return true;
+        } catch (const std::exception &) {
+            return false;
+        }
+    };
+}
+
+void AbcV2ServiceExtension::RegisterRoutes(Router &router,
+                                           const IndexerImpl *indexer) {
     // Each request takes the current service: while it is closed every route
     // answers index_unavailable.
     lotus_v2::http::RegisterV2Routes(
-        router, [this]() -> std::optional<lotus_v2::http::V2HttpState> {
+        router,
+        [this, mempool = MempoolSource(indexer)]()
+            -> std::optional<lotus_v2::http::V2HttpState> {
             std::shared_ptr<lotus_v2::V2Service> service = Service();
             if (!service) {
                 return std::nullopt;
@@ -603,6 +639,16 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                             return m_host.CoinExpiryHeights(outpoints);
                         },
                     .chain_finality = ChainFinalitySource(m_node),
+                    .mempool = mempool,
+                    .frozen =
+                        [this](const std::vector<lotus_v2::TxId> &txids) {
+                            std::vector<TxId> ids;
+                            ids.reserve(txids.size());
+                            for (const lotus_v2::TxId &txid : txids) {
+                                ids.push_back(txid.hash);
+                            }
+                            return m_host.AreFrozen(ids);
+                        },
                 });
         });
 }
