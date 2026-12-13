@@ -13,5 +13,3 @@ def hash160(s: bytes) -> bytes:
     return ripemd160(sha256(s))
 
 
-def hex_be_sha256(data: bytes) -> str:
-    return sha256(data)[::-1].hex()
