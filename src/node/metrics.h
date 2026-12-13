@@ -300,6 +300,10 @@ struct NodeMetrics {
     metrics::Gauge &addrman_addresses;
     metrics::Counter &p2p_bans;
     metrics::Gauge &p2p_banned;
+    //! Estimated network size (net/netsize_gossip.h); absent until known
+    metrics::Gauge &estimated_network_size;
+    //! Settled blocks behind it
+    metrics::Gauge &estimated_network_size_blocks;
     //! By DiscourageOutcome
     metrics::Counter &p2p_discouragements;
     //! By MisbehaviorReason
