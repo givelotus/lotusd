@@ -7092,5 +7092,248 @@ BOOST_AUTO_TEST_CASE(within_a_tip_rounds_pause_below_the_minimum) {
     node.apply(PeerConnected{25, {WIRE_VERSION, 100, true}}, 60000002);
     BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 90000000)).size(), 25U);
 }
+/** One round in which every peer answers from the historical state `asserted` with root `root`: a MATCH
+ * when the poll names that root, else a REPLY_DIFF (§6.4 steps 5 and 6). */
+Actions historical_round(SnowstormNode &node, Time &now, const std::vector<ShortId> &asserted, const Root &root) {
+    now += 1000000;
+    Actions results;
+    const auto actions = node.apply(TimerFired{}, now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        Bytes reply;
+        if (poll.root == root) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, asserted);
+            reply = frame(match);
+        } else {
+            ReplyDiff diff;
+            diff.header = poll.header;
+            diff.root_vote = root;
+            diff.set_size = asserted.size();
+            diff.basis_check = basis_check(poll.nonce, asserted);
+            const auto &a_cap = stats.advertised_ids;
+            std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+            std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+            reply = frame(diff);
+        }
+        for (auto &result : node.apply(WireMessage{send->peer, reply}, now)) results.push_back(std::move(result));
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    return results;
+}
+/** §6.11 row 1: a node behind polls its own prefix, every peer answers from the batch it froze there,
+ * and the node takes that batch. An item already FINAL-in outside that batch is immutable (§8.4), so a
+ * node that reached FINAL-in on it first stays apart until the tip. */
+BOOST_AUTO_TEST_CASE(historical_replies_bring_a_node_behind_to_the_batch_unless_it_is_final_in_outside_it) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const Commitment commitment;
+    std::vector<TxKey> batch_keys{{a->txid(), a->tx_hash()}, {b->txid(), b->tx_hash()}};
+    std::sort(batch_keys.begin(), batch_keys.end());
+    const auto batch_root = commitment.apply(commitment.empty(), batch_keys, {})->root();
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    const auto froze = [](const Actions &actions) {
+        return std::any_of(actions.begin(), actions.end(), [](const Action &action) { return std::holds_alternative<Frozen>(action); });
+    };
+    for (const bool final_in_first : {false, true}) {
+        BOOST_TEST_CONTEXT("final_in_first " << final_in_first) {
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+            Time now = 0;
+            if (final_in_first) {
+                // Peers that still hold all three in W, before they froze a batch without x.
+                int rounds = 0;
+                while (item_of(node.stats(), id_of(x)).finality != Finality::final_in) {
+                    BOOST_REQUIRE_LT(++rounds, 40);
+                    now += 1000000;
+                    diff_round(node, now, everything);
+                }
+            }
+            // Every peer froze {a,b} and answers from that batch, as §6.4 step 3's historical state does.
+            bool frozen = false;
+            for (int round = 0; round < 60 && !frozen; ++round) frozen = froze(historical_round(node, now, batch, batch_root));
+            const auto stats = node.stats();
+            BOOST_CHECK_EQUAL(frozen, !final_in_first);
+            if (frozen) {
+                BOOST_REQUIRE_EQUAL(stats.batches.size(), 1U);
+                BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+            } else {
+                BOOST_CHECK(item_of(stats, id_of(x)).finality == Finality::final_in);
+                BOOST_CHECK(body_of(stats, x).effective_in);
+                BOOST_CHECK_EQUAL(stats.epoch, 1U);
+            }
+        }
+    }
+}
+namespace {
+/** The old tip: every node of `net` freezes `layers` in order, one batch each. */
+void freeze_layers(Net &net, const std::vector<std::vector<TxHandle>> &layers, std::size_t nodes_with_last = SIZE_MAX) {
+    for (std::size_t i = 0; i < net.nodes.size(); ++i) net.tip(i, layers[0]);
+    for (std::size_t l = 0; l < layers.size(); ++l) {
+        // The last layer reaches only the first `nodes_with_last` nodes, so the rest are behind.
+        const auto reach = l + 1 == layers.size() ? std::min(nodes_with_last, net.nodes.size()) : net.nodes.size();
+        if (l != 0) for (std::size_t i = 0; i < reach; ++i) for (const auto &body : layers[l]) net.admit(i, body);
+        // A node left out learns the IDs from polls but gets no body, so it can't select them.
+        net.answer_fetches = reach == net.nodes.size();
+        BOOST_REQUIRE(net.run(net.now + 60000000, [&] {
+            for (std::size_t i = 0; i < reach; ++i) if (net.frozen[i].size() < l + 1) return false;
+            return true;
+        }));
+        net.answer_fetches = true;
+        for (std::size_t i = 0; i < reach; ++i) BOOST_REQUIRE_EQUAL(net.frozen[i][l].batch.size(), layers[l].size());
+    }
+}
+/** A connected block on the old tip: `surviving` is the new tip's live set. */
+Actions carry_tip(Net &net, std::size_t i, const std::vector<TxHandle> &surviving, std::uint32_t consumed) {
+    std::vector<AdmittedEntry> entries;
+    for (const auto &body : surviving) entries.push_back({body, net.next_incarnation++});
+    auto event = tip_event(std::move(entries), ++net.seq[i]);
+    event.consumed_epochs = consumed;
+    const auto before = net.frozen[i].size();
+    net.drive(i, event);
+    return Actions(std::make_move_iterator(net.frozen[i].begin() + static_cast<std::ptrdiff_t>(before)),
+                   std::make_move_iterator(net.frozen[i].end()));
+}
+Root root_of(std::initializer_list<std::vector<TxHandle>> layers) {
+    const Commitment commitment;
+    std::vector<TxKey> keys;
+    for (const auto &layer : layers) for (const auto &body : layer) keys.push_back({body->txid(), body->tx_hash()});
+    std::sort(keys.begin(), keys.end());
+    return commitment.apply(commitment.empty(), keys, {})->root();
+}
+std::vector<TxHandle> joined(std::initializer_list<std::vector<TxHandle>> layers) {
+    std::vector<TxHandle> out;
+    for (const auto &layer : layers) out.insert(out.end(), layer.begin(), layer.end());
+    return out;
+}
+} // namespace
+/** §11.3 [2026-12-13]: a block of the first k of n batches keeps batches k+1..n frozen on the new tip as
+ * epochs 1..n-k, with no vote: their roots and prefixes are those of the same batches frozen fresh there,
+ * and what is in no kept batch starts over in U. k=0 and k=n keep nothing. */
+BOOST_AUTO_TEST_CASE(a_block_of_the_first_batches_keeps_the_rest_frozen) {
+    const std::vector<TxHandle> l1{tx(1), tx(2)}, l2{tx(3)}, l3{tx(4), tx(5)};
+    const auto u = tx(6);
+    // The same batches frozen fresh on a tip: what a carry must equal.
+    Net fresh(9);
+    freeze_layers(fresh, {l2, l3});
+    const auto fresh_batches = fresh.nodes[0].stats().batches;
+    BOOST_REQUIRE_EQUAL(fresh_batches.size(), 2U);
+    struct Case { std::size_t n; std::uint32_t k; std::size_t kept; };
+    for (const auto c : {Case{2, 1, 1}, Case{3, 1, 2}, Case{3, 3, 0}, Case{3, 0, 0}, Case{3, 2, 1}}) {
+        BOOST_TEST_CONTEXT("n " << c.n << " k " << c.k) {
+            Net net(9);
+            const std::vector<std::vector<TxHandle>> all{l1, l2, l3};
+            const std::vector<std::vector<TxHandle>> layers(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(c.n));
+            freeze_layers(net, layers);
+            std::vector<TxHandle> surviving{u};
+            for (std::size_t l = c.k; l < c.n; ++l) surviving.insert(surviving.end(), layers[l].begin(), layers[l].end());
+            // At k=0 that is every batch: a block of none of them, and all start over in U.
+            const auto rounds_before = net.nodes[0].stats().counters;
+            const auto carried = carry_tip(net, 0, surviving, c.k);
+            const auto s = net.nodes[0].stats();
+            BOOST_REQUIRE_EQUAL(carried.size(), c.kept);
+            BOOST_REQUIRE_EQUAL(s.batches.size(), c.kept);
+            BOOST_CHECK_EQUAL(s.epoch, c.kept + 1);
+            for (std::size_t j = 0; j < c.kept; ++j) {
+                const auto &frozen = std::get<Frozen>(carried[j]);
+                BOOST_CHECK(frozen.carried);
+                BOOST_CHECK_EQUAL(frozen.epoch, j + 1);
+                BOOST_CHECK_EQUAL(frozen.batch.size(), layers[c.k + j].size());
+                BOOST_CHECK(frozen.overlay_root == s.batches[j].overlay_root);
+                BOOST_CHECK(frozen.prefix_root == s.batches[j].prefix_root);
+                // With l2 and l3 kept, each equals the fresh freeze of the same batches on a tip.
+                if (c.k == 1 && c.n == 3) {
+                    BOOST_CHECK_EQUAL(s.batches[j].epoch, fresh_batches[j].epoch);
+                    BOOST_CHECK(s.batches[j].overlay_root == fresh_batches[j].overlay_root);
+                    BOOST_CHECK(s.batches[j].prefix_root == fresh_batches[j].prefix_root);
+                    BOOST_CHECK_EQUAL(s.batches[j].size, fresh_batches[j].size);
+                }
+            }
+            if (c.kept != 0) BOOST_CHECK(s.batches[0].prefix_root == Commitment().empty()->root());
+            if (c.k == 1 && c.n == 2) BOOST_CHECK(s.batches[0].overlay_root == root_of({l2}));
+            // No round ran: the carry is not a vote.
+            BOOST_CHECK_EQUAL(s.counters.cuts_performed, rounds_before.cuts_performed + 1);
+            BOOST_CHECK(!s.round.open);
+            std::size_t frozen_bodies = 0;
+            for (const auto &body : s.bodies) frozen_bodies += body.body_class == BodyClass::frozen;
+            std::size_t kept_size = 0;
+            for (std::size_t j = 0; j < c.kept; ++j) kept_size += layers[c.k + j].size();
+            BOOST_CHECK_EQUAL(frozen_bodies, kept_size);
+            // What no kept batch holds was cut on the new tip: u, and on a wipe the old batches.
+            BOOST_CHECK_EQUAL(s.bodies.size(), surviving.size());
+        }
+    }
+}
+/** §11.3 [2026-12-13]: a kept batch with a member that left the pool in the tip change starts over in U,
+ * and so does every batch after it. One before it stays. */
+BOOST_AUTO_TEST_CASE(a_kept_batch_missing_a_member_starts_over_with_every_later_one) {
+    const std::vector<TxHandle> l1{tx(1)}, l2{tx(2), tx(3)}, l3{tx(4)};
+    for (const std::size_t gone_layer : {std::size_t{1}, std::size_t{2}}) {
+        BOOST_TEST_CONTEXT("member gone from layer " << gone_layer + 1) {
+            Net net(9);
+            freeze_layers(net, {l1, l2, l3});
+            // l2 holds tx(3), l3 holds tx(4): drop one of them from the live set.
+            std::vector<TxHandle> surviving = joined({l2, l3});
+            surviving.erase(surviving.begin() + (gone_layer == 1 ? 1 : 2));
+            const auto carried = carry_tip(net, 0, surviving, 1);
+            const auto s = net.nodes[0].stats();
+            const std::size_t kept = gone_layer == 1 ? 0 : 1;
+            BOOST_CHECK_EQUAL(carried.size(), kept);
+            BOOST_CHECK_EQUAL(s.batches.size(), kept);
+            BOOST_CHECK_EQUAL(s.epoch, kept + 1);
+            std::size_t frozen_bodies = 0;
+            for (const auto &body : s.bodies) frozen_bodies += body.body_class == BodyClass::frozen;
+            BOOST_CHECK_EQUAL(frozen_bodies, kept == 1 ? l2.size() : 0U);
+        }
+    }
+}
+/** §11.3 [2026-12-13], §6.11 row 1: a tip that's off keeps nothing, so no kept batch waits on a freeze that
+ * can't come. */
+BOOST_AUTO_TEST_CASE(a_tip_that_is_off_keeps_nothing) {
+    const std::vector<TxHandle> l1{tx(1)}, l2{tx(2)};
+    Net net(9);
+    freeze_layers(net, {l1, l2});
+    std::vector<AdmittedEntry> entries{{l2[0], net.next_incarnation++}};
+    // Below the minimum polled: off for the tip.
+    for (PeerId peer = 1; peer <= 60; ++peer) net.drive(0, PeerDisconnected{peer});
+    auto event = tip_event(std::move(entries), ++net.seq[0]);
+    event.consumed_epochs = 1;
+    net.drive(0, event);
+    const auto s = net.nodes[0].stats();
+    BOOST_CHECK(!s.snowstorm_on);
+    BOOST_CHECK(s.batches.empty());
+    BOOST_CHECK_EQUAL(s.epoch, 1U);
+}
+/** §11.3 [2026-12-13] with §6.11 row 1: nodes with different numbers of batches on the old tip reach one
+ * chain on the new one. A node that never froze the kept batch, and on the new tip doesn't even hold its
+ * body, polls its own empty prefix; peers answer from the batch they kept, and it fetches the body and
+ * freezes the same root. K peers, the gate open. */
+BOOST_AUTO_TEST_CASE(a_node_behind_at_the_carry_converges_to_the_kept_chain) {
+    const std::vector<TxHandle> l1{tx(1)}, l2{tx(2), tx(3)};
+    Net net(9);
+    // Node 8 never sees l2 on the old tip: it froze only l1.
+    freeze_layers(net, {l1, l2}, 8);
+    BOOST_REQUIRE_EQUAL(net.frozen[8].size(), 1U);
+    for (std::size_t i = 0; i < 8; ++i) BOOST_REQUIRE_EQUAL(carry_tip(net, i, l2, 1).size(), 1U);
+    // Its host found the block was its whole chain, so it keeps nothing, and l2 isn't in its pool.
+    BOOST_REQUIRE(carry_tip(net, 8, {}, 1).empty());
+    BOOST_REQUIRE(net.nodes[8].stats().snowstorm_on);
+    const auto before = net.frozen[8].size();
+    BOOST_REQUIRE(net.run(net.now + 60000000, [&] { return net.frozen[8].size() > before; }));
+    const auto &caught_up = net.frozen[8].back();
+    const auto kept = net.nodes[0].stats().batches;
+    BOOST_REQUIRE_EQUAL(kept.size(), 1U);
+    BOOST_CHECK(!caught_up.carried);
+    BOOST_CHECK_EQUAL(caught_up.epoch, 1U);
+    BOOST_CHECK(caught_up.prefix_root == kept[0].prefix_root);
+    BOOST_CHECK(caught_up.overlay_root == kept[0].overlay_root);
+    BOOST_CHECK_EQUAL(caught_up.batch.size(), l2.size());
+    BOOST_CHECK_EQUAL(net.nodes[0].stats().epoch, 2U);
+    BOOST_CHECK_EQUAL(net.nodes[8].stats().epoch, 2U);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
