@@ -1,0 +1,284 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <net/netsize_gossip.h>
+
+#include <chain.h>
+#include <random.h>
+
+#include <test/util/setup_common.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <cmath>
+#include <deque>
+#include <memory>
+
+using namespace netsize;
+
+namespace {
+
+/** A chain of block indexes with random hashes */
+struct Chain {
+    std::deque<BlockHash> hashes;
+    std::deque<CBlockIndex> blocks;
+
+    explicit Chain(int n, FastRandomContext &rng) {
+        for (int i = 0; i < n; ++i) {
+            Extend(rng);
+        }
+    }
+    const CBlockIndex &Extend(FastRandomContext &rng) {
+        hashes.emplace_back(rng.rand256());
+        CBlockIndex &b{blocks.emplace_back()};
+        b.phashBlock = &hashes.back();
+        b.nHeight = int(blocks.size()) - 1;
+        b.pprev = blocks.size() > 1 ? &blocks[blocks.size() - 2] : nullptr;
+        return b;
+    }
+    const CBlockIndex &Tip() const { return blocks.back(); }
+};
+
+struct Sent {
+    std::vector<std::pair<NodeId, Claim>> claims;
+    Gossip::SendFn Fn() {
+        return [this](NodeId p, const Claim &c) { claims.emplace_back(p, c); };
+    }
+};
+
+CKey NewKey() {
+    CKey k;
+    k.MakeNewKey(true);
+    return k;
+}
+
+/** A claim for `block` whose id is smaller than `than` (or any) */
+Claim ClaimBelow(const BlockHash &block, std::optional<arith_uint256> than) {
+    for (;;) {
+        auto c{MakeClaim(NewKey(), block)};
+        if (!than || ClaimId(c->gamma) < *than) {
+            return *c;
+        }
+    }
+}
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(netsize_gossip_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(claim_validation) {
+    FastRandomContext rng{true};
+    Chain chain{100, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.OnTip(chain.Tip());
+
+    const BlockHash tip{chain.Tip().GetBlockHash()};
+    const auto own{gossip.GetMinima().front()};
+    BOOST_CHECK(own.block == tip);
+    BOOST_REQUIRE(own.min_id);
+    BOOST_CHECK(own.own);
+
+    // Good and smaller: improved
+    const Claim good{ClaimBelow(tip, own.min_id)};
+    BOOST_CHECK(gossip.OnClaim(1, good) == ClaimResult::IMPROVED);
+    BOOST_CHECK(*gossip.GetMinima().front().min_id == ClaimId(good.gamma));
+    // The same again, or anything larger: not an improvement, no penalty
+    BOOST_CHECK(gossip.OnClaim(1, good) == ClaimResult::NOT_IMPROVED);
+
+    // Bad proof on a claim that would improve: misbehaviour
+    Claim bad{ClaimBelow(tip, ClaimId(good.gamma))};
+    bad.s[31] ^= 1;
+    BOOST_CHECK(gossip.OnClaim(1, bad) == ClaimResult::BAD_PROOF);
+
+    // A proof made for another block in the window, labelled with the tip
+    {
+        const BlockHash other{chain.blocks[90].GetBlockHash()};
+        Claim wrong{*MakeClaim(NewKey(), other)};
+        wrong.block = tip;
+        // Grind until it would improve, so that it is checked
+        while (!(ClaimId(wrong.gamma) < ClaimId(good.gamma))) {
+            wrong = *MakeClaim(NewKey(), other);
+            wrong.block = tip;
+        }
+        BOOST_CHECK(gossip.OnClaim(1, wrong) == ClaimResult::BAD_PROOF);
+    }
+
+    // A block the node does not know, or outside the window: dropped
+    BOOST_CHECK(gossip.OnClaim(1, *MakeClaim(NewKey(),
+                                             BlockHash{rng.rand256()})) ==
+                ClaimResult::UNKNOWN_BLOCK);
+    const BlockHash old{
+        chain.blocks[chain.blocks.size() - 1 - WINDOW_BLOCKS].GetBlockHash()};
+    BOOST_CHECK(gossip.OnClaim(1, *MakeClaim(NewKey(), old)) ==
+                ClaimResult::UNKNOWN_BLOCK);
+    const BlockHash last{
+        chain.blocks[chain.blocks.size() - WINDOW_BLOCKS].GetBlockHash()};
+    BOOST_CHECK(gossip.OnClaim(1, ClaimBelow(last, std::nullopt)) !=
+                ClaimResult::UNKNOWN_BLOCK);
+}
+
+BOOST_AUTO_TEST_CASE(forwards_improvements_only) {
+    FastRandomContext rng{true};
+    Chain chain{10, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.OnTip(chain.Tip());
+    const CBlockIndex &below{*chain.Tip().pprev};
+    const BlockHash block{below.GetBlockHash()};
+
+    // A new peer is sent the minimum of every block of the window but the
+    // tip
+    gossip.AddPeer(1);
+    gossip.AddPeer(2);
+    BOOST_CHECK_EQUAL(sent.claims.size(), 2 * (chain.blocks.size() - 1));
+    sent.claims.clear();
+
+    // Peer 1 improves a block: it goes to peer 2 only
+    const auto minima{gossip.GetMinima()};
+    const Claim better{ClaimBelow(block, minima[1].min_id)};
+    BOOST_CHECK(gossip.OnClaim(1, better) == ClaimResult::IMPROVED);
+    BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
+    BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
+    BOOST_CHECK(sent.claims[0].second == better);
+    sent.claims.clear();
+
+    // Something worse from peer 2: nothing is sent, and peer 2 is not sent
+    // the minimum again (it was already sent it)
+    BOOST_CHECK(gossip.OnClaim(2, *MakeClaim(NewKey(), block)) !=
+                ClaimResult::BAD_PROOF);
+    BOOST_CHECK(sent.claims.empty());
+
+    // An improvement for the tip waits for the next block
+    const BlockHash tip{chain.Tip().GetBlockHash()};
+    const Claim at_tip{ClaimBelow(tip, minima[0].min_id)};
+    BOOST_CHECK(gossip.OnClaim(1, at_tip) == ClaimResult::IMPROVED);
+    BOOST_CHECK(sent.claims.empty());
+
+    // A new block: the previous tip's minimum to the peers that lack it
+    gossip.OnTip(chain.Extend(rng));
+    BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
+    BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
+    BOOST_CHECK(sent.claims[0].second == at_tip);
+    sent.claims.clear();
+    // and then our claim for it, to each peer
+    gossip.OnTip(chain.Extend(rng));
+    BOOST_CHECK_EQUAL(sent.claims.size(), 2U);
+    sent.claims.clear();
+
+    // A gone peer is sent nothing
+    gossip.RemovePeer(2);
+    gossip.OnTip(chain.Extend(rng));
+    BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
+    BOOST_CHECK_EQUAL(sent.claims[0].first, 1);
+}
+
+BOOST_AUTO_TEST_CASE(window_bounded_and_follows_reorg) {
+    FastRandomContext rng{true};
+    Chain chain{WINDOW_BLOCKS * 3, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.AddPeer(1);
+    for (int i = 0; i < 10; ++i) {
+        gossip.OnTip(chain.Extend(rng));
+    }
+    // Claims for the whole window were made at the first tip and sent but
+    // the tip's; then one per block.
+    const auto minima{gossip.GetMinima()};
+    BOOST_CHECK_EQUAL(minima.size(), size_t(WINDOW_BLOCKS));
+    BOOST_CHECK(minima.front().block == chain.Tip().GetBlockHash());
+    BOOST_CHECK_EQUAL(sent.claims.size(), size_t(WINDOW_BLOCKS) - 1 + 9);
+
+    // A reorganisation onto a sibling of the tip: the old tip leaves the
+    // window, the sibling enters it.
+    const BlockHash old_tip{chain.Tip().GetBlockHash()};
+    BlockHash sibling_hash{rng.rand256()};
+    CBlockIndex sibling;
+    sibling.phashBlock = &sibling_hash;
+    sibling.nHeight = chain.Tip().nHeight;
+    sibling.pprev = chain.Tip().pprev;
+    gossip.OnTip(sibling);
+    const auto after{gossip.GetMinima()};
+    BOOST_CHECK_EQUAL(after.size(), size_t(WINDOW_BLOCKS));
+    BOOST_CHECK(after.front().block == sibling_hash);
+    for (const auto &m : after) {
+        BOOST_CHECK(m.block != old_tip);
+    }
+    BOOST_CHECK(gossip.OnClaim(1, *MakeClaim(NewKey(), old_tip)) ==
+                ClaimResult::UNKNOWN_BLOCK);
+}
+
+namespace {
+/** Per-block minima of T uniform ids, as fractions */
+std::vector<double> Minima(FastRandomContext &rng, int nodes, int blocks) {
+    std::vector<double> out;
+    for (int b = 0; b < blocks; ++b) {
+        double m{1};
+        for (int i = 0; i < nodes; ++i) {
+            m = std::min(m, IdFraction(UintToArith256(rng.rand256())));
+        }
+        out.push_back(m);
+    }
+    return out;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(estimator) {
+    FastRandomContext rng{true};
+    for (const int nodes : {5, 50, 1000}) {
+        // Many blocks: within 15% (the median's relative spread is about
+        // 1.44 / sqrt(blocks), 4.6% at 1000 blocks: over 3 sigma).
+        const auto many{EstimateFromMinima(Minima(rng, nodes, 1000))};
+        BOOST_REQUIRE(many.size);
+        BOOST_CHECK_EQUAL(many.blocks, 1000U);
+        BOOST_TEST_MESSAGE("T=" << nodes << " 1000 blocks: " << *many.size);
+        BOOST_CHECK(std::abs(*many.size / nodes - 1) < 0.15);
+
+        // One window's worth of settled blocks: within a factor of 2
+        // (spread about 18%, a factor of 2 is about 3.7 sigma).
+        const int window{WINDOW_BLOCKS - SETTLED_DEPTH};
+        for (int run = 0; run < 20; ++run) {
+            const auto est{EstimateFromMinima(Minima(rng, nodes, window))};
+            BOOST_REQUIRE(est.size);
+            BOOST_CHECK(*est.size > nodes / 2.0 && *est.size < nodes * 2.0);
+        }
+
+        // One absurdly small id in one block does not move it
+        auto minima{Minima(rng, nodes, window)};
+        const double before{*EstimateFromMinima(minima).size};
+        minima[7] = 0x1p-250;
+        const double after{*EstimateFromMinima(minima).size};
+        BOOST_CHECK(after / before < 1.1);
+        // (a zero id included)
+        minima[8] = 0;
+        BOOST_CHECK(*EstimateFromMinima(minima).size / before < 1.2);
+    }
+    // Too few blocks: no estimate, not zero
+    const auto few{EstimateFromMinima(Minima(rng, 50, MIN_ESTIMATE_BLOCKS - 1))};
+    BOOST_CHECK(!few.size);
+    BOOST_CHECK_EQUAL(few.blocks, MIN_ESTIMATE_BLOCKS - 1);
+    BOOST_CHECK(EstimateFromMinima(Minima(rng, 50, MIN_ESTIMATE_BLOCKS)).size);
+    BOOST_CHECK(!EstimateFromMinima({}).size);
+}
+
+BOOST_AUTO_TEST_CASE(estimate_uses_settled_blocks) {
+    FastRandomContext rng{true};
+    Chain chain{MIN_ESTIMATE_BLOCKS + SETTLED_DEPTH - 1, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.OnTip(chain.Tip());
+    // Every block has a minimum (ours), but only those SETTLED_DEPTH deep
+    // count: one short of the minimum.
+    auto est{gossip.GetEstimate()};
+    BOOST_CHECK(!est.size);
+    BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS - 1);
+    gossip.OnTip(chain.Extend(rng));
+    est = gossip.GetEstimate();
+    BOOST_CHECK(est.size);
+    BOOST_CHECK_EQUAL(est.blocks, MIN_ESTIMATE_BLOCKS);
+    // A node alone sees about one node
+    BOOST_CHECK(*est.size > 0.2 && *est.size < 5);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
