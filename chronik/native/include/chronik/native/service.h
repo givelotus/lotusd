@@ -101,6 +101,8 @@ public:
     void HandleBlockInvalidated(Block block);
     void HandleTxFinalized(const TxId &txid);
     void HandleTxInvalidated(TxRef tx);
+    /** Indexer::OnTxsFrozenChanged */
+    void HandleTxsFrozenChanged(const std::vector<TxId> &txids, bool frozen);
 
     /**
      * In-process HTTP entry (host Beast server, /chronik prefix stripped).
