@@ -64,7 +64,8 @@ enum class ClaimResult {
  * understands the message, the smallest id it is known to have for each
  * block. A claim goes to a peer only when it is smaller than that, so a
  * node passes on improvements only (about ln T messages per node per
- * block). Memory: WINDOW_BLOCKS claims, and at most WINDOW_BLOCKS ids per
+ * block). Claims for the tip itself wait for the next block, so that peers
+ * have connected the block when its claims arrive. Memory: WINDOW_BLOCKS claims, and at most WINDOW_BLOCKS ids per
  * peer.
  */
 class Gossip {
