@@ -64,6 +64,19 @@ This release includes the following features and fixes:
 - `-onlynet=wss` (WebSocket over TLS) applies to manual connections
   (`-addnode`, `-connect`) too, and allows no unencrypted `ws://` dials.
 
+Estimated network size
+----------------------
+
+The node estimates how many nodes speak the new `netsize` message (service
+bit `NODE_NETWORK_SIZE`), from the smallest per-block ids nodes relay for
+recent blocks. It is shown as `estimated_network_size` and
+`estimated_network_size_blocks` in `getnetworkinfo` and as
+`fullnode_estimated_network_size` and
+`fullnode_estimated_network_size_blocks` in `/metrics`. It is informational
+only: a peer can inflate it by trying many keys, and nothing in the node acts
+on it. The node keeps the key for it in `<datadir>/netsize_key`. See
+`doc/p2p-network-size.md`.
+
 Nucleation transaction relay
 ----------------------------
 
