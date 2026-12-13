@@ -115,7 +115,7 @@ PageParams GetPageParams(const QueryParamMap &params) {
 
 /** TxId::from_str wrapped as "400: Not a txid: {txid}" */
 TxId ParseTxId(const std::string &txid) {
-    if (std::optional<Hash32> hash = query::ParseHashBeHex(txid)) {
+    if (std::optional<Hash32> hash = query::ParseHashHex(txid)) {
         return *hash;
     }
     throw ChronikError("400: Not a txid: " + txid);
@@ -132,7 +132,7 @@ TxId ParseTokenId(const std::string &token_id_hex) {
             script::DataError::InvalidLength(32, bytes.value().size())
                 .ToString());
     }
-    const TxId token_id = Hash32::FromReversed(bytes.value());
+    const TxId token_id = Hash32::FromBytes(bytes.value());
     if (token_id == TxId{}) {
         throw ChronikError("400: Invalid Token ID " + HashToHex(token_id));
     }
@@ -181,7 +181,11 @@ GroupMemberArg GetGroupMember(std::string_view script_type,
             throw ChronikError("400: Unable to parse script hash " +
                                RustDebugStr(payload));
         }
-        std::copy(bytes->begin(), bytes->end(), member.member_hash.begin());
+        // The hex is the SHA-256 digest in order. The index on disk keys a
+        // script by its digest reversed, so reverse it here, once, on the
+        // way in.
+        std::reverse_copy(bytes->begin(), bytes->end(),
+                          member.member_hash.begin());
         return member;
     }
     member.member = ParseScriptVariantHex(script_type, payload);
