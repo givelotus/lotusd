@@ -201,7 +201,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = Uint256FromNumericHex(
             "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -318,7 +318,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = Uint256FromNumericHex(
             "00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -424,7 +424,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = Uint256FromNumericHex(
             "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -460,7 +460,7 @@ public:
                 Hash32FromHex(REGTEST_FUND_KEY)))));
 
         // The best chain should have at least this much work.
-        consensus.nMinimumChainWork = uint256S("0x00");
+        consensus.nMinimumChainWork = Uint256FromNumericHex("0x00");
 
         // By default assume that the signatures in ancestors of this block are
         // valid.
@@ -514,20 +514,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x491845b6923047afaa7d6524941983f02773c99acd9889b4d5a5ad56f53e1911")},
+                 AssumeutxoHash{uint256S("0x11193ef556ada5d5b48998cd9ac97327f083199424657daaaf473092b6451849")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x5a53a5d92b21e0c450be3d57f1524d86a6ff36115df330b6506511d14ef6f48e")},
+                 BlockHash{uint256S("0x8ef4f64ed1116550b630f35d1136ffa6864d52f1573dbe50c4e0212bd9a5535a")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xec1e1152bdf15a265eb70d0c7abc8dec8d2a"
-                                         "a36121896f1dc0be858003c8d4db")},
+                 AssumeutxoHash{uint256S("0xdbd4c8038085bec01d6f892161a32a8dec8d"
+                                         "bc7a0c0db75e265af1bd52111eec")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x0a9dec5af6969c75233836adfed0bdda62df"
-                                    "30ff24a2f7b77d2d46ff48c5a3cc")},
+                 BlockHash{uint256S("0xcca3c548ff462d7db7f7a224ff30df62dabd"
+                                    "d0fead363823759c96f65aec9d0a")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
