@@ -14,6 +14,7 @@ import time
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.snowstorm import (
     MESH_ARGS,
+    MESH_JOB_SLOTS,
     MESH_SIZE,
     SnowstormMesh,
 )
@@ -40,6 +41,7 @@ LEAF = MESH
 class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
     # A mesh of 38 or more nodes: too heavy to run beside the default list.
     extended = True
+    job_slots = MESH_JOB_SLOTS
 
     def set_test_params(self):
         self.num_nodes = MESH + 1
@@ -116,13 +118,13 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         node0 = self.nodes[0]
         self.log.info("A template holds exactly the frozen overlay")
         txids, root = self.freeze(wallet, 6)
+        built = self.info(node0)["template"]["frozen"]
         template = node0.getblocktemplate()
         assert_equal(sorted(t["txid"] for t in template["transactions"]), sorted(txids))
-        built = self.info(node0)["template"]["frozen"]
-        built = self.info(node0)["template"]["frozen"]
-
         # getblocktemplate itself built from the frozen overlay.
         assert self.info(node0)["template"]["frozen"] > built
+        built = self.info(node0)["template"]["frozen"]
+
         self.log.info("Mine it: every mesh node takes the block and empties its mempool")
         start = time.time()
         block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]

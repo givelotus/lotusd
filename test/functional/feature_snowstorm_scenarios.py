@@ -24,6 +24,7 @@ from test_framework.p2p import P2PInterface
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.snowstorm import (
     MESH_ARGS,
+    MESH_JOB_SLOTS,
     MESH_SIZE,
     SnowstormMesh,
 )
@@ -55,8 +56,8 @@ SNOWSTORM = MESH_ARGS + [
 MESH = MESH_SIZE + 1
 OFF = MESH
 TXRELAY_SNOWSTORM = 1 << 16
-SHORT_ID_PEER = NODE_NETWORK | NODE_TXRELAY_SHORTIDS
 FRAMES = ("snowstorm", "ssgetbody", "ssbody", "ssstate")
+SHORT_ID_PEER = NODE_NETWORK | NODE_TXRELAY_SHORTIDS
 
 
 class InvShortPeer(P2PInterface):
@@ -71,6 +72,7 @@ class InvShortPeer(P2PInterface):
 class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
     # A mesh of 38 or more nodes: too heavy to run beside the default list.
     extended = True
+    job_slots = MESH_JOB_SLOTS
 
     def set_test_params(self):
         self.num_nodes = MESH + 1
@@ -209,8 +211,6 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         # Node 0's host counts the mesh, and not the node without the feature.
         assert_equal(len(node0.getpeerinfo()), 2 * (MESH - 1) + 1)
         assert_equal(self.info(node0)["host"]["peers"], 2 * (MESH - 1))
-
-    def scenario_divergent_sets(self):
         # No Snowstorm frame crossed a link of the node without it.
         for peerinfo in off.getpeerinfo():
             for frame in FRAMES:
@@ -222,6 +222,8 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         quiet = [p for p in self.nodes[0].getpeerinfo()
                  if not any(p["bytesrecv_per_msg"].get(f, 0) for f in FRAMES)]
         assert_equal(len(quiet), 1)
+
+    def scenario_divergent_sets(self):
         self.log.info("Different sets held while apart converge when they connect")
         self.disconnect_mesh()
         self.wait_until(lambda: all(
