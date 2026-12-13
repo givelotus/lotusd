@@ -40,9 +40,28 @@ inline constexpr std::uint32_t SAMPLE_SIZE{37};
 inline constexpr std::uint32_t MIN_SAMPLE_SIZE{7};
 /** §8.1 [v5.44, the owner's decision of 2026-12-13]: the peers one round polls, from the D
  * pollable peers present at its start and the node's K. With D at or above K a round samples K of
- * them; with fewer it polls every one. Zero opens no round, and a tip that starts at zero is off.
- * This is the one rule for "enough peers": the core and the host both read it. */
+ * them; with fewer it polls every one, when `may_freeze` lets the round open. */
 constexpr std::uint32_t polled_peers(std::uint32_t d, std::uint32_t k) noexcept { return d < k ? d : k; }
+/** §8.1 [v5.44]: F as a fraction, 3/2. Below K a round's peers and the node must number at least
+ * the network-size estimate divided by F. Chosen from an exact simulation of the estimator
+ * (`netsize::EstimateFromMinima`; lane notes NOTES-snowstorm-small-networks.md, "Estimate gate"):
+ * a whole small network is gated on about 2% of tips with a full 61-block window and 13% with
+ * the 16-block minimum, and an exact half of a network split within a tip passes on about 5%. */
+inline constexpr std::uint32_t ESTIMATE_COVER_NUM{3}, ESTIMATE_COVER_DEN{2};
+/** §8.1 [v5.44, the owner's decision of 2026-12-13]: whether a round that polls `n` peers
+ * (`polled_peers(D, K)`) may open, given the tip's network-size estimate `estimate` (0: none).
+ * At K, yes: the estimate isn't consulted. Below K, only when the n peers and the node cover the
+ * estimate, `(n + 1) * F >= estimate`: a node below its sample size polls every peer only when its
+ * peers are about the whole network, and with no estimate it opens no round. A round that may not
+ * open polls nothing, moves no preference and freezes nothing. At a tip's arrival this is the
+ * on or off decision; within a tip it pauses rounds. This is the one rule for "enough peers":
+ * the core and the host both read it. */
+constexpr bool may_freeze(std::uint32_t n, std::uint32_t k, std::uint32_t estimate) noexcept {
+    if (n == 0) return false;
+    if (n >= k) return true;
+    if (estimate == 0) return false;
+    return (std::uint64_t{n} + 1) * ESTIMATE_COVER_NUM >= std::uint64_t{estimate} * ESTIMATE_COVER_DEN;
+}
 /** §8.1 [v5.44]: a round that polls fewer peers than this needs every one of them: the root
  * succeeds and an item side wins only when all of them answer and agree, and a run qualifies
  * after `UNANIMOUS_RUN_LENGTH` such rounds in a row. From this many up, the table's row for the
