@@ -1152,6 +1152,25 @@ bool TestBlockValidity(
     BlockValidationOptions validationOptions) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
+ * The checks of TestBlockValidity that read a block's header time and bits,
+ * the size its header declares or its coinbase, for a block whose other
+ * transactions, in order, are those of a block that passed TestBlockValidity
+ * on the same tip with the same bits: their scripts, inputs and the state
+ * root are not checked again. The rest is checked as TestBlockValidity
+ * checks it: the header against its parent and the clock, the coinbase's
+ * form, height commitment and outputs, the block's script budget, and the
+ * claim against the fees of transactions (CheckV2BlockIssuance, with
+ * tx_linear_costs in block order, the coinbase first).
+ */
+bool TestBlockHeaderAndCoinbase(
+    BlockValidationState &state, const CChainParams &params,
+    Chainstate &chainstate, const CBlock &block, CBlockIndex *pindexPrev,
+    const std::function<NodeClock::time_point()> &adjusted_time_callback,
+    const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
+    const std::vector<std::optional<uint64_t>> &tx_linear_costs)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+/**
  * Check with the proof of work on each blockheader matches the value in nBits
  */
 bool HasValidProofOfWork(const std::vector<CBlockHeader> &headers,
