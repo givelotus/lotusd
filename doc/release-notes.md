@@ -171,6 +171,13 @@ Lotus:
   record of the confirmed index, read when the reply is built; a node with
   Snowstorm off for its tip reports nothing frozen. `is_final` keeps its
   Avalanche meaning.
+- Chronik's WebSocket sends `TX_STATUS_CHANGED` (`TxMsgType` 5) to the
+  subscribers of a transaction (its txid, its scripts and branch or asset
+  groups, all transactions) when the transaction, still in the mempool,
+  becomes frozen, or stops being frozen because a new tip dropped its layer;
+  `MsgTx.tx_status` (field 4) is the new status. A transaction mined while
+  frozen gets `TX_CONFIRMED` only. Events can be missed, for example across
+  a reconnection: a client reloads `tx_status` over HTTP.
 - `/branches/utxos` and `/branches/outputs` report the mempool. The first
   page (a request without a cursor) lists in `unconfirmed_items`, all of
   them and in outpoint order, the mempool outputs that match the filter, in
