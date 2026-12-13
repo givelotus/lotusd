@@ -111,9 +111,8 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
         )
         assert txid in [t.txid[::-1].hex() for t in script_client.history().ok().txs]
         self.generate(node, 1)
-        wire_id = bytes.fromhex(txid)[::-1].hex()
         tip_b64 = base64.b64encode(
-            bytes.fromhex(node.getbestblockhash())[::-1]
+            bytes.fromhex(node.getbestblockhash())
         ).decode("ascii")
         self.wait_until(
             lambda: (
@@ -121,10 +120,8 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
                 == tip_b64
             )
         )
-        legacy_id = bytes.fromhex(tip["txid"])[::-1].hex()
-        framed_record = self.json_get(
-            f"outputs/{bytes.fromhex(framed_id)[::-1].hex()}/0"
-        )["output"]
+        legacy_id = tip["txid"]
+        framed_record = self.json_get(f"outputs/{framed_id}/0")["output"]
         assert_equal(framed_record["is_legacy"], True)
         assert_equal(framed_record["branches"], [])
         assert_equal(framed_record["has_state"], False)

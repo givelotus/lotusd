@@ -249,7 +249,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         import base64
 
         tip_b64 = base64.b64encode(
-            bytes.fromhex(self.node.getbestblockhash())[::-1]
+            bytes.fromhex(self.node.getbestblockhash())
         ).decode("ascii")
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -270,8 +270,7 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         self.chronik_synced()
         tx_pb = self.chronik_get(f"/tx/{txid}")
         assert b"\x3a\x20" + state in tx_pb
-        wire_txid = bytes.fromhex(txid)[::-1].hex()
-        record = self.chronik_get_json(f"/outputs/{wire_txid}/0")
+        record = self.chronik_get_json(f"/outputs/{txid}/0")
         assert_equal(record["output"]["has_state"], True)
         assert_equal(
             record["output"]["state_root"],

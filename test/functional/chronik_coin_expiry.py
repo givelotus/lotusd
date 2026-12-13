@@ -101,8 +101,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
 
     def output_record(self, txid, index):
         """The coin's record on GET /outputs."""
-        wire = bytes.fromhex(txid)[::-1].hex()
-        return self.get_json(f"/outputs/{wire}/{index}")["output"]
+        return self.get_json(f"/outputs/{txid}/{index}")["output"]
 
     def mine(self, wallet, count):
         # In batches, so no single call outlasts the RPC timeout.
@@ -183,8 +182,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         record = self.output_record(txid, 0)
         assert_equal(int(record["expiry_height"]), expiry)
         assert "spend" not in record
-        wire = bytes.fromhex(txid)[::-1].hex()
-        listed = self.get_json(f"/explorer/transactions/by-id/{wire}/outputs")
+        listed = self.get_json(f"/explorer/transactions/by-id/{txid}/outputs")
         assert_equal(int(listed["items"][0]["expiry_height"]), expiry)
         [utxo] = [
             utxo
@@ -238,7 +236,6 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         assert node.gettxout(txid, 0) is None
 
         self.log.info("Chronik reports who took the coin, and that it expired")
-        sweep_wire = bytes.fromhex(sweep_txid)[::-1].hex()
         taken = self.output_record(txid, 0)
         assert "expiry_height" not in taken
         assert_equal(taken["spend"]["expired"], True)
