@@ -95,7 +95,6 @@ constexpr unsigned MAX_ABSENT_ARRIVED_RETRIES{4};
 //! starting value. A poll is unanswered once the core's longest round has
 //! passed with no reply of any kind; an abstention, for any reason, is one.
 constexpr int64_t DEFAULT_SILENT_POLL_LIMIT{8};
-constexpr int64_t DEFAULT_TEMPLATE_LAG_MS{0};
 
 std::array<uint8_t, 32> Bytes32(const uint256 &v) {
     std::array<uint8_t, 32> out;
@@ -732,7 +731,6 @@ private:
     const uint32_t m_silent_poll_limit;
     //! The core's longest round: a poll with no reply after this has timed out.
     snowstorm::Time m_reply_window{0};
-    const snowstorm::Time m_template_lag;
     const uint64_t m_max_set;
     uint64_t m_max_body_inputs{0};
     const bool m_exclusive;
@@ -1200,7 +1198,6 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
           args.GetIntArg("-snowstormsilentpolllimit", DEFAULT_SILENT_POLL_LIMIT), 1,
           std::numeric_limits<uint32_t>::max()))),
-      m_template_lag(args.GetIntArg("-snowstormtemplatelagms", DEFAULT_TEMPLATE_LAG_MS) * 1000),
       m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
       m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
       m_stalled_relay_s(args.GetIntArg("-snowstormstalledrelaysecs",
@@ -1412,12 +1409,14 @@ std::shared_ptr<const SnowstormFrozenLayer>
 SnowstormHost::ChooseTemplate(const BlockHash &tip) const {
     const auto view{LoadView()};
     if (!view || view->tip != tip) return nullptr;
-    const snowstorm::Time cutoff{ClockNow() - m_template_lag};
-    for (auto layer{view->head}; layer; layer = layer->Prev()) {
-        // An overlay with an absent member, or after one, can't fill a block.
-        if (layer->frozen_at_us <= cutoff && layer->complete) return layer;
-    }
-    return nullptr;
+    // An overlay with an absent member, or after one, can't fill a block.
+    auto newest{view->head};
+    while (newest && !newest->complete) newest = newest->Prev();
+    // One behind the newest: a peer that has not yet frozen the newest one
+    // still holds the one before, and rebuilds the block from it. The newest
+    // is taken only while it is the tip's only one.
+    if (newest && newest->Prev()) return newest->Prev();
+    return newest;
 }
 
 std::shared_ptr<const SnowstormFrozenLayer>
@@ -2855,7 +2854,6 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->overlay_root = frozen.overlay_root;
     layer->prefix_root = frozen.prefix_root;
     layer->batch.reserve(frozen.batch.size());
-    layer->frozen_at_us = now;
     if (m_latency.size() < LATENCY_SAMPLES) m_latency.resize(LATENCY_SAMPLES);
     std::vector<CTransactionRef> only_held;
     std::vector<ss::TxKey> absent_keys;
@@ -3176,7 +3174,6 @@ void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
         copy->epoch = chain[i]->epoch;
         copy->overlay_root = chain[i]->overlay_root;
         copy->prefix_root = chain[i]->prefix_root;
-        copy->frozen_at_us = chain[i]->frozen_at_us;
         copy->batch = chain[i]->batch;
         copy->absent = chain[i]->absent;
         copy->absent_keys = chain[i]->absent_keys;
