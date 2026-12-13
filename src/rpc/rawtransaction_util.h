@@ -63,4 +63,7 @@ CMutableTransaction ConstructTransaction(const CChainParams &params,
 std::vector<RPCResult> DecodeTxDoc(const std::string &txid_field_doc,
                                    bool wallet);
 
+/** Explain the "output" object of OutputFieldsToUniv. */
+RPCResult OutputFieldsDoc(bool optional);
+
 #endif // BITCOIN_RPC_RAWTRANSACTION_UTIL_H
