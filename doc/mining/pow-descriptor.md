@@ -16,9 +16,18 @@ returns these objects together, using the selected node parameters:
   codecs, not planned native MAST-address templates.
 - `mining`: `pow` (below) and `testgeneration` (test-chain generation support).
 - `features`: `legacytransactions` (whether this network accepts transactions in
-  the inherited format: only regtest does), implemented `nativetransactions`, and
-  `message_signing` (`legacy-p2pkh`). Message signing does not imply native MAST
-  message verification support.
+  the inherited format: only regtest does), implemented `nativetransactions`,
+  `message_signing` (`lotus-chain-bound-compact-ecdsa-v1`),
+  `native_keyhash_message_signing` (`true`) and `message_address`. A message
+  signature is a 65-byte compact recoverable ECDSA signature (base64, low S,
+  compressed-key header) over the double SHA-256 of the serialized string
+  `"Lotus Signed Message:\n"`, the byte 1, the network's 32-byte chain id and the
+  serialized message, so a signature made for one network does not verify on
+  another. `signmessagewithprivkey` signs with the key itself; `signmessage` and
+  `verifymessage` accept a native key-hash address (`message_address`: `format`
+  `xpiaddr`, the network's `hrp`, `types` `[1]`, `keyhash` `blake3-xonly32`: the
+  hash of the key's 32-byte x coordinate) and an inherited
+  pay-to-public-key-hash address.
 - `node`: compiled `client` and numeric `version`, for diagnostics, not chain selection.
 
 A client chooses its compiled ChainAdaptor using this explicit identity and
