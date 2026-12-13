@@ -453,4 +453,5 @@ SnowstormNode &SnowstormNode::operator=(SnowstormNode &&) noexcept = default;
 Actions SnowstormNode::apply(const Event &event, Time now) { return impl_->apply(event, now); }
 ApiError SnowstormNode::last_error() const noexcept { return impl_->last_error(); }
 Stats SnowstormNode::stats() const { return impl_->stats(); }
+const Counters &SnowstormNode::counters() const noexcept { return impl_->counters(); }
 } // namespace snowstorm::v2
