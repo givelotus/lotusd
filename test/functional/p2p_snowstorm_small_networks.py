@@ -2,12 +2,19 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""A node with fewer peers than its sample size polls every one of them.
+"""A node with fewer peers than its sample size polls every one of them, when
+its network-size estimate says they and itself are the whole network.
 
 The sample size is 37 here (regtest's default), and no network in this test
-reaches it, so every round polls every pollable peer the node has.
+reaches it, so a round polls every pollable peer the node has, and opens only
+when (peers + 1) * 3/2 covers the tip's estimate (snowstorm::v2::may_freeze).
 
-- Two nodes: each polls its one peer, and a payment freezes at both.
+- Two nodes whose estimate still counts all eight (every window block has
+  the eight nodes' claims): Snowstorm is off for the tip, and a payment goes
+  into the next block by ordinary selection.
+- The same two nodes once the blocks they mine alone have brought the
+  estimate down to what they cover: each polls its one peer, and a payment
+  freezes at both.
 - Four nodes, each with three peers: the payment freezes.
 - Below 7 polled peers a freeze takes every one of them. Each of four nodes
   gets a fourth peer, a test peer that answers every poll without agreeing:
@@ -65,12 +72,20 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
     def core(self, i):
         return self.info(self.nodes[i])["core"]
 
-    def network(self, indices):
-        """Only `indices` linked, each to each, and Snowstorm on for a new tip"""
+    def link(self, indices):
+        """Only `indices` linked, each to each"""
         self.disconnect_between(range(self.num_nodes))
         self.connect_mesh(indices)
         for i in set(range(self.num_nodes)) - set(indices):
             self.wait_until(lambda: self.info(self.nodes[i])["host"]["pollable_peers"] == 0)
+        self.wait_for_pollable(indices, len(indices) - 1)
+
+    def estimate(self, i):
+        return self.info(self.nodes[i])["host"]["network_size_at_tip"]
+
+    def network(self, indices):
+        """Only `indices` linked, each to each, and Snowstorm on for a new tip"""
+        self.link(indices)
         self.turn_snowstorm_on(indices, count=len(indices) - 1)
         for i in indices:
             host = self.info(self.nodes[i])["host"]
@@ -78,6 +93,9 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
             assert_equal(host["pollable_peers"], len(indices) - 1)
             assert_equal(host["polled_per_round"], len(indices) - 1)
             assert host["in_rounds"]
+            assert host["rounds_may_open"]
+            # may_freeze: the nodes cover the tip's estimate.
+            assert 0 < self.estimate(i) and len(indices) * 3 >= 2 * self.estimate(i)
 
     def pay(self, indices):
         txid = self.wallet.send_self_transfer(from_node=self.nodes[indices[0]])["txid"]
@@ -85,9 +103,9 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
         return txid
 
     def mine(self, indices):
-        """Mine what is waiting, so the next case starts with nothing frozen"""
-        tip = self.generate(self.nodes[indices[0]], 1, sync_fun=self.no_op)[0]
-        self.wait_on_tip(indices, tip=tip)
+        """Mine what is waiting, so the next case starts with nothing frozen, until
+        Snowstorm is on for the tip"""
+        self.mine_until_on(indices)
 
     def wait_frozen(self, indices, n):
         self.wait_until(lambda: all(self.frozen(i) >= 1 for i in indices), timeout=120)
@@ -107,8 +125,28 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
             self.connect_nodes(i, 0)
         self.sync_blocks()
 
-        self.log.info("Two nodes: each polls its one peer, and a payment freezes at both")
         pair = [0, 1]
+        self.log.info("Two nodes, with an estimate of all eight: off, and mined ordinarily")
+        self.link(pair)
+        tip = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
+        self.wait_on_tip(pair, tip=tip, on=False)
+        for i in pair:
+            host = self.info(self.nodes[i])["host"]
+            assert_equal(host["polled_per_round"], 1)
+            assert not host["rounds_may_open"]
+            assert not host["exclusive_relay"]
+            # Two nodes cover an estimate of 3 at most; the window counts eight.
+            assert self.estimate(i) > 3, self.estimate(i)
+        txid = self.pay(pair)
+        tip = self.generate(self.nodes[1], 1, sync_fun=self.no_op)[0]
+        assert txid in self.nodes[1].getblock(tip)["tx"]
+        self.wait_on_tip(pair, tip=tip, on=False)
+        for i in pair:
+            assert_equal(self.frozen(i), 0)
+            assert txid not in self.nodes[i].getrawmempool()
+
+        self.log.info("Two nodes, once their own blocks bring the estimate down: "
+                      "each polls its one peer, and a payment freezes at both")
         self.network(pair)
         self.pay(pair)
         self.wait_frozen(pair, 1)

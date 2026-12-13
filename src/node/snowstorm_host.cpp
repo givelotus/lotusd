@@ -40,6 +40,7 @@
 #include <deque>
 #include <future>
 #include <map>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <thread>
@@ -548,6 +549,8 @@ private:
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     //! Follow the peer count, and announce what reconciliation can no longer spread.
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! The network-size estimate now, rounded up; 0 with none
+    uint32_t NetworkSizeNow() const;
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
@@ -721,6 +724,8 @@ private:
     CTxMemPool &m_mempool;
     ChainstateManager &m_chainman;
     SnowstormPolicy &m_policy;
+    //! The estimate's source, or unset (SnowstormDependencies::network_size)
+    std::function<std::optional<double>()> m_network_size;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
     //! -snowstormsilentpolllimit
@@ -741,10 +746,12 @@ private:
     //! Answer a child past its waiting deadline as not found from its donor.
     const bool m_waiting_charge_donor;
     //! Write frames to the socket on the owner thread, as other messages are.
-    //! Whether Snowstorm is on for the current tip: a pollable peer when its
-    //! TipChanged was delivered (ss::polled_peers, the core's own rule). Off
-    //! runs the ordinary policy and relay for the whole tip.
+    //! Whether Snowstorm is on for the current tip: ss::may_freeze, the core's
+    //! own rule, from the pollable peers and the estimate when its TipChanged
+    //! was delivered. Off runs the ordinary policy and relay for the whole tip.
     std::atomic<bool> m_snowstorm_on{false};
+    //! The estimate sampled for the current tip, TipChanged::network_size
+    std::atomic<uint32_t> m_tip_network_size{0};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
     //! K, the core's Config::sample_size: -snowstormsamplesize or the network's.
@@ -1187,6 +1194,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
                              SnowstormHoldHook hold_hook)
     : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
       m_chainman(deps.chainman), m_policy(deps.policy),
+      m_network_size(std::move(deps.network_size)),
       m_hold_hook(std::move(hold_hook)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
       m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
@@ -1750,11 +1758,21 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) ++m_pollable;
 }
 
+uint32_t SnowstormHost::NetworkSizeNow() const {
+    if (!m_network_size) return 0;
+    const auto size{m_network_size()};
+    if (!size || !(*size > 0)) return 0;
+    constexpr uint32_t most{std::numeric_limits<uint32_t>::max()};
+    if (*size >= double(most)) return most;
+    return uint32_t(std::ceil(*size));
+}
+
 void SnowstormHost::UpdateRelayGate() {
     // On or off is fixed for a tip, so this runs only as a TipChanged goes out.
-    // The core decides by the same rule from the same count: on with any peer
-    // to poll.
-    const bool on{ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)) != 0};
+    // The core decides by the same rule from the same count and the same
+    // estimate, which the TipChanged carries.
+    const bool on{ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
+                                 uint32_t(m_sample_size), m_tip_network_size.load())};
     const bool had{m_snowstorm_on.exchange(on, std::memory_order_relaxed)};
     if (!had || on || !m_exclusive) return;
     // These were left to reconciliation, which is off for the new tip. What
@@ -2661,6 +2679,8 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_absent.clear();
     m_absent_by_fetch.clear();
     m_absent_waiting.clear();
+    // The estimate is sampled once per tip; the core reads the same value.
+    m_tip_network_size = NetworkSizeNow();
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
@@ -2699,6 +2719,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     changed.seq = ++m_core_seq;
     changed.kind = kind;
     changed.surviving = BuildLiveSet();
+    changed.network_size = m_tip_network_size.load();
     std::vector<uint64_t> stale;
     stale.reserve(m_fetches.size());
     for (const auto &[id, fetch] : m_fetches) {
@@ -4963,6 +4984,10 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("sample_size", uint64_t(m_sample_size));
     host.pushKV("polled_per_round",
                 uint64_t(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))));
+    host.pushKV("network_size_at_tip", uint64_t(m_tip_network_size.load()));
+    host.pushKV("rounds_may_open",
+                ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
+                               uint32_t(m_sample_size), m_tip_network_size.load()));
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
