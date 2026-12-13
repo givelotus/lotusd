@@ -15,6 +15,7 @@
 #include <node/snowstorm_policy.h>
 #include <primitives/v2_outputs.h>
 #include <script/script.h>
+#include <snowstorm/v2/evidence.h>
 
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
@@ -130,6 +131,88 @@ BOOST_AUTO_TEST_CASE(sample_size_is_the_networks_unless_set) {
     }
     args.ForceSetArg("-snowstormsamplesize", "8");
     BOOST_CHECK(!node::SnowstormSampleSize(args, *test));
+}
+
+// The one rule for how many peers a round polls: with D pollable peers and a
+// sample size K, K of them from K up and every one below it; none at zero,
+// which opens no round and leaves a tip off.
+BOOST_AUTO_TEST_CASE(a_round_polls_every_peer_below_the_sample_size) {
+    using snowstorm::v2::polled_peers;
+    for (const uint32_t k : {15U, 37U}) {
+        BOOST_CHECK_EQUAL(polled_peers(0, k), 0U);
+        BOOST_CHECK_EQUAL(polled_peers(1, k), 1U);
+        BOOST_CHECK_EQUAL(polled_peers(2, k), 2U);
+        BOOST_CHECK_EQUAL(polled_peers(6, k), 6U);
+        BOOST_CHECK_EQUAL(polled_peers(7, k), 7U);
+        BOOST_CHECK_EQUAL(polled_peers(k - 1, k), k - 1);
+        BOOST_CHECK_EQUAL(polled_peers(k, k), k);
+        BOOST_CHECK_EQUAL(polled_peers(k + 1, k), k);
+        BOOST_CHECK_EQUAL(polled_peers(1024, k), k);
+    }
+}
+
+// What a round that polled n peers needs. Below 7, every one of them: the
+// root and both item sides succeed only at n of n, and staying IN takes all n;
+// a run qualifies at the length where n peers agreeing at p0 = 3/5 for that
+// many rounds in a row has chance at most epsilon (root) or epsilon/2 (item).
+// From 7 up, the table's row for n, as for K: at n = K nothing changed.
+BOOST_AUTO_TEST_CASE(the_evidence_of_a_round_follows_the_number_polled) {
+    namespace ss = snowstorm::v2;
+    const auto &table{ss::default_run_table()};
+    // {n, unanimous rounds to qualify at the root, on an item side}
+    const std::array<std::array<uint32_t, 3>, 6> unanimous{{
+        {1, 41, 42}, {2, 21, 21}, {3, 14, 14}, {4, 11, 11}, {5, 9, 9}, {6, 7, 7}}};
+    for (const auto &[n, root, item] : unanimous) {
+        BOOST_TEST_CONTEXT("n=" << n) {
+            BOOST_CHECK_EQUAL(ss::round_threshold(table, n), n);
+            const auto bars{ss::vote_thresholds(n, n)};
+            BOOST_CHECK_EQUAL(bars.t_in, n);
+            BOOST_CHECK_EQUAL(bars.final_in_gate, n);
+            BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, n, ss::RunScope::root), root);
+            BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, n, ss::RunScope::item_side), item);
+            BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::root), root);
+            BOOST_CHECK_EQUAL(ss::round_score(table, n, n), 1U);
+            BOOST_CHECK_EQUAL(ss::round_score(table, n, n - 1), 0U);
+            BOOST_CHECK(!ss::round_run_qualifies(table, n, ss::RunScope::root, root - 1, root - 1));
+            BOOST_CHECK(ss::round_run_qualifies(table, n, ss::RunScope::root, root, root));
+            BOOST_CHECK(!ss::round_run_qualifies(table, n, ss::RunScope::item_side, item - 1, item - 1));
+            BOOST_CHECK(ss::round_run_qualifies(table, n, ss::RunScope::item_side, item, item));
+        }
+    }
+    BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, 0, ss::RunScope::root), 0U);
+    BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, 7, ss::RunScope::root), 0U);
+    BOOST_CHECK(!ss::round_run_qualifies(table, 0, ss::RunScope::root, 4096, 4096));
+    // {n, a, t_in, t_out, FINAL-in gate}: the existing derivation at n.
+    const std::array<std::array<uint32_t, 5>, 8> derived{{{7, 5, 6, 4, 6},
+                                                          {8, 6, 7, 5, 7},
+                                                          {9, 6, 7, 5, 8},
+                                                          {14, 9, 10, 8, 12},
+                                                          {15, 10, 11, 8, 13},
+                                                          {16, 11, 12, 9, 14},
+                                                          {36, 23, 24, 19, 30},
+                                                          {37, 23, 24, 19, 31}}};
+    for (const auto &[n, a, t_in, t_out, gate] : derived) {
+        BOOST_TEST_CONTEXT("n=" << n) {
+            BOOST_CHECK_EQUAL(ss::round_threshold(table, n), a);
+            BOOST_CHECK_EQUAL(ss::round_threshold(table, n), table.threshold(n));
+            const auto bars{ss::vote_thresholds(n, a)};
+            BOOST_CHECK_EQUAL(bars.t_in, t_in);
+            BOOST_CHECK_EQUAL(bars.t_out, t_out);
+            BOOST_CHECK_EQUAL(bars.final_in_gate, gate);
+            BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::root),
+                              table.max_run_length(n, ss::RunScope::root));
+            for (uint32_t y{0}; y <= n; ++y) {
+                BOOST_CHECK_EQUAL(ss::round_score(table, n, y), table.score(n, y));
+            }
+            for (uint64_t length{0}; length <= 8; ++length) {
+                for (const uint64_t score : {0ULL, 500ULL, 3000ULL}) {
+                    BOOST_CHECK_EQUAL(
+                        ss::round_run_qualifies(table, n, ss::RunScope::root, length, score),
+                        ss::run_qualifies(table, n, ss::RunScope::root, length, score));
+                }
+            }
+        }
+    }
 }
 
 // A poll needs 37 outbound peers by default, so a Snowstorm node aims for far
