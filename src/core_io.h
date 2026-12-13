@@ -59,6 +59,12 @@ std::string SighashToStr(uint8_t sighash_type);
 void ScriptPubKeyToUniv(const CScript &scriptPubKey, UniValue &out,
                         bool fIncludeHex);
 void ScriptToUniv(const CScript &script, UniValue &out, bool include_address);
+/**
+ * An output's or coin's own fields: flags, value in atoms (an integer),
+ * token id, state root, branch roots and paths; for a coin in the inherited
+ * format its value and script. Standalone hash fields are byte-reversed hex.
+ */
+UniValue OutputFieldsToUniv(const CTxOut &txout);
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex = true,
               const CTxUndo *txundo = nullptr,
