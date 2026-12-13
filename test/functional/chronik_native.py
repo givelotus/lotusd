@@ -29,11 +29,6 @@ from test_framework.util import (
 from test_framework.v7tx import V2_OP_TRUE, MiniWalletV7, regtest_native_address
 
 
-def wire_id(rpc_hex):
-    """The index's routes name ids in wire order, which RPC reverses."""
-    return bytes.fromhex(rpc_hex)[::-1].hex()
-
-
 def b64(data):
     return base64.b64encode(data).decode("ascii")
 
@@ -56,7 +51,7 @@ class ChronikNativeTest(BitcoinTestFramework):
 
     def wait_for_index(self):
         node = self.nodes[0]
-        tip = b64(bytes.fromhex(node.getbestblockhash())[::-1])
+        tip = b64(bytes.fromhex(node.getbestblockhash()))
         self.wait_until(
             lambda: (
                 (self.http("/status").get("indexed_anchor") or {}).get("block_id")
@@ -88,7 +83,7 @@ class ChronikNativeTest(BitcoinTestFramework):
                 for v in rpc_cb["vout"]
             ],
         )
-        assert_equal(cb.block.hash, bytes.fromhex(block_hash)[::-1])
+        assert_equal(cb.block.hash, bytes.fromhex(block_hash))
         assert_equal(cb.block.height, rpc_block["height"])
 
     def run_test(self):
@@ -122,12 +117,12 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert_equal(decoded["size"], len(raw))
 
         def check_spend(tx):
-            assert_equal(tx.txid, bytes.fromhex(txid)[::-1])
+            assert_equal(tx.txid, bytes.fromhex(txid))
             assert_equal(tx.version, 7)
             assert_equal(tx.is_coinbase, False)
             assert_equal(len(tx.inputs), 1)
             txin = tx.inputs[0]
-            assert_equal(txin.prev_out.txid, bytes.fromhex(utxo["txid"])[::-1])
+            assert_equal(txin.prev_out.txid, bytes.fromhex(utxo["txid"]))
             assert_equal(txin.prev_out.out_idx, utxo["vout"])
             assert_equal(txin.is_legacy, False)
             assert_equal(txin.sats, coin_sats)
@@ -148,16 +143,16 @@ class ChronikNativeTest(BitcoinTestFramework):
 
         self.log.info("Broadcast: the mempool and a txid subscription see it")
         chronik_sub_txid(ws, node, txid)
-        assert_equal(chronik.broadcast_tx(raw).ok().txid, bytes.fromhex(txid)[::-1])
+        assert_equal(chronik.broadcast_tx(raw).ok().txid, bytes.fromhex(txid))
         msg = ws.recv()
         assert_equal(msg.tx.msg_type, pb.TX_ADDED_TO_MEMPOOL)
-        assert_equal(msg.tx.txid, bytes.fromhex(txid)[::-1])
+        assert_equal(msg.tx.txid, bytes.fromhex(txid))
         unconfirmed = chronik.tx(txid).ok()
         check_spend(unconfirmed)
         assert not unconfirmed.HasField("block")
         assert_equal(
             chronik.tx(utxo["txid"]).ok().outputs[utxo["vout"]].spent_by.txid,
-            bytes.fromhex(txid)[::-1],
+            bytes.fromhex(txid),
         )
         assert_equal(chronik.raw_tx(txid).ok().raw_tx, raw)
 
@@ -169,25 +164,25 @@ class ChronikNativeTest(BitcoinTestFramework):
         txs = [m.tx for m in msgs if m.HasField("tx")]
         assert_equal(len(blocks), 1)
         assert_equal(blocks[0].msg_type, pb.BLK_CONNECTED)
-        assert_equal(blocks[0].block_hash, bytes.fromhex(block_hash)[::-1])
+        assert_equal(blocks[0].block_hash, bytes.fromhex(block_hash))
         assert_equal(blocks[0].block_height, height)
         assert_equal(len(txs), 1)
         assert_equal(txs[0].msg_type, pb.TX_CONFIRMED)
-        assert_equal(txs[0].txid, bytes.fromhex(txid)[::-1])
+        assert_equal(txs[0].txid, bytes.fromhex(txid))
 
         confirmed = chronik.tx(txid).ok()
         check_spend(confirmed)
-        assert_equal(confirmed.block.hash, bytes.fromhex(block_hash)[::-1])
+        assert_equal(confirmed.block.hash, bytes.fromhex(block_hash))
         assert_equal(confirmed.block.height, height)
         assert_equal(chronik.raw_tx(txid).ok().raw_tx, raw)
         block = chronik.block(block_hash).ok()
-        assert_equal(block.block_info.hash, bytes.fromhex(block_hash)[::-1])
+        assert_equal(block.block_info.hash, bytes.fromhex(block_hash))
         assert_equal(block.block_info.height, height)
         assert_equal(block.block_info.num_txs, 2)
         block_txs = chronik.block_txs(block_hash).ok().txs
         assert_equal(
             [t.txid for t in block_txs],
-            [bytes.fromhex(t)[::-1] for t in node.getblock(block_hash)["tx"]],
+            [bytes.fromhex(t) for t in node.getblock(block_hash)["tx"]],
         )
         check_spend(block_txs[1])
         self.check_coinbase(chronik, block_hash)
@@ -195,8 +190,8 @@ class ChronikNativeTest(BitcoinTestFramework):
         self.log.info("The branch queries find native outputs by branch root")
         self.wait_for_index()
         root = b64(lotus_v2_branch_leaf(V2_OP_TRUE))
-        spent = (b64(bytes.fromhex(utxo["txid"])[::-1]), utxo["vout"])
-        created = (b64(bytes.fromhex(txid)[::-1]), 0)
+        spent = (b64(bytes.fromhex(utxo["txid"])), utxo["vout"])
+        created = (b64(bytes.fromhex(txid)), 0)
 
         def outpoints(route):
             """Every outpoint a branch query returns for the root, all pages."""
@@ -220,15 +215,15 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert spent in history
 
         self.log.info("The explorer describes the spend and its input")
-        detail = self.http(f"/explorer/transactions/by-id/{wire_id(txid)}")
+        detail = self.http(f"/explorer/transactions/by-id/{txid}")
         summary = detail["tx"]["summary"]
         assert_equal(summary["txid"], created[0])
         assert_equal(summary["input_count"], 1)
         assert_equal(summary["output_count"], len(decoded["vout"]))
         assert_equal(
-            summary["location"]["block_id"], b64(bytes.fromhex(block_hash)[::-1])
+            summary["location"]["block_id"], b64(bytes.fromhex(block_hash))
         )
-        inputs = self.http(f"/explorer/transactions/by-id/{wire_id(txid)}/inputs")
+        inputs = self.http(f"/explorer/transactions/by-id/{txid}/inputs")
         [txin] = inputs["items"]
         assert_equal(txin["kind"], "spend")
         assert_equal(txin["prev_txid"], spent[0])
@@ -236,7 +231,7 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert_equal(int(coin["value"]), coin_sats)
         assert not coin.get("is_legacy", False)
         assert_equal(coin["branches"], [root])
-        record = self.http(f"/outputs/{wire_id(utxo['txid'])}/{utxo['vout']}")
+        record = self.http(f"/outputs/{utxo['txid']}/{utxo['vout']}")
         assert_equal(record["output"]["branches"], [root])
 
         self.log.info("The indexes survive a restart")
