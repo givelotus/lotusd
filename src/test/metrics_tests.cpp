@@ -220,6 +220,17 @@ BOOST_AUTO_TEST_CASE(hidden_empty_series_and_collectors) {
     BOOST_CHECK(reg.Render().find("\nage 2\n") != std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(gauge_hidden_while_unknown) {
+    Registry reg;
+    auto &g{reg.Add(std::make_unique<Gauge>("size", "S.")).HideWhenNaN()};
+    BOOST_CHECK(reg.Render().find("\nsize ") == std::string::npos);
+    BOOST_CHECK(reg.Render().find("# TYPE size gauge\n") != std::string::npos);
+    g.Set(8.5);
+    BOOST_CHECK(reg.Render().find("\nsize 8.5\n") != std::string::npos);
+    g.Set(NAN);
+    BOOST_CHECK(reg.Render().find("\nsize ") == std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(rings_prepared_and_reused) {
     Registry reg;
     auto &h{reg.Add(std::make_unique<EventHistogram>(
