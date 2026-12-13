@@ -4584,6 +4584,19 @@ BOOST_AUTO_TEST_CASE(template_requests_are_served_from_one_cached_template) {
     BOOST_CHECK(paid_block.vtx[0]->GetHash() != first_block.vtx[0]->GetHash());
     BOOST_CHECK(same_bytes(paid_block, assembled(paid_block)));
 
+    // getrawunsolvedblock: the same template, with this payee.
+    UniValue address_param(UniValue::VARR);
+    address_param.push_back(address);
+    const UniValue unsolved{call("getrawunsolvedblock", address_param)};
+    BOOST_CHECK_EQUAL(assembling.Take(), 0);
+    BOOST_CHECK_EQUAL(remembered.Take(), 1);
+    CBlock unsolved_block;
+    BOOST_REQUIRE(
+        DecodeHexBlk(unsolved_block, unsolved["blockhex"].get_str()));
+    BOOST_CHECK(unsolved_block.vtx[0]->GetHash() == paid_block.vtx[0]->GetHash());
+    BOOST_CHECK(same_bytes(unsolved_block, assembled(unsolved_block)));
+    BOOST_CHECK(unsolved.exists("target"));
+
     // A new freeze makes a new template, checked in full once.
     FreezeOn(1, 2, {b});
     FreezeOn(2, 3, {c});
@@ -4595,7 +4608,9 @@ BOOST_AUTO_TEST_CASE(template_requests_are_served_from_one_cached_template) {
     BOOST_CHECK(same_bytes(frozen_block, assembled(frozen_block)));
 
     // A block from the cached template is accepted.
-    CBlock block{block_of(gbt(address))};
+    const UniValue to_mine{call("getrawunsolvedblock", address_param)};
+    CBlock block;
+    BOOST_REQUIRE(DecodeHexBlk(block, to_mine["blockhex"].get_str()));
     while (!CheckProofOfWork(block.GetHash(), block.nBits,
                              Params().GetConsensus())) {
         ++block.nNonce;
