@@ -869,6 +869,7 @@ BlockStateStoreInfo GetBlockStateStoreInfo(const std::string &dir) {
         info.states = tree_store->store.StateCount();
         info.nodes = tree_store->store.NodeCount();
         info.unflushed_bytes = tree_store->unflushed_bytes;
+        info.replaced_schema = tree_store->store.Nodes().ReplacedSchema();
         if (const auto &flushed = tree_store->store.Flushed()) {
             info.flushed_block = flushed->first;
             info.flushed_height = flushed->second.height;
