@@ -27,6 +27,10 @@ from test_framework.util import assert_equal
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
+#: The test runner's job slots a test of a whole mesh takes (`job_slots`):
+#: 38 or 39 nodes load the machine like eight ordinary tests, so with 16
+#: parallel jobs two such tests run at once, not nine.
+MESH_JOB_SLOTS = 8
 TXRELAY_SNOWSTORM = 1 << 16
 #: ssstate flags: past initial block download, and wanting no announcements.
 STATE_READY = 1 << 0

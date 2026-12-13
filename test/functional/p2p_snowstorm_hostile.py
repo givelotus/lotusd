@@ -24,6 +24,7 @@ import time
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.snowstorm import (
     MESH_ARGS,
+    MESH_JOB_SLOTS,
     SAMPLE_SIZE,
     SnowstormMesh,
     SnowstormPeer,
@@ -94,6 +95,7 @@ COMMON_ARGS = MESH_ARGS + [
 class SnowstormHostileTest(SnowstormMesh, BitcoinTestFramework):
     # A mesh of 38 or more nodes: too heavy to run beside the default list.
     extended = True
+    job_slots = MESH_JOB_SLOTS
 
     def set_test_params(self):
         # The honest nodes have 36 outbound peers among them and one path to the
