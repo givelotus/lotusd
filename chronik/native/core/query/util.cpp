@@ -454,7 +454,7 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
         p->set_input_script(BytesStr(input.script));
         if (input.coin) {
             p->set_output_script(BytesStr(input.coin->output.script));
-            p->set_sats(input.coin->output.sats);
+            SetOutputValue(*p, input.coin->output);
             p->set_is_legacy(input.coin->is_legacy);
         }
         p->set_sequence_no(input.sequence);
@@ -470,7 +470,7 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
         const TxOutput &output = tx.outputs[output_idx];
         proto::TxOutput *p = result.add_outputs();
         p->set_is_legacy(tx.version < 7);
-        p->set_sats(output.sats);
+        SetOutputValue(*p, output);
         p->set_output_script(BytesStr(output.script));
         if (!output.state_root.empty()) {
             p->set_state_root(BytesStr(output.state_root));
