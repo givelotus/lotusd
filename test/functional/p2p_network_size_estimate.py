@@ -9,9 +9,10 @@ directly. After enough blocks every node agrees on each settled block's
 smallest id, and every node's estimate is within a factor of 8.
 
 The tolerance: with 8 nodes the estimate is the median over 61 settled
-blocks of the per-block minimum; its spread is about 1.44 / sqrt(61), 18%
-(measured over runs: see the commit). A factor of 2 either way is about
-3.8 standard deviations on the log scale.
+blocks of the per-block minimum; its spread is about 1.44 / sqrt(61), 18%.
+Twelve runs gave 6.3 to 12.3 (geometric mean 8.6, spread 18% on the log
+scale), and 2.7 to 3.0 claims sent per node per block. A factor of 2
+either way is about 3.8 standard deviations.
 
 Also: a restarted node keeps its key; a peer sending a claim with a bad
 proof is disconnected; one sending a claim that improves nothing is not;

@@ -103,11 +103,11 @@ one `_bucket` per bound plus `+Inf`, a `_sum` and a `_count`.
 | `fullnode_peers` | gauge | `direction` (2), `transport` (`tcp`, `ws`, `wss`), `peer_network` (8) | 48 | Connected peers. |
 | `fullnode_p2p_connections_total` | counter | `direction` (2), `transport` (3) | 6 | Connections established. |
 | `fullnode_p2p_websocket_peers` | gauge | `compression` (4), `tls` (2) | 8 | Connected P2P WebSocket peers. |
-| `fullnode_p2p_received_bytes_total` | counter | `type` (55 message types + `other`) | 56 | Bytes received (header and payload). |
-| `fullnode_p2p_sent_bytes_total` | counter | `type` | 56 | Bytes queued for sending. |
-| `fullnode_p2p_received_messages_total` | counter | `type` | 56 | Messages received. |
-| `fullnode_p2p_sent_messages_total` | counter | `type` | 56 | Messages queued for sending. |
-| `fullnode_p2p_message_handling_seconds` | histogram | `type` | 56 | Time to process a received message (1 in 16 sampled; `_count` is a sample). |
+| `fullnode_p2p_received_bytes_total` | counter | `type` (57 message types + `other`) | 58 | Bytes received (header and payload). |
+| `fullnode_p2p_sent_bytes_total` | counter | `type` | 58 | Bytes queued for sending. |
+| `fullnode_p2p_received_messages_total` | counter | `type` | 58 | Messages received. |
+| `fullnode_p2p_sent_messages_total` | counter | `type` | 58 | Messages queued for sending. |
+| `fullnode_p2p_message_handling_seconds` | histogram | `type` | 58 | Time to process a received message (1 in 16 sampled; `_count` is a sample). |
 
 ### P2P health
 
@@ -120,6 +120,8 @@ one `_bucket` per bound plus `+Inf`, a `_sum` and a `_count`.
 | `fullnode_p2p_banned_subnets` | gauge | | 1 | Subnets on the ban list. |
 | `fullnode_p2p_discouragements_total` | counter | `outcome` (`discouraged`, `disconnected_local`, `exempt_noban`, `exempt_manual`) | 4 | Peers punished for misbehaving, by what happened. |
 | `fullnode_p2p_misbehavior_total` | counter | `reason` (10) | 10 | Misbehavior events by class: `handshake`, `oversized_message`, `invalid_header`, `invalid_block`, `invalid_compact_block`, `invalid_tx`, `bloom_filter`, `avalanche`, `avalanche_proof`, `other`. |
+| `fullnode_estimated_network_size` | gauge | | 1 | Estimated number of nodes that speak the `netsize` message ([p2p-network-size.md](p2p-network-size.md)): from the median of the smallest ids of the settled recent blocks. Absent while fewer than 16 blocks are settled. Informational only: keys are free, so a peer can try many and make the network look larger, and peers that withhold their ids make it look smaller. Nothing in the node acts on it. |
+| `fullnode_estimated_network_size_blocks` | gauge | | 1 | Settled blocks behind the estimate (0 to 61). |
 
 ### Chain
 
