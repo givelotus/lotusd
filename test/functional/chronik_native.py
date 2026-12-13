@@ -29,11 +29,6 @@ from test_framework.util import (
 from test_framework.v7tx import V2_OP_TRUE, MiniWalletV7, regtest_native_address
 
 
-def wire_id(rpc_hex):
-    """The index's routes name ids in wire order, which RPC reverses."""
-    return bytes.fromhex(rpc_hex)[::-1].hex()
-
-
 def b64(data):
     return base64.b64encode(data).decode("ascii")
 
@@ -56,7 +51,7 @@ class ChronikNativeTest(BitcoinTestFramework):
 
     def wait_for_index(self):
         node = self.nodes[0]
-        tip = b64(bytes.fromhex(node.getbestblockhash())[::-1])
+        tip = b64(bytes.fromhex(node.getbestblockhash()))
         self.wait_until(
             lambda: (
                 (self.http("/status").get("indexed_anchor") or {}).get("block_id")
@@ -195,8 +190,8 @@ class ChronikNativeTest(BitcoinTestFramework):
         self.log.info("The branch queries find native outputs by branch root")
         self.wait_for_index()
         root = b64(lotus_v2_branch_leaf(V2_OP_TRUE)[::-1])
-        spent = (b64(bytes.fromhex(utxo["txid"])[::-1]), utxo["vout"])
-        created = (b64(bytes.fromhex(txid)[::-1]), 0)
+        spent = (b64(bytes.fromhex(utxo["txid"])), utxo["vout"])
+        created = (b64(bytes.fromhex(txid)), 0)
 
         def outpoints(route):
             """Every outpoint a branch query returns for the root, all pages."""
@@ -220,15 +215,15 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert spent in history
 
         self.log.info("The explorer describes the spend and its input")
-        detail = self.http(f"/explorer/transactions/by-id/{wire_id(txid)}")
+        detail = self.http(f"/explorer/transactions/by-id/{txid}")
         summary = detail["tx"]["summary"]
         assert_equal(summary["txid"], created[0])
         assert_equal(summary["input_count"], 1)
         assert_equal(summary["output_count"], len(decoded["vout"]))
         assert_equal(
-            summary["location"]["block_id"], b64(bytes.fromhex(block_hash)[::-1])
+            summary["location"]["block_id"], b64(bytes.fromhex(block_hash))
         )
-        inputs = self.http(f"/explorer/transactions/by-id/{wire_id(txid)}/inputs")
+        inputs = self.http(f"/explorer/transactions/by-id/{txid}/inputs")
         [txin] = inputs["items"]
         assert_equal(txin["kind"], "spend")
         assert_equal(txin["prev_txid"], spent[0])
@@ -236,7 +231,7 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert_equal(int(coin["value"]), coin_sats)
         assert not coin.get("is_legacy", False)
         assert_equal(coin["branches"], [root])
-        record = self.http(f"/outputs/{wire_id(utxo['txid'])}/{utxo['vout']}")
+        record = self.http(f"/outputs/{utxo['txid']}/{utxo['vout']}")
         assert_equal(record["output"]["branches"], [root])
 
         self.log.info("The indexes survive a restart")
