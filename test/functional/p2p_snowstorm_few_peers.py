@@ -6,9 +6,9 @@
 
 A node decides as each tip arrives. With no outbound peer that negotiated
 Snowstorm and has left initial block download, it is off for the tip: it opens
-no rounds and relays transactions the ordinary way. With one or more it is on,
-and a round polls every one of them up to the sample size, 37 here, and samples
-37 from more. Peers that connected to it don't count, since it polls only the
+no rounds and relays transactions the ordinary way. With one or more, and a
+network-size estimate that it and its peers cover, it is on, and a round polls
+every one of them up to the sample size, 37 here, and samples 37 from more. Peers that connected to it don't count, since it polls only the
 ones it chose. Gaining or losing peers within a tip doesn't turn it on or off
 until the next one.
 
@@ -93,9 +93,14 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         self.assert_ordinary_relay()
         assert_equal(self.polls(), 0)
 
-        self.log.info("The next tip is on: the node polls its one peer, and relays exclusively")
-        self.new_tip()
+        self.log.info("A later tip is on: the node polls its one peer, and relays exclusively")
+        # Below the sample size the node opens rounds only for a tip whose
+        # network-size estimate it and its peer cover. The estimate counts the
+        # node and node 1, once node 1's claims have reached it; a tip before
+        # that is still off.
+        self.mine_until_on([NODE])
         assert_equal(self.state(), (True, 1, True))
+        assert 0 < self.info(node)["host"]["network_size_at_tip"] <= 3
         assert_equal(self.polled_per_round(), 1)
         self.wait_until(lambda: self.polls() >= 3)
         # A peer that doesn't reconcile is still announced to.
