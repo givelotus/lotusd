@@ -4075,6 +4075,20 @@ BOOST_AUTO_TEST_CASE(no_mempool_template_while_host_runs) {
     BOOST_CHECK(publisher.Load()->mining_template.template_valid);
 }
 
+BOOST_AUTO_TEST_CASE(the_pool_assembles_again_for_the_mempool_within_a_share_of_time) {
+    using namespace std::chrono_literals;
+    using Pool = lotus::v2::node::MiningPoolManager;
+    // A cheap build is repeated for every change of the mempool.
+    BOOST_CHECK(Pool::AssembleAgainForMempool(0us, 0us));
+    BOOST_CHECK(Pool::AssembleAgainForMempool(1us, 49'999us));
+    // A dear one only when twenty times its duration has passed.
+    BOOST_CHECK(!Pool::AssembleAgainForMempool(0us, 50ms));
+    BOOST_CHECK(!Pool::AssembleAgainForMempool(999'999us, 50ms));
+    BOOST_CHECK(Pool::AssembleAgainForMempool(1s, 50ms));
+    BOOST_CHECK(!Pool::AssembleAgainForMempool(13s, 700ms));
+    BOOST_CHECK(Pool::AssembleAgainForMempool(14s, 700ms));
+}
+
 BOOST_AUTO_TEST_CASE(a_pool_job_holds_the_frozen_overlay_and_nothing_else) {
     // The pool builds its jobs from a template. While a host runs that
     // template is the block assembler's: the overlay the host froze, without
