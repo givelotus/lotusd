@@ -89,7 +89,9 @@ avalanche::Processor &EnsureAvalanche(const NodeContext &node) {
 
 void StopOnTreeStoreFailure(const std::any &context,
                             const lotus::v2::UtxoTreeStoreError &failure) {
-    // A request of a wallet carries no node context.
+    // The dispatcher sees the node's context also for a wallet's request
+    // (the wallet swaps in its own only for its handler). A request with no
+    // node behind it (a test's) has none.
     if (auto *const node = util::AnyPtr<NodeContext>(context);
         node && node->notifications) {
         StopOnTreeStoreFailure(*node->notifications, failure);
