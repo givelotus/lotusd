@@ -183,22 +183,6 @@ u128 budget_of(Rational epsilon, unsigned extra_bits) noexcept {
     }
     return quotient;
 }
-/** §8.3 [v5.44]: least r>=3 with p0^(n*r) <= b, b=epsilon/divisor, as p^(nr)*den*divisor <=
- * num*d^(nr) for p0=p/d. 0 past MAX_RUN_LENGTH or past the integers' room. */
-std::uint32_t unanimous_length_of(std::uint32_t n, Rational beta, Rational epsilon, std::uint32_t divisor) noexcept {
-    const auto model = Binomial::of(n, beta);
-    const auto p_n = power(TailBig(model.p), n), d_n = power(TailBig(model.d), n);
-    TailBig agree(1), total(1);
-    const TailBig left(u128{epsilon.den} * divisor), right(epsilon.num);
-    constexpr std::size_t ROOM = 272 * 32 - 64;
-    for (std::uint32_t r = 1; r <= MAX_RUN_LENGTH; ++r) {
-        if (agree.bits() + p_n.bits() > ROOM || total.bits() + d_n.bits() > ROOM) return 0;
-        agree = agree * p_n;
-        total = total * d_n;
-        if (r >= 3 && compare(agree * left, total * right) <= 0) return r;
-    }
-    return 0;
-}
 /** ceil(a*v/2^120) for a,v <= about 2^122, through a 256-bit product. */
 inline u128 scaled_up(u128 a, u128 v) noexcept {
     const auto a0 = static_cast<std::uint64_t>(a), a1 = static_cast<std::uint64_t>(a >> 64);
@@ -299,9 +283,6 @@ struct RunTable::Impl {
     Rational epsilon{};
     std::vector<RowData> rows;
     std::array<Byte, 32> identity{};
-    /** [v5.44] unanimous_run_length for n in 0..UNANIMOUS_BELOW-1, root first. Not in the bytes:
-     * it follows from beta and epsilon alone. */
-    std::array<std::array<std::uint32_t, 2>, UNANIMOUS_BELOW> unanimous{};
     const RowData *row(std::uint32_t k) const noexcept {
         return k >= 3 && k - 3 < rows.size() ? &rows[k - 3] : nullptr;
     }
@@ -324,10 +305,6 @@ struct RunTable::Impl {
             }
         }
         identity = hash.finish();
-        for (std::uint32_t n = 1; n < UNANIMOUS_BELOW; ++n) {
-            unanimous[n][scope_index(RunScope::root)] = unanimous_length_of(n, beta, epsilon, 1);
-            unanimous[n][scope_index(RunScope::item_side)] = unanimous_length_of(n, beta, epsilon, 2);
-        }
     }
     static void publish(RunTable &out, std::shared_ptr<const Impl> impl) noexcept { out.impl_ = std::move(impl); }
     static const Impl *of(const RunTable &table) noexcept { return table.impl_.get(); }
@@ -336,11 +313,6 @@ struct RunTable::Impl {
         // Immutable after this one thread-safe initialization.
         static const RunTable table = Impl::make_builtin();
         return table;
-    }
-    [[gnu::used]] friend std::uint32_t unanimous_run_length(const RunTable &table, std::uint32_t n, RunScope scope) noexcept {
-        const auto *impl = Impl::of(table);
-        if (!impl || impl->rows.empty() || n == 0 || n >= UNANIMOUS_BELOW) return 0;
-        return impl->unanimous[n][scope_index(scope)];
     }
     [[gnu::used]] friend bool run_qualifies(const RunTable &table, std::uint32_t k, RunScope scope, std::uint64_t run_length,
                               std::uint64_t run_score) noexcept {
@@ -386,13 +358,13 @@ std::uint64_t round_score(const RunTable &table, std::uint32_t n, std::uint32_t 
     return n != 0 && y >= n ? 1 : 0;
 }
 std::uint32_t round_max_run_length(const RunTable &table, std::uint32_t n, RunScope scope) noexcept {
-    return n < UNANIMOUS_BELOW ? unanimous_run_length(table, n, scope) : table.max_run_length(n, scope);
+    if (n >= UNANIMOUS_BELOW) return table.max_run_length(n, scope);
+    return n != 0 ? UNANIMOUS_RUN_LENGTH : 0;
 }
 bool round_run_qualifies(const RunTable &table, std::uint32_t n, RunScope scope, std::uint64_t run_length,
                          std::uint64_t run_score) noexcept {
     if (n >= UNANIMOUS_BELOW) return run_qualifies(table, n, scope, run_length, run_score);
-    const auto length = unanimous_run_length(table, n, scope);
-    return length != 0 && run_length >= length;
+    return n != 0 && run_length >= UNANIMOUS_RUN_LENGTH;
 }
 ApiError build_run_table(Rational beta, Rational epsilon, std::uint32_t max_k, RunTable &out) {
     if (max_k < 3 || max_k > MAX_SAMPLE_SIZE || !beta_in_domain(beta) || !epsilon_in_domain(epsilon)) return ApiError::invalid_argument;
