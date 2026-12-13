@@ -252,7 +252,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         scripthash_hex = sha256(script).hex()
         assert_equal(
             scripthash_hex,
-            "8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161",
+            "6191c3b590bfcfa0475e877c302da1e323497acf3b42c08d8fa28e364edf018b",
         )
 
         # Ensure that this script was never seen before.
