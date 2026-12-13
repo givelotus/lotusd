@@ -38,8 +38,10 @@ struct Config {
     std::uint32_t deadline_factor{4};
     /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */
     Time max_round_duration{16000000};
-    /** §8.1: K, the pollable peers every round samples, and the count below which a tip is off.
-     * Local to this node. Odd, from MIN_SAMPLE_SIZE to the largest K `run_table` covers. */
+    /** §8.1: K, the pollable peers a round samples once there are that many; with fewer, a round
+     * polls every one (`polled_peers`) when the tip's network-size estimate lets it open
+     * (`may_freeze`), and none opens otherwise. Local to this node. Odd, from MIN_SAMPLE_SIZE to the
+     * largest K `run_table` covers. */
     std::uint32_t sample_size{SAMPLE_SIZE};
     /** §8.3: covers `sample_size` for this beta_max and epsilon. Null selects
      * default_run_table(). The constructor never runs the generator. */
