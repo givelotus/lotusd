@@ -557,7 +557,7 @@ private:
     //! Announce what reconciliation no longer spreads, once exclusive relay ends.
     void AnnounceUnreconciled() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! The network-size estimate for a tip at `height`; 0 with none
-    double NetworkSizeNow(int height) const;
+    double NetworkSizeNow(const BlockHash &tip, int height) const;
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
@@ -732,7 +732,9 @@ private:
     ChainstateManager &m_chainman;
     SnowstormPolicy &m_policy;
     //! The estimate's source, or unset (SnowstormDependencies::network_size)
-    std::function<std::optional<double>(int)> m_network_size;
+    std::function<std::optional<double>(const BlockHash &, int)> m_network_size;
+    //! SnowstormDependencies::counted_in_estimate
+    const bool m_counted_in_estimate;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
     //! -snowstormsilentpolllimit
@@ -1205,6 +1207,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
     : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
       m_chainman(deps.chainman), m_policy(deps.policy),
       m_network_size(std::move(deps.network_size)),
+      m_counted_in_estimate(deps.counted_in_estimate),
       m_hold_hook(std::move(hold_hook)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
       m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
@@ -1771,10 +1774,11 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     }
 }
 
-double SnowstormHost::NetworkSizeNow(int height) const {
+double SnowstormHost::NetworkSizeNow(const BlockHash &tip, int height) const {
     if (!m_network_size) return 0;
-    const auto size{m_network_size(height)};
-    return size && *size > 0 ? *size : 0;
+    const auto size{m_network_size(tip, height)};
+    if (!size || !(*size > 0)) return 0;
+    return m_counted_in_estimate ? *size : *size + ss::ESTIMATE_COVER;
 }
 
 void SnowstormHost::UpdateRelayGate() {
@@ -1809,7 +1813,10 @@ void SnowstormHost::AnnounceUnreconciled() {
         if (entry.held) continue;
         if (m_retained.count(entry.short_id) == 0) relay.txids.push_back(entry.tx->GetId());
     }
-    if (!relay.txids.empty() && !PushJob(std::move(relay))) {
+    // Pushed even with nothing to announce: the worker wakes the message
+    // handler, so peers hear at once that this node no longer reconciles
+    // exclusively.
+    if (!PushJob(std::move(relay))) {
         LogPrintf("snowstorm: job queue full, not announcing after losing peers\n");
     }
 }
@@ -2708,7 +2715,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_absent_by_fetch.clear();
     m_absent_waiting.clear();
     // The estimate is sampled once per tip; the core reads the same value.
-    m_tip_network_size = NetworkSizeNow(height);
+    m_tip_network_size = NetworkSizeNow(tip, height);
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
@@ -4701,6 +4708,7 @@ void SnowstormHost::JobThread() {
             RunCapture();
         } else if (const auto *relay{std::get_if<JobRelay>(&job)}) {
             for (const TxId &txid : relay->txids) m_peerman.RelayTransaction(txid);
+            m_connman.WakeMessageHandler();
         } else if (std::holds_alternative<JobStalledRelay>(job)) {
             RunStalledRelay();
             m_stalled_pass_queued.store(false);

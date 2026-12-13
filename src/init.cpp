@@ -3797,10 +3797,11 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 args, node::SnowstormDependencies{*node.connman, *node.peerman,
                                                   *node.mempool, chainman,
                                                   *snowstorm_policy,
-                                                  [&node](int height) -> std::optional<double> {
+                                                  [&node](const BlockHash &tip, int height) -> std::optional<double> {
                                                       if (!node.netsize) return std::nullopt;
-                                                      return node.netsize->GetEstimate(height).size;
-                                                  }});
+                                                      return node.netsize->GetEstimate(tip, height).size;
+                                                  },
+                                                  /*counted_in_estimate=*/node.netsize && node.netsize->Claims()});
         } catch (const std::invalid_argument &e) {
             return InitError(
                 Untranslated(strprintf("Invalid Snowstorm option: %s", e.what())));
@@ -4345,14 +4346,6 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         LogPrintf("Accepting %sWebSocket P2P peers on the P2P port\n",
                   g_listen_plain_p2p ? "raw and " : "");
         connOptions.share_http_listener = ShareHTTPP2PListener;
-    }
-
-    // The network-size window starts at the chain this node already has, so
-    // that peers' claims for those blocks, sent as they connect, are taken.
-    if (node.netsize) {
-        const CBlockIndex *tip{WITH_LOCK(cs_main, return node.chainman->ActiveTip())};
-        // (Unless a block connected meanwhile already set it.)
-        if (tip && node.netsize->GetMinima().empty()) node.netsize->OnTip(*tip);
     }
 
     if (!node.connman->Start(scheduler, connOptions)) {

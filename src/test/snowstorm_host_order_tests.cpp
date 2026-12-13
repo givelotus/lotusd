@@ -253,6 +253,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
 
     //! The estimate the host reads; 0 for none
     std::atomic<double> network_size{0};
+    //! SnowstormDependencies::counted_in_estimate, as the host starts
+    bool counted_in_estimate{true};
 
     void StartHost() {
         host = node::MakeSnowstormHostWithCore(
@@ -260,11 +262,12 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             node::SnowstormDependencies{*m_node.connman, *m_node.peerman,
                                         *m_node.mempool, *m_node.chainman,
                                         *policy,
-                                        [this](int) -> std::optional<double> {
+                                        [this](const BlockHash &, int) -> std::optional<double> {
                                             const double size{network_size.load()};
                                             if (size > 0) return size;
                                             return std::nullopt;
-                                        }},
+                                        },
+                                        counted_in_estimate},
             [this](ss::Config) -> std::unique_ptr<node::SnowstormCore> {
                 return std::make_unique<FakeCore>(state);
             },
@@ -3911,6 +3914,21 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     NextTip();
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
+}
+
+// A node that makes no network-size claims is not one of the nodes the estimate
+// counts, so its peers alone must cover it: n * F >= E, not (n + 1) * F >= E.
+BOOST_AUTO_TEST_CASE(a_node_the_estimate_does_not_count_compares_its_peers_alone) {
+    counted_in_estimate = false;
+    StartHost();
+    const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
+    // Nine peers: 13.5 covers 13.4 and not 13.6 (a counted node's 15 would).
+    network_size = 13.6;
+    NextTip();
+    BOOST_CHECK(!on());
+    network_size = 13.4;
+    NextTip();
+    BOOST_CHECK(on());
 }
 
 // Only outbound peers may be sampled, since an attacker chooses who connects
