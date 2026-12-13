@@ -5,7 +5,8 @@
 """Finality on a two-node launch-rule network, as a small testnet starts.
 
 1. Snowstorm runs but is not on for the tip, and Avalanche has no quorum:
-   two nodes cannot have the peers either needs.
+   node 1 polls node 0, but with 10 blocks neither has a network-size
+   estimate, and below its sample size a node needs one to open rounds.
 2. Without a quorum no chain is parked: two partitions that each mine more
    than one block rejoin on the chain with the most work, and stay together
    when one node restarts.
