@@ -159,18 +159,18 @@ BOOST_AUTO_TEST_CASE(a_round_polls_every_peer_below_the_sample_size) {
 BOOST_AUTO_TEST_CASE(the_evidence_of_a_round_follows_the_number_polled) {
     namespace ss = snowstorm::v2;
     const auto &table{ss::default_run_table()};
-    // {n, unanimous rounds to qualify at the root, on an item side}
-    const std::array<std::array<uint32_t, 3>, 6> unanimous{{
-        {1, 41, 42}, {2, 21, 21}, {3, 14, 14}, {4, 11, 11}, {5, 9, 9}, {6, 7, 7}}};
-    for (const auto &[n, root, item] : unanimous) {
+    // Below 7 polled, the root and an item side alike qualify after three
+    // unanimous rounds in a row.
+    BOOST_CHECK_EQUAL(ss::UNANIMOUS_RUN_LENGTH, 3U);
+    for (uint32_t n{1}; n < ss::UNANIMOUS_BELOW; ++n) {
+        const uint32_t root{3}, item{3};
         BOOST_TEST_CONTEXT("n=" << n) {
             BOOST_CHECK_EQUAL(ss::round_threshold(table, n), n);
             const auto bars{ss::vote_thresholds(n, n)};
             BOOST_CHECK_EQUAL(bars.t_in, n);
             BOOST_CHECK_EQUAL(bars.final_in_gate, n);
-            BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, n, ss::RunScope::root), root);
-            BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, n, ss::RunScope::item_side), item);
             BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::root), root);
+            BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::item_side), item);
             BOOST_CHECK_EQUAL(ss::round_score(table, n, n), 1U);
             BOOST_CHECK_EQUAL(ss::round_score(table, n, n - 1), 0U);
             BOOST_CHECK(!ss::round_run_qualifies(table, n, ss::RunScope::root, root - 1, root - 1));
@@ -179,9 +179,10 @@ BOOST_AUTO_TEST_CASE(the_evidence_of_a_round_follows_the_number_polled) {
             BOOST_CHECK(ss::round_run_qualifies(table, n, ss::RunScope::item_side, item, item));
         }
     }
-    BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, 0, ss::RunScope::root), 0U);
-    BOOST_CHECK_EQUAL(ss::unanimous_run_length(table, 7, ss::RunScope::root), 0U);
+    BOOST_CHECK_EQUAL(ss::round_max_run_length(table, 0, ss::RunScope::root), 0U);
     BOOST_CHECK(!ss::round_run_qualifies(table, 0, ss::RunScope::root, 4096, 4096));
+    // From 7 up, the table's lengths: three unanimous rounds are not enough at 7.
+    BOOST_CHECK(!ss::round_run_qualifies(table, 7, ss::RunScope::root, 3, 3 * ss::round_score(table, 7, 7)));
     // {n, a, t_in, t_out, FINAL-in gate}: the existing derivation at n.
     const std::array<std::array<uint32_t, 5>, 8> derived{{{7, 5, 6, 4, 6},
                                                           {8, 6, 7, 5, 7},
