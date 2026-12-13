@@ -8,11 +8,7 @@
 #include <util/strencodings.h>
 
 template <unsigned int BITS> std::string base_blob<BITS>::GetHex() const {
-    uint8_t m_data_rev[WIDTH];
-    for (int i = 0; i < WIDTH; ++i) {
-        m_data_rev[i] = m_data[WIDTH - 1 - i];
-    }
-    return HexStr(m_data_rev);
+    return HexStr(m_data);
 }
 
 template <unsigned int BITS>
@@ -22,26 +18,17 @@ void base_blob<BITS>::SetHexDeprecated(const std::string_view str) {
     const auto trimmed =
         util::RemovePrefixView(util::TrimStringView(str), "0x");
 
-    // Note: if we are passed a greater number of digits than would fit as bytes
-    // in m_data, we will be discarding the leftmost ones.
-    // str="12bc" in a WIDTH=1 m_data => m_data[] == "\0xbc", not "0x12".
-
-    size_t digits = 0;
+    // Bytes in string order: the first two digits are the first byte. Digits
+    // past the blob's width are ignored, and a trailing odd digit is the high
+    // half of its byte.
+    size_t i = 0;
     for (const char c : trimmed) {
-        if (::HexDigit(c) == -1) {
+        const signed char digit = ::HexDigit(c);
+        if (digit == -1 || i / 2 >= size_t(WIDTH)) {
             break;
         }
-        ++digits;
-    }
-
-    uint8_t *p1 = m_data.data();
-    uint8_t *pend = p1 + WIDTH;
-    while (digits > 0 && p1 < pend) {
-        *p1 = ::HexDigit(trimmed[--digits]);
-        if (digits > 0) {
-            *p1 |= uint8_t(::HexDigit(trimmed[--digits])) << 4;
-            p1++;
-        }
+        m_data[i / 2] |= uint8_t(digit) << (i % 2 == 0 ? 4 : 0);
+        ++i;
     }
 }
 
