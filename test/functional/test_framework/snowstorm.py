@@ -155,6 +155,25 @@ def node_index(subver):
     return int(m.group(1)) if m else None
 
 
+def close_overlay(test, send, nodes, *, timeout=60):
+    """Freeze the transaction send() sends behind all that `nodes` froze so far
+
+    send() returns its txid, which this returns.
+
+    A block holds the frozen overlay one behind the newest, so what froze last
+    waits for a later freeze. Once this one is frozen on every node of
+    `nodes`, a template on their tip holds all that froze before it, and this
+    one stays in the mempool, to freeze alone on the next tip. Call it once
+    `nodes` froze what they hold.
+    """
+    def sizes():
+        return [n.getsnowstorminfo()["frozen"]["overlay_size"] for n in nodes]
+    before = sizes()
+    txid = send()
+    test.wait_until(lambda: sizes() == [size + 1 for size in before], timeout=timeout)
+    return txid
+
+
 class SnowstormMesh:
     """Full Snowstorm meshes for a BitcoinTestFramework.
 
@@ -334,6 +353,35 @@ class SnowstormMesh:
         assert_equal([self.info(self.nodes[i])["host"]["silent_peers_replaced"]
                       for i in indices], [0] * len(indices))
         return tip
+
+    def close_overlay(self, wallet, nodes, *, sender=None, timeout=60):
+        """close_overlay with a transaction of `wallet` sent to `sender`, or the first node"""
+        sender = sender or nodes[0]
+        return close_overlay(
+            self, lambda: wallet.send_self_transfer(from_node=sender)["txid"], nodes,
+            timeout=timeout)
+
+    def mine_all_frozen(self, wallet, nodes, *, miner=None, timeout=60):
+        """Mine all that `nodes` froze, and return the two blocks it takes
+
+        The first holds what froze before close_overlay's transaction, and the
+        second that transaction, frozen alone on the first's tip. The mempools
+        of `nodes` are then empty if they held only frozen transactions. With
+        nothing frozen, it mines nothing and returns None.
+        """
+        miner = miner or nodes[0]
+        if all(self.info(n)["frozen"]["overlay_size"] == 0 for n in nodes):
+            return None
+        closer = self.close_overlay(wallet, nodes, sender=miner, timeout=timeout)
+        first = self.generate(miner, 1, sync_fun=self.no_op)[0]
+        self.wait_until(lambda: all(
+            n.getbestblockhash() == first and self.info(n)["tip"] == first
+            and self.info(n)["frozen"]["overlay_size"] == 1 for n in nodes), timeout=timeout)
+        second = self.generate(miner, 1, sync_fun=self.no_op)[0]
+        assert_equal(miner.getblock(second)["tx"][1:], [closer])
+        self.wait_until(lambda: all(n.getbestblockhash() == second for n in nodes),
+                        timeout=timeout)
+        return first, second
 
     def add_outbound_snowstorm_peer(self, node, peer=None, **offer):
         """A test peer the node connects out to, as it would to one it chose
