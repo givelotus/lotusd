@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <primitives/v2_outputs.h>
 #include <txmempool.h>
 #include <test/util/logging.h>
 #include <node/snapshot.h>
@@ -2055,6 +2056,84 @@ BOOST_AUTO_TEST_CASE(limit_size_acts_only_when_there_is_something_to_do) {
         pool.info(prioritised->GetId()).nFeeDelta, 7 * SATOSHI);
     pool.ClearPrioritisation(prioritised->GetId());
     pool.removeRecursive(*prioritised, MemPoolRemovalReason::MANUAL);
+}
+
+BOOST_AUTO_TEST_CASE(a_mint_input_claims_and_releases_no_outpoint) {
+    // A mint input names its token: (token id, 0) is no coin, and a pool
+    // entry claims no outpoint for it. Removing the entry, or connecting a
+    // block that holds a mint, must then leave the claims of other entries
+    // alone.
+    //
+    // Nothing but equal identifiers shows the difference, so this test makes
+    // them equal: a payment spends output 0 of a transaction whose id has the
+    // bytes of the token's id. On the network that takes a hash collision.
+    const TxId shared{uint256S("5a")};
+    const auto payment_of{[&](int64_t value) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = COutPoint(shared, 0);
+        tx.vin[0].scriptSig = CScript() << OP_11;
+        tx.vout.resize(1);
+        tx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+        tx.vout[0].nValue = value * SATOSHI;
+        return tx;
+    }};
+    const auto mint_of{[&](int64_t value) {
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        tx.vin.resize(2);
+        tx.vin[0].prevout = COutPoint(TxId(uint256S("77")), 1);
+        tx.vin[0].nFlags = 1;
+        tx.vin[1].prevout = COutPoint(shared, 0);
+        tx.vin[1].nFlags = 3;
+        lotus::v2::BranchWitness witness;
+        witness.script = {0x51};
+        tx.vin[0].vWitnesses = {witness};
+        tx.vin[1].vWitnesses = {witness};
+        tx.vout = {V0LeafOutput(value * SATOSHI, CScript() << OP_11)};
+        return tx;
+    }};
+    const CTransaction payment{payment_of(1000)};
+    const CTransaction mint{mint_of(2000)};
+    const COutPoint coin{shared, 0};
+
+    TestMemPoolEntryHelper entry;
+    CTxMemPool &pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    const auto claimant{[&]() -> const CTransaction * {
+        return pool.mapNextTx.get(coin).value_or(nullptr).get();
+    }};
+
+    // A mint leaves the pool for a reason other than a block (here, as a
+    // conflict would remove it): the payment keeps its claim on the coin.
+    pool.addUnchecked(entry.FromTx(CMutableTransaction(payment)));
+    pool.addUnchecked(entry.FromTx(CMutableTransaction(mint)));
+    BOOST_REQUIRE(claimant() != nullptr);
+    BOOST_CHECK(*claimant() == payment);
+    pool.removeRecursive(mint, MemPoolRemovalReason::CONFLICT);
+    BOOST_CHECK(!pool.exists(mint.GetId()));
+    BOOST_REQUIRE(pool.exists(payment.GetId()));
+    BOOST_REQUIRE(claimant() != nullptr);
+    BOOST_CHECK(*claimant() == payment);
+
+    // The same when the mint leaves because a block held it.
+    pool.addUnchecked(entry.FromTx(CMutableTransaction(mint)));
+    pool.removeConflicts(mint);
+    BOOST_CHECK(pool.exists(payment.GetId()));
+    pool.removeRecursive(mint, MemPoolRemovalReason::BLOCK);
+    BOOST_CHECK(!pool.exists(mint.GetId()));
+    BOOST_REQUIRE(pool.exists(payment.GetId()));
+    BOOST_REQUIRE(claimant() != nullptr);
+    BOOST_CHECK(*claimant() == payment);
+
+    // A block's mint that was never in the pool evicts nothing.
+    pool.removeConflicts(CTransaction{mint_of(3000)});
+    BOOST_CHECK(pool.exists(payment.GetId()));
+
+    // The claim still does its work: a block that spends the coin evicts the
+    // payment.
+    pool.removeConflicts(CTransaction{payment_of(4000)});
+    BOOST_CHECK(!pool.exists(payment.GetId()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
