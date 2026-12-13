@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -45,7 +46,9 @@ static constexpr bool DEFAULT_SNOWSTORM{true};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
 //! -snowstormsamplesize: K, the outbound Snowstorm peers a node polls each
 //! round once it has that many; with fewer it polls every one it has
-//! (snowstorm::v2::polled_peers). It is this node's own: no message carries
+//! (snowstorm::v2::polled_peers) when the network-size estimate says they
+//! and the node are about the whole network (snowstorm::v2::may_freeze), and
+//! opens no round otherwise. It is this node's own: no message carries
 //! it, so nodes may differ. Odd values only, so that no round of K can be a
 //! tie. The largest is the last odd size the built-in run table covers. The
 //! default is the network's, CChainParams::SnowstormSampleSize.
@@ -310,6 +313,9 @@ struct SnowstormDependencies {
     ChainstateManager &chainman;
     //! The policy `mempool` was built with
     SnowstormPolicy &policy;
+    //! The network-size estimate (net/netsize_gossip.h), read as each tip
+    //! arrives; unset, or no estimate yet, closes rounds below the sample size
+    std::function<std::optional<double>()> network_size;
 };
 
 /** Whether this binary contains the Snowstorm host. */
