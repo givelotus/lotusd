@@ -7083,5 +7083,124 @@ BOOST_AUTO_TEST_CASE(below_the_sample_size_within_a_tip_rounds_pause_until_the_p
     for (PeerId peer = 5; peer <= 25; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 60000001);
     BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 90000000)).size(), 25U);
 }
+/** One round: the first `historical` polls sent are answered from the frozen batch `batch` with root
+ * `batch_root` (a MATCH when the poll names that root, else a REPLY_DIFF, as §6.4 step 3's historical
+ * state answers), and the rest with a REPLY_DIFF asserting `rest` under another root. */
+Actions yield_round(SnowstormNode &node, Time &now, std::size_t historical, const std::vector<ShortId> &batch,
+                    const Root &batch_root, const std::vector<ShortId> &rest) {
+    now += 1000000;
+    Actions results;
+    const auto actions = node.apply(TimerFired{}, now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    const auto &a_cap = stats.advertised_ids;
+    std::size_t index = 0;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        const bool from_batch = index++ < historical;
+        const auto &asserted = from_batch ? batch : rest;
+        Bytes reply;
+        if (from_batch && poll.root == batch_root) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, asserted);
+            reply = frame(match);
+        } else {
+            ReplyDiff diff;
+            diff.header = poll.header;
+            if (from_batch) diff.root_vote = batch_root;
+            else diff.root_vote.fill(0x77);
+            diff.set_size = asserted.size();
+            diff.basis_check = basis_check(poll.nonce, asserted);
+            std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+            std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+            reply = frame(diff);
+        }
+        for (auto &result : node.apply(WireMessage{send->peer, reply}, now)) results.push_back(std::move(result));
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    return results;
+}
+bool froze_in(const Actions &actions) {
+    return std::any_of(actions.begin(), actions.end(), [](const Action &action) { return std::holds_alternative<Frozen>(action); });
+}
+/** Drive `node` until `x` is FINAL-in, every peer asserting `everything`. */
+void reach_final_in(SnowstormNode &node, Time &now, const TxHandle &x, const std::vector<ShortId> &everything) {
+    int rounds = 0;
+    while (item_of(node.stats(), id_of(x)).finality != Finality::final_in) {
+        BOOST_REQUIRE_LT(++rounds, 40);
+        now += 1000000;
+        diff_round(node, now, everything);
+    }
+}
+/** §§6.11 row 1, 8.4 [v5.44, the owner's decision of 2026-12-13]: a node behind polls its own prefix,
+ * every peer answers from the batch it froze there, and the node takes that batch, even when it holds
+ * an item FINAL-in outside it: a quorum's other root that excludes the item releases it. */
+BOOST_AUTO_TEST_CASE(historical_replies_bring_a_node_behind_to_the_batch_even_when_it_is_final_in_outside_it) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch_root = root_of({a, b});
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    for (const bool final_in_first : {false, true}) {
+        BOOST_TEST_CONTEXT("final_in_first " << final_in_first) {
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+            Time now = 0;
+            if (final_in_first) reach_final_in(node, now, x, everything);
+            bool frozen = false;
+            for (int round = 0; round < 60 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+            const auto stats = node.stats();
+            BOOST_REQUIRE(frozen);
+            BOOST_REQUIRE_EQUAL(stats.batches.size(), 1U);
+            BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+            BOOST_CHECK_EQUAL(stats.counters.final_in_yields, final_in_first ? 1U : 0U);
+        }
+    }
+}
+/** §8.4 [v5.44]: fewer than `a` replies for another root never release a FINAL-in item, however many
+ * rounds: 22 of 37 answer from a batch without it, 15 keep it. */
+BOOST_AUTO_TEST_CASE(a_minority_cannot_release_a_final_in_item) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch_root = root_of({a, b});
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, x, everything);
+    const auto a_37 = node.stats().round.threshold;
+    BOOST_REQUIRE_EQUAL(a_37, 23U);
+    for (int round = 0; round < 300; ++round) BOOST_CHECK(!froze_in(yield_round(node, now, a_37 - 1, batch, batch_root, everything)));
+    const auto stats = node.stats();
+    BOOST_CHECK(item_of(stats, id_of(x)).finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(stats.counters.final_in_yields, 0U);
+    BOOST_CHECK_EQUAL(stats.epoch, 1U);
+    // Every peer on the batch: a qualifying run on its root releases the item, and the node takes it.
+    bool frozen = false;
+    for (int round = 0; round < 60 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    BOOST_CHECK(frozen);
+    BOOST_CHECK_EQUAL(node.stats().counters.final_in_yields, 1U);
+    BOOST_CHECK(node.stats().batches.at(0).overlay_root == batch_root);
+}
+/** §§8.4, 8.5 [v5.44]: a FINAL-in spend yields to the quorum's batch holding the other spend of its
+ * coin, and the node freezes that batch, the other spend in it. */
+BOOST_AUTO_TEST_CASE(a_final_in_spend_yields_to_a_batch_with_its_rival) {
+    const auto a = tx(1);
+    const TxHandle mine = std::make_shared<Body>(10, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(11, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const auto batch_root = root_of({a, theirs});
+    const auto batch = sorted_ids({a, theirs}), mine_set = sorted_ids({a, mine});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {mine, 2}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, mine, mine_set);
+    node.apply(TxAdmitted{{theirs, 3}, 2}, now);
+    bool frozen = false;
+    for (int round = 0; round < 80 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+    BOOST_CHECK_EQUAL(stats.counters.final_in_yields, 1U);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

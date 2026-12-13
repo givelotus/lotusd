@@ -301,6 +301,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     // Nothing since the last walk moved W, so the full walk leaves everything as it is.
     check_fixed_point();
     std::vector<TxKey> seeds;
+    yield_final_in(seeds);
     score_items(seeds);
     // §8.5 [v5.41]: the simulator's round-end replacement, after the tally and before W (sim 8750-8765).
     // The members that can take a role are the seeds, their direct rivals, as an incumbent's votes can be

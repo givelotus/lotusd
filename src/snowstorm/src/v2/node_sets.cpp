@@ -1004,6 +1004,66 @@ void SnowstormNode::Impl::apply_hold_limit_marks(std::span<const OutPointKey> ou
     }
     if (marked) ++counters_.contested_sets;
 }
+/** §8.4 [v5.44, the owner's decision of 2026-12-13]: at round end, before the items are scored, a
+ * FINAL-in item yields to a quorum's other root. A round in which at least `a` voted replies report
+ * one root other than this node's extends a run on that root, scored as a root run is; any other round
+ * ends it, and so do a new tip, epoch or number polled. Once the run qualifies by the root thresholds
+ * (§8.3), each FINAL-in item that at least `a` of this round's replies for that root exclude is no
+ * longer final: it takes OUT with no counts and no run, and this round's votes then score it as any
+ * other item. So FINAL never yields to item votes, only to the evidence a freeze needs, and a minority
+ * of fewer than `a` peers cannot trigger it. FINAL-out never yields, and no frozen batch changes. */
+void SnowstormNode::Impl::yield_final_in(std::vector<TxKey> &seeds) {
+    auto &run = yield_run_;
+    if (run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) run = YieldRun{{}, generation_, epoch_, round_.k, 0, 0};
+    std::vector<Root> votes;
+    for (const auto &slot : round_.slots) {
+        if (slot.state == SlotState::voted && !slot.root_match) votes.push_back(slot.root_vote);
+    }
+    std::optional<Root> reached;
+    std::uint32_t y{};
+    if (round_.threshold != 0 && votes.size() >= round_.threshold) {
+        std::sort(votes.begin(), votes.end());
+        for (std::size_t i = 0; i < votes.size();) {
+            auto j = i;
+            while (j < votes.size() && votes[j] == votes[i]) ++j;
+            // At most one root reaches `a`: `a` is more than half of k (§8.2).
+            if (j - i >= round_.threshold && !reached) {
+                reached = votes[i];
+                y = static_cast<std::uint32_t>(j - i);
+            }
+            i = j;
+        }
+    }
+    if (!reached || (run.length != 0 && run.root != *reached)) run.length = 0, run.score = 0;
+    if (!reached) return;
+    run.root = *reached;
+    if (run.length < round_max_run_length(*table_, round_.k, RunScope::root)) {
+        ++run.length;
+        run.score += round_score(*table_, round_.k, y);
+    }
+    if (!round_run_qualifies(*table_, round_.k, RunScope::root, run.length, run.score)) return;
+    for (const auto &record : round_.capture) {
+        if (record.no_slots.size() < round_.threshold) continue;
+        const auto found = items_.find(record.id);
+        if (found == items_.end() || found->second.lifetime != record.lifetime) continue;
+        auto &item = found->second;
+        if (item.finality != Finality::final_in) continue;
+        const auto by_root = std::count_if(record.no_slots.begin(), record.no_slots.end(), [&](std::uint32_t index) {
+            const auto &slot = round_.slots[index];
+            return slot.state == SlotState::voted && !slot.root_match && slot.root_vote == *reached;
+        });
+        if (static_cast<std::uint64_t>(by_root) < round_.threshold) continue;
+        item.finality = Finality::none;
+        item.preference = Preference::out;
+        item.count_in = 0;
+        item.count_out = 0;
+        item.run_side = detail::RunSide::none;
+        item.run_length = 0;
+        item.run_score = 0;
+        ++counters_.final_in_yields;
+        for (auto it = by_id_.lower_bound(record.id); it != by_id_.end() && it->first == record.id; ++it) seeds.push_back(it->second->key());
+    }
+}
 /** §8.5: at round end, an effectively IN bucket follows a substituted root that `a` replies report. */
 void SnowstormNode::Impl::update_bucket_adoption(std::vector<TxKey> &seeds) {
     std::vector<Root> votes, reached;
