@@ -215,12 +215,23 @@ struct MakeTxProtoParams {
     const Avalanche &avalanche;
     const TxTokenData *token = nullptr;
     bool is_final_preconsensus = false;
+    /** Host::AreFrozen of a mempool tx; ignored for a confirmed one. */
+    bool is_frozen = false;
 };
 /** Rust `make_tx_proto` (plugins always empty). */
 proto::Tx MakeTxProto(const MakeTxProtoParams &params);
 
 /** Host::IsFinalizedPreConsensus, nullopt => false. */
 bool IsFinalPreconsensus(const Host &host, const TxId &txid);
+
+/**
+ * The one rule for TxStatus, on every surface: a tx in a block is
+ * confirmed; one in the mempool is frozen when the host says so at query
+ * time, else unconfirmed.
+ */
+proto::TxStatus TxStatusOf(bool confirmed, bool frozen);
+/** Host::AreFrozen of one txid. */
+bool IsFrozen(const Host &host, const TxId &txid);
 
 // ------------------------------------------------- tx rendering plans ----
 
