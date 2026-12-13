@@ -134,8 +134,6 @@ struct SnowstormFrozenLayer final : TemplateLayer {
     std::array<uint8_t, 32> overlay_root{};
     std::array<uint8_t, 32> prefix_root{};
     //! Its batch is ascending by (TxId, TxHash).
-    //! Owner clock at the freeze, for the miner's template lag
-    int64_t frozen_at_us{0};
     //! Members this node froze by votes without having their bodies. The
     //! batch leaves them out, so its root isn't this layer's overlay_root.
     size_t absent{0};
@@ -200,7 +198,11 @@ public:
                                                  const std::string &type,
                                                  DataStream &recv) = 0;
 
-    /** The newest overlay on `tip` old enough for a template, lock-free. */
+    /**
+     * The overlay on `tip` a template holds, lock-free: the complete one
+     * before the newest complete one, or that one while it is the tip's only
+     * one, or none.
+     */
     virtual std::shared_ptr<const SnowstormFrozenLayer>
     ChooseTemplate(const BlockHash &tip) const = 0;
     /** The newest complete overlay on `tip` (no lag), for block rebuilds. */
