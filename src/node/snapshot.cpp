@@ -393,11 +393,25 @@ void PopulateMempoolFieldsLocked(ChainAndMempoolSnapshot &snap,
     PopulateMempoolVectorsLocked(snap, mempool, prev);
 }
 
+/**
+ * While BlockAssembler builds this node's templates (AssemblerBuildsTemplates,
+ * node/miner.h) the selection here is nobody's to read, so nothing pays to
+ * sort the mempool for it. The snapshot says plainly that it holds no
+ * template.
+ */
+bool LeaveTemplateToAssembler(ChainAndMempoolSnapshot &snap) {
+    if (!AssemblerBuildsTemplates()) return false;
+    snap.mining_template = MiningTemplateSnapshot{};
+    snap.mining_template_ready = true;
+    return true;
+}
+
 void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                             const CTxMemPool *mempool_locked,
                             const ChainAndMempoolSnapshot *prev,
                             SnapshotPublisher &publisher)
      NO_THREAD_SAFETY_ANALYSIS {
+    if (LeaveTemplateToAssembler(snap)) return;
     if (!snap.chain_valid || snap.height < 0 || !snap.consensus_params) {
         return;
     }
@@ -858,6 +872,7 @@ void InitLazyMiningTemplateStub(ChainAndMempoolSnapshot &snap,
                                 const ChainAndMempoolSnapshot *prev,
                                 SnapshotPublisher &publisher)
     NO_THREAD_SAFETY_ANALYSIS {
+    if (LeaveTemplateToAssembler(snap)) return;
     if (!snap.chain_valid || snap.height < 0 || !snap.consensus_params) {
         return;
     }
