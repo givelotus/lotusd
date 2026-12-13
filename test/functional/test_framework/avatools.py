@@ -30,6 +30,7 @@ from .messages import (
     TCPAvalancheResponse,
     calculate_shortid,
     hash256,
+    id_order,
     lotus_v2_branch_leaf,
     msg_avahello,
     msg_avapoll,
@@ -563,10 +564,10 @@ def build_msg_avaproofs(
     prefilled_proofs: Optional[List[AvalancheProof]] = None,
     key_pair: Optional[List[int]] = None,
 ) -> msg_avaproofs:
-    proofids = sorted([p.proofid for p in proofs])
+    proofids = sorted([p.proofid for p in proofs], key=id_order)
     indexed_prefilled_proofs = []
     if prefilled_proofs:
-        for proof in sorted(prefilled_proofs, key=lambda p: p.proofid):
+        for proof in sorted(prefilled_proofs, key=lambda p: id_order(p.proofid)):
             indexed_prefilled_proofs.append(
                 AvalanchePrefilledProof(proofids.index(proof.proofid), proof)
             )

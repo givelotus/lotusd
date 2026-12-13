@@ -8,6 +8,7 @@ import time
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.messages import MSG_TX, AvalancheTxVoteError, AvalancheVoteError
+from test_framework.messages import id_order
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
 from test_framework.wallet import MiniWallet
@@ -173,7 +174,7 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
         gbt_preconsensus = node_preconsensus.getblocktemplate()
         assert_equal(
             [tx["txid"] for tx in gbt_preconsensus["transactions"]],
-            sorted([tx["txid"] for tx in txs[:5]]),
+            sorted([tx["txid"] for tx in txs[:5]], key=id_order),
         )
 
         # On the non preconsensus node, all the transactions are in the block
@@ -181,7 +182,7 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
         gbt_non_preconsensus = node_non_preconsensus.getblocktemplate()
         assert_equal(
             [tx["txid"] for tx in gbt_non_preconsensus["transactions"]],
-            sorted([tx["txid"] for tx in txs]),
+            sorted([tx["txid"] for tx in txs], key=id_order),
         )
 
         # Both blocks are valid and can be mined. Note the generate function
