@@ -454,8 +454,9 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
         for (const auto &entry : selected) {
             offered.emplace_back(entry.tx.get(), entry.fees);
         }
-        const std::vector<bool> kept{SelectAtFeeFloor(pindexPrev, offered)};
-        if (std::find(kept.begin(), kept.end(), false) != kept.end()) continue;
+        if (!PassesFeeFloor(m_chainstate.m_blockman, pindexPrev, offered)) {
+            continue;
+        }
         blockFitter = fitter;
         pblocktemplate->entries.insert(pblocktemplate->entries.end(),
                                        selected.begin(), selected.end());
@@ -910,6 +911,19 @@ std::vector<bool> SelectForFeeFloor(
 std::vector<bool> BlockAssembler::SelectAtFeeFloor(
     const CBlockIndex *pindexPrev,
     const std::vector<std::pair<const CTransaction *, Amount>> &txs) const {
+    return node::SelectAtFeeFloor(m_chainstate.m_blockman, pindexPrev, txs);
+}
+
+bool PassesFeeFloor(
+    const BlockManager &blockman, const CBlockIndex *pindexPrev,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
+    const std::vector<bool> kept{SelectAtFeeFloor(blockman, pindexPrev, txs)};
+    return std::find(kept.begin(), kept.end(), false) == kept.end();
+}
+
+std::vector<bool> SelectAtFeeFloor(
+    const BlockManager &blockman, const CBlockIndex *pindexPrev,
+    const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
     lotus::v2::MonetaryState parent;
     if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
                                      uint64_t(pindexPrev->nHeight), parent)) {
@@ -917,7 +931,7 @@ std::vector<bool> BlockAssembler::SelectAtFeeFloor(
             "%s: parent monetary state is unavailable", __func__));
     }
     return SelectForFeeFloor(
-        parent, m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit,
+        parent, blockman.NextBlockSizeLimit(pindexPrev).limit,
         V2DustLimitAfter(pindexPrev->GetBlockHash(),
                          uint64_t(pindexPrev->nHeight)),
         txs);
