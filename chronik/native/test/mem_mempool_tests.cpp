@@ -169,6 +169,37 @@ BOOST_AUTO_TEST_CASE(test_mempool_insert_remove) {
     BOOST_CHECK(mempool.LokadIdHistory().All().empty());
 }
 
+// A mint input spends no coin: it records no spend and does not end the
+// inputs that are group members.
+BOOST_AUTO_TEST_CASE(test_mempool_mint_input) {
+    TestDb db("mempool_mint");
+    Mempool mempool(MakeScriptGroup(), false, false);
+    const Bytes p2sh = {0xa9, 0x14};
+    mempool.Insert(*db, MakeTx(1, {{20, 0}}, {p2sh}, 100));
+    MempoolTx tx2 = MakeTx(2, {{0x77, 0}, {1, 0}}, {}, 200, p2sh);
+    {
+        Tx tx = *tx2.tx;
+        tx.inputs[0].is_mint = true;
+        tx.inputs[0].coin.reset();
+        tx2.tx = std::make_shared<const Tx>(std::move(tx));
+    }
+    mempool.Insert(*db, tx2);
+    BOOST_CHECK(!mempool.SpentBy().OutputsSpent(TxIdNum(0x77)));
+    const auto *spent = mempool.SpentBy().OutputsSpent(TxIdNum(1));
+    BOOST_REQUIRE(spent);
+    BOOST_CHECK_EQUAL(spent->at(0).input_idx, 1u);
+    // The spend at input 1 is a member: the p2sh coin left the UTXOs
+    BOOST_CHECK(mempool.ScriptUtxos().GetUtxos(CompressScript(p2sh)) ==
+                    nullptr ||
+                mempool.ScriptUtxos().GetUtxos(CompressScript(p2sh))->empty());
+    BOOST_CHECK(mempool.ScriptHistory()
+                    .MemberHistory(CompressScript(p2sh))
+                    ->count({200, TxIdNum(2)}));
+    mempool.Remove(TxIdNum(2));
+    BOOST_CHECK(*mempool.ScriptUtxos().GetUtxos(CompressScript(p2sh)) ==
+                (std::set<OutPoint>{{TxIdNum(1), 0}}));
+}
+
 BOOST_AUTO_TEST_CASE(test_mempool_duplicate_tx) {
     TestDb db("mempool_dup");
     Mempool mempool(MakeScriptGroup(), false, false);
