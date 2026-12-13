@@ -212,13 +212,8 @@ struct ChainAndMempoolSnapshot {
     std::shared_ptr<std::mutex> mempool_vectors_mutex{
         std::allocate_shared<std::mutex>(SnapshotAllocator<std::mutex>{})};
 
-    // Pre-assembled mining template
-    mutable MiningTemplateSnapshot mining_template{};
-    mutable bool mining_template_ready{true};
-
     void EnsureMempoolTxIds() const;
     void EnsureMempoolVectors() const;
-    void EnsureMiningTemplate() const;
 
     const MempoolEntrySnapshot *FindMempoolEntry(const TxId &txid) const {
         EnsureMempoolVectors();

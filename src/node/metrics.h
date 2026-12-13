@@ -508,6 +508,8 @@ enum class SealedHeaderOutcome : size_t {
     REJECTED,
     //! A valid header whose block we chose not to ask this peer for
     NOT_REQUESTED,
+    //! Rebuilt from an overlay Snowstorm froze here
+    REBUILT_FROZEN,
 };
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
 

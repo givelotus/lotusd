@@ -342,6 +342,10 @@ void Shutdown(NodeContext &node) {
     }
     // Like Snowstorm's below, the object outlives the network.
     netsize::SetGossip(nullptr);
+    // It reads the chainstate, the mempool and the Snowstorm host.
+    if (node.template_builder) {
+        node.template_builder->Stop();
+    }
     if (node.snowstorm) {
         // Its workers use the network and the chainstate. The object outlives
         // the network, whose last callbacks may still have loaded the pointer.
@@ -378,6 +382,7 @@ void Shutdown(NodeContext &node) {
 
     // After the threads that potentially access these pointers have been
     // stopped, destruct and reset all to nullptr.
+    node.template_builder.reset();
     node.snowstorm.reset();
     node.peerman.reset();
 
@@ -807,7 +812,7 @@ void SetupServerArgs(NodeContext &node) {
     for (const char *name :
          {"-snowstormmaxset=<n>", "-snowstormcontestedbound=<n>",
           "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
-          "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>", "-snowstormtemplatelagms=<n>",
+          "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>",
           "-snowstormjournalcap=<n>", "-snowstormsamplesize=<n>",
           "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormwaittransient",
           "-snowstormholdperdonor=<n>", "-snowstormholdbudgetrate=<n>", "-snowstormexclusive", "-snowstormtrace", "-snowstormcheckmap", "-snowstormholdstepunits=<n>"}) {
@@ -4004,6 +4009,9 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     if (node.snowstorm) {
         node.snowstorm->Start();
+    }
+    if (node.mempool) {
+        node::TemplateBuilderOf(node).Start();
     }
 
     // Step 12: start node

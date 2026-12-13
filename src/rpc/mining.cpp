@@ -272,25 +272,30 @@ static CTxOut CoinbaseDestination(const std::string &address,
     return CTxOut::FromV2Output(output);
 }
 
-static UniValue generateBlocks(ChainstateManager &chainman,
-                               const CTxMemPool &mempool,
+static UniValue generateBlocks(NodeContext &node, ChainstateManager &chainman,
                                avalanche::Processor *const avalanche,
                                const CTxOut &coinbase_output, int nGenerate,
                                uint64_t nMaxTries,
                                const BlockAssembler::Options &options) {
     UniValue blockHashes(UniValue::VARR);
+    node::TemplateBuilder &builder{node::TemplateBuilderOf(node)};
     while (nGenerate > 0 && !ShutdownRequested()) {
-        std::unique_ptr<CBlockTemplate> pblocktemplate(
-            BlockAssembler{BlockFitter(chainman.GetConfig()),
-                           chainman.ActiveChainstate(), &mempool, options,
-                           avalanche}
-                .CreateNewBlock(coinbase_output));
-
-        if (!pblocktemplate.get()) {
-            throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
+        // A block holds what was sent before the call: the template is one
+        // built since.
+        std::shared_ptr<const node::PreparedTemplate> prepared;
+        CBlock block;
+        try {
+            prepared = builder.Get(/*current=*/true);
+            block = node::BlockFromTemplate(
+                        *prepared, coinbase_output, options.coinbase_version,
+                        avalanche, chainman.GetParams(),
+                        TicksSinceEpoch<std::chrono::seconds>(
+                            GetAdjustedTime()))
+                        .block;
+        } catch (const std::runtime_error &e) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, e.what());
         }
-
-        CBlock *pblock = &pblocktemplate->block;
+        CBlock *pblock = &block;
 
         BlockHash block_hash;
         if (!GenerateBlock(chainman, avalanche, *pblock, nMaxTries,
@@ -384,7 +389,7 @@ static RPCHelpMan generatetodescriptor() {
             }
 
             NodeContext &node = EnsureAnyNodeContext(request.context);
-            const CTxMemPool &mempool = EnsureMemPool(node);
+            EnsureMemPool(node);
             ChainstateManager &chainman = EnsureChainman(node);
 
             const auto options =
@@ -395,7 +400,7 @@ static RPCHelpMan generatetodescriptor() {
                     "Legacy descriptors are unsupported for native coinbases; "
                     "use generatetoaddress with a native address");
             }
-            return generateBlocks(chainman, mempool, node.avalanche.get(),
+            return generateBlocks(node, chainman, node.avalanche.get(),
                                   CTxOut(Amount::zero(), coinbase_script),
                                   num_blocks, max_tries, options);
         },
@@ -452,7 +457,7 @@ static RPCHelpMan generatetoaddress() {
                                          : request.params[2].getInt<int64_t>()};
 
             NodeContext &node = EnsureAnyNodeContext(request.context);
-            const CTxMemPool &mempool = EnsureMemPool(node);
+            EnsureMemPool(node);
             ChainstateManager &chainman = EnsureChainman(node);
 
             const auto options =
@@ -461,7 +466,7 @@ static RPCHelpMan generatetoaddress() {
                 request.params[1].get_str(), config.GetChainParams(),
                 options.coinbase_version);
 
-            return generateBlocks(chainman, mempool, node.avalanche.get(),
+            return generateBlocks(node, chainman, node.avalanche.get(),
                                   payout, num_blocks, max_tries, options);
         },
     };
@@ -1411,15 +1416,10 @@ static RPCHelpMan getblocktemplate() {
                     " is in initial sync and waiting for blocks...");
             }
 
-            static unsigned int nTransactionsUpdatedLast;
             const CTxMemPool &mempool = EnsureMemPool(node);
 
             const Consensus::Params &consensusParams =
                 chainparams.GetConsensus();
-
-            node::SnapshotPublisher &publisher =
-                node.snapshot_publisher ? *node.snapshot_publisher
-                                        : node::GetGlobalSnapshotPublisher();
 
             if (!lpval.isNull()) {
                 // Wait to respond until either the best block changes, OR a
@@ -1439,18 +1439,11 @@ static RPCHelpMan getblocktemplate() {
                 } else {
                     // NOTE: Spec does not specify behaviour for non-string
                     // longpollid, but this makes testing easier
-                    auto lp_snap = publisher.Load();
-                    if (lp_snap && lp_snap->chain_valid &&
-                        lp_snap->chainman_ptr == &chainman) {
-                        hashWatchedChain = lp_snap->best_block_hash;
-                        nTransactionsUpdatedLastLP =
-                            lp_snap->transactions_updated;
-                    } else {
-                        LOCK(cs_main);
-                        hashWatchedChain =
-                            chainman.ActiveChain().Tip()->GetBlockHash();
-                        nTransactionsUpdatedLastLP = nTransactionsUpdatedLast;
-                    }
+                    hashWatchedChain = WITH_LOCK(
+                        cs_main,
+                        return chainman.ActiveChain().Tip()->GetBlockHash());
+                    nTransactionsUpdatedLastLP =
+                        mempool.GetTransactionsUpdated();
                 }
 
                 const bool isRegtest = chainparams.MineBlocksOnDemand();
@@ -1520,405 +1513,64 @@ static RPCHelpMan getblocktemplate() {
                 // send an expires-immediately template to stop miners?
             }
 
-            const int64_t configured_block_version =
-                chainparams.MineBlocksOnDemand()
-                    ? gArgs.GetIntArg("-blockversion",
-                                      lotus::v2::kHeaderVersion)
-                    : lotus::v2::kHeaderVersion;
-            const bool avalanche_preconsensus_mining =
-                node.avalanche &&
-                argsman.GetBoolArg(
-                    "-avalanchepreconsensusmining",
-                    DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
-                node.avalanche->isPreconsensusActivated(nullptr);
-
-            // While a Snowstorm host runs the published snapshot carries no
-            // template: the block assembler builds it, further down, from
-            // what the host froze (node::AssemblerBuildsTemplates).
-            const bool assembler_templates = node::AssemblerBuildsTemplates();
-
-            // A new tip is announced (g_best_block, which ends a longpoll)
-            // before its snapshot is published, so the latest snapshot can
-            // still be the block before. Its template is not the one to
-            // return: publish the tip's.
-            const BlockHash best_block{WITH_LOCK(
-                g_best_block_mutex, return g_best_block
-                                               ? g_best_block->GetBlockHash()
-                                               : BlockHash{})};
-            auto snap = publisher.Load();
-            if ((!snap || !snap->chain_valid ||
-                 snap->chainman_ptr != &chainman ||
-                 !snap->mining_template.template_valid ||
-                 (!best_block.IsNull() &&
-                  snap->best_block_hash != best_block)) &&
-                configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining && !assembler_templates) {
-                LOCK(cs_main);
-                node::PublishChainTipSnapshot(chainman, &mempool);
-                snap = publisher.Load();
-            }
-
-            // Runs once, or again when a block arrived while the template
-            // was put together: the caller asked for a template, not for a
-            // reason to ask again.
-            int stale_templates{0};
-            while (snap && snap->chain_valid &&
-                   snap->chainman_ptr == &chainman &&
-                   snap->mining_template.template_valid &&
-                   configured_block_version == lotus::v2::kHeaderVersion &&
-                   !avalanche_preconsensus_mining && !assembler_templates) {
-                snap->EnsureMiningTemplate();
-                const node::MiningTemplateSnapshot &tmpl =
-                    snap->mining_template;
-                const int64_t adjustedTime =
-                    TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-                const int64_t curtime =
-                    std::max<int64_t>(tmpl.min_time, adjustedTime);
-                const uint32_t nBits = tmpl.nBits;
-                const Amount coinbasevalue = tmpl.block_reward;
-
-                CMutableTransaction coinbaseTx = node::CreateCoinbaseShell(
-                    gbt_options.coinbase_version, tmpl.prev_block_hash,
-                    int(tmpl.next_height));
-
-                // The claim is split between the miner, the staking reward
-                // winner and the treasury, as in a block this node builds.
-                const node::CoinbasePayees payees = node::GetCoinbasePayees(
-                    node.avalanche.get(), consensusParams,
-                    tmpl.prev_block_hash, int(tmpl.next_height) - 1);
-                const node::CoinbaseShares shares =
-                    node::SplitCoinbaseClaim(payees, coinbasevalue);
-                node::PayCoinbaseShares(coinbaseTx, coinbase_output, payees,
-                                        shares);
-                std::vector<CScript> stakingRewardsPayoutScripts;
-                if (shares.staking > Amount::zero()) {
-                    stakingRewardsPayoutScripts.push_back(*payees.staking);
-                }
-                const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
-                const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
-                const CTransaction coinbaseConst(coinbaseTx);
-
-                // Compute merkle root in 2 BLAKE3 hashes from pre-computed
-                // Subtree A root (resolved lazily on the snapshot if needed).
-                tmpl.EnsureRoots();
-                lotus::v2::TxIdentityPair cb_pair{};
-                const uint256 cb_hash = coinbaseConst.GetHash();
-                const TxId cb_id = coinbaseConst.GetId();
-                std::memcpy(cb_pair.tx_hash.data(), cb_hash.begin(), 32);
-                std::memcpy(cb_pair.tx_id.data(), cb_id.begin(), 32);
-                const lotus::v2::Hash merkle_root_bytes =
-                    lotus::v2::TransactionRootFromSubtreeA(cb_pair,
-                                                           tmpl.subtree_a_root);
-                uint256 hashMerkleRoot;
-                std::memcpy(hashMerkleRoot.begin(), merkle_root_bytes.data(),
-                            32);
-                uint256 hashSubtreeARoot;
-                std::memcpy(hashSubtreeARoot.begin(),
-                            tmpl.subtree_a_root.data(), 32);
-
-                // The state root follows from the template's UTXO tree
-                // and the parent's monetary state. It does not depend on
-                // the coinbase, whose coins enter the tree with the next
-                // block.
-                const uint256 hashStateRoot = ComputeV2StateRootFromTemplate(
-                    tmpl.v2_base_state, nBits);
-
-                const uint64_t blocksize =
-                    lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
-                    BlockFramedTxSize(coinbaseSize) +
-                    tmpl.non_cb_serialized_size;
-                CBlockHeader candidate_header;
-                candidate_header.hashPrevBlock = tmpl.prev_block_hash;
-                candidate_header.nBits = nBits;
-                candidate_header.SetBlockTime(static_cast<uint64_t>(curtime));
-                candidate_header.nNonce = 0;
-                candidate_header.nHeaderVersion = tmpl.nHeaderVersion;
-                candidate_header.SetSize(blocksize);
-                candidate_header.nHeight =
-                    static_cast<uint64_t>(tmpl.next_height);
-                candidate_header.hashMerkleRoot = hashMerkleRoot;
-                candidate_header.hashStateRoot = hashStateRoot;
-                // Overlay membership authenticates neither scripts nor input
-                // provenance. Validate the pinned selection once; warm reads
-                // retain the native cached-root path without writer locks.
-                bool parent_changed{false};
-                {
-                    std::lock_guard<std::mutex> validation_lock(*tmpl.validation_mutex);
-                    if (!tmpl.validated) {
-                        CBlock candidate(candidate_header);
-                        candidate.vtx.push_back(MakeTransactionRef(coinbaseTx));
-                        candidate.vtx.insert(candidate.vtx.end(),
-                            tmpl.non_coinbase_txs.begin(), tmpl.non_coinbase_txs.end());
-                        LOCK(cs_main);
-                        auto &chainstate = chainman.ActiveChainstate();
-                        auto *tip = chainstate.m_chain.Tip();
-                        if (!tip || tip->GetBlockHash() != tmpl.prev_block_hash) {
-                            parent_changed = true;
-                        } else {
-                            BlockValidationState state;
-                            if (!TestBlockValidity(state, chainparams, chainstate, candidate,
-                                    tip, GetAdjustedTime,
-                                    BlockValidationOptions(config).withCheckPoW(false)
-                                                                  .withCheckMerkleRoot(true))) {
-                                throw JSONRPCError(RPC_VERIFY_ERROR, "getblocktemplate: " + state.ToString());
-                            }
-                            tmpl.validated = true;
-                        }
-                    }
-                }
-                if (parent_changed) {
-                    // The template's locks are released: the snapshot is let
-                    // go of here. Start again from the new tip's.
-                    if (++stale_templates > 3) {
-                        throw JSONRPCError(RPC_VERIFY_ERROR,
-                                           "Template parent changed during "
-                                           "assembly; retry");
-                    }
-                    LOCK(cs_main);
-                    node::PublishChainTipSnapshot(chainman, &mempool);
-                    snap = publisher.Load();
-                    continue;
-                }
-                DataStream ss_header{};
-                ss_header << candidate_header;
-
-                BlockAssembler::m_last_block_num_txs =
-                    int64_t(tmpl.non_coinbase_txs.size());
-                BlockAssembler::m_last_block_size =
-                    int64_t(1000 + tmpl.non_cb_serialized_size);
-                nTransactionsUpdatedLast = snap->transactions_updated;
-
-                UniValue aCaps(UniValue::VARR);
-                aCaps.push_back("proposal");
-
-                UniValue transactions(UniValue::VARR);
-                if (!compact_template) {
-                    const auto &tx_hex_vec = tmpl.EnsureTxHex();
-                    transactions.reserve(tmpl.non_coinbase_txs.size());
-                    for (size_t i = 0; i < tmpl.non_coinbase_txs.size(); ++i) {
-                        const CTransaction &tx = *tmpl.non_coinbase_txs[i];
-                        UniValue entry(UniValue::VOBJ);
-                        entry.reserve(5);
-                        entry.pushKVEnd("data", tx_hex_vec[i]);
-                        entry.pushKVEnd("txid", tx.GetId().GetHex());
-                        entry.pushKVEnd("hash", tx.GetHash().GetHex());
-                        entry.pushKVEnd("fee", tmpl.tx_fees[i] / SATOSHI);
-                        entry.pushKVEnd("sigchecks", tmpl.tx_sigchecks[i]);
-                        transactions.push_back(std::move(entry));
-                    }
-                }
-
-                const bool simplifyGbt =
-                    argsman.GetBoolArg("-simplegbt", false);
-                UniValue result(UniValue::VOBJ);
-                UniValue aux(UniValue::VOBJ);
-                UniValue coinbasetxn(UniValue::VOBJ);
-
-                if (simplifyGbt) {
-                    if (!stakingRewardsPayoutScripts.empty()) {
-                        UniValue stakingRewards(UniValue::VOBJ);
-                        stakingRewards.pushKV(
-                            "script", HexStr(stakingRewardsPayoutScripts[0]));
-                        stakingRewards.pushKV("amount", stakingRewardsAmount);
-                        result.pushKV("stakingrewards",
-                                      std::move(stakingRewards));
-                    }
-                } else {
-                    if (!stakingRewardsPayoutScripts.empty()) {
-                        UniValue stakingRewards(UniValue::VOBJ);
-                        UniValue stakingRewardsPayoutScriptObj(UniValue::VOBJ);
-                        ScriptPubKeyToUniv(stakingRewardsPayoutScripts[0],
-                                           stakingRewardsPayoutScriptObj,
-                                           /*fIncludeHex=*/true);
-                        stakingRewards.pushKV(
-                            "payoutscript",
-                            std::move(stakingRewardsPayoutScriptObj));
-                        stakingRewards.pushKV("minimumvalue",
-                                              stakingRewardsAmount);
-                        coinbasetxn.pushKV("stakingrewards",
-                                           std::move(stakingRewards));
-                    }
-                }
-
-                arith_uint256 hashTarget = arith_uint256().SetCompact(nBits);
-
-                UniValue aMutable(UniValue::VARR);
-                aMutable.push_back("time");
-                aMutable.push_back("transactions");
-                aMutable.push_back("prevblock");
-
-                result.pushKV("capabilities", std::move(aCaps));
-                result.pushKV("version", uint64_t(tmpl.nHeaderVersion));
-                result.pushKV("previousblockhash",
-                              tmpl.prev_block_hash.GetHex());
-                result.pushKV("templateid", tmpl.template_id);
-                result.pushKV("subtreearoot", hashSubtreeARoot.GetHex());
-                result.pushKV("merkleroot", hashMerkleRoot.GetHex());
-                result.pushKV("stateroot", hashStateRoot.GetHex());
-                result.pushKV("headerhex", HexStr(ss_header));
-                result.pushKV("coinbasetxhex", EncodeHexTx(coinbaseConst));
-                result.pushKV("chainid", HexStr(GetActiveV2ChainId()));
-                result.pushKV("blocksize", blocksize);
-                if (!compact_template) {
-                    result.pushKV("transactions", std::move(transactions));
-                }
-                result.pushKV("coinbaseaux", std::move(aux));
-                result.pushKV("coinbasetxn", std::move(coinbasetxn));
-                result.pushKV("treasuryrewards",
-                              TreasuryRewardsToUniv(shares.treasury));
-                result.pushKV("coinbasevalue",
-                              int64_t(coinbasevalue / SATOSHI));
-                result.pushKV("longpollid",
-                              snap->best_block_hash.GetHex() +
-                                  ToString(snap->transactions_updated));
-                // A target is a number: most significant digit first.
-                result.pushKV("target", hashTarget.GetHex());
-                result.pushKV("mintime", tmpl.min_time);
-                result.pushKV("mutable", std::move(aMutable));
-                result.pushKV("noncerange", "00000000ffffffff");
-                const uint64_t sigCheckLimit =
-                    GetMaxBlockSigChecksCount(tmpl.block_size_limit);
-                result.pushKV("sigchecklimit", sigCheckLimit);
-                result.pushKV("sizelimit", tmpl.block_size_limit);
-                result.pushKV("curtime", curtime);
-                result.pushKV("bits", strprintf("%08x", nBits));
-                result.pushKV("height", int64_t(tmpl.next_height));
-
-                // The snapshot holds what the policy reads from the block
-                // index: the tip's nBits, header time and receive times.
-                PushRTT(result, consensusParams, snap->nBits, snap->time,
-                        snap->prev_header_received_time, nBits, curtime,
-                        adjustedTime);
-
-                co_return result;
-            }
-
-            LOCK(cs_main);
-            Chainstate &active_chainstate = chainman.ActiveChainstate();
-            CChain &active_chain = active_chainstate.m_chain;
-
-            // Update block
-            static CBlockIndex *pindexPrev;
-            static int64_t time_start;
-            static std::unique_ptr<CBlockTemplate> pblocktemplate;
-            // What the mempool policy froze when the template was built: a
-            // template from before a freeze is not kept past it.
-            static node::TemplatePolicyState policy_state;
-            const node::TemplatePolicyState policy_state_now{
-                node::TemplatePolicyStateOn(
-                    mempool, active_chain.Tip()->GetBlockHash())};
-            if (pindexPrev != active_chain.Tip() || has_custom_miner_address ||
-                !(policy_state == policy_state_now) ||
-                (pblocktemplate &&
-                 uint32_t(pblocktemplate->block.vtx[0]->nVersion) !=
-                     gbt_options.coinbase_version) ||
-                (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast &&
-                 GetTime() - time_start > 5)) {
-                // Clear pindexPrev so future calls make a new block, despite
-                // any failures from here on
-                pindexPrev = nullptr;
-
-                // Store the pindexBest used before CreateNewBlock, to avoid
-                // races
-                nTransactionsUpdatedLast = mempool.GetTransactionsUpdated();
-                CBlockIndex *pindexPrevNew = active_chain.Tip();
-                time_start = GetTime();
-
-                // Create new block
-                pblocktemplate =
-                    BlockAssembler{BlockFitter(config), active_chainstate,
-                                   &mempool, gbt_options, node.avalanche.get()}
-                        .CreateNewBlock(coinbase_output);
-                if (!pblocktemplate) {
-                    throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
-                }
-
-                // Need to update only after we know CreateNewBlock succeeded
-                pindexPrev = pindexPrevNew;
-                policy_state = policy_state_now;
-            }
-
-            CHECK_NONFATAL(pindexPrev);
-            // pointer for convenience
-            CBlock *pblock = &pblocktemplate->block;
-
-            // Update nTime
-            int64_t adjustedTime =
+            // The template is the one the node prepared (node::TemplateBuilder):
+            // nothing is selected or checked here, and the chain lock is not
+            // taken for it.
+            std::shared_ptr<const node::PreparedTemplate> prepared;
+            node::TemplateBlock built;
+            const int64_t adjustedTime =
                 TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-            UpdateTime(pblock, chainparams, pindexPrev, adjustedTime);
-            pblock->nNonce = 0;
-            pblock->SetSize(GetSerializeSize(*pblock));
-            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
-            pblock->hashStateRoot = ComputeV2BlockStateRoot(
-                *pblock, pindexPrev->GetBlockHash(), pblock->nHeight,
-                uint64_t(pindexPrev->GetMedianTimePast()), false);
+            try {
+                prepared = node::TemplateBuilderOf(node).Get();
+                built = node::BlockFromTemplate(
+                    *prepared, coinbase_output, gbt_options.coinbase_version,
+                    node.avalanche.get(), chainparams, adjustedTime);
+            } catch (const std::runtime_error &e) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, e.what());
+            }
+            const node::MiningTemplateSnapshot &tmpl = *prepared->tmpl;
+            const CBlock &block = built.block;
+            const CTransaction &coinbaseConst = *block.vtx[0];
+            BlockAssembler::m_last_block_num_txs =
+                int64_t(tmpl.non_coinbase_txs.size());
+            BlockAssembler::m_last_block_size =
+                int64_t(1000 + tmpl.non_cb_serialized_size);
 
-            const node::MiningTemplateSnapshot fallback_tmpl{
-                node::MiningTemplateOf(*pblocktemplate, *pindexPrev,
-                                       publisher.AllocateTemplateId())};
-            publisher.RecordMiningTemplate(fallback_tmpl);
+            std::vector<CScript> stakingRewardsPayoutScripts;
+            if (built.shares.staking > Amount::zero()) {
+                stakingRewardsPayoutScripts.push_back(*built.payees.staking);
+            }
+            const int64_t stakingRewardsAmount = built.shares.staking / SATOSHI;
             uint256 hashSubtreeARoot;
-            std::memcpy(hashSubtreeARoot.begin(),
-                        fallback_tmpl.subtree_a_root.data(), 32);
+            std::memcpy(hashSubtreeARoot.begin(), tmpl.subtree_a_root.data(),
+                        32);
+            DataStream ss_header{};
+            ss_header << block.GetBlockHeader();
 
             UniValue aCaps(UniValue::VARR);
             aCaps.push_back("proposal");
 
-            Amount coinbasevalue = Amount::zero();
-
             UniValue transactions(UniValue::VARR);
-            transactions.reserve(pblock->vtx.size());
-            int index_in_template = 0;
-            for (const auto &it : pblock->vtx) {
-                const CTransaction &tx = *it;
-                const TxId txId = tx.GetId();
-
-                if (tx.IsCoinBase()) {
-                    index_in_template++;
-
-                    for (const auto &o : pblock->vtx[0]->vout) {
-                        coinbasevalue += o.nValue;
-                    }
-
-                    continue;
-                }
-
-                if (!compact_template) {
+            if (!compact_template) {
+                const auto &tx_hex_vec = tmpl.EnsureTxHex();
+                transactions.reserve(tmpl.non_coinbase_txs.size());
+                for (size_t i = 0; i < tmpl.non_coinbase_txs.size(); ++i) {
+                    const CTransaction &tx = *tmpl.non_coinbase_txs[i];
                     UniValue entry(UniValue::VOBJ);
                     entry.reserve(5);
-                    entry.pushKVEnd("data", EncodeHexTx(tx));
-                    entry.pushKVEnd("txid", txId.GetHex());
+                    entry.pushKVEnd("data", tx_hex_vec[i]);
+                    entry.pushKVEnd("txid", tx.GetId().GetHex());
                     entry.pushKVEnd("hash", tx.GetHash().GetHex());
-                    entry.pushKVEnd("fee", pblocktemplate
-                                               ->entries[index_in_template]
-                                               .fees /
-                                               SATOSHI);
-                    const int64_t sigChecks =
-                        pblocktemplate->entries[index_in_template].sigChecks;
-                    entry.pushKVEnd("sigchecks", sigChecks);
-
+                    entry.pushKVEnd("fee", tmpl.tx_fees[i] / SATOSHI);
+                    entry.pushKVEnd("sigchecks", tmpl.tx_sigchecks[i]);
                     transactions.push_back(std::move(entry));
                 }
-                index_in_template++;
             }
 
             const bool simplifyGbt = argsman.GetBoolArg("-simplegbt", false);
-
             UniValue result(UniValue::VOBJ);
             UniValue aux(UniValue::VOBJ);
             UniValue coinbasetxn(UniValue::VOBJ);
-
-            // Compute the staking reward parameters
-            std::vector<CScript> stakingRewardsPayoutScripts;
-            const node::CoinbasePayees payees = node::GetCoinbasePayees(
-                node.avalanche.get(), consensusParams,
-                pindexPrev->GetBlockHash(), pindexPrev->nHeight);
-            const node::CoinbaseShares shares =
-                node::SplitCoinbaseClaim(payees, coinbasevalue);
-            if (shares.staking > Amount::zero()) {
-                stakingRewardsPayoutScripts.push_back(*payees.staking);
-            }
-            const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
 
             if (simplifyGbt) {
                 if (!stakingRewardsPayoutScripts.empty()) {
@@ -1939,68 +1591,57 @@ static RPCHelpMan getblocktemplate() {
                         "payoutscript",
                         std::move(stakingRewardsPayoutScriptObj));
                     stakingRewards.pushKV("minimumvalue", stakingRewardsAmount);
-
                     coinbasetxn.pushKV("stakingrewards",
                                        std::move(stakingRewards));
                 }
             }
 
-            arith_uint256 hashTarget =
-                arith_uint256().SetCompact(pblock->nBits);
+            arith_uint256 hashTarget = arith_uint256().SetCompact(block.nBits);
 
             UniValue aMutable(UniValue::VARR);
             aMutable.push_back("time");
             aMutable.push_back("transactions");
             aMutable.push_back("prevblock");
 
-            DataStream ss_fallback_header{};
-            ss_fallback_header << pblock->GetBlockHeader();
-
             result.pushKV("capabilities", std::move(aCaps));
-
-            result.pushKV("version", uint64_t(pblock->nHeaderVersion));
-
-            result.pushKV("previousblockhash", pblock->hashPrevBlock.GetHex());
-            result.pushKV("templateid", fallback_tmpl.template_id);
+            result.pushKV("version", uint64_t(block.nHeaderVersion));
+            result.pushKV("previousblockhash", block.hashPrevBlock.GetHex());
+            result.pushKV("templateid", tmpl.template_id);
             result.pushKV("subtreearoot", hashSubtreeARoot.GetHex());
-            result.pushKV("merkleroot", pblock->hashMerkleRoot.GetHex());
-            result.pushKV("stateroot", pblock->hashStateRoot.GetHex());
-            result.pushKV("headerhex", HexStr(ss_fallback_header));
-            if (!pblock->vtx.empty()) {
-                result.pushKV("coinbasetxhex", EncodeHexTx(*pblock->vtx[0]));
-            }
+            result.pushKV("merkleroot", block.hashMerkleRoot.GetHex());
+            result.pushKV("stateroot", block.hashStateRoot.GetHex());
+            result.pushKV("headerhex", HexStr(ss_header));
+            result.pushKV("coinbasetxhex", EncodeHexTx(coinbaseConst));
             result.pushKV("chainid", HexStr(GetActiveV2ChainId()));
-            result.pushKV("blocksize", pblock->GetSize());
+            result.pushKV("blocksize", block.GetSize());
             if (!compact_template) {
                 result.pushKV("transactions", std::move(transactions));
             }
             result.pushKV("coinbaseaux", std::move(aux));
             result.pushKV("coinbasetxn", std::move(coinbasetxn));
             result.pushKV("treasuryrewards",
-                          TreasuryRewardsToUniv(shares.treasury));
-            result.pushKV("coinbasevalue", int64_t(coinbasevalue / SATOSHI));
-            result.pushKV("longpollid",
-                          active_chain.Tip()->GetBlockHash().GetHex() +
-                              ToString(nTransactionsUpdatedLast));
+                          TreasuryRewardsToUniv(built.shares.treasury));
+            result.pushKV("coinbasevalue", int64_t(tmpl.block_reward / SATOSHI));
+            result.pushKV("longpollid", tmpl.prev_block_hash.GetHex() +
+                                            ToString(tmpl.transactions_updated));
             // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
-            result.pushKV("mintime",
-                          int64_t(pindexPrev->GetMedianTimePast()) + 1);
+            result.pushKV("mintime", tmpl.min_time);
             result.pushKV("mutable", std::move(aMutable));
             result.pushKV("noncerange", "00000000ffffffff");
-            const uint64_t size_limit{
-                chainman.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
             result.pushKV("sigchecklimit",
-                          GetMaxBlockSigChecksCount(size_limit));
-            result.pushKV("sizelimit", size_limit);
-            result.pushKV("curtime", pblock->GetBlockTime());
-            result.pushKV("bits", strprintf("%08x", pblock->nBits));
-            result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
+                          GetMaxBlockSigChecksCount(tmpl.block_size_limit));
+            result.pushKV("sizelimit", tmpl.block_size_limit);
+            result.pushKV("curtime", block.GetBlockTime());
+            result.pushKV("bits", strprintf("%08x", block.nBits));
+            result.pushKV("height", int64_t(tmpl.next_height));
 
+            const CBlockIndex *pindexPrev = prepared->prev;
             PushRTT(result, consensusParams, pindexPrev->nBits,
                     pindexPrev->GetBlockTime(),
-                    GetRTTHeaderReceivedTimes(pindexPrev), pblock->nBits,
-                    pblock->GetBlockTime(), adjustedTime);
+                    WITH_LOCK(cs_main,
+                              return GetRTTHeaderReceivedTimes(pindexPrev)),
+                    block.nBits, block.GetBlockTime(), adjustedTime);
 
             co_return result;
         },
@@ -2354,38 +1995,28 @@ static RPCHelpMan getrawunsolvedblock() {
                     " is in initial sync and waiting for blocks...");
             }
 
-            LOCK(cs_main);
-            const CTxMemPool &mempool = EnsureMemPool(node);
-            Chainstate &active_chainstate = chainman.ActiveChainstate();
-            CChain &active_chain = active_chainstate.m_chain;
-
-            CBlockIndex *pindexPrevNew = active_chain.Tip();
-
+            EnsureMemPool(node);
             const auto options =
                 MiningRpcOptions(NullUniValue, chainman.GetConsensus());
             const CTxOut coinbase_output =
                 CoinbaseDestination(request.params[0].get_str(), chainparams,
                                     options.coinbase_version);
-            std::unique_ptr<CBlockTemplate> pblocktemplate =
-                BlockAssembler{BlockFitter(config), active_chainstate, &mempool,
-                               options, node.avalanche.get()}
-                    .CreateNewBlock(coinbase_output);
-            if (!pblocktemplate) {
-                throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
-            }
-
-            CHECK_NONFATAL(pindexPrevNew);
-
-            CBlock *pblock = &pblocktemplate->block;
-            int64_t adjustedTime =
+            const int64_t adjustedTime =
                 TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-            UpdateTime(pblock, chainparams, pindexPrevNew, adjustedTime);
-            pblock->nNonce = 0;
-            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
-            pblock->hashStateRoot = ComputeV2BlockStateRoot(
-                *pblock, pindexPrevNew->GetBlockHash(), pblock->nHeight,
-                uint64_t(pindexPrevNew->GetMedianTimePast()), false);
-            pblock->SetSize(GetSerializeSize(*pblock));
+            std::shared_ptr<const node::PreparedTemplate> prepared;
+            CBlock block;
+            try {
+                prepared = node::TemplateBuilderOf(node).Get();
+                block = node::BlockFromTemplate(*prepared, coinbase_output,
+                                                options.coinbase_version,
+                                                node.avalanche.get(),
+                                                chainparams, adjustedTime)
+                            .block;
+            } catch (const std::runtime_error &e) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, e.what());
+            }
+            const CBlock *pblock = &block;
+            const CBlockIndex *pindexPrevNew = prepared->prev;
 
             DataStream ssBlock{};
             ssBlock << *pblock;
@@ -2397,8 +2028,9 @@ static RPCHelpMan getrawunsolvedblock() {
             result.pushKV("target", hashTarget.GetHex());
             PushRTT(result, chainparams.GetConsensus(), pindexPrevNew->nBits,
                     pindexPrevNew->GetBlockTime(),
-                    GetRTTHeaderReceivedTimes(pindexPrevNew), pblock->nBits,
-                    pblock->GetBlockTime(), adjustedTime);
+                    WITH_LOCK(cs_main,
+                              return GetRTTHeaderReceivedTimes(pindexPrevNew)),
+                    pblock->nBits, pblock->GetBlockTime(), adjustedTime);
             return result;
         },
     };

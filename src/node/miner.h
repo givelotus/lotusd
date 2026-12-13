@@ -16,13 +16,19 @@
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index_container.hpp>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <optional>
 #include <vector>
 
 class CBlockIndex;
 class CChainParams;
+class ChainstateManager;
 class Config;
 class CScript;
 
@@ -36,6 +42,7 @@ class Processor;
 
 namespace node {
 struct MiningTemplateSnapshot;
+class SnapshotPublisher;
 static const bool DEFAULT_PRINTPRIORITY = false;
 /**
  * Version of the coinbase transactions this node builds. 1 and 2 are legacy
@@ -152,23 +159,10 @@ struct CBlockTemplate {
     CBlock block;
 
     std::vector<CBlockTemplateEntry> entries;
+    //! The size limit of the block it builds.
+    uint64_t block_size_limit{0};
 };
 
-/**
- * The one rule for what a block template on this node is built from.
- *
- * A Snowstorm host freezes payments. A block built on its tip holds the
- * overlay the host froze, and leaves out whatever spends an input of a frozen
- * body. BlockAssembler::CreateNewBlock is the one selection that asks the
- * host (through the mempool policy); the selection the snapshot publisher
- * runs over the mempool does not, and a block from it could contradict what
- * was frozen. So while a host runs, CreateNewBlock builds every template:
- * `generate` always did, the snapshot publishes none (node/snapshot.cpp),
- * getblocktemplate builds with it (rpc/mining.cpp), and the mining pool gets
- * its template from it (node/mining_pool.cpp). Without a host the published
- * template serves getblocktemplate and the pool as before.
- */
-bool AssemblerBuildsTemplates();
 
 /**
  * What CreateNewBlock would build on `tip` from, besides the mempool's own
@@ -179,10 +173,14 @@ struct TemplatePolicyState {
     std::shared_ptr<const TemplateLayer> overlay;
     std::shared_ptr<const TemplateLayer> latest;
     bool restricts{false};
+    //! MempoolPolicy::TemplateHoldsOverlayOnly: the mempool's own changes
+    //! then change nothing the template holds.
+    bool overlay_only{false};
 
     bool operator==(const TemplatePolicyState &other) const {
         return overlay == other.overlay && latest == other.latest &&
-               restricts == other.restricts;
+               restricts == other.restricts &&
+               overlay_only == other.overlay_only;
     }
 };
 TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
@@ -197,6 +195,128 @@ TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
 MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
                                         const CBlockIndex &prev,
                                         uint64_t template_id);
+
+/**
+ * A block template made ready before anyone asks: its transactions chosen,
+ * checked as a block and its roots worked out. A request only fills in the
+ * coinbase and the time (BlockFromTemplate).
+ */
+struct PreparedTemplate {
+    std::shared_ptr<const MiningTemplateSnapshot> tmpl;
+    //! The block it builds on
+    const CBlockIndex *prev{nullptr};
+    //! What it was built from
+    TemplatePolicyState policy;
+    unsigned int transactions_updated{0};
+    std::chrono::steady_clock::time_point built_at;
+    std::chrono::microseconds build_took{0};
+};
+
+/**
+ * The one builder of this node's block templates. getblocktemplate,
+ * getrawunsolvedblock, the generate calls and the mining pool all read the
+ * template it prepares; none of them selects transactions or takes the chain
+ * lock to assemble. It builds with BlockAssembler::CreateNewBlock, whose
+ * source is the mempool policy's: with Snowstorm on for the tip the overlay
+ * before the newest frozen one, or nothing; otherwise the mempool.
+ *
+ * Its thread builds again at once when the tip or what the policy offers
+ * changes, and for a change of the mempool alone as BuildAgain allows; with
+ * Snowstorm deciding the template, the mempool alone changes nothing in it.
+ * A request is answered from the template held unless that is for another
+ * tip or policy state, or the mempool changed and the build is cheap or
+ * due; then it waits for the next build. Without a running thread (unit
+ * tests) the request builds.
+ */
+class TemplateBuilder {
+public:
+    TemplateBuilder(ChainstateManager &chainman, const CTxMemPool &mempool,
+                    const avalanche::Processor *avalanche,
+                    SnapshotPublisher &publisher);
+    ~TemplateBuilder();
+    TemplateBuilder(const TemplateBuilder &) = delete;
+    TemplateBuilder &operator=(const TemplateBuilder &) = delete;
+
+    void Start();
+    void Stop();
+
+    /**
+     * A template for the current tip. With `current`, one that holds the
+     * mempool as it is now. Throws std::runtime_error when none can be
+     * built.
+     */
+    std::shared_ptr<const PreparedTemplate> Get(bool current = false);
+
+    /**
+     * Whether a change of the mempool alone is worth building again for, as
+     * the builder's thread sees it: once twenty times the last build's time
+     * has passed since it, so that building holds the chain lock a twentieth
+     * of the time at most however fast transactions arrive. A request waits
+     * for a build under 50 ms instead. A new tip or a change of what the
+     * policy offers never waits.
+     */
+    static bool BuildAgain(std::chrono::microseconds since_built,
+                           std::chrono::microseconds build_took);
+
+private:
+    struct Key {
+        BlockHash tip;
+        TemplatePolicyState policy;
+        unsigned int transactions_updated{0};
+    };
+    //! Who asks: the thread on its own, a request, or one that needs the
+    //! mempool as it is now.
+    enum class Want { THREAD, REQUEST, CURRENT };
+    Key CurrentKey() const;
+    static bool Serves(const PreparedTemplate *prepared, const Key &key,
+                       Want want);
+    //! Builds for `key`, publishes and returns whether it succeeded.
+    bool Build(const Key &key);
+    void Run();
+
+    ChainstateManager &m_chainman;
+    const CTxMemPool &m_mempool;
+    const avalanche::Processor *const m_avalanche;
+    SnapshotPublisher &m_publisher;
+
+    //! One build at a time
+    std::mutex m_build_mutex;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::shared_ptr<const PreparedTemplate> m_prepared;
+    std::string m_last_error;
+    uint64_t m_builds{0};
+    bool m_wanted{false};
+    bool m_current_wanted{false};
+    bool m_stop{false};
+    std::thread m_thread;
+};
+
+struct NodeContext;
+/**
+ * The node's template builder; one without a thread, whose requests build,
+ * if the node started none (unit tests).
+ */
+TemplateBuilder &TemplateBuilderOf(NodeContext &node);
+
+/**
+ * The block a request mines on a prepared template: its coinbase paying
+ * `payout` and the staking reward winner and treasury of the block's parent,
+ * its time from `adjusted_time`, and its roots. Nothing is selected or
+ * checked again: the template was checked as a block, and the coinbase
+ * claims what it may by construction.
+ */
+struct TemplateBlock {
+    CBlock block;
+    CoinbasePayees payees;
+    CoinbaseShares shares;
+};
+TemplateBlock BlockFromTemplate(const PreparedTemplate &prepared,
+                                const CTxOut &payout,
+                                uint32_t coinbase_version,
+                                const avalanche::Processor *avalanche,
+                                const CChainParams &chainparams,
+                                int64_t adjusted_time);
 
 /**
  * On a network with a fee floor: which of these transactions, each with its
@@ -308,10 +428,13 @@ private:
      * Fill the template from the newest usable overlay the mempool's policy
      * gives. A member in neither the live pool nor the held set, or with
      * another body there, or an input that spends neither a member nor a coin
-     * of the chain, makes that overlay unusable, and an older one is tried.
+     * of the chain, makes that overlay unusable, and an older one is tried;
+     * so does one the fee floor would cut, since the block must hold a
+     * layer whole for a peer to rebuild it.
      * @return whether an overlay was used; otherwise nothing has changed.
      */
-    bool addPolicyOverlay(const CTxMemPool &mempool, const BlockHash &tip)
+    bool addPolicyOverlay(const CTxMemPool &mempool,
+                          const CBlockIndex *pindexPrev)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main, mempool.cs);
     //! This template holds the policy's overlay.
     bool m_used_policy_overlay{false};

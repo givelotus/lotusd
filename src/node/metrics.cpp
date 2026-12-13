@@ -125,7 +125,8 @@ namespace metric_labels {
     const std::vector<std::string> &SealedHeaderOutcomes() {
         static const std::vector<std::string> labels{
             "rebuilt", "already_have",  "fallback",
-            "invalid", "rejected",      "not_requested"};
+            "invalid", "rejected",      "not_requested",
+            "rebuilt_frozen"};
         return labels;
     }
     const std::vector<std::string> &SnapshotKinds() {
@@ -870,7 +871,8 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
       sealed_headers{Add<Counter>(
           registry, MetricName("sealed_headers_total"),
           "Sealed headers received, by outcome: rebuilt (the block was "
-          "rebuilt from the mempool overlay), already_have (its data was "
+          "rebuilt from the mempool or a candidate), rebuilt_frozen (from "
+          "an overlay Snowstorm froze here), already_have (its data was "
           "here), fallback (the compact block was requested instead), "
           "invalid (malformed), rejected (header or coinbase refused), "
           "not_requested (a valid header whose block was not asked of this "

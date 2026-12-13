@@ -47,6 +47,7 @@ class MiningPoolManager;
 namespace node {
 class SnowstormInterface;
 class SnapshotPublisher;
+class TemplateBuilder;
 class RpcAdmissionDispatcher;
 class KernelNotifications;
 using lotus::v2::node::MiningPoolManager;
@@ -96,6 +97,8 @@ struct NodeContext {
 
     std::unique_ptr<avalanche::Processor> avalanche;
     std::unique_ptr<SnowstormInterface> snowstorm;
+    //! The block templates every miner of this node reads (node/miner.h)
+    std::unique_ptr<TemplateBuilder> template_builder;
     //! The estimated network size (net/netsize_gossip.h)
     std::unique_ptr<netsize::Gossip> netsize;
     // Atomic publication; each handler retains a strong reference until return.

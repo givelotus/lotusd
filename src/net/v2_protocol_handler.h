@@ -444,11 +444,14 @@ public:
      * Attempt O(1) reconstruction of a full CBlock from a SealedHeader
      * against registered candidate overlays or the local CTOR mempool.
      * Verifies both header.hashMerkleRoot and header.hashStateRoot.
+     * `from_frozen`, if given, says whether the block was one of the
+     * overlays Snowstorm froze here.
      */
     std::shared_ptr<const CBlock>
     MatchCandidateOverlay(const CBlockHeader &header,
                           const CTransactionRef &coinbase_tx,
-                          bool include_mempool = true) const
+                          bool include_mempool = true,
+                          bool *from_frozen = nullptr) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**

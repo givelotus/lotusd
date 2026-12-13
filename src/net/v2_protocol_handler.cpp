@@ -363,7 +363,8 @@ void V2PeerProtocolHandler::ClearCandidateOverlays() {
 
 std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     const CBlockHeader &header, const CTransactionRef &coinbase_tx,
-    bool include_mempool) const {
+    bool include_mempool, bool *from_frozen) const {
+    if (from_frozen) *from_frozen = false;
     if (header.IsNull() || !coinbase_tx || coinbase_tx->IsNull() ||
         !coinbase_tx->IsCoinBase()) {
         return nullptr;
@@ -489,6 +490,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 LOCK(m_mutex);
                 ++m_stats.sealedheader_overlay_fastpath;
             }
+            if (from_frozen) *from_frozen = true;
             return block;
         }
     }
@@ -821,10 +823,13 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         }
     }
 
-    std::shared_ptr<const CBlock> reconstructed =
-        MatchCandidateOverlay(sealed.header, sealed.coinbase_tx, scan_mempool);
+    bool from_frozen{false};
+    std::shared_ptr<const CBlock> reconstructed = MatchCandidateOverlay(
+        sealed.header, sealed.coinbase_tx, scan_mempool, &from_frozen);
     if (reconstructed) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
+        node::CountSealedHeader(from_frozen
+                                    ? node::SealedHeaderOutcome::REBUILT_FROZEN
+                                    : node::SealedHeaderOutcome::REBUILT);
         {
             LOCK(m_mutex);
             ++m_stats.sealedheader_reconstructed;

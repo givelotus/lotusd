@@ -6,6 +6,7 @@
 
 #include <node/miner.h>
 
+#include <node/context.h>
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <node/snowstorm.h>
@@ -37,6 +38,7 @@
 #include <primitives/transaction.h>
 #include <timedata.h>
 #include <util/moneystr.h>
+#include <util/thread.h>
 #include <validation.h>
 #include <versionbits.h>
 
@@ -253,15 +255,12 @@ BlockAssembler::BlockAssembler(const Config &config, Chainstate &chainstate,
     }
 }
 
-bool AssemblerBuildsTemplates() {
-    return GetSnowstorm() != nullptr;
-}
-
 TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
                                           const BlockHash &tip) {
     const MempoolPolicy &policy{mempool.Policy()};
     return {policy.TemplateOverlay(tip), policy.LatestFrozenOverlay(tip),
-            policy.RestrictsOrdinarySelection(tip)};
+            policy.RestrictsOrdinarySelection(tip),
+            policy.TemplateHoldsOverlayOnly(tip)};
 }
 
 MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
@@ -300,16 +299,296 @@ MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
         id_pairs.push_back(pair);
     }
     tmpl.subtree_a_root = lotus::v2::TransactionSubtreeARoot(id_pairs);
+    tmpl.block_size_limit = built.block_size_limit;
     tmpl.template_valid = true;
     return tmpl;
+}
+
+TemplateBuilder::TemplateBuilder(ChainstateManager &chainman,
+                                 const CTxMemPool &mempool,
+                                 const avalanche::Processor *avalanche,
+                                 SnapshotPublisher &publisher)
+    : m_chainman(chainman), m_mempool(mempool), m_avalanche(avalanche),
+      m_publisher(publisher) {}
+
+TemplateBuilder::~TemplateBuilder() { Stop(); }
+
+void TemplateBuilder::Start() {
+    if (m_thread.joinable()) return;
+    m_thread = std::thread(&util::TraceThread, "tmplbuild", [this] { Run(); });
+}
+
+void TemplateBuilder::Stop() {
+    {
+        std::lock_guard lock(m_mutex);
+        m_stop = true;
+    }
+    m_cv.notify_all();
+    if (m_thread.joinable()) m_thread.join();
+}
+
+bool TemplateBuilder::BuildAgain(std::chrono::microseconds since_built,
+                                 std::chrono::microseconds build_took) {
+    // Building holds the chain lock: for a change of the mempool alone, at
+    // most a twentieth of the time goes to it.
+    static constexpr int BUILD_SHARE{20};
+    return since_built >= BUILD_SHARE * build_took;
+}
+
+TemplateBuilder::Key TemplateBuilder::CurrentKey() const {
+    const CBlockIndex *tip{
+        WITH_LOCK(g_best_block_mutex, return g_best_block)};
+    if (!tip) tip = WITH_LOCK(::cs_main, return m_chainman.ActiveTip());
+    Key key;
+    if (!tip) return key;
+    key.tip = tip->GetBlockHash();
+    // Before the policy: a transaction counted here is one the build sees.
+    key.transactions_updated = m_mempool.GetTransactionsUpdated();
+    key.policy = TemplatePolicyStateOn(m_mempool, key.tip);
+    return key;
+}
+
+bool TemplateBuilder::Serves(const PreparedTemplate *prepared, const Key &key,
+                             Want want) {
+    if (!prepared || key.tip.IsNull() ||
+        prepared->tmpl->prev_block_hash != key.tip ||
+        !(prepared->policy == key.policy)) {
+        return false;
+    }
+    if (key.policy.overlay_only ||
+        prepared->transactions_updated == key.transactions_updated) {
+        return true;
+    }
+    // The mempool changed and the template holds it.
+    if (want == Want::CURRENT) return false;
+    // A request waits for a build this cheap rather than take an older
+    // template; the thread alone waits its share of the time.
+    static constexpr std::chrono::milliseconds CHEAP_BUILD{50};
+    if (want == Want::REQUEST && prepared->build_took < CHEAP_BUILD) {
+        return false;
+    }
+    return !BuildAgain(std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() -
+                           prepared->built_at),
+                       prepared->build_took);
+}
+
+bool TemplateBuilder::Build(const Key &key) {
+    BlockAssembler::Options options;
+    ApplyArgsManOptions(gArgs, options);
+    // A request pays its own payee: this coinbase is only the one the
+    // template is checked with.
+    const CTxOut payout{options.coinbase_version == 7
+                            ? OpTrueOutput(Amount::zero())
+                            : CTxOut(Amount::zero(), CScript() << OP_TRUE)};
+    const auto started{std::chrono::steady_clock::now()};
+    auto next{std::make_shared<PreparedTemplate>()};
+    try {
+        const std::unique_ptr<CBlockTemplate> built{
+            BlockAssembler{BlockFitter(m_chainman.GetConfig()),
+                           m_chainman.ActiveChainstate(), &m_mempool, options,
+                           m_avalanche}
+                .CreateNewBlock(payout)};
+        const CBlockIndex *prev{WITH_LOCK(
+            ::cs_main, return m_chainman.m_blockman.LookupBlockIndex(
+                           built->block.hashPrevBlock))};
+        if (!prev) throw std::runtime_error("template parent is unknown");
+        auto tmpl{std::make_shared<MiningTemplateSnapshot>(
+            MiningTemplateOf(*built, *prev, m_publisher.AllocateTemplateId()))};
+        tmpl->transactions_updated = key.transactions_updated;
+        tmpl->EnsureRoots();
+        // CreateNewBlock checked it as a block.
+        tmpl->validated = true;
+        m_publisher.RecordMiningTemplate(*tmpl);
+        next->tmpl = std::move(tmpl);
+        next->prev = prev;
+    } catch (const std::exception &e) {
+        std::lock_guard lock(m_mutex);
+        m_last_error = e.what();
+        ++m_builds;
+        m_cv.notify_all();
+        return false;
+    }
+    next->policy = key.policy;
+    next->transactions_updated = key.transactions_updated;
+    next->built_at = std::chrono::steady_clock::now();
+    next->build_took = std::chrono::duration_cast<std::chrono::microseconds>(
+        next->built_at - started);
+    {
+        std::lock_guard lock(m_mutex);
+        m_prepared = std::move(next);
+        m_last_error.clear();
+        ++m_builds;
+    }
+    m_cv.notify_all();
+    return true;
+}
+
+void TemplateBuilder::Run() {
+    // How often the tip, the policy and the mempool are looked at when
+    // nobody asks.
+    static constexpr std::chrono::milliseconds POLL{5};
+    // After a failed build, the next is tried this much later unless asked.
+    static constexpr std::chrono::milliseconds RETRY{250};
+    bool failed{false};
+    while (true) {
+        bool asked;
+        bool current;
+        {
+            std::unique_lock lock(m_mutex);
+            m_cv.wait_for(lock, failed ? RETRY : POLL,
+                          [&] { return m_stop || m_wanted; });
+            if (m_stop) return;
+            asked = m_wanted;
+            current = m_current_wanted;
+            m_wanted = false;
+            m_current_wanted = false;
+        }
+        // Nobody mines during initial sync: no template is built for every
+        // block it connects, unless asked for.
+        if (!asked && !MayHandOutBlockTemplate(
+                          m_chainman.GetParams(),
+                          m_chainman.IsInitialBlockDownload())) {
+            continue;
+        }
+        const Key key{CurrentKey()};
+        if (key.tip.IsNull()) continue;
+        std::shared_ptr<const PreparedTemplate> prepared;
+        {
+            std::lock_guard lock(m_mutex);
+            prepared = m_prepared;
+        }
+        if (Serves(prepared.get(), key,
+                   current ? Want::CURRENT
+                           : asked ? Want::REQUEST : Want::THREAD)) {
+            failed = false;
+            continue;
+        }
+        std::lock_guard build_lock(m_build_mutex);
+        failed = !Build(key);
+    }
+}
+
+std::shared_ptr<const PreparedTemplate> TemplateBuilder::Get(bool current) {
+    const auto deadline{std::chrono::steady_clock::now() +
+                        std::chrono::seconds(60)};
+    while (true) {
+        const Key key{CurrentKey()};
+        std::shared_ptr<const PreparedTemplate> prepared;
+        uint64_t builds;
+        {
+            std::lock_guard lock(m_mutex);
+            prepared = m_prepared;
+            builds = m_builds;
+        }
+        if (Serves(prepared.get(), key,
+                   current ? Want::CURRENT : Want::REQUEST)) {
+            return prepared;
+        }
+        if (!m_thread.joinable()) {
+            std::lock_guard build_lock(m_build_mutex);
+            if (!Build(key)) {
+                std::lock_guard lock(m_mutex);
+                throw std::runtime_error(m_last_error);
+            }
+            continue;
+        }
+        std::unique_lock lock(m_mutex);
+        m_wanted = true;
+        m_current_wanted = m_current_wanted || current;
+        m_cv.notify_all();
+        m_cv.wait_until(lock,
+                        std::min(deadline, std::chrono::steady_clock::now() +
+                                               std::chrono::milliseconds(250)),
+                        [&] { return m_stop || m_builds != builds; });
+        if (m_stop) throw std::runtime_error("shutting down");
+        if (m_builds != builds && !m_last_error.empty()) {
+            throw std::runtime_error(m_last_error);
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            throw std::runtime_error("no block template was built in time");
+        }
+    }
+}
+
+TemplateBuilder &TemplateBuilderOf(NodeContext &node) {
+    static GlobalMutex g_lazy_builder_mutex;
+    LOCK(g_lazy_builder_mutex);
+    if (!node.template_builder) {
+        node.template_builder = std::make_unique<TemplateBuilder>(
+            *Assert(node.chainman), *Assert(node.mempool), node.avalanche.get(),
+            node.snapshot_publisher ? *node.snapshot_publisher
+                                    : GetGlobalSnapshotPublisher());
+    }
+    return *node.template_builder;
+}
+
+TemplateBlock BlockFromTemplate(const PreparedTemplate &prepared,
+                                const CTxOut &payout,
+                                uint32_t coinbase_version,
+                                const avalanche::Processor *avalanche,
+                                const CChainParams &chainparams,
+                                int64_t adjusted_time) {
+    const MiningTemplateSnapshot &tmpl{*prepared.tmpl};
+    const Consensus::Params &params{chainparams.GetConsensus()};
+    // INHERITED-FORMAT-ONLY: versions 1 and 2 where allowLegacyTransactions
+    // is set.
+    if (!IsCoinbaseVersion(coinbase_version) ||
+        (coinbase_version != 7 && !params.allowLegacyTransactions)) {
+        throw std::runtime_error(
+            strprintf("coinbase version %u is not allowed on this network",
+                      coinbase_version));
+    }
+    if ((coinbase_version == 7) == payout.IsLegacy()) {
+        throw std::invalid_argument(
+            "Coinbase payout kind does not match its transaction version");
+    }
+    TemplateBlock out;
+    CMutableTransaction coinbase{CreateCoinbaseShell(
+        coinbase_version, tmpl.prev_block_hash, tmpl.next_height)};
+    // The claim does not depend on the coinbase: its size is only bounded.
+    out.payees = GetCoinbasePayees(avalanche, params, tmpl.prev_block_hash,
+                                   tmpl.next_height - 1);
+    out.shares = SplitCoinbaseClaim(out.payees, tmpl.block_reward);
+    PayCoinbaseShares(coinbase, payout, out.payees, out.shares);
+    if (GetSerializeSize(coinbase) > lotus::v2::MAX_COINBASE_BYTES) {
+        throw std::runtime_error(strprintf(
+            "coinbase of %d bytes with %d outputs is over the maximum "
+            "coinbase size of %d bytes",
+            GetSerializeSize(coinbase), coinbase.vout.size(),
+            lotus::v2::MAX_COINBASE_BYTES));
+    }
+    CBlock &block{out.block};
+    block.nHeaderVersion = tmpl.nHeaderVersion;
+    block.hashPrevBlock = tmpl.prev_block_hash;
+    block.nHeight = uint64_t(tmpl.next_height);
+    block.nBits = tmpl.nBits;
+    block.nNonce = 0;
+    block.SetBlockTime(std::max<int64_t>(tmpl.min_time, adjusted_time));
+    // Regtest lets a late block use the minimum difficulty.
+    if (params.fPowAllowMinDifficultyBlocks) {
+        block.nBits = GetNextWorkRequired(prepared.prev, &block, chainparams);
+    }
+    block.vtx.reserve(1 + tmpl.non_coinbase_txs.size());
+    block.vtx.push_back(MakeTransactionRef(std::move(coinbase)));
+    block.vtx.insert(block.vtx.end(), tmpl.non_coinbase_txs.begin(),
+                     tmpl.non_coinbase_txs.end());
+    tmpl.EnsureRoots();
+    block.hashMerkleRoot =
+        ComputeV2TxRootFromSubtreeA(*block.vtx[0], tmpl.subtree_a_root);
+    block.hashStateRoot =
+        ComputeV2StateRootFromTemplate(tmpl.v2_base_state, block.nBits);
+    block.SetSize(GetSerializeSize(block));
+    return out;
 }
 
 std::optional<int64_t> BlockAssembler::m_last_block_num_txs{std::nullopt};
 std::optional<int64_t> BlockAssembler::m_last_block_size{std::nullopt};
 
 bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
-                                      const BlockHash &tip) {
+                                      const CBlockIndex *pindexPrev) {
     AssertLockHeld(mempool.cs);
+    const BlockHash tip{pindexPrev->GetBlockHash()};
     MempoolPolicy &policy{mempool.Policy()};
     auto overlay{policy.TemplateOverlay(tip)};
     if (!overlay) {
@@ -380,6 +659,18 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
             }
         }
         if (usable) {
+            // The block holds the layer whole or not at all: one the fee
+            // floor would cut matches no peer's frozen set. An older layer
+            // is a subset, which only lowers the floor.
+            std::vector<std::pair<const CTransaction *, Amount>> offered;
+            offered.reserve(selected.size());
+            for (const auto &entry : selected) {
+                offered.emplace_back(entry.tx.get(), entry.fees);
+            }
+            const std::vector<bool> kept{SelectAtFeeFloor(pindexPrev, offered)};
+            usable = std::find(kept.begin(), kept.end(), false) == kept.end();
+        }
+        if (usable) {
             blockFitter = fitter;
             pblocktemplate->entries.insert(pblocktemplate->entries.end(),
                                            selected.begin(), selected.end());
@@ -424,8 +715,9 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     LOCK(::cs_main);
     CBlockIndex *pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
-    blockFitter.setBlockSizeLimit(
-        m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit);
+    pblocktemplate->block_size_limit =
+        m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit;
+    blockFitter.setBlockSizeLimit(pblocktemplate->block_size_limit);
     nHeight = pindexPrev->nHeight + 1;
 
     const Consensus::Params &consensusParams = chainParams.GetConsensus();
@@ -473,14 +765,18 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         const auto &frozen_epochs = overlay_mgr.GetFrozenEpochs();
         const bool avoid_policy_inputs{
             m_mempool->Policy().RestrictsOrdinarySelection(pindexPrev->GetBlockHash())};
+        // With Snowstorm on for the tip a block holds what the nodes froze,
+        // or, without a usable overlay, nothing but its coinbase.
+        const bool overlay_only{
+            m_mempool->Policy().TemplateHoldsOverlayOnly(pindexPrev->GetBlockHash())};
         m_used_policy_overlay =
             !shouldAddFinalizedTxs && !m_skip_policy_overlay &&
-            addPolicyOverlay(*m_mempool, pindexPrev->GetBlockHash());
+            addPolicyOverlay(*m_mempool, pindexPrev);
 
         auto try_use_overlay_layer =
             [&](const lotus::v2::MempoolOverlayLayer &layer)
                 EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs) -> bool {
-            if (m_used_policy_overlay || avoid_policy_inputs ||
+            if (m_used_policy_overlay || overlay_only || avoid_policy_inputs ||
                 layer.GetTxCount() == 0) {
                 return false;
             }
@@ -572,7 +868,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             try_use_overlay_layer(spec_overlay);
         }
 
-        if (!use_speculative_overlay && !m_used_policy_overlay) {
+        if (!use_speculative_overlay && !m_used_policy_overlay &&
+            !overlay_only) {
             if (shouldAddFinalizedTxs) {
                 addFinalizedTxs(*m_mempool);
             } else {
@@ -728,7 +1025,9 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                 .withCheckPoW(false)
                 .withCheckMerkleRoot(false))) {
         if (m_used_policy_overlay) {
-            // The overlay never decides validity. Mine without it.
+            // The overlay never decides validity. Mine without it: an
+            // ordinary selection, or the coinbase alone where only an overlay
+            // may fill the block.
             m_mempool->Policy().CountTemplate(TemplateOutcome::INVALID);
             m_used_policy_overlay = false;
             // For this template only: the next may use an overlay again.

@@ -147,6 +147,14 @@ public:
     LatestFrozenOverlay(const BlockHash &tip) const {
         return TemplateOverlay(tip);
     }
+    /**
+     * Whether a template on `tip` holds TemplateOverlay's layer or, without a
+     * usable one, nothing at all: never an ordinary selection, which could
+     * hold what the policy's peers did not decide.
+     */
+    virtual bool TemplateHoldsOverlayOnly(const BlockHash &tip) const {
+        return false;
+    }
     //! Told what became of each template it could have filled. May be called
     //! without the mempool lock.
     virtual void CountTemplate(TemplateOutcome outcome) {}
