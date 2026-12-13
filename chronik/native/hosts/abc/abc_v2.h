@@ -10,9 +10,11 @@
 
 #include <ext/lotus_v2/service/ffi.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <span>
 
 class CBlock;
 class CBlockIndex;
@@ -34,13 +36,15 @@ namespace chronik::native::abc {
 lotus_v2::ffi::Binding GetV2Binding();
 
 /**
- * The native block of a connected node block: 134-byte header (parent ID
- * and height patched in), V2 transactions re-encoded with the default
- * profile (coinbase normalized), their explorer facts and native outputs.
- * Throws std::runtime_error like the Rust bridge.
+ * The native block of a connected node block, from the block's own bytes
+ * (`raw_block`, as in the block file): its 134-byte header and each
+ * transaction's bytes as they are, their explorer facts and outputs read
+ * from those bytes. Throws std::runtime_error, naming the transaction, if a
+ * transaction's bytes do not parse or do not have its identity.
  */
 lotus_v2::ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
-                                                const CBlockIndex &bindex);
+                                                const CBlockIndex &bindex,
+                                                std::span<const uint8_t> raw_block);
 /**
  * The native form of one transaction (`coinbase` for a block's first) at
  * block-file position (file_num, data_pos); used at connect and to read an
@@ -49,7 +53,8 @@ lotus_v2::ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
 lotus_v2::ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx,
                                           bool coinbase, uint32_t n,
                                           uint32_t file_num,
-                                          uint64_t data_pos);
+                                          uint64_t data_pos,
+                                          std::span<const uint8_t> wire);
 
 /**
  * The native V2 service of a Lotus V2 node (port of the V2 parts of
