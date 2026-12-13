@@ -45,6 +45,8 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
             "-avaminquorumconnectedstakeratio=0.49",
             # Off by default
             "-avalanchepreconsensus=1",
+            # Pre-consensus and Snowstorm are competing protocols.
+            "-snowstorm=0",
             # This is disabled by default on the test framework
             "-avalanchepreconsensusmining=1",
             # Disable staking reward preconsensus to speedup the test and
