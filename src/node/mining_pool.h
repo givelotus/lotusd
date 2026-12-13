@@ -38,6 +38,7 @@ struct Params;
 } // namespace Consensus
 
 namespace node {
+struct MiningTemplateSnapshot;
 struct NodeContext;
 } // namespace node
 
@@ -229,6 +230,20 @@ private:
     private:
         MiningPoolManager &m_pool;
     };
+    /**
+     * The template jobs are built from while the block assembler builds this
+     * node's templates (::node::AssemblerBuildsTemplates): what
+     * CreateNewBlock builds on the tip, from the overlay a Snowstorm host
+     * froze. It is built again when the tip, what the host froze, or the
+     * mempool changes.
+     */
+    std::shared_ptr<const ::node::MiningTemplateSnapshot>
+    AssembledTemplate(const Config &config, ::node::NodeContext &node,
+                      ChainstateManager &chainman);
+    struct AssembledTemplateCache;
+    //! Guards m_assembled; taken with cs_main held, never the other way.
+    std::mutex m_assembled_mutex;
+    std::shared_ptr<AssembledTemplateCache> m_assembled;
     //! Held for the whole of SyncUnpaid, before cs_main and m_mutex.
     std::mutex m_unpaid_sync_mutex;
     mutable std::mutex m_mutex;
