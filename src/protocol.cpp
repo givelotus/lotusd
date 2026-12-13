@@ -68,6 +68,7 @@ const char *GETSHORTTX = "getshorttx";
 const char *SHORTTX = "shorttx";
 const char *SENDINVSHORT = "sendinvshort";
 const char *INVSHORT = "invshort";
+const char *NETSIZE = "netsize";
 const char *GETUTXOROOTS = "getutxoroots";
 const char *UTXOROOTS = "utxoroots";
 const char *GETUTXOSHARD = "getutxoshard";
@@ -111,6 +112,7 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::GETBLOCKUNDO,
     NetMsgType::BLOCKUNDO,
     NetMsgType::SENDINVSHORT, NetMsgType::INVSHORT,
+    NetMsgType::NETSIZE,
 };
 static const std::vector<std::string>
     allNetMessageTypesVec(std::begin(allNetMessageTypes),
@@ -259,6 +261,7 @@ static const std::vector<std::string> g_p2p_v2_message_types{
 
     NetMsgType::SENDINVSHORT,
     NetMsgType::INVSHORT,
+    NetMsgType::NETSIZE,
 };
 static_assert(sizeof(uint8_t) == 1);
 
@@ -317,6 +320,8 @@ static std::string serviceFlagToStr(const size_t bit) {
             return "WEBTRANSPORT";
         case NODE_TXRELAY_SHORTIDS:
             return "TXRELAY_SHORTIDS";
+        case NODE_NETWORK_SIZE:
+            return "NETWORK_SIZE";
         default:
             std::ostringstream stream;
             stream.imbue(std::locale::classic());
