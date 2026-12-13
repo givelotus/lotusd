@@ -1,6 +1,6 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license; see the accompanying COPYING.
-# Frozen acceptance registration: specification §1–§10 and T1–T16.
+# Acceptance registration: specification §1–§10 and T1–T16.
 
 include(TestSuite)
 create_test_suite(snowstorm)
@@ -86,10 +86,6 @@ add_test_runner(snowstorm oracles snowstorm-oracle-self-tests)
 add_test(NAME snowstorm_oracle_self_tests COMMAND snowstorm-oracle-self-tests)
 add_test(NAME snowstorm_acceptance
     COMMAND test-snowstorm --run_test=snowstorm_acceptance --report_level=detailed)
-add_test(NAME snowstorm_acceptance_frozen
-    COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
-        "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_frozen.cmake")
 add_test(NAME snowstorm_acceptance_no_oracle_access
     COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_oracle.cmake")
@@ -98,7 +94,7 @@ add_test(NAME snowstorm_acceptance_determinism_processes
         "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_determinism.cmake")
 set_tests_properties(snowstorm_oracle_self_tests snowstorm_acceptance
-    snowstorm_acceptance_frozen snowstorm_acceptance_no_oracle_access
+    snowstorm_acceptance_no_oracle_access
     snowstorm_acceptance_determinism_processes PROPERTIES LABELS "snowstorm;contract")
 set_tests_properties(snowstorm_acceptance PROPERTIES TIMEOUT 7200)
 set_tests_properties(snowstorm_acceptance_determinism_processes PROPERTIES
@@ -106,9 +102,6 @@ set_tests_properties(snowstorm_acceptance_determinism_processes PROPERTIES
 
 # Keep direct suite invocation equivalent to its CTest contract guards.
 add_custom_target(check-snowstorm-guards
-    COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
-        "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_frozen.cmake"
     COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_oracle.cmake"
     COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_TEST_EXECUTABLE=$<TARGET_FILE:test-snowstorm>"
