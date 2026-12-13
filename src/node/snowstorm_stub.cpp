@@ -12,6 +12,10 @@ bool SnowstormCompiled() {
     return false;
 }
 
+bool SnowstormDecidesTransactions(const ArgsManager &) {
+    return false;
+}
+
 std::unique_ptr<SnowstormInterface> MakeSnowstormHost(const ArgsManager &,
                                                       SnowstormDependencies) {
     return nullptr;
