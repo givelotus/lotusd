@@ -16,6 +16,9 @@ std::string DebugSpentBy(const SpentBy &spent_by) {
 void MempoolSpentBy::Insert(const MempoolTx &tx) {
     const std::vector<TxInput> &inputs = tx.tx->inputs;
     for (size_t input_idx = 0; input_idx < inputs.size(); ++input_idx) {
+        if (inputs[input_idx].is_mint) {
+            continue;
+        }
         const OutPoint &prev_out = inputs[input_idx].prev_out;
         Entries &entries = m_spent_by[prev_out.txid];
         const SpentBy new_entry{tx.tx->txid, uint32_t(input_idx)};
@@ -35,6 +38,9 @@ void MempoolSpentBy::Insert(const MempoolTx &tx) {
 void MempoolSpentBy::Remove(const MempoolTx &tx) {
     const std::vector<TxInput> &inputs = tx.tx->inputs;
     for (size_t input_idx = 0; input_idx < inputs.size(); ++input_idx) {
+        if (inputs[input_idx].is_mint) {
+            continue;
+        }
         const OutPoint spent_outpoint = inputs[input_idx].prev_out;
         // Like Rust's entry().or_default(), this creates an (empty) entry
         // even if the removal fails.
