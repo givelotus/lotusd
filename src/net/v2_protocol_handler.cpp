@@ -363,7 +363,17 @@ void V2PeerProtocolHandler::ClearCandidateOverlays() {
 
 std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     const CBlockHeader &header, const CTransactionRef &coinbase_tx,
-    bool include_mempool) const {
+    bool include_mempool, RebuildMatch *match) const {
+    RebuildMatch found;
+    const auto matched{[&](RebuildMatch::Source source,
+                           std::shared_ptr<const CBlock> block) {
+        if (match) {
+            found.source = source;
+            found.empty = block->vtx.size() <= 1;
+            *match = found;
+        }
+        return block;
+    }};
     if (header.IsNull() || !coinbase_tx || coinbase_tx->IsNull() ||
         !coinbase_tx->IsCoinBase()) {
         return nullptr;
@@ -418,6 +428,10 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
 
         auto snowstorm_head =
             m_mempool.Policy().LatestFrozenOverlay(header.hashPrevBlock);
+        found.parent_frozen = snowstorm_head != nullptr;
+        if (match) {
+            match->parent_frozen = found.parent_frozen;
+        }
         size_t layers_checked = 0;
         for (auto layer = snowstorm_head;
              layer && layers_checked < MAX_SNOWSTORM_SEALED_LAYERS;
@@ -489,7 +503,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 LOCK(m_mutex);
                 ++m_stats.sealedheader_overlay_fastpath;
             }
-            return block;
+            found.layers_back = layers_checked;
+            return matched(RebuildMatch::Source::FROZEN, std::move(block));
         }
     }
 
@@ -498,6 +513,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     // UTXO overlay roots before falling back to explicit candidates.
     std::shared_ptr<const CBlock> overlay_matched;
     bool used_overlay_fastpath = false;
+    // An Avalanche epoch layer, else the speculative overlay of the mempool
+    bool epoch_matched = false;
     {
         LOCK(m_mempool.cs);
         if (header.nHeight > 0 && !header.hashPrevBlock.IsNull() &&
@@ -558,6 +575,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
              ++it) {
             if (auto matched = try_match_layer(*it)) {
                 overlay_matched = std::move(matched);
+                epoch_matched = true;
                 break;
             }
         }
@@ -571,7 +589,9 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
             LOCK(m_mutex);
             ++m_stats.sealedheader_overlay_fastpath;
         }
-        return overlay_matched;
+        return matched(epoch_matched ? RebuildMatch::Source::AVALANCHE_EPOCH
+                                     : RebuildMatch::Source::MEMPOOL,
+                       std::move(overlay_matched));
     }
 
     std::vector<CandidateOverlayEntry> candidates;
@@ -610,6 +630,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
         }
     }
 
+    // Candidates before this index are announced sets; the mempool's follows.
+    const size_t announced_candidates{candidates.size()};
     // Include the live CTOR-ordered mempool transaction set as a candidate.
     if (include_mempool) {
         std::vector<CTransactionRef> mempool_txs;
@@ -634,7 +656,9 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
         candidates.push_back(std::move(empty_entry));
     }
 
-    for (const auto &candidate : candidates) {
+    for (size_t candidate_index = 0; candidate_index < candidates.size();
+         ++candidate_index) {
+        const auto &candidate{candidates[candidate_index]};
         // O(1) Merklix root pre-filter (single BLAKE3 hash over coinbase_leaf
         // and pre-computed candidate.subtree_a_root) BEFORE allocating
         // block->vtx or computing ComputeV2BlockStateRoot!
@@ -673,7 +697,12 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
             }
         }
 
-        return block;
+        // The empty set is the last candidate; matched() reports any set
+        // with no transaction as empty.
+        return matched(candidate_index < announced_candidates
+                           ? RebuildMatch::Source::ANNOUNCED
+                           : RebuildMatch::Source::MEMPOOL,
+                       std::move(block));
     }
 
     return nullptr;
@@ -681,6 +710,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
 
 void V2PeerProtocolHandler::HandleSealedHeader(
     CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
+    const auto arrived{std::chrono::steady_clock::now()};
+    const uint64_t message_bytes{vRecv.size()};
     if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
         LOCK(m_mutex);
         m_sealed_header_gaps.insert(pfrom.GetId());
@@ -821,9 +852,48 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         }
     }
 
-    std::shared_ptr<const CBlock> reconstructed =
-        MatchCandidateOverlay(sealed.header, sealed.coinbase_tx, scan_mempool);
+    RebuildMatch match;
+    std::shared_ptr<const CBlock> reconstructed = MatchCandidateOverlay(
+        sealed.header, sealed.coinbase_tx, scan_mempool, &match);
+    // For metrics: how it was rebuilt, or not, from here to its connection
+    const auto count_rebuild{[&](node::BlockRebuildSource source) {
+        auto *metrics{node::GetNodeMetrics()};
+        if (!metrics) {
+            return;
+        }
+        const std::array<size_t, 2> idx{size_t(source),
+                                        match.parent_frozen ? 1U : 0U};
+        metrics->block_rebuilds.Add(metrics->block_rebuilds.SeriesIndex(idx));
+        if (source == node::BlockRebuildSource::FROZEN_NEWEST ||
+            source == node::BlockRebuildSource::FROZEN_OLDER) {
+            metrics->block_rebuild_layers_back.Record(match.layers_back);
+        }
+        m_relay_tracker.Start(block_hash, size_t(source), arrived,
+                              message_bytes, sealed.header.GetSize());
+    }};
     if (reconstructed) {
+        using S = node::BlockRebuildSource;
+        S source{S::MEMPOOL};
+        if (match.empty) {
+            source = S::EMPTY;
+        } else {
+            switch (match.source) {
+                case RebuildMatch::Source::FROZEN:
+                    source = match.layers_back == 0 ? S::FROZEN_NEWEST
+                                                    : S::FROZEN_OLDER;
+                    break;
+                case RebuildMatch::Source::AVALANCHE_EPOCH:
+                    source = S::AVALANCHE_EPOCH;
+                    break;
+                case RebuildMatch::Source::ANNOUNCED:
+                    source = S::ANNOUNCED;
+                    break;
+                case RebuildMatch::Source::MEMPOOL:
+                    source = S::MEMPOOL;
+                    break;
+            }
+        }
+        count_rebuild(source);
         node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
         {
             LOCK(m_mutex);
@@ -848,12 +918,14 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     if (m_sealed_block_sink &&
         !m_sealed_block_sink->RequestSealedHeaderBlock(pfrom, *pindex)) {
         // Nothing is wrong with the header; the block downloader has it.
+        count_rebuild(node::BlockRebuildSource::NOT_REQUESTED);
         node::CountSealedHeader(node::SealedHeaderOutcome::NOT_REQUESTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_not_requested;
         return;
     }
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
+    count_rebuild(node::BlockRebuildSource::FALLBACK);
     node::CountSealedHeader(node::SealedHeaderOutcome::FALLBACK);
     {
         LOCK(m_mutex);
@@ -866,6 +938,116 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     m_connman.PushMessage(
         &pfrom, NetMsg::Make(NetMsgType::GETDATA,
                              std::vector<CInv>{fallback_inv}));
+}
+
+void BlockRelayTracker::Start(const BlockHash &hash, size_t source,
+                              std::chrono::steady_clock::time_point at,
+                              uint64_t bytes, uint64_t block_size) {
+    LOCK(m_mutex);
+    if (Entry *e{Find(hash)}) {
+        // Another copy of the header: its bytes, the first one's outcome
+        e->done.bytes += bytes;
+        return;
+    }
+    if (m_entries.size() >= MAX_BLOCKS) {
+        m_entries.pop_front();
+    }
+    Entry e{hash, at, {}};
+    e.done.source = source;
+    e.done.bytes = bytes;
+    e.done.block_size = block_size;
+    m_entries.push_back(std::move(e));
+    m_size.store(m_entries.size(), std::memory_order_relaxed);
+}
+
+BlockRelayTracker::Entry *BlockRelayTracker::Find(const BlockHash &hash) {
+    for (Entry &e : m_entries) {
+        if (e.hash == hash) {
+            return &e;
+        }
+    }
+    return nullptr;
+}
+
+void BlockRelayTracker::AddPart(const BlockHash &hash, Part part,
+                                uint64_t bytes) {
+    if (Size() == 0) {
+        return;
+    }
+    LOCK(m_mutex);
+    if (Entry *e{Find(hash)}) {
+        e->done.bytes += bytes;
+        switch (part) {
+            case Part::COMPACT:
+                e->done.compact = true;
+                break;
+            case Part::TXNS:
+                e->done.txns = true;
+                break;
+            case Part::FULL:
+                e->done.full = true;
+                break;
+        }
+    }
+}
+
+void BlockRelayTracker::AddMissing(const BlockHash &hash, uint64_t count) {
+    if (Size() == 0) {
+        return;
+    }
+    LOCK(m_mutex);
+    if (Entry *e{Find(hash)}) {
+        e->done.missing += count;
+    }
+}
+
+std::optional<BlockRelayTracker::Done>
+BlockRelayTracker::Connected(const BlockHash &hash,
+                             std::chrono::steady_clock::time_point at) {
+    if (Size() == 0) {
+        return std::nullopt;
+    }
+    LOCK(m_mutex);
+    for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
+        if (it->hash == hash) {
+            Done done{it->done};
+            done.elapsed = at - it->start;
+            m_entries.erase(it);
+            m_size.store(m_entries.size(), std::memory_order_relaxed);
+            return done;
+        }
+    }
+    return std::nullopt;
+}
+
+void V2PeerProtocolHandler::NoteBlockRelayPart(const BlockHash &hash,
+                                               BlockRelayTracker::Part part,
+                                               uint64_t bytes) {
+    m_relay_tracker.AddPart(hash, part, bytes);
+}
+
+void V2PeerProtocolHandler::NoteBlockRelayMissing(const BlockHash &hash,
+                                                  uint64_t missing) {
+    m_relay_tracker.AddMissing(hash, missing);
+}
+
+void V2PeerProtocolHandler::NoteBlockConnected(const BlockHash &hash) {
+    const auto done{
+        m_relay_tracker.Connected(hash, std::chrono::steady_clock::now())};
+    auto *metrics{node::GetNodeMetrics()};
+    if (!done || !metrics) {
+        return;
+    }
+    metrics->block_relay_seconds.RecordDuration(done->elapsed, done->source);
+    metrics->block_relay_received_bytes.Record(done->bytes, done->source);
+    metrics->block_relay_block_bytes.Add(done->source, done->block_size);
+    if (done->source == size_t(node::BlockRebuildSource::FALLBACK)) {
+        metrics->block_rebuild_fallback_fetches.Add(done->full    ? 2
+                                                    : done->txns  ? 1
+                                                    : done->compact ? 0
+                                                                    : 3);
+        metrics->block_rebuild_missing_transactions.Record(done->missing);
+    }
 }
 
 void V2PeerProtocolHandler::SetScopedTransactions(
