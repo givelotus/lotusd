@@ -4,6 +4,8 @@
 
 #include <chronik/native/token/structs.h>
 
+#include <chronik/native/codec/hex.h>
+
 #include <algorithm>
 
 namespace chronik::native::token {
@@ -22,8 +24,7 @@ std::string U128ToString(uint128 v) {
 }
 
 std::string TokenId::ToString() const {
-    const auto be = txid.Reversed();
-    return script::HexEncode(be);
+    return HashToHex(txid);
 }
 
 uint8_t SlpTokenType::ToU8() const {
