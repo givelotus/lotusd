@@ -111,6 +111,8 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::GETBLOCKUNDO,
     NetMsgType::BLOCKUNDO,
     NetMsgType::SENDINVSHORT, NetMsgType::INVSHORT,
+    NetMsgType::SNOWSTORM,    NetMsgType::SSGETBODY,
+    NetMsgType::SSBODY,       NetMsgType::SSSTATE,
 };
 static const std::vector<std::string>
     allNetMessageTypesVec(std::begin(allNetMessageTypes),
