@@ -27,14 +27,15 @@ using Bytes = std::vector<uint8_t>;
 using ByteView = std::span<const uint8_t>;
 
 /**
- * 32-byte hash in the node's INTERNAL (little-endian) byte order, exactly as
- * the Rust Chronik stores them (TxId::to_bytes / BlockHash::to_bytes).
+ * 32-byte hash in internal digest order: the bytes as hashed, on disk, and in
+ * binary protobuf fields. Text forms (HashToHex, URL paths, JSON) reverse the
+ * bytes before encoding.
  */
 struct Hash32 {
     std::array<uint8_t, 32> b{};
     auto operator<=>(const Hash32 &) const = default;
     bool IsNull() const { return *this == Hash32{}; }
-    /** Bytes in reversed (big-endian, display) order. */
+    /** Bytes in reversed (display / big-endian) order. */
     std::array<uint8_t, 32> Reversed() const {
         std::array<uint8_t, 32> r;
         for (size_t i = 0; i < 32; ++i) {
