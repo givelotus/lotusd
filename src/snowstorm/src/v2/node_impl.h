@@ -206,6 +206,8 @@ struct CaptureRecord {
     std::uint16_t no{};
     bool advertised{};
     bool candidate{};
+    /** §8.4 [v5.44]: for a FINAL-in item only, the slots that voted NO on it this round. */
+    std::vector<std::uint32_t> no_slots;
 };
 struct Slot {
     PeerId peer{};
@@ -373,6 +375,7 @@ private:
     bool valid_conflict_outpoints(const BodyOutcome &event) const;
     static bool valid_body_txid(const BodyOutcome &event);
     void update_bucket_adoption(std::vector<TxKey> &seeds);
+    void yield_final_in(std::vector<TxKey> &seeds);
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
     bool choose_bucket_contributor(const detail::BodyRec &body) const;
@@ -612,6 +615,16 @@ private:
     mutable bool working_dirty_{};
     std::uint32_t root_run_length_{};
     std::uint64_t root_run_score_{};
+    /** §8.4 [v5.44]: the run of rounds in which `a` replies reported one other root, `yield_root_`,
+     * at one tip, epoch and number polled: the evidence a FINAL-in item yields to. */
+    struct YieldRun {
+        Root root{};
+        TipGeneration generation{};
+        EpochNumber epoch{};
+        std::uint32_t k{};
+        std::uint32_t length{};
+        std::uint64_t score{};
+    } yield_run_;
     /** §8.6 [v5.44]: the number polled that the root and item runs were scored at. A round that
      * polls another number clears them: a run's scores and thresholds are one row's. */
     std::uint32_t runs_k_{};

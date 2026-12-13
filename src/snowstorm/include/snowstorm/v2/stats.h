@@ -153,6 +153,8 @@ struct Counters {
     std::uint64_t peel_contradictions{};
     std::uint64_t reconstruction_mismatches{};
     std::uint64_t same_ids_different_root{};
+    /** §8.4 [v5.44]: FINAL-in items released to ordinary voting by a quorum's other root. */
+    std::uint64_t final_in_yields{};
     std::uint64_t responder_budget_abstentions{};
     std::uint64_t recovery_records_refused{};
     std::uint64_t prefix_isolated_rounds{};
