@@ -127,6 +127,29 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert places, "the coin's record is not in the store"
         return places
 
+    def leaf_records(self, coin):
+        """Where the store file holds the leaf record of a coin, excluding
+        interior nodes that also carry its key in a child summary."""
+        txid = bytes.fromhex(coin["txid"])
+        vout = struct.pack("<I", coin["vout"])
+        with open(self.store_file(), "rb") as store:
+            data = store.read()
+        places = []
+        for needle in (txid, txid[::-1]):
+            for m in re.finditer(re.escape(needle), data):
+                pos = m.start()
+                if pos < 41 or data[pos - 1] != 0:
+                    continue
+                if data[pos + 32:pos + 36] != vout:
+                    continue
+                size, flags, key_size = struct.unpack(
+                    "<IHH", data[pos - 41:pos - 33]
+                )
+                if flags == 0 and key_size == 32 and size > 45:
+                    places.append(pos)
+        assert places, "the coin's leaf record is not in the store"
+        return places
+
     def interior_records(self):
         """Every copy of an interior node's record in the file: where its
         value starts, and the value."""
@@ -168,6 +191,12 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             for value, record in self.interior_records()
             if struct.unpack("<H", record[1:3])[0] >= 4
         ]
+        # Startup inserts the tip's pending coinbase into the tip's tree; pick
+        # a coin on the opposite half of the tree (bit 0 of the key) so startup
+        # never loads its parent interior node.
+        tip_cb = bytes.fromhex(
+            self.peer.getblock(self.peer.getbestblockhash(), 1)["tx"][0]
+        )
         for coin in sorted(self.spendable(), key=lambda c: c["txid"]):
             if coin["vout"] != 0:
                 continue
@@ -429,6 +458,31 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             relay_first=lambda: self.relay_one(self.spendable()[0]),
         )
         assert_equal(outcome, STOPPED)
+
+        # The same damage, first met by a call that used to answer it as "the
+        # fee cannot be priced" and run on.
+        self.log.info("A damaged block state first met by getfeerateinfo")
+        height = self.peer.getblockcount() - 3
+        offsets = [place + 4 for place in self.state_of_block(height)]
+        self.met_by_call(
+            f"state of block {height}, getfeerateinfo",
+            lambda: self.flip(offsets),
+            lambda: self.victim.getfeerateinfo(),
+        )
+        if self.is_wallet_compiled():
+            self.log.info("A damaged block state first met by a wallet's fee")
+            self.start_node(0)
+            self.victim.createwallet("fees")
+            address = self.victim.getnewaddress()
+            self.stop_node(0)
+            height = self.peer.getblockcount() - 3
+            offsets = [place + 4 for place in self.state_of_block(height)]
+            self.met_by_call(
+                f"state of block {height}, a wallet's send",
+                lambda: self.flip(offsets),
+                lambda: self.victim.sendtoaddress(address, 1),
+                extra_args=self.extra_args[0] + ["-wallet=fees"],
+            )
 
         self.log.info("A byte flipped somewhere in what the store has written")
         for _ in range(10):
