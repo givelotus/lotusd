@@ -167,6 +167,12 @@ namespace metric_labels {
             "1", "2", "3", "4", "5", "6", "7-14", "15-36", "37+"};
         return labels;
     }
+    const std::vector<std::string> &BlockRebuildSources() {
+        static const std::vector<std::string> labels{
+            "frozen_newest", "frozen_older", "avalanche_epoch", "announced",
+            "mempool",       "empty",        "fallback",        "not_requested"};
+        return labels;
+    }
     const std::vector<std::string> &ChronikEndpoints() {
         // Route families of chronik-http's router (server.rs), by first
         // path segment, then not_found (no route) and other.
@@ -292,6 +298,19 @@ namespace {
         1, 2, 3, 4, 5, 6, 7, 8, 10, 14, 20, 30, 42, 60, 100, 200, 500};
     const std::vector<std::string> SNOWSTORM_WIRE_KINDS{
         "poll", "match", "reply", "diff", "abstain", "other"};
+    //! Frozen layers back (MAX_SNOWSTORM_SEALED_LAYERS is 64)
+    const std::vector<double> LAYERS_BACK_BUCKETS{0, 1, 2,  3,  4,
+                                                  6, 8, 16, 32, 64};
+    //! Bytes per block relay, from a sealed header to a large block
+    const std::vector<double> BYTES_BUCKETS{
+        256,     512,     1024,     2048,     4096,     8192,
+        16384,   32768,   65536,    131072,   262144,   524288,
+        1048576, 4194304, 16777216, 67108864, 268435456};
+    //! Transactions missing from a compact block
+    const std::vector<double> MISSING_TX_BUCKETS{0,   1,   2,    4,    8,
+                                                 16,  32,  64,   128,  256,
+                                                 512, 1024, 4096, 16384, 65536};
+
     std::vector<std::string> SortedWithOther(std::vector<std::string> v) {
         std::sort(v.begin(), v.end());
         v.erase(std::unique(v.begin(), v.end()), v.end());
@@ -1086,6 +1105,51 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           "Payload bytes of those frames, by direction and wire kind.",
           std::vector<LabelDim>{{"direction", {"sent", "received"}},
                                 {"kind", SNOWSTORM_WIRE_KINDS}})},
+      block_rebuilds{Add<Counter>(
+          registry, MetricName("block_rebuilds_total"),
+          "Sealed headers that reached the rebuild, by how the block was "
+          "rebuilt (frozen_newest, frozen_older, avalanche_epoch, announced, "
+          "mempool, empty) or not (fallback: compact block requested; "
+          "not_requested: left to the block downloader), and whether this "
+          "node had a frozen overlay on the block's parent.",
+          std::vector<LabelDim>{{"source", L::BlockRebuildSources()},
+                                {"parent_frozen", {"false", "true"}}})},
+      block_rebuild_layers_back{Add<EventHistogram>(
+          registry, MetricName("block_rebuild_layers_back"),
+          "Per block rebuilt from a frozen overlay: layers below this node's "
+          "newest complete one (0 = the newest).",
+          LAYERS_BACK_BUCKETS, /*divisor=*/1)},
+      block_relay_seconds{Add<EventHistogram>(
+          registry, MetricName("block_relay_seconds"),
+          "Time from a block's first sealed header to its connection (as "
+          "notified to the P2P layer), by rebuild source.",
+          NETWORK_BUCKETS, /*divisor=*/1e9,
+          std::vector<LabelDim>{{"source", L::BlockRebuildSources()}})},
+      block_relay_received_bytes{Add<EventHistogram>(
+          registry, MetricName("block_relay_received_bytes"),
+          "Per connected block: payload bytes received for its relay "
+          "(sealedheader, cmpctblock, blocktxn and block messages for it), "
+          "by rebuild source.",
+          BYTES_BUCKETS, /*divisor=*/1,
+          std::vector<LabelDim>{{"source", L::BlockRebuildSources()}})},
+      block_relay_block_bytes{Add<Counter>(
+          registry, MetricName("block_relay_block_bytes_total"),
+          "Declared sizes of those blocks, by rebuild source: with "
+          "block_relay_received_bytes_sum, the share of a block relay costs.",
+          std::vector<LabelDim>{{"source", L::BlockRebuildSources()}})},
+      block_rebuild_fallback_fetches{Add<Counter>(
+          registry, MetricName("block_rebuild_fallback_fetches_total"),
+          "Fallback blocks at their connection, by the most that was "
+          "received for them: full_block, missing_transactions (blocktxn), "
+          "compact_block, or none.",
+          std::vector<LabelDim>{
+              {"fetched",
+               {"compact_block", "missing_transactions", "full_block",
+                "none"}}})},
+      block_rebuild_missing_transactions{Add<EventHistogram>(
+          registry, MetricName("block_rebuild_missing_transactions"),
+          "Per fallback block: transactions asked for by getblocktxn.",
+          MISSING_TX_BUCKETS, /*divisor=*/1)},
       p2p_discouragements{Add<Counter>(
           registry, MetricName("p2p_discouragements_total"),
           "Peers punished for misbehaving: discouraged (disconnected, and "
