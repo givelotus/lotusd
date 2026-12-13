@@ -20,6 +20,7 @@
 #include <uint256.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -276,6 +277,75 @@ public:
  *   ("getutxoroots", "utxoroots", "getutxoshard", "utxoshard",
  *   "getblockundo", "blockundo").
  */
+/** Where MatchCandidateOverlay found a sealed header's transactions */
+struct RebuildMatch {
+    enum class Source {
+        //! A complete frozen Snowstorm overlay on the parent
+        FROZEN,
+        //! A frozen Avalanche pre-consensus (Merklix) epoch layer
+        AVALANCHE_EPOCH,
+        //! A set a peer announced (candidate overlays, scoped sets)
+        ANNOUNCED,
+        //! The whole mempool: its speculative Merklix overlay, or a scan
+        MEMPOOL,
+    };
+    Source source{Source::FROZEN};
+    //! FROZEN: layers below the newest complete one (0 = the newest)
+    size_t layers_back{0};
+    //! The matched set holds no transaction but the coinbase
+    bool empty{false};
+    //! This node had a complete frozen overlay on the parent (hit or miss)
+    bool parent_frozen{false};
+};
+
+/**
+ * For metrics only: the blocks whose sealed header reached a rebuild, from
+ * then to their connection, with the bytes received for them. At most
+ * MAX_BLOCKS, the oldest dropped first (a header whose block never
+ * connects). Cheap when empty: one relaxed load per block message.
+ */
+class BlockRelayTracker {
+public:
+    static constexpr size_t MAX_BLOCKS{16};
+    enum class Part { COMPACT, TXNS, FULL };
+    struct Done {
+        size_t source{0};
+        std::chrono::steady_clock::duration elapsed{};
+        uint64_t bytes{0};
+        uint64_t block_size{0};
+        bool compact{false};
+        bool txns{false};
+        bool full{false};
+        uint64_t missing{0};
+    };
+    /** A sealed header for `hash`: the first one sets the source and time */
+    void Start(const BlockHash &hash, size_t source,
+               std::chrono::steady_clock::time_point at, uint64_t bytes,
+               uint64_t block_size) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A block-relay message for `hash`, if tracked */
+    void AddPart(const BlockHash &hash, Part part, uint64_t bytes)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Transactions asked for by getblocktxn, if tracked */
+    void AddMissing(const BlockHash &hash, uint64_t count)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** The block connected: what was tracked, which is forgotten */
+    std::optional<Done> Connected(const BlockHash &hash,
+                                  std::chrono::steady_clock::time_point at)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    size_t Size() const { return m_size.load(std::memory_order_relaxed); }
+
+private:
+    struct Entry {
+        BlockHash hash;
+        std::chrono::steady_clock::time_point start;
+        Done done;
+    };
+    Entry *Find(const BlockHash &hash) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    mutable Mutex m_mutex;
+    std::deque<Entry> m_entries GUARDED_BY(m_mutex);
+    std::atomic<size_t> m_size{0};
+};
+
 class V2PeerProtocolHandler {
 public:
     static constexpr size_t MAX_SYNC_MESSAGES_PER_WINDOW = 32;
@@ -448,8 +518,21 @@ public:
     std::shared_ptr<const CBlock>
     MatchCandidateOverlay(const CBlockHeader &header,
                           const CTransactionRef &coinbase_tx,
-                          bool include_mempool = true) const
+                          bool include_mempool = true,
+                          RebuildMatch *match = nullptr) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * For metrics: a block-relay message (cmpctblock, blocktxn, block) for
+     * `hash` with a payload of `bytes`, or a getblocktxn asking for
+     * `missing` transactions of it; and the block's connection. No-ops
+     * without -metrics or when the block's sealed header did not reach a
+     * rebuild.
+     */
+    void NoteBlockRelayPart(const BlockHash &hash, BlockRelayTracker::Part part,
+                            uint64_t bytes);
+    void NoteBlockRelayMissing(const BlockHash &hash, uint64_t missing);
+    void NoteBlockConnected(const BlockHash &hash);
 
     /**
      * Register or update the local transaction set for a specific
@@ -685,6 +768,7 @@ private:
     std::optional<bool> m_snapsync_enabled_override GUARDED_BY(m_mutex);
     std::optional<bool> m_reversesync_enabled_override GUARDED_BY(m_mutex);
     bool PeerSupportsUtxoShardsLocked(NodeId peer_id) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    BlockRelayTracker m_relay_tracker;
     mutable Mutex m_mutex;
     std::unordered_map<NodeId, CNode *> m_peer_nodes GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, ServiceFlags> m_peer_services GUARDED_BY(m_mutex);
