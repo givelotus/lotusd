@@ -747,7 +747,7 @@ private:
     std::atomic<bool> m_snowstorm_on{false};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
-    //! K, the core's Config::sample_size, from -snowstormsamplesize.
+    //! K, the core's Config::sample_size: -snowstormsamplesize or the network's.
     size_t m_sample_size{ss::SAMPLE_SIZE};
     //! For a caller that waits on the owner: when its current pass began (0 when
     //! idle), what it is doing, and the core event it is applying (-1 for none).
@@ -1158,14 +1158,13 @@ private:
     } m_counters;
 };
 
-ss::Config MakeConfig(const ArgsManager &args,
+ss::Config MakeConfig(const ArgsManager &args, const CChainParams &chainparams,
                       std::shared_ptr<const ss::CommitmentFunction> commitment) {
     ss::Config config;
     config.max_set_size = uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET));
     // Init refuses a bad value first, so this throws only for a caller that
     // skipped it.
-    const auto sample_size{SnowstormSampleSize(
-        args.GetIntArg("-snowstormsamplesize", DEFAULT_SNOWSTORM_SAMPLE_SIZE))};
+    const auto sample_size{SnowstormSampleSize(args, chainparams)};
     if (!sample_size) {
         throw std::invalid_argument(util::ErrorString(sample_size).original);
     }
@@ -1210,7 +1209,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_hold_step_size(size_t(std::clamp<int64_t>(
           args.GetIntArg("-snowstormholdstepunits", int64_t(HOLD_STEP_UNITS)), 1,
           int64_t(HOLD_STEP_UNITS)))) {
-    ss::Config config{MakeConfig(args, m_commitment)};
+    ss::Config config{MakeConfig(args, m_chainman.GetParams(), m_commitment)};
     m_sample_size = config.sample_size;
     m_reply_window = config.max_round_duration;
     ss::Limits limits;
@@ -5143,8 +5142,7 @@ UniValue SnowstormHost::BuildInfo() const {
 
 } // namespace
 
-static_assert(DEFAULT_SNOWSTORM_SAMPLE_SIZE == ss::SAMPLE_SIZE &&
-              MIN_SNOWSTORM_SAMPLE_SIZE == ss::MIN_SAMPLE_SIZE &&
+static_assert(MIN_SNOWSTORM_SAMPLE_SIZE == ss::MIN_SAMPLE_SIZE &&
               ss::valid_sample_size(MAX_SNOWSTORM_SAMPLE_SIZE));
 
 bool SnowstormCompiled() {
