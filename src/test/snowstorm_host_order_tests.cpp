@@ -668,6 +668,42 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         Settle();
     }
 
+    /**
+     * Have the core freeze `present`, with `absent` as members this node
+     * lacks, on the overlay of root `prefix` (0: none), as root `root`.
+     */
+    void FreezeOn(uint8_t prefix, uint8_t root,
+                  const std::vector<CTransactionRef> &present,
+                  const std::vector<CTransactionRef> &absent = {}) {
+        ss::Frozen frozen;
+        frozen.prefix_root = node::MakeSnowstormCommitment()->empty()->root();
+        if (prefix) {
+            frozen.prefix_root = {};
+            frozen.prefix_root[0] = prefix;
+        }
+        frozen.overlay_root[0] = root;
+        for (const auto &tx : present) {
+            ss::FrozenEntry entry;
+            entry.key = ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())};
+            entry.incarnation = 1;
+            entry.tx = std::make_shared<const node::SnowstormTxBody>(tx);
+            frozen.batch.push_back(std::move(entry));
+        }
+        for (const auto &tx : absent) {
+            ss::FrozenEntry lack;
+            lack.key = ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())};
+            frozen.batch.push_back(std::move(lack));
+        }
+        std::sort(frozen.batch.begin(), frozen.batch.end(),
+                  [](const auto &a, const auto &b) { return a.key < b.key; });
+        {
+            std::lock_guard lock{state->mutex};
+            state->script.push_back(std::move(frozen));
+        }
+        SendCore(PEER_A);
+        Settle();
+    }
+
     bool MempoolReaches(const std::function<bool()> &pred) {
         const auto deadline{std::chrono::steady_clock::now() + WAIT_LIMIT};
         while (std::chrono::steady_clock::now() < deadline) {
@@ -4154,6 +4190,54 @@ BOOST_AUTO_TEST_CASE(an_absent_child_is_given_up_with_its_parent) {
     BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 2);
     BOOST_CHECK(!InMempool(child));
     BOOST_CHECK(!Overlay());
+}
+
+// A template holds the overlay one behind the newest complete one: a peer
+// that has not yet frozen the newest still holds that one, and rebuilds the
+// block from it.
+BOOST_AUTO_TEST_CASE(a_template_holds_the_overlay_before_the_newest) {
+    StartHost();
+    const auto a{NewTx()}, b{NewTx()}, c{NewTx()};
+    for (const auto &tx : {a, b, c}) AdmitDirectly(tx);
+    Settle();
+    // Nothing frozen on this tip: no overlay, as before.
+    BOOST_CHECK(!Overlay());
+    // The tip's only overlay is the one a template holds.
+    FreezeOn(0, 1, {a});
+    auto overlay{Overlay()};
+    BOOST_REQUIRE(overlay);
+    BOOST_CHECK_EQUAL(overlay->cumulative_size, 1U);
+    BOOST_CHECK(overlay->batch == std::vector<CTransactionRef>{a});
+    // Two: the older.
+    FreezeOn(1, 2, {b});
+    overlay = Overlay();
+    BOOST_REQUIRE(overlay);
+    BOOST_CHECK_EQUAL(overlay->cumulative_size, 1U);
+    BOOST_CHECK(overlay->batch == std::vector<CTransactionRef>{a});
+    // Three: the middle one, which holds the first.
+    FreezeOn(2, 3, {c});
+    overlay = Overlay();
+    BOOST_REQUIRE(overlay);
+    BOOST_CHECK_EQUAL(overlay->cumulative_size, 2U);
+    BOOST_CHECK(overlay->batch == std::vector<CTransactionRef>{b});
+}
+
+// A newest overlay with an absent member can't fill a block: the one behind
+// is counted from the newest complete one.
+BOOST_AUTO_TEST_CASE(an_incomplete_newest_overlay_is_passed_over) {
+    StartHost();
+    const auto a{NewTx()}, b{NewTx()}, c{NewTx()};
+    for (const auto &tx : {a, b, c}) AdmitDirectly(tx);
+    const auto absent{NewTx()};
+    Settle();
+    FreezeOn(0, 1, {a});
+    FreezeOn(1, 2, {b});
+    FreezeOn(2, 3, {c}, {absent});
+    BOOST_CHECK_EQUAL(FrozenCounter("absent"), 1);
+    const auto overlay{Overlay()};
+    BOOST_REQUIRE(overlay);
+    BOOST_CHECK_EQUAL(overlay->cumulative_size, 1U);
+    BOOST_CHECK(overlay->batch == std::vector<CTransactionRef>{a});
 }
 
 BOOST_AUTO_TEST_CASE(no_mempool_template_while_host_runs) {
