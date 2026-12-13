@@ -11,6 +11,7 @@ import ssl
 import time
 
 from test_framework.metrics import NAMESPACE, m, request, scrape
+from test_framework.snowstorm import close_overlay
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import (
@@ -201,11 +202,15 @@ class HTTPMetricsTest(BitcoinTestFramework):
         assert_equal(samples.value(m("block_prefetch_errors_total")), 0)
         for _ in range(10):
             wallet.send_self_transfer(from_node=node)
-        # With Snowstorm on for the tip, a block holds frozen transactions only.
+        # With Snowstorm on for the tip, a block holds the frozen overlay one
+        # behind the newest.
         def all_frozen():
             ss = node.getsnowstorminfo()
             return not ss["snowstorm_on"] or ss["frozen"]["overlay_size"] >= 10
         self.wait_until(all_frozen)
+        if node.getsnowstorminfo()["snowstorm_on"]:
+            close_overlay(self, lambda: wallet.send_self_transfer(from_node=node)["txid"],
+                          [node])
         self.generate(node, 1)
         self.wait_until(
             lambda: (
