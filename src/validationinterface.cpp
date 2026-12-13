@@ -394,6 +394,17 @@ void ValidationSignals::TransactionFinalized(const CTransactionRef &tx) {
                           tx->GetId().ToString());
 }
 
+void ValidationSignals::FrozenSetChanged(
+    std::shared_ptr<const TemplateLayer> before,
+    std::shared_ptr<const TemplateLayer> after) {
+    auto event = [before = std::move(before), after = std::move(after), this] {
+        m_internals->Iterate([&](CValidationInterface &callbacks) {
+            callbacks.FrozenSetChanged(before, after);
+        });
+    };
+    ENQUEUE_AND_LOG_EVENT(event, "%s: %s", __func__, "frozen set changed");
+}
+
 void ValidationSignals::TransactionInvalidated(
     const CTransactionRef &tx,
     std::shared_ptr<const std::vector<Coin>> spent_coins) {
