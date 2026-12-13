@@ -61,6 +61,7 @@ NODE_UTXO_SHARD = 1 << 25
 NODE_WEBTRANSPORT = 1 << 26
 NODE_TXRELAY_SHORTIDS = 1 << 27
 NODE_MERKLIX_EPOCH = 1 << 28
+NODE_NETWORK_SIZE = 1 << 29
 
 MSG_UNDEFINED = 0
 MSG_TX = 1
@@ -2659,6 +2660,39 @@ class msg_invshort:
 
     def __repr__(self):
         return f"msg_invshort(epoch_id={self.epoch_id:064x}, n={len(self.short_ids)})"
+
+
+class msg_netsize:
+    """A network-size claim (src/net/netsize.h): block hash, public key,
+    gamma, c, s (162 bytes). Fields are bytes, the block hash in digest
+    order."""
+
+    __slots__ = ("block", "pubkey", "gamma", "c", "s")
+    msgtype = b"netsize"
+
+    def __init__(self, claim=None):
+        claim = claim or {}
+        self.block = claim.get("block", bytes(32))
+        self.pubkey = claim.get("pubkey", bytes(33))
+        self.gamma = claim.get("gamma", bytes(33))
+        self.c = claim.get("c", bytes(32))
+        self.s = claim.get("s", bytes(32))
+
+    def claim(self):
+        return {k: getattr(self, k) for k in self.__slots__}
+
+    def deserialize(self, f):
+        self.block = f.read(32)
+        self.pubkey = f.read(33)
+        self.gamma = f.read(33)
+        self.c = f.read(32)
+        self.s = f.read(32)
+
+    def serialize(self) -> bytes:
+        return self.block + self.pubkey + self.gamma + self.c + self.s
+
+    def __repr__(self):
+        return f"msg_netsize(block={self.block.hex()}, pubkey={self.pubkey.hex()})"
 
 
 class msg_getshorttx:

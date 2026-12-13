@@ -47,6 +47,7 @@
 #include <mapport.h>
 #include <mempool_args.h>
 #include <net.h>
+#include <net/netsize_gossip.h>
 #include <net_permissions.h>
 #include <net_processing.h>
 #include <net_websocket_dialer.h>
@@ -56,6 +57,7 @@
 #include <net_quic/node_webtransport.h>
 #endif
 #include <netbase.h>
+#include <netmessagemaker.h>
 #include <node/blockmanager_args.h>
 #include <node/blockprefetch.h>
 #include <node/blockstorage.h>
@@ -338,6 +340,8 @@ void Shutdown(NodeContext &node) {
         node.validation_signals->UnregisterValidationInterface(
             node.peerman.get());
     }
+    // Like Snowstorm's below, the object outlives the network.
+    netsize::SetGossip(nullptr);
     if (node.snowstorm) {
         // Its workers use the network and the chainstate. The object outlives
         // the network, whose last callbacks may still have loaded the pointer.
@@ -380,6 +384,7 @@ void Shutdown(NodeContext &node) {
     // Destroy various global instances
     node.avalanche.reset();
     node.connman.reset();
+    node.netsize.reset();
     node.banman.reset();
     node.addrman.reset();
 
@@ -3760,6 +3765,29 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     if (args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
         nLocalServices = ServiceFlags(nLocalServices | NODE_TXRELAY_SHORTIDS);
+    }
+
+    // The estimated network size: the node's own key, claims to and from
+    // peers that set NODE_NETWORK_SIZE. A metric, and Snowstorm's gate below
+    // its sample size (node::SnowstormDependencies::netsize).
+    {
+        std::string error;
+        auto key{netsize::LoadOrCreateKey(
+            args.GetDataDirNet() / netsize::KEY_FILE_NAME, error)};
+        if (!key) {
+            return InitError(Untranslated(error));
+        }
+        CConnman &connman{*node.connman};
+        node.netsize = std::make_unique<netsize::Gossip>(
+            std::move(*key), [&connman](NodeId id, const netsize::Claim &claim) {
+                connman.ForNode(id, [&](CNode *pnode) {
+                    connman.PushMessage(
+                        pnode, NetMsg::Make(NetMsgType::NETSIZE, claim));
+                    return true;
+                });
+            });
+        netsize::SetGossip(node.netsize.get());
+        nLocalServices = ServiceFlags(nLocalServices | NODE_NETWORK_SIZE);
     }
 
     PeerManager::Options peerman_opts{};
