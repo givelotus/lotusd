@@ -736,6 +736,9 @@ message MsgTx {
     // If the transaction is finalized, whether it's from pre-consensus or
     // post-consensus
     TxFinalizationReason finalization_reason = 3;
+    // For TX_STATUS_CHANGED: the status the tx has now, TX_STATUS_FROZEN or
+    // TX_STATUS_UNCONFIRMED.
+    TxStatus tx_status = 4;
 }
 
 // Type of message for a tx
@@ -750,6 +753,12 @@ enum TxMsgType {
     TX_FINALIZED = 3;
     // Tx invalidated by Avalanche
     TX_INVALIDATED = 4;
+    // Tx still in the mempool became frozen by Snowstorm, or stopped being
+    // frozen when a new tip dropped its layer; `tx_status` says which. A tx
+    // mined while frozen gets TX_CONFIRMED only. Like every WebSocket event
+    // it can be missed (a dropped connection, a full send queue): a client
+    // that reconnects reloads `tx_status` over HTTP.
+    TX_STATUS_CHANGED = 5;
 }
 
 // Empty msg without any data

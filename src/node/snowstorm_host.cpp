@@ -26,6 +26,7 @@
 #include <util/thread.h>
 #include <util/time.h>
 #include <validation.h>
+#include <validationinterface.h>
 
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/node.h>
@@ -716,6 +717,9 @@ private:
     UniValue BuildInfo() const;
     void SetFrozenView(const BlockHash &tip, int height,
                        std::shared_ptr<const SnowstormFrozenLayer> head);
+    //! Tell validation listeners the frozen set went from `before`'s to the
+    //! current head's, when that changed it.
+    void NotifyFrozenSet(const std::shared_ptr<const SnowstormFrozenLayer> &before);
 
     // Fixed at construction.
     CConnman &m_connman;
@@ -2650,6 +2654,22 @@ std::vector<ss::AdmittedEntry> SnowstormHost::BuildLiveSet() {
     return live;
 }
 
+void SnowstormHost::NotifyFrozenSet(
+    const std::shared_ptr<const SnowstormFrozenLayer> &before) {
+    ValidationSignals *signals{m_mempool.m_opts.signals};
+    if (!signals) return;
+    // The set a reader sees: the members of the newest complete layer and of
+    // every layer below it (LatestFrozen).
+    const auto complete{[](std::shared_ptr<const SnowstormFrozenLayer> layer) {
+        while (layer && !layer->complete) layer = layer->Prev();
+        return layer;
+    }};
+    auto from{complete(before)};
+    auto to{complete(m_frozen_head)};
+    if (from == to) return;
+    signals->FrozenSetChanged(std::move(from), std::move(to));
+}
+
 void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
                                   std::shared_ptr<const SnowstormFrozenLayer> head) {
     auto view{std::make_shared<SnowstormFrozenView>()};
@@ -2672,7 +2692,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_have_tip = true;
     ++m_counters.tips;
     m_retained.clear();
-    m_frozen_head.reset();
+    const auto frozen_before{std::exchange(m_frozen_head, nullptr)};
     // Absent until the tip: a late answer to one of these finds nothing.
     m_absent.clear();
     m_absent_by_fetch.clear();
@@ -2724,6 +2744,8 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     }
     Apply(changed);
     CompleteStale(stale);
+    // Once for the tip, after anything the tip change refroze.
+    NotifyFrozenSet(frozen_before);
     LogDebug(BCLog::NET, "snowstorm: tip %s height %d, %u surviving\n",
              tip.ToString(), height, m_shadow.size());
 }
@@ -2905,8 +2927,9 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
             }
         }
     }
-    m_frozen_head = std::move(layer);
+    const auto frozen_before{std::exchange(m_frozen_head, std::move(layer))};
     SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+    NotifyFrozenSet(frozen_before);
     for (const auto &key : absent_keys) {
         AbsentMember &member{m_absent[key]};
         for (const auto &[id, peer] : m_peers) {
@@ -3204,8 +3227,9 @@ void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
         }
         if (entry.held) m_frozen_outside_mempool = true;
     }
-    m_frozen_head = std::move(prev);
+    const auto frozen_before{std::exchange(m_frozen_head, std::move(prev))};
     SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+    NotifyFrozenSet(frozen_before);
     // Its losers are dropped from the mempool now that its inputs are known.
     if (entry.held) {
         ++m_loser_jobs;
