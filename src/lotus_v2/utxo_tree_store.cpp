@@ -313,10 +313,13 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
           "mdbx_env_set_geometry");
 
     // Every commit is synchronous: the store is only written by flushes,
-    // and a flush is durable when it returns.
+    // and a flush is durable when it returns. MDBX_VALIDATION checks each
+    // page's entry offsets, node bounds and key ordering before use, turning
+    // structural page corruption into MDBX_CORRUPTED instead of out-of-bounds
+    // reads/writes (SIGBUS/SIGABRT) or silent B-tree corruption.
     const MDBX_env_flags_t env_flags = static_cast<MDBX_env_flags_t>(
         MDBX_SYNC_DURABLE | MDBX_LIFORECLAIM | MDBX_NOSTICKYTHREADS |
-        MDBX_NOMEMINIT);
+        MDBX_NOMEMINIT | MDBX_VALIDATION);
 #ifdef _WIN32
     const int open_rc = mdbx_env_openW(m_env, dir.c_str(), env_flags, 0600);
 #else

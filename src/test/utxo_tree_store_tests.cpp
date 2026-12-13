@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -491,6 +492,165 @@ BOOST_AUTO_TEST_CASE(corruption_is_reported) {
         UtxoTreeStore::Flush flush(store);
         BOOST_CHECK_THROW(flush.DeleteNode(n2), UtxoTreeStoreError);
     }
+}
+
+namespace {
+
+constexpr size_t MDBX_PAGE_SIZE = 4096;
+constexpr size_t MDBX_PAGE_HDR = 20;
+constexpr uint16_t MDBX_LEAF_FLAG = 0x0002;
+
+uint16_t ReadLE16(const uint8_t *p) {
+    return uint16_t(p[0]) | uint16_t(uint16_t(p[1]) << 8);
+}
+
+// Finds a live P_LEAF page holding `target_key` in the newest committed view of
+// mdbx.dat. Returns the file offset of the page and the entry index on it.
+std::optional<std::pair<size_t, size_t>>
+FindLeafEntry(const fs::path &dat_path, const TreeHash &target_key) {
+    std::ifstream in(dat_path, std::ios::binary);
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+    uint64_t best_txnid = 0;
+    std::optional<std::pair<size_t, size_t>> best;
+    const size_t npages = data.size() / MDBX_PAGE_SIZE;
+    for (size_t p = 3; p < npages; ++p) {
+        const uint8_t *pg = data.data() + p * MDBX_PAGE_SIZE;
+        const uint16_t flags = ReadLE16(pg + 10);
+        if (flags != MDBX_LEAF_FLAG) {
+            continue;
+        }
+        const uint16_t lower = ReadLE16(pg + 12);
+        const uint16_t upper = ReadLE16(pg + 14);
+        if (lower > upper || upper > MDBX_PAGE_SIZE - MDBX_PAGE_HDR ||
+            (lower & 1) != 0) {
+            continue;
+        }
+        uint64_t txnid = 0;
+        std::memcpy(&txnid, pg, sizeof(txnid));
+        const size_t nkeys = lower / 2;
+        for (size_t i = 0; i < nkeys; ++i) {
+            const uint16_t ptr = ReadLE16(pg + MDBX_PAGE_HDR + 2 * i);
+            if (ptr + MDBX_PAGE_HDR + 8 + target_key.size() > MDBX_PAGE_SIZE) {
+                continue;
+            }
+            const uint8_t *node = pg + MDBX_PAGE_HDR + ptr;
+            const uint16_t ksize = ReadLE16(node + 6);
+            if (ksize == target_key.size() &&
+                std::memcmp(node + 8, target_key.data(), target_key.size()) ==
+                    0) {
+                if (!best || txnid >= best_txnid) {
+                    best_txnid = txnid;
+                    best = {p * MDBX_PAGE_SIZE, i};
+                }
+            }
+        }
+    }
+    return best;
+}
+
+void XorFileByte(const fs::path &path, size_t offset, uint8_t mask) {
+    std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+    BOOST_REQUIRE(f.good());
+    f.seekg(static_cast<std::streamoff>(offset));
+    char byte = 0;
+    f.read(&byte, 1);
+    BOOST_REQUIRE(f.good());
+    byte = static_cast<char>(static_cast<uint8_t>(byte) ^ mask);
+    f.seekp(static_cast<std::streamoff>(offset));
+    f.write(&byte, 1);
+    BOOST_REQUIRE(f.good());
+}
+
+} // namespace
+
+// A flipped byte in an MDBX leaf page's entry offset table (entries[i] beyond
+// the 4 KiB page) must be reported as a store error rather than reading past
+// the 4 KiB dirty page buffer in page_split (SIGBUS/SIGABRT or silent
+// corruption).
+BOOST_AUTO_TEST_CASE(corrupt_leaf_page_entry_offset_is_refused) {
+    const fs::path dir = m_args.GetDataDirBase() / "utxo_tree_corrupt_entry_ptr";
+    const TreeHash block = MakeHash(0xB0, 1);
+    std::vector<TreeHash> keys;
+    keys.reserve(300);
+    for (uint32_t i = 0; i < 300; ++i) {
+        TreeHash k{};
+        k[0] = uint8_t(0x40 + (i >> 8));
+        k[1] = uint8_t(i & 0xFF);
+        k[31] = 1;
+        keys.push_back(k);
+    }
+    const std::vector<uint8_t> rec(191, 0x5A);
+    {
+        UtxoTreeStore store(dir, CHAIN_A);
+        UtxoTreeStore::Flush flush(store);
+        for (const TreeHash &k : keys) {
+            flush.PutNode(k, rec);
+        }
+        flush.PutBlockState(block, 1, std::vector<uint8_t>{1, 0x5A});
+        flush.Commit(block);
+    }
+
+    // Pick a middle key on a full leaf page and corrupt entries[2]'s high byte
+    // so the entry offset points past the 4 KiB page.
+    const fs::path dat = dir / "mdbx.dat";
+    const auto loc = FindLeafEntry(dat, keys[150]);
+    BOOST_REQUIRE(loc.has_value());
+    const size_t page_off = loc->first;
+    // Flip high byte of entries[2]: offset becomes >= 0xF000 (> 4096).
+    XorFileByte(dat, page_off + MDBX_PAGE_HDR + 2 * 2 + 1, 0xFF);
+
+    UtxoTreeStore store(dir, CHAIN_A);
+    BOOST_CHECK_THROW(store.ReadNode(keys[150]), UtxoTreeStoreError);
+    BOOST_CHECK_THROW(
+        store.ForEachNode([](const TreeHash &, std::span<const uint8_t>) {}),
+        UtxoTreeStoreError);
+    {
+        // Inserting a sibling key into the full leaf page would trigger
+        // page_split over the out-of-page entry offset.
+        TreeHash sibling = keys[150];
+        sibling[2] = 0x80;
+        UtxoTreeStore::Flush flush(store);
+        BOOST_CHECK_THROW(flush.PutNode(sibling, rec), UtxoTreeStoreError);
+    }
+    {
+        UtxoTreeStore::Flush flush(store);
+        BOOST_CHECK_THROW(flush.DeleteNode(keys[150]), UtxoTreeStoreError);
+    }
+}
+
+// A flipped high byte in an inline leaf node's 32-bit data size (making
+// iov_len exceed the 16 MiB file inside MDBX's 8 TiB file-backed mmap) must be
+// reported as a store error rather than faulting with SIGBUS when checking the
+// value.
+BOOST_AUTO_TEST_CASE(corrupt_leaf_node_data_size_is_refused) {
+    const fs::path dir = m_args.GetDataDirBase() / "utxo_tree_corrupt_dsize";
+    const TreeHash n1 = MakeHash(0x10, 1);
+    const TreeHash n2 = MakeHash(0x20, 1);
+    const TreeHash block = MakeHash(0xB0, 1);
+    {
+        UtxoTreeStore store(dir, CHAIN_A);
+        FlushTo(store, {}, {n1, n2}, block, 1);
+    }
+
+    const fs::path dat = dir / "mdbx.dat";
+    const auto loc = FindLeafEntry(dat, n1);
+    BOOST_REQUIRE(loc.has_value());
+    std::ifstream in(dat, std::ios::binary);
+    in.seekg(static_cast<std::streamoff>(loc->first + MDBX_PAGE_HDR +
+                                         2 * loc->second));
+    uint8_t ptr_bytes[2];
+    in.read(reinterpret_cast<char *>(ptr_bytes), 2);
+    in.close();
+    const uint16_t ptr = ReadLE16(ptr_bytes);
+    // Byte 3 of node_t's 32-bit dsize: 0x00 -> 0x01 adds 16 MiB to iov_len.
+    XorFileByte(dat, loc->first + MDBX_PAGE_HDR + ptr + 3, 0x01);
+
+    UtxoTreeStore store(dir, CHAIN_A);
+    BOOST_CHECK_THROW(store.ReadNode(n1), UtxoTreeStoreError);
+    BOOST_CHECK_THROW(
+        store.ForEachNode([](const TreeHash &, std::span<const uint8_t>) {}),
+        UtxoTreeStoreError);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
