@@ -371,6 +371,17 @@ extern const char *SENDINVSHORT;
  * fetched with getshorttx (scope LIVE_MEMPOOL, context_id = epoch_id).
  */
 extern const char *INVSHORT;
+/**
+ * Snowstorm frames (node/snowstorm.h): a reconciliation frame of the core, a
+ * request for the bodies of set members, the bodies, and what the sender can
+ * do now (past initial block download, relying on reconciliation). The names
+ * are constants, so that the host's own names are these and not a second
+ * spelling.
+ */
+inline constexpr char SNOWSTORM[] = "snowstorm";
+inline constexpr char SSGETBODY[] = "ssgetbody";
+inline constexpr char SSBODY[] = "ssbody";
+inline constexpr char SSSTATE[] = "ssstate";
 
 /**
  * A network-size claim (net/netsize.h, doc/p2p-network-size.md): {block
