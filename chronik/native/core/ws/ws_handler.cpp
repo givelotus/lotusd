@@ -74,7 +74,7 @@ std::string ScriptTypeDebug(script::ScriptType type) {
     return "Other";
 }
 
-/** `s.parse::<TxId>()` (Sha256d::from_be_hex), errors with DataError text. */
+/** A hash from its byte-reversed hex; errors with DataError text. */
 Hash32 ParseBeHash(std::string_view hex) {
     auto bytes = script::HexDecode(hex);
     if (!bytes) {
