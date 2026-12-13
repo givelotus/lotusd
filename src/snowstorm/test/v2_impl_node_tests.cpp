@@ -134,7 +134,12 @@ struct Net {
     Time fast_latency{10};
     std::uint64_t next_incarnation{1};
     std::size_t links{};
-    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS) {
+    /** If set, a message from one node to another for which it holds is lost: a partition. */
+    std::function<bool(std::size_t, std::size_t)> cut;
+    /** `linked`, if given, is the topology: nodes i and j share one link when it holds for them, and
+     * `peers` is ignored. It must be symmetric. */
+    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS,
+                 std::function<bool(std::size_t, std::size_t)> linked = {}) {
         for (std::size_t i = 0; i < count; ++i) {
             auto config = base_config(seed + i);
             if (tune) tune(config);
@@ -146,11 +151,11 @@ struct Net {
         fetches.resize(count);
         // Each pair of nodes shares `links` connections, so every node has at least `peers` peers
         // without running `peers`+1 nodes. Peer `link*count+j+1` of node i is node j over that link.
-        links = (peers + count - 2) / (count - 1);
+        links = linked ? 1 : (peers + count - 2) / (count - 1);
         for (std::size_t i = 0; i < count; ++i) {
             for (std::size_t link = 0; link < links; ++link) {
                 for (std::size_t j = 0; j < count; ++j) {
-                    if (i != j) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {WIRE_VERSION, 100, true}});
+                    if (i != j && (!linked || linked(i, j))) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {WIRE_VERSION, 100, true}});
                 }
             }
         }
@@ -172,6 +177,7 @@ struct Net {
                 const auto link = (send->peer - 1) / nodes.size();
                 const auto to = (send->peer - 1) % nodes.size();
                 const auto delay = (fast_node && (*fast_node == index || *fast_node == to)) ? fast_latency : latency;
+                if (cut && cut(index, to)) continue;
                 wire.push({now + delay, order++, to, static_cast<PeerId>(link * nodes.size() + index + 1), std::move(send->bytes)});
             } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
                 fetches[index][fetch->fetch_id] = {fetch->peer, fetch->short_id};
@@ -7201,6 +7207,78 @@ BOOST_AUTO_TEST_CASE(a_final_in_spend_yields_to_a_batch_with_its_rival) {
     BOOST_REQUIRE(frozen);
     BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
     BOOST_CHECK_EQUAL(stats.counters.final_in_yields, 1U);
+}
+/** §8.4 [v5.44]: a model study of the FINAL-in yield on clustered meshes at or above K. Two
+ * communities of N/2, each node linked to every node of its own and to `inter` of the other's; one
+ * community starts with each spend of a coin. Counts the runs where both spends froze somewhere (a
+ * two-sided freeze), with the contract's yield, its plurality-floor variant and none, on the same
+ * seeds. SNOWSTORM_YIELD_STUDY_SEEDS sets the seeds a cell (default 2, so the suite stays fast). */
+BOOST_AUTO_TEST_CASE(final_in_yield_on_clustered_meshes) {
+    const char *env = std::getenv("SNOWSTORM_YIELD_STUDY_SEEDS");
+    const std::uint64_t seeds = env ? std::strtoull(env, nullptr, 10) : 2;
+    struct Cell { std::uint32_t k; std::size_t n; std::size_t inter; };
+    const TxHandle a = std::make_shared<Body>(70, std::vector<OutPointKey>{{make_id(71, 3), 0}});
+    const TxHandle b = std::make_shared<Body>(72, std::vector<OutPointKey>{{make_id(71, 3), 0}});
+    const TxKey key_a{a->txid(), a->tx_hash()}, key_b{b->txid(), b->tx_hash()};
+    const std::pair<testing::FinalInYield, const char *> modes[] = {
+        {testing::FinalInYield::quorum, "quorum"}, {testing::FinalInYield::plurality_floor, "floor"}, {testing::FinalInYield::off, "off"}};
+    // Origins: "split", each community starts with one spend; "skew", community 0 and a quarter of
+    // community 1 start with spend a; "random", two random nodes start with one spend each.
+    // "rejoin": a quarter of the nodes, community 0's first half, start with spend a and the rest with
+    // b, and every message between that quarter and the rest is lost for the first 2 s.
+    const char *only = std::getenv("SNOWSTORM_YIELD_STUDY_ORIGIN");
+    for (const auto *origin : {"split", "skew", "random", "rejoin"})
+    if (only == nullptr || std::string{only} == origin)
+    for (const auto cell : {Cell{15, 40, 1}, Cell{15, 40, 3}, Cell{15, 40, 6}, Cell{37, 60, 8}, Cell{37, 60, 12}, Cell{37, 60, 16}}) {
+        const std::size_t half = cell.n / 2;
+        const auto linked = [&](std::size_t i, std::size_t j) {
+            if ((i < half) == (j < half)) return true;
+            const auto p = std::min(i, j), q = std::max(i, j) - half;
+            return (q + half - p) % half < cell.inter;
+        };
+        for (const auto &[mode, name] : modes) {
+            testing::set_final_in_yield(mode);
+            std::uint64_t two_sided = 0, unfrozen = 0, yields = 0;
+            for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
+                Net net(cell.n, seed * 1000, [&](Config &config) { config.sample_size = cell.k; }, 0, linked);
+                net.pool[short_id(KEY, a->tx_hash())] = a;
+                net.pool[short_id(KEY, b->tx_hash())] = b;
+                const std::string how{origin};
+                std::uint64_t mix = seed * 0x9e3779b97f4a7c15ULL;
+                const std::size_t first = (mix >> 7) % cell.n;
+                std::size_t second = (mix >> 29) % (cell.n - 1);
+                if (second >= first) ++second;
+                for (std::size_t i = 0; i < cell.n; ++i) {
+                    if (how == "split") net.tip(i, {i < half ? a : b});
+                    else if (how == "skew") net.tip(i, {i < half + half / 4 ? a : b});
+                    else if (how == "rejoin") net.tip(i, {i < half / 2 ? a : b});
+                    else net.tip(i, i == first ? std::vector<TxHandle>{a} : i == second ? std::vector<TxHandle>{b} : std::vector<TxHandle>{});
+                }
+                if (how == "rejoin") {
+                    const std::size_t quarter = half / 2;
+                    net.cut = [quarter](std::size_t from, std::size_t to) { return (from < quarter) != (to < quarter); };
+                    net.run(net.now + 2000000, [] { return false; });
+                    net.cut = {};
+                }
+                net.run(net.now + 60000000, [&] {
+                    return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); });
+                });
+                bool has_a = false, has_b = false;
+                for (std::size_t i = 0; i < cell.n; ++i) {
+                    if (net.frozen[i].empty()) ++unfrozen;
+                    for (const auto &batch : net.frozen[i]) for (const auto &entry : batch.batch) {
+                        has_a = has_a || entry.key == key_a;
+                        has_b = has_b || entry.key == key_b;
+                    }
+                    yields += net.nodes[i].stats().counters.final_in_yields;
+                }
+                if (has_a && has_b) ++two_sided;
+            }
+            BOOST_TEST_MESSAGE("yield study " << origin << " K=" << cell.k << " N=" << cell.n << " inter=" << cell.inter << " " << name << ": two-sided "
+                               << two_sided << " of " << seeds << ", nodes unfrozen " << unfrozen << ", yields " << yields);
+        }
+    }
+    testing::set_final_in_yield(testing::FinalInYield::quorum);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

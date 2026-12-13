@@ -4,6 +4,8 @@
 // Bodies and sets: admission (§§5.2, 7.4), removal (§5.3), effective preference (§8.5), the
 // epoch cut (§5.4) and freeze (§5.5). Ordinary admission only ever reaches U.
 #include "node_impl.h"
+#include "node_vote_rules.h"
+#include "reference_check.h"
 #include <map>
 #include <snowstorm/short_id.h>
 #include <algorithm>
@@ -1013,6 +1015,10 @@ void SnowstormNode::Impl::apply_hold_limit_marks(std::span<const OutPointKey> ou
  * other item. So FINAL never yields to item votes, only to the evidence a freeze needs, and a minority
  * of fewer than `a` peers cannot trigger it. FINAL-out never yields, and no frozen batch changes. */
 void SnowstormNode::Impl::yield_final_in(std::vector<TxKey> &seeds) {
+    const auto mode = detail::final_in_yield_mode.load(std::memory_order_relaxed);
+    if (mode == 2) return;
+    // The replies the evidence needs: `a`, or under the test variant the plurality floor.
+    const std::uint32_t need = mode == 1 ? std::max(round_.threshold, rules::plurality_floor(config_.conflict_plurality_floor, round_.k, round_.threshold)) : round_.threshold;
     auto &run = yield_run_;
     if (run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) run = YieldRun{{}, generation_, epoch_, round_.k, 0, 0};
     std::vector<Root> votes;
@@ -1021,13 +1027,13 @@ void SnowstormNode::Impl::yield_final_in(std::vector<TxKey> &seeds) {
     }
     std::optional<Root> reached;
     std::uint32_t y{};
-    if (round_.threshold != 0 && votes.size() >= round_.threshold) {
+    if (need != 0 && votes.size() >= need) {
         std::sort(votes.begin(), votes.end());
         for (std::size_t i = 0; i < votes.size();) {
             auto j = i;
             while (j < votes.size() && votes[j] == votes[i]) ++j;
             // At most one root reaches `a`: `a` is more than half of k (§8.2).
-            if (j - i >= round_.threshold && !reached) {
+            if (j - i >= need && !reached) {
                 reached = votes[i];
                 y = static_cast<std::uint32_t>(j - i);
             }
@@ -1043,7 +1049,7 @@ void SnowstormNode::Impl::yield_final_in(std::vector<TxKey> &seeds) {
     }
     if (!round_run_qualifies(*table_, round_.k, RunScope::root, run.length, run.score)) return;
     for (const auto &record : round_.capture) {
-        if (record.no_slots.size() < round_.threshold) continue;
+        if (record.no_slots.size() < need) continue;
         const auto found = items_.find(record.id);
         if (found == items_.end() || found->second.lifetime != record.lifetime) continue;
         auto &item = found->second;
@@ -1052,7 +1058,7 @@ void SnowstormNode::Impl::yield_final_in(std::vector<TxKey> &seeds) {
             const auto &slot = round_.slots[index];
             return slot.state == SlotState::voted && !slot.root_match && slot.root_vote == *reached;
         });
-        if (static_cast<std::uint64_t>(by_root) < round_.threshold) continue;
+        if (static_cast<std::uint64_t>(by_root) < need) continue;
         item.finality = Finality::none;
         item.preference = Preference::out;
         item.count_in = 0;

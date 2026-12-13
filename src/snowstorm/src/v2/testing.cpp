@@ -9,5 +9,7 @@ void set_initial_claims(InitialClaims capacity) noexcept {
 InitialClaims initial_claims() noexcept {
     return static_cast<InitialClaims>(detail::claim_reservation_mode.load(std::memory_order_relaxed));
 }
+void set_final_in_yield(FinalInYield mode) noexcept { detail::final_in_yield_mode.store(static_cast<int>(mode), std::memory_order_relaxed); }
+FinalInYield final_in_yield() noexcept { return static_cast<FinalInYield>(detail::final_in_yield_mode.load(std::memory_order_relaxed)); }
 std::uint64_t claim_regrowths() noexcept { return detail::claim_reservation_regrowths.load(std::memory_order_relaxed); }
 } // namespace snowstorm::v2::testing
