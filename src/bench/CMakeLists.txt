@@ -66,6 +66,7 @@ add_executable(bitcoin-bench
 	metrics.cpp
 	metrics_overhead.cpp
 	nanobench.cpp
+	netsize.cpp
 	pool.cpp
 	peer_eviction.cpp
 	poly1305.cpp
