@@ -153,6 +153,12 @@ struct Frozen {
     std::vector<FrozenEntry> batch;
     /** §5.5: the host may pin this for block lookup and template construction. */
     CommitmentViewRef overlay_view;
+    /** §10, observation only: rounds opened in the epoch that froze, the time of the cut
+     * that started it and of the freeze, and the number polled by the round that froze. */
+    std::uint64_t rounds{};
+    Time cut{};
+    Time frozen{};
+    std::uint32_t polled{};
 };
 /** §1.3: the host picks any penalty; the core disconnects nothing. */
 struct PeerMisbehaved {

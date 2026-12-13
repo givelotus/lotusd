@@ -69,12 +69,15 @@ void SnowstormNode::Impl::open_round() {
     rng_state_ = rng;
     // §8.6 [v5.44]: a run is scored at one number polled.
     if (runs_k_ != k) {
+        bool had_run = root_run_length_ != 0;
         clear_root_run();
         for (auto &[id, item] : items_) {
+            had_run = had_run || item.run_length != 0;
             item.run_side = detail::RunSide::none;
             item.run_length = 0;
             item.run_score = 0;
         }
+        if (had_run) ++counters_.run_resets_polled_change;
         runs_k_ = k;
     }
 
@@ -349,13 +352,28 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     if (!success) start_repair();
     // 5. Sizing and timing.
     std::uint32_t unanswered{};
+    std::uint32_t abstained{};
     bool observed = false;
     for (const auto &slot : round_.slots) {
         if (slot.state == SlotState::unanswered) {
             ++unanswered;
             note_late_record(slot);
         }
+        if (slot.state == SlotState::terminal &&
+            (slot.cause == TerminalCause::abstain_behind_epoch || slot.cause == TerminalCause::abstain_prefix_mismatch ||
+             slot.cause == TerminalCause::abstain_resource_limited || slot.cause == TerminalCause::abstain_tip_mismatch)) {
+            ++abstained;
+        }
         observed = observed || slot.observed;
+    }
+    {
+        // §10, observation only.
+        const auto n = std::min<std::size_t>(round_.k, MAX_POLLED_COUNTED);
+        auto &by_result = success ? counters_.rounds_succeeded
+            : unanswered != 0     ? counters_.rounds_failed_silent
+            : abstained != 0      ? counters_.rounds_failed_abstained
+                                  : counters_.rounds_failed_other;
+        ++by_result[n];
     }
     next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
     memory_.has_previous = true;

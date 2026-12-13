@@ -122,6 +122,8 @@ public:
     ApiError last_error() const noexcept;
     /** §10: read-only value copy; may allocate; never part of a hot path. */
     Stats stats() const;
+    /** §10: constant time. The monotone counters alone, for a host reading them often. */
+    const Counters &counters() const noexcept;
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
