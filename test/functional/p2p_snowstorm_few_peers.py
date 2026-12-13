@@ -100,6 +100,7 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         # that is still off.
         self.mine_until_on([NODE])
         assert_equal(self.state(), (True, 1, True))
+        assert 0 < self.info(node)["host"]["network_size_at_tip"] <= 3
         assert_equal(self.polled_per_round(), 1)
         self.wait_until(lambda: self.polls() >= 3)
         # A peer that doesn't reconcile is still announced to.
