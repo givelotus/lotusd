@@ -9,6 +9,7 @@
 #include <avalanche/processor.h>
 #include <banman.h>
 #include <feerate.h>
+#include <net/netsize_gossip.h>
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
 #include <node/context.h>
@@ -18,6 +19,7 @@
 #include <txmempool.h>
 #include <txorphanage.h>
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -112,6 +114,16 @@ namespace {
     }
 } // namespace
 
+namespace {
+    void AddNetworkSizeCollector(NodeMetrics &m, netsize::Gossip &gossip) {
+        g_collectors.push_back(m.registry.AddCollector([&m, &gossip] {
+            const auto est{gossip.GetEstimate()};
+            m.estimated_network_size.Set(est.size ? *est.size : NAN);
+            m.estimated_network_size_blocks.Set(double(est.blocks));
+        }));
+    }
+} // namespace
+
 void StartNodeMetricsCollectors(NodeContext &node) {
     NodeMetrics *m{GetNodeMetrics()};
     if (!m) {
@@ -130,6 +142,9 @@ void StartNodeMetricsCollectors(NodeContext &node) {
         }
     }
     AddPeersCollector(*m, node.addrman.get(), node.banman.get());
+    if (node.netsize) {
+        AddNetworkSizeCollector(*m, *node.netsize);
+    }
 }
 
 void StopNodeMetricsCollectors() {
