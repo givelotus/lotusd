@@ -14,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -28,18 +29,20 @@ static constexpr int WINDOW_BLOCKS{64};
  * the newest minima are still spreading.
  */
 static constexpr int SETTLED_DEPTH{3};
-/** Fewer settled blocks with a minimum than this: no estimate */
+/** Fewer settled blocks seen at the tip, with a minimum, than this: no
+ * estimate */
 static constexpr size_t MIN_ESTIMATE_BLOCKS{16};
 
 struct Estimate {
-    //! Estimated number of nodes; nullopt with too few blocks
+    //! Estimated number of claiming nodes, from the settled blocks seen at
+    //! the tip; nullopt unless at least MIN_ESTIMATE_BLOCKS of them have a
+    //! minimum and those are more than half of them. The one definition every user
+    //! reads: the metric, getnetworkinfo and Snowstorm's gate.
     std::optional<double> size;
-    //! Settled blocks with a minimum (the blocks behind the estimate)
+    //! Settled blocks seen at the tip with a minimum: the estimate's blocks
     size_t blocks{0};
-    //! Of those, the blocks whose minimum is another node's: with none, the
-    //! estimate counts this node alone (no peer speaks this message, or none
-    //! has been heard from yet)
-    size_t others{0};
+    //! Settled blocks seen at the tip, with a minimum or not
+    size_t seen_at_tip{0};
 };
 
 /**
@@ -57,7 +60,7 @@ enum class ClaimResult {
     IMPROVED,
     //! Not smaller than the best known: ignored (not checked, no penalty)
     NOT_IMPROVED,
-    //! For a block not in the window: dropped silently
+    //! For a block not in the window: dropped silently, not checked
     UNKNOWN_BLOCK,
     //! Its proof is bad: the sender misbehaves
     BAD_PROOF,
@@ -69,14 +72,30 @@ enum class ClaimResult {
  * block. A claim goes to a peer only when it is smaller than that, so a
  * node passes on improvements only (about ln T messages per node per
  * block). Claims for the tip itself wait for the next block, so that peers
- * have connected the block when its claims arrive. Memory: WINDOW_BLOCKS claims, and at most WINDOW_BLOCKS ids per
- * peer.
+ * have connected the block when its claims arrive. Memory: WINDOW_BLOCKS
+ * claims, and at most WINDOW_BLOCKS ids per peer.
+ *
+ * The estimate counts only blocks this node saw arrive at the tip: a block
+ * that entered the window as the new tip, at the front of the chain this
+ * node knows (no better header), while a source (a peer that has delivered a
+ * valid claim) was connected. A node learns a block's true minimum only if it
+ * was connected while the block's claims were spreading, and for such a block
+ * they come from its peers as the next block arrives. Every other block that
+ * enters (the window at startup or after initial download, the blocks below a
+ * tip reached by a jump or a reorganisation, a block that comes back after a
+ * disconnect) was not seen at the tip: its claims went out before this node
+ * had it, and its minimum would be this node's alone. That is fixed as the
+ * block enters, before any claim for it, so it does not depend on what the
+ * block's minimum turns out to be, and no message can change it.
  */
 class Gossip {
 public:
     using SendFn = std::function<void(NodeId, const Claim &)>;
 
-    Gossip(CKey key, SendFn send);
+    /** With `claims` false the node relays others' claims but makes none:
+     * it is not counted (Snowstorm off, or not listening, so that no peer
+     * could poll it). */
+    Gossip(CKey key, SendFn send, bool claims = true);
 
     /** A peer that understands the message: it is sent the current minima */
     void AddPeer(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -84,15 +103,29 @@ public:
 
     /**
      * The active chain's tip changed: the window follows it, and the node
-     * claims each block that entered the window.
+     * claims each block that entered the window. `at_front`: no header
+     * better than the tip was known (see the class comment).
      */
-    void OnTip(const CBlockIndex &tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void OnTip(const CBlockIndex &tip, bool at_front)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** A claim from a peer */
     ClaimResult OnClaim(NodeId from, const Claim &claim)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
+    /** The estimate for the window's tip */
     Estimate GetEstimate() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** The estimate for the tip `tip` at `height`, whether or not this
+     * gossip has seen that tip yet: the settled blocks are those
+     * SETTLED_DEPTH to WINDOW_BLOCKS - 1 below it. For a tip in the window,
+     * or one block above the window's tip, the window's blocks below it;
+     * for any other tip none (a tip reached by a jump or a reorganisation
+     * the gossip has not seen yet). A block entering at a tip is never
+     * among that tip's settled blocks, so seeing the tip changes nothing. */
+    Estimate GetEstimate(const BlockHash &tip, int height) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Whether this node makes claims, so counts in the estimate */
+    bool Claims() const { return m_claims; }
 
     struct BlockMinimum {
         BlockHash block;
@@ -101,6 +134,9 @@ public:
         std::optional<arith_uint256> min_id;
         //! The minimum is this node's own claim
         bool own{false};
+        //! This node saw it arrive at the tip, so it counts in the estimate
+        //! (see the class comment)
+        bool seen_at_tip{false};
     };
     /** The window, newest first */
     std::vector<BlockMinimum> GetMinima() const
@@ -117,6 +153,8 @@ private:
         int height{0};
         std::optional<Claim> best;
         arith_uint256 best_id;
+        //! BlockMinimum::seen_at_tip; set as the block enters, never after
+        bool seen_at_tip{false};
     };
 
     /** Take a checked claim if it improves its block; true if it did */
@@ -127,16 +165,27 @@ private:
                  const BlockHash *only, std::optional<NodeId> peer)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Send(const std::vector<std::pair<NodeId, Claim>> &out);
+    /** Take a peer's checked claim for a block in the window; true if it
+     * improved the block's minimum (and was queued for the other peers) */
+    bool TakeChecked(NodeId from, const Claim &claim, const arith_uint256 &id,
+                     std::vector<std::pair<NodeId, Claim>> &out)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** The estimate below `height`, of the window's blocks lower than it */
+    Estimate EstimateBelow(int height) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
 
     const CKey m_key;
     const Point m_pubkey;
     const SendFn m_send;
+    const bool m_claims;
 
     mutable Mutex m_mutex;
     int m_tip_height GUARDED_BY(m_mutex){-1};
+    BlockHash m_tip GUARDED_BY(m_mutex);
     std::map<BlockHash, Slot> m_window GUARDED_BY(m_mutex);
     std::map<NodeId, std::map<BlockHash, arith_uint256>>
         m_peer_known GUARDED_BY(m_mutex);
+    //! Connected peers that have delivered a claim whose proof checked
+    std::set<NodeId> m_sources GUARDED_BY(m_mutex);
 };
 
 namespace detail {
