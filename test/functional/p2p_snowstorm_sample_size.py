@@ -87,7 +87,9 @@ class SnowstormSampleSizeTest(SnowstormMesh, BitcoinTestFramework):
         # peers' claims bring, is one ten nodes cover.
         self.mine_until_on(miner=0)
         info = self.info(self.nodes[last])
-        assert 0 < info["host"]["network_size_at_tip"] <= 15
+        # Its estimate is the ten nodes', not its own claims' (a restarted
+        # window takes its peers' minima): never far below ten.
+        assert 5 <= info["host"]["network_size_at_tip"] <= 15
         assert_equal(info["host"]["sample_size"], 37)
         assert_equal(info["host"]["polled_per_round"], SIZE)
         assert info["snowstorm_on"]

@@ -135,6 +135,16 @@ class NetworkSizeEstimateTest(BitcoinTestFramework):
         assert (nodes[7].chain_path / "netsize_key").exists()
         self.connect_nodes(7, 6)
 
+        self.log.info("A restarted node's estimate is the network's, never its own")
+        # Its window is the chain it already has, so its peer's minima for
+        # those blocks are taken when they arrive, and every block after.
+        for i in range(SETTLED_DEPTH + 9):
+            self.generate(nodes[i % 7], 1)
+            self.wait_for_agreement()
+            est = nodes[7].getnetworkinfo()["estimated_network_size"]
+            self.log.debug(f"Block {i + 1} after the restart: estimate {est}")
+            assert est is not None and 8 / FACTOR < float(est) < 8 * FACTOR, est
+
         self.test_peers()
 
     def test_peers(self):
