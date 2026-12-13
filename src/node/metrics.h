@@ -304,6 +304,16 @@ struct NodeMetrics {
     metrics::Gauge &estimated_network_size;
     //! Settled blocks behind it
     metrics::Gauge &estimated_network_size_blocks;
+    // netsize claims, copied from netsize::Gossip's counters at scrape time
+    metrics::CollectedCounter &netsize_claims_sent;
+    //! By check: 0 = unverified, 1 = verified, 2 = bad_proof
+    metrics::CollectedCounter &netsize_claims_received;
+    metrics::CollectedCounter &netsize_minimum_changes;
+    metrics::CollectedCounter &netsize_verify_seconds;
+    //! By direction (Directions)
+    metrics::Gauge &netsize_peers;
+    //! getnetworksizeinfo sources
+    metrics::Gauge &netsize_sources;
     //! By DiscourageOutcome
     metrics::Counter &p2p_discouragements;
     //! By MisbehaviorReason
@@ -544,6 +554,8 @@ enum class MisbehaviorReason : size_t {
     BLOOM_FILTER,
     AVALANCHE,
     AVALANCHE_PROOF,
+    //! A netsize claim with a bad proof (net/netsize_gossip.h)
+    NETSIZE,
     OTHER,
 };
 enum class DiscourageOutcome : size_t {

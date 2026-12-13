@@ -120,6 +120,18 @@ namespace {
             const auto est{gossip.GetEstimate()};
             m.estimated_network_size.Set(est.size ? *est.size : NAN);
             m.estimated_network_size_blocks.Set(double(est.blocks));
+            const auto get{[](const std::atomic<uint64_t> &v) {
+                return v.load(std::memory_order_relaxed);
+            }};
+            m.netsize_claims_sent.Set(get(gossip.m_sent));
+            m.netsize_claims_received.Set(get(gossip.m_unverified), 0);
+            m.netsize_claims_received.Set(get(gossip.m_verified), 1);
+            m.netsize_claims_received.Set(get(gossip.m_bad_proof), 2);
+            m.netsize_minimum_changes.Set(get(gossip.m_minimum_changes));
+            m.netsize_verify_seconds.Set(get(gossip.m_verify_ns));
+            m.netsize_peers.Set(double(get(gossip.m_peers_inbound)), 0);
+            m.netsize_peers.Set(double(get(gossip.m_peers_outbound)), 1);
+            m.netsize_sources.Set(double(gossip.Sources()));
         }));
     }
 } // namespace
