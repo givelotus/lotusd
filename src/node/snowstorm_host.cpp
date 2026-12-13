@@ -741,9 +741,9 @@ private:
     //! Answer a child past its waiting deadline as not found from its donor.
     const bool m_waiting_charge_donor;
     //! Write frames to the socket on the owner thread, as other messages are.
-    //! Whether Snowstorm is on for the current tip: at least K pollable peers
-    //! when its TipChanged was delivered, the core's own rule. Off runs the
-    //! ordinary policy and relay for the whole tip.
+    //! Whether Snowstorm is on for the current tip: a pollable peer when its
+    //! TipChanged was delivered (ss::polled_peers, the core's own rule). Off
+    //! runs the ordinary policy and relay for the whole tip.
     std::atomic<bool> m_snowstorm_on{false};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
@@ -1752,7 +1752,9 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
 
 void SnowstormHost::UpdateRelayGate() {
     // On or off is fixed for a tip, so this runs only as a TipChanged goes out.
-    const bool on{m_pollable >= m_sample_size};
+    // The core decides by the same rule from the same count: on with any peer
+    // to poll.
+    const bool on{ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)) != 0};
     const bool had{m_snowstorm_on.exchange(on, std::memory_order_relaxed)};
     if (!had || on || !m_exclusive) return;
     // These were left to reconciliation, which is off for the new tip. What
@@ -4959,6 +4961,8 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("in_rounds", m_snowstorm_on.load());
     host.pushKV("pollable_peers", uint64_t(m_pollable));
     host.pushKV("sample_size", uint64_t(m_sample_size));
+    host.pushKV("polled_per_round",
+                uint64_t(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))));
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
