@@ -9630,7 +9630,9 @@ void PeerManagerImpl::ProcessMessage(
     }
 
     if (msg_type == NetMsgType::AVABATCH) {
-        if (!m_avalanche) {
+        // A mempool batch is Avalanche deciding transactions, which
+        // Snowstorm does on a node that runs it.
+        if (!m_avalanche || node::SnowstormDecidesTransactions(gArgs)) {
             return;
         }
         avalanche::MempoolBatchAnnouncement announcement;
@@ -9700,7 +9702,9 @@ void PeerManagerImpl::ProcessMessage(
     }
 
     if (msg_type == NetMsgType::AVABATCH) {
-        if (!m_avalanche) {
+        // A mempool batch is Avalanche deciding transactions, which
+        // Snowstorm does on a node that runs it.
+        if (!m_avalanche || node::SnowstormDecidesTransactions(gArgs)) {
             return;
         }
         avalanche::MempoolBatchAnnouncement announcement;

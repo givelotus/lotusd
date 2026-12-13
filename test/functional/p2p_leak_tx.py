@@ -32,6 +32,8 @@ class P2PLeakTxTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avalanchepreconsensus=1",
+            # Pre-consensus and Snowstorm are competing protocols.
+            "-snowstorm=0",
         ],
     ]
 
