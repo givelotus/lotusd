@@ -1550,7 +1550,9 @@ static RPCHelpMan getblocktemplate() {
                 snap = publisher.Load();
             }
 
-            // Rebuild the template when its parent changes during assembly.
+            // Runs once, or again when a block arrived while the template
+            // was put together: the caller asked for a template, not for a
+            // reason to ask again.
             int stale_templates{0};
             while (snap && snap->chain_valid &&
                    snap->chainman_ptr == &chainman &&
