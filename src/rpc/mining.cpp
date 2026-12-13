@@ -2440,51 +2440,44 @@ static RPCHelpMan getrawunsolvedblock() {
                     " is in initial sync and waiting for blocks...");
             }
 
-            LOCK(cs_main);
             const CTxMemPool &mempool = EnsureMemPool(node);
-            Chainstate &active_chainstate = chainman.ActiveChainstate();
-            CChain &active_chain = active_chainstate.m_chain;
-
-            CBlockIndex *pindexPrevNew = active_chain.Tip();
-
             const auto options =
                 MiningRpcOptions(NullUniValue, chainman.GetConsensus());
             const CTxOut coinbase_output =
                 CoinbaseDestination(request.params[0].get_str(), chainparams,
                                     options.coinbase_version);
-            std::unique_ptr<CBlockTemplate> pblocktemplate =
-                BlockAssembler{BlockFitter(config), active_chainstate, &mempool,
-                               options, node.avalanche.get()}
-                    .CreateNewBlock(coinbase_output);
-            if (!pblocktemplate) {
-                throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
+            const int64_t adjustedTime =
+                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+            // The template getblocktemplate gives, with this coinbase.
+            CBlock block;
+            uint32_t parent_bits{0};
+            int64_t parent_time{0};
+            RTTHeaderReceivedTimes parent_received_times{};
+            {
+                LOCK(cs_main);
+                Chainstate &active_chainstate = chainman.ActiveChainstate();
+                const auto cached{AssembledRpcTemplateFor(
+                    config, node, active_chainstate, mempool, options,
+                    adjustedTime)};
+                block = BlockForRequest(*cached, coinbase_output,
+                                        active_chainstate,
+                                        node.avalanche.get(), adjustedTime);
+                parent_bits = cached->prev->nBits;
+                parent_time = cached->prev->GetBlockTime();
+                parent_received_times =
+                    GetRTTHeaderReceivedTimes(cached->prev);
             }
 
-            CHECK_NONFATAL(pindexPrevNew);
-
-            CBlock *pblock = &pblocktemplate->block;
-            int64_t adjustedTime =
-                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-            UpdateTime(pblock, chainparams, pindexPrevNew, adjustedTime);
-            pblock->nNonce = 0;
-            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
-            pblock->hashStateRoot = ComputeV2BlockStateRoot(
-                *pblock, pindexPrevNew->GetBlockHash(), pblock->nHeight,
-                uint64_t(pindexPrevNew->GetMedianTimePast()), false);
-            pblock->SetSize(GetSerializeSize(*pblock));
-
             DataStream ssBlock{};
-            ssBlock << *pblock;
-            arith_uint256 hashTarget =
-                arith_uint256().SetCompact(pblock->nBits);
+            ssBlock << block;
+            arith_uint256 hashTarget = arith_uint256().SetCompact(block.nBits);
             UniValue result(UniValue::VOBJ);
             result.pushKV("blockhex", HexStr(ssBlock));
             // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
-            PushRTT(result, chainparams.GetConsensus(), pindexPrevNew->nBits,
-                    pindexPrevNew->GetBlockTime(),
-                    GetRTTHeaderReceivedTimes(pindexPrevNew), pblock->nBits,
-                    pblock->GetBlockTime(), adjustedTime);
+            PushRTT(result, chainparams.GetConsensus(), parent_bits,
+                    parent_time, parent_received_times, block.nBits,
+                    block.GetBlockTime(), adjustedTime);
             return result;
         },
     };
