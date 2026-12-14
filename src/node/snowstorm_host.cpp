@@ -4450,13 +4450,12 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         // could never be mined: each input must still be in the pool or the
         // chain.
         const CCoinsViewCache &chain_coins{m_chainman.ActiveChainstate().CoinsTip()};
-        const bool resolves{std::all_of(winner->vin.begin(), winner->vin.end(),
-                                        [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(
-                                            m_mempool.cs, cs_main) {
-                                            return in.nFlags == 3 ||
-                                                   m_holding->Variants(in.prevout.GetTxId()) ||
-                                                   chain_coins.HaveCoin(in.prevout);
-                                        })};
+        const bool resolves{HaveInputs(
+            *winner, [&](const COutPoint &prevout)
+                         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main) {
+                             return m_holding->Variants(prevout.GetTxId()) ||
+                                    chain_coins.HaveCoin(prevout);
+                         })};
         if (!resolves) {
             lose(m_winners_lost_parent, "a parent went with it");
             continue;
