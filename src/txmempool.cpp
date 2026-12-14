@@ -1268,7 +1268,10 @@ bool CTxMemPool::CanFitRawTxBatch(
     size_t staged_nodes = 0;
     const CTxMemPoolEntry::Parents empty_links;
     const size_t edge_usage = 2 * memusage::IncrementalDynamicUsage(empty_links);
-    // An entry can also add an interior node, so this bound is deliberately high.
+    // Each input reserves its entry and one interior node. The tree routes by a
+    // salted hash and doesn't compress paths, so an input whose route shares n
+    // more nibbles with a key already there adds n more nodes. This is an
+    // estimate, not a bound: it falls short by one node for each such nibble.
     const size_t next_tx_node_usage = NextTxMap::EntryUsageUpperBound();
     std::set<TxId> staged;
     for (const auto *entry : entries) {
