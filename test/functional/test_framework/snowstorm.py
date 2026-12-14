@@ -58,7 +58,7 @@ MESH_ARGS = [
     "-maxmempool=5",
     "-rpcthreads=2",
     "-persistmempool=0",
-    "-debug=0",
+    "-debug=net",
     "-checkmempool=0",
     # Saves a proof filter of 3.8 MB per peer.
     "-avalanche=0",
@@ -166,10 +166,11 @@ class SnowstormMesh:
         return node.getsnowstorminfo()
 
     def on_each_node(self, work, indices=None):
-        """Run work(index, node) on the nodes at once. One thread uses one node's RPC."""
+        """Run work(index, node) on the nodes at once; the results, in order. One thread
+        uses one node's RPC."""
         indices = list(range(self.num_nodes) if indices is None else indices)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(lambda i: work(i, self.nodes[i]), indices))
+            return list(pool.map(lambda i: work(i, self.nodes[i]), indices))
 
     def outbound_to(self, node):
         return {node_index(p["subver"]) for p in node.getpeerinfo() if not p["inbound"]}
@@ -178,20 +179,49 @@ class SnowstormMesh:
         """Open an outbound link from each node of `indices` to each other one.
 
         Nodes still in initial block download connect too, and count each other as
-        Snowstorm peers once both have left it.
+        Snowstorm peers once both have left it. Returns once every link is open and,
+        between two nodes past initial block download, counted by both as a peer to
+        poll. A link that is lost before then (a dial that lost out, or a peer the
+        node dropped, as a silent one under load) is opened again.
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
-        # A one-try connection can lose out, so ask again for whichever are missing.
+        complete = set()
+
+        def missing(i, node):
+            return set(indices) - {i} - self.outbound_to(node)
+
         def connect(i, node):
-            have = self.outbound_to(node)
-            for other in indices:
-                if other != i and other not in have:
-                    node.addnode(f"127.0.0.1:{self.nodes[other].p2p_port}", "onetry")
+            for other in missing(i, node):
+                node.addnode(f"127.0.0.1:{self.nodes[other].p2p_port}", "onetry")
+
+        def check(i, node):
+            lost = missing(i, node)
+            if lost and i in complete:
+                self.log.info("node%d lost its link to %s (%d silent peers replaced); "
+                              "opening it again", i, sorted(lost),
+                              self.info(node)["host"]["silent_peers_replaced"])
+                complete.discard(i)
+            if lost:
+                return False
+            complete.add(i)
+            return True
+
+        def downloading(i, node):
+            return node.getblockchaininfo()["initialblockdownload"]
+
+        def pollable(i, node):
+            return self.info(node)["host"]["pollable_peers"]
 
         def connected():
-            if all(set(indices) - {i} <= self.outbound_to(self.nodes[i])
-                   for i in indices):
-                return True
+            links = dict(zip(indices, self.on_each_node(check, indices)))
+            if all(links.values()):
+                # Each node past initial block download polls every other one
+                # past it: a link is a Snowstorm peer only once both are.
+                past = [i for i, d in zip(indices, self.on_each_node(downloading, indices))
+                        if not d]
+                counts = dict(zip(past, self.on_each_node(pollable, past)))
+                if all(counts[i] >= len(past) - 1 for i in past):
+                    return True
             self.on_each_node(connect, indices)
             return False
         self.wait_until(connected, timeout=timeout)
@@ -235,9 +265,12 @@ class SnowstormMesh:
             for i in indices:
                 node = self.nodes[i]
                 host = self.info(node)["host"]
-                self.log.info("node%d: pollable %d of %d Snowstorm peers, %d outbound links, "
-                              "download %s", i, host["pollable_peers"], host["peers"],
-                              len(self.outbound_to(node)),
+                outbound = self.outbound_to(node)
+                self.log.info("node%d: pollable %d of %d Snowstorm peers, %d outbound links "
+                              "(none to %s), %d silent peers replaced, download %s", i,
+                              host["pollable_peers"], host["peers"], len(outbound),
+                              sorted(set(indices) - {i} - outbound),
+                              host["silent_peers_replaced"],
                               node.getblockchaininfo()["initialblockdownload"])
             raise
 
