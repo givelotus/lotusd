@@ -150,7 +150,6 @@ namespace {
             m.snowstorm_tips.Set(v.tips_on, 0);
             m.snowstorm_tips.Set(v.tips - v.tips_on - v.tips_refused, 1);
             m.snowstorm_tips.Set(v.tips_refused, 2);
-            m.snowstorm_network_size_at_tip.Set(v.network_size_at_tip);
             m.snowstorm_rounds_may_open.Set(v.rounds_may_open ? 1 : 0);
             m.snowstorm_frozen_batches.Set(v.frozen_batches);
             m.snowstorm_frozen_transactions.Set(v.frozen_bodies);
