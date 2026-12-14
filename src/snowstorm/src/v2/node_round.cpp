@@ -392,10 +392,9 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     tally_adoption();
     const auto epoch_before = epoch_;
     evaluate_freeze();
-    if (epoch_ == epoch_before && !adopt_batch()) send_adoption_proofs();
-    for (auto &slot : round_.slots) {
-        std::vector<ShortId>{}.swap(slot.reported_absent);
-        std::vector<ShortId>{}.swap(slot.reported_extra);
+    if (epoch_ == epoch_before && !adopt_batch()) {
+        retry_adoption();
+        send_adoption_proofs();
     }
     std::vector<detail::CaptureRecord>{}.swap(round_.capture);
     std::vector<ShortId>{}.swap(round_.advertised);
