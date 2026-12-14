@@ -4035,6 +4035,8 @@ BOOST_AUTO_TEST_CASE(a_node_the_estimate_does_not_count_compares_its_peers_alone
     network_size = 13.4;
     NextTip();
     BOOST_CHECK(on());
+    // The estimate is reported as it is; only the comparison adds F.
+    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 13.4);
 }
 
 // Only outbound peers may be sampled, since an attacker chooses who connects
