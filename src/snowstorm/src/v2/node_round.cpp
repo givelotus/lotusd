@@ -96,6 +96,7 @@ void SnowstormNode::Impl::open_round() {
     round.retained.clear();
     round.capture.clear();
     round.advertised.clear();
+    round.asserted_unadvertised.clear();
     round.candidates.clear();
     // Reserved exactly, so that capacity stays within §12 and never doubles past the limit.
     const auto captured = static_cast<std::size_t>(std::count_if(items_.begin(), items_.end(), [](const auto &entry) {
@@ -370,8 +371,11 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     if (round_.prefix_mismatches > round_.k - round_.threshold) ++counters_.prefix_isolated_rounds;
     // §7.5: waiting records retry at each round end.
     retry_waiting_records();
-    // 6. Freeze. Steps 7 and 8 are the timer computed when this call finishes.
+    // 6. Freeze, of W or else by adoption. Steps 7 and 8 are the timer computed when this call finishes.
+    tally_adoption();
+    const auto epoch_before = epoch_;
     evaluate_freeze();
+    if (epoch_ == epoch_before) adopt_batch();
     std::vector<detail::CaptureRecord>{}.swap(round_.capture);
     std::vector<ShortId>{}.swap(round_.advertised);
     std::vector<ShortId>{}.swap(round_.candidates);

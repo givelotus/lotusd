@@ -4,6 +4,8 @@
 // Bodies and sets: admission (§§5.2, 7.4), removal (§5.3), effective preference (§8.5), the
 // epoch cut (§5.4) and freeze (§5.5). Ordinary admission only ever reaches U.
 #include "node_impl.h"
+#include "node_vote_rules.h"
+#include "reference_check.h"
 #include <map>
 #include <snowstorm/short_id.h>
 #include <algorithm>
@@ -1808,6 +1810,119 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
     recompute_candidate();
 }
 /** §5.5: atomic within one call. */
+/** §8.3 [v5.44, the owner's decision of 2026-12-13, "majority votes for a different overlay tip root
+ * should pull the node forward"]: the evidence of a freeze by adoption. A round in which at least `a`
+ * replies that voted (cast an item vote: an undecoded reply counts for nothing) report one root other
+ * than this node's extends a run on that root, scored as a root run is; any other round ends it, and so
+ * do a new tip, epoch or number polled and every cut (`return_step`). */
+void SnowstormNode::Impl::tally_adoption() {
+    auto &run = adoption_run_;
+    if (run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) run = AdoptionRun{{}, generation_, epoch_, round_.k, 0, 0};
+    std::optional<Root> reached;
+    std::uint32_t y{};
+    if (!detail::batch_adoption_disabled.load(std::memory_order_relaxed) && round_.threshold != 0) {
+        const auto &own = working_root();
+        std::vector<Root> votes;
+        for (const auto &slot : round_.slots) {
+            if (slot.state == SlotState::voted && slot.observed && !slot.root_match && slot.root_vote != own) votes.push_back(slot.root_vote);
+        }
+        std::sort(votes.begin(), votes.end());
+        for (std::size_t i = 0; i < votes.size();) {
+            auto j = i;
+            while (j < votes.size() && votes[j] == votes[i]) ++j;
+            // At most one root reaches `a`: `a` is more than half of k (§8.2).
+            if (j - i >= round_.threshold) reached = votes[i], y = static_cast<std::uint32_t>(j - i);
+            i = j;
+        }
+    }
+    if (!reached || run.root != *reached) run.length = 0, run.score = 0;
+    if (!reached) return;
+    run.root = *reached;
+    if (run.length < round_max_run_length(*table_, round_.k, RunScope::root)) {
+        ++run.length;
+        run.score += round_score(*table_, round_.k, y);
+    }
+}
+/** §8.3 [v5.44]: a freeze by adoption. When the run on another root R qualifies by the root thresholds
+ * and this round did not freeze W, the node takes S, each tracked body whose item more of this round's
+ * replies asserted than excluded, and freezes S in place of W if and only if S's overlay root, computed
+ * from its own bodies, is R; no two members spend one outpoint; none conflicts with an earlier batch;
+ * and every tracked parent of a member is frozen or in S. S then becomes W and is frozen by `freeze()`
+ * as any batch is: members outside S return to open for the next epoch, FINAL-in ones among them, as
+ * item state is per epoch. A FINAL-out body `a` replies assert is taken back. Otherwise nothing
+ * changes. No item's finality changes. A body the node lacks
+ * leaves R unreachable until discovery fetches it. */
+bool SnowstormNode::Impl::adopt_batch() {
+    const auto &run = adoption_run_;
+    if (run.length == 0 || run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) return false;
+    if (resync_pending_ || !round_run_qualifies(*table_, round_.k, RunScope::root, run.length, run.score)) return false;
+    std::vector<BodyPtr> members;
+    for (const auto &record : round_.capture) {
+        if (record.yes <= record.no) continue;
+        const auto item = items_.find(record.id);
+        if (item == items_.end() || item->second.lifetime != record.lifetime) return false;
+        BodyPtr only = nullptr;
+        for (auto it = by_id_.lower_bound(record.id); it != by_id_.end() && it->first == record.id; ++it) {
+            if (it->second->cls != BodyClass::active && it->second->cls != BodyClass::retired) continue;
+            if (only != nullptr) return false;  // Two bodies for one ID: not this node's to choose.
+            only = it->second;
+        }
+        if (only == nullptr || only->key_only()) return false;
+        members.push_back(only);
+    }
+    // A FINAL-out member: the node no longer advertises it, so `a` replies asserting it say it's in.
+    for (const auto &[id, count] : round_.asserted_unadvertised) {
+        if (count < round_.threshold) continue;
+        BodyPtr only = nullptr;
+        for (auto it = by_id_.lower_bound(id); it != by_id_.end() && it->first == id; ++it) {
+            if (it->second->cls != BodyClass::retired) continue;
+            if (only != nullptr) return false;
+            only = it->second;
+        }
+        if (only != nullptr && std::find(members.begin(), members.end(), only) == members.end()) members.push_back(only);
+    }
+    if (members.empty()) return false;
+    std::sort(members.begin(), members.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
+    std::set<TxId> txids;
+    for (const auto body : members) txids.insert(body->tx->txid());
+    std::set<OutPointKey> spent;
+    for (const auto body : members) {
+        const auto inputs = body->tx->spent_inputs();
+        if (conflicts_frozen(body->tx->txid(), inputs, body)) return false;
+        for (const auto &input : inputs) {
+            if (!spent.insert(input).second) return false;
+            if (txids.count(input.txid) != 0) continue;
+            bool tracked = false, frozen = false;
+            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid; ++it) {
+                tracked = true;
+                frozen = frozen || it->cls == BodyClass::frozen;
+            }
+            if (tracked && !frozen) return false;
+        }
+    }
+    ensure_working_view();
+    std::vector<TxKey> desired, inserted, erased;
+    for (const auto body : members) desired.push_back(body->key());
+    std::set_difference(desired.begin(), desired.end(), view_members_.begin(), view_members_.end(), std::back_inserter(inserted));
+    std::set_difference(view_members_.begin(), view_members_.end(), desired.begin(), desired.end(), std::back_inserter(erased));
+    if (commitment_->apply(working_view_, inserted, erased)->root() != run.root) return false;
+    bool changed = false;
+    for (const auto &body : bodies_) {
+        if (body.in_w && !std::binary_search(desired.begin(), desired.end(), body.key())) set_in_w(&body, false, changed);
+    }
+    for (const auto body : members) {
+        if (body->cls == BodyClass::retired) {
+            --retired_bodies_;
+            ++active_bodies_;
+            body->cls = BodyClass::active;
+        }
+        set_in_w(body, true, changed);
+    }
+    working_dirty_ = true;
+    ++counters_.batches_adopted;
+    freeze();
+    return true;
+}
 void SnowstormNode::Impl::freeze() {
     ensure_working_view();
     const auto k = epoch_;
@@ -1869,6 +1984,7 @@ void SnowstormNode::Impl::freeze() {
     items_.clear();
     clear_sketch();
     clear_root_run();
+    adoption_run_ = {};
     prefix_view_ = working_view_;
     prefix_root_ = working_root_;
     view_members_.clear();

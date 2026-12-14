@@ -66,6 +66,7 @@ void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted)
  * go in ascending order because rows 3 and 6 read quotas and suspension, which fill as the frame goes. */
 void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
     std::sort(ids.begin(), ids.end());
+    if (round_.open) for (const auto id : ids) ++round_.asserted_unadvertised[id];
     // §8.5 [v5.41]: the rows go in ShortId order, but the open bodies row 2 selects are made active at the
     // frame's end in admission order, lower incarnation then lower key, each arriving as it is made active,
     // as the same activations one at a time would, and not in the ShortId order, which a sender can grind
