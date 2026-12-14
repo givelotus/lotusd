@@ -244,6 +244,9 @@ struct Round {
     std::vector<CaptureRecord> capture;
     std::vector<ShortId> advertised;  // A_cap, ascending.
     std::vector<ShortId> candidates;  // IDs(W) at capture, ascending.
+    /** §8.3 [v5.44]: how many replies asserted each ID this node didn't advertise, as a member a
+     * freeze by adoption may take back from FINAL-out. */
+    std::map<ShortId, std::uint32_t> asserted_unadvertised;
     std::vector<Slot> slots;
     std::vector<RetainedReply> retained;
     RoundSizingSummary sizing;
@@ -534,6 +537,8 @@ private:
     void score_items(std::vector<TxKey> &seeds);
     void apply_final_out(ShortId id);
     void evaluate_freeze();
+    void tally_adoption();
+    bool adopt_batch();
     void release_round();
 
     // --- node_journal.cpp.
@@ -612,6 +617,16 @@ private:
     mutable bool working_dirty_{};
     std::uint32_t root_run_length_{};
     std::uint64_t root_run_score_{};
+    /** §8.3 [v5.44]: the run of rounds in which `a` replies that voted reported one root other than
+     * this node's, at one tip, epoch, cut and number polled: the evidence of a freeze by adoption. */
+    struct AdoptionRun {
+        Root root{};
+        TipGeneration generation{};
+        EpochNumber epoch{};
+        std::uint32_t k{};
+        std::uint32_t length{};
+        std::uint64_t score{};
+    } adoption_run_;
     /** §8.6 [v5.44]: the number polled that the root and item runs were scored at. A round that
      * polls another number clears them: a run's scores and thresholds are one row's. */
     std::uint32_t runs_k_{};
