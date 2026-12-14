@@ -442,18 +442,20 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
         }
         if (!usable) continue;
         // The overlay is the template as it is, in block order: nothing of
-        // it is trimmed. One whose members don't all meet the fee floor
-        // together gives way to the one before it.
+        // it is trimmed. One that isn't minable on the tip as a whole gives
+        // way to the one before it.
         std::sort(selected.begin(), selected.end(),
                   [](const CBlockTemplateEntry &a, const CBlockTemplateEntry &b) {
                       return a.tx->GetId() < b.tx->GetId();
                   });
-        std::vector<std::pair<const CTransaction *, Amount>> offered;
+        // Each member met this node's own limits above. The tip's rules are
+        // the ones a carry keeps a layer by.
+        std::vector<OfferedTx> offered;
         offered.reserve(selected.size());
         for (const auto &entry : selected) {
-            offered.emplace_back(entry.tx.get(), entry.fees);
+            offered.push_back({entry.tx.get(), entry.fees, entry.sigChecks});
         }
-        if (!PassesFeeFloor(m_chainstate.m_blockman, pindexPrev, offered)) {
+        if (!MinableOnTip(m_chainstate.m_blockman, pindexPrev, offered)) {
             continue;
         }
         blockFitter = fitter;
@@ -913,10 +915,23 @@ std::vector<bool> BlockAssembler::SelectAtFeeFloor(
     return node::SelectAtFeeFloor(m_chainstate.m_blockman, pindexPrev, txs);
 }
 
-bool PassesFeeFloor(
-    const BlockManager &blockman, const CBlockIndex *pindexPrev,
-    const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
-    const std::vector<bool> kept{SelectAtFeeFloor(blockman, pindexPrev, txs)};
+bool MinableOnTip(const BlockManager &blockman, const CBlockIndex *pindexPrev,
+                  const std::vector<OfferedTx> &txs) {
+    // The tip's own budgets: no -blockmaxsize, no minimum fee rate.
+    BlockFitter::Options options;
+    options.nBlockSizeLimit = blockman.NextBlockSizeLimit(pindexPrev).limit;
+    options.blockMinFeeRate = CFeeRate(Amount::zero());
+    BlockFitter fitter{options};
+    std::vector<std::pair<const CTransaction *, Amount>> offered;
+    offered.reserve(txs.size());
+    for (const OfferedTx &offer : txs) {
+        const uint64_t size{offer.tx->GetTotalSize()};
+        const uint64_t script_cost{BlockFitter::ScriptCost(*offer.tx)};
+        if (!fitter.testTxFits(size, offer.sig_checks, script_cost)) return false;
+        fitter.addTx(size, offer.sig_checks, script_cost, offer.fee);
+        offered.emplace_back(offer.tx, offer.fee);
+    }
+    const std::vector<bool> kept{SelectAtFeeFloor(blockman, pindexPrev, offered)};
     return std::find(kept.begin(), kept.end(), false) == kept.end();
 }
 
