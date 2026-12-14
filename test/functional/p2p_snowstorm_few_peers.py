@@ -2,22 +2,22 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Snowstorm is on for a tip with any outbound Snowstorm peer to poll.
+"""Snowstorm is on for a tip with at least its minimum of outbound Snowstorm peers.
 
-A node decides as each tip arrives. With no outbound peer that negotiated
-Snowstorm and has left initial block download, it is off for the tip: it opens
-no rounds and relays transactions the ordinary way. With one or more, and a
-network-size estimate that it and its peers cover, it is on, and a round polls
-every one of them up to the sample size, 37 here, and samples 37 from more. Peers that connected to it don't count, since it polls only the
-ones it chose. Gaining or losing peers within a tip doesn't turn it on or off
-until the next one.
+A node decides as each tip arrives. With fewer outbound peers that negotiated
+Snowstorm and have left initial block download than its minimum, it is off for
+the tip: it opens no rounds and relays transactions the ordinary way. The
+minimum is the sample size, 37 here, on every network; node 0 lowers it to one
+with -snowstormminpolled (regtest only), so this test sees one peer turn it on.
+On, a round polls every peer up to the sample size and samples 37 from more.
+Peers that connected to it don't count, since it polls only the ones it chose.
+Gaining or losing peers within a tip doesn't turn it on or off until the next
+one, though rounds pause while it has fewer than the minimum.
 
 The peers here are test peers that offer the feature and answer nothing, so the
 test watches the node's own state and the polls it sends. Node 1 doesn't run
 Snowstorm, and connects to node 0 to watch its ordinary relay. Node 2 runs
-Snowstorm and connects to node 0, so is not one it polls: its network-size
-claims are what give node 0 an estimate (node 1 makes none, and the test peers
-send none).
+Snowstorm and connects to node 0, so is not one it polls.
 """
 
 from test_framework.snowstorm import SAMPLE_SIZE, STATE_EXCLUSIVE, SnowstormMesh
@@ -37,7 +37,8 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         # The watcher takes ordinary relay only: Snowstorm is on by default.
         # The silent test peers stay: replacing them is p2p_snowstorm_silent_peers.py.
         self.extra_args = [["-snowstorm=1", "-snowstormidlepollms=100",
-                            "-snowstormsilentpolllimit=1000000"], ["-snowstorm=0"],
+                            "-snowstormsilentpolllimit=1000000",
+                            "-snowstormminpolled=1"], ["-snowstorm=0"],
                            ["-snowstorm=1"]]
 
     def skip_test_if_missing_module(self):
@@ -100,13 +101,10 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         assert_equal(self.polls(), 0)
 
         self.log.info("A later tip is on: the node polls its one peer, and relays exclusively")
-        # Below the sample size the node opens rounds only for a tip whose
-        # network-size estimate it and its peer cover. The estimate counts the
-        # node and node 2, once blocks that arrived with node 2's claims are
-        # settled; a tip before that is still off.
+        # One peer is the minimum here: the next tip is on.
         self.mine_until_on([NODE])
         assert_equal(self.state(), (True, 1, True))
-        assert 0 < self.info(node)["host"]["network_size_at_tip"] <= 3
+        assert_equal(self.info(node)["host"]["min_polled"], 1)
         assert_equal(self.polled_per_round(), 1)
         self.wait_until(lambda: self.polls() >= 3)
         # A peer that doesn't reconcile is still announced to.
