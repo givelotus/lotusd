@@ -5156,6 +5156,7 @@ UniValue SnowstormHost::BuildInfo() const {
     info.pushKV("prefix_root", Hex(stats.prefix_root));
     info.pushKV("root_run_length", stats.root_run_length);
     info.pushKV("root_run_score", stats.root_run_score);
+    info.pushKV("adoption_run_length", stats.adoption_run_length);
     info.pushKV("snowstorm_on", stats.snowstorm_on);
     info.pushKV("refused_ids", uint64_t(stats.refused_ids.size()));
     info.pushKV("frozen_absent_members", uint64_t(stats.frozen_absent_members.size()));
@@ -5207,6 +5208,10 @@ UniValue SnowstormHost::BuildInfo() const {
     core.pushKV("cuts_declined", c.cuts_declined);
     core.pushKV("root_changes", c.root_changes);
     core.pushKV("same_ids_different_root", c.same_ids_different_root);
+    core.pushKV("batches_adopted", c.batches_adopted);
+    core.pushKV("adoption_proof_polls", c.adoption_proof_polls);
+    core.pushKV("adoption_proofs", c.adoption_proofs);
+    core.pushKV("adoption_retries", c.adoption_retries);
     core.pushKV("responder_budget_abstentions", c.responder_budget_abstentions);
     core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
     core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);
