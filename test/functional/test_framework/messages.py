@@ -176,13 +176,14 @@ def deser_vector(f, c, deser_function_name=None):
 # ser_function_name: Allow for an alternate serialization function on the
 # entries in the vector.
 def ser_vector(v, ser_function_name=None):
-    r = ser_compact_size(len(v))
+    # Joined once: adding to the bytes so far copies them for every element.
+    parts = [ser_compact_size(len(v))]
     for i in v:
         if ser_function_name:
-            r += getattr(i, ser_function_name)()
+            parts.append(getattr(i, ser_function_name)())
         else:
-            r += i.serialize()
-    return r
+            parts.append(i.serialize())
+    return b"".join(parts)
 
 
 def deser_uint256_vector(f):
@@ -1379,11 +1380,15 @@ class CBlock(CBlockHeader):
         self._auto_size = self.nSize
 
     def serialize(self) -> bytes:
-        r = super().serialize() + len(self.vtx).to_bytes(4, "little")
+        # Joined once: adding to the bytes so far copies them for every
+        # transaction, two minutes for a 16 MB block of 70,000 on a busy
+        # machine.
+        parts = [super().serialize(), len(self.vtx).to_bytes(4, "little")]
         for tx in self.vtx:
             raw = tx.serialize()
-            r += ser_compact_size(len(raw)) + raw
-        return r
+            parts.append(ser_compact_size(len(raw)))
+            parts.append(raw)
+        return b"".join(parts)
 
     def update_size(self):
         self.nSize = len(self.serialize())
