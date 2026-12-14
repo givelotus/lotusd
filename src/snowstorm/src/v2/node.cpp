@@ -32,6 +32,8 @@ Config validated(Config config) {
     if (config.evidence_gate) bad("evidence_gate isn't built");
     // §8.1: odd, so that no round can be a tie, and at least MIN_SAMPLE_SIZE.
     if (!valid_sample_size(config.sample_size)) bad("sample_size must be odd and in [7,128]");
+    if (config.min_polled > config.sample_size) bad("min_polled must be at most sample_size");
+    if (config.min_polled == 0) config.min_polled = config.sample_size;
     Limits limits;
     if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits, config.sample_size) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
@@ -163,7 +165,7 @@ std::uint32_t SnowstormNode::Impl::polled() const noexcept {
     return polled_peers(pollable_peers(), config_.sample_size);
 }
 bool SnowstormNode::Impl::gate_open() const noexcept {
-    return may_freeze(polled(), config_.sample_size, tip_network_size_);
+    return rounds_may_open(polled(), config_.min_polled);
 }
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
     return has_tip_ && on_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
