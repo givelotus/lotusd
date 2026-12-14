@@ -243,7 +243,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
 
-    OrderSetup() {
+    explicit OrderSetup(const std::vector<const char *> &extra_args = {})
+        : TestChain100Setup(ChainType::REGTEST, extra_args) {
         g_mempool_policy_for_test.reset();
         admission_test::FundWallet(*this, wallet, 64);
         BOOST_REQUIRE(!m_node.chainman->IsInitialBlockDownload());
@@ -4681,6 +4682,270 @@ BOOST_AUTO_TEST_CASE(the_minimum_is_the_sample_size_outside_regtest) {
         out.ForceSetArg("-snowstormminpolled", bad);
         BOOST_CHECK(!node::SnowstormMinPolled(out, *reg_params, 37));
     }
+}
+
+namespace {
+/** The TipChanged of the next tip change, once the owner has finished it. */
+ss::TipChanged NextTipChanged(OrderSetup &setup, size_t tips_before) {
+    ss::TipChanged last;
+    BOOST_REQUIRE(setup.state->WaitFor([&] {
+        size_t count{0};
+        for (const auto &e : setup.state->events) {
+            if (const auto *t{std::get_if<ss::TipChanged>(&e)}) {
+                ++count;
+                last = *t;
+            }
+        }
+        return count > tips_before;
+    }));
+    setup.Settle();
+    return last;
+}
+
+/** Has the core freeze each of `layers` in turn, each on the one before. */
+void FreezeLayers(OrderSetup &setup, const std::vector<std::vector<CTransactionRef>> &layers) {
+    std::array<uint8_t, 32> prefix{node::MakeSnowstormCommitment()->empty()->root()};
+    for (size_t j{0}; j < layers.size(); ++j) {
+        ss::Frozen frozen;
+        frozen.epoch = j + 1;
+        frozen.prefix_root = prefix;
+        frozen.overlay_root.fill(uint8_t(j + 1));
+        for (const auto &tx : layers[j]) {
+            ss::FrozenEntry entry;
+            entry.key = ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())};
+            entry.incarnation = 1;
+            entry.tx = std::make_shared<const node::SnowstormTxBody>(tx);
+            frozen.batch.push_back(std::move(entry));
+        }
+        std::sort(frozen.batch.begin(), frozen.batch.end(),
+                  [](const auto &a, const auto &b) { return a.key < b.key; });
+        prefix = frozen.overlay_root;
+        {
+            std::lock_guard lock{setup.state->mutex};
+            setup.state->script.push_back(std::move(frozen));
+        }
+        setup.SendCore(OrderSetup::PEER_A);
+        setup.Settle();
+    }
+    BOOST_REQUIRE_EQUAL(setup.FrozenCounter("batches"), int64_t(layers.size()));
+}
+
+std::vector<CTransactionRef> joined_txs(std::initializer_list<std::vector<CTransactionRef>> layers) {
+    std::vector<CTransactionRef> out;
+    for (const auto &layer : layers) out.insert(out.end(), layer.begin(), layer.end());
+    return out;
+}
+
+std::vector<CMutableTransaction> Mutables(const std::vector<CTransactionRef> &txs) {
+    std::vector<CMutableTransaction> out;
+    for (const auto &tx : txs) out.emplace_back(*tx);
+    return out;
+}
+
+/**
+ * A fork that fails part way. On the parent P of the tip H, B1 holds `t1`;
+ * B2 on B1 has a state root no connection reaches, so it fails as it connects.
+ * B1 arrived after H, so with as much work it loses to H. On return the tip is
+ * H, with `t1` back in the mempool, and HX on H, holding `x`, is built.
+ */
+struct FailingFork {
+    std::shared_ptr<const CBlock> b2;
+    std::shared_ptr<const CBlock> hx;
+};
+FailingFork BuildFailingFork(OrderSetup &setup, const CTransactionRef &t1, const CTransactionRef &x) {
+    auto &chainman{*setup.m_node.chainman};
+    auto &active{chainman.ActiveChainstate()};
+    const CScript script{GetScriptForDestination(PKHash(setup.coinbaseKey.GetPubKey()))};
+    const auto process{[&](const CBlock &block) {
+        BOOST_REQUIRE(chainman.ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
+    }};
+    const CBlock h{setup.CreateBlock({}, script, active)};
+    const CBlock b1{setup.CreateBlock(Mutables({t1}), script, active)};
+    process(h);
+    process(b1);
+    CBlockIndex *h_index{WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(h.GetHash()))};
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainman.ActiveTip()), h_index);
+    // Build B2 on B1, with B1 the tip for a moment.
+    BlockValidationState validation;
+    BOOST_REQUIRE(active.InvalidateBlock(validation, h_index));
+    BOOST_REQUIRE(active.ActivateBestChain(validation));
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainman.ActiveTip()->GetBlockHash()), b1.GetHash());
+    CBlock b2{setup.CreateBlock({}, script, active)};
+    b2.hashStateRoot = uint256::ONE;
+    while (!CheckProofOfWork(b2.GetHash(), b2.nBits, chainman.GetConsensus())) ++b2.nNonce;
+    WITH_LOCK(cs_main, active.ResetBlockFailureFlags(h_index));
+    BOOST_REQUIRE(active.ActivateBestChain(validation));
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainman.ActiveTip()), h_index);
+    BOOST_REQUIRE(setup.MempoolReaches([&] { return setup.InMempool(t1); }));
+    const CBlock hx{setup.CreateBlock(Mutables({x}), script, active)};
+    return {std::make_shared<const CBlock>(b2), std::make_shared<const CBlock>(hx)};
+}
+
+uint64_t EntryIdOf(OrderSetup &setup, const CTransactionRef &tx) {
+    LOCK(setup.m_node.mempool->cs);
+    return (**setup.m_node.mempool->GetIter(tx->GetId()))->GetEntryId();
+}
+
+/**
+ * What the failed fork left, which a rule reading the section's removals and
+ * the end tip's parent would have taken for a block of t1: B2 failed, t1 left
+ * the mempool for B1 and came back, and HX is a child of the section's start
+ * with one transaction beside its coinbase, as many as the first layer.
+ */
+void CheckForkRan(OrderSetup &setup, const FailingFork &fork, const CTransactionRef &t1,
+                  uint64_t t1_before, const BlockHash &start) {
+    LOCK(cs_main);
+    const CBlockIndex *b2{setup.m_node.chainman->m_blockman.LookupBlockIndex(fork.b2->GetHash())};
+    BOOST_REQUIRE(b2);
+    BOOST_CHECK(b2->nStatus.isInvalid());
+    BOOST_CHECK_NE(EntryIdOf(setup, t1), t1_before);
+    BOOST_CHECK(fork.hx->hashPrevBlock == start);
+    BOOST_CHECK_EQUAL(fork.hx->vtx.size(), 2U);
+}
+} // namespace
+
+// Contract §11.3 [2026-12-13]: a block of the first frozen layer keeps the
+// rest frozen, and the tip says how many layers it consumed and keeps.
+BOOST_AUTO_TEST_CASE(a_block_of_the_first_layer_keeps_the_rest) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()};
+    AdmitDirectly(t1);
+    AdmitDirectly(t2);
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    CreateAndProcessBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    const auto changed{NextTipChanged(*this, tips)};
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
+}
+
+// Contract §11.3 [2026-12-13]: the carry is decided from the connected block
+// and the mempool at the mark, never from removals earlier in the section. In
+// one section the tip goes to a fork that mines t1, the fork fails, and the tip
+// comes back and connects HX, which doesn't hold t1: HX's parent is the start,
+// yet nothing is consumed.
+BOOST_AUTO_TEST_CASE(a_failed_fork_in_the_section_consumes_nothing) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()}, x{NewTx()};
+    AdmitDirectly(t1);
+    AdmitDirectly(t2);
+    const auto fork{BuildFailingFork(*this, t1, x)};
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    const uint64_t t1_before{EntryIdOf(*this, t1)};
+    const BlockHash start{WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash())};
+    {
+        // B2 has more work than H and arrived first, so it is tried first; HX
+        // then wins once B2 fails, all in one call.
+        LOCK(cs_main);
+        BlockValidationState validation;
+        bool fresh{false};
+        BOOST_REQUIRE(m_node.chainman->AcceptBlock(fork.b2, validation, true, nullptr, &fresh, true));
+        BOOST_REQUIRE(m_node.chainman->AcceptBlock(fork.hx, validation, true, nullptr, &fresh, true));
+    }
+    BlockValidationState validation;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(validation));
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash()),
+                        fork.hx->GetHash());
+    BOOST_CHECK(InMempool(t1));
+    CheckForkRan(*this, fork, t1, t1_before, start);
+    const auto changed{NextTipChanged(*this, tips)};
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 0U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 0U);
+}
+
+// The same failed fork in a section of its own, which ends where it started,
+// and HX in the next, both drained together: the first section's removal of t1
+// doesn't count for HX.
+BOOST_AUTO_TEST_CASE(a_failed_fork_before_the_block_consumes_nothing) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()}, x{NewTx()};
+    AdmitDirectly(t1);
+    AdmitDirectly(t2);
+    const auto fork{BuildFailingFork(*this, t1, x)};
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    const uint64_t t1_before{EntryIdOf(*this, t1)};
+    StallAfterDrain();
+    const CBlockIndex *h{WITH_LOCK(cs_main, return m_node.chainman->ActiveTip())};
+    m_node.chainman->ProcessNewBlock(fork.b2, true, true, nullptr);
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()), h);
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(fork.hx, true, true, nullptr));
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash()),
+                        fork.hx->GetHash());
+    CheckForkRan(*this, fork, t1, t1_before, h->GetBlockHash());
+    state->Open();
+    const auto changed{NextTipChanged(*this, tips)};
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 0U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 0U);
+}
+
+namespace {
+//! A block size limit small enough that the fee floor's fullness term shows.
+struct SmallBlockOrderSetup : OrderSetup {
+    SmallBlockOrderSetup() : OrderSetup({"-regtestblocksizefloor=20000"}) {}
+};
+} // namespace
+
+// Contract §11.3 [2026-12-13]: a kept layer whose members, with every kept
+// layer before it, don't meet the new tip's fee floor is not kept, nor is any
+// after it: the block that would hold them couldn't hold them all.
+BOOST_FIXTURE_TEST_CASE(a_layer_the_new_tips_fee_floor_trims_is_not_kept, SmallBlockOrderSetup) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()};
+    std::vector<CTransactionRef> wide;
+    for (int i{0}; i < 8; ++i) {
+        BOOST_REQUIRE(next_output < wallet.outputs.size());
+        wide.push_back(admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 50, true));
+    }
+    for (const auto &tx : joined_txs({{t1}, {t2}, wide})) AdmitDirectly(tx);
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}, wide});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    CreateAndProcessBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    const auto changed{NextTipChanged(*this, tips)};
+    // On the new tip t2 alone meets the floor, and t2 with the wide layer does not.
+    {
+        LOCK(cs_main);
+        LOCK(m_node.mempool->cs);
+        const auto offer{[&](const std::vector<CTransactionRef> &txs) {
+            std::vector<std::pair<const CTransaction *, Amount>> offered;
+            for (const auto &tx : txs) offered.emplace_back(tx.get(), (**m_node.mempool->GetIter(tx->GetId()))->GetFee());
+            return node::PassesFeeFloor(m_node.chainman->m_blockman,
+                                        m_node.chainman->ActiveTip(), offered);
+        }};
+        BOOST_REQUIRE(offer({t2}));
+        BOOST_REQUIRE(!offer(joined_txs({{t2}, wide})));
+    }
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
+}
+
+// The connected block's one holder after validation is the tip mark, and the
+// carry lets it go: once the tip change is taken, the chainstate holds no
+// block and nothing else keeps this one.
+BOOST_AUTO_TEST_CASE(nothing_holds_the_connected_block_once_the_tip_is_taken) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()};
+    AdmitDirectly(t1);
+    AdmitDirectly(t2);
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    auto &active{m_node.chainman->ActiveChainstate()};
+    auto block{std::make_shared<const CBlock>(
+        CreateBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())), active))};
+    const std::weak_ptr<const CBlock> held{block};
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(block, true, true, nullptr));
+    block.reset();
+    BOOST_CHECK(WITH_LOCK(cs_main, return active.m_last_connected == nullptr));
+    // The host read the block: it consumed the layer the block holds.
+    BOOST_CHECK_EQUAL(NextTipChanged(*this, tips).consumed_epochs, 1U);
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    BOOST_CHECK(held.expired());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

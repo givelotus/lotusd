@@ -6,6 +6,7 @@
 #include <chain.h>
 
 void CChain::SetTip(CBlockIndex &block) {
+    ++m_changes;
     CBlockIndex *pindex = &block;
     vChain.resize(pindex->nHeight + 1);
     while (pindex && vChain[pindex->nHeight] != pindex) {

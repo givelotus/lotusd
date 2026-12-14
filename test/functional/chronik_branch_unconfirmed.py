@@ -553,6 +553,52 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         self.check_statuses(a, {txid: CONFIRMED})
         by_address.close()
         by_txid.close()
+        self.ws_carried_status(a, b, root)
+
+    def ws_carried_status(self, a, b, root):
+        """Two payments to the address frozen in two layers: the miner builds
+        on the one behind the newest, so its block holds the first, and the
+        second stays frozen across it. The address's subscriber gets the
+        first's confirmation and then the second's, with no status event for
+        the second in between. (A session drops a message equal to the one it
+        sent last, so a subscriber of the second's txid alone can't tell.)"""
+        self.log.info("WebSocket: a payment kept frozen across a block sends no status event")
+        pb = self.pb
+        chronik = a.get_chronik_client()
+        ws = chronik.ws()
+        with a.assert_debug_log([f"WS subscribe to branch {root[::-1].hex()}"]):
+            ws.sub_script("branch", root)
+        txids = []
+
+        def expect(i, msg_type, status=None):
+            msg = pb.MsgTx(msg_type=msg_type, txid=bytes.fromhex(txids[i])[::-1])
+            if status is not None:
+                msg.tx_status = status
+            assert_equal(ws.recv().tx, msg)
+
+        for i in range(2):
+            cb, value = self.take_coinbase(b)
+            raw = v7([spend_input(cb, 0, OP_TRUE)], [output(value - FEE, root)])
+            txids.append(a.decoderawtransaction(raw)["txid"])
+            assert_equal(a.sendrawtransaction(raw), txids[i])
+            expect(i, pb.TX_ADDED_TO_MEMPOOL)
+            # Frozen alone, so the next payment freezes in a layer of its own.
+            expect(i, pb.TX_STATUS_CHANGED, pb.TX_STATUS_FROZEN)
+            self.freeze(a, [txids[i]])
+
+        carried = a.getsnowstorminfo()["frozen"]["carried"]
+        block = self.generatetoaddress(a, 1, self.payer_address)[0]
+        assert_equal(a.getblock(block)["tx"][1:], [txids[0]])
+        self.wait_until(lambda: a.getsnowstorminfo()["frozen"]["carried"] == carried + 1)
+        self.check_statuses(a, {txids[0]: CONFIRMED, txids[1]: FROZEN})
+        expect(0, pb.TX_CONFIRMED)
+
+        block = self.generatetoaddress(a, 1, self.payer_address)[0]
+        assert_equal(a.getblock(block)["tx"][1:], [txids[1]])
+        # The next event is its confirmation: none came across the first block.
+        expect(1, pb.TX_CONFIRMED)
+        self.check_statuses(a, {txids[1]: CONFIRMED})
+        ws.close()
 
     def scenario(self, node, wallet):
         from test_framework.chronik.client import pb

@@ -12,7 +12,9 @@ freeze at every node, and one block takes both.
 
 A frozen layer that holds a mint, alone or with a child spending its output,
 is a template as it is: the miner's check that each input spends a member or
-a coin of the chain passes over the mint input, which spends neither.
+a coin of the chain passes over the mint input, which spends neither. A layer
+of a mint is kept frozen across a block of the layer before it, and mined from
+the new tip's overlay.
 """
 import struct
 
@@ -125,6 +127,36 @@ class SnowstormMintTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_on_tip(tip=tip)
         self.mine_closer(closer)
 
+    def carry_a_mint(self, spend_height, mint_height):
+        """Freeze a spend, then a mint in a layer of its own. The miner's block
+        holds the spend, the layer one behind the newest; every node keeps the
+        mint's layer frozen on the new tip, and the next block holds it."""
+        node = self.nodes[0]
+        frozen_before = [self.info(n)["frozen"]["overlay_size"] for n in self.nodes]
+        first = node.sendrawtransaction(self.spend(spend_height))
+        self.wait_until(lambda: all(
+            self.info(n)["frozen"]["overlay_size"] == frozen_before[i] + 1
+            for i, n in enumerate(self.nodes)), timeout=60)
+        mint = node.sendrawtransaction(self.mint(mint_height))
+        self.wait_until(lambda: all(
+            self.info(n)["frozen"]["overlay_size"] == frozen_before[i] + 2
+            for i, n in enumerate(self.nodes)), timeout=60)
+        carried = [self.info(n)["frozen"]["carried"] for n in self.nodes]
+        tip = self.generatetoaddress(node, 1, self.address, sync_fun=self.no_op)[0]
+        assert_equal(node.getblock(tip, 1)["tx"][1:], [first])
+        self.wait_on_tip(tip=tip)
+        self.wait_until(lambda: all(
+            self.info(n)["frozen"]["carried"] == carried[i] + 1
+            for i, n in enumerate(self.nodes)), timeout=60)
+        for n in self.nodes:
+            assert_equal(self.info(n)["frozen"]["overlay_size"], 1)
+            assert mint in n.getrawmempool()
+        unusable = self.info(node)["template"]["unusable"]
+        tip = self.generatetoaddress(node, 1, self.address, sync_fun=self.no_op)[0]
+        assert_equal(node.getblock(tip, 1)["tx"][1:], [mint])
+        assert_equal(self.info(node)["template"]["unusable"], unusable)
+        self.wait_on_tip(tip=tip)
+
     def mine_closer(self, closer):
         """Mine `closer`, frozen alone on the tip"""
         node = self.nodes[0]
@@ -199,6 +231,9 @@ class SnowstormMintTest(SnowstormMesh, BitcoinTestFramework):
         mint_txid = self.nodes[0].decoderawtransaction(mint)["txid"]
         self.mine_frozen_through_overlay([mint, self.child_of(mint, mint_txid)],
                                          closer_height=7)
+
+        self.log.info("A layer of a mint stays frozen across a block of the layer before it")
+        self.carry_a_mint(spend_height=8, mint_height=9)
 
 
 if __name__ == "__main__":

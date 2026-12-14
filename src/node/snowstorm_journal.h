@@ -6,6 +6,7 @@
 #define BITCOIN_NODE_SNOWSTORM_JOURNAL_H
 
 #include <nodeid.h>
+#include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 #include <sync.h>
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -57,11 +59,9 @@ public:
         uint64_t seq{0};
         BlockHash hash;
         int height{0};
-        //! The tip `hash` was connected on, alone; null after a disconnect or
-        //! when marks coalesced
-        BlockHash connected_on;
-        //! `hash`'s transactions, its coinbase included
-        uint64_t block_txs{0};
+        //! The block `hash`, when its section did nothing but connect it;
+        //! null otherwise, and when marks coalesced
+        std::shared_ptr<const CBlock> connected;
     };
     struct Drained {
         std::vector<Record> records;
@@ -84,8 +84,8 @@ public:
     void OnCleared() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void BeginTipSection() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void EndTipSection(bool changed, const BlockHash &tip, int height,
-                       const BlockHash &connected_on = BlockHash{},
-                       uint64_t block_txs = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+                       std::shared_ptr<const CBlock> connected = nullptr)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
      * Record a body entering the holding set, under the same lock as the
