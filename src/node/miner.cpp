@@ -429,17 +429,16 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
             if (!usable) {
                 break;
             }
-            // Each input spends a member or a coin of the chain. One that
-            // spends neither, a parent in a pool outside the overlay or one
-            // gone from every pool, leaves this overlay out rather than
-            // making every template fail its validity check.
-            for (const CTxIn &in : entry.tx->vin) {
-                if (!members.count(in.prevout.GetTxId()) &&
-                    !m_chainstate.CoinsTip().HaveCoin(in.prevout)) {
-                    usable = false;
-                    break;
-                }
-            }
+            // Each input that spends a coin spends a member or a coin of the
+            // chain. One that spends neither, a parent in a pool outside the
+            // overlay or one gone from every pool, leaves this overlay out
+            // rather than making every template fail its validity check.
+            usable = HaveInputs(
+                *entry.tx,
+                [&](const COutPoint &outpoint) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+                    return members.count(outpoint.GetTxId()) ||
+                           m_chainstate.CoinsTip().HaveCoin(outpoint);
+                });
         }
         if (!usable) continue;
         // The overlay is the template as it is, in block order: nothing of
