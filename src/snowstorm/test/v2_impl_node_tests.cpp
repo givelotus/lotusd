@@ -7291,6 +7291,55 @@ BOOST_AUTO_TEST_CASE(a_kept_batch_missing_a_member_starts_over_with_every_later_
         }
     }
 }
+/** §11.3 [2026-12-13]: a kept batch's absent member whose body the host has, though the core never
+ * admitted it, is in the new tip's live set: the batch is carried with that body, as at every node that
+ * filled it. The live set decides, so a host and its core can't disagree on what a carry keeps. */
+BOOST_AUTO_TEST_CASE(a_kept_batch_whose_absent_member_survives_is_carried_with_its_body) {
+    auto node = connected_node(PEERS);
+    const auto first = tx(1), common = tx(2), stranger = tx(3);
+    node.apply(tip_event({{first, 1}}), 0);
+    Time now = 0;
+    const auto freeze_matching = [&](std::initializer_list<TxHandle> members) {
+        for (int i = 0; i < 40; ++i) {
+            const auto round = open_round(node, now);
+            for (const auto &[peer, poll] : round.polls) {
+                ReplyMatch match;
+                match.header = poll.header;
+                match.proof = candidate_proof(poll.nonce, sorted_ids(members));
+                for (const auto &action : node.apply(WireMessage{peer, frame(match)}, now)) {
+                    if (std::holds_alternative<Frozen>(action)) return std::get<Frozen>(action);
+                }
+            }
+        }
+        BOOST_FAIL("no freeze");
+        return Frozen{};
+    };
+    BOOST_REQUIRE_EQUAL(freeze_matching({first}).batch.size(), 1U);
+    node.apply(TxAdmitted{{common, 2}, 2}, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    const auto second = freeze_matching({common, stranger});
+    BOOST_REQUIRE_EQUAL(second.batch.size(), 2U);
+    BOOST_REQUIRE_EQUAL(node.stats().frozen_absent_members.size(), 1U);
+    // The block holds the first batch; the host's live set has both members of the second.
+    auto event = tip_event({{common, 4}, {stranger, 5}}, 3);
+    event.consumed_epochs = 1;
+    event.kept_epochs = UINT32_MAX;
+    const auto actions = node.apply(event, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    std::vector<Frozen> carried;
+    for (const auto &action : actions) if (const auto *f = std::get_if<Frozen>(&action)) carried.push_back(*f);
+    BOOST_REQUIRE_EQUAL(carried.size(), 1U);
+    BOOST_CHECK(carried[0].carried);
+    BOOST_CHECK_EQUAL(carried[0].epoch, 1U);
+    BOOST_REQUIRE_EQUAL(carried[0].batch.size(), 2U);
+    for (const auto &entry : carried[0].batch) BOOST_CHECK(entry.tx != nullptr);
+    BOOST_CHECK(carried[0].overlay_root == root_of({{common, stranger}}));
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.frozen_absent_members.size(), 0U);
+    BOOST_CHECK(body_of(stats, stranger).body_class == BodyClass::frozen);
+}
 /** §11.3 [2026-12-13], §6.11 row 1: a tip that's off keeps nothing, so no kept batch waits on a freeze that
  * can't come. */
 BOOST_AUTO_TEST_CASE(a_tip_that_is_off_keeps_nothing) {
