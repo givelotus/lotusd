@@ -455,7 +455,7 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
         for (const auto &entry : selected) {
             offered.push_back({entry.tx.get(), entry.fees, entry.sigChecks});
         }
-        if (!MinableOnTip(m_chainstate.m_blockman, pindexPrev, offered)) {
+        if (!MinableOnTip{m_chainstate.m_blockman, pindexPrev}.Add(offered)) {
             continue;
         }
         blockFitter = fitter;
@@ -854,6 +854,38 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
     }
 }
 
+namespace {
+lotus::v2::FeeFloorCandidate FeeFloorCandidateOf(const CTransaction &tx,
+                                                 Amount fee,
+                                                 uint64_t dust_limit) {
+    // A transaction that cannot be priced, or whose fee does not cover its
+    // token burn, is in no valid block: it is offered at a cost no fee meets.
+    const std::optional<uint64_t> cost = V2TransactionLinearCost(tx);
+    const Amount beyond_burn = fee - TokenOutputBurn(tx, dust_limit);
+    if (!cost || beyond_burn < Amount::zero()) {
+        return {std::numeric_limits<uint64_t>::max(), 0};
+    }
+    return {*cost, uint64_t(beyond_burn / SATOSHI)};
+}
+
+lotus::v2::MonetaryState ParentMonetaryState(const CBlockIndex *pindexPrev) {
+    lotus::v2::MonetaryState parent;
+    if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
+                                     uint64_t(pindexPrev->nHeight), parent)) {
+        throw std::runtime_error("parent monetary state is unavailable");
+    }
+    return parent;
+}
+
+// The tip's own limits: no -blockmaxsize, no minimum fee rate.
+BlockFitter::Options TipOnlyOptions(uint64_t block_size_limit) {
+    BlockFitter::Options options;
+    options.nBlockSizeLimit = block_size_limit;
+    options.blockMinFeeRate = CFeeRate(Amount::zero());
+    return options;
+}
+} // namespace
+
 std::vector<bool> SelectForFeeFloor(
     const lotus::v2::MonetaryState &parent, uint64_t block_size_limit,
     uint64_t dust_limit,
@@ -863,16 +895,7 @@ std::vector<bool> SelectForFeeFloor(
     std::vector<lotus::v2::FeeFloorCandidate> candidates;
     candidates.reserve(txs.size());
     for (const auto &[tx, fee] : txs) {
-        // A transaction that cannot be priced, or whose fee does not cover
-        // its token burn, is in no valid block: it is offered at a cost no
-        // fee meets.
-        const std::optional<uint64_t> cost = V2TransactionLinearCost(*tx);
-        const Amount beyond_burn = fee - TokenOutputBurn(*tx, dust_limit);
-        if (!cost || beyond_burn < Amount::zero()) {
-            candidates.push_back({std::numeric_limits<uint64_t>::max(), 0});
-            continue;
-        }
-        candidates.push_back({*cost, uint64_t(beyond_burn / SATOSHI)});
+        candidates.push_back(FeeFloorCandidateOf(*tx, fee, dust_limit));
     }
     std::vector<bool> kept;
     try {
@@ -915,24 +938,33 @@ std::vector<bool> BlockAssembler::SelectAtFeeFloor(
     return node::SelectAtFeeFloor(m_chainstate.m_blockman, pindexPrev, txs);
 }
 
-bool MinableOnTip(const BlockManager &blockman, const CBlockIndex *pindexPrev,
-                  const std::vector<OfferedTx> &txs) {
-    // The tip's own budgets: no -blockmaxsize, no minimum fee rate.
-    BlockFitter::Options options;
-    options.nBlockSizeLimit = blockman.NextBlockSizeLimit(pindexPrev).limit;
-    options.blockMinFeeRate = CFeeRate(Amount::zero());
-    BlockFitter fitter{options};
-    std::vector<std::pair<const CTransaction *, Amount>> offered;
-    offered.reserve(txs.size());
+MinableOnTip::MinableOnTip(const BlockManager &blockman,
+                           const CBlockIndex *pindexPrev)
+    : m_fitter{TipOnlyOptions(blockman.NextBlockSizeLimit(pindexPrev).limit)},
+      m_parent{ParentMonetaryState(pindexPrev)},
+      m_block_size_limit{blockman.NextBlockSizeLimit(pindexPrev).limit},
+      m_dust_limit{V2DustLimitAfter(pindexPrev->GetBlockHash(),
+                                    uint64_t(pindexPrev->nHeight))} {}
+
+bool MinableOnTip::Add(Span<const OfferedTx> txs) {
+    if (!m_minable) return false;
     for (const OfferedTx &offer : txs) {
         const uint64_t size{offer.tx->GetTotalSize()};
         const uint64_t script_cost{BlockFitter::ScriptCost(*offer.tx)};
-        if (!fitter.testTxFits(size, offer.sig_checks, script_cost)) return false;
-        fitter.addTx(size, offer.sig_checks, script_cost, offer.fee);
-        offered.emplace_back(offer.tx, offer.fee);
+        if (!m_fitter.testTxFits(size, offer.sig_checks, script_cost)) {
+            return m_minable = false;
+        }
+        m_fitter.addTx(size, offer.sig_checks, script_cost, offer.fee);
+        m_floor.Add(FeeFloorCandidateOf(*offer.tx, offer.fee, m_dust_limit));
     }
-    const std::vector<bool> kept{SelectAtFeeFloor(blockman, pindexPrev, offered)};
-    return std::find(kept.begin(), kept.end(), false) == kept.end();
+    try {
+        m_minable = m_floor.AllKept(lotus::v2::GetDefaultV2MonetaryProfile(),
+                                    m_parent, m_block_size_limit);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(
+            strprintf("%s: %s", __func__, failure.what()));
+    }
+    return m_minable;
 }
 
 std::vector<bool> SelectAtFeeFloor(
