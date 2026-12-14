@@ -4918,4 +4918,28 @@ BOOST_FIXTURE_TEST_CASE(a_layer_the_new_tips_fee_floor_trims_is_not_kept, SmallB
     BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
 }
 
+// The connected block's one holder after validation is the tip mark, and the
+// carry lets it go: once the tip change is taken, the chainstate holds no
+// block and nothing else keeps this one.
+BOOST_AUTO_TEST_CASE(nothing_holds_the_connected_block_once_the_tip_is_taken) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()};
+    AdmitDirectly(t1);
+    AdmitDirectly(t2);
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    auto &active{m_node.chainman->ActiveChainstate()};
+    auto block{std::make_shared<const CBlock>(
+        CreateBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())), active))};
+    const std::weak_ptr<const CBlock> held{block};
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(block, true, true, nullptr));
+    block.reset();
+    BOOST_CHECK(WITH_LOCK(cs_main, return active.m_last_connected == nullptr));
+    // The host read the block: it consumed the layer the block holds.
+    BOOST_CHECK_EQUAL(NextTipChanged(*this, tips).consumed_epochs, 1U);
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    BOOST_CHECK(held.expired());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
