@@ -100,6 +100,8 @@ struct BodyRec {
     mutable bool selected{};           // Working flag: kept by §8.5's conflict step, before closure.
     mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
     mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
+    // §5.5: the epoch of the batch that froze it on this tip. A tip has far fewer than 2^32 epochs.
+    mutable std::uint32_t frozen_in{};
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
     bool key_only() const noexcept { return incarnation == 0; }
@@ -540,12 +542,15 @@ private:
     // --- node_journal.cpp.
     bool journal_stale(JournalSeq seq);
     void reset_for_tip(const TipChanged &event, bool track);
-    /** §11.3 [2026-12-13]: the member keys of each frozen batch after the first `consumed`, in order,
-     * stopping before any whose bodies are not all tracked. */
-    std::vector<std::vector<TxKey>> kept_batches(std::uint32_t consumed) const;
+    /** §11.3 [2026-12-13]: the member keys of up to `kept` frozen batches after the first `consumed`, in
+     * order, stopping before any whose bodies are not all tracked. */
+    std::vector<std::vector<TxKey>> kept_batches(std::uint32_t consumed, std::uint32_t kept) const;
     /** §11.3 [2026-12-13]: refreezes kept batches on the new tip, from its empty prefix, stopping at the
-     * first with a member not live here. */
+     * first with a member not live here or two members of one short ID. */
     void carry_batches(const std::vector<std::vector<TxKey>> &kept);
+    /** §5.5: records the batch frozen at `epoch_` on `prefix_root_`, for a freeze by votes and a batch kept
+     * across a block alike: its IDs, each once, and its count of members. */
+    void record_batch(std::vector<ShortId> ids, std::uint64_t size, const Root &overlay_root, Time cut);
 
     // Configuration, fixed at construction. config_ comes first: it validates.
     Config config_;
