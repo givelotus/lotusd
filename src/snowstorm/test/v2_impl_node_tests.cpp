@@ -132,7 +132,14 @@ struct Net {
     Time fast_latency{10};
     std::uint64_t next_incarnation{1};
     std::size_t links{};
-    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS) {
+    /** If set, the delay of a message from one node to another, in place of `latency`. */
+    std::function<Time(std::size_t, std::size_t)> edge_latency;
+    /** If set, a message from one node to another for which it holds is lost: a partition. */
+    std::function<bool(std::size_t, std::size_t)> cut;
+    /** `linked`, if given, is the topology: nodes i and j share one link when it holds for them, and
+     * `peers` is ignored. It must be symmetric. */
+    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS,
+                 std::function<bool(std::size_t, std::size_t)> linked = {}) {
         for (std::size_t i = 0; i < count; ++i) {
             auto config = base_config(seed + i);
             if (tune) tune(config);
@@ -144,11 +151,11 @@ struct Net {
         fetches.resize(count);
         // Each pair of nodes shares `links` connections, so every node has at least `peers` peers
         // without running `peers`+1 nodes. Peer `link*count+j+1` of node i is node j over that link.
-        links = (peers + count - 2) / (count - 1);
+        links = linked ? 1 : (peers + count - 2) / (count - 1);
         for (std::size_t i = 0; i < count; ++i) {
             for (std::size_t link = 0; link < links; ++link) {
                 for (std::size_t j = 0; j < count; ++j) {
-                    if (i != j) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {WIRE_VERSION, 100, true}});
+                    if (i != j && (!linked || linked(i, j))) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {WIRE_VERSION, 100, true}});
                 }
             }
         }
@@ -169,7 +176,9 @@ struct Net {
             if (auto *send = std::get_if<Send>(&action)) {
                 const auto link = (send->peer - 1) / nodes.size();
                 const auto to = (send->peer - 1) % nodes.size();
-                const auto delay = (fast_node && (*fast_node == index || *fast_node == to)) ? fast_latency : latency;
+                const auto delay = edge_latency ? edge_latency(index, to)
+                                   : (fast_node && (*fast_node == index || *fast_node == to)) ? fast_latency : latency;
+                if (cut && cut(index, to)) continue;
                 wire.push({now + delay, order++, to, static_cast<PeerId>(link * nodes.size() + index + 1), std::move(send->bytes)});
             } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
                 fetches[index][fetch->fetch_id] = {fetch->peer, fetch->short_id};
@@ -7089,83 +7098,6 @@ BOOST_AUTO_TEST_CASE(within_a_tip_rounds_pause_below_the_minimum) {
     node.apply(PeerConnected{25, {WIRE_VERSION, 100, true}}, 60000002);
     BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 90000000)).size(), 25U);
 }
-/** One round in which every peer answers from the historical state `asserted` with root `root`: a MATCH
- * when the poll names that root, else a REPLY_DIFF (§6.4 steps 5 and 6). */
-Actions historical_round(SnowstormNode &node, Time &now, const std::vector<ShortId> &asserted, const Root &root) {
-    now += 1000000;
-    Actions results;
-    const auto actions = node.apply(TimerFired{}, now);
-    const auto stats = node.stats();
-    BOOST_REQUIRE(stats.round.open);
-    for (const auto &action : actions) {
-        const auto *send = std::get_if<Send>(&action);
-        if (send == nullptr) continue;
-        const auto poll = std::get<Poll>(*parse(send->bytes).message);
-        Bytes reply;
-        if (poll.root == root) {
-            ReplyMatch match;
-            match.header = poll.header;
-            match.proof = candidate_proof(poll.nonce, asserted);
-            reply = frame(match);
-        } else {
-            ReplyDiff diff;
-            diff.header = poll.header;
-            diff.root_vote = root;
-            diff.set_size = asserted.size();
-            diff.basis_check = basis_check(poll.nonce, asserted);
-            const auto &a_cap = stats.advertised_ids;
-            std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
-            std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
-            reply = frame(diff);
-        }
-        for (auto &result : node.apply(WireMessage{send->peer, reply}, now)) results.push_back(std::move(result));
-    }
-    BOOST_REQUIRE(!node.stats().round.open);
-    return results;
-}
-/** §6.11 row 1: a node behind polls its own prefix, every peer answers from the batch it froze there,
- * and the node takes that batch. An item already FINAL-in outside that batch is immutable (§8.4), so a
- * node that reached FINAL-in on it first stays apart until the tip. */
-BOOST_AUTO_TEST_CASE(historical_replies_bring_a_node_behind_to_the_batch_unless_it_is_final_in_outside_it) {
-    const auto a = tx(1), b = tx(2), x = tx(3);
-    const Commitment commitment;
-    std::vector<TxKey> batch_keys{{a->txid(), a->tx_hash()}, {b->txid(), b->tx_hash()}};
-    std::sort(batch_keys.begin(), batch_keys.end());
-    const auto batch_root = commitment.apply(commitment.empty(), batch_keys, {})->root();
-    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
-    const auto froze = [](const Actions &actions) {
-        return std::any_of(actions.begin(), actions.end(), [](const Action &action) { return std::holds_alternative<Frozen>(action); });
-    };
-    for (const bool final_in_first : {false, true}) {
-        BOOST_TEST_CONTEXT("final_in_first " << final_in_first) {
-            auto node = connected_node(PEERS);
-            node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
-            Time now = 0;
-            if (final_in_first) {
-                // Peers that still hold all three in W, before they froze a batch without x.
-                int rounds = 0;
-                while (item_of(node.stats(), id_of(x)).finality != Finality::final_in) {
-                    BOOST_REQUIRE_LT(++rounds, 40);
-                    now += 1000000;
-                    diff_round(node, now, everything);
-                }
-            }
-            // Every peer froze {a,b} and answers from that batch, as §6.4 step 3's historical state does.
-            bool frozen = false;
-            for (int round = 0; round < 60 && !frozen; ++round) frozen = froze(historical_round(node, now, batch, batch_root));
-            const auto stats = node.stats();
-            BOOST_CHECK_EQUAL(frozen, !final_in_first);
-            if (frozen) {
-                BOOST_REQUIRE_EQUAL(stats.batches.size(), 1U);
-                BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
-            } else {
-                BOOST_CHECK(item_of(stats, id_of(x)).finality == Finality::final_in);
-                BOOST_CHECK(body_of(stats, x).effective_in);
-                BOOST_CHECK_EQUAL(stats.epoch, 1U);
-            }
-        }
-    }
-}
 namespace {
 /** The old tip: every node of `net` freezes `layers` in order, one batch each. */
 void freeze_layers(Net &net, const std::vector<std::vector<TxHandle>> &layers, std::size_t nodes_with_last = SIZE_MAX) {
@@ -7472,6 +7404,1210 @@ BOOST_AUTO_TEST_CASE(a_kept_batch_with_two_members_of_one_id_on_the_new_tip_star
     BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
     BOOST_CHECK(s.batches[0].overlay_root == root_of({l2}));
     for (const auto &body : joined({l3, l4})) BOOST_CHECK(body_of(s, body).body_class != BodyClass::frozen);
+}
+/** One round: the first `historical` polls sent are answered from the frozen batch `batch` with root
+ * `batch_root` (a MATCH when the poll names that root, else a REPLY_DIFF, as §6.4 step 3's historical
+ * state answers), and the rest with a REPLY_DIFF asserting `rest` under another root. */
+/** §8.3 [v5.44]: answers every proof poll in `actions` (a poll at a prefix other than the node's):
+ * a MATCH of the empty set from a peer `froze` names, as a peer idle at the next epoch on that prefix
+ * sends, and REPLY_ABSTAIN(behind_epoch) from any other. Returns what the answers caused. */
+Actions answer_proofs(SnowstormNode &node, Time now, const Actions &actions, const std::function<bool(PeerId)> &froze) {
+    Actions results;
+    const auto prefix = node.stats().prefix_root;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto parsed = parse(send->bytes);
+        if (!parsed.message || !std::holds_alternative<Poll>(*parsed.message)) continue;
+        const auto &poll = std::get<Poll>(*parsed.message);
+        if (poll.header.prefix_root == prefix) continue;
+        Bytes reply;
+        if (froze(send->peer)) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, {});
+            reply = frame(match);
+        } else {
+            ReplyAbstain abstain;
+            abstain.header = poll.header;
+            abstain.reason = AbstainReason::behind_epoch;
+            reply = frame(abstain);
+        }
+        for (auto &result : node.apply(WireMessage{send->peer, reply}, now)) results.push_back(std::move(result));
+    }
+    return results;
+}
+Actions yield_round(SnowstormNode &node, Time &now, std::size_t historical, const std::vector<ShortId> &batch,
+                    const Root &batch_root, const std::vector<ShortId> &rest, bool answer = true) {
+    now += 1000000;
+    Actions results;
+    std::set<PeerId> frozen_peers;
+    const auto actions = node.apply(TimerFired{}, now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    const auto &a_cap = stats.advertised_ids;
+    std::size_t index = 0;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        const bool from_batch = index++ < historical;
+        const auto &asserted = from_batch ? batch : rest;
+        Bytes reply;
+        if (from_batch && poll.root == batch_root) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, asserted);
+            reply = frame(match);
+        } else {
+            ReplyDiff diff;
+            diff.header = poll.header;
+            if (from_batch) diff.root_vote = batch_root;
+            else diff.root_vote.fill(0x77);
+            diff.set_size = asserted.size();
+            diff.basis_check = basis_check(poll.nonce, asserted);
+            std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+            std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+            reply = frame(diff);
+        }
+        if (from_batch) frozen_peers.insert(send->peer);
+        for (auto &result : node.apply(WireMessage{send->peer, reply}, now)) results.push_back(std::move(result));
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    // §8.3 [v5.44]: a peer that froze the batch answers a poll at its prefix, from its next epoch, here
+    // idle (a MATCH of the empty set); one that didn't is behind that epoch.
+    if (!answer) return results;
+    for (auto &result : answer_proofs(node, now, results, [&](PeerId peer) { return frozen_peers.count(peer) != 0; })) results.push_back(std::move(result));
+    return results;
+}
+bool froze_in(const Actions &actions) {
+    return std::any_of(actions.begin(), actions.end(), [](const Action &action) { return std::holds_alternative<Frozen>(action); });
+}
+/** Drive `node` until `x` is FINAL-in, every peer asserting `everything`. */
+void reach_final_in(SnowstormNode &node, Time &now, const TxHandle &x, const std::vector<ShortId> &everything) {
+    int rounds = 0;
+    while (item_of(node.stats(), id_of(x)).finality != Finality::final_in) {
+        BOOST_REQUIRE_LT(++rounds, 40);
+        now += 1000000;
+        diff_round(node, now, everything);
+    }
+}
+/** §§6.11 row 1, 8.3 [v5.44, the owner's decision of 2026-12-13]: a node behind polls its own prefix,
+ * every peer answers from the batch it froze there, and the node takes that batch, even when it holds
+ * an item FINAL-in outside it: it freezes by adoption, and the item returns to open with the rest of
+ * W outside the batch, as any freeze returns them. No item's finality changes. */
+BOOST_AUTO_TEST_CASE(historical_replies_bring_a_node_behind_to_the_batch_even_when_it_is_final_in_outside_it) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch_root = root_of({a, b});
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    for (const bool final_in_first : {false, true}) {
+        BOOST_TEST_CONTEXT("final_in_first " << final_in_first) {
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+            Time now = 0;
+            if (final_in_first) reach_final_in(node, now, x, everything);
+            bool frozen = false;
+            int proved = 0, froze_at = 0;
+            for (int round = 1; round <= 60 && !frozen; ++round) {
+                frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+                if (proved == 0 && node.stats().counters.adoption_proof_polls != 0) proved = round;
+                if (frozen) froze_at = round;
+            }
+            const auto stats = node.stats();
+            BOOST_REQUIRE(frozen);
+            // The proof adds one round: sent at the end of the round the run qualified, answered within
+            // the next, which adopts at its end.
+            if (final_in_first) {
+                BOOST_TEST_MESSAGE("adoption: run qualified and proof polls sent in round " << proved << ", adopted in round " << froze_at);
+                BOOST_CHECK_EQUAL(froze_at, proved + 1);
+            }
+            BOOST_REQUIRE_EQUAL(stats.batches.size(), 1U);
+            BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+            if (final_in_first) BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 1U);
+            // x is open for the next epoch, a new item there.
+            BOOST_CHECK(std::none_of(stats.items.begin(), stats.items.end(), [&](const auto &item) {
+                return item.item == id_of(x) && item.finality != Finality::none;
+            }));
+            BOOST_CHECK(std::none_of(stats.bodies.begin(), stats.bodies.end(), [&](const auto &body) {
+                return body.item == id_of(x) && body.body_class == BodyClass::frozen;
+            }));
+        }
+    }
+}
+/** §8.3 [v5.44]: fewer than `a` replies for another root never adopt it, however many rounds: 22 of 37
+ * answer from a batch without the node's FINAL-in item, 15 keep it. */
+BOOST_AUTO_TEST_CASE(a_minority_cannot_make_a_node_adopt) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch_root = root_of({a, b});
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, x, everything);
+    const auto a_37 = node.stats().round.threshold;
+    BOOST_REQUIRE_EQUAL(a_37, 23U);
+    for (int round = 0; round < 300; ++round) BOOST_CHECK(!froze_in(yield_round(node, now, a_37 - 1, batch, batch_root, everything)));
+    const auto stats = node.stats();
+    BOOST_CHECK(item_of(stats, id_of(x)).finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 0U);
+    BOOST_CHECK_EQUAL(stats.adoption_run_length, 0U);
+    BOOST_CHECK_EQUAL(stats.epoch, 1U);
+    bool frozen = false;
+    for (int round = 0; round < 60 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    BOOST_CHECK(frozen);
+    BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 1U);
+    BOOST_CHECK(node.stats().batches.at(0).overlay_root == batch_root);
+}
+TxHandle spend_of(std::uint64_t name, std::uint64_t coin) {
+    return std::make_shared<Body>(name, std::vector<OutPointKey>{{make_id(coin, 3), 0}});
+}
+/** §§8.3, 8.5 [v5.44]: a FINAL-in spend's rival in the quorum's batch: the node adopts the batch, the
+ * rival in it, and its own spend loses to the frozen batch by the frozen-conflict rule. */
+BOOST_AUTO_TEST_CASE(a_node_adopts_a_batch_with_the_rival_of_its_final_in_spend) {
+    const auto a = tx(1);
+    const auto mine = spend_of(10, 60), theirs = spend_of(11, 60);
+    const auto batch_root = root_of({a, theirs});
+    const auto batch = sorted_ids({a, theirs}), mine_set = sorted_ids({a, mine});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {mine, 2}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, mine, mine_set);
+    node.apply(TxAdmitted{{theirs, 3}, 2}, now);
+    bool frozen = false;
+    for (int round = 0; round < 80 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    auto stats = node.stats();
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+    BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 1U);
+    // The next epoch: the node's own spend conflicts with the frozen batch, so it is never a candidate.
+    BOOST_CHECK(std::none_of(stats.bodies.begin(), stats.bodies.end(), [&](const auto &body) { return body.item == id_of(mine) && body.body_class == BodyClass::frozen; }));
+    for (int round = 0; round < 10 && node.stats().round.open == false && !node.stats().idle; ++round) diff_round(node, now, sorted_ids({mine}));
+    stats = node.stats();
+    BOOST_CHECK(std::find(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(mine)) == stats.advertised_ids.end() || stats.idle);
+    BOOST_CHECK_EQUAL(stats.batches.size(), 1U);
+}
+/** A quorum that reports a root the node's own bodies don't hash to changes nothing: 37 of 37 assert
+ * the node's batch-like set {a, b} under a root that is not that set's. */
+BOOST_AUTO_TEST_CASE(a_lying_quorum_changes_nothing) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    Root fake;
+    fake.fill(0x55);
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, x, everything);
+    for (int round = 0; round < 80; ++round) BOOST_CHECK(!froze_in(yield_round(node, now, PEERS, batch, fake, {})));
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 0U);
+    BOOST_CHECK(item_of(stats, id_of(x)).finality == Finality::final_in);
+}
+/** A quorum's batch with a body the node doesn't hold: it can't compute the root, so it waits. Once
+ * the body arrives (discovery's fetch, here the host's admission) it adopts; one that never arrives
+ * leaves it apart until the tip, which discards the run. */
+BOOST_AUTO_TEST_CASE(a_batch_with_a_body_the_node_lacks_waits_for_the_body) {
+    const auto a = tx(1), c = tx(2), x = tx(3);
+    const auto batch_root = root_of({a, c});
+    const auto batch = sorted_ids({a, c}), everything = sorted_ids({a, x});
+    for (const bool arrives : {true, false}) {
+        BOOST_TEST_CONTEXT("arrives " << arrives) {
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {x, 3}}), 0);
+            Time now = 0;
+            reach_final_in(node, now, x, everything);
+            for (int round = 0; round < 60; ++round) BOOST_CHECK(!froze_in(yield_round(node, now, PEERS, batch, batch_root, {})));
+            BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+            if (arrives) {
+                node.apply(TxAdmitted{{c, 2}, 2}, now);
+                bool frozen = false;
+                for (int round = 0; round < 10 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+                BOOST_CHECK(frozen);
+                BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 1U);
+            } else {
+                BOOST_CHECK_GT(node.stats().adoption_run_length, 0U);
+                node.apply(tip_event({{a, 1}, {x, 3}}, 2), now);
+                BOOST_CHECK_EQUAL(node.stats().adoption_run_length, 0U);
+                BOOST_CHECK_EQUAL(node.stats().batches.size(), 0U);
+            }
+        }
+    }
+}
+/** S must be a batch the node could freeze: two members spending one outpoint, a member whose tracked
+ * parent is unfrozen and outside S, or a member conflicting with an earlier batch, and it adopts
+ * nothing, even when S hashes to the quorum's root. */
+BOOST_AUTO_TEST_CASE(a_node_adopts_only_a_batch_it_could_freeze) {
+    const auto a = tx(1);
+    {
+        BOOST_TEST_CONTEXT("two spends of one coin") {
+            const auto mine = spend_of(10, 60), theirs = spend_of(11, 60);
+            const auto both = sorted_ids({a, mine, theirs});
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {mine, 2}, {theirs, 3}}), 0);
+            Time now = 0;
+            for (int round = 0; round < 80; ++round) BOOST_CHECK(!froze_in(yield_round(node, now, PEERS, both, root_of({a, mine, theirs}), {})));
+            BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+        }
+    }
+    {
+        BOOST_TEST_CONTEXT("a parent outside") {
+            const auto parent = tx(20);
+            const TxHandle child = std::make_shared<Body>(21, std::vector<OutPointKey>{{parent->txid(), 0}});
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {parent, 2}, {child, 3}}), 0);
+            Time now = 0;
+            for (int round = 0; round < 80; ++round) BOOST_CHECK(!froze_in(yield_round(node, now, PEERS, sorted_ids({a, child}), root_of({a, child}), {})));
+            BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+        }
+    }
+    {
+        BOOST_TEST_CONTEXT("a conflict with an earlier batch") {
+            const auto mine = spend_of(10, 60), theirs = spend_of(11, 60);
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{theirs, 1}}), 0);
+            Time now = 0;
+            bool frozen = false;
+            for (int round = 0; round < 40 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, sorted_ids({theirs}), root_of({theirs}), {}));
+            BOOST_REQUIRE(frozen);
+            node.apply(TxAdmitted{{a, 2}, 2}, now);
+            node.apply(TxAdmitted{{mine, 3}, 3}, now);
+            const Commitment commitment;
+            std::vector<TxKey> first{{theirs->txid(), theirs->tx_hash()}}, second{{a->txid(), a->tx_hash()}, {mine->txid(), mine->tx_hash()}};
+            std::sort(second.begin(), second.end());
+            const auto root = commitment.apply(commitment.apply(commitment.empty(), first, {}), second, {})->root();
+            for (int round = 0; round < 80; ++round) {
+                if (node.stats().idle) break;
+                BOOST_CHECK(!froze_in(yield_round(node, now, PEERS, sorted_ids({a, mine}), root, {})));
+            }
+            BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+            BOOST_CHECK_EQUAL(node.stats().batches.size(), 1U);
+        }
+    }
+}
+/** The adoption run is one tip's, epoch's, cut's and number polled's: each of those starts it again. */
+BOOST_AUTO_TEST_CASE(the_adoption_run_is_cleared_by_tip_epoch_k_and_every_cut) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch_root = root_of({a, b});
+    const auto batch = sorted_ids({a, b}), everything = sorted_ids({a, b, x});
+    // 27 of 37: a run of 36 rounds (§8.3's table), long enough to interrupt.
+    const auto setup = [&](SnowstormNode &node, Time &now) {
+        node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}, 1), 0);
+        reach_final_in(node, now, x, everything);
+        for (int round = 0; round < 5; ++round) BOOST_REQUIRE(!froze_in(yield_round(node, now, 27, batch, batch_root, everything)));
+        BOOST_REQUIRE_EQUAL(node.stats().adoption_run_length, 5U);
+    };
+    {
+        auto node = connected_node(PEERS + 1);
+        Time now = 0;
+        setup(node, now);
+        node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}, 2), now);
+        BOOST_CHECK_EQUAL(node.stats().adoption_run_length, 0U);
+    }
+    {
+        // k: 38 peers to 36 polls 36, so the next round starts the run again (the minimum lowered
+        // to 36, so that the round opens).
+        auto node = connected_node(PEERS + 1, 0, 36);
+        Time now = 0;
+        setup(node, now);
+        node.apply(PeerDisconnected{1}, now);
+        node.apply(PeerDisconnected{2}, now);
+        yield_round(node, now, 27, batch, batch_root, everything);
+        BOOST_CHECK_EQUAL(node.stats().round.k, 36U);
+        BOOST_CHECK_LE(node.stats().adoption_run_length, 1U);
+    }
+    {
+        // A cut's return step: W empties as the host removes every body, an idle cut runs.
+        auto node = connected_node(PEERS + 1);
+        Time now = 0;
+        setup(node, now);
+        const auto cuts = node.stats().counters.cuts_performed;
+        node.apply(removal(a, 1, 2), now);
+        node.apply(removal(b, 2, 3), now);
+        node.apply(removal(x, 3, 4), now);
+        node.apply(TimerFired{}, now + 100000000);
+        BOOST_CHECK_GT(node.stats().counters.cuts_performed, cuts);
+        BOOST_CHECK_EQUAL(node.stats().adoption_run_length, 0U);
+    }
+    {
+        // An epoch: the node's own freeze.
+        auto node = connected_node(PEERS + 1);
+        Time now = 0;
+        setup(node, now);
+        bool frozen = false;
+        for (int round = 0; round < 40 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS + 1, everything, root_of({a, b, x}), {}));
+        BOOST_REQUIRE(frozen);
+        BOOST_CHECK_EQUAL(node.stats().adoption_run_length, 0U);
+        BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+    }
+}
+/** Review R3 of the FINAL-in yield, trap 1: both spends of a coin tracked from the start, so the rival went
+ * FINAL-out on the rounds that took the node's spend FINAL-in. Every peer then answers from the batch
+ * holding the rival: the node must take that batch, not end with neither spend. */
+BOOST_AUTO_TEST_CASE(a_node_takes_the_batch_with_its_rival_after_the_rival_went_final_out) {
+    const auto a = tx(1);
+    const TxHandle mine = std::make_shared<Body>(10, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(11, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const auto batch_root = root_of({a, theirs});
+    const auto batch = sorted_ids({a, theirs}), mine_set = sorted_ids({a, mine});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {mine, 2}, {theirs, 3}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, mine, mine_set);
+    BOOST_REQUIRE(item_of(node.stats(), id_of(theirs)).finality == Finality::final_out);
+    bool frozen = false;
+    for (int round = 0; round < 120 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK(stats.batches.at(0).overlay_root == batch_root);
+}
+/** Review R3 of the FINAL-in yield, trap 2: at testnet's K=15 a quorum of 12 (a=10 <= 12 < g=13) answers from
+ * the batch holding the rival, for longer than the contested bound. The node must take the batch, not
+ * have the bound eject both spends. */
+BOOST_AUTO_TEST_CASE(a_node_takes_a_quorums_batch_with_its_rival_past_the_contested_bound) {
+    const auto a = tx(1);
+    const TxHandle mine = std::make_shared<Body>(10, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(11, std::vector<OutPointKey>{{make_id(60, 3), 0}});
+    const auto batch_root = root_of({a, theirs});
+    const auto batch = sorted_ids({a, theirs}), mine_set = sorted_ids({a, mine});
+    auto config = base_config(5);
+    config.sample_size = 15;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 15; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{a, 1}, {mine, 2}}), 0);
+    Time now = 0;
+    reach_final_in(node, now, mine, mine_set);
+    node.apply(TxAdmitted{{theirs, 3}, 2}, now);
+    bool frozen = false;
+    for (int round = 0; round < 200 && !frozen; ++round) frozen = froze_in(yield_round(node, now, 12, batch, batch_root, mine_set));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK(stats.batches.at(0).overlay_root == batch_root);
+}
+namespace {
+/** The proof polls in `actions`: polls at a prefix other than `node`'s own. */
+std::vector<std::pair<PeerId, Bytes>> proof_sends(const SnowstormNode &node, const Actions &actions) {
+    std::vector<std::pair<PeerId, Bytes>> out;
+    const auto prefix = node.stats().prefix_root;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto parsed = parse(send->bytes);
+        if (parsed.message && std::holds_alternative<Poll>(*parsed.message) && std::get<Poll>(*parsed.message).header.prefix_root != prefix) {
+            out.emplace_back(send->peer, send->bytes);
+        }
+    }
+    return out;
+}
+/** What `responder` sends back for `poll`, sent by `peer`. */
+Bytes answer_of(SnowstormNode &responder, PeerId peer, const Bytes &poll, Time now) {
+    for (const auto &action : responder.apply(WireMessage{peer, poll}, now)) {
+        if (const auto *send = std::get_if<Send>(&action)) return send->bytes;
+    }
+    BOOST_FAIL("no answer: epoch " << responder.stats().epoch << " on " << responder.stats().snowstorm_on << " peers " << responder.stats().peers.size());
+    return {};
+}
+bool is_vote(const Bytes &bytes) {
+    const auto parsed = parse(bytes);
+    BOOST_REQUIRE(parsed.error == ParseError::ok);
+    return !std::holds_alternative<ReplyAbstain>(*parsed.message);
+}
+AbstainReason reason_of(const Bytes &bytes) {
+    const auto parsed = parse(bytes);
+    BOOST_REQUIRE(parsed.error == ParseError::ok);
+    BOOST_REQUIRE(std::holds_alternative<ReplyAbstain>(*parsed.message));
+    return std::get<ReplyAbstain>(*parsed.message).reason;
+}
+/** A node that froze `batch` (from `bodies`) as its first batch, then has `later` in its next W. */
+SnowstormNode frozen_responder(const std::vector<TxHandle> &bodies, const std::vector<ShortId> &batch, const std::vector<TxHandle> &later = {}) {
+    auto node = connected_node(PEERS);
+    std::vector<AdmittedEntry> surviving;
+    Incarnation incarnation = 1;
+    for (const auto &body : bodies) surviving.push_back({body, incarnation++});
+    node.apply(tip_event(surviving), 0);
+    Time now = 0;
+    BOOST_REQUIRE(freeze_on(node, now, batch));
+    JournalSeq seq = 2;
+    for (const auto &body : later) node.apply(TxAdmitted{{body, incarnation++}, seq++}, now);
+    if (!later.empty()) {
+        now += 1000000;
+        node.apply(TimerFired{}, now);  // The cut: `later` is W at the next epoch.
+        BOOST_REQUIRE(!node.stats().idle);
+    }
+    return node;
+}
+} // namespace
+/** §8.3 [v5.44]: adoption never creates a freeze: it takes a batch at least `a` polled peers have
+ * already frozen, proven by their answering at its prefix. The proof poll goes once, to each peer that
+ * reported R, at epoch k+1 and prefix R. A peer that froze R answers it with a vote (idle there: a
+ * MATCH of the empty set; with a W there: a difference). Every peer that didn't abstains, and no
+ * abstention counts: still at k with W = S (the unfrozen working set of the review's schedule 2.4-B),
+ * idle at k and with a resync pending at k: behind_epoch; at k+1 on another prefix: prefix_mismatch;
+ * off for the tip: resource_limited; paused within the tip by the gate: as its state, behind_epoch;
+ * another tip: tip_mismatch. `a` answers that voted, each peer once, adopt; `a - 1` don't, and the
+ * polls are not sent again within the run. */
+BOOST_AUTO_TEST_CASE(a_proof_poll_is_answered_only_by_a_peer_that_froze_the_batch) {
+    const auto a = tx(1), b = tx(2), x = tx(3), c = tx(4), y = tx(5);
+    const auto batch_root = root_of({a, b});
+    const auto batch = sorted_ids({a, b});
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+    Time now = 0;
+    // x FINAL-in: the node can't freeze {a, b} by its own W.
+    reach_final_in(node, now, x, sorted_ids({a, b, x}));
+    std::vector<std::pair<PeerId, Bytes>> proofs;
+    int rounds = 0;
+    while (proofs.empty()) {
+        BOOST_REQUIRE_LT(++rounds, 20);
+        const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
+        BOOST_REQUIRE(!froze_in(actions));
+        proofs = proof_sends(node, actions);
+    }
+    BOOST_REQUIRE_EQUAL(proofs.size(), std::size_t{PEERS});
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, std::uint64_t{PEERS});
+    const auto threshold = node.stats().round.threshold;
+    BOOST_REQUIRE_GT(threshold, 1U);
+    {
+        const auto poll = std::get<Poll>(*parse(proofs[0].second).message);
+        BOOST_CHECK_EQUAL(poll.header.epoch, node.stats().epoch + 1);
+        BOOST_CHECK(poll.header.prefix_root == batch_root);
+    }
+    // Every state of a peer that has not frozen R.
+    auto idle_frozen = frozen_responder({a, b}, batch);
+    auto active_frozen = frozen_responder({a, b}, batch, {y});
+    auto unfrozen = connected_node(PEERS);
+    unfrozen.apply(tip_event({{a, 1}, {b, 2}}), 0);
+    {
+        Time t = 0;
+        open_round(unfrozen, t);  // Cut: W = {a, b}, unfrozen.
+        BOOST_REQUIRE(!unfrozen.stats().idle);
+    }
+    auto idle = connected_node(PEERS);
+    idle.apply(tip_event({}), 0);
+    auto resyncing = connected_node(PEERS);
+    resyncing.apply(tip_event({{a, 1}, {b, 2}}), 0);
+    resyncing.apply(JournalOverflowed{tip_context()}, 1);
+    BOOST_REQUIRE(resyncing.stats().resync_pending);
+    auto other_prefix = frozen_responder({a, c}, sorted_ids({a, c}));
+    auto off = connected_node(4);
+    off.apply(tip_event({{a, 1}, {b, 2}}), 0);
+    for (PeerId peer = 5; peer <= PEERS; ++peer) off.apply(PeerConnected{peer, {WIRE_VERSION, 100, false}}, 1);
+    BOOST_REQUIRE(!off.stats().snowstorm_on);
+    auto paused = connected_node(PEERS);
+    paused.apply(tip_event({{a, 1}, {b, 2}}, 1), 0);
+    for (PeerId peer = 5; peer <= PEERS; ++peer) paused.apply(PeerDisconnected{peer}, 1);
+    for (PeerId peer = 5; peer <= PEERS; ++peer) paused.apply(PeerConnected{peer, {WIRE_VERSION, 100, false}}, 2);
+    BOOST_REQUIRE(paused.stats().snowstorm_on);
+    auto other_tip = connected_node(PEERS);
+    {
+        auto tip = tip_event({{a, 1}, {b, 2}});
+        tip.context.fill(8);
+        other_tip.apply(tip, 0);
+    }
+    // Responders keep their own clocks, all behind this one.
+    Time responder_time = 4000000000;
+    const auto &[first_peer, first_poll] = proofs[0];
+    BOOST_CHECK(std::holds_alternative<ReplyMatch>(*parse(answer_of(idle_frozen, first_peer, first_poll, ++responder_time)).message));
+    BOOST_CHECK(is_vote(answer_of(active_frozen, first_peer, first_poll, ++responder_time)));
+    BOOST_CHECK(reason_of(answer_of(unfrozen, first_peer, first_poll, ++responder_time)) == AbstainReason::behind_epoch);
+    BOOST_CHECK(reason_of(answer_of(idle, first_peer, first_poll, ++responder_time)) == AbstainReason::behind_epoch);
+    BOOST_CHECK(reason_of(answer_of(resyncing, first_peer, first_poll, ++responder_time)) == AbstainReason::behind_epoch);
+    BOOST_CHECK(reason_of(answer_of(other_prefix, first_peer, first_poll, ++responder_time)) == AbstainReason::prefix_mismatch);
+    BOOST_CHECK(reason_of(answer_of(off, first_peer, first_poll, ++responder_time)) == AbstainReason::resource_limited);
+    BOOST_CHECK(reason_of(answer_of(paused, first_peer, first_poll, ++responder_time)) == AbstainReason::behind_epoch);
+    BOOST_CHECK(reason_of(answer_of(other_tip, first_peer, first_poll, ++responder_time)) == AbstainReason::tip_mismatch);
+    // The poller: abstentions of every kind from the first peers, then votes from peers that froze, one
+    // short of `a`, the first of them twice.
+    std::vector<SnowstormNode *> abstaining{&unfrozen, &idle, &resyncing, &other_prefix, &off, &paused, &other_tip};
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < abstaining.size(); ++i, ++next) {
+        node.apply(WireMessage{proofs[next].first, answer_of(*abstaining[i], proofs[next].first, proofs[next].second, ++responder_time)}, now);
+    }
+    for (std::uint32_t i = 0; i + 1 < threshold; ++i, ++next) {
+        auto &responder = i % 2 == 0 ? idle_frozen : active_frozen;
+        const auto answer = answer_of(responder, proofs[next].first, proofs[next].second, ++responder_time);
+        node.apply(WireMessage{proofs[next].first, answer}, now);
+        if (i == 0) node.apply(WireMessage{proofs[next].first, answer}, now);
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, threshold - 1);
+    for (int round = 0; round < 5; ++round) {
+        const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
+        BOOST_CHECK(!froze_in(actions));
+        BOOST_CHECK(proof_sends(node, actions).empty());
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, std::uint64_t{PEERS});
+    // The `a`th peer that froze: the next round end adopts.
+    node.apply(WireMessage{proofs[next].first, answer_of(idle_frozen, proofs[next].first, proofs[next].second, ++responder_time)}, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, threshold);
+    const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
+    BOOST_CHECK(froze_in(actions));
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 1U);
+    BOOST_REQUIRE_EQUAL(stats.batches.size(), 1U);
+    BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+}
+
+namespace {
+/** The independent adoption review's schedule 2.4-B, as it wrote it (its comments kept): two honest
+ * communities at K = 15, D = 15, each a core whose own W can't freeze and an extra whose FINAL-in item
+ * keeps it apart, joined by a few cross links. */
+/** A BodyOutcome with every field named, for the scheduled network. */
+BodyOutcome outcome_of(FetchId fetch, BodyStatus status, BodyBinding binding, std::optional<TxHash> hash = {}, std::optional<TxId> txid = {},
+                       RefusalReason refusal = RefusalReason::resource) {
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch;
+    outcome.status = status;
+    outcome.binding = binding;
+    outcome.body_tx_hash = hash;
+    outcome.body_txid = txid;
+    outcome.refusal = refusal;
+    return outcome;
+}
+const ItemObservation *schedule_item(const Stats &stats, ShortId id) {
+    for (const auto &item : stats.items) if (item.item == id) return &item;
+    return nullptr;
+}
+struct ScheduleHost {
+    std::unique_ptr<SnowstormNode> core;
+    JournalSeq seq{1};
+    Incarnation next_inc{1};
+    Time sched{-1};
+    std::unordered_map<ShortId, TxHandle> known;
+    std::set<TxKey> admitted;
+    std::set<OutPointKey> live_spent, frozen_spent;
+    bool froze_a{false}, froze_b{false};
+};
+
+struct ScheduleEvent {
+    Time at{};
+    std::uint64_t ord{};
+    int kind{}; // 0=wire, 1=fetch, 2=timer
+    int u{}, v{};
+    Bytes payload;
+    ShortId sid{};
+    FetchId fid{};
+    bool operator>(const ScheduleEvent &o) const { return at != o.at ? at > o.at : ord > o.ord; }
+};
+
+struct ScheduleOutcome { int frozen_a, frozen_b; std::uint64_t adopted; int phase1_froze, phase1_final_in; };
+ScheduleOutcome run_schedule_2_4_b(bool enable_adoption) {
+    testing::set_batch_adoption(enable_adoption);
+    OutPointKey o0{make_id(999, 9), 0};
+    TxHandle txA = std::make_shared<Body>(1, std::vector<OutPointKey>{o0});
+    TxHandle txB = std::make_shared<Body>(2, std::vector<OutPointKey>{o0});
+    TxHandle txX1 = tx(30);
+    TxHandle txX2 = tx(31);
+    std::vector<TxHandle> txZ1, txZ2;
+    for (int i = 0; i < 15; ++i) {
+        txZ1.push_back(tx(100 + i));
+        txZ2.push_back(tx(200 + i));
+    }
+    TxKey keyA{txA->txid(), txA->tx_hash()}, keyB{txB->txid(), txB->tx_hash()};
+
+    // Nodes (70 total, K=15, every active node D=15, zero small rounds):
+    //   0..13 (14): A_core (Phase 2: hold {A}, poll 9 A_core + 3 B_core + 3 A_extra = 15 -> 9 < 10 matches!)
+    //  14..19  (6): A_extra (Phase 1: hit FINAL-in(X1) via 40..54 without freezing; Phase 2: poll 14 A_core + 1 A_extra = 15!)
+    //  20..33 (14): B_core (Phase 2: hold {B}, poll 9 B_core + 3 A_core + 3 B_extra = 15 -> 9 < 10 matches!)
+    //  34..39  (6): B_extra (Phase 1: hit FINAL-in(X2) via 55..69 without freezing; Phase 2: poll 14 B_core + 1 B_extra = 15!)
+    //  40..54 (15): Phase-1 helper peers for A_extra (hold {A, X1, Z1_j})
+    //  55..69 (15): Phase-1 helper peers for B_extra (hold {B, X2, Z2_j})
+    const int N = 70, K = 15;
+    const Time T_SWITCH = 58000;  // 58 ms (3 rounds -> FINAL-in without freeze)
+    const Time T_END    = 6000000; // 6 s
+    std::mt19937_64 rng(42);
+    auto comm = std::make_shared<Commitment>();
+
+    std::vector<ScheduleHost> nodes(N);
+    std::vector<std::set<int>> conn(N);
+    for (int i = 0; i < N; ++i) {
+        Config cfg;
+        cfg.sample_size = K;
+        cfg.max_set_size = 256;
+        cfg.commitment = comm;
+        cfg.rng_seed = rng();
+        cfg.contested_min_time = 0; // 30-round bound
+        cfg.idle_poll_interval = 200000;
+        nodes[i].core = std::make_unique<SnowstormNode>(cfg);
+    }
+
+    std::priority_queue<ScheduleEvent, std::vector<ScheduleEvent>, std::greater<ScheduleEvent>> pq;
+    std::uint64_t ord = 1;
+    std::uniform_int_distribution<Time> jit(0, 1500);
+
+    auto proc = [&](int u, const Actions &acts, Time now) {
+        auto &nh = nodes[u];
+        for (const auto &act : acts) {
+            if (const auto *s = std::get_if<Send>(&act)) {
+                int v = static_cast<int>(s->peer) - 1;
+                Time arr = now + 8000 + jit(rng);
+                if (arr <= T_END) pq.push({arr, ord++, 0, v, u, s->bytes, 0, 0});
+            } else if (const auto *fb = std::get_if<FetchBody>(&act)) {
+                int v = static_cast<int>(fb->peer) - 1;
+                Time arr = now + 16000 + jit(rng);
+                if (arr <= T_END) pq.push({arr, ord++, 1, u, v, {}, fb->short_id, fb->fetch_id});
+            } else if (const auto *st = std::get_if<ScheduleTimer>(&act)) {
+                nh.sched = st->at;
+                if (st->at <= T_END) pq.push({st->at, ord++, 2, u, -1, {}, 0, 0});
+            } else if (const auto *fr = std::get_if<Frozen>(&act)) {
+                for (const auto &fe : fr->batch) {
+                    if (fe.key == keyA) nh.froze_a = true;
+                    if (fe.key == keyB) nh.froze_b = true;
+                    if (fe.tx) for (const auto &op : fe.tx->spent_inputs()) nh.frozen_spent.insert(op);
+                }
+            }
+        }
+    };
+
+    auto wire_out = [&](const std::vector<std::set<int>> &out, Time now) {
+        for (int u = 0; u < N; ++u) {
+            for (int v : out[u]) {
+                if (!conn[u].count(v)) {
+                    conn[u].insert(v);
+                    proc(u, nodes[u].core->apply(PeerConnected{static_cast<PeerId>(v + 1), {WIRE_VERSION, 16000, true}}, now), now);
+                }
+                if (!conn[v].count(u)) {
+                    conn[v].insert(u);
+                    proc(v, nodes[v].core->apply(PeerConnected{static_cast<PeerId>(u + 1), {WIRE_VERSION, 16000, out[v].count(u) > 0}}, now), now);
+                }
+            }
+        }
+    };
+    auto disc = [&](int u, int v, Time now) {
+        if (conn[u].erase(v)) proc(u, nodes[u].core->apply(PeerDisconnected{static_cast<PeerId>(v + 1)}, now), now);
+        if (conn[v].erase(u)) proc(v, nodes[v].core->apply(PeerDisconnected{static_cast<PeerId>(u + 1)}, now), now);
+    };
+    auto start_tip = [&](int u, const std::vector<TxHandle> &txs, Time now) {
+        auto &nh = nodes[u];
+        TipChanged tc;
+        tc.context = tip_context();
+        tc.key = KEY;
+        tc.seq = nh.seq++;
+        for (const auto &h : txs) {
+            tc.surviving.push_back({h, nh.next_inc++});
+            nh.known[id_of(h)] = h;
+            nh.admitted.insert({h->txid(), h->tx_hash()});
+            for (const auto &op : h->spent_inputs()) nh.live_spent.insert(op);
+        }
+        proc(u, nh.core->apply(tc, now), now);
+    };
+    auto run_until = [&](Time stop) {
+        while (!pq.empty() && pq.top().at <= stop) {
+            auto ev = pq.top(); pq.pop();
+            if (ev.kind == 2) {
+                auto &nh = nodes[ev.u];
+                if (nh.sched < 0 || ev.at < nh.sched) continue;
+                nh.sched = -1;
+                proc(ev.u, nh.core->apply(TimerFired{}, ev.at), ev.at);
+            } else if (ev.kind == 0) {
+                proc(ev.u, nodes[ev.u].core->apply(WireMessage{static_cast<PeerId>(ev.v + 1), ev.payload}, ev.at), ev.at);
+            } else {
+                auto &nh = nodes[ev.u];
+                auto &dn = nodes[ev.v];
+                auto it = dn.known.find(ev.sid);
+                if (it == dn.known.end()) {
+                    proc(ev.u, nh.core->apply(outcome_of(ev.fid, BodyStatus::not_found, BodyBinding::unbound), ev.at), ev.at);
+                } else {
+                    TxHandle body = it->second;
+                    TxKey k{body->txid(), body->tx_hash()};
+                    if (nh.admitted.count(k)) {
+                        proc(ev.u, nh.core->apply(outcome_of(ev.fid, BodyStatus::admitted, BodyBinding::matched, body->tx_hash()), ev.at), ev.at);
+                    } else {
+                        bool cf_f = false, cf_l = false;
+                        for (const auto &op : body->spent_inputs()) {
+                            if (nh.frozen_spent.count(op)) cf_f = true;
+                            if (nh.live_spent.count(op)) cf_l = true;
+                        }
+                        if (cf_f) {
+                            proc(ev.u, nh.core->apply(outcome_of(ev.fid, BodyStatus::refused, BodyBinding::matched, body->tx_hash(), body->txid(), RefusalReason::frozen_conflict), ev.at), ev.at);
+                        } else {
+                            proc(ev.u, nh.core->apply(outcome_of(ev.fid, cf_l ? BodyStatus::held : BodyStatus::admitted, BodyBinding::matched, body->tx_hash()), ev.at), ev.at);
+                            nh.known[id_of(body)] = body;
+                            nh.admitted.insert(k);
+                            for (const auto &op : body->spent_inputs()) nh.live_spent.insert(op);
+                            proc(ev.u, nh.core->apply(TxAdmitted{{body, nh.next_inc++}, nh.seq++}, ev.at), ev.at);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // Phase 1: A_extra (14..19) gets FINAL-in(X1) via 40..54; B_extra (34..39) gets FINAL-in(X2) via 55..69
+    std::vector<std::set<int>> out1(N);
+    for (int u = 14; u <= 19; ++u) for (int v = 40; v <= 54; ++v) out1[u].insert(v);
+    for (int u = 40; u <= 54; ++u) {
+        out1[u].insert(14);
+        for (int v = 40; v <= 54; ++v) if (v != u) out1[u].insert(v);
+    }
+    for (int u = 34; u <= 39; ++u) for (int v = 55; v <= 69; ++v) out1[u].insert(v);
+    for (int u = 55; u <= 69; ++u) {
+        out1[u].insert(34);
+        for (int v = 55; v <= 69; ++v) if (v != u) out1[u].insert(v);
+    }
+    wire_out(out1, 0);
+    for (int u = 14; u <= 19; ++u) start_tip(u, {txA, txX1}, 0);
+    for (int u = 40; u <= 54; ++u) start_tip(u, {txA, txX1, txZ1[u - 40]}, 0);
+    for (int u = 34; u <= 39; ++u) start_tip(u, {txB, txX2}, 0);
+    for (int u = 55; u <= 69; ++u) start_tip(u, {txB, txX2, txZ2[u - 55]}, 0);
+
+    run_until(T_SWITCH);
+
+    int ax_fin = 0, bx_fin = 0, p1_froze = 0;
+    for (int u = 14; u <= 19; ++u) {
+        if (nodes[u].froze_a) ++p1_froze;
+        if (auto *it = schedule_item(nodes[u].core->stats(), id_of(txX1)); it && it->finality == Finality::final_in) ++ax_fin;
+    }
+    for (int u = 34; u <= 39; ++u) {
+        if (nodes[u].froze_b) ++p1_froze;
+        if (auto *it = schedule_item(nodes[u].core->stats(), id_of(txX2)); it && it->finality == Finality::final_in) ++bx_fin;
+    }
+
+    // Phase 2: Disconnect Phase-1 peers; wire symmetric clustered graph on nodes 0..39 (ALL D=15!)
+    for (int u = 14; u <= 19; ++u) for (int v = 40; v <= 54; ++v) disc(u, v, T_SWITCH);
+    for (int u = 34; u <= 39; ++u) for (int v = 55; v <= 69; ++v) disc(u, v, T_SWITCH);
+
+    std::vector<std::set<int>> out2(N);
+    // A_core (0..13): 9 other A_core + 2 B_core + 4 A_extra = 15 (9 < 10 matches on {A}; 13/15 NO on B -> B retires at r=13 < 30!)
+    for (int idx = 0; idx < 14; ++idx) {
+        int u = idx;
+        for (int j = 1; j <= 9; ++j) out2[u].insert((idx + j) % 14);
+        for (int j = 0; j < 2; ++j) out2[u].insert(20 + ((idx * 2 + j) % 14));
+        for (int j = 0; j < 4; ++j) out2[u].insert(14 + ((idx + j) % 6));
+    }
+    // A_extra (14..19): all 14 A_core + 1 A_extra = 15
+    for (int idx = 0; idx < 6; ++idx) {
+        int u = 14 + idx;
+        for (int v = 0; v <= 13; ++v) out2[u].insert(v);
+        out2[u].insert(14 + ((idx + 1) % 6));
+    }
+    // B_core (20..33): 9 other B_core + 2 A_core + 4 B_extra = 15 (9 < 10 matches on {B}; 13/15 NO on A -> A retires at r=13 < 30!)
+    for (int idx = 0; idx < 14; ++idx) {
+        int u = 20 + idx;
+        for (int j = 1; j <= 9; ++j) out2[u].insert(20 + ((idx + j) % 14));
+        for (int j = 0; j < 2; ++j) out2[u].insert((idx * 2 + j) % 14);
+        for (int j = 0; j < 4; ++j) out2[u].insert(34 + ((idx + j) % 6));
+    }
+    // B_extra (34..39): all 14 B_core + 1 B_extra = 15
+    for (int idx = 0; idx < 6; ++idx) {
+        int u = 34 + idx;
+        for (int v = 20; v <= 33; ++v) out2[u].insert(v);
+        out2[u].insert(34 + ((idx + 1) % 6));
+    }
+    wire_out(out2, T_SWITCH);
+    for (int u = 0; u <= 13; ++u) start_tip(u, {txA}, T_SWITCH + 1000);
+    for (int u = 20; u <= 33; ++u) start_tip(u, {txB}, T_SWITCH + 1000);
+
+    run_until(T_END);
+
+    int fa = 0, fb = 0, tot_batches = 0;
+    std::uint64_t adopted = 0, proof_polls = 0, proofs = 0;
+    for (int u = 0; u < 40; ++u) {
+        if (nodes[u].froze_a) ++fa;
+        if (nodes[u].froze_b) ++fb;
+        auto st = nodes[u].core->stats();
+        adopted += st.counters.batches_adopted;
+        proof_polls += st.counters.adoption_proof_polls;
+        proofs += st.counters.adoption_proofs;
+        tot_batches += static_cast<int>(st.batches.size());
+    }
+    BOOST_TEST_MESSAGE("schedule 2.4-B adoption " << enable_adoption << ": p1 FINAL-in x " << ax_fin << "/" << bx_fin << " froze " << p1_froze
+                       << "; frozen A " << fa << " B " << fb << " batches " << tot_batches << " adopted " << adopted
+                       << " proof polls " << proof_polls << " proofs " << proofs);
+    testing::set_batch_adoption(true);
+    return {fa, fb, adopted, p1_froze, ax_fin + bx_fin};
+}
+
+} // namespace
+/** §8.3 [v5.44]: adoption never creates a freeze. The review's schedule 2.4-B (K = 15, every node
+ * D = 15, all honest) freezes nothing on either side without adoption; with adoption taken from
+ * unfrozen working sets it froze conflicting batches on both sides (20 and 20, 12 adoptions). With
+ * adoption only of a batch `a` polled peers have frozen, nothing freezes on either side, as without it:
+ * no peer froze, so no proof poll is answered. */
+BOOST_AUTO_TEST_CASE(adoption_never_creates_a_freeze_in_the_reviews_schedule) {
+    const auto off = run_schedule_2_4_b(false);
+    const auto on = run_schedule_2_4_b(true);
+    BOOST_CHECK_EQUAL(off.phase1_froze, 0);
+    BOOST_CHECK_EQUAL(off.frozen_a, 0);
+    BOOST_CHECK_EQUAL(off.frozen_b, 0);
+    BOOST_CHECK_EQUAL(on.frozen_a, 0);
+    BOOST_CHECK_EQUAL(on.frozen_b, 0);
+    BOOST_CHECK_EQUAL(on.adopted, 0U);
+}
+
+namespace {
+using ReplyFor = std::function<Bytes(const Poll &poll, std::size_t index, const std::vector<ShortId> &a_cap)>;
+/** One round, each poll answered by `reply_for`; `mid` runs once the round is open; then every proof
+ * poll is answered as `froze` says (a MATCH of the empty set, else behind_epoch). */
+Actions scripted_round(SnowstormNode &node, Time &now, const ReplyFor &reply_for, const std::function<void(SnowstormNode &, Time)> &mid,
+                       const std::function<bool(PeerId)> &froze) {
+    now += 1000000;
+    Actions results;
+    const auto actions = node.apply(TimerFired{}, now);
+    BOOST_REQUIRE(node.stats().round.open);
+    const auto a_cap = node.stats().advertised_ids;
+    if (mid) mid(node, now);
+    std::size_t index = 0;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        for (auto &result : node.apply(WireMessage{send->peer, reply_for(poll, index++, a_cap)}, now)) results.push_back(std::move(result));
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    for (auto &result : answer_proofs(node, now, results, froze)) results.push_back(std::move(result));
+    return results;
+}
+Bytes diff_reply(const Poll &poll, const Root &root, const std::vector<ShortId> &a_cap, const std::vector<ShortId> &asserted) {
+    ReplyDiff diff;
+    diff.header = poll.header;
+    diff.root_vote = root;
+    diff.set_size = asserted.size();
+    diff.basis_check = basis_check(poll.nonce, asserted);
+    std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+    std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+    return frame(diff);
+}
+/** An inbound POLL from a peer whose set is `ids`, at `node`'s prefix. */
+Bytes inbound_poll(const SnowstormNode &node, PollId poll_id, const std::vector<ShortId> &ids) {
+    const auto stats = node.stats();
+    Poll poll;
+    poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, poll_id};
+    poll.nonce.fill(static_cast<Byte>(poll_id));
+    poll.root.fill(0x99);
+    poll.cells.assign(24, Cell{});
+    BOOST_REQUIRE(snowstorm::encode(ids, Range{0, 24}, poll.cells) == Error::ok);
+    poll.set_size = ids.size();
+    poll.n = poll.cells.size();
+    return frame(poll);
+}
+const auto everyone = [](PeerId) { return true; };
+} // namespace
+/** §8.3 [v5.44], the review's proofs 1 and 2: only the polled replies count, each once, and only one
+ * that decoded fully and excluded nothing. A non-pollable inbound peer's POLLs, 23 a round naming a
+ * FINAL-out body, neither block a batch every polled peer froze (1a) nor add the body to one (1b: 37
+ * replies report {a} under the root of {a, z}, so S hashes to another root and nothing is sent or
+ * frozen); fallback replies that exclude z count for nothing (2). */
+BOOST_AUTO_TEST_CASE(inbound_polls_and_exclusions_count_for_nothing_in_adoption) {
+    const auto a = tx(1), x = tx(2), z = tx(3);
+    const auto only_a = sorted_ids({a}), with_x = sorted_ids({a, x}), with_z = sorted_ids({a, z});
+    Root other{};
+    other.fill(0x42);
+    const auto setup = [&](SnowstormNode &node, Time &now) {
+        node.apply(PeerConnected{999, {WIRE_VERSION, 100, false}}, 0);
+        node.apply(tip_event({{a, 1}, {x, 2}, {z, 3}}), 0);
+        // x FINAL-in, z FINAL-out.
+        for (int round = 0; round < 40 && item_of(node.stats(), id_of(x)).finality != Finality::final_in; ++round) {
+            scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) { return diff_reply(poll, other, a_cap, with_x); }, {}, everyone);
+        }
+        BOOST_REQUIRE(item_of(node.stats(), id_of(x)).finality == Finality::final_in);
+        BOOST_REQUIRE(item_of(node.stats(), id_of(z)).finality == Finality::final_out);
+    };
+    PollId inbound = 1;
+    const auto flood = [&](SnowstormNode &node, Time now) {
+        for (int i = 0; i < 23; ++i) node.apply(WireMessage{999, inbound_poll(node, inbound++, with_z)}, now);
+    };
+    {
+        auto node = connected_node(PEERS);
+        Time now = 0;
+        setup(node, now);
+        bool frozen = false;
+        for (int round = 0; round < 10 && !frozen; ++round) {
+            frozen = froze_in(scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) { return diff_reply(poll, root_of({a}), a_cap, only_a); }, flood, everyone));
+        }
+        BOOST_CHECK(frozen);
+        BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 1U);
+        BOOST_CHECK(node.stats().batches.at(0).overlay_root == root_of({a}));
+    }
+    {
+        auto node = connected_node(PEERS);
+        Time now = 0;
+        setup(node, now);
+        for (int round = 0; round < 10; ++round) {
+            BOOST_CHECK(!froze_in(scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) { return diff_reply(poll, root_of({a, z}), a_cap, only_a); }, flood, everyone)));
+        }
+        BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, 0U);
+        BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+    }
+    {
+        auto node = connected_node(PEERS);
+        Time now = 0;
+        setup(node, now);
+        for (int round = 0; round < 10; ++round) {
+            const auto actions = scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &) {
+                Reply reply;
+                reply.header = poll.header;
+                reply.root_vote = root_of({a, z});
+                reply.exclusions = {id_of(z)};
+                reply.cells.assign(16, Cell{});
+                BOOST_REQUIRE(snowstorm::encode(with_z, Range{0, 16}, reply.cells) == Error::ok);
+                reply.set_size = with_z.size();
+                return frame(reply);
+            }, {}, everyone);
+            BOOST_CHECK(!froze_in(actions));
+        }
+        BOOST_CHECK_EQUAL(node.stats().adoption_run_length, 0U);
+        BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+    }
+}
+/** §8.3 [v5.44], the review's proof 6a: S is the set a reply reported for R, hashed from the node's
+ * own bodies, never a count of votes. 19 peers report {a} and 16 report {a, x}, all under the root of
+ * {a}: only {a} hashes to it. Proven by fewer than `a` peers, nothing; by `a`, S = {a}, the batch
+ * whose root they froze. */
+BOOST_AUTO_TEST_CASE(the_adopted_set_is_the_one_that_hashes_to_the_root) {
+    const auto a = tx(1), x = tx(2);
+    const auto only_a = sorted_ids({a}), with_x = sorted_ids({a, x});
+    for (const std::size_t proving : {std::size_t{22}, std::size_t{23}}) {
+        BOOST_TEST_CONTEXT("proving " << proving) {
+            auto node = connected_node(PEERS);
+            node.apply(tip_event({{a, 1}, {x, 2}}), 0);
+            Time now = 0;
+            reach_final_in(node, now, x, with_x);
+            std::set<PeerId> froze;
+            bool frozen = false;
+            for (int round = 0; round < 12 && !frozen; ++round) {
+                frozen = froze_in(scripted_round(node, now, [&](const Poll &poll, std::size_t index, const auto &a_cap) {
+                    return diff_reply(poll, root_of({a}), a_cap, index < 19 ? only_a : with_x);
+                }, {}, [&](PeerId peer) { return froze.size() < proving && (froze.insert(peer), true); }));
+            }
+            BOOST_CHECK_EQUAL(frozen, proving >= node.stats().round.threshold);
+            if (frozen) BOOST_CHECK(node.stats().batches.at(0).overlay_root == root_of({a}));
+        }
+    }
+}
+/** §8.3 [v5.44], the review's proof 4: taking a retired body back withdraws its HeldEvictable, so the
+ * host returns its moved room and doesn't evict the frozen winner's descendants first. */
+BOOST_AUTO_TEST_CASE(a_retired_member_taken_back_is_withdrawn_as_evictable) {
+    const auto a = tx(1), mine = spend_of(10, 60), theirs = spend_of(11, 60);
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {mine, 2}, {theirs, 3}}), 0);
+    Time now = 0;
+    bool named = false;
+    for (int round = 0; round < 40 && item_of(node.stats(), id_of(mine)).finality != Finality::final_in; ++round) {
+        for (const auto &action : scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) {
+            Root other{};
+            other.fill(0x42);
+            return diff_reply(poll, other, a_cap, sorted_ids({a, mine}));
+        }, {}, everyone)) {
+            if (const auto *evictable = std::get_if<HeldEvictable>(&action)) named = named || evictable->key.txid == theirs->txid();
+        }
+    }
+    BOOST_REQUIRE(named);
+    BOOST_REQUIRE(item_of(node.stats(), id_of(theirs)).finality == Finality::final_out);
+    bool frozen = false, withdrawn = false;
+    for (int round = 0; round < 12 && !frozen; ++round) {
+        for (const auto &action : scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) {
+            return diff_reply(poll, root_of({a, theirs}), a_cap, sorted_ids({a, theirs}));
+        }, {}, everyone)) {
+            frozen = frozen || std::holds_alternative<Frozen>(action);
+            if (const auto *w = std::get_if<HeldEvictableWithdrawn>(&action)) withdrawn = withdrawn || w->key.txid == theirs->txid();
+        }
+    }
+    BOOST_CHECK(frozen);
+    BOOST_CHECK(withdrawn);
+    BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 1U);
+}
+/** §8.3 [v5.44], the review's proofs 5 and 6b, with `auto_cut` off: adoption takes a freeze's guards.
+ * From an idle epoch nothing is adopted; and the reported sets and proof polls are in §12's
+ * accounting, the sets freed at round end. */
+BOOST_AUTO_TEST_CASE(adoption_takes_a_freezes_guards_and_is_accounted) {
+    const auto a = tx(1);
+    auto config = base_config(5);
+    config.auto_cut = false;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{a, 1}}), 0);
+    Time now = 0;
+    // No cut: W is empty, the epoch idle. Every peer reports {a}, frozen.
+    for (int round = 0; round < 8; ++round) {
+        BOOST_CHECK(!froze_in(scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) {
+            return diff_reply(poll, root_of({a}), a_cap, sorted_ids({a}));
+        }, {}, everyone)));
+    }
+    BOOST_CHECK(node.stats().idle);
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, 0U);
+    BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+    const auto *adoption = allocation(node.stats(), "adoption");
+    BOOST_REQUIRE(adoption != nullptr);
+    BOOST_CHECK_EQUAL(adoption->variable_bytes, 0U);  // Freed at round end.
+}
+
+/** §8.3 [v5.44], the review's proof 5: a FINAL-in item whose body never arrives (its record
+ * final_in_waiting) vetoes adoption as it vetoes a freeze (§7.5), so no freeze leaves the record
+ * behind its discarded item. */
+BOOST_AUTO_TEST_CASE(a_final_in_pending_item_vetoes_adoption) {
+    const auto a = tx(1), x = tx(3), ghost = tx(99);
+    Root other{};
+    other.fill(0x51);
+    auto config = base_config(7);
+    config.auto_cut = false;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{a, 1}, {x, 2}}), 0);
+    node.apply(EpochCutRequest{}, 0);
+    Time now = 0;
+    std::vector<FetchId> in_flight;
+    for (int round = 0; round < 8; ++round) {
+        for (const auto &action : scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) {
+            return diff_reply(poll, other, a_cap, sorted_ids({a, x, ghost}));
+        }, {}, everyone)) {
+            if (const auto *fetch = std::get_if<FetchBody>(&action)) in_flight.push_back(fetch->fetch_id);
+        }
+        const auto stats = node.stats();
+        if (std::any_of(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(ghost) && item.finality == Finality::final_in; })) break;
+    }
+    while (!in_flight.empty()) {
+        const auto fetch = in_flight.back();
+        in_flight.pop_back();
+        for (const auto &action : node.apply(outcome_of(fetch, BodyStatus::not_found, BodyBinding::unbound), now)) {
+            if (const auto *next = std::get_if<FetchBody>(&action)) in_flight.push_back(next->fetch_id);
+        }
+    }
+    const auto waiting = [&] {
+        const auto stats = node.stats();
+        return std::any_of(stats.records.begin(), stats.records.end(), [&](const auto &record) { return record.item == id_of(ghost) && record.state == RecordState::final_in_waiting; });
+    };
+    BOOST_REQUIRE(waiting());
+    for (int round = 0; round < 10; ++round) {
+        BOOST_CHECK(!froze_in(scripted_round(node, now, [&](const Poll &poll, std::size_t, const auto &a_cap) {
+            return diff_reply(poll, root_of({a}), a_cap, sorted_ids({a}));
+        }, {}, everyone)));
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 0U);
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, 0U);
+}
+
+/** §8.3 [v5.44]: a model study of the freeze by adoption on clustered meshes at or above K. Two
+ * communities of N/2, each node linked to every node of its own and to `inter` of the other's. Counts
+ * the runs where both spends of a coin froze somewhere (two-sided) and where nodes' first batches
+ * differ (split), with adoption and without on the same seeds, and the seeds where they differ.
+ * SNOWSTORM_ADOPTION_STUDY_SEEDS sets the seeds a cell (default 2, so the suite stays fast). */
+BOOST_AUTO_TEST_CASE(adoption_on_clustered_meshes) {
+    const char *env = std::getenv("SNOWSTORM_ADOPTION_STUDY_SEEDS");
+    const std::uint64_t seeds = env ? std::strtoull(env, nullptr, 10) : 2;
+    struct Cell { std::uint32_t k; std::size_t n; std::size_t inter; };
+    const auto spend = [](std::uint64_t name, std::uint64_t coin) {
+        return std::make_shared<Body>(name, std::vector<OutPointKey>{{make_id(coin, 3), 0}});
+    };
+    const TxHandle a = spend(70, 71), b = spend(72, 71), c = spend(73, 74), d = spend(75, 74), e = tx(76), f = tx(77);
+    const auto key = [](const TxHandle &t) { return TxKey{t->txid(), t->tx_hash()}; };
+    // Origins: "split", each community starts with one spend; "skew", community 0 and a quarter of
+    // community 1 start with spend a; "random", two random nodes start with one spend each; "rejoin", a
+    // quarter of the nodes start with a and the rest with b, the quarter cut off for the first 2 s;
+    // "busy", the split plus a second conflict split by parity and two bodies every node has, so that
+    // items go FINAL-in before roots freeze (the traffic the review found adoption's effect in).
+    const char *only = std::getenv("SNOWSTORM_ADOPTION_STUDY_ORIGIN");
+    for (const auto *origin : {"split", "skew", "random", "rejoin", "busy"})
+    if (only == nullptr || std::string{only} == origin)
+    for (const auto cell : {Cell{15, 40, 3}, Cell{15, 40, 4}, Cell{15, 40, 5}, Cell{15, 40, 6}, Cell{37, 60, 8}, Cell{37, 60, 10}, Cell{37, 60, 12}}) {
+        const std::size_t half = cell.n / 2;
+        const auto linked = [&](std::size_t i, std::size_t j) {
+            if ((i < half) == (j < half)) return true;
+            const auto p = std::min(i, j), q = std::max(i, j) - half;
+            return (q + half - p) % half < cell.inter;
+        };
+        // Per mode: two-sided (both spends of a coin frozen somewhere), split (more than one first
+        // batch root), adoptions; and per seed the pair of outcomes, for the discordant pairs.
+        std::uint64_t two_sided[2]{}, split[2]{}, adopted[2]{}, two_plus{}, two_minus{}, split_plus{}, split_minus{};
+        for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
+            bool ts[2]{}, sp[2]{};
+            for (const int mode : {0, 1}) {
+                testing::set_batch_adoption(mode == 0);
+                Net net(cell.n, seed * 1000, [&](Config &config) { config.sample_size = cell.k; }, 0, linked);
+                // 5 to 15 ms within a community, 18 to 38 ms across, fixed per link and seed.
+                net.edge_latency = [&, seed](std::size_t from, std::size_t to) -> Time {
+                    const auto p = std::min(from, to), q = std::max(from, to);
+                    const std::uint64_t h = (seed * 1000003 + p * 7919 + q) * 0x9e3779b97f4a7c15ULL;
+                    return (from < half) == (to < half) ? 5000 + (h >> 40) % 10000 : 18000 + (h >> 40) % 20000;
+                };
+                for (const auto &t : {a, b, c, d, e, f}) net.pool[short_id(KEY, t->tx_hash())] = t;
+                const std::string how{origin};
+                std::uint64_t mix = seed * 0x9e3779b97f4a7c15ULL;
+                const std::size_t first = (mix >> 7) % cell.n;
+                std::size_t second = (mix >> 29) % (cell.n - 1);
+                if (second >= first) ++second;
+                for (std::size_t i = 0; i < cell.n; ++i) {
+                    if (how == "split") net.tip(i, {i < half ? a : b});
+                    else if (how == "skew") net.tip(i, {i < half + half / 4 ? a : b});
+                    else if (how == "rejoin") net.tip(i, {i < half / 2 ? a : b});
+                    else if (how == "busy") net.tip(i, {i < half ? a : b, i % 2 ? c : d, e, f});
+                    else net.tip(i, i == first ? std::vector<TxHandle>{a} : i == second ? std::vector<TxHandle>{b} : std::vector<TxHandle>{});
+                }
+                if (how == "rejoin") {
+                    const std::size_t quarter = half / 2;
+                    net.cut = [quarter](std::size_t from, std::size_t to) { return (from < quarter) != (to < quarter); };
+                    net.run(net.now + 2000000, [] { return false; });
+                    net.cut = {};
+                }
+                net.run(net.now + 60000000, [&] {
+                    return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); });
+                });
+                std::set<TxKey> held;
+                std::set<Root> roots;
+                for (std::size_t i = 0; i < cell.n; ++i) {
+                    if (!net.frozen[i].empty()) roots.insert(net.frozen[i].front().overlay_root);
+                    for (const auto &batch : net.frozen[i]) for (const auto &entry : batch.batch) held.insert(entry.key);
+                    adopted[mode] += net.nodes[i].stats().counters.batches_adopted;
+                }
+                ts[mode] = (held.count(key(a)) && held.count(key(b))) || (held.count(key(c)) && held.count(key(d)));
+                sp[mode] = roots.size() > 1;
+                two_sided[mode] += ts[mode];
+                split[mode] += sp[mode];
+            }
+            two_plus += ts[0] && !ts[1];
+            two_minus += !ts[0] && ts[1];
+            split_plus += sp[0] && !sp[1];
+            split_minus += !sp[0] && sp[1];
+        }
+        BOOST_TEST_MESSAGE("adoption study " << origin << " K=" << cell.k << " N=" << cell.n << " inter=" << cell.inter << ": two-sided "
+                           << two_sided[0] << " with, " << two_sided[1] << " without (+" << two_plus << "/-" << two_minus << "); split "
+                           << split[0] << " with, " << split[1] << " without (+" << split_plus << "/-" << split_minus << "); adoptions "
+                           << adopted[0] << " of " << seeds << " seeds");
+    }
+    testing::set_batch_adoption(true);
+}
+/** §§8.3, 11.3 [2026-12-13]: a batch frozen by adoption is recorded and carried as a voted one is. Layer 1,
+ * {c}, freezes by vote; layer 2, {a, b}, by adoption, over a FINAL-in x outside it. A block that mines
+ * layer 1 keeps layer 2 frozen on the new tip as epoch 1, with the root it would have frozen fresh. */
+BOOST_AUTO_TEST_CASE(a_batch_frozen_by_adoption_is_carried_like_a_voted_one) {
+    const auto c = tx(4), a = tx(1), b = tx(2), x = tx(3);
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{c, 1}}), 0);
+    Time now = 0;
+    BOOST_REQUIRE_NE(rounds_to_freeze(node, c, now, 60), 0);
+    BOOST_REQUIRE_EQUAL(node.stats().batches.size(), 1U);
+    node.apply(TxAdmitted{{a, 2}, 2}, now);
+    node.apply(TxAdmitted{{b, 3}, 3}, now);
+    node.apply(TxAdmitted{{x, 4}, 4}, now);
+    const auto everything = sorted_ids({a, b, x});
+    // The cut that takes them into W, then x to FINAL-in.
+    now += 1000000;
+    diff_round(node, now, everything);
+    reach_final_in(node, now, x, everything);
+    // Every peer froze {a, b} on top of {c} and answers from it.
+    const auto batch_root = root_of({std::vector<TxHandle>{c}, std::vector<TxHandle>{a, b}});
+    bool frozen = false;
+    for (int round = 0; round < 60 && !frozen; ++round) frozen = froze_in(yield_round(node, now, PEERS, sorted_ids({a, b}), batch_root, {}));
+    BOOST_REQUIRE(frozen);
+    BOOST_REQUIRE_EQUAL(node.stats().counters.batches_adopted, 1U);
+    BOOST_REQUIRE_EQUAL(node.stats().batches.size(), 2U);
+    BOOST_CHECK(node.stats().batches[1].overlay_root == batch_root);
+    // The block mines {c}: a, b and x survive.
+    auto event = tip_event({{a, 5}, {b, 6}, {x, 7}}, 10);
+    event.consumed_epochs = 1;
+    event.kept_epochs = UINT32_MAX;
+    const auto actions = node.apply(event, now + 1);
+    std::vector<Frozen> carried;
+    for (const auto &action : actions) if (const auto *f = std::get_if<Frozen>(&action)) carried.push_back(*f);
+    BOOST_REQUIRE_EQUAL(carried.size(), 1U);
+    BOOST_CHECK(carried[0].carried);
+    BOOST_CHECK_EQUAL(carried[0].epoch, 1U);
+    BOOST_CHECK_EQUAL(carried[0].batch.size(), 2U);
+    const auto s = node.stats();
+    BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
+    BOOST_CHECK(s.batches[0].overlay_root == root_of({std::vector<TxHandle>{a, b}}));
+    BOOST_CHECK(s.batches[0].prefix_root == Commitment().empty()->root());
+    // x, outside the adopted batch, starts over in U.
+    for (const auto &body : s.bodies) {
+        BOOST_CHECK_EQUAL(body.body_class == BodyClass::frozen, body.item != id_of(x));
+    }
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
