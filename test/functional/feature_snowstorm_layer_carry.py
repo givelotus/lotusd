@@ -28,6 +28,8 @@ Nine nodes in a full mesh with a sample size of 7, so each node polls 7 of its
   node does.
 """
 
+import time
+
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.messages import CBlock, FromHex, HeaderAndShortIDs, msg_block, msg_cmpctblock
 from test_framework.metrics import m, scrape
