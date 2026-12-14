@@ -13,6 +13,7 @@
 #include <net/snowstorm_net.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
+#include <node/miner.h>
 #include <node/snowstorm_core.h>
 #include <node/snowstorm_holding.h>
 #include <node/snowstorm_journal.h>
@@ -157,6 +158,14 @@ struct ShadowEntry {
     bool held{false};
     //! If held, its first donor.
     NodeId first_donor{-1};
+};
+
+//! Contract §11.3 [2026-12-13]: what a new tip takes of the old one's layers
+struct Carry {
+    //! Layers 1..consumed are exactly the connected block's transactions
+    uint32_t consumed{0};
+    //! The layers after them the new tip keeps frozen
+    uint32_t kept{0};
 };
 
 //! Two bodies of one TxId can be tracked at once when one of them is held.
@@ -517,8 +526,8 @@ public:
     void OnCleared() override { m_journal->OnCleared(); }
     void BeginTipSection() override { m_journal->BeginTipSection(); }
     void EndTipSection(bool changed, const BlockHash &tip, int height,
-                       const BlockHash &connected_on, uint64_t block_txs) override {
-        m_journal->EndTipSection(changed, tip, height, connected_on, block_txs);
+                       std::shared_ptr<const CBlock> connected) override {
+        m_journal->EndTipSection(changed, tip, height, std::move(connected));
     }
     std::shared_ptr<const TemplateLayer>
     TemplateOverlay(const BlockHash &tip) const override {
@@ -698,15 +707,21 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main);
     void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     std::vector<ss::AdmittedEntry> BuildLiveSet();
-    void ResetTip(const BlockHash &tip, int height, uint32_t consumed = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void ResetTip(const BlockHash &tip, int height, Carry carry = {}) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     /**
-     * Contract §11.3 [2026-12-13]: how many of this tip's frozen layers, from
-     * the first, the block `mark` connected on it holds exactly: every member
-     * of layers 1..k is in `mined` and the block holds nothing else. Zero for
-     * any other block, a disconnect, a reorg or coalesced marks.
+     * Contract §11.3 [2026-12-13], from facts of the mark alone: the block it
+     * connected on this tip, and the mempool at the mark, which the shadow is
+     * once the records it covers are applied. Layers 1..k are consumed when
+     * the block's transactions are exactly their members and the mempool holds
+     * none of them; nothing is for any other block, a disconnect, a reorg or
+     * coalesced marks. The layers after them are kept, from the first, while
+     * every member is in the mempool and they meet the new tip's fee floor
+     * together with every kept layer before them.
      */
-    uint32_t ConsumedLayers(const SnowstormJournal::TipMark &mark,
-                            const std::set<TxId> &mined) const;
+    //! Takes the connected block and lets it go before it returns.
+    Carry CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected);
+    //! Marks a frozen layer's members, and the outpoints they spend, frozen
+    void MarkFrozen(const SnowstormFrozenLayer &layer) EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
     void RepairMembership() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void HandleFrozen(ss::Frozen &frozen) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void HandleMisbehavior(const ss::PeerMisbehaved &action);
@@ -1035,6 +1050,9 @@ private:
     //! Frozen bodies on this tip, whether or not they're still in the mempool
     std::unordered_map<snowstorm::ShortId, CTransactionRef> m_retained;
     std::shared_ptr<const SnowstormFrozenLayer> m_frozen_head;
+    //! In a tip reset: the layers the core keeps are published with the tip,
+    //! not one at a time
+    bool m_resetting{false};
     std::map<uint64_t, Fetch> m_fetches;
     //! This tip's frozen absent members, and the host's own requests for them
     std::map<ss::TxKey, AbsentMember> m_absent;
@@ -2785,25 +2803,57 @@ void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
     std::atomic_store(&m_view, std::shared_ptr<const SnowstormFrozenView>{std::move(view)});
 }
 
-uint32_t SnowstormHost::ConsumedLayers(const SnowstormJournal::TipMark &mark,
-                                       const std::set<TxId> &mined) const {
-    if (!m_have_tip || mark.connected_on.IsNull() || mark.connected_on != m_tip) return 0;
+Carry SnowstormHost::CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected) {
+    if (!m_have_tip || !connected || connected->hashPrevBlock != m_tip) return {};
     std::vector<const SnowstormFrozenLayer *> layers;
     for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) layers.push_back(layer.get());
-    uint64_t held{0};
-    for (size_t j{layers.size()}; j-- > 0;) {
-        const SnowstormFrozenLayer &layer{*layers[j]};
-        if (layer.absent != 0) return 0;
-        for (const auto &tx : layer.batch) {
-            if (!mined.count(tx->GetId())) return 0;
+    std::reverse(layers.begin(), layers.end());
+    std::set<uint256> in_block;
+    for (size_t i{1}; i < connected->vtx.size(); ++i) in_block.insert(connected->vtx[i]->GetHash());
+    // Taken here and let go here: nothing after the carry holds the block.
+    connected.reset();
+    Carry carry;
+    size_t held{0};
+    while (held < in_block.size()) {
+        if (carry.consumed == layers.size() || layers[carry.consumed]->absent != 0) return {};
+        for (const auto &tx : layers[carry.consumed]->batch) {
+            if (!in_block.count(tx->GetHash()) || m_shadow.count(KeyOfTx(*tx))) return {};
         }
-        held += layer.batch.size();
-        if (held + 1 == mark.block_txs) return uint32_t(layers.size() - j);
+        held += layers[carry.consumed++]->batch.size();
     }
-    return 0;
+    if (held != in_block.size() || carry.consumed == 0) return {};
+    LOCK2(::cs_main, m_mempool.cs);
+    const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(tip_hash)};
+    if (!tip) return carry;
+    std::vector<std::pair<const CTransaction *, Amount>> offered;
+    for (size_t j{carry.consumed}; j < layers.size() && layers[j]->absent == 0; ++j) {
+        for (const auto &tx : layers[j]->batch) {
+            const auto entry{m_mempool.GetIter(tx->GetId())};
+            if (!entry || (**entry)->GetTx().GetHash() != tx->GetHash()) return carry;
+            offered.emplace_back(tx.get(), (**entry)->GetFee());
+        }
+        try {
+            if (!node::PassesFeeFloor(m_chainman.m_blockman, tip, offered)) return carry;
+        } catch (const std::runtime_error &) {
+            return carry;
+        }
+        ++carry.kept;
+    }
+    return carry;
 }
 
-void SnowstormHost::ResetTip(const BlockHash &tip, int height, uint32_t consumed) {
+void SnowstormHost::MarkFrozen(const SnowstormFrozenLayer &layer) {
+    for (const CTransactionRef &tx : layer.batch) {
+        const auto key{SnowstormHolding::KeyOf(*tx)};
+        m_frozen_keys.insert(key);
+        m_hold_evictable.erase(key);
+        for (const CTxIn &in : tx->vin) {
+            if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, key);
+        }
+    }
+}
+
+void SnowstormHost::ResetTip(const BlockHash &tip, int height, Carry carry) {
     const bool first{!m_have_tip};
     const ss::TipChangeKind kind{!first && height < m_tip_height
                                      ? ss::TipChangeKind::disconnected
@@ -2837,18 +2887,6 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, uint32_t consumed
             metrics->snowstorm_tip_polled_peers.Record(polled);
         }
     }
-    {
-        StdLockGuard frozen_lock(m_frozen_mutex);
-        m_frozen_tip = tip;
-        m_frozen_spends.clear();
-        m_frozen_keys.clear();
-        m_frozen_outside_mempool = false;
-        m_hold_evictable.clear();
-        m_withdrawn.clear();
-    }
-    // A body the tip unfroze is due again. Age runs from admission, so it may be
-    // due at once.
-    m_stalled_rescan.store(true);
     m_loser_job_lost.store(false);
     m_hold_limit_outstanding = false;
     m_outpoints_wanted.clear();
@@ -2859,7 +2897,6 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, uint32_t consumed
     m_budget_wakes.clear();
     m_space_waits.clear();
     PublishSpaceWaits();
-    SetFrozenView(tip, height, nullptr);
     m_shadow_by_short.clear();
     const snowstorm::ShortIdKey key{m_keys.k0, m_keys.k1};
     for (auto &[txid, entry] : m_shadow) {
@@ -2873,13 +2910,38 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, uint32_t consumed
     changed.seq = ++m_core_seq;
     changed.kind = kind;
     changed.surviving = BuildLiveSet();
-    changed.consumed_epochs = consumed;
+    changed.consumed_epochs = carry.consumed;
+    changed.kept_epochs = carry.kept;
     std::vector<uint64_t> stale;
     stale.reserve(m_fetches.size());
     for (const auto &[id, fetch] : m_fetches) {
         stale.push_back(id);
     }
+    // The old tip's frozen state stays out until this one's, with the layers
+    // the core keeps, replaces it whole.
+    m_resetting = true;
     Apply(changed);
+    m_resetting = false;
+    {
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        m_frozen_tip = tip;
+        m_frozen_spends.clear();
+        m_frozen_keys.clear();
+        m_frozen_outside_mempool = false;
+        m_hold_evictable.clear();
+        m_withdrawn.clear();
+        for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) {
+            MarkFrozen(*layer);
+            for (const CTransactionRef &tx : layer->batch) {
+                const auto shadow{m_shadow.find(KeyOfTx(*tx))};
+                if (shadow != m_shadow.end() && shadow->second.held) m_frozen_outside_mempool = true;
+            }
+        }
+    }
+    SetFrozenView(tip, height, m_frozen_head);
+    // A body the tip unfroze is due again. Age runs from admission, so it may be
+    // due at once.
+    m_stalled_rescan.store(true);
     CompleteStale(stale);
     // Once for the tip, after anything the tip change refroze.
     NotifyFrozenSet(frozen_before);
@@ -2979,20 +3041,14 @@ void SnowstormHost::DrainJournal() {
     };
     size_t next{0};
     if (drained.mark) {
-        std::set<TxId> mined;
         for (; next < drained.records.size() &&
                drained.records[next].seq < drained.mark->seq;
              ++next) {
             ++m_counters.covered_by_mark;
-            const auto &record{drained.records[next]};
-            if (record.kind == SnowstormJournal::Kind::REMOVE &&
-                record.why == MemPoolRemovalReason::BLOCK) {
-                mined.insert(record.tx->GetId());
-            }
-            apply_to_shadow(record, /*forward=*/false);
+            apply_to_shadow(drained.records[next], /*forward=*/false);
         }
-        ResetTip(drained.mark->hash, drained.mark->height,
-                 ConsumedLayers(*drained.mark, mined));
+        const Carry carry{CarryAcross(drained.mark->hash, std::move(drained.mark->connected))};
+        ResetTip(drained.mark->hash, drained.mark->height, carry);
     }
     for (; next < drained.records.size(); ++next) {
         apply_to_shadow(drained.records[next], /*forward=*/true);
@@ -3052,13 +3108,14 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
         const auto hash{Bytes32(tx->GetHash())};
         m_retained.emplace(snowstorm::short_id({m_keys.k0, m_keys.k1}, hash), tx);
         auto shadow{m_shadow.find(KeyOfTx(*tx))};
+        if (shadow == m_shadow.end()) continue;
         // A carried batch's members were timed when it first froze.
-        if (shadow != m_shadow.end() && !frozen.carried) {
+        if (!frozen.carried) {
             m_latency[m_latency_next] = now - shadow->second.admitted_at;
             m_latency_next = (m_latency_next + 1) % LATENCY_SAMPLES;
             ++m_latency_count;
-            if (shadow->second.held) only_held.push_back(tx);
         }
+        if (shadow->second.held) only_held.push_back(tx);
     }
     if (m_loser_job_lost.exchange(false)) {
         // The job for an earlier freeze didn't fit, so make it up from here.
@@ -3071,23 +3128,19 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->cumulative_size =
         (m_frozen_head ? m_frozen_head->cumulative_size : 0) + layer->batch.size();
     layer->complete = layer->absent == 0 && (!m_frozen_head || m_frozen_head->complete);
-    {
+    if (!m_resetting) {
         // Before the view goes out: a miner that sees this overlay must see this.
         StdLockGuard frozen_lock(m_frozen_mutex);
         m_frozen_tip = m_tip;
         if (!only_held.empty()) m_frozen_outside_mempool = true;
-        for (const CTransactionRef &tx : layer->batch) {
-            const auto key{SnowstormHolding::KeyOf(*tx)};
-            m_frozen_keys.insert(key);
-            m_hold_evictable.erase(key);
-            for (const CTxIn &in : tx->vin) {
-                if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, key);
-            }
-        }
+        MarkFrozen(*layer);
     }
     const auto frozen_before{std::exchange(m_frozen_head, std::move(layer))};
-    SetFrozenView(m_tip, m_tip_height, m_frozen_head);
-    NotifyFrozenSet(frozen_before);
+    // In a tip reset the reset publishes and notifies once, for every layer.
+    if (!m_resetting) {
+        SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+        NotifyFrozenSet(frozen_before);
+    }
     for (const auto &key : absent_keys) {
         AbsentMember &member{m_absent[key]};
         for (const auto &[id, peer] : m_peers) {
