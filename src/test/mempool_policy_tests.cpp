@@ -51,7 +51,7 @@ public:
     void OnCleared() override { Record("clear"); }
     void BeginTipSection() override { Record("begin"); }
     void EndTipSection(bool changed, const BlockHash &tip, int height,
-                       const BlockHash &, uint64_t) override {
+                       std::shared_ptr<const CBlock>) override {
         Record(std::string{"end "} + (changed ? "changed " : "same ") +
                tip.ToString().substr(0, 8) + " " + std::to_string(height));
     }
