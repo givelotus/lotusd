@@ -62,8 +62,8 @@ void SnowstormJournal::BeginTipSection() {
 }
 
 void SnowstormJournal::EndTipSection(bool changed, const BlockHash &tip,
-                                     int height, const BlockHash &connected_on,
-                                     uint64_t block_txs) {
+                                     int height,
+                                     std::shared_ptr<const CBlock> connected) {
     // These removals stay inside the section, so the mark covers them.
     if (changed && m_hooks.before_tip_mark) m_hooks.before_tip_mark();
     {
@@ -72,7 +72,7 @@ void SnowstormJournal::EndTipSection(bool changed, const BlockHash &tip,
         if (changed) {
             // A mark the reader hasn't taken covers more than one block now.
             m_mark = TipMark{++m_seq, tip, height,
-                             m_mark ? BlockHash{} : connected_on, block_txs};
+                             m_mark ? nullptr : std::move(connected)};
         }
     }
     if (m_wake) m_wake();
