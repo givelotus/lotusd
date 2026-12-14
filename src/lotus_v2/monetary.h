@@ -10,6 +10,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace lotus::v2 {
@@ -241,6 +242,24 @@ struct FeeFloorCandidate {
 std::vector<bool> SelectAtFeeFloor(
     const MonetaryProfile &, const MonetaryState &parent,
     uint64_t block_size_limit, const std::vector<FeeFloorCandidate> &);
+
+// A set of candidates that grows a few at a time, and whether
+// SelectAtFeeFloor would keep every one offered so far. It would exactly
+// when the one that pays the least per cost unit meets the floor at the
+// set's total cost, since every other pays at least that rate: the test
+// SelectAtFeeFloor makes of its whole run. Each Add and each AllKept is
+// O(1) per candidate, so a set grown layer by layer is never sorted again.
+class FeeFloorSet {
+public:
+    void Add(const FeeFloorCandidate &);
+    // Throws std::invalid_argument as FeeFloorFor does.
+    bool AllKept(const MonetaryProfile &, const MonetaryState &parent,
+                 uint64_t block_size_limit) const;
+
+private:
+    MonetaryInteger m_total{};
+    std::optional<FeeFloorCandidate> m_least;
+};
 
 // max(1, IndexedAmount(parent, FEE_FLOOR_BASE_PER_KCU, Up)), in atoms per
 // 1,000 cost units.

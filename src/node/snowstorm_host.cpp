@@ -449,10 +449,13 @@ private:
  * The owner of the sans-IO Snowstorm core.
  *
  * One thread owns the core and all state in the "Owner" section below. It holds
- * no daemon lock while it calls the core or executes an action, and it never
- * takes cs_main or mempool.cs, so a core call can't delay validation or the
- * message handler and can't take part in a lock cycle. The other threads reach
- * it through a bounded inbox guarded by a strict leaf mutex.
+ * no daemon lock while it calls the core or executes an action, so a core call
+ * can't delay validation or the message handler. It takes cs_main and
+ * mempool.cs in one place only: once per tip change, CarryAcross copies what
+ * it reads of the tip and of the mempool, linear in the frozen layers, and
+ * lets them go before anything else; it holds no Snowstorm mutex then, so it
+ * can't take part in a lock cycle. The other threads reach it through a
+ * bounded inbox guarded by a strict leaf mutex.
  *
  * Work that needs daemon locks runs on two workers holding no Snowstorm lock:
  * one admits fetched bodies, one takes mempool captures and submits rebuilt
@@ -715,8 +718,8 @@ private:
      * the block's transactions are exactly their members and the mempool holds
      * none of them; nothing is for any other block, a disconnect, a reorg or
      * coalesced marks. The layers after them are kept, from the first, while
-     * every member is in the mempool and they meet the new tip's fee floor
-     * together with every kept layer before them.
+     * every member is in the mempool and they are minable on the new tip
+     * together with every kept layer before them (node::MinableOnTip).
      */
     //! Takes the connected block and lets it go before it returns.
     Carry CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected);
@@ -2808,36 +2811,69 @@ Carry SnowstormHost::CarryAcross(const BlockHash &tip_hash, std::shared_ptr<cons
     std::vector<const SnowstormFrozenLayer *> layers;
     for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) layers.push_back(layer.get());
     std::reverse(layers.begin(), layers.end());
-    std::set<uint256> in_block;
-    for (size_t i{1}; i < connected->vtx.size(); ++i) in_block.insert(connected->vtx[i]->GetHash());
+    std::vector<uint256> in_block;
+    in_block.reserve(connected->vtx.size());
+    for (size_t i{1}; i < connected->vtx.size(); ++i) in_block.push_back(connected->vtx[i]->GetHash());
     // Taken here and let go here: nothing after the carry holds the block.
     connected.reset();
+    std::sort(in_block.begin(), in_block.end());
     Carry carry;
     size_t held{0};
     while (held < in_block.size()) {
         if (carry.consumed == layers.size() || layers[carry.consumed]->absent != 0) return {};
         for (const auto &tx : layers[carry.consumed]->batch) {
-            if (!in_block.count(tx->GetHash()) || m_shadow.count(KeyOfTx(*tx))) return {};
+            if (!std::binary_search(in_block.begin(), in_block.end(), tx->GetHash()) ||
+                m_shadow.count(KeyOfTx(*tx))) {
+                return {};
+            }
         }
         held += layers[carry.consumed++]->batch.size();
     }
     if (held != in_block.size() || carry.consumed == 0) return {};
-    LOCK2(::cs_main, m_mempool.cs);
-    const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(tip_hash)};
-    if (!tip) return carry;
+    // Under the daemon locks only what the check reads of the tip and of
+    // the mempool is copied: the layers after the consumed ones, from the
+    // first, while each member is there. The check runs after.
+    std::optional<node::MinableOnTip> minable;
     std::vector<node::OfferedTx> offered;
-    for (size_t j{carry.consumed}; j < layers.size() && layers[j]->absent == 0; ++j) {
-        for (const auto &tx : layers[j]->batch) {
-            const auto entry{m_mempool.GetIter(tx->GetId())};
-            if (!entry || (**entry)->GetTx().GetHash() != tx->GetHash()) return carry;
-            offered.push_back({tx.get(), (**entry)->GetFee(), (**entry)->GetSigChecks()});
-        }
+    std::vector<size_t> layer_ends;
+    {
+        size_t members{0};
+        for (size_t j{carry.consumed}; j < layers.size(); ++j) members += layers[j]->batch.size();
+        offered.reserve(members);
+        layer_ends.reserve(layers.size() - carry.consumed);
+    }
+    {
+        LOCK2(::cs_main, m_mempool.cs);
+        const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(tip_hash)};
+        if (!tip) return carry;
         try {
-            if (!node::MinableOnTip(m_chainman.m_blockman, tip, offered)) return carry;
+            minable.emplace(m_chainman.m_blockman, tip);
         } catch (const std::runtime_error &) {
             return carry;
         }
+        for (size_t j{carry.consumed}; j < layers.size() && layers[j]->absent == 0; ++j) {
+            bool whole{true};
+            for (const auto &tx : layers[j]->batch) {
+                const auto entry{m_mempool.GetIter(tx->GetId())};
+                if (!entry || (**entry)->GetTx().GetHash() != tx->GetHash()) {
+                    whole = false;
+                    break;
+                }
+                offered.push_back({tx.get(), (**entry)->GetFee(), (**entry)->GetSigChecks()});
+            }
+            if (!whole) break;
+            layer_ends.push_back(offered.size());
+        }
+    }
+    size_t begin{0};
+    for (const size_t end : layer_ends) {
+        try {
+            if (!minable->Add(Span{offered}.subspan(begin, end - begin))) break;
+        } catch (const std::runtime_error &) {
+            break;
+        }
         ++carry.kept;
+        begin = end;
     }
     return carry;
 }
@@ -3456,7 +3492,8 @@ void SnowstormHost::HandleHeldEvictable(const ss::HeldEvictable &action) {
     if (it == m_shadow.end() || it->second.entry_id != action.incarnation) return;
     if (!it->second.held) {
         // A mempool body's room moves to holding, under the mempool lock the
-        // owner never takes, so on the job thread; its descendants' in steps.
+        // owner doesn't take for work, so on the job thread; its descendants'
+        // in steps.
         ++m_room_visits;
         {
             StdLockGuard frozen_lock(m_frozen_mutex);
