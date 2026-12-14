@@ -260,14 +260,15 @@ std::vector<std::vector<TxKey>> SnowstormNode::Impl::kept_batches(std::uint32_t 
     std::vector<std::vector<TxKey>> out;
     if (consumed == 0 || kept == 0) return out;
     // Each batch's members by the epoch that froze them, in key order, never through IDs that collide.
+    // An absent member is one of them: whether its body is there to carry is the live set's to say, in
+    // carry_batches, so the host's live set alone decides what is kept.
     std::vector<std::vector<TxKey>> members(batches_.size());
     for (const auto &body : bodies_) {
-        if (body.cls == BodyClass::frozen && !body.key_only() && body.frozen_in >= 1 && body.frozen_in <= members.size()) {
+        if (body.cls == BodyClass::frozen && body.frozen_in >= 1 && body.frozen_in <= members.size()) {
             members[body.frozen_in - 1].push_back(body.key());
         }
     }
     for (std::size_t i = consumed; i < batches_.size() && out.size() < kept; ++i) {
-        // An absent member has no body to carry, and nothing after it can follow.
         if (members[i].size() != batches_[i].size) break;
         out.push_back(std::move(members[i]));
     }
