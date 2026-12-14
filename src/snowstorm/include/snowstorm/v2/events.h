@@ -100,10 +100,6 @@ struct TipChanged {
     JournalSeq seq{};
     TipChangeKind kind{TipChangeKind::connected};
     std::vector<AdmittedEntry> surviving;
-    /** §8.1 [v5.44]: the host's network-size estimate for this tip as the gate compares it,
-     * unrounded; 0 for none (for a node the estimate doesn't count, the host has added F).
-     * One value for the whole tip: `may_freeze` reads it for every round. */
-    double network_size{};
 };
 /** §11.2: the host lost journal entries on this tip. Stale only for a wrong context. */
 struct JournalOverflowed {
