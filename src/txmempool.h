@@ -682,7 +682,7 @@ public:
     uint64_t GetTotalFinalizedTxSize() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
         AssertLockHeld(cs);
         return m_finalizedTxsFitter.nBlockSize -
-               node::BlockFitter::COINBASE_RESERVED_SIZE;
+               node::BlockFitter::CoinbaseAndHeaderSize();
     }
 
     uint64_t GetTotalFinalizedTxSigchecks() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
