@@ -158,6 +158,16 @@ struct Counters {
     std::uint64_t peel_contradictions{};
     std::uint64_t reconstruction_mismatches{};
     std::uint64_t same_ids_different_root{};
+    /** §8.3 [v5.44]: batches frozen by adoption, a quorum's other root that this node's own bodies
+     * hash to. */
+    std::uint64_t batches_adopted{};
+    /** §8.3 [v5.44]: polls at another root's prefix sent as a freeze by adoption's proof, and the
+     * answers that confirmed (a vote there, not an abstention). */
+    std::uint64_t adoption_proof_polls{};
+    std::uint64_t adoption_proofs{};
+    /** §8.3 [v5.44]: proof attempts that adopted nothing by the next round end, each ending the run's
+     * attempt so a whole qualifying run comes before the next. */
+    std::uint64_t adoption_retries{};
     std::uint64_t responder_budget_abstentions{};
     std::uint64_t recovery_records_refused{};
     std::uint64_t prefix_isolated_rounds{};
@@ -225,6 +235,8 @@ struct Stats {
     JournalSeq last_journal_seq{};
     std::uint64_t root_run_length{};
     std::uint64_t root_run_score{};
+    /** §8.3 [v5.44]: the run on another root that a freeze by adoption needs. */
+    std::uint64_t adoption_run_length{};
     /** §8.3: identity of the run table in use. */
     std::array<Byte, 32> run_table_digest{};
     /** §§6.8,10: the SizingModel's digest; all zero for a model with no table. */
