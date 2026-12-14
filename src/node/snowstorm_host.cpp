@@ -3067,9 +3067,11 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
         MarkFrozen(*layer);
     }
     const auto frozen_before{std::exchange(m_frozen_head, std::move(layer))};
-    // In a tip reset the reset publishes once, for every layer.
-    if (!m_resetting) SetFrozenView(m_tip, m_tip_height, m_frozen_head);
-    NotifyFrozenSet(frozen_before);
+    // In a tip reset the reset publishes and notifies once, for every layer.
+    if (!m_resetting) {
+        SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+        NotifyFrozenSet(frozen_before);
+    }
     for (const auto &key : absent_keys) {
         AbsentMember &member{m_absent[key]};
         for (const auto &[id, peer] : m_peers) {
