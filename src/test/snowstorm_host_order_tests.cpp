@@ -14,6 +14,7 @@
 #include <node/snowstorm.h>
 #include <node/snowstorm_core.h>
 #include <node/snowstorm_holding.h>
+#include <chainparams.h>
 #include <consensus/merkle.h>
 #include <core_io.h>
 #include <core_memusage.h>
@@ -257,10 +258,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         }
     }
 
-    //! The estimate the host reads; 0 for none
+    //! The estimate the host reads, and only reports; 0 for none
     std::atomic<double> network_size{0};
-    //! SnowstormDependencies::counted_in_estimate, as the host starts
-    bool counted_in_estimate{true};
 
     void StartHost() {
         host = node::MakeSnowstormHostWithCore(
@@ -272,8 +271,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
                                             const double size{network_size.load()};
                                             if (size > 0) return size;
                                             return std::nullopt;
-                                        },
-                                        counted_in_estimate},
+                                        }},
             [this](ss::Config) -> std::unique_ptr<node::SnowstormCore> {
                 return std::make_unique<FakeCore>(state);
             },
@@ -3943,48 +3941,35 @@ BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {
     BOOST_CHECK_EQUAL(FetchCounter("serve_dropped"), 0);
 }
 
-// Snowstorm is on for a tip exactly when ss::may_freeze held when its TipChanged
-// went out: a pollable peer, and below the sample size (37 here) an estimate the
-// peers and the node cover. It stays so for the whole tip, and the TipChanged
-// carries the estimate the host sampled. A round polls every pollable peer
-// below 37 and samples 37 from there. Off, the host relays ordinarily.
+// Snowstorm is on for a tip exactly when ss::rounds_may_open held when its
+// TipChanged went out: at least the minimum polled peers, which is K (37 here)
+// unless -snowstormminpolled lowers it on regtest. It stays so for the whole
+// tip. A round polls every pollable peer below 37 and samples 37 from there.
+// Off, the host relays ordinarily. The network-size estimate is reported and
+// decides nothing.
 BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
+    args.ForceSetArg("-snowstormminpolled", "9");
     StartHost();
     const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
     const auto exclusive{[&] { return Info()["host"]["exclusive_relay"].get_bool(); }};
     const auto polled{[&] { return Info()["host"]["polled_per_round"].getInt<int>(); }};
     const auto may_open{[&] { return Info()["host"]["rounds_may_open"].get_bool(); }};
-    const auto tip_estimate{[&]() -> double {
-        std::lock_guard lock{state->mutex};
-        for (auto it{state->events.rbegin()}; it != state->events.rend(); ++it) {
-            if (const auto *t{std::get_if<ss::TipChanged>(&*it)}) return t->network_size;
-        }
-        return 0;
-    }};
+    const auto closed{[&] { return Info()["host"]["rounds_closed"].get_str(); }};
+    BOOST_CHECK_EQUAL(Info()["host"]["min_polled"].getInt<int>(), 9);
     // The first tip went out before the nine peers: off, and ordinary relay.
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
-    // Nine peers and no estimate: off.
+    // Nine peers, the minimum: on, whatever the estimate says.
+    network_size = 1000;
     NextTip();
-    BOOST_CHECK(!on());
-    BOOST_CHECK(!exclusive());
-    BOOST_CHECK_EQUAL(tip_estimate(), 0);
-    // An estimate ten nodes don't cover: off. It is compared unrounded.
-    network_size = 15.2;
-    NextTip();
-    BOOST_CHECK(!on());
-    BOOST_CHECK(!may_open());
-    BOOST_CHECK_EQUAL(tip_estimate(), 15.2);
-    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 15.2);
-    // One they cover: on. Losing the estimate within the tip changes nothing.
-    network_size = 14.9;
-    NextTip();
-    network_size = 0;
-    BOOST_CHECK_EQUAL(tip_estimate(), 14.9);
     BOOST_CHECK(on());
     BOOST_CHECK(may_open());
     BOOST_CHECK(exclusive());
+    BOOST_CHECK_EQUAL(closed(), "");
     BOOST_CHECK_EQUAL(polled(), 9);
+    // The estimate is reported as it was sampled for the tip.
+    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 1000);
+    network_size = 0;
     for (NodeId peer{100}; peer < 128; ++peer) {
         host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
     }
@@ -3997,9 +3982,9 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 38);
     BOOST_CHECK_EQUAL(polled(), 37);
-    // Losing peers within the tip keeps it on, but once the rest no longer
-    // cover the estimate (8 and the node, against 14.9) rounds pause, and so
-    // does exclusive relay, at once; regaining them resumes both.
+    // Losing peers within the tip keeps it on, but below the minimum (8 of 9)
+    // rounds pause, and so does exclusive relay, at once; regaining one
+    // resumes both.
     for (NodeId peer{100}; peer <= 128; ++peer) host->OnPeerGone(peer);
     host->OnPeerGone(PEER_A);
     Settle();
@@ -4007,6 +3992,7 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK(on());
     BOOST_CHECK(!may_open());
     BOOST_CHECK(!exclusive());
+    BOOST_CHECK_EQUAL(closed(), "polled 8 of minimum 9");
     host->OnPeerReady(PEER_A, std::chrono::milliseconds{1}, /*outbound=*/true);
     Settle();
     BOOST_CHECK(may_open());
@@ -4020,23 +4006,21 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     NextTip();
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
+    BOOST_CHECK_EQUAL(closed(), "polled 0 of minimum 9");
 }
 
-// A node that makes no network-size claims is not one of the nodes the estimate
-// counts, so its peers alone must cover it: n * F >= E, not (n + 1) * F >= E.
-BOOST_AUTO_TEST_CASE(a_node_the_estimate_does_not_count_compares_its_peers_alone) {
-    counted_in_estimate = false;
+// With the default minimum, K, nine peers are off for every tip, whatever the
+// estimate: no estimate can open rounds below K.
+BOOST_AUTO_TEST_CASE(below_the_sample_size_no_estimate_opens_rounds) {
     StartHost();
-    const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
-    // Nine peers: 13.5 covers 13.4 and not 13.6 (a counted node's 15 would).
-    network_size = 13.6;
-    NextTip();
-    BOOST_CHECK(!on());
-    network_size = 13.4;
-    NextTip();
-    BOOST_CHECK(on());
-    // The estimate is reported as it is; only the comparison adds F.
-    BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 13.4);
+    BOOST_CHECK_EQUAL(Info()["host"]["min_polled"].getInt<int>(), 37);
+    for (const double size : {0.0, 1.0, 9.0, 10.0}) {
+        network_size = size;
+        NextTip();
+        BOOST_CHECK(!Info()["host"]["in_rounds"].get_bool());
+        BOOST_CHECK(!Info()["host"]["rounds_may_open"].get_bool());
+        BOOST_CHECK_EQUAL(Info()["host"]["rounds_closed"].get_str(), "polled 9 of minimum 37");
+    }
 }
 
 // Only outbound peers may be sampled, since an attacker chooses who connects
@@ -4667,6 +4651,36 @@ BOOST_AUTO_TEST_CASE(template_requests_are_served_from_one_cached_template) {
     const CBlock next_block{block_of(next)};
     BOOST_CHECK(next_block.hashPrevBlock == block.GetHash());
     BOOST_CHECK(same_bytes(next_block, assembled(next_block)));
+}
+
+// The minimum polled peers is the sample size on every real network: 37 on
+// mainnet and 15 on testnet. -snowstormminpolled lowers it on regtest only.
+BOOST_AUTO_TEST_CASE(the_minimum_is_the_sample_size_outside_regtest) {
+    ArgsManager plain;
+    const auto main_params{CreateChainParams(plain, ChainType::MAIN)};
+    const auto test_params{CreateChainParams(plain, ChainType::TESTNET)};
+    const auto reg_params{CreateChainParams(plain, ChainType::REGTEST)};
+    BOOST_CHECK_EQUAL(main_params->SnowstormSampleSize(), 37U);
+    BOOST_CHECK_EQUAL(test_params->SnowstormSampleSize(), 15U);
+    for (const auto *params : {main_params.get(), test_params.get(), reg_params.get()}) {
+        const auto k{node::SnowstormSampleSize(plain, *params)};
+        BOOST_REQUIRE(k);
+        const auto minimum{node::SnowstormMinPolled(plain, *params, *k)};
+        BOOST_REQUIRE(minimum);
+        BOOST_CHECK_EQUAL(*minimum, *k);
+    }
+    BOOST_CHECK_EQUAL(*node::SnowstormMinPolled(plain, *main_params, 37), 37U);
+    BOOST_CHECK_EQUAL(*node::SnowstormMinPolled(plain, *test_params, 15), 15U);
+    ArgsManager lowered;
+    lowered.ForceSetArg("-snowstormminpolled", "15");
+    BOOST_CHECK(!node::SnowstormMinPolled(lowered, *main_params, 37));
+    BOOST_CHECK(!node::SnowstormMinPolled(lowered, *test_params, 15));
+    BOOST_CHECK_EQUAL(*node::SnowstormMinPolled(lowered, *reg_params, 37), 15U);
+    for (const char *bad : {"0", "38", "-1"}) {
+        ArgsManager out;
+        out.ForceSetArg("-snowstormminpolled", bad);
+        BOOST_CHECK(!node::SnowstormMinPolled(out, *reg_params, 37));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

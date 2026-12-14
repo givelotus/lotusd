@@ -1030,19 +1030,14 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           registry, MetricName("snowstorm_tips_total"),
           "Tip resets seen by the Snowstorm host (several blocks connected "
           "together count once), by state: on, no_peer (no pollable peer, as "
-          "during initial block download), refused (peers to poll, below the "
-          "sample size, but the network-size estimate at the tip does not "
-          "say they and this node are the whole network).",
+          "during initial block download), refused (peers to poll, but fewer "
+          "than the minimum, which is the sample size outside regtest).",
           std::vector<LabelDim>{{"state", {"on", "no_peer", "refused"}}})},
-      snowstorm_network_size_at_tip{Add<Gauge>(
-          registry, MetricName("snowstorm_network_size_at_tip"),
-          "The network-size estimate sampled for the current tip; 0 with none "
-          "(host.network_size_at_tip).")},
       snowstorm_rounds_may_open{Add<Gauge>(
           registry, MetricName("snowstorm_rounds_may_open"),
           "1 while rounds may open, else 0: off for the tip, or paused within "
-          "it when the peers no longer cover the estimate "
-          "(host.rounds_may_open).")},
+          "it while fewer than the minimum peers can be polled "
+          "(host.rounds_may_open, host.rounds_closed).")},
       snowstorm_freeze_rounds{Add<EventHistogram>(
           registry, MetricName("snowstorm_freeze_rounds"),
           "Rounds opened in the epoch that froze, per frozen batch, by the "
