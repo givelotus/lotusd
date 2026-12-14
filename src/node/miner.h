@@ -247,13 +247,16 @@ struct OfferedTx {
 
 /**
  * Whether a block built on pindexPrev can hold a set of transactions together
- * by the rules of that tip alone: within the block size limit blockman gives
- * and the signature-check and script-cost budgets that follow from it, with
- * the coinbase's room reserved, and with SelectAtFeeFloor keeping every one.
- * A frozen overlay that fails gives way to the one before it, and a frozen
- * layer that fails on a new tip is not kept across it. Options of this node
- * alone (-blockmaxsize, -blockmintxfee, priorities) don't enter: what a node
- * keeps must be what every node keeps, so the miner applies those on its own.
+ * by the rules of that tip alone: within the block size limit blockman gives,
+ * with room for the largest coinbase consensus allows, the header and the
+ * transaction count, within the signature-check and script-cost budgets that
+ * follow, and with SelectAtFeeFloor keeping every one. A frozen overlay that
+ * fails gives way to the one before it, and a frozen layer that fails on a
+ * new tip is not kept across it. Options of this node alone (-blockmaxsize,
+ * -blockmintxfee, priorities) don't enter: what a node keeps must be what
+ * every node keeps, so the miner applies those on its own. The coinbase is
+ * taken at its largest for the same reason: its payees, and so its size, are
+ * the miner's.
  *
  * The set grows by Add, a layer at a time, and each Add answers for all the
  * set so far in time linear in what it adds. The constructor reads the tip,
