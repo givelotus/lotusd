@@ -9098,11 +9098,15 @@ public:
         m_start_changes = chainstate.m_chain.Changes();
     }
     ~MempoolTipSection() NO_THREAD_SAFETY_ANALYSIS {
+        // Every ConnectTip is in a section, and the section's end takes the
+        // block it left, so the chainstate holds no block between sections,
+        // with a mempool or without one.
+        const std::shared_ptr<const CBlock> last{
+            std::exchange(m_chainstate.m_last_connected, nullptr)};
         if (!m_pool) return;
         const CBlockIndex *tip{m_chainstate.m_chain.Tip()};
         // The section did nothing but connect the tip on the start: the tip
         // was set once, to a child of the start, by ConnectTip.
-        const auto &last{m_chainstate.m_last_connected};
         const bool one_block{
             tip && m_start && tip->pprev == m_start &&
             m_chainstate.m_chain.Changes() == m_start_changes + 1 && last &&
