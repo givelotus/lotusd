@@ -15,6 +15,7 @@
 #include <node/snowstorm_core.h>
 #include <node/snowstorm_holding.h>
 #include <chainparams.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <core_io.h>
 #include <core_memusage.h>
@@ -4884,6 +4885,62 @@ BOOST_AUTO_TEST_CASE(a_failed_fork_before_the_block_consumes_nothing) {
 }
 
 namespace {
+//! Mining options of this node alone: a block of little more than its
+//! coinbase, and a minimum fee rate no test transaction meets.
+struct LocalMiningOrderSetup : OrderSetup {
+    LocalMiningOrderSetup() : OrderSetup({"-blockmaxsize=1001", "-blockmintxfee=1000"}) {}
+};
+} // namespace
+
+// Contract §11.3 [2026-12-13]: a layer is kept by the new tip's rules alone,
+// so every node keeps the same. This node's own mining options, a block far
+// smaller than the tip allows and a minimum fee rate no transaction meets, make
+// its miner pass the layer over, yet the layer is kept.
+BOOST_FIXTURE_TEST_CASE(this_nodes_mining_options_dont_change_what_is_kept, LocalMiningOrderSetup) {
+    StartHost();
+    const auto t1{NewTx()}, t2{NewTx()};
+    AdmitDirectly(t1);
+    AdmitDirectly(t2);
+    Settle();
+    FreezeLayers(*this, {{t1}, {t2}});
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    CreateAndProcessBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    const auto changed{NextTipChanged(*this, tips)};
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
+    // The miner of this node does pass it over.
+    {
+        LOCK(cs_main);
+        LOCK(m_node.mempool->cs);
+        node::BlockFitter fitter{m_node.chainman->GetConfig()};
+        const auto entry{m_node.mempool->GetIter(t2->GetId())};
+        BOOST_REQUIRE(entry);
+        BOOST_CHECK(fitter.isBelowBlockMinFeeRate((**entry)->GetModifiedFeeRate()));
+    }
+}
+
+// Contract §11.3 [2026-12-13]: what makes a layer minable on a tip is the
+// block size limit the tip gives, the signature-check and script-cost budgets
+// that follow from it, and the fee floor, all in node::MinableOnTip. A set the
+// fee floor keeps whole is still not minable past the signature-check budget.
+BOOST_AUTO_TEST_CASE(a_set_past_the_tips_sigcheck_budget_is_not_minable) {
+    const auto t1{NewTx()};
+    AdmitDirectly(t1);
+    LOCK(cs_main);
+    LOCK(m_node.mempool->cs);
+    const CBlockIndex *tip{m_node.chainman->ActiveTip()};
+    const auto &blockman{m_node.chainman->m_blockman};
+    const auto entry{m_node.mempool->GetIter(t1->GetId())};
+    BOOST_REQUIRE(entry);
+    const Amount fee{(**entry)->GetFee()};
+    const auto kept{node::SelectAtFeeFloor(blockman, tip, {{t1.get(), fee}})};
+    BOOST_REQUIRE(kept == std::vector<bool>{true});
+    BOOST_CHECK(node::MinableOnTip(blockman, tip, {{t1.get(), fee, (**entry)->GetSigChecks()}}));
+    const int64_t budget{int64_t(GetMaxBlockSigChecksCount(blockman.NextBlockSizeLimit(tip).limit))};
+    BOOST_CHECK(!node::MinableOnTip(blockman, tip, {{t1.get(), fee, budget}}));
+}
+
+namespace {
 //! A block size limit small enough that the fee floor's fullness term shows.
 struct SmallBlockOrderSetup : OrderSetup {
     SmallBlockOrderSetup() : OrderSetup({"-regtestblocksizefloor=20000"}) {}
@@ -4914,8 +4971,9 @@ BOOST_FIXTURE_TEST_CASE(a_layer_the_new_tips_fee_floor_trims_is_not_kept, SmallB
         const auto offer{[&](const std::vector<CTransactionRef> &txs) {
             std::vector<std::pair<const CTransaction *, Amount>> offered;
             for (const auto &tx : txs) offered.emplace_back(tx.get(), (**m_node.mempool->GetIter(tx->GetId()))->GetFee());
-            return node::PassesFeeFloor(m_node.chainman->m_blockman,
-                                        m_node.chainman->ActiveTip(), offered);
+            const auto kept{node::SelectAtFeeFloor(m_node.chainman->m_blockman,
+                                                   m_node.chainman->ActiveTip(), offered)};
+            return std::find(kept.begin(), kept.end(), false) == kept.end();
         }};
         BOOST_REQUIRE(offer({t2}));
         BOOST_REQUIRE(!offer(joined_txs({{t2}, wide})));
