@@ -2537,10 +2537,7 @@ public:
             progress = false;
             for (auto it{pending.begin()}; it != pending.end();) {
                 const CTransaction &tx{**it};
-                if (std::all_of(tx.vin.begin(), tx.vin.end(),
-                                [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
-                                    return resolves(in.prevout);
-                                })) {
+                if (HaveInputs(tx, resolves)) {
                     for (uint32_t n = 0; n < tx.vout.size(); ++n) {
                         m_added.emplace(COutPoint(tx.GetId(), n),
                                         Coin(tx.vout[n], MEMPOOL_HEIGHT, false));
@@ -3365,13 +3362,11 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptPackage(const Package &package,
     // if they aren't in the package.
     m_view.SetBackend(m_active_chainstate.CoinsTip());
     const auto package_or_confirmed = [this, &unconfirmed_parent_txids](
-                                          const auto &input) {
-        return input.nFlags == 3 ||
-               unconfirmed_parent_txids.count(input.prevout.GetTxId()) > 0 ||
-               m_view.HaveCoin(input.prevout);
+                                          const COutPoint &prevout) {
+        return unconfirmed_parent_txids.count(prevout.GetTxId()) > 0 ||
+               m_view.HaveCoin(prevout);
     };
-    if (!std::all_of(child->vin.begin(), child->vin.end(),
-                     package_or_confirmed)) {
+    if (!HaveInputs(*child, package_or_confirmed)) {
         package_state_quit_early.Invalid(
             PackageValidationResult::PCKG_POLICY,
             "package-not-child-with-unconfirmed-parents");
