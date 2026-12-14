@@ -171,13 +171,14 @@ def deser_vector(f, c, deser_function_name=None):
 # ser_function_name: Allow for an alternate serialization function on the
 # entries in the vector.
 def ser_vector(v, ser_function_name=None):
-    r = ser_compact_size(len(v))
+    # Joined once: adding to the bytes so far copies them for every element.
+    parts = [ser_compact_size(len(v))]
     for i in v:
         if ser_function_name:
-            r += getattr(i, ser_function_name)()
+            parts.append(getattr(i, ser_function_name)())
         else:
-            r += i.serialize()
-    return r
+            parts.append(i.serialize())
+    return b"".join(parts)
 
 
 def deser_uint256_vector(f):
