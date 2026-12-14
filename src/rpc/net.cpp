@@ -1092,8 +1092,9 @@ static RPCHelpMan getnetworkinfo() {
                  }},
                 {RPCResult::Type::NUM, "estimated_network_size",
                  "Estimated number of nodes that speak the netsize message, "
-                 "from the median of recent blocks' smallest ids; null "
-                 "with fewer than 16 settled blocks. Informational only: "
+                 "from the median of the smallest ids of the settled recent "
+                 "blocks this node saw arrive at the tip; null with fewer "
+                 "than 16 of those. Informational only: "
                  "keys are free, so a peer can try many and inflate it, "
                  "and peers that withhold their ids make it smaller. "
                  "Nothing in the node acts on it.",

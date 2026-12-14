@@ -23,8 +23,8 @@ TX_STATUS_CONFIRMED in a block.
    node 0's unconfirmed view of the address; a conflicting block mined by
    node 0 takes it out of both views; node 1 cannot freeze with node 0 off,
    so it is unconfirmed at both. Then node 0 links out to node 1 as well,
-   Snowstorm is on at both once mine_until_on has mined enough blocks for
-   the network-size estimate to cover them (snowstorm_on_both), and another
+   Snowstorm is on at both for the next tip, with the minimum polled peers
+   lowered to one (snowstorm_on_both), and another
    payment, to a keyhash address of its own, is frozen at both once they
    freeze it and confirmed once mined; a spend of that confirmed coin marks
    the coin spent by an unconfirmed (here frozen) tx, on every page, while
@@ -178,7 +178,9 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.setup_clean_chain = True
-        self.extra_args = [["-coinbaseversion=7", "-chronik", "-txindex"]] * 2
+        # Two nodes: the minimum polled peers lowered to one (regtest only).
+        self.extra_args = [["-coinbaseversion=7", "-chronik", "-txindex",
+                            "-snowstormminpolled=1"]] * 2
 
     def coinbase_coin(self, node, height):
         cb = node.getblock(node.getblockhash(height), 2)["tx"][0]
@@ -380,7 +382,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
 
     def snowstorm_on_both(self, a, b):
         """Snowstorm on for the tip at both nodes, each with the other as its
-        outbound peer: mine until the network-size estimate covers them."""
+        outbound peer: mine until a tip arrives with it."""
         self.connect_nodes(0, 1)
         self.wait_until(lambda: b.getsnowstorminfo()["host"]["pollable_peers"] == 1)
         self.mine_until_on(miner=1, address=self.payer_address)

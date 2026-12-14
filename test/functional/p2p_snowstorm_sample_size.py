@@ -8,9 +8,10 @@ Ten nodes at a sample size of 9, each with the other nine as outbound peers,
 poll exactly the sample size: the case where nothing changed when nodes below
 their sample size began polling every peer. A payment spreads through rounds
 alone and freezes in one batch at every node. A node at the default of 37 among
-the same nine peers polls all nine, with the same threshold, once its
-network-size estimate is one the ten nodes cover. The size is odd, so
-that no round of it can be a tie, and from 7 to 63: any other value stops the
+the same nine peers opens no round: the minimum polled peers is the sample
+size. With -snowstormminpolled=9 (regtest only) it polls all nine, with the
+same threshold. The size is odd, so that no round of it can be a tie, and from
+7 to 63; the minimum is from 1 to the sample size: any other value stops the
 node at startup.
 """
 from test_framework.snowstorm import MESH_ARGS, SnowstormMesh
@@ -78,20 +79,26 @@ class SnowstormSampleSizeTest(SnowstormMesh, BitcoinTestFramework):
         # The block is still on its way to the other nodes.
         self.wait_on_tip(tip=tip)
 
-        self.log.info("A node at the default of 37 among the same peers polls all nine")
+        self.log.info("A node at the default of 37 among the same peers opens no round")
         last = NODES - 1
         self.restart_node(last, extra_args=self.common)
         self.connect_mesh()
         self.wait_for_pollable([last], SIZE)
-        # Below its sample size it opens rounds once its estimate, which its
-        # peers' claims bring, is one ten nodes cover.
+        tip = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
+        self.wait_until(lambda: self.info(self.nodes[last])["tip"] == tip)
+        info = self.info(self.nodes[last])
+        assert_equal(info["host"]["min_polled"], 37)
+        assert not info["snowstorm_on"]
+        assert not info["host"]["rounds_may_open"]
+        assert_equal(info["host"]["rounds_closed"], "polled 9 of minimum 37")
+
+        self.log.info("With the minimum lowered to nine it polls all nine")
+        self.restart_node(last, extra_args=self.common + ["-snowstormminpolled=9"])
+        self.connect_mesh()
+        self.wait_for_pollable([last], SIZE)
         self.mine_until_on(miner=0)
         info = self.info(self.nodes[last])
-        # Its estimate is the ten nodes', not its own claims': a restarted
-        # node counts only blocks that arrived since, with its peers' claims.
-        # From the 16 such blocks the estimate first needs it is within a
-        # factor of about 3.3 of ten (3.3 standard deviations).
-        assert 3 <= info["host"]["network_size_at_tip"] <= 15
+        assert_equal(info["host"]["min_polled"], SIZE)
         assert_equal(info["host"]["sample_size"], 37)
         assert_equal(info["host"]["polled_per_round"], SIZE)
         assert info["snowstorm_on"]
@@ -113,6 +120,12 @@ class SnowstormSampleSizeTest(SnowstormMesh, BitcoinTestFramework):
             self.nodes[last].assert_start_raises_init_error(
                 extra_args=self.common + [f"-snowstormsamplesize={value}"],
                 expected_msg=f"Error: -snowstormsamplesize={value} {why}")
+        for args, value, size in (([], 0, 37), ([], 38, 37),
+                                  ([f"-snowstormsamplesize={SIZE}"], 10, SIZE)):
+            self.nodes[last].assert_start_raises_init_error(
+                extra_args=self.common + args + [f"-snowstormminpolled={value}"],
+                expected_msg=f"Error: -snowstormminpolled={value} is out of range: "
+                             f"it must be from 1 to the sample size, {size}")
 
 
 if __name__ == "__main__":

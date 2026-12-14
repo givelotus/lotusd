@@ -80,28 +80,12 @@ is shown as `fullnode_estimated_network_size` (absent while unknown) and
 `estimated_network_size_blocks` in `getnetworkinfo`. No consensus rule reads
 it.
 
-Snowstorm reads it for one decision (contract v5.44, the owner's decision of
-2026-12-13). A node with fewer pollable peers than its sample size K opens
-rounds only when those peers and itself are about the whole network:
-`(n + 1) * 3/2 >= E`, for `n` peers polled and the estimate `E` sampled as
-the tip arrived (`may_freeze`, `src/snowstorm/include/snowstorm/v2/evidence.h`),
-compared unrounded. A node that makes no claims is not one of the `E` nodes,
-so its peers alone must cover it, `n * 3/2 >= E` (the host adds 3/2 to its
-`E`). The host asks for the estimate of the tip it has, which is the same
-whether or not the gossip has processed that tip when the tip is one above
-the gossip's own (a block entering is never among its tip's settled
-blocks), or already in the window. For any other tip (a jump or a
-reorganisation the gossip has not yet seen) it is none, and the node is off
-for that tip. A tip one above the gossip's that is a reorganisation onto a
-branch four or more blocks long reads the old branch's settled blocks:
-those are blocks other nodes saw at the tip, so their minima are honest. With no estimate, or one they do not cover, the node is off for the tip:
-ordinary relay and ordinary block templates. Within a tip, a drop below K to
-peers that do not cover the tip's estimate pauses rounds until they do, and
-exclusive relay with them: what reconciliation would have spread is
-announced ordinarily at once. At K
-or more the estimate is not consulted. It never changes the sample size and
-never stops polling a node that has K peers; it is sampled once per tip, so
-every round of a tip uses one value.
+Nothing in the node acts on it (the owner's decision of 2026-12-13, "Keep
+it, report only"). Snowstorm reports it as `host.network_size_at_tip` in
+`getsnowstorminfo`, sampled as each tip arrives; its rounds open by a fixed
+minimum of polled peers (`rounds_may_open`,
+`src/snowstorm/include/snowstorm/v2/evidence.h`), the sample size on every
+network but regtest, not by this estimate.
 
 Intended, not implemented: a node may use it to raise its Snowstorm sample
 size above the default on a large network, up to 63. It must not use it to
@@ -123,21 +107,15 @@ lower the sample size.
   penalised until the peer has sent a valid one) all leave it as it was.
   Suppression needs a full eclipse; Snowstorm polls only outbound peers. Accepting claims from
   inbound peers is safe: an extra claim can only lower a minimum.
-- Against the Snowstorm gate: inflating the estimate only stops a network
-  smaller than K from freezing, so its nodes fall back to ordinary relay and
-  mining (liveness, not safety); a node with K peers is unaffected.
-  Deflating it, to let a part of a network freeze as if it were the whole,
-  needs the eclipse above.
-- The gate's factor 3/2 against the estimate's spread (exact simulation of
-  the estimator, 3,000 to 4,000 trials a case): a whole small network is
-  gated on about 2% of tips with a full 61-block window and 13% with the
-  16-block minimum; an exact half of a network split within a tip passes on
-  about 5%, rising as the halves mine apart (about 50% after 30 blocks, when
-  each half is in effect a network of its own).
+- Nothing in the node acts on the estimate (the owner's decision of
+  2026-12-13, "Keep it, report only"). It was Snowstorm's gate below its
+  sample size, and was removed from it: a simulation of this estimator
+  showed a node with clearly too few peers (ceil(N/1.5) - 2) passing the
+  gate about half the time whatever the number of blocks counted, and a
+  test (`feature_snowstorm_conflict_slow_join`) froze both sides of a
+  double spend when two nodes with low estimates (24 and 28 of 38) opened
+  rounds at 16 and 18 peers. Snowstorm's rounds now open by a fixed
+  minimum of polled peers, the sample size (37 on mainnet, 15 on testnet).
 - The median ignores an occasional false id, not a persistent one.
 - It counts nodes that claim. It provides no Sybil resistance and is not a
   safety bound.
-- At K or more the gate is not read, so it does nothing for a group of K or
-  more nodes that freezes apart from the rest (a clustered or partitioned
-  network, or one with a hostile share): on testnet, K = 15, any group of 16.
-  That limit of the contract is not addressed by this gate.
