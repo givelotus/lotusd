@@ -923,29 +923,27 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
     const CTxMemPool &mempool = *m_node.mempool;
     Chainstate &active_chainstate = m_node.chainman->ActiveChainstate();
 
-    // A fitter starts from the chain's floor and keeps COINBASE_RESERVED_SIZE
-    // bytes below it. -blockmaxsize asks for less and never gets more.
-    CheckBlockMaxSize(config, mempool, active_chainstate, 0, 1000);
-    CheckBlockMaxSize(config, mempool, active_chainstate, 1000, 1000);
-    CheckBlockMaxSize(config, mempool, active_chainstate, 1001, 1001);
+    // A fitter builds up to the chain's floor, a block of the header, the
+    // count and the largest coinbase at least. -blockmaxsize asks for less
+    // and never gets more.
+    const uint64_t least{node::BlockFitter::CoinbaseAndHeaderSize()};
+    BOOST_CHECK_EQUAL(least, 134U + 4U + 3U + 10'000U);
+    CheckBlockMaxSize(config, mempool, active_chainstate, 0, least);
+    CheckBlockMaxSize(config, mempool, active_chainstate, least - 1, least);
+    CheckBlockMaxSize(config, mempool, active_chainstate, least, least);
+    CheckBlockMaxSize(config, mempool, active_chainstate, least + 1, least + 1);
     CheckBlockMaxSize(config, mempool, active_chainstate, 12345, 12345);
     CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE,
                       ONE_MEGABYTE);
 
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE - 1001,
-                      DEFAULT_MAX_BLOCK_SIZE - 1001);
+                      DEFAULT_MAX_BLOCK_SIZE - 1, DEFAULT_MAX_BLOCK_SIZE - 1);
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE - 1000,
-                      DEFAULT_MAX_BLOCK_SIZE - 1000);
+                      DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE);
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE - 999,
-                      DEFAULT_MAX_BLOCK_SIZE - 1000);
+                      DEFAULT_MAX_BLOCK_SIZE + 1, DEFAULT_MAX_BLOCK_SIZE);
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE - 1000);
-    CheckBlockMaxSize(config, mempool, active_chainstate,
-                      100 * DEFAULT_MAX_BLOCK_SIZE,
-                      DEFAULT_MAX_BLOCK_SIZE - 1000);
+                      100 * DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE);
 
     // Without -blockmaxsize a block is built up to the limit.
     {
@@ -953,7 +951,7 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
         BlockAssembler ba{config, m_node.chainman->ActiveChainstate(),
                           m_node.mempool.get()};
         BOOST_CHECK_EQUAL(ba.GetMaxGeneratedBlockSize(),
-                          DEFAULT_MAX_BLOCK_SIZE - 1000);
+                          DEFAULT_MAX_BLOCK_SIZE);
     }
 
     // The limit is the one of the block being built.
@@ -961,7 +959,7 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
         node::BlockFitter fitter{config};
         fitter.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
         BOOST_CHECK_EQUAL(fitter.getMaxGeneratedBlockSize(),
-                          4 * DEFAULT_MAX_BLOCK_SIZE - 1000);
+                          4 * DEFAULT_MAX_BLOCK_SIZE);
         gArgs.ForceSetArg("-blockmaxsize", "5000000");
         node::BlockFitter small{config};
         small.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
