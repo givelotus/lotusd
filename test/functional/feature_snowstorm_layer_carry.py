@@ -28,7 +28,7 @@ Nine nodes in a full mesh with a sample size of 7, so each node polls 7 of its
   node does.
 """
 
-from datetime import datetime
+import time
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.messages import CBlock, FromHex, HeaderAndShortIDs, msg_block, msg_cmpctblock
@@ -118,25 +118,16 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_on_tip(indices, tip=block)
         return block
 
-    def publish_lag_ms(self, block):
-        """For each node, the ms from connecting `block` (UpdateTip) to its
-        Snowstorm host publishing the new tip's frozen view (the tip reset's
-        last line): the window in which a miner sees no overlay on it."""
-        def at(line):
-            return datetime.strptime(line[:27], "%Y-%m-%dT%H:%M:%S.%fZ")
-        lags = []
-        for node in self.nodes:
-            connected = published = None
-            with open(node.debug_log_path, encoding="utf-8") as log:
-                for line in log:
-                    if connected is None and f"UpdateTip: new best={block}" in line:
-                        connected = at(line)
-                    elif connected is not None and f"snowstorm: tip {block}" in line:
-                        published = at(line)
-                        break
-            assert connected is not None and published is not None
-            lags.append((published - connected).total_seconds() * 1000)
-        return lags
+    def mine_and_time_the_view(self, node):
+        """`node` mines a block with its own miner; returns the block and the
+        ms from the block connecting (generate returns after ActivateBestChain)
+        until the node's Snowstorm host shows the new tip, polled as fast as
+        RPC allows: the window in which a template there has no overlay."""
+        block = self.generate(node, 1, sync_fun=self.no_op)[0]
+        connected = time.perf_counter()
+        while self.info(node)["tip"] != block:
+            pass
+        return block, (time.perf_counter() - connected) * 1000
 
     def assert_started_over(self, before, refrozen_sizes):
         """No batch was carried, and what the block left is frozen again by votes"""
@@ -159,7 +150,7 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
         before = self.counters(self.everyone())
         root_two = self.batch_chain(0)[1][3]
         # The miner builds on the batch one behind the newest: the first.
-        block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
+        block, window_ms = self.mine_and_time_the_view(self.nodes[0])
         assert_equal(self.nodes[0].getblock(block)["tx"][1:], [first])
         self.wait_on_tip(tip=block)
         for i in self.everyone():
@@ -177,8 +168,7 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
             assert_equal(info["bodies"]["frozen"], 1)
             assert second in self.nodes[i].getrawmempool()
         assert_equal(len({tuple(self.batch_chain(i)) for i in self.everyone()}), 1)
-        lags = self.publish_lag_ms(block)
-        self.log.info(f"Carried view published {min(lags):.2f} to {max(lags):.2f} ms after the block connected")
+        self.log.info(f"The miner's host showed the carried tip {window_ms:.2f} ms after the block connected")
 
         self.log.info("The next block holds it, and receivers rebuild it from the sealed header")
         scrapes = {i: scrape(self.nodes[i]) for i in range(1, NODES)}
