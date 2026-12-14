@@ -298,6 +298,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.last_journal_seq = last_seq_;
     s.root_run_length = root_run_length_;
     s.root_run_score = root_run_score_;
+    s.adoption_run_length = adoption_run_.length;
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);
@@ -426,6 +427,10 @@ Stats SnowstormNode::Impl::stats() const {
     bounded_vector("capture", round_.capture.size(), round_.capture.capacity(), sizeof(detail::CaptureRecord), l.max_capture_records);
     variable("capture_ids", vector_bytes(round_.advertised) + vector_bytes(round_.candidates));
     bounded_vector("slots", round_.slots.size(), round_.slots.capacity(), sizeof(detail::Slot), MAX_SAMPLE_SIZE);
+    {
+        // §8.3 [v5.44]: the run's one S (at most M keys) and its proof polls (at most K).
+        variable("adoption", vector_bytes(adoption_run_.members) + vector_bytes(adoption_run_.proofs));
+    }
     bounded_vector("retained_replies", round_.retained.size(), round_.retained.capacity(), sizeof(detail::RetainedReply), MAX_SAMPLE_SIZE);
     bounded_vector("retained_cells", retained_cells, retained_bytes / sizeof(IndexedCell), sizeof(IndexedCell), l.max_retained_cells);
     bounded_vector("view_members", view_members_.size(), view_members_.capacity(), sizeof(TxKey), l.max_set_size);
