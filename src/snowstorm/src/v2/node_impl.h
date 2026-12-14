@@ -306,7 +306,7 @@ private:
     std::uint32_t pollable_peers() const noexcept;
     /** §8.1 [v5.44]: the peers a round opened now polls, `polled_peers(D, K)`. */
     std::uint32_t polled() const noexcept;
-    /** §8.1 [v5.44]: whether a round may open now, `may_freeze(polled(), K, the tip's estimate)`. */
+    /** §8.1 [v5.44]: whether a round may open now, `rounds_may_open(polled(), min_polled)`. */
     bool gate_open() const noexcept;
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
@@ -616,8 +616,6 @@ private:
     /** §8.6 [v5.44]: the number polled that the root and item runs were scored at. A round that
      * polls another number clears them: a run's scores and thresholds are one row's. */
     std::uint32_t runs_k_{};
-    /** §8.1 [v5.44]: TipChanged::network_size of the current tip. */
-    double tip_network_size_{};
     std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
     std::uint64_t candidate_ids_{};
     /** §§3.1, 8.5: key-only members with no inputs, as no body of their TxId was tracked. Each
