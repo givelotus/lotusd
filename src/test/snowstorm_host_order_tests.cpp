@@ -5053,6 +5053,169 @@ std::vector<CTransactionRef> PayingTheFloor(const admission_test::Wallet &wallet
 } // namespace
 
 namespace {
+//! A block size limit at which a layer can fill a block in a few transactions.
+struct CoinbaseRoomSetup : OrderSetup {
+    static constexpr uint64_t LIMIT{20'000};
+    CoinbaseRoomSetup() : OrderSetup({"-regtestblocksizefloor=20000"}) {}
+
+    //! The bytes a set of transactions takes in a block, framed.
+    static uint64_t Framed(const std::vector<CTransactionRef> &txs) {
+        uint64_t framed{0};
+        for (const auto &tx : txs) framed += BlockFramedTxSize(tx->GetTotalSize());
+        return framed;
+    }
+
+    //! Transactions of the wallet whose framed sizes sum to at most `target`,
+    //! and to within the smallest transaction of it.
+    //! They pay the floor of a block holding them all.
+    std::vector<CTransactionRef> SizedLayer(uint64_t target) {
+        std::vector<std::pair<admission_test::SpendableOutput, size_t>> shape;
+        uint64_t framed{0};
+        // One spare output for the block of the first layer.
+        while (next_output + 1 < wallet.outputs.size()) {
+            size_t fits{0};
+            uint64_t size{0};
+            for (size_t n{40}; n >= 1 && !fits; --n) {
+                size = BlockFramedTxSize(Spend(wallet, wallet.outputs[next_output], n, Amount::zero())->GetTotalSize());
+                if (framed + size <= target) fits = n;
+            }
+            if (!fits) break;
+            shape.emplace_back(wallet.outputs[next_output++], fits);
+            framed += size;
+        }
+        return PayingTheFloor(wallet, shape, WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()), LIMIT);
+    }
+
+    //! The room a minable set has: the limit less the header, the count and
+    //! the largest coinbase.
+    static uint64_t Room() { return LIMIT - node::BlockFitter::CoinbaseAndHeaderSize(); }
+
+    //! Freezes {t1} and `layer`, mines t1, and returns the tip change.
+    ss::TipChanged CarryBehindABlock(const std::vector<CTransactionRef> &layer) {
+        const auto t1{NewTx()};
+        AdmitDirectly(t1);
+        for (const auto &tx : layer) AdmitDirectly(tx);
+        Settle();
+        FreezeLayers(*this, {{t1}, layer});
+        const size_t tips{state->Count(Index<ss::TipChanged>())};
+        CreateAndProcessBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+        const auto changed{NextTipChanged(*this, tips)};
+        LOCK(cs_main);
+        BOOST_REQUIRE_EQUAL(m_node.chainman->m_blockman.NextBlockSizeLimit(m_node.chainman->ActiveTip()).limit,
+                            LIMIT);
+        return changed;
+    }
+
+    //! Whether the layer is minable on the tip, from the mempool's entries.
+    bool Minable(const std::vector<CTransactionRef> &layer) {
+        LOCK(cs_main);
+        LOCK(m_node.mempool->cs);
+        std::vector<node::OfferedTx> offered;
+        for (const auto &tx : layer) {
+            const auto entry{m_node.mempool->GetIter(tx->GetId())};
+            BOOST_REQUIRE(entry);
+            offered.push_back({tx.get(), (**entry)->GetFee(), (**entry)->GetSigChecks()});
+        }
+        return node::MinableOnTip{m_node.chainman->m_blockman, m_node.chainman->ActiveTip()}.Add(offered);
+    }
+};
+
+//! A native coinbase like a pool's with many workers: the template's, whose
+//! first output pays `payout`, with workers' outputs of `dust` split off that
+//! one, and coinbase data, to exactly `bytes`.
+CMutableTransaction PaddedCoinbase(CMutableTransaction coinbase, const CScript &payout, size_t bytes, Amount dust) {
+    BOOST_REQUIRE_EQUAL(coinbase.nVersion, 7);
+    Amount miner{coinbase.vout[0].nValue};
+    std::vector<CTxOut> workers;
+    const CScript data{node::GetCoinbaseScript(coinbase)};
+    const auto with{[&](size_t padding) {
+        CMutableTransaction padded{coinbase};
+        padded.vout[0] = V0LeafOutput(miner, payout);
+        padded.vout.insert(padded.vout.end(), workers.begin(), workers.end());
+        node::SetCoinbaseScript(padded, CScript{data} << std::vector<uint8_t>(padding));
+        return padded;
+    }};
+    while (::GetSerializeSize(with(0)) + 400 < bytes) {
+        miner -= dust;
+        workers.push_back(OpTrueOutput(dust));
+    }
+    size_t padding{200};
+    for (int i{0}; i < 8 && ::GetSerializeSize(with(padding)) != bytes; ++i) {
+        padding = size_t(int64_t(padding) + int64_t(bytes) - int64_t(::GetSerializeSize(with(padding))));
+    }
+    const CMutableTransaction padded{with(padding)};
+    BOOST_REQUIRE_EQUAL(::GetSerializeSize(padded), bytes);
+    return padded;
+}
+} // namespace
+
+// The carry and the miner leave room for the largest coinbase consensus
+// allows, lotus::v2::MAX_COINBASE_BYTES, since the coinbase's payees are the
+// miner's. A layer that would fit beside a coinbase of 1,860 bytes, but not
+// beside the largest, is not minable, and the carry doesn't keep it.
+BOOST_FIXTURE_TEST_CASE(a_layer_that_fits_only_beside_a_small_coinbase_is_not_kept, CoinbaseRoomSetup) {
+    StartHost();
+    const auto layer{SizedLayer(Room() + 500)};
+    const uint64_t framed{Framed(layer)};
+    BOOST_REQUIRE_GT(framed, Room());
+    BOOST_REQUIRE_LE(lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE + BlockFramedTxSize(1'860) + framed, LIMIT);
+    const auto changed{CarryBehindABlock(layer)};
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 0U);
+    BOOST_CHECK(!Minable(layer));
+}
+
+// A layer that fits beside the largest coinbase is kept, and a block of it
+// with a coinbase of exactly MAX_COINBASE_BYTES, paying many workers, is
+// valid: the template took the overlay, and no fallback ran.
+BOOST_FIXTURE_TEST_CASE(a_kept_layer_is_mined_beside_the_largest_coinbase, CoinbaseRoomSetup) {
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+    const auto layer{SizedLayer(Room())};
+    const uint64_t framed{Framed(layer)};
+    BOOST_REQUIRE_LE(framed, Room());
+    BOOST_REQUIRE_GT(framed, Room() - 300);
+    const auto changed{CarryBehindABlock(layer)};
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
+    BOOST_CHECK(Minable(layer));
+    // The core's carried batch: this scripted core sends none, so the layer
+    // is frozen on the new tip here, as the carry would leave it.
+    FreezeOn(0, 1, layer);
+    BOOST_REQUIRE(Overlay());
+
+    const auto counter{[&](const char *name) { return Info()["template"][name].getInt<int64_t>(); }};
+    const int64_t used{counter("frozen")}, unusable{counter("unusable")}, invalid{counter("invalid")};
+    auto &active{m_node.chainman->ActiveChainstate()};
+    const CScript script{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    const auto built{node::BlockAssembler{node::BlockFitter(GetConfig()), active, m_node.mempool.get(),
+                                          node::BlockAssembler::Options{}, nullptr}
+                         .CreateNewBlock(V0LeafOutput(Amount::zero(), script))};
+    BOOST_CHECK_EQUAL(counter("frozen"), used + 1);
+    BOOST_CHECK_EQUAL(counter("unusable"), unusable);
+    BOOST_CHECK_EQUAL(counter("invalid"), invalid);
+    CBlock block{built->block};
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), layer.size() + 1);
+
+    const CBlockIndex *tip{WITH_LOCK(cs_main, return m_node.chainman->ActiveTip())};
+    const Amount dust{int64_t(V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight))) * SATOSHI};
+    block.vtx[0] = MakeTransactionRef(
+        PaddedCoinbase(CMutableTransaction{*block.vtx[0]}, script, lotus::v2::MAX_COINBASE_BYTES, dust));
+    BOOST_CHECK_GT(block.vtx[0]->vout.size(), 100U);
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+    block.hashStateRoot = ComputeV2BlockStateRoot(block, block.hashPrevBlock, block.nHeight,
+                                                  uint64_t(tip->GetMedianTimePast()), false);
+    block.SetSize(::GetSerializeSize(block));
+    BOOST_CHECK_LE(block.GetSize(), LIMIT);
+    BOOST_CHECK_GT(block.GetSize(), LIMIT - 300);
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
+    BOOST_CHECK(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash()) == block.GetHash());
+}
+
+namespace {
 //! 50,000 more confirmed outputs, from coinbases as they mature.
 struct LargeCarrySetup : OrderSetup {
     static constexpr size_t TXS{50'000};
