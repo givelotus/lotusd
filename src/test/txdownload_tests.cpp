@@ -578,4 +578,42 @@ BOOST_AUTO_TEST_CASE(find_1p1c_child_in_recent_rejects) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(orphan_copy_clears_other_request) {
+    // A peer asked for a transaction loses that request in the tracker when
+    // another peer's copy waits as an orphan: the tracker cannot say whether
+    // the first peer's answer was asked for. The peer manager keeps that per
+    // peer (Peer::m_asked_txs).
+    CTxMemPool &pool = *Assert(m_node.mempool);
+    node::TxDownloadOptions DEFAULT_OPTS{pool, DEFAULT_MAX_ORPHAN_TRANSACTIONS,
+                                         true};
+    const NodeId asked{0};
+    const NodeId other{1};
+    node::TxDownloadConnectionInfo DEFAULT_CONN{/*m_preferred=*/false,
+                                                /*m_relay_permissions=*/false};
+    TestTxDownloadManagerImpl txdownload_impl{DEFAULT_OPTS, asked,
+                                              DEFAULT_CONN};
+    txdownload_impl.ConnectedPeer(other, DEFAULT_CONN);
+
+    // The parent is never received.
+    CreatePlaceholderTx();
+    const auto ptx = CreatePlaceholderTx();
+    const TxId &txid{ptx->GetId()};
+
+    const auto now{GetTime<std::chrono::microseconds>()};
+    txdownload_impl.AddTxAnnouncement(asked, txid, now);
+    const auto later{now + std::chrono::minutes{1}};
+    BOOST_CHECK(txdownload_impl.GetRequestsToSend(asked, later) ==
+                std::vector<TxId>{txid});
+    BOOST_CHECK(txdownload_impl.m_txrequest.IsRequested(asked, txid, later));
+
+    TxValidationState state_orphan;
+    state_orphan.Invalid(TxValidationResult::TX_MISSING_INPUTS, "");
+    txdownload_impl.MempoolRejectedTx(ptx, state_orphan, other,
+                                      /*first_time_failure=*/true);
+    BOOST_CHECK(txdownload_impl.HaveOrphan(txid));
+    BOOST_CHECK(!txdownload_impl.m_txrequest.IsRequested(asked, txid, later));
+
+    txdownload_impl.DisconnectedPeer(other);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
