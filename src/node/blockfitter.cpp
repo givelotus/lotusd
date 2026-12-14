@@ -9,6 +9,8 @@
 #include <consensus/consensus.h>
 #include <chainparams.h>
 #include <consensus/params.h>
+#include <lotus_v2/header.h>
+#include <lotus_v2/monetary.h>
 #include <policy/policy.h>
 #include <primitives/block.h>
 #include <util/moneystr.h>
@@ -29,15 +31,17 @@ BlockFitter::BlockFitter(const Options &options)
     resetBlock();
 }
 
+uint64_t BlockFitter::CoinbaseAndHeaderSize() {
+    return lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
+           BlockFramedTxSize(lotus::v2::MAX_COINBASE_BYTES);
+}
+
 void BlockFitter::setBlockSizeLimit(uint64_t block_size_limit) {
-    // Between COINBASE_RESERVED_SIZE and the limit less
-    // COINBASE_RESERVED_SIZE, for sanity.
-    const uint64_t most{
-        std::max(block_size_limit, 2 * COINBASE_RESERVED_SIZE) -
-        COINBASE_RESERVED_SIZE};
-    nMaxGeneratedBlockSize =
-        std::clamp(m_configured_max_generated_block_size.value_or(most),
-                   COINBASE_RESERVED_SIZE, most);
+    // No smaller than an empty block and no larger than the limit.
+    const uint64_t least{CoinbaseAndHeaderSize()};
+    const uint64_t most{std::max(block_size_limit, least)};
+    nMaxGeneratedBlockSize = std::clamp(
+        m_configured_max_generated_block_size.value_or(most), least, most);
     // Calculate the max consensus sigchecks for this block.
     // Allow the full amount of signature check operations in lieu of a separate
     // config option. (We are mining relayed transactions with validity cached
@@ -77,8 +81,8 @@ BlockFitter::BlockFitter(const Config &config)
     : BlockFitter(ConfiguredOptions(config)) {}
 
 void BlockFitter::resetBlock() {
-    // Reserve space for coinbase tx.
-    nBlockSize = COINBASE_RESERVED_SIZE;
+    // The header, the count and room for the largest coinbase.
+    nBlockSize = CoinbaseAndHeaderSize();
     nBlockSigChecks = COINBASE_RESERVED_SIGCHECKS;
     // A coinbase reveals no script.
     nBlockScriptCost = 0;
@@ -113,7 +117,8 @@ void BlockFitter::removeTxUnchecked(size_t txSize, int64_t txSigChecks,
 
 bool BlockFitter::testTxFits(uint64_t txSize, int64_t txSigChecks,
                              uint64_t txScriptCost) const {
-    if (nBlockSize + BlockFramedTxSize(txSize) >= nMaxGeneratedBlockSize) {
+    // The block size limit allows a block of exactly the limit.
+    if (nBlockSize + BlockFramedTxSize(txSize) > nMaxGeneratedBlockSize) {
         return false;
     }
 
