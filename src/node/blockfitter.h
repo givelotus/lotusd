@@ -27,7 +27,15 @@ class BlockFitter {
     CFeeRate blockMinFeeRate{Amount::zero()};
 
 public:
-    static constexpr uint64_t COINBASE_RESERVED_SIZE{1000};
+    /**
+     * The bytes of a block besides its other transactions, as the block size
+     * limit counts them: the header, the transaction count and the coinbase,
+     * framed, at the largest size consensus allows a coinbase
+     * (lotus::v2::MAX_COINBASE_BYTES). A coinbase's payees are the miner's,
+     * so what fits beside the largest coinbase fits beside any. A block
+     * starts here.
+     */
+    static uint64_t CoinbaseAndHeaderSize();
     static constexpr uint64_t COINBASE_RESERVED_SIGCHECKS{100};
 
     // Information on the current status of the block
