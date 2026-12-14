@@ -544,7 +544,7 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     tmpl.total_fees = blockFitter.nFees;
                     tmpl.non_cb_serialized_size =
                         blockFitter.nBlockSize -
-                        BlockFitter::COINBASE_RESERVED_SIZE;
+                        BlockFitter::CoinbaseAndHeaderSize();
                     tmpl.total_sigchecks =
                         int64_t(blockFitter.nBlockSigChecks -
                                 BlockFitter::COINBASE_RESERVED_SIGCHECKS);
