@@ -5218,25 +5218,31 @@ BOOST_FIXTURE_TEST_CASE(time_the_carry_of_50000_frozen_transactions, LargeCarryS
         const size_t tips{state->Count(Index<ss::TipChanged>())};
         const CBlock block{CreateBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())),
                                        m_node.chainman->ActiveChainstate())};
-        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
-        const auto connected{std::chrono::steady_clock::now()};
-        // The longest any thread but the owner waits for cs_main while the
-        // tip change is taken.
+        // The longest any thread but the owner waits for cs_main once the
+        // block is connected: a wait counts if it began after validation let
+        // go, so the sampler, already asking, can't miss a hold taken at once.
         std::atomic<bool> sampling{true};
+        std::atomic<int64_t> connected_at{INT64_MAX};
         std::atomic<int64_t> longest_wait_us{0};
+        const auto now_us{[] {
+            return std::chrono::duration_cast<std::chrono::microseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        }};
         std::thread sampler{[&] {
             while (sampling) {
-                const auto asked{std::chrono::steady_clock::now()};
+                const int64_t asked{now_us()};
                 {
                     LOCK(cs_main);
                 }
-                const int64_t waited{std::chrono::duration_cast<std::chrono::microseconds>(
-                                         std::chrono::steady_clock::now() - asked)
-                                         .count()};
-                if (waited > longest_wait_us) longest_wait_us = waited;
-                std::this_thread::sleep_for(std::chrono::microseconds{50});
+                const int64_t waited{now_us() - asked};
+                if (asked >= connected_at && waited > longest_wait_us) longest_wait_us = waited;
+                std::this_thread::sleep_for(std::chrono::microseconds{20});
             }
         }};
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
+        const auto connected{std::chrono::steady_clock::now()};
+        connected_at = now_us();
         const auto changed{NextTipChanged(*this, tips)};
         const auto taken{std::chrono::steady_clock::now()};
         sampling = false;
