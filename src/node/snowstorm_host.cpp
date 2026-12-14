@@ -558,6 +558,11 @@ private:
     void AnnounceUnreconciled() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! The network-size estimate for a tip at `height`; 0 with none
     double NetworkSizeNow(const BlockHash &tip, int height) const;
+    /** The value `may_freeze` compares for an estimate `size` (0: none). A
+     * node that makes no claims is not one of the nodes `size` counts, so its
+     * peers alone must cover it, n * F >= size, which `may_freeze`'s
+     * (n + 1) * F >= size + F is. The one place this offset is applied. */
+    double GateEstimate(double size) const;
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
@@ -759,8 +764,11 @@ private:
     //! own rule, from the pollable peers and the estimate when its TipChanged
     //! was delivered. Off runs the ordinary policy and relay for the whole tip.
     std::atomic<bool> m_snowstorm_on{false};
-    //! The estimate sampled for the current tip, TipChanged::network_size
+    //! The estimate sampled for the current tip, as getsnowstorminfo shows it
     std::atomic<double> m_tip_network_size{0};
+    //! What the gate compares for this tip (GateEstimate): the estimate, or
+    //! the estimate plus F for a node the estimate doesn't count
+    std::atomic<double> m_tip_gate_estimate{0};
     //! On for the tip and ss::may_freeze holds now: rounds may open, as the
     //! core's can_open_round has it. Exclusive relay follows this.
     std::atomic<bool> m_rounds_open{false};
@@ -1777,8 +1785,12 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
 double SnowstormHost::NetworkSizeNow(const BlockHash &tip, int height) const {
     if (!m_network_size) return 0;
     const auto size{m_network_size(tip, height)};
-    if (!size || !(*size > 0)) return 0;
-    return m_counted_in_estimate ? *size : *size + ss::ESTIMATE_COVER;
+    return size && *size > 0 ? *size : 0;
+}
+
+double SnowstormHost::GateEstimate(double size) const {
+    if (!(size > 0)) return 0;
+    return m_counted_in_estimate ? size : size + ss::ESTIMATE_COVER;
 }
 
 void SnowstormHost::UpdateRelayGate() {
@@ -1787,7 +1799,7 @@ void SnowstormHost::UpdateRelayGate() {
     // estimate, which the TipChanged carries.
     const bool was{ReconcilesExclusively()};
     const bool on{ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
-                                 uint32_t(m_sample_size), m_tip_network_size.load())};
+                                 uint32_t(m_sample_size), m_tip_gate_estimate.load())};
     m_snowstorm_on.store(on, std::memory_order_relaxed);
     m_rounds_open.store(on, std::memory_order_relaxed);
     if (was && !ReconcilesExclusively()) AnnounceUnreconciled();
@@ -1797,7 +1809,7 @@ void SnowstormHost::UpdateRoundsGate() {
     const bool was{ReconcilesExclusively()};
     m_rounds_open.store(m_snowstorm_on.load(std::memory_order_relaxed) &&
                             ss::may_freeze(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
-                                           uint32_t(m_sample_size), m_tip_network_size.load()),
+                                           uint32_t(m_sample_size), m_tip_gate_estimate.load()),
                         std::memory_order_relaxed);
     if (was && !ReconcilesExclusively()) AnnounceUnreconciled();
 }
@@ -2716,6 +2728,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_absent_waiting.clear();
     // The estimate is sampled once per tip; the core reads the same value.
     m_tip_network_size = NetworkSizeNow(tip, height);
+    m_tip_gate_estimate = GateEstimate(m_tip_network_size.load());
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
@@ -2754,7 +2767,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     changed.seq = ++m_core_seq;
     changed.kind = kind;
     changed.surviving = BuildLiveSet();
-    changed.network_size = m_tip_network_size.load();
+    changed.network_size = m_tip_gate_estimate.load();
     std::vector<uint64_t> stale;
     stale.reserve(m_fetches.size());
     for (const auto &[id, fetch] : m_fetches) {
