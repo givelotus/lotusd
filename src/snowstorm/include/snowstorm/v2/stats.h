@@ -156,6 +156,10 @@ struct Counters {
     /** §8.3 [v5.44]: batches frozen by adoption, a quorum's other root that this node's own bodies
      * hash to. */
     std::uint64_t batches_adopted{};
+    /** §8.3 [v5.44]: polls at another root's prefix sent as a freeze by adoption's proof, and the
+     * answers that confirmed (a vote there, not an abstention). */
+    std::uint64_t adoption_proof_polls{};
+    std::uint64_t adoption_proofs{};
     std::uint64_t responder_budget_abstentions{};
     std::uint64_t recovery_records_refused{};
     std::uint64_t prefix_isolated_rounds{};
