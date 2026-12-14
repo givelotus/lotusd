@@ -185,12 +185,11 @@ public:
 
     /**
      * A read-only ownership lookup script for a recognized branch root.
-     * For a recognized native keyhash program this returns the
-     * corresponding legacy key-ownership lookup script, not native bytecode:
-     * it is for read-only ownership queries only and must never be
-     * serialized into the transaction or used as a native VM witness.
-     * For a watched native multisig program (lotus::v2::ParseMultisigProgram)
-     * it returns that program, which is the script of the branch.
+     * Historical script branches return their known script. For a recognized
+     * native keyhash program this returns the
+     * corresponding legacy key-ownership lookup script, not native bytecode.
+     * It is for read-only ownership queries only and must never be serialized
+     * into the transaction or used as a native VM witness.
      */
     virtual std::optional<CScript>
     GetScriptForV2Branch(const uint256 &branch) const {

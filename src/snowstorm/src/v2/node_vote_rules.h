@@ -12,6 +12,9 @@
 #include <cstdint>
 
 namespace snowstorm::v2::rules {
+/** §8.1: K is 37, and a node with fewer pollable peers opens no round. */
+inline constexpr std::uint32_t K = SAMPLE_SIZE;
+
 enum class ItemVote : std::uint8_t { abstain, yes, no };
 
 /** §6.6: a verified REPLY_MATCH votes YES on captured candidates and NO on other captured items. */

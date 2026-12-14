@@ -81,7 +81,7 @@ def getdata_payload(block_hash_hex):
     return (
         compact_size(1)
         + struct.pack("<I", MSG_BLOCK)
-        + bytes.fromhex(block_hash_hex)
+        + bytes.fromhex(block_hash_hex)[::-1]
     )
 
 

@@ -840,7 +840,7 @@ const PrecomputedTransactionData &CTransaction::FillPrecomputedData() const {
 Amount CTransaction::GetValueOut() const {
     Amount nValueOut = Amount::zero();
     for (const auto &tx_out : vout) {
-        if (tx_out.HasToken()) {
+        if ((tx_out.nFlags & 1) != 0) {
             continue;
         }
         if (!MoneyRange(tx_out.nValue) ||

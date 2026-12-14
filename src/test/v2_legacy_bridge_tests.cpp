@@ -816,8 +816,8 @@ std::vector<BridgeVector> BuildBridgeVectors() {
                                      << ToByteVector(k3.GetPubKey()) << OP_2
                                      << OP_CHECKMULTISIG;
     const CScript p2sh = GetScriptForDestination(ScriptHash(redeem));
-    const COutPoint a(TxId(uint256S(std::string(62, '0') + "01")), 0);
-    const COutPoint b(TxId(uint256S(std::string(62, '0') + "02")), 3);
+    const COutPoint a(TxId(uint256S("01" + std::string(62, '0'))), 0);
+    const COutPoint b(TxId(uint256S("02" + std::string(62, '0'))), 3);
 
     std::vector<BridgeVector> vectors;
 

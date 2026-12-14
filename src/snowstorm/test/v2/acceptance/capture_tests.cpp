@@ -23,7 +23,7 @@ using namespace snowstorm::v2::test::rounds;
 namespace o = snowstorm_v2_oracle;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K8 = 8;
 ov::ItemState stored_in() {
     ov::ItemState state;
     state.stored_in = true;
@@ -131,7 +131,7 @@ void check_after_round(const Stats &stats, ShortId id, const Tally &tally) {
         const auto found = map.find(id);
         return found == map.end() ? 0U : found->second;
     };
-    model.round(K37, count(tally.yes), count(tally.no), item_law(K37));
+    model.round(K8, count(tally.yes), count(tally.no), item_law(K8));
     check_item(stats, id, model);
 }
 std::uint64_t arrival_counters(const Stats &stats) { return stats.counters.duplicate_replies + stats.counters.stale_replies; }
@@ -144,14 +144,14 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // the zero counters.
 BOOST_AUTO_TEST_CASE(T22_capture_survives_live_set_change) {
     const auto c = make_body(22001), gone = make_body(220011), later = make_body(220012), x = make_body(220013);
-    Scripted s(22001, K37, 512, {c, gone}, {}, long_first_round());
+    Scripted s(22001, K8, 512, {c, gone}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idg = s.host.id_of(s.node, gone), idl = s.host.id_of(s.node, later),
                idx = s.host.id_of(s.node, x);
     hold_fetches(s, idx);
     const auto opened = d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K8);
     BOOST_REQUIRE(polls[0].a_cap == (IdSet{idc, idg}));
     // The live set changes twice while the round is open.
     s.host.remove(s.node, key_of(gone));
@@ -177,7 +177,7 @@ BOOST_AUTO_TEST_CASE(T22_capture_survives_live_set_change) {
     d.end_round();
     const auto ended = s.host.stats(s.node);
     auto model = stored_in();
-    model.round(K37, 6, 0, item_law(K37));
+    model.round(K8, 6, 0, item_law(K8));
     check_item(ended, idc, model);
     // A removed lifetime gets nothing, and a body first appearing after capture has no item.
     if (const auto *item = find_item(ended, idg)) {
@@ -195,7 +195,7 @@ BOOST_AUTO_TEST_CASE(T22_capture_survives_live_set_change) {
 BOOST_AUTO_TEST_CASE(T22_basis_immutable) {
     std::vector<TxHandle> bodies;
     for (std::uint64_t i = 0; i < 6; ++i) bodies.push_back(make_body(22002 + 100 * i));
-    Scripted s(22002, K37, 512, bodies, {}, long_first_round());
+    Scripted s(22002, K8, 512, bodies, {}, long_first_round());
     Driver d(s.host, s.node);
     std::map<ShortId, TxHandle> by_id;
     for (const auto &body : bodies) by_id.emplace(s.host.id_of(s.node, body), body);
@@ -207,7 +207,7 @@ BOOST_AUTO_TEST_CASE(T22_basis_immutable) {
     hold_fetches(s, idm);
     d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K8);
     const IdSet a_cap(order.begin(), order.end());
     BOOST_REQUIRE(polls[0].a_cap == a_cap);
     // The body at the first position leaves A, and the DIFFs below change Ref.
@@ -261,7 +261,7 @@ Bytes reply_over(const oracle_wire::Poll &poll, const std::set<std::uint64_t> &r
 BOOST_AUTO_TEST_CASE(T22_a_decoded_reply_excluding_a_non_member_is_terminal) {
     std::vector<TxHandle> bodies;
     for (unsigned i = 0; i < 4; ++i) bodies.push_back(make_body(22700 + i));
-    Scripted s(22700, MIN_PEERS, 256, bodies, {});
+    Scripted s(22700, MIN_PEERS, 256, bodies, [](Config &config) { config.sample_size = MIN_PEERS; });
     Driver d(s.host, s.node);
     d.await(120000000, 0);
     std::set<std::uint64_t> raw;
@@ -281,7 +281,7 @@ BOOST_AUTO_TEST_CASE(T22_a_partially_decoded_reply_votes_no_on_an_exclusion) {
     // Enough cells for a partial peel of a difference of 40, at the one size where each reply gets there.
     for (std::uint64_t cells = 6; cells < 90 && !found; ++cells) {
         const auto c = make_body(22800), other = make_body(22801);
-        Scripted s(22800, MIN_PEERS, 2048, {c, other}, {});
+        Scripted s(22800, MIN_PEERS, 2048, {c, other}, [](Config &config) { config.sample_size = MIN_PEERS; });
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ido = s.host.id_of(s.node, other);
         d.await(120000000, 0);
@@ -308,7 +308,7 @@ BOOST_AUTO_TEST_CASE(T22_a_partially_decoded_reply_votes_no_on_an_exclusion) {
 BOOST_AUTO_TEST_CASE(T22_equal_sizes_with_nonzero_difference_decode_and_get_no_minimal_reply) {
     { // Responder, one ID different on each side.
         const auto a = make_body(22003), b = make_body(220031), c = make_body(220032), other = make_body(220033);
-        Scripted s(22003, K37, 512, {a, b, c}, {}, long_first_round());
+        Scripted s(22003, K8, 512, {a, b, c}, {}, long_first_round());
         const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c),
                    idd = s.host.id_of(s.node, other);
         hold_fetches(s, idd);
@@ -334,7 +334,7 @@ BOOST_AUTO_TEST_CASE(T22_equal_sizes_with_nonzero_difference_decode_and_get_no_m
         std::vector<TxHandle> mine, theirs;
         for (std::uint64_t i = 0; i < 8; ++i) mine.push_back(make_body(220034 + i));
         for (std::uint64_t i = 0; i < 3; ++i) theirs.push_back(make_body(220050 + i));
-        Scripted s(220034, K37, 512, mine, {}, long_first_round());
+        Scripted s(220034, K8, 512, mine, {}, long_first_round());
         IdSet own, poller;
         for (const auto &body : mine) own.insert(s.host.id_of(s.node, body));
         std::vector<ShortId> own_order(own.begin(), own.end());
@@ -367,14 +367,14 @@ BOOST_AUTO_TEST_CASE(T22_equal_sizes_with_nonzero_difference_decode_and_get_no_m
     }
     { // Poller: a DIFF with |raw| = |A_cap| and nonzero difference is a full vote.
         const auto a = make_body(220060), b = make_body(220061), c = make_body(220062), other = make_body(220063);
-        Scripted s(220060, K37, 512, {a, b, c}, {}, long_first_round());
+        Scripted s(220060, K8, 512, {a, b, c}, {}, long_first_round());
         Driver d(s.host, s.node);
         const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c),
                    idd = s.host.id_of(s.node, other);
         hold_fetches(s, idd);
         d.await();
         const auto polls = d.polls();
-        BOOST_REQUIRE_EQUAL(polls.size(), K37);
+        BOOST_REQUIRE_EQUAL(polls.size(), K8);
         const IdSet raw{ida, idc, idd};
         for (const auto &poll : polls) {
             const auto bytes = diff_reply(poll, claim_for(poll, raw, raw));
@@ -383,8 +383,8 @@ BOOST_AUTO_TEST_CASE(T22_equal_sizes_with_nonzero_difference_decode_and_get_no_m
         }
         const auto after = s.host.stats(s.node);
         auto yes = stored_in(), no = stored_in();
-        yes.round(K37, K37, 0, item_law(K37));
-        no.round(K37, 0, K37, item_law(K37));
+        yes.round(K8, K8, 0, item_law(K8));
+        no.round(K8, 0, K8, item_law(K8));
         check_item(after, ida, yes);
         check_item(after, idc, yes);
         check_item(after, idb, no);
@@ -398,14 +398,14 @@ BOOST_AUTO_TEST_CASE(T22_equal_sizes_with_nonzero_difference_decode_and_get_no_m
 BOOST_AUTO_TEST_CASE(T22_basis_check_alias) {
     const auto a = make_body(22004), b = make_body(220041), c = make_body(220042), g = make_body(220043), f = make_body(220044),
                e = make_body(220045);
-    Scripted s(22004, K37, 512, {a, b, c, g}, {}, long_first_round());
+    Scripted s(22004, K8, 512, {a, b, c, g}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c), idg = s.host.id_of(s.node, g),
                idf = s.host.id_of(s.node, f), ide = s.host.id_of(s.node, e);
     hold_fetches(s, idf);
     d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K8);
     // Lists that say the raw set is {a,b,c,f}. An aliased peer's real raw set has e in f's place, so
     // its lists pass every size check and only basis_check reveals the difference.
     const IdSet implied{ida, idb, idc, idf}, truly{ida, idb, idc, ide};
@@ -448,13 +448,13 @@ BOOST_AUTO_TEST_CASE(T22_basis_check_alias) {
 BOOST_AUTO_TEST_CASE(T22_residual_invariant_under_ref_changes) {
     const auto c = make_body(22005), x1 = make_body(220051), x2 = make_body(220052), x3 = make_body(220053), x4 = make_body(220054),
                x5 = make_body(220055);
-    Scripted s(22005, K37, 512, {c}, {}, long_first_round());
+    Scripted s(22005, K8, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), id1 = s.host.id_of(s.node, x1), id2 = s.host.id_of(s.node, x2), id3 = s.host.id_of(s.node, x3),
                id4 = s.host.id_of(s.node, x4), id5 = s.host.id_of(s.node, x5);
     d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K8);
     const auto p0 = polls[0].peer, p1 = polls[1].peer, p2 = polls[2].peer;
     // x1: the first donor has lost it and an alternate holds it. x2 is admitted while Pending.
     BodyRule not_found;
@@ -566,13 +566,13 @@ BOOST_AUTO_TEST_CASE(T22_residual_invariant_under_ref_changes) {
 // decode wrongly when x finally leaves.
 BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
     const auto c = make_body(22006), x = make_body(220061), y = make_body(220062), z = make_body(220063), w = make_body(220064);
-    Scripted s(22006, K37, 512, {c}, {}, long_first_round());
+    Scripted s(22006, K8, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x), idy = s.host.id_of(s.node, y), idz = s.host.id_of(s.node, z),
                idw = s.host.id_of(s.node, w);
     d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K8);
     const auto p0 = polls[0].peer, p1 = polls[1].peer, p2 = polls[2].peer;
     BodyRule lost;
     lost.status = BodyStatus::not_found;
@@ -648,12 +648,12 @@ BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
 // body escape as a free non-answer; a short frame treated as ignorable loses its report.
 BOOST_AUTO_TEST_CASE(T22_correlation_by_fixed_offsets) {
     const auto c = make_body(22007);
-    Scripted s(22007, K37, 512, {c}, {}, long_first_round());
+    Scripted s(22007, K8, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K8);
     const auto state_of = [&](std::size_t i) { return *slot_of(s.host.stats(s.node), polls[i].peer); };
     const auto counted = [&] { return arrival_counters(s.host.stats(s.node)); };
     const auto estimate_before = peer_of(s.host.stats(s.node), polls[0].peer)->reply_estimate;
@@ -737,10 +737,10 @@ BOOST_AUTO_TEST_CASE(T22_correlation_by_fixed_offsets) {
 BOOST_AUTO_TEST_CASE(T22_w_change_invalidates_root_scoring) {
     for (const bool change : {false, true}) {
         const auto c = make_body(22008), gone = make_body(220081);
-        Scripted s(22008, K37, 512, {c, gone}, {}, long_first_round());
+        Scripted s(22008, K8, 512, {c, gone}, {}, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), idg = s.host.id_of(s.node, gone);
-        const auto law = item_law(K37), root = root_law(K37);
+        const auto law = item_law(K8), root = root_law(K8);
         d.await();
         if (change) {
             s.host.remove(s.node, key_of(gone));
@@ -750,15 +750,15 @@ BOOST_AUTO_TEST_CASE(T22_w_change_invalidates_root_scoring) {
             BOOST_CHECK(view.working_root == oracle_root({key_of(c)}));
         }
         // Proofs over the captured candidates, as an honest peer holding the captured root sends.
-        // t_in=24, not a=23: a is a root success, but would count against a stored-IN item (§8.2).
-        const std::uint32_t stay_in = ov::thresholds(K37, threshold(K37)).t_in;
+        // t_in of K=8, not a: 6 of 8 is a root success, and would also count against a stored-IN item.
+        const std::uint32_t stay_in = ov::thresholds(K8, threshold(K8)).t_in;
         d.answer_match({idc, idg}, stay_in);
         const auto polls = d.polls();
         for (std::size_t i = 0; i < stay_in; ++i) BOOST_CHECK(slot_of(s.host.stats(s.node), polls[i].peer)->state == SlotState::voted);
         d.end_round();
         const auto first = s.host.stats(s.node);
         auto model = stored_in();
-        model.round(K37, stay_in, 0, law);
+        model.round(K8, stay_in, 0, law);
         check_item(first, idc, model);
         ov::RootRun run;
         if (!change) run.round(stay_in, root);
@@ -768,12 +768,12 @@ BOOST_AUTO_TEST_CASE(T22_w_change_invalidates_root_scoring) {
         if (!change) continue;
         // A round captured on the new root scores it.
         d.await();
-        d.answer_match({idc}, threshold(K37));
+        d.answer_match({idc}, threshold(K8));
         d.end_round();
         const auto second = s.host.stats(s.node);
-        model.round(K37, threshold(K37), 0, law);
+        model.round(K8, threshold(K8), 0, law);
         check_item(second, idc, model);
-        run.round(threshold(K37), root);
+        run.round(threshold(K8), root);
         BOOST_CHECK_EQUAL(second.root_run_length, run.length);
         BOOST_CHECK_EQUAL(second.root_run_score, run.score);
     }

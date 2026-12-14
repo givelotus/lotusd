@@ -56,10 +56,6 @@ void ScriptSubsGroupKind::TxMembers(const Tx &tx, const SubsAux &,
     // ScriptGroupIter with is_coinbase = false (SubsGroup's GroupQuery):
     // inputs stop at the first input without a coin.
     for (const TxInput &input : tx.inputs) {
-        if (input.is_mint) {
-            // Spends no coin (as ScriptGroup::InputMembers).
-            continue;
-        }
         if (!input.coin) {
             break;
         }

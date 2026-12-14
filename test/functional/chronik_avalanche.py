@@ -3,10 +3,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test whether Chronik indexes the avalanche state correctly."""
 
-import json
 import time
-import urllib.error
-import urllib.request
 
 from test_framework.address import (
     ADDRESS_ECREG_P2SH_OP_TRUE,
@@ -24,7 +21,7 @@ from test_framework.messages import (
 )
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, chronik_port, coin_atoms
+from test_framework.util import assert_equal, coin_atoms
 
 QUORUM_NODE_COUNT = 16
 
@@ -41,8 +38,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
             "-chronik",
             "-persistavapeers=0",
         ],
@@ -70,34 +65,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
             can_find_inv_in_poll(quorum, hash_tip_final)
             return node.isfinalblock(tip_expected)
 
-        def index_get(path):
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{chronik_port(0)}/{path}",
-                headers={"Accept": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as response:
-                return json.load(response)
-
-        def index_block_finality(block_hash):
-            """What the confirmed index reports for a block of the active
-            chain, once it has indexed through the node's tip."""
-            height = node.getblockheader(block_hash)["height"]
-            best_height = node.getblockcount()
-            found = []
-
-            def indexed():
-                try:
-                    block = index_get(f"explorer/blocks/by-height/{height}")
-                except urllib.error.HTTPError:
-                    return False
-                if int(block["snapshot"]["height"]) != best_height:
-                    return False
-                found.append(block["block"].get("finality"))
-                return True
-
-            self.wait_until(indexed)
-            return found[-1]
-
         # Generate us a coin
         coinblockhash = self.generatetoaddress(
             node, 1, ADDRESS_ECREG_P2SH_OP_TRUE, sync_fun=self.no_op
@@ -118,10 +85,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         # Finalize the tip so we don't get extra polls
         tip = node.getbestblockhash()
         self.wait_until(lambda: has_finalized_tip(tip))
-
-        # The confirmed index reports the vote, and says that it can.
-        assert_equal(index_get("status")["capabilities"]["finality"], True)
-        self.wait_until(lambda: index_block_finality(tip) == "finalized")
 
         # Build tx to finalize in a block
         coinvalue = coin_atoms(node, cointx)
@@ -171,12 +134,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         assert_equal(chronik.block(tip).ok().block_info.is_final, False)
         assert_equal(chronik.tx(txid).ok().block.is_final, False)
         assert_equal(chronik.tx(txid).ok().is_final, True)
-        # A confirmation is not a vote: its parent is final, it is not.
-        assert_equal(index_block_finality(tip), "unknown")
-        assert_equal(
-            index_block_finality(node.getblockheader(tip)["previousblockhash"]),
-            "finalized",
-        )
 
         def chronik_wait_for_block_final(block_hash):
             self.wait_until(lambda: chronik.block(tip).ok().block_info.is_final)
@@ -188,7 +145,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         self.wait_until(lambda: has_finalized_tip(tip))
         chronik_wait_for_block_final(tip)
         chronik_wait_for_tx_block_final(txid)
-        self.wait_until(lambda: index_block_finality(tip) == "finalized")
 
         # Confirmation that the tx is finalized.
         assert_equal(chronik.tx(txid).ok().is_final, True)
@@ -222,10 +178,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         node.syncwithvalidationinterfacequeue()
         for block_hash in new_block_hashes:
             assert_equal(chronik.block(block_hash).ok().block_info.is_final, False)
-        # Finality retreated to the block below them, there too.
-        assert_equal(index_block_finality(new_block_hashes[0]), "unknown")
-        assert_equal(index_block_finality(new_block_hashes[-1]), "unknown")
-        assert_equal(index_block_finality(tip), "finalized")
 
         # Have to mine another block until avalanche considers reconsidering
         self.generate(node, 1, sync_fun=self.no_op)
@@ -233,9 +185,6 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         for block_hash in new_block_hashes:
             chronik_wait_for_block_final(block_hash)
             assert_equal(chronik.tx(txid).ok().is_final, True)
-        self.wait_until(
-            lambda: index_block_finality(new_block_hashes[-1]) == "finalized"
-        )
 
 
 if __name__ == "__main__":

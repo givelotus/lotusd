@@ -10,7 +10,7 @@ from test_framework.blocktools import GENESIS_BLOCK_HASH, GENESIS_BLOCK_HEADER
 from test_framework.merkle import merkle_root_and_branch
 from test_framework.messages import CBlockHeader, FromHex
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, hex_to_be_bytes
 
 NUM_HEADERS = 10
 
@@ -168,7 +168,7 @@ class ChronikHeaderTest(BitcoinTestFramework):
             assert proto_header.root != b""
             assert proto_header.branch != []
 
-        block_hashes_bytes = [bytes.fromhex(h) for h in block_hashes]
+        block_hashes_bytes = [hex_to_be_bytes(h) for h in block_hashes]
 
         for checkpoint_height in range(1, len(block_hashes_bytes)):
             for block_height in range(checkpoint_height + 1):
@@ -250,7 +250,7 @@ class ChronikHeaderTest(BitcoinTestFramework):
             + [fork_hash]
             + self.generatetoaddress(node, NUM_HEADERS, ADDRESS_ECREG_P2SH_OP_TRUE)
         )
-        block_hashes_bytes = [bytes.fromhex(h) for h in block_hashes]
+        block_hashes_bytes = [hex_to_be_bytes(h) for h in block_hashes]
         new_num_headers = len(block_hashes_bytes)
 
         for cp_height in range(1, new_num_headers):

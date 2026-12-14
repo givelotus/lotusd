@@ -2,7 +2,7 @@
 // Distributed under the MIT software license; see COPYING.
 //
 // Node-level voting obligations carried over from the v1 suite, in the retirement map's form.
-// One live node faces 37 scripted peers, so K=37 and a=23 at the default beta (§8.1, §8.3).
+// One live node faces 32 scripted peers, so K=32 and a=20 at the default beta.
 #include "../oracle/common.h"
 #include "fixture_v2.h"
 #include "round_driver.h"
@@ -22,7 +22,7 @@ using namespace snowstorm::v2::test::rounds;
 namespace o = snowstorm_v2_oracle;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K32 = 32;
 ov::ItemState stored(bool in) {
     ov::ItemState state;
     state.stored_in = in;
@@ -49,25 +49,25 @@ constexpr ShortId COLLISION_ID = 0xf59bc9a6ce828e7bULL;
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
-// Mutation: shrinking K by terminal slots makes 22-of-22 a success and fails the run assertions.
+// Mutation: shrinking K by terminal slots makes 19-of-19 a success and fails the run assertions.
 // Mutation: counting an abstention as NO moves count_out and fails the counter assertions.
 BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_votes) {
     const auto a = make_body(13001), b = make_body(130013);
-    Scripted s(13001, K37, 512, {a, b}, no_min_time, long_first_round());
+    Scripted s(13001, 32, 512, {a, b}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
     const IdSet candidates{ida, idb};
-    const auto a37 = threshold(K37);
-    BOOST_REQUIRE_EQUAL(a37, 23U); // §8.3: a=23 at K=37; §8.2: t_in=24.
-    const auto law = item_law(K37), root = root_law(K37);
+    const auto threshold32 = threshold(K32);
+    BOOST_REQUIRE_EQUAL(threshold32, 20U);
+    const auto law = item_law(K32), root = root_law(K32);
     auto model = stored(true);
     ov::RootRun run;
 
     // A unanimous round first, so that the a-of-K round below ties the counters and leaves W alone.
     auto opened = d.await();
-    BOOST_REQUIRE_EQUAL(opened.round.k, K37);
-    BOOST_REQUIRE_EQUAL(opened.round.threshold, a37);
-    BOOST_REQUIRE_EQUAL(opened.round.slots.size(), K37);
+    BOOST_REQUIRE_EQUAL(opened.round.k, K32);
+    BOOST_REQUIRE_EQUAL(opened.round.threshold, threshold32);
+    BOOST_REQUIRE_EQUAL(opened.round.slots.size(), K32);
     {
         const auto polls = d.polls();
         s.host.inject(s.node, polls[0].peer, match_reply(polls[0].poll, candidates));
@@ -76,43 +76,45 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
         BOOST_CHECK(sends_in(s.host.last_actions(s.node)).empty());
         for (std::size_t i = 1; i < polls.size(); ++i) s.host.inject(s.node, polls[i].peer, match_reply(polls[i].poll, candidates));
     }
-    model.round(K37, K37, 0, law);
-    run.round(K37, root);
+    model.round(K32, K32, 0, law);
+    run.round(K32, root);
     BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_score, run.score);
 
-    // Exactly a MATCH replies, the rest terminal: a root success against full K. For the item, 23 is
-    // below t_in=24 (§8.2), so it counts OUT: a 1-1 tie, which keeps IN and leaves W and the root run alone.
+    // Exactly a MATCH replies, the rest terminal: a root success against full K. For the item, 20 is
+    // below t_in=22, so it counts OUT: a 1-1 tie, which keeps IN and leaves W and the root run alone.
     d.await();
-    d.answer_match(candidates, a37, true);
+    d.answer_match(candidates, threshold32, true);
     auto after = s.host.stats(s.node);
-    model.round(K37, a37, 0, law);
-    run.round(a37, root);
+    model.round(K32, threshold32, 0, law);
+    run.round(threshold32, root);
     check_item(after, ida, model);
     check_item(after, idb, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 1U);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
+    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK_EQUAL(after.root_run_length, run.length);
     BOOST_CHECK_EQUAL(after.root_run_score, run.score);
-    BOOST_CHECK_EQUAL(run.score, score(K37, K37) + score(K37, a37));
+    BOOST_CHECK_EQUAL(run.score, score(K32, K32) + score(K32, threshold32));
 
-    // 22 of 37 with 15 terminal: fewer than a votes, so the round is ignored, and no success. If
-    // terminal slots lowered K to 22, this would be unanimous.
+    // 19 of 32 with 13 terminal: fewer than a votes, so the round is ignored, and no success. If
+    // terminal slots lowered K to 19, this would be unanimous.
     d.await();
-    d.answer_match(candidates, 22, true);
+    d.answer_match(candidates, 19, true);
     after = s.host.stats(s.node);
-    model.round(K37, 22, 0, law);
-    run.round(22, root);
+    model.round(K32, 19, 0, law);
+    run.round(19, root);
     check_item(after, ida, model);
     BOOST_CHECK_EQUAL(model.count_in, 1U);
     BOOST_CHECK_EQUAL(model.count_out, 1U);
     BOOST_CHECK_EQUAL(model.run_length, 0U);
+    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
 
-    // 24 of 37, with 13 terminal: abstentions aren't NO, and t_in=24 counts against full K.
+    // 21 of 32, with 11 terminal: abstentions aren't NO, and t_in counts against full K.
     d.await();
-    d.answer_match(candidates, 24, true);
+    d.answer_match(candidates, 21, true);
     after = s.host.stats(s.node);
-    model.round(K37, 24, 0, law);
+    model.round(K32, 21, 0, law);
     check_item(after, ida, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 2U);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
@@ -121,10 +123,11 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     d.await();
     d.end_round();
     after = s.host.stats(s.node);
-    model.round(K37, 0, 0, law);
+    model.round(K32, 0, 0, law);
     check_item(after, ida, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 2U);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
+    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 }
 
@@ -132,7 +135,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
 // moves c's count_in and fails the final counters.
 BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     const auto c = make_body(13002);
-    Scripted s(13002, K37, 512, {c}, no_min_time, long_first_round());
+    Scripted s(13002, 32, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const auto x1 = make_body(130021), x2 = make_body(130022), x3 = make_body(130023);
@@ -144,7 +147,7 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     for (const auto id : {id1, id2, id3}) rule_all(s.host, s.node, s.peers, id, hold);
     const auto raw = claim_of({idc, id1, id2, id3}, {idc, id1, id2, id3});
 
-    // All 37 peers send one cell holding three additions, which no peel can decode.
+    // All 32 peers send one cell holding three additions, which no peel can decode.
     d.await();
     for (const auto &poll : d.polls()) {
         auto claim = raw;
@@ -157,6 +160,7 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     BOOST_CHECK_EQUAL(item->count_in, 0U);
     BOOST_CHECK_EQUAL(item->count_out, 0U);
     BOOST_CHECK_EQUAL(item->run_length, 0U);
+    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).fetches.empty());
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 
@@ -185,7 +189,7 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     after = s.host.stats(s.node);
     item = find_item(after, idc);
     BOOST_REQUIRE(item != nullptr);
-    // Only the one DIFF voted, and one vote is no majority of 37.
+    // Only the one DIFF voted, and one vote is no majority of 32.
     BOOST_CHECK_EQUAL(item->count_in, 0U);
     BOOST_CHECK_EQUAL(item->count_out, 0U);
     BOOST_CHECK_EQUAL(item->run_length, 0U);
@@ -194,16 +198,16 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
 // Mutation: MATCH voting YES on all of A_cap gives the excluded item a YES and fails its counters.
 BOOST_AUTO_TEST_CASE(T13_rootmatched_excluded_item_is_no_while_candidate_is_yes) {
     const auto x = make_body(13003), y = make_body(13004);
-    Scripted s(13003, K37, 512, {x, y}, no_min_time, long_first_round());
+    Scripted s(13003, 32, 512, {x, y}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idx = s.host.id_of(s.node, x), idy = s.host.id_of(s.node, y);
-    const auto law = item_law(K37);
+    const auto law = item_law(K32);
     auto mx = stored(true), my = stored(true);
     // All peers assert x excluded, so x's majority moves it OUT, out of W and into X.
     d.await();
     d.answer_diff(claim_of({idx, idy}, {idy}));
-    mx.round(K37, 0, K37, law);
-    my.round(K37, K37, 0, law);
+    mx.round(K32, 0, K32, law);
+    my.round(K32, K32, 0, law);
     auto after = s.host.stats(s.node);
     check_item(after, idx, mx);
     check_item(after, idy, my);
@@ -213,15 +217,15 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_excluded_item_is_no_while_candidate_is_yes)
 
     d.await();
     const auto polls = d.polls();
-    BOOST_REQUIRE_EQUAL(polls.size(), K37);
+    BOOST_REQUIRE_EQUAL(polls.size(), K32);
     BOOST_CHECK_EQUAL(polls[0].poll.set_size, 2U);
     BOOST_CHECK(polls[0].poll.root == oracle_root({key_of(y)}));
     d.send(polls[0], match_reply(polls[0].poll, {idy}));
     BOOST_CHECK(s.host.stats(s.node).last_call.decodes.empty());
     BOOST_CHECK(sends_in(s.host.last_actions(s.node)).empty());
     for (std::size_t i = 1; i < polls.size(); ++i) d.send(polls[i], match_reply(polls[i].poll, {idy}));
-    mx.round(K37, 0, K37, law);
-    my.round(K37, K37, 0, law);
+    mx.round(K32, 0, K32, law);
+    my.round(K32, K32, 0, law);
     after = s.host.stats(s.node);
     check_item(after, idx, mx);
     check_item(after, idy, my);
@@ -237,7 +241,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_excluded_item_is_no_while_candidate_is_yes)
 BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_admission) {
     for (const bool stays_out : {false, true}) {
         const auto c = make_body(13005), x = make_body(13006);
-        Scripted s(13005 + stays_out, K37, 512, {c}, no_min_time, long_first_round());
+        Scripted s(13005 + stays_out, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
         std::size_t associations = 0;
@@ -251,7 +255,7 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
         rule.admission_delay = 1000;
         rule_all(s.host, s.node, s.peers, idx, rule);
         const auto holder = claim_of({idc, idx}, {idc, idx});
-        const auto law = item_law(K37), root = root_law(K37);
+        const auto law = item_law(K32), root = root_law(K32);
         auto mx = stored(false);
         ov::RootRun run;
 
@@ -269,7 +273,7 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
         // Round 2: it is captured Pending and listed in `missing`: present.
         d.await();
         d.answer_diff(holder);
-        mx.round(K37, K37, 0, law);
+        mx.round(K32, K32, 0, law);
         after = s.host.stats(s.node);
         check_item(after, idx, mx);
         BOOST_CHECK_EQUAL(find_item(after, idx)->count_in, 1U);
@@ -278,8 +282,8 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
         // Round 3: a verified MATCH votes NO on everything but the candidates.
         d.await();
         d.answer_match({idc});
-        mx.round(K37, 0, K37, law);
-        run.round(K37, root);
+        mx.round(K32, 0, K32, law);
+        run.round(K32, root);
         after = s.host.stats(s.node);
         check_item(after, idx, mx);
         BOOST_CHECK_EQUAL(find_item(after, idx)->count_in, 1U);
@@ -292,8 +296,8 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
             // Round 4 moves x's stored preference OUT, so its admission leaves W alone.
             d.await();
             d.answer_match({idc});
-            mx.round(K37, 0, K37, law);
-            run.round(K37, root);
+            mx.round(K32, 0, K32, law);
+            run.round(K32, root);
             BOOST_CHECK_EQUAL(mx.count_out, 2U);
             BOOST_CHECK(!mx.stored_in);
         }
@@ -354,7 +358,7 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
 BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once) {
     { // Arm A: the root run qualifies at length 3, the batch emits once, and it stays sealed.
         const auto c = make_body(13007);
-        Scripted s(13007, K37, 512, {c}, no_min_time, long_first_round());
+        Scripted s(13007, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c);
         for (unsigned round = 0; round < 2; ++round) {
@@ -395,27 +399,27 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
     }
     { // Arm B: per-item FINAL is no gate. Choose supports whose score sum passes the root's T_3
       // but not the item's, so the batch seals with its item not FINAL (§8.7).
-        const auto &table = entry(K37);
+        const auto &table = entry(K32);
         const auto root_t3 = *table.root.threshold(3), item_t3 = *table.item.threshold(3);
         BOOST_REQUIRE_LT(root_t3, item_t3);
-        const auto a = threshold(K37);
+        const auto a = threshold(K32);
         std::optional<std::array<std::uint32_t, 3>> chosen;
         // From t_in up, so that the item stays IN and W is unchanged, whatever its item run does.
-        const auto lowest = ov::thresholds(K37, a).t_in;
-        for (std::uint32_t y1 = lowest; y1 <= K37 && !chosen; ++y1) {
-            for (std::uint32_t y2 = lowest; y2 <= K37 && !chosen; ++y2) {
-                for (std::uint32_t y3 = lowest; y3 <= K37 && !chosen; ++y3) {
-                    const auto sum = score(K37, y1) + score(K37, y2) + score(K37, y3);
+        const auto lowest = ov::thresholds(K32, a).t_in;
+        for (std::uint32_t y1 = lowest; y1 <= K32 && !chosen; ++y1) {
+            for (std::uint32_t y2 = lowest; y2 <= K32 && !chosen; ++y2) {
+                for (std::uint32_t y3 = lowest; y3 <= K32 && !chosen; ++y3) {
+                    const auto sum = score(K32, y1) + score(K32, y2) + score(K32, y3);
                     if (sum >= root_t3 && sum < item_t3) chosen = std::array<std::uint32_t, 3>{y1, y2, y3};
                 }
             }
         }
         BOOST_REQUIRE(chosen.has_value());
         const auto c = make_body(130071);
-        Scripted s(130071, K37, 512, {c}, no_min_time, long_first_round());
+        Scripted s(130071, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c);
-        const auto law = item_law(K37);
+        const auto law = item_law(K32);
         auto model = stored(true);
         for (unsigned round = 0; round < 3; ++round) {
             const auto opened = d.await();
@@ -424,13 +428,13 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
                 BOOST_CHECK_EQUAL(find_item(opened, idc)->run_length, model.run_length);
             }
             d.answer_match({idc}, (*chosen)[round], true);
-            model.round(K37, (*chosen)[round], 0, law);
+            model.round(K32, (*chosen)[round], 0, law);
         }
         BOOST_CHECK(model.final_side == ov::Side::none);
         BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 1U);
     }
     { // Arm C: an empty candidate polls and emits nothing.
-        Scripted s(130072, K37, 512, {}, no_min_time, long_first_round());
+        Scripted s(130072, 32, 512, {}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         for (unsigned round = 0; round < 6; ++round) {
             d.await();
@@ -441,7 +445,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
     }
     { // Arm D: a pending resync withholds a freeze the run otherwise earns.
         const auto c = make_body(130073);
-        Scripted s(130073, K37, 512, {c}, no_min_time, long_first_round());
+        Scripted s(130073, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c);
         for (unsigned round = 0; round < 2; ++round) {
@@ -470,7 +474,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
 BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id_change) {
     const auto [b0, b1] = collision_pair();
     { // Arm 1: an ordinary colliding admission enters U with no effect at all (§5.2).
-        Scripted s(13009, K37, 512, {b0}, no_min_time, long_first_round());
+        Scripted s(13009, 32, 512, {b0}, sample_32, long_first_round());
         BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, b0), COLLISION_ID);
         BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, b1), COLLISION_ID);
         Driver d(s.host, s.node);
@@ -497,7 +501,7 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
     { // Arm 2: both bodies active under one ID. §8.5: one contributes, and only its removal moves W.
         const auto &lower = key_of(b0) < key_of(b1) ? b0 : b1;
         const auto &higher = key_of(b0) < key_of(b1) ? b1 : b0;
-        Scripted s(130091, K37, 512, {b0, b1}, no_min_time, long_first_round());
+        Scripted s(130091, 32, 512, {b0, b1}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         d.await();
         const auto polls = d.polls();
@@ -521,7 +525,7 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
         BOOST_CHECK_EQUAL(d.polls()[0].poll.set_size, 1U);
     }
     { // Arm 3: a peer with the colliding body: equal IDs, different root.
-        Scripted s(130092, K37, 512, {b0}, no_min_time, long_first_round());
+        Scripted s(130092, 32, 512, {b0}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         auto peer = claim_of({COLLISION_ID}, {COLLISION_ID});
         d.await();
@@ -548,21 +552,20 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
 // vote or starts a fetch, and fails the counters and the empty fetch ledger.
 BOOST_AUTO_TEST_CASE(T13_unsampled_late_done_is_not_extra_item_evidence) {
     const auto c = make_body(13010), y = make_body(130101);
-    // 16 peers past K=37, since every round samples exactly K (§8.1), so 16 are left out.
-    Scripted s(13010, K37 + 16, 512, {c}, {}, long_first_round());
+    Scripted s(13010, 32, 512, {c}, [](Config &config) { config.sample_size = 8; }, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idy = s.host.id_of(s.node, y);
     PeerClaim holder = claim_of({idc, idy}, {idc, idy});
     auto opened = d.await();
-    BOOST_REQUIRE_EQUAL(opened.round.k, K37);
-    BOOST_REQUIRE_EQUAL(opened.round.slots.size(), K37);
+    BOOST_REQUIRE_EQUAL(opened.round.k, 8U);
+    BOOST_REQUIRE_EQUAL(opened.round.slots.size(), 8U);
     const auto first_polls = d.polls();
     holder.root = other_root(first_polls[0].poll.root);
     std::vector<PeerId> unsampled;
     for (const auto peer : s.peers) {
         if (std::none_of(first_polls.begin(), first_polls.end(), [peer](const PollRecord &p) { return p.peer == peer; })) unsampled.push_back(peer);
     }
-    BOOST_REQUIRE_EQUAL(unsampled.size(), 16U);
+    BOOST_REQUIRE_EQUAL(unsampled.size(), 24U);
     // §6.9: one of a peer's old replies may match its late record and count there instead.
     const auto stale_or_late = [](const Stats &stats) { return stats.counters.stale_replies + stats.counters.late_replies; };
     auto stale = stale_or_late(opened);
@@ -620,9 +623,8 @@ BOOST_AUTO_TEST_CASE(T13_unsampled_late_done_is_not_extra_item_evidence) {
 // Mutation: any other draw order, a nonportable shuffle, or reusing a nonce fails the exact stream.
 // Mutation: a biased or repeating sampler fails the marginal and joint counts.
 BOOST_AUTO_TEST_CASE(T13_node_fresh_uniform_distinct_samples_seeded_observations) {
-    // §8.1: every round samples exactly K=37, so 48 peers leave 11 out of each.
-    constexpr std::size_t population = 48;
-    constexpr std::size_t draws = 37;
+    constexpr std::size_t population = 32;
+    constexpr std::size_t draws = 8;
     constexpr std::size_t waves = 4096;
     constexpr std::uint64_t node_seed = 13014;
     HostOptions options;
@@ -630,6 +632,7 @@ BOOST_AUTO_TEST_CASE(T13_node_fresh_uniform_distinct_samples_seeded_observations
     options.retain_transcript = false;
     Host host(13014, options);
     auto config = default_config(128, node_seed);
+    config.sample_size = draws;
     const auto c = make_body(13014);
     const auto node = host.add_node(std::move(config), tip_with({c}));
     std::vector<PeerId> ids;
@@ -688,24 +691,23 @@ BOOST_AUTO_TEST_CASE(T13_node_fresh_uniform_distinct_samples_seeded_observations
         }
         previous = std::move(sample);
     }
-    // Fixed seed, broad >=8-sigma tolerances, as in v1. P(peer)=37/48, sd 27 over the waves;
-    // P(pair)=37*36/(48*47), sd 32; E(adjacent overlap)=37*37/48, sd 79 over the sum.
-    const double marginal_mean = waves * 37.0 / 48.0;
-    const double pair_mean = waves * 1332.0 / 2256.0;
+    // Fixed seed, broad >=8-sigma tolerances, as in v1. P(peer)=8/32; P(pair)=8*7/(32*31);
+    // E(adjacent overlap)=8*8/32=2.
+    const double marginal_mean = waves * 8.0 / 32.0;
+    const double pair_mean = waves * 56.0 / 992.0;
     for (const auto count : occurrences) BOOST_CHECK_LT(std::abs(static_cast<double>(count) - marginal_mean), 224.0);
     for (std::size_t i = 0; i < population; ++i) {
         for (std::size_t j = i + 1; j < population; ++j) {
-            BOOST_CHECK_LT(std::abs(static_cast<double>(pairs[i][j]) - pair_mean), 256.0);
+            BOOST_CHECK_LT(std::abs(static_cast<double>(pairs[i][j]) - pair_mean), 120.0);
         }
     }
-    BOOST_CHECK_LT(std::abs(static_cast<double>(overlap_sum) - 37.0 * 37.0 / 48.0 * (waves - 1)), 640.0);
+    BOOST_CHECK_LT(std::abs(static_cast<double>(overlap_sum) - 2.0 * (waves - 1)), 600.0);
 
     // A known-seed vector, worked once from §8.1's stream and written down here, so a change to the
     // oracle's generator cannot silently change what this case demands.
     o::SplitMix64 literal{node_seed};
     const auto first = o::draw_sample(literal, population, draws);
-    const std::vector<std::uint32_t> known_first{8,  32, 36, 40, 3,  1,  37, 35, 18, 0,  24, 33, 34, 5,  23, 9,  22, 25, 31,
-                                                 2,  42, 6,  11, 10, 4,  14, 21, 27, 41, 43, 38, 47, 19, 44, 39, 45, 29};
+    const std::vector<std::uint32_t> known_first{8, 28, 20, 29, 1, 12, 13, 3};
     BOOST_CHECK(first == known_first);
 }
 

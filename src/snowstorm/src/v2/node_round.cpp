@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// Rounds: the sample (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
+// Rounds: the sample of 37 (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
 // 8.6) and the ordered round end (§8.7). No float reaches any of these decisions.
 #include "node_impl.h"
 #include "rng.h"
@@ -23,7 +23,7 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
-    return has_tip_ && on_ && !round_.open && gate_open() && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
+    return has_tip_ && on_ && !round_.open && pollable_peers() >= rules::K && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
 }
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
@@ -32,9 +32,9 @@ void SnowstormNode::Impl::open_round() {
         if (state.compatible && state.pollable) population.push_back(peer);
     }
     const auto d = static_cast<std::uint32_t>(population.size());
-    // §8.1 [v5.44]: K of them from K up, every one below it.
-    const auto k = polled_peers(d, config_.sample_size);
-    const auto threshold = round_threshold(*table_, k);
+    // §8.1: every round samples exactly K, and none opens below it.
+    const auto k = rules::K;
+    const auto threshold = table_->threshold(k);
     const auto n = k;
     auto rng = rng_state_;
     std::vector<std::uint32_t> drawn;
@@ -67,19 +67,6 @@ void SnowstormNode::Impl::open_round() {
         return;
     }
     rng_state_ = rng;
-    // §8.6 [v5.44]: a run is scored at one number polled.
-    if (runs_k_ != k) {
-        bool had_run = root_run_length_ != 0;
-        clear_root_run();
-        for (auto &[id, item] : items_) {
-            had_run = had_run || item.run_length != 0;
-            item.run_side = detail::RunSide::none;
-            item.run_length = 0;
-            item.run_score = 0;
-        }
-        if (had_run) ++counters_.run_resets_polled_change;
-        runs_k_ = k;
-    }
 
     auto &round = round_;
     round.open = true;
@@ -173,7 +160,7 @@ void SnowstormNode::Impl::open_round() {
 void SnowstormNode::Impl::score_items(std::vector<TxKey> &seeds) {
     const auto k = round_.k;
     const auto a = round_.threshold;
-    const auto top = round_max_run_length(*table_, k, RunScope::item_side);
+    const auto top = table_->max_run_length(k, RunScope::item_side);
     const auto bars = vote_thresholds(k, a);
     const auto floor = rules::plurality_floor(config_.conflict_plurality_floor, k, a);
     std::vector<std::pair<ShortId, detail::RunSide>> staged;
@@ -206,9 +193,9 @@ void SnowstormNode::Impl::score_items(std::vector<TxKey> &seeds) {
         }
         if (item.run_length < top) {
             ++item.run_length;
-            item.run_score += round_score(*table_, k, support);
+            item.run_score += table_->score(k, support);
         }
-        if (rules::final_gate(round_run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
+        if (rules::final_gate(run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
     }
     for (const auto &[id, side] : staged) {
         // By key: FINAL-out erases a refused ID's member before the walk that reads these.
@@ -341,9 +328,9 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     const bool success = y >= round_.threshold;
     if (!changed) {
         if (success) {
-            if (root_run_length_ < round_max_run_length(*table_, round_.k, RunScope::root)) {
+            if (root_run_length_ < table_->max_run_length(round_.k, RunScope::root)) {
                 ++root_run_length_;
-                root_run_score_ += round_score(*table_, round_.k, y);
+                root_run_score_ += table_->score(round_.k, y);
             }
         } else {
             clear_root_run();
@@ -352,28 +339,13 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     if (!success) start_repair();
     // 5. Sizing and timing.
     std::uint32_t unanswered{};
-    std::uint32_t abstained{};
     bool observed = false;
     for (const auto &slot : round_.slots) {
         if (slot.state == SlotState::unanswered) {
             ++unanswered;
             note_late_record(slot);
         }
-        if (slot.state == SlotState::terminal &&
-            (slot.cause == TerminalCause::abstain_behind_epoch || slot.cause == TerminalCause::abstain_prefix_mismatch ||
-             slot.cause == TerminalCause::abstain_resource_limited || slot.cause == TerminalCause::abstain_tip_mismatch)) {
-            ++abstained;
-        }
         observed = observed || slot.observed;
-    }
-    {
-        // §10, observation only.
-        const auto n = std::min<std::size_t>(round_.k, MAX_POLLED_COUNTED);
-        auto &by_result = success ? counters_.rounds_succeeded
-            : unanswered != 0     ? counters_.rounds_failed_silent
-            : abstained != 0      ? counters_.rounds_failed_abstained
-                                  : counters_.rounds_failed_other;
-        ++by_result[n];
     }
     next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
     memory_.has_previous = true;
@@ -388,21 +360,15 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     if (round_.prefix_mismatches > round_.k - round_.threshold) ++counters_.prefix_isolated_rounds;
     // §7.5: waiting records retry at each round end.
     retry_waiting_records();
-    // 6. Freeze, of W or else by adoption. Steps 7 and 8 are the timer computed when this call finishes.
-    tally_adoption();
-    const auto epoch_before = epoch_;
+    // 6. Freeze. Steps 7 and 8 are the timer computed when this call finishes.
     evaluate_freeze();
-    if (epoch_ == epoch_before && !adopt_batch()) {
-        retry_adoption();
-        send_adoption_proofs();
-    }
     std::vector<detail::CaptureRecord>{}.swap(round_.capture);
     std::vector<ShortId>{}.swap(round_.advertised);
     std::vector<ShortId>{}.swap(round_.candidates);
 }
 void SnowstormNode::Impl::evaluate_freeze() {
     if (is_idle() || resync_pending_ || final_in_pending()) return;
-    if (!round_run_qualifies(*table_, round_.k, RunScope::root, root_run_length_, root_run_score_)) return;
+    if (!run_qualifies(*table_, round_.k, RunScope::root, root_run_length_, root_run_score_)) return;
     freeze();
 }
 } // namespace snowstorm::v2

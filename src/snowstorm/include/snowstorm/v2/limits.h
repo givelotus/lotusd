@@ -1,7 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 #pragma once
-#include <snowstorm/v2/evidence.h>
 #include <snowstorm/v2/types.h>
 /** @defgroup snowstorm_v2_limits Snowstorm contract v4 resource limits
  * CONTRACT ONLY. §12. All values are exact derived limits or named Config values, and
@@ -34,11 +33,11 @@ struct Limits {
     std::uint64_t peer_floor_bytes{};      ///< 1024.
     std::uint64_t node_floor_bytes{};      ///< 4096.
 };
-/** §12: derive at K=`sample_size`; invalid inputs return invalid_argument and leave `out`
+/** §12: derive at K=SAMPLE_SIZE; invalid inputs return invalid_argument and leave `out`
  * unchanged. max_indexed_inputs of 0 selects its derived default. */
 ApiError derive_limits(std::uint64_t max_set_size, std::uint32_t peers,
                        std::uint64_t max_indexed_inputs, std::uint64_t max_inputs_per_body,
-                       Limits &out, std::uint32_t sample_size = SAMPLE_SIZE) noexcept;
+                       Limits &out) noexcept;
 /** §6.1: most cells a reply may carry with `exclusions` raw IDs, within B. */
 std::uint64_t reply_cell_room(const Limits &limits, std::uint64_t exclusions) noexcept;
 } // namespace snowstorm::v2

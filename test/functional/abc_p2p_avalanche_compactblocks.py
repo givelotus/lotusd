@@ -50,8 +50,6 @@ class AvalancheTxCompactBlockTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avastalevotethreshold=256",
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
             "-avalanchestakingpreconsensus=0",
         ]
     ]

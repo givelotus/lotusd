@@ -6,8 +6,6 @@
 
 #include <core/ws/ws_handler.h>
 
-#include <core/query/query.h>
-
 #include <chronik/native/codec/hex.h>
 #include <chronik/native/error.h>
 #include <chronik/native/proto.h>
@@ -76,8 +74,8 @@ std::string ScriptTypeDebug(script::ScriptType type) {
     return "Other";
 }
 
-/** A hash from its hex in digest order; errors with DataError text. */
-Hash32 ParseHash(std::string_view hex) {
+/** `s.parse::<TxId>()` (Sha256d::from_be_hex), errors with DataError text. */
+Hash32 ParseBeHash(std::string_view hex) {
     auto bytes = script::HexDecode(hex);
     if (!bytes) {
         throw ChronikError(bytes.error().ToString());
@@ -87,7 +85,7 @@ Hash32 ParseHash(std::string_view hex) {
             script::DataError::InvalidLength(32, bytes.value().size())
                 .ToString());
     }
-    return Hash32::FromBytes(bytes.value());
+    return Hash32::FromReversed(bytes.value());
 }
 
 /** parse.rs parse_script_variant */
@@ -125,7 +123,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
             break;
         case proto::WsSub::kTxid:
             parsed.kind = SubKind::TxId;
-            parsed.txid = ParseHash(sub.txid().txid());
+            parsed.txid = ParseBeHash(sub.txid().txid());
             break;
         case proto::WsSub::kScript:
             // Script types of extensions (e.g. "branch") come first, as
@@ -145,7 +143,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
         case proto::WsSub::kTokenId: {
             parsed.kind = SubKind::TokenId;
             const token::TokenId token_id{
-                ParseHash(sub.token_id().token_id())};
+                ParseBeHash(sub.token_id().token_id())};
             if (token_id == token::TokenId{}) {
                 throw ChronikError("400: Invalid Token ID " +
                                    token_id.ToString());
@@ -209,7 +207,7 @@ Bytes BlockMsgBytes(const BlockMsg &block_msg) {
         }
         for (const TxOutput &output : tx.outputs) {
             proto::TxOutput *out = data->add_coinbase_outputs();
-            query::SetOutputValue(*out, output);
+            out->set_sats(output.sats);
             out->set_output_script(
                 std::string(output.script.begin(), output.script.end()));
         }
@@ -240,11 +238,6 @@ Bytes TxMsgBytes(const TxMsg &tx_msg) {
             break;
         case TxMsgType::Kind::Invalidated:
             tx->set_msg_type(proto::TX_INVALIDATED);
-            break;
-        case TxMsgType::Kind::StatusChanged:
-            tx->set_msg_type(proto::TX_STATUS_CHANGED);
-            tx->set_tx_status(
-                query::TxStatusOf(false, tx_msg.msg_type.frozen));
             break;
     }
     tx->set_txid(HashBytesStr(tx_msg.txid));

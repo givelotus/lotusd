@@ -153,8 +153,6 @@ const char *FastSyncSwarmStateToString(FastSyncSwarmState state) noexcept {
             return "completed";
         case FastSyncSwarmState::FAILED:
             return "failed";
-        case FastSyncSwarmState::FETCHING_PIVOT_BLOCK:
-            return "fetching_pivot_block";
     }
     return "unknown";
 }
@@ -363,17 +361,7 @@ void V2PeerProtocolHandler::ClearCandidateOverlays() {
 
 std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     const CBlockHeader &header, const CTransactionRef &coinbase_tx,
-    bool include_mempool, RebuildMatch *match) const {
-    RebuildMatch found;
-    const auto matched{[&](RebuildMatch::Source source,
-                           std::shared_ptr<const CBlock> block) {
-        if (match) {
-            found.source = source;
-            found.empty = block->vtx.size() <= 1;
-            *match = found;
-        }
-        return block;
-    }};
+    bool include_mempool) const {
     if (header.IsNull() || !coinbase_tx || coinbase_tx->IsNull() ||
         !coinbase_tx->IsCoinBase()) {
         return nullptr;
@@ -428,10 +416,6 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
 
         auto snowstorm_head =
             m_mempool.Policy().LatestFrozenOverlay(header.hashPrevBlock);
-        found.parent_frozen = snowstorm_head != nullptr;
-        if (match) {
-            match->parent_frozen = found.parent_frozen;
-        }
         size_t layers_checked = 0;
         for (auto layer = snowstorm_head;
              layer && layers_checked < MAX_SNOWSTORM_SEALED_LAYERS;
@@ -503,8 +487,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 LOCK(m_mutex);
                 ++m_stats.sealedheader_overlay_fastpath;
             }
-            found.layers_back = layers_checked;
-            return matched(RebuildMatch::Source::FROZEN, std::move(block));
+            return block;
         }
     }
 
@@ -513,8 +496,6 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
     // UTXO overlay roots before falling back to explicit candidates.
     std::shared_ptr<const CBlock> overlay_matched;
     bool used_overlay_fastpath = false;
-    // An Avalanche epoch layer, else the speculative overlay of the mempool
-    bool epoch_matched = false;
     {
         LOCK(m_mempool.cs);
         if (header.nHeight > 0 && !header.hashPrevBlock.IsNull() &&
@@ -538,7 +519,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
                 layer.GetParentMtp() == parent_mtp;
             if (!header.hashStateRoot.IsNull() && anchored) {
                 const uint256 expected_state_root =
-                    ComputeV2StateRootFromOverlay(layer, header.nBits);
+                    ComputeV2StateRootFromOverlay(*coinbase_tx, layer,
+                                                  header.nBits);
                 if (expected_state_root != header.hashStateRoot) {
                     return nullptr;
                 }
@@ -575,7 +557,6 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
              ++it) {
             if (auto matched = try_match_layer(*it)) {
                 overlay_matched = std::move(matched);
-                epoch_matched = true;
                 break;
             }
         }
@@ -589,9 +570,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
             LOCK(m_mutex);
             ++m_stats.sealedheader_overlay_fastpath;
         }
-        return matched(epoch_matched ? RebuildMatch::Source::AVALANCHE_EPOCH
-                                     : RebuildMatch::Source::MEMPOOL,
-                       std::move(overlay_matched));
+        return overlay_matched;
     }
 
     std::vector<CandidateOverlayEntry> candidates;
@@ -630,8 +609,6 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
         }
     }
 
-    // Candidates before this index are announced sets; the mempool's follows.
-    const size_t announced_candidates{candidates.size()};
     // Include the live CTOR-ordered mempool transaction set as a candidate.
     if (include_mempool) {
         std::vector<CTransactionRef> mempool_txs;
@@ -656,9 +633,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
         candidates.push_back(std::move(empty_entry));
     }
 
-    for (size_t candidate_index = 0; candidate_index < candidates.size();
-         ++candidate_index) {
-        const auto &candidate{candidates[candidate_index]};
+    for (const auto &candidate : candidates) {
         // O(1) Merklix root pre-filter (single BLAKE3 hash over coinbase_leaf
         // and pre-computed candidate.subtree_a_root) BEFORE allocating
         // block->vtx or computing ComputeV2BlockStateRoot!
@@ -697,12 +672,7 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
             }
         }
 
-        // The empty set is the last candidate; matched() reports any set
-        // with no transaction as empty.
-        return matched(candidate_index < announced_candidates
-                           ? RebuildMatch::Source::ANNOUNCED
-                           : RebuildMatch::Source::MEMPOOL,
-                       std::move(block));
+        return block;
     }
 
     return nullptr;
@@ -710,8 +680,6 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
 
 void V2PeerProtocolHandler::HandleSealedHeader(
     CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
-    const auto arrived{std::chrono::steady_clock::now()};
-    const uint64_t message_bytes{vRecv.size()};
     if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
         LOCK(m_mutex);
         m_sealed_header_gaps.insert(pfrom.GetId());
@@ -852,48 +820,9 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         }
     }
 
-    RebuildMatch match;
-    std::shared_ptr<const CBlock> reconstructed = MatchCandidateOverlay(
-        sealed.header, sealed.coinbase_tx, scan_mempool, &match);
-    // For metrics: how it was rebuilt, or not, from here to its connection
-    const auto count_rebuild{[&](node::BlockRebuildSource source) {
-        auto *metrics{node::GetNodeMetrics()};
-        if (!metrics) {
-            return;
-        }
-        const std::array<size_t, 2> idx{size_t(source),
-                                        match.parent_frozen ? 1U : 0U};
-        metrics->block_rebuilds.Add(metrics->block_rebuilds.SeriesIndex(idx));
-        if (source == node::BlockRebuildSource::FROZEN_NEWEST ||
-            source == node::BlockRebuildSource::FROZEN_OLDER) {
-            metrics->block_rebuild_layers_back.Record(match.layers_back);
-        }
-        m_relay_tracker.Start(block_hash, size_t(source), arrived,
-                              message_bytes, sealed.header.GetSize());
-    }};
+    std::shared_ptr<const CBlock> reconstructed =
+        MatchCandidateOverlay(sealed.header, sealed.coinbase_tx, scan_mempool);
     if (reconstructed) {
-        using S = node::BlockRebuildSource;
-        S source{S::MEMPOOL};
-        if (match.empty) {
-            source = S::EMPTY;
-        } else {
-            switch (match.source) {
-                case RebuildMatch::Source::FROZEN:
-                    source = match.layers_back == 0 ? S::FROZEN_NEWEST
-                                                    : S::FROZEN_OLDER;
-                    break;
-                case RebuildMatch::Source::AVALANCHE_EPOCH:
-                    source = S::AVALANCHE_EPOCH;
-                    break;
-                case RebuildMatch::Source::ANNOUNCED:
-                    source = S::ANNOUNCED;
-                    break;
-                case RebuildMatch::Source::MEMPOOL:
-                    source = S::MEMPOOL;
-                    break;
-            }
-        }
-        count_rebuild(source);
         node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
         {
             LOCK(m_mutex);
@@ -918,14 +847,12 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     if (m_sealed_block_sink &&
         !m_sealed_block_sink->RequestSealedHeaderBlock(pfrom, *pindex)) {
         // Nothing is wrong with the header; the block downloader has it.
-        count_rebuild(node::BlockRebuildSource::NOT_REQUESTED);
         node::CountSealedHeader(node::SealedHeaderOutcome::NOT_REQUESTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_not_requested;
         return;
     }
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
-    count_rebuild(node::BlockRebuildSource::FALLBACK);
     node::CountSealedHeader(node::SealedHeaderOutcome::FALLBACK);
     {
         LOCK(m_mutex);
@@ -938,116 +865,6 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     m_connman.PushMessage(
         &pfrom, NetMsg::Make(NetMsgType::GETDATA,
                              std::vector<CInv>{fallback_inv}));
-}
-
-void BlockRelayTracker::Start(const BlockHash &hash, size_t source,
-                              std::chrono::steady_clock::time_point at,
-                              uint64_t bytes, uint64_t block_size) {
-    LOCK(m_mutex);
-    if (Entry *e{Find(hash)}) {
-        // Another copy of the header: its bytes, the first one's outcome
-        e->done.bytes += bytes;
-        return;
-    }
-    if (m_entries.size() >= MAX_BLOCKS) {
-        m_entries.pop_front();
-    }
-    Entry e{hash, at, {}};
-    e.done.source = source;
-    e.done.bytes = bytes;
-    e.done.block_size = block_size;
-    m_entries.push_back(std::move(e));
-    m_size.store(m_entries.size(), std::memory_order_relaxed);
-}
-
-BlockRelayTracker::Entry *BlockRelayTracker::Find(const BlockHash &hash) {
-    for (Entry &e : m_entries) {
-        if (e.hash == hash) {
-            return &e;
-        }
-    }
-    return nullptr;
-}
-
-void BlockRelayTracker::AddPart(const BlockHash &hash, Part part,
-                                uint64_t bytes) {
-    if (Size() == 0) {
-        return;
-    }
-    LOCK(m_mutex);
-    if (Entry *e{Find(hash)}) {
-        e->done.bytes += bytes;
-        switch (part) {
-            case Part::COMPACT:
-                e->done.compact = true;
-                break;
-            case Part::TXNS:
-                e->done.txns = true;
-                break;
-            case Part::FULL:
-                e->done.full = true;
-                break;
-        }
-    }
-}
-
-void BlockRelayTracker::AddMissing(const BlockHash &hash, uint64_t count) {
-    if (Size() == 0) {
-        return;
-    }
-    LOCK(m_mutex);
-    if (Entry *e{Find(hash)}) {
-        e->done.missing += count;
-    }
-}
-
-std::optional<BlockRelayTracker::Done>
-BlockRelayTracker::Connected(const BlockHash &hash,
-                             std::chrono::steady_clock::time_point at) {
-    if (Size() == 0) {
-        return std::nullopt;
-    }
-    LOCK(m_mutex);
-    for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
-        if (it->hash == hash) {
-            Done done{it->done};
-            done.elapsed = at - it->start;
-            m_entries.erase(it);
-            m_size.store(m_entries.size(), std::memory_order_relaxed);
-            return done;
-        }
-    }
-    return std::nullopt;
-}
-
-void V2PeerProtocolHandler::NoteBlockRelayPart(const BlockHash &hash,
-                                               BlockRelayTracker::Part part,
-                                               uint64_t bytes) {
-    m_relay_tracker.AddPart(hash, part, bytes);
-}
-
-void V2PeerProtocolHandler::NoteBlockRelayMissing(const BlockHash &hash,
-                                                  uint64_t missing) {
-    m_relay_tracker.AddMissing(hash, missing);
-}
-
-void V2PeerProtocolHandler::NoteBlockConnected(const BlockHash &hash) {
-    const auto done{
-        m_relay_tracker.Connected(hash, std::chrono::steady_clock::now())};
-    auto *metrics{node::GetNodeMetrics()};
-    if (!done || !metrics) {
-        return;
-    }
-    metrics->block_relay_seconds.RecordDuration(done->elapsed, done->source);
-    metrics->block_relay_received_bytes.Record(done->bytes, done->source);
-    metrics->block_relay_block_bytes.Add(done->source, done->block_size);
-    if (done->source == size_t(node::BlockRebuildSource::FALLBACK)) {
-        metrics->block_rebuild_fallback_fetches.Add(done->full    ? 2
-                                                    : done->txns  ? 1
-                                                    : done->compact ? 0
-                                                                    : 3);
-        metrics->block_rebuild_missing_transactions.Record(done->missing);
-    }
 }
 
 void V2PeerProtocolHandler::SetScopedTransactions(
@@ -1066,8 +883,7 @@ void V2PeerProtocolHandler::SetScopedTransactions(
 }
 
 std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
-    ReconScope scope, const uint256 &context_id,
-    std::optional<NodeId> for_peer) const {
+    ReconScope scope, const uint256 &context_id) const {
     {
         LOCK(m_mutex);
         auto it = m_scoped_txs.find(ScopeKey{scope, context_id});
@@ -1084,12 +900,6 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
                 mempool_txs.push_back(entry->GetSharedTx());
             }
         }
-        if (for_peer) {
-            // Answering a peer from our mempool: only what it could fetch
-            // by getdata, or a short-id request would hand out
-            // transactions before we announced them.
-            m_peerman.FilterFetchableTxs(*for_peer, mempool_txs);
-        }
         return NormalizeCtorTxList(mempool_txs);
     }
     return {};
@@ -1097,8 +907,7 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
 
 std::vector<CTransactionRef> V2PeerProtocolHandler::ResolveShortIds(
     ReconScope scope, const uint256 &context_id, uint64_t salt_k0,
-    uint64_t salt_k1, const std::vector<uint64_t> &short_ids,
-    std::optional<NodeId> for_peer) const {
+    uint64_t salt_k1, const std::vector<uint64_t> &short_ids) const {
     if (short_ids.empty()) {
         return {};
     }
@@ -1106,7 +915,7 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::ResolveShortIds(
         std::tie(salt_k0, salt_k1) = DeriveReconSipHashKey(scope, context_id, 0);
     }
     const std::vector<CTransactionRef> local_txs =
-        GetScopedTransactions(scope, context_id, for_peer);
+        GetScopedTransactions(scope, context_id);
     std::unordered_map<uint64_t, CTransactionRef> by_sid;
     by_sid.reserve(local_txs.size());
     for (const auto &tx : local_txs) {
@@ -1277,7 +1086,6 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
     m_peer_services.erase(peer_id);
     if (m_swarm.state == FastSyncSwarmState::FETCHING_ROOTS ||
         m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS ||
-        m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK ||
         m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING) {
         const bool was_in_swarm =
             std::find(m_swarm.healthy_peers.begin(),
@@ -1411,9 +1219,8 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         ++m_stats.getshorttx_received;
     }
 
-    std::vector<CTransactionRef> resolved =
-        ResolveShortIds(scope, req.context_id, req.salt_k0, req.salt_k1,
-                        req.short_ids, pfrom.GetId());
+    std::vector<CTransactionRef> resolved = ResolveShortIds(
+        scope, req.context_id, req.salt_k0, req.salt_k1, req.short_ids);
     for (const ShortTxResponse &resp :
          SplitShortTxReply(req.scope, req.context_id, std::move(resolved))) {
         m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::SHORTTX, resp));
@@ -1868,100 +1675,8 @@ V2PeerProtocolHandler::SpentCoinsAt(const FlatFilePos &pos,
 
 bool V2PeerProtocolHandler::IsFastSyncBlockRequested(const BlockHash &hash) const {
     LOCK(m_mutex);
-    return (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
-            hash == m_swarm.undo_in_flight_hash) ||
-           (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
-            hash == m_swarm.pivot_hash);
-}
-
-bool V2PeerProtocolHandler::RequestPivotBlockLocked() {
-    AssertLockHeld(m_mutex);
-    const std::vector<CInv> request{CInv(MSG_BLOCK, m_swarm.pivot_hash)};
-    while (!m_swarm.healthy_peers.empty()) {
-        const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
-        const NodeId peer_id = m_swarm.healthy_peers[idx];
-        ++m_swarm.rr_cursor;
-        NoteBlockSizeLocked(peer_id, m_swarm.pivot_hash,
-                            m_swarm.pivot_header.size);
-        bool sent = m_connman.ForNode(peer_id, [&](CNode *pnode) {
-            m_connman.PushMessage(pnode,
-                                  NetMsg::Make(NetMsgType::GETDATA, request));
-            return true;
-        });
-        if (!sent) {
-            auto it = m_peer_nodes.find(peer_id);
-            if (it != m_peer_nodes.end() && it->second != nullptr) {
-                m_connman.PushMessage(
-                    it->second, NetMsg::Make(NetMsgType::GETDATA, request));
-                sent = true;
-            }
-        }
-        if (sent) {
-            m_swarm.pivot_block_peer = peer_id;
-            m_swarm.request_deadlines[peer_id] =
-                GetTime<std::chrono::microseconds>() + 30s;
-            return true;
-        }
-        m_swarm.healthy_peers.erase(m_swarm.healthy_peers.begin() +
-                                    static_cast<std::ptrdiff_t>(idx));
-    }
-    m_swarm.pending_pivot_utxo.reset();
-    m_swarm.pivot_block_peer = -1;
-    m_swarm.state = FastSyncSwarmState::FAILED;
-    return false;
-}
-
-void V2PeerProtocolHandler::ActivateAssembledPivot(
-    lotus::v2::UtxoSet utxo, const lotus::v2::MonetaryState &monetary) {
-    BlockHash pivot_hash;
-    {
-        LOCK(m_mutex);
-        pivot_hash = m_swarm.pivot_hash;
-    }
-    bool block_missing = false;
-    bool activated = false;
-    std::string act_err;
-    {
-        LOCK(cs_main);
-        CBlockIndex *pindex_pivot =
-            m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
-        if (pindex_pivot && !pindex_pivot->nStatus.hasData()) {
-            // The pivot's own coinbase coins come only from its block.
-            block_missing = true;
-        } else if (pindex_pivot) {
-            activated =
-                m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
-                    pindex_pivot, utxo.Coins(), monetary, act_err);
-        }
-    }
-    LOCK(m_mutex);
-    if (block_missing) {
-        m_swarm.pending_pivot_utxo = std::move(utxo);
-        m_swarm.pending_pivot_monetary = monetary;
-        m_swarm.state = FastSyncSwarmState::FETCHING_PIVOT_BLOCK;
-        RequestPivotBlockLocked();
-        return;
-    }
-    m_swarm.pending_pivot_utxo.reset();
-    m_swarm.pivot_block_peer = -1;
-    if (!activated) {
-        LogPrintf("Fast sync: pivot %s not activated: %s\n",
-                  pivot_hash.ToString(), act_err);
-        m_swarm.state = FastSyncSwarmState::FAILED;
-        return;
-    }
-    m_swarm.coins_imported = utxo.Coins().size();
-    if (m_swarm.auto_peel && m_swarm.pivot_height > 0) {
-        // The pivot block is stored by now.
-        m_swarm.need_peel_block = false;
-        m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
-        RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
-                                          m_swarm.pivot_hash,
-                                          m_swarm.pivot_header.size,
-                                          std::nullopt);
-    } else {
-        m_swarm.state = FastSyncSwarmState::COMPLETED;
-    }
+    return m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
+           hash == m_swarm.undo_in_flight_hash;
 }
 
 void V2PeerProtocolHandler::BlockDataReceived(const BlockHash &hash) {
@@ -2008,9 +1723,7 @@ void V2PeerProtocolHandler::CheckFastSyncTimeouts(
         (m_swarm.state == FastSyncSwarmState::FETCHING_ROOTS &&
          m_swarm.roots_in_flight_peer == peer_id) ||
         (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
-         m_swarm.undo_in_flight_peer == peer_id) ||
-        (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
-         m_swarm.pivot_block_peer == peer_id);
+         m_swarm.undo_in_flight_peer == peer_id);
     if (m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS) {
         for (const auto &[key, supplier] : m_swarm.in_flight_shards) {
             if (supplier == peer_id) pending = true;
@@ -2252,11 +1965,6 @@ void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
             RequestNextReversePeelBlockLocked(/*target_height=*/1, retry_hash,
                                               m_swarm.undo_in_flight_size,
                                               m_swarm.undo_in_flight_spent);
-        }
-    } else if (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK) {
-        if (m_swarm.pivot_block_peer == peer_id) {
-            m_swarm.pivot_block_peer = -1;
-            RequestPivotBlockLocked();
         }
     }
 }
@@ -2625,24 +2333,38 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
         lotus::v2::UtxoSet assembled_utxo;
         lotus::v2::MonetaryState assembled_monetary{};
         std::string act_err;
-        bool assembled = false;
+        bool activated = false;
+        bool pivot_need_block = false;
         {
             LOCK(cs_main);
             CBlockIndex *pindex_pivot =
                 m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
-            assembled =
-                pindex_pivot &&
+            if (pindex_pivot &&
                 lotus::v2::AssembleAndVerifyFastSyncPivot(
                     pindex_pivot->GetBlockHeader().ToV2Header(),
                     GetActiveV2ChainId(), roots_msg, {}, assembled_utxo,
-                    assembled_monetary, act_err);
+                    assembled_monetary, act_err)) {
+                activated = m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
+                    pindex_pivot, assembled_utxo.Coins(), assembled_monetary, act_err);
+                pivot_need_block = !pindex_pivot->nStatus.hasData();
+            }
         }
-        if (!assembled) {
-            LOCK(m_mutex);
+        LOCK(m_mutex);
+        if (!activated) {
             m_swarm.state = FastSyncSwarmState::FAILED;
             return;
         }
-        ActivateAssembledPivot(std::move(assembled_utxo), assembled_monetary);
+        m_swarm.coins_imported = assembled_utxo.Coins().size();
+        if (m_swarm.auto_peel && m_swarm.pivot_height > 0) {
+            m_swarm.need_peel_block = pivot_need_block;
+            m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
+            RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
+                                              m_swarm.pivot_hash,
+                                              m_swarm.pivot_header.size,
+                                              std::nullopt);
+        } else {
+            m_swarm.state = FastSyncSwarmState::COMPLETED;
+        }
     }
 }
 
@@ -2822,24 +2544,38 @@ void V2PeerProtocolHandler::HandleUtxoShard(
         lotus::v2::UtxoSet assembled_utxo;
         lotus::v2::MonetaryState assembled_monetary{};
         std::string act_err;
-        bool assembled = false;
+        bool activated = false;
+        bool pivot_need_block = false;
         {
             LOCK(cs_main);
             CBlockIndex *pindex_pivot =
                 m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
-            assembled =
-                pindex_pivot &&
+            if (pindex_pivot &&
                 lotus::v2::AssembleAndVerifyFastSyncPivot(
                     pindex_pivot->GetBlockHeader().ToV2Header(),
                     GetActiveV2ChainId(), verified_roots, verified_shards_vec,
-                    assembled_utxo, assembled_monetary, act_err);
+                    assembled_utxo, assembled_monetary, act_err)) {
+                activated = m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
+                    pindex_pivot, assembled_utxo.Coins(), assembled_monetary, act_err);
+                pivot_need_block = !pindex_pivot->nStatus.hasData();
+            }
         }
-        if (!assembled) {
-            LOCK(m_mutex);
+        LOCK(m_mutex);
+        if (!activated) {
             m_swarm.state = FastSyncSwarmState::FAILED;
             return;
         }
-        ActivateAssembledPivot(std::move(assembled_utxo), assembled_monetary);
+        m_swarm.coins_imported = assembled_utxo.Coins().size();
+        if (m_swarm.auto_peel && m_swarm.pivot_height > 0) {
+            m_swarm.need_peel_block = pivot_need_block;
+            m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
+            RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
+                                              m_swarm.pivot_hash,
+                                              m_swarm.pivot_header.size,
+                                              std::nullopt);
+        } else {
+            m_swarm.state = FastSyncSwarmState::COMPLETED;
+        }
     }
 }
 
@@ -3142,32 +2878,19 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
     lotus::v2::BlockUndoMessage undo_msg{};
     NodeId undo_peer = -1;
     bool ready_to_peel = false;
-    std::optional<lotus::v2::UtxoSet> pivot_utxo;
-    lotus::v2::MonetaryState pivot_monetary{};
     {
         LOCK(m_mutex);
-        if (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
-            block_hash == m_swarm.pivot_hash && m_swarm.pending_pivot_utxo) {
-            pivot_utxo = std::move(m_swarm.pending_pivot_utxo);
-            m_swarm.pending_pivot_utxo.reset();
-            pivot_monetary = m_swarm.pending_pivot_monetary;
-        } else if (m_swarm.state != FastSyncSwarmState::PIVOT_ACTIVE_PEELING ||
-                   block_hash != m_swarm.undo_in_flight_hash) {
+        if (m_swarm.state != FastSyncSwarmState::PIVOT_ACTIVE_PEELING ||
+            block_hash != m_swarm.undo_in_flight_hash) {
             return;
-        } else {
-            m_swarm.pending_peel_block = pblock;
-            m_swarm.need_peel_block = false;
-            if (m_swarm.pending_peel_undo.has_value()) {
-                undo_msg = *m_swarm.pending_peel_undo;
-                undo_peer = m_swarm.undo_in_flight_peer;
-                ready_to_peel = true;
-            }
         }
-    }
-    if (pivot_utxo) {
-        // The pivot block is stored: activate the state that waited for it.
-        ActivateAssembledPivot(std::move(*pivot_utxo), pivot_monetary);
-        return;
+        m_swarm.pending_peel_block = pblock;
+        m_swarm.need_peel_block = false;
+        if (m_swarm.pending_peel_undo.has_value()) {
+            undo_msg = *m_swarm.pending_peel_undo;
+            undo_peer = m_swarm.undo_in_flight_peer;
+            ready_to_peel = true;
+        }
     }
 
     if (!ready_to_peel) {

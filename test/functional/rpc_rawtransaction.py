@@ -17,7 +17,6 @@ from io import BytesIO
 
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, ToHex
 from test_framework.script import CScript
-from test_framework.snowstorm import close_overlay
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_raw_tx
 from test_framework.util import (
@@ -916,20 +915,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.log.info(
             "sendrawtransaction/testmempoolaccept with tx that is already in the chain"
         )
-        # With Snowstorm on for the tip, a block holds the frozen overlay one
-        # behind the newest: wait until the miner's whole mempool is frozen,
-        # and freeze one more transaction behind it.
-        miner = self.nodes[2]
-
-        def all_frozen():
-            ss = miner.getsnowstorminfo()
-            return (not ss["snowstorm_on"]
-                    or miner.getmempoolinfo()["size"] <= ss["frozen"]["overlay_size"])
-        self.wait_until(all_frozen)
-        if miner.getsnowstorminfo()["snowstorm_on"]:
-            close_overlay(self, lambda: miner.sendtoaddress(miner.getnewaddress(), 1000000),
-                          [miner])
-        self.generate(miner, 1)
+        self.generate(self.nodes[2], 1)
         for node in self.nodes:
             testres = node.testmempoolaccept([rawTxSigned["hex"]])[0]
             assert_equal(testres["allowed"], False)

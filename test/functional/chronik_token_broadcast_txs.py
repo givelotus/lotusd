@@ -177,8 +177,8 @@ Reason(s): Insufficient token input output sum: 3000 < 3001.""",
         assert_equal(
             txids,
             [
-                bytes.fromhex(ok2_tx.txid_hex),
-                bytes.fromhex(ok3_tx.txid_hex),
+                bytes.fromhex(ok2_tx.txid_hex)[::-1],
+                bytes.fromhex(ok3_tx.txid_hex)[::-1],
             ],
         )
 
@@ -194,8 +194,8 @@ Reason(s): Insufficient token input output sum: 3000 < 3001.""",
         assert_equal(
             txids,
             [
-                bytes.fromhex(burn_tx.txid_hex),
-                bytes.fromhex(burn2_tx.txid_hex),
+                bytes.fromhex(burn_tx.txid_hex)[::-1],
+                bytes.fromhex(burn2_tx.txid_hex)[::-1],
             ],
         )
 

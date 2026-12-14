@@ -35,7 +35,7 @@ import re
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import create_block, create_coinbase
-from test_framework.messages import COutPoint, CTxOut, id_order, lotus_v2_branch_leaf
+from test_framework.messages import COutPoint, CTxOut, lotus_v2_branch_leaf
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
@@ -109,7 +109,7 @@ class LaunchFeeFloorTest(BitcoinTestFramework):
     @staticmethod
     def in_order(txs):
         """Raw transactions in the order a block holds them, by txid."""
-        return [tx.serialize().hex() for tx in sorted(txs, key=lambda tx: id_order(tx.txid_hex))]
+        return [tx.serialize().hex() for tx in sorted(txs, key=lambda tx: tx.txid_hex)]
 
     def mine_only(self, txs):
         """A block holding exactly these transactions, on both nodes."""

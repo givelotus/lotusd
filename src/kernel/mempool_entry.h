@@ -90,9 +90,6 @@ private:
     const int64_t nTime;
     //! Chain height when entering the mempool
     const unsigned int entryHeight;
-    //! Sequence number used to determine whether this transaction is too
-    //! recent for relay
-    const uint64_t entry_sequence;
     //! Total sigChecks
     const int64_t sigChecks;
     //! Used for determining the priority of the transaction for mining in a
@@ -107,12 +104,11 @@ private:
 
 public:
     CTxMemPoolEntry(const CTransactionRef &_tx, const Amount fee, int64_t time,
-                    unsigned int entry_height, uint64_t entry_sequence,
-                    int64_t sigchecks, LockPoints lp)
+                    unsigned int entry_height, int64_t sigchecks, LockPoints lp)
         : tx{_tx}, nFee{fee}, nTxSize(tx->GetTotalSize()),
           nUsageSize{RecursiveDynamicUsage(tx)}, nTime(time),
-          entryHeight{entry_height}, entry_sequence{entry_sequence},
-          sigChecks(sigchecks), m_modified_fee{nFee}, lockPoints(lp) {}
+          entryHeight{entry_height}, sigChecks(sigchecks), m_modified_fee{nFee},
+          lockPoints(lp) {}
 
     CTxMemPoolEntry(const CTxMemPoolEntry &other) = delete;
     CTxMemPoolEntry(CTxMemPoolEntry &&other)
@@ -121,7 +117,7 @@ public:
           m_children(std::move(other.m_children)), nFee(other.nFee),
           nTxSize(other.nTxSize), nUsageSize(other.nUsageSize),
           nTime(other.nTime), entryHeight(other.entryHeight),
-          entry_sequence(other.entry_sequence), sigChecks(other.sigChecks),
+          sigChecks(other.sigChecks),
           m_modified_fee(other.m_modified_fee.load(std::memory_order_relaxed)),
           m_unbroadcast(other.m_unbroadcast.load(std::memory_order_relaxed)),
           lockPoints(std::move(other.lockPoints)),
@@ -143,7 +139,6 @@ public:
 
     std::chrono::seconds GetTime() const { return std::chrono::seconds{nTime}; }
     unsigned int GetHeight() const { return entryHeight; }
-    uint64_t GetSequence() const { return entry_sequence; }
     int64_t GetSigChecks() const { return sigChecks; }
     Amount GetModifiedFee() const {
         return m_modified_fee.load(std::memory_order_relaxed);

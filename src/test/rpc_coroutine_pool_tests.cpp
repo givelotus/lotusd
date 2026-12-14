@@ -49,7 +49,7 @@ BOOST_AUTO_TEST_CASE(coro_50_waiters_non_blocking_on_4_threads) {
 
     BlockHash target_block_hash{};
     {
-        uint256 dummy = uint256S("efbe000000000000000000000000000000000000000000000000000000000000");
+        uint256 dummy = uint256S("000000000000000000000000000000000000000000000000000000000000beef");
         target_block_hash = BlockHash(dummy);
     }
 

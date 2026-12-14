@@ -3,7 +3,6 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test generateblock rpc."""
 
-from test_framework.messages import id_order
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -96,7 +95,7 @@ class GenerateBlockTest(BitcoinTestFramework):
         signed_raw2 = node.signrawtransactionwithwallet(raw2)["hex"]
         txid2 = node.sendrawtransaction(signed_raw2)
         # Reversed CTOR
-        txids = sorted([txid1, txid2], key=id_order, reverse=True)
+        txids = sorted([txid1, txid2], reverse=True)
         assert_raises_rpc_error(
             -25,
             "TestBlockValidity failed: tx-ordering",

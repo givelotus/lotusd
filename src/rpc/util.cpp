@@ -9,9 +9,7 @@
 #include <common/messages.h>
 #include <common/types.h>
 #include <consensus/amount.h>
-#include <kernel/chainparams.h>
 #include <key_io.h>
-#include <lotus_v2/multisig.h>
 #include <node/types.h>
 #include <script/descriptor.h>
 #include <script/signingprovider.h>
@@ -322,68 +320,6 @@ CTxDestination AddAndGetMultisigDestination(const int required,
         AddAndGetDestinationForScript(keystore, script_out, type);
 
     return dest;
-}
-
-void EnsureInheritedFormat(bool available, const std::string &native_calls) {
-    if (!available) {
-        throw JSONRPCError(
-            RPC_MISC_ERROR,
-            "This call works only with transactions in the inherited format, "
-            "which this network does not accept. Use " +
-                native_calls + ".");
-    }
-}
-
-bool IsNativeAddressType(const UniValue &address_type,
-                         const CChainParams &chainparams) {
-    // INHERITED-FORMAT-ONLY: an address of the inherited form can be asked
-    // for on regtest, and is the default there. With the inherited format
-    // gone every address_type argument goes, and every address is native.
-    const bool legacy_allowed =
-        chainparams.GetConsensus().allowLegacyTransactions;
-    const std::string kind = address_type.isNull()
-                                 ? (legacy_allowed ? "legacy" : "native")
-                                 : address_type.get_str();
-    if (kind != "native" && !(kind == "legacy" && legacy_allowed)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
-                           legacy_allowed
-                               ? "Unknown address_type; use legacy or native"
-                               : "Unknown address_type; this network has "
-                                 "only native addresses");
-    }
-    return kind == "native";
-}
-
-CTxDestination NativeMultisigDestination(int required,
-                                         const std::vector<CPubKey> &pubkeys,
-                                         std::vector<uint8_t> &script_out) {
-    lotus::v2::MultisigPolicy policy;
-    policy.required = required < 0 ? 0 : size_t(required);
-    for (const CPubKey &pubkey : pubkeys) {
-        if (!pubkey.IsFullyValid() || !pubkey.IsCompressed()) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                               "A native multisig address takes compressed "
-                               "public keys: " +
-                                   HexStr(pubkey));
-        }
-        lotus::v2::MultisigKey key;
-        std::copy(pubkey.begin() + 1, pubkey.end(), key.begin());
-        // Two keys with one x coordinate are one signer.
-        if (std::find(policy.keys.begin(), policy.keys.end(), key) !=
-            policy.keys.end()) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER,
-                               "Duplicate multisig key: " + HexStr(pubkey));
-        }
-        policy.keys.push_back(key);
-    }
-    std::string error;
-    if (!lotus::v2::MultisigProgram(policy, script_out, error)) {
-        throw JSONRPCError(
-            RPC_INVALID_PARAMETER,
-            strprintf("%s (got %u keys, %d required)", error, pubkeys.size(),
-                      required));
-    }
-    return NativeScriptDestination(script_out);
 }
 
 class DescribeAddressVisitor {

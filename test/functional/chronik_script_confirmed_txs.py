@@ -13,7 +13,6 @@ from test_framework.address import (
 from test_framework.blocktools import GENESIS_CB_PK, create_block, create_coinbase
 from test_framework.fees import legacy_cost, relay_fee
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
-from test_framework.messages import id_order
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
@@ -150,13 +149,13 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
                 for tx_idx, entry in enumerate(page_txs):
                     script_tx = script_history.txs[tx_idx]
                     if "txid" in entry:
-                        assert_equal(script_tx.txid.hex(), entry["txid"])
+                        assert_equal(script_tx.txid[::-1].hex(), entry["txid"])
                     if "block" in entry:
                         block_height, block_hash = entry["block"]
                         assert_equal(
                             script_tx.block,
                             pb.BlockMetadata(
-                                hash=bytes.fromhex(block_hash),
+                                hash=bytes.fromhex(block_hash)[::-1],
                                 height=block_height,
                                 timestamp=script_tx.block.timestamp,
                             ),
@@ -224,7 +223,7 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
         txs.append({"block": (1002, newblockhash)})
         txs += [
             {"block": (1002, newblockhash), "txid": txid}
-            for txid in sorted(mempool_txids, key=id_order)
+            for txid in sorted(mempool_txids)
         ]
         for page_size in page_sizes:
             check_confirmed_txs(txs, page_size=page_size)

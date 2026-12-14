@@ -1360,13 +1360,6 @@ public:
         const bool m_test_accept;
         const unsigned int m_heightOverride;
         /**
-         * The entry sequence used when m_bypass_limits is set. Bitcoin ABC
-         * re-adds the whole mempool after a reorg, so the transactions that
-         * were already in it keep their sequence; transactions from
-         * disconnected blocks use 0.
-         */
-        uint64_t m_entry_sequence_override{0};
-        /**
          * When true, the mempool will not be trimmed when any transactions are
          * submitted in Finalize(). Instead, limits should be enforced at the
          * end to ensure the package is not partially submitted.
@@ -2192,17 +2185,10 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     TxValidationState &state = ws.m_state;
     const unsigned int nSize = tx.GetTotalSize();
 
-    // Set entry_sequence to 0 when bypass_limits is used; this allows txs from
-    // a block reorg to be marked earlier than any child txs that were already
-    // in the mempool. Transactions that were in the mempool before the reorg
-    // keep their sequence (m_entry_sequence_override).
-    const uint64_t entry_sequence =
-        bypass_limits ? args.m_entry_sequence_override : m_pool.GetSequence();
-
     ws.m_entry = std::make_unique<CTxMemPoolEntry>(
         ptx, ws.m_base_fees, nAcceptTime,
         heightOverride ? heightOverride : m_active_chainstate.m_chain.Height(),
-        entry_sequence, ws.m_sig_checks_standard, ws.m_lock_points.value());
+        ws.m_sig_checks_standard, ws.m_lock_points.value());
 
     ws.m_vsize = ws.m_entry->GetTxVirtualSize();
 
@@ -2232,9 +2218,11 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
                           ws.m_base_fees / SATOSHI,
                           GetV2IndexedFeeRate(tip).accepted_atoms_per_kcu));
         }
-    } catch (const V2StateCacheError &) {
+    } catch (const V2StateCacheError &failure) {
         // This node's own storage failed; that says nothing about the
-        // transaction. The thread that admits stops the node.
+        // transaction, and the node cannot go on validating.
+        m_active_chainstate.m_chainman.GetNotifications().fatalError(
+            failure.what());
         throw;
     } catch (const std::runtime_error &failure) {
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
@@ -2537,7 +2525,10 @@ public:
             progress = false;
             for (auto it{pending.begin()}; it != pending.end();) {
                 const CTransaction &tx{**it};
-                if (HaveInputs(tx, resolves)) {
+                if (std::all_of(tx.vin.begin(), tx.vin.end(),
+                                [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+                                    return resolves(in.prevout);
+                                })) {
                     for (uint32_t n = 0; n < tx.vout.size(); ++n) {
                         m_added.emplace(COutPoint(tx.GetId(), n),
                                         Coin(tx.vout[n], MEMPOOL_HEIGHT, false));
@@ -3362,11 +3353,13 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptPackage(const Package &package,
     // if they aren't in the package.
     m_view.SetBackend(m_active_chainstate.CoinsTip());
     const auto package_or_confirmed = [this, &unconfirmed_parent_txids](
-                                          const COutPoint &prevout) {
-        return unconfirmed_parent_txids.count(prevout.GetTxId()) > 0 ||
-               m_view.HaveCoin(prevout);
+                                          const auto &input) {
+        return input.nFlags == 3 ||
+               unconfirmed_parent_txids.count(input.prevout.GetTxId()) > 0 ||
+               m_view.HaveCoin(input.prevout);
     };
-    if (!HaveInputs(*child, package_or_confirmed)) {
+    if (!std::all_of(child->vin.begin(), child->vin.end(),
+                     package_or_confirmed)) {
         package_state_quit_early.Invalid(
             PackageValidationResult::PCKG_POLICY,
             "package-not-child-with-unconfirmed-parents");
@@ -3581,8 +3574,7 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
                    int64_t accept_time, bool bypass_limits, bool test_accept,
                    unsigned int heightOverride,
                    const MempoolAdmissionLimits &limits,
-                   const PrecomputedAdmissionChecks *precomputed,
-                   uint64_t entrySequenceOverride) {
+                   const PrecomputedAdmissionChecks *precomputed) {
     AssertLockHeld(::cs_main);
     g_mempool_admission_attempts.fetch_add(1, std::memory_order_relaxed);
     assert(active_chainstate.GetMempool() != nullptr);
@@ -3593,7 +3585,6 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
         active_chainstate.m_chainman.GetConfig(), accept_time, bypass_limits,
         coins_to_uncache, test_accept, heightOverride);
     args.m_limits = limits;
-    args.m_entry_sequence_override = entrySequenceOverride;
     MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
                                      .AcceptSingleTransaction(tx, args, precomputed);
     if (!test_accept) {
@@ -3833,8 +3824,9 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
                 ExceedsMaxAdmissionFee(limits, ws.m_base_fees, indexed_fee)) {
                 continue;
             }
-        } catch (const V2StateCacheError &) {
-            // The thread that admits stops the node.
+        } catch (const V2StateCacheError &failure) {
+            m_active_chainstate.m_chainman.GetNotifications().fatalError(
+                failure.what());
             throw;
         } catch (const std::runtime_error &) {
             continue;
@@ -4602,9 +4594,6 @@ V2IndexedFeeRate GetV2IndexedFeeRate(const CBlockIndex *tip) {
             floor = at.floor;
             dust = V2DustLimitAfter(index->GetBlockHash(),
                                     uint64_t(index->nHeight));
-        } catch (const V2StateCacheError &) {
-            // A state the node holds and cannot read: its own store failed.
-            throw;
         } catch (const std::runtime_error &) {
             // No state this far back (a node that joined by fast sync): the
             // window is what the node holds.
@@ -4841,14 +4830,6 @@ CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
       m_catcherview(&m_dbview) {
     if (!m_tree_store_dir.empty()) {
         OpenBlockStateStore(m_tree_store_dir);
-        if (const auto older =
-                GetBlockStateStoreInfo(m_tree_store_dir).replaced_schema) {
-            LogPrintf("UTXO tree store: the store in %s was of an older "
-                      "format (schema %d) and has been removed; the tree is "
-                      "being rebuilt from the blocks on disk, each checked "
-                      "against its header\n",
-                      m_tree_store_dir, *older);
-        }
     }
 }
 
@@ -4951,66 +4932,27 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     CBlockIndex *pindex_pivot,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
-    std::string &error,
-    const CBlock *pivot_block) {
+    std::string &error) {
     AssertLockHeld(::cs_main);
     if (!IsSnapSyncEnabled()) { error = "snapsync disabled"; return false; }
     if (!pindex_pivot || !HasCoinsViews()) {
         error = "Missing pivot or coins view";
         return false;
     }
-    // The pivot block's own coinbase coins are not in its tree: they enter
-    // the tree with its child. They exist all the same, and the block that
-    // follows the pivot needs them, so the pivot block itself is required.
-    // Its header's TxRoot authenticates its coinbase.
-    CBlock stored_pivot;
-    if (!pivot_block) {
-        if (!pindex_pivot->nStatus.hasData() ||
-            !m_blockman.ReadBlock(stored_pivot, *pindex_pivot)) {
-            error = "Pivot block not available";
-            return false;
-        }
-        pivot_block = &stored_pivot;
-    }
-    bool mutated = false;
-    if (pivot_block->GetHash() != pindex_pivot->GetBlockHash() ||
-        pivot_block->vtx.empty() || !pivot_block->vtx[0]->IsCoinBase() ||
-        BlockMerkleRoot(*pivot_block, &mutated) !=
-            pivot_block->hashMerkleRoot ||
-        mutated) {
-        error = "Pivot block does not match its header's TxRoot";
-        return false;
-    }
-    const std::vector<lotus::v2::Coin> pivot_pending = V2PendingCoinbaseCoins(
-        *pivot_block->vtx[0], uint64_t(pindex_pivot->nHeight),
-        pindex_pivot->pprev
-            ? uint64_t(pindex_pivot->pprev->GetMedianTimePast())
-            : 0);
     lotus::v2::UtxoSet verified;
     std::vector<std::pair<COutPoint, ::Coin>> installed;
-    installed.reserve(coins.size() + pivot_pending.size());
-    const auto install = [&](const lotus::v2::Coin &coin) {
+    installed.reserve(coins.size());
+    for (const auto &coin : coins) {
+        if (coin.creation_height > static_cast<uint64_t>(pindex_pivot->nHeight) ||
+            !verified.Insert(coin)) {
+            error = "Invalid or duplicate pivot coin";
+            return false;
+        }
         uint256 txid;
         std::copy(coin.outpoint.tx_id.begin(), coin.outpoint.tx_id.end(), txid.begin());
         installed.emplace_back(COutPoint{TxId{txid}, coin.outpoint.index},
             ::Coin{CTxOut::FromV2Output(coin.output), uint32_t(coin.creation_height),
                    coin.coinbase, coin.fee_per_output, coin.expiration_height});
-    };
-    for (const auto &coin : coins) {
-        // The pivot's tree holds no coin created above it and none of the
-        // pivot block's own coinbase coins.
-        if (coin.creation_height > static_cast<uint64_t>(pindex_pivot->nHeight) ||
-            V2CoinIsPendingAt(coin, uint64_t(pindex_pivot->nHeight)) ||
-            !verified.Insert(coin)) {
-            error = "Invalid or duplicate pivot coin";
-            return false;
-        }
-        install(coin);
-    }
-    // The coin view holds every coin that exists after the pivot block, the
-    // pivot's coinbase coins among them.
-    for (const auto &coin : pivot_pending) {
-        install(coin);
     }
     const std::optional<lotus::v2::HeaderHistoryFrontier> pivot_frontier =
         BuildAncestorHistoryFrontier(pindex_pivot);
@@ -5038,7 +4980,6 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     try {
         if (!ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins,
                                                 monetary_state, *pivot_frontier,
-                                                pivot_pending,
                                                 pindex_pivot->nBits, true)) {
             error = "Pivot header history is not one a chain could have";
             return false;
@@ -5221,15 +5162,10 @@ bool Chainstate::PeelFastSyncBlock(
         }
     };
 
-    // The block's coinbase coins enter the tree at h+1, so they are not in
-    // UTXO_h and the block's transactions other than the coinbase created
-    // what it added. Block h-1's coinbase coins entered at h: in UTXO_h they
-    // are the coins V2CoinIsPendingAt(coin, h-1) names, and they leave the
-    // tree going back to h-1, where they wait with its state again.
     std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess>
         created_coins;
     std::map<lotus::v2::Outpoint, size_t, V2OutpointLess> created_tx_index;
-    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
+    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
         const CTransaction &tx = *block.vtx[tx_i];
         lotus::v2::Hash txid{};
         std::memcpy(txid.data(), tx.GetId().begin(), 32);
@@ -5335,59 +5271,10 @@ bool Chainstate::PeelFastSyncBlock(
     }
 
     std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> current_view;
-    std::vector<lotus::v2::Coin> parent_pending;
     for (const auto &c : current_utxo.Coins()) {
         current_view.emplace(c.outpoint, c);
-        if (V2CoinIsPendingAt(c, height - 1)) {
-            parent_pending.push_back(c);
-        }
-    }
-    // Where block h-1 is stored, its coinbase must give the same coins.
-    if (pindex->pprev->nStatus.hasData()) {
-        CBlock parent_block;
-        if (!m_blockman.ReadBlock(parent_block, *pindex->pprev) ||
-            parent_block.vtx.empty()) {
-            err_out = "Failed to read the peeled parent block";
-            return false;
-        }
-        std::vector<lotus::v2::Coin> expected = V2PendingCoinbaseCoins(
-            *parent_block.vtx[0], height - 1,
-            pindex->pprev->pprev
-                ? uint64_t(pindex->pprev->pprev->GetMedianTimePast())
-                : 0);
-        const auto by_outpoint = [](const lotus::v2::Coin &a,
-                                    const lotus::v2::Coin &b) {
-            return V2OutpointLess{}(a.outpoint, b.outpoint);
-        };
-        std::sort(expected.begin(), expected.end(), by_outpoint);
-        std::vector<lotus::v2::Coin> found = parent_pending;
-        std::sort(found.begin(), found.end(), by_outpoint);
-        bool same = expected.size() == found.size();
-        for (size_t i = 0; same && i < found.size(); ++i) {
-            std::vector<uint8_t> a, b;
-            same = lotus::v2::EncodeCoin(found[i], a) &&
-                   lotus::v2::EncodeCoin(expected[i], b) && a == b;
-        }
-        if (!same) {
-            err_out = "UTXO_h coinbase coins of block h-1 do not match its "
-                      "coinbase";
-            return false;
-        }
-    }
-    // None of the block's own coinbase coins may be in UTXO_h.
-    for (const auto &c : current_utxo.Coins()) {
-        if (V2CoinIsPendingAt(c, height)) {
-            err_out = "Coinbase output of block h present in UTXO_h";
-            return false;
-        }
     }
     lotus::v2::UtxoSet parent_utxo = current_utxo;
-    for (const auto &coin : parent_pending) {
-        if (!parent_utxo.Erase(coin.outpoint)) {
-            err_out = "Failed to remove block h-1's coinbase coins";
-            return false;
-        }
-    }
     for (const auto &intra_op : intra_spent) {
         if (current_view.count(intra_op) > 0) {
             err_out = "Intra-block spent coin present in end-of-block UTXO";
@@ -5607,7 +5494,7 @@ bool Chainstate::PeelFastSyncBlock(
         if (!RecordParentBlockState(
                 block_hash, parent_index->GetBlockHash(),
                 uint64_t(parent_index->nHeight), net_outputs,
-                undo_msg.prior_spent_coins, parent_pending,
+                undo_msg.prior_spent_coins,
                 parent_mon_state, parent_frontier, parent_index->nBits,
                 &parent_hdr.state_root)) {
             err_out = "Peeled parent tree mismatch against parent header";
@@ -5933,12 +5820,7 @@ void Chainstate::InvalidChainFound(CBlockIndex *pindexNew) {
     // If the invalid chain found is supposed to be finalized, we need to move
     // back the finalization point.
     if (IsBlockAvalancheFinalized(pindexNew)) {
-        // Publish the new boundary with the active chain's view: no tip
-        // change follows that would, when the invalid block never became
-        // the tip.
-        SetAvalancheFinalizedBlock(
-            pindexNew->pprev,
-            /*announce=*/this == &m_chainman.ActiveChainstate());
+        SetAvalancheFinalizedBlock(pindexNew->pprev, /*announce=*/false);
     }
     {
         // A block voted final that this block would have to precede can no
@@ -6611,11 +6493,6 @@ bool FatalError(Notifications &notifications, BlockValidationState &state,
     return state.Error(strMessage);
 }
 
-void StopOnTreeStoreFailure(Notifications &notifications,
-                            const V2StateCacheError &failure) {
-    notifications.fatalError(failure.what());
-}
-
 /** Restore the UTXO in a Coin at a given COutPoint. */
 DisconnectResult UndoCoinSpend(Coin &&undo, CCoinsViewCache &view,
                                const COutPoint &out) {
@@ -6769,12 +6646,12 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
 static bool IsBIP30Repeat(const CBlockIndex &index) {
     return (index.nHeight == 91842 &&
             index.GetBlockHash() ==
-                uint256S("0xeccae000e3c8e4e093936360431f3b7603c"
-                         "563c1ff6181390a4d0a0000000000")) ||
+                uint256S("0x00000000000a4d0a398161ffc163c503763"
+                         "b1f4360639393e0e4c8e300e0caec")) ||
            (index.nHeight == 91880 &&
             index.GetBlockHash() ==
-                uint256S("0x21d77ccb4c08386a04ac0196ae10f6a1d2c"
-                         "2a377558ca190f143070000000000"));
+                uint256S("0x00000000000743f190a18c5577a3c2d2a1f"
+                         "610ae9601ac046a38084ccb7cd721"));
 }
 
 /**
@@ -7104,9 +6981,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         try {
             dust_limit = V2DustLimitAfter(pindex->pprev->GetBlockHash(),
                                           uint64_t(pindex->pprev->nHeight));
-        } catch (const V2StateCacheError &failure) {
-            return FatalError(m_chainman.GetNotifications(), state,
-                              failure.what());
         } catch (const std::runtime_error &failure) {
             return state.Error(failure.what());
         }
@@ -7235,8 +7109,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     lotus::v2::RentRate rent{};
     try {
         rent = RentRateOfBlock(pindex);
-    } catch (const V2StateCacheError &failure) {
-        return FatalError(m_chainman.GetNotifications(), state, failure.what());
     } catch (const std::runtime_error &failure) {
         return state.Error(failure.what());
     }
@@ -7299,13 +7171,11 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     std::vector<int> prevalidated_overlay_sigchecks;
     // When the block is exactly the mempool's overlay, the node has already
     // applied every one of its transactions, one at a time as each arrived,
-    // with the code that applies a block's. The block's tree is then the
-    // overlay's (the block's coinbase coins enter with its child, not with
-    // it), and each transaction's sigcheck count is read from the overlay
-    // while the script cache still holds the transaction under this block's
-    // flags.
+    // with the code that applies a block's. The block's state is then the
+    // overlay's with the coinbase added, and each transaction's sigcheck
+    // count is read from the overlay while the script cache still holds the
+    // transaction under this block's flags.
     V2PreparedBlockState prepared_state;
-    bool state_from_overlay = false;
     if (m_mempool && !block.vtx.empty() && pindex->pprev != nullptr) {
         TRY_LOCK(m_mempool->cs, lock_mempool);
         if (lock_mempool) {
@@ -7315,20 +7185,12 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             const auto &spec = mgr.GetSpeculativeOverlay();
             std::shared_ptr<const lotus::v2::SmtNode> base_utxo;
             lotus::v2::MonetaryState base_mon{};
-            // What the block is built on: its parent's tree with the
-            // parent's coinbase coins.
-            bool has_snap = false;
-            try {
-                has_snap =
-                    GetV2ChildBaseState(hashPrevBlock, base_utxo, base_mon);
-            } catch (const V2StateCacheError &error) {
-                return FatalError(m_chainman.GetNotifications(), state,
-                                  error.what());
-            }
+            const bool has_snap =
+                GetV2BlockStateSnapshot(hashPrevBlock, base_utxo, base_mon);
             if (mgr.IsAnchoredAt(
                     prev_id, uint64_t(pindex->nHeight),
                     uint64_t(pindex->pprev->GetMedianTimePast())) &&
-                has_snap &&
+                (has_snap || pindex->nHeight <= 1) &&
                 // The same tree, not the same object: a state read back
                 // from the store is another object for the same tree.
                 lotus::v2::SmtRoot(spec.GetBaseUtxoRoot()) ==
@@ -7342,7 +7204,18 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     prepared_state = PrepareV2BlockState(
                         V2TemplateBaseStateOfOverlay(spec), *block.vtx[0],
                         block.nBits);
-                    state_from_overlay = true;
+                    if (m_chainman.ShouldCheckBlockIndex()) {
+                        // Self-check, on where the block index check is: the
+                        // state kept as transactions arrived is the state
+                        // derived from the block.
+                        assert(prepared_state.StateRoot() ==
+                               ComputeV2BlockStateRoot(
+                                   block, hashPrevBlock,
+                                   uint64_t(pindex->nHeight),
+                                   uint64_t(
+                                       pindex->pprev->GetMedianTimePast()),
+                                   false));
+                    }
                 } catch (const V2StateCacheError &error) {
                     return FatalError(m_chainman.GetNotifications(), state,
                                       error.what());
@@ -7853,38 +7726,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // The block's state is built once: here, unless the overlay had it. Its
     // root is checked against the header and the same state is committed
     // below.
-    // The overlay is a local cache of the state the mempool's transactions
-    // reach. A root from it that disagrees with the block's is a fault of
-    // this node (an entry kept under a fee that is not the transaction's
-    // gives a coin another lifespan, for one), not evidence against the
-    // block: the state is then built again from the parent's state and the
-    // block's transactions, and only that result decides. Where the block
-    // index is checked the two are always compared.
-    if (state_from_overlay &&
-        (prepared_state.StateRoot() != block.hashStateRoot ||
-         m_chainman.ShouldCheckBlockIndex())) {
-        try {
-            V2PreparedBlockState derived = PrepareV2BlockState(
-                block, hashPrevBlock, uint64_t(pindex->nHeight),
-                uint64_t(pindex->pprev->GetMedianTimePast()));
-            if (derived.StateRoot() != prepared_state.StateRoot()) {
-                LogPrintf("Local fault: the mempool overlay gives state root "
-                          "%s for block %s, the block's transactions give "
-                          "%s; using the latter\n",
-                          prepared_state.StateRoot().ToString(),
-                          pindex->GetBlockHash().ToString(),
-                          derived.StateRoot().ToString());
-                prepared_state = std::move(derived);
-                state_from_overlay = false;
-            }
-        } catch (const V2StateCacheError &error) {
-            return FatalError(m_chainman.GetNotifications(), state,
-                              error.what());
-        }
-    }
     LogDebug(BCLog::BENCH, "    - State root from %s\n",
-             state_from_overlay ? "the mempool overlay"
-                                : "the block's transactions");
+             prepared_state ? "the mempool overlay"
+                            : "the block's transactions");
     if (!prepared_state) {
         try {
             prepared_state = PrepareV2BlockState(
@@ -8229,11 +8073,6 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
             m_chainman.m_options.signals->ChainStateFlushed(
                 this->GetRole(), m_chain.GetLocator());
         }
-    } catch (const V2StateCacheError &e) {
-        // Also at shutdown, where nothing above this catches it.
-        return FatalError(m_chainman.GetNotifications(), state,
-                          std::string("System error while flushing: ") +
-                              e.what());
     } catch (const std::runtime_error &e) {
         return FatalError(m_chainman.GetNotifications(), state,
                           std::string("System error while flushing: ") +
@@ -8706,7 +8545,6 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
 
     if (g_active_script_pipeline != nullptr) {
         m_chain.SetTip(*pindexNew);
-        m_last_connected = pthisBlock;
         g_active_script_pipeline->connected_blocks.push_back(
             ScriptPipelineBatch::ConnectedBlock{
                 pindexNew, pthisBlock,
@@ -8755,7 +8593,6 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
 
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
-    m_last_connected = pthisBlock;
     SyncHeaderHistoryTreeToChain();
     UpdateTip(pindexNew);
 
@@ -9095,32 +8932,19 @@ public:
         AssertLockHeld(m_pool->cs);
         m_pool->Policy().BeginTipSection();
         m_start = chainstate.m_chain.Tip();
-        m_start_changes = chainstate.m_chain.Changes();
     }
     ~MempoolTipSection() NO_THREAD_SAFETY_ANALYSIS {
-        // Every ConnectTip is in a section, and the section's end takes the
-        // block it left, so the chainstate holds no block between sections,
-        // with a mempool or without one.
-        const std::shared_ptr<const CBlock> last{
-            std::exchange(m_chainstate.m_last_connected, nullptr)};
         if (!m_pool) return;
         const CBlockIndex *tip{m_chainstate.m_chain.Tip()};
-        // The section did nothing but connect the tip on the start: the tip
-        // was set once, to a child of the start, by ConnectTip.
-        const bool one_block{
-            tip && m_start && tip->pprev == m_start &&
-            m_chainstate.m_chain.Changes() == m_start_changes + 1 && last &&
-            last->GetHash() == tip->GetBlockHash()};
-        m_pool->Policy().EndTipSection(
-            tip != m_start, tip ? tip->GetBlockHash() : BlockHash{},
-            tip ? tip->nHeight : -1, one_block ? last : nullptr);
+        m_pool->Policy().EndTipSection(tip != m_start,
+                                       tip ? tip->GetBlockHash() : BlockHash{},
+                                       tip ? tip->nHeight : -1);
     }
 
 private:
     Chainstate &m_chainstate;
     CTxMemPool *m_pool{nullptr};
     const CBlockIndex *m_start{nullptr};
-    uint64_t m_start_changes{0};
 };
 } // namespace
 
@@ -10978,50 +10802,6 @@ static bool ContextualCheckBlockHeader(
 }
 
 /**
- * The rule the coinbase version selects, for a block at a height of at least
- * 1. A V2 coinbase (version 7) commits to the parent block and height in its
- * input. A legacy coinbase (version 1 or 2) carries the BIP34 height in its
- * scriptSig and is valid only where the network allows it (regtest).
- */
-static bool ContextualCheckCoinbase(const CTransaction &coinbase,
-                                    BlockValidationState &state,
-                                    const Consensus::Params &params,
-                                    const CBlockIndex *pindexPrev,
-                                    int nHeight) {
-    if (coinbase.nVersion == 7) {
-        if (pindexPrev == nullptr) {
-            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                 "bad-cb-height", "missing parent block");
-        }
-        lotus::v2::Hash32 parent_id{};
-        std::memcpy(parent_id.data(), pindexPrev->GetBlockHash().begin(), 32);
-        std::string cb_err;
-        if (!lotus::v2::CheckCoinbaseContext(coinbase.ToV2Transaction(),
-                                             parent_id, uint64_t(nHeight),
-                                             cb_err)) {
-            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                 "bad-cb-height", cb_err);
-        }
-    } else if ((coinbase.nVersion == 1 || coinbase.nVersion == 2) &&
-               params.allowLegacyTransactions) {
-        CScript expect = CScript() << nHeight;
-        if (coinbase.vin[0].scriptSig.size() < expect.size() ||
-            !std::equal(expect.begin(), expect.end(),
-                        coinbase.vin[0].scriptSig.begin())) {
-            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                 "bad-cb-height",
-                                 "block height mismatch in coinbase");
-        }
-    } else {
-        return state.Invalid(
-            BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-version",
-            strprintf("coinbase version %u is not allowed on this network",
-                      uint32_t(coinbase.nVersion)));
-    }
-    return true;
-}
-
-/**
  * NOTE: This function is not currently invoked by ConnectBlock(), so we
  * should consider upgrade issues if we change which consensus rules are
  * enforced in this function (eg by adding a new consensus rule). See comment
@@ -11081,10 +10861,43 @@ static bool ContextualCheckBlock(const CBlock &block,
         }
     }
 
-    if (nHeight >= 1 &&
-        !ContextualCheckCoinbase(*block.vtx[0], state, params, pindexPrev,
-                                 nHeight)) {
-        return false;
+    // The coinbase version selects the coinbase rule. A V2 coinbase (version
+    // 7) commits to the parent block and height in its input. A legacy
+    // coinbase (version 1 or 2) carries the BIP34 height in its scriptSig and
+    // is valid only where the network allows it (regtest).
+    if (nHeight >= 1) {
+        const CTransaction &coinbase = *block.vtx[0];
+        if (coinbase.nVersion == 7) {
+            if (pindexPrev == nullptr) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-cb-height", "missing parent block");
+            }
+            lotus::v2::Hash32 parent_id{};
+            std::memcpy(parent_id.data(),
+                        pindexPrev->GetBlockHash().begin(), 32);
+            std::string cb_err;
+            if (!lotus::v2::CheckCoinbaseContext(coinbase.ToV2Transaction(),
+                                                 parent_id, uint64_t(nHeight),
+                                                 cb_err)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-cb-height", cb_err);
+            }
+        } else if ((coinbase.nVersion == 1 || coinbase.nVersion == 2) &&
+                   params.allowLegacyTransactions) {
+            CScript expect = CScript() << nHeight;
+            if (coinbase.vin[0].scriptSig.size() < expect.size() ||
+                !std::equal(expect.begin(), expect.end(),
+                            coinbase.vin[0].scriptSig.begin())) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-cb-height",
+                                     "block height mismatch in coinbase");
+            }
+        } else {
+            return state.Invalid(
+                BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-version",
+                strprintf("coinbase version %u is not allowed on this network",
+                          uint32_t(coinbase.nVersion)));
+        }
     }
 
     return true;
@@ -11689,73 +11502,6 @@ bool TestBlockValidity(
     return true;
 }
 
-bool TestBlockHeaderAndCoinbase(
-    BlockValidationState &state, const CChainParams &params,
-    Chainstate &chainstate, const CBlock &block, CBlockIndex *pindexPrev,
-    const std::function<NodeClock::time_point()> &adjusted_time_callback,
-    const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs) {
-    AssertLockHeld(cs_main);
-    assert(pindexPrev && pindexPrev == chainstate.m_chain.Tip());
-    if (block.vtx.empty()) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-cb-missing", "first tx is not coinbase");
-    }
-    // The header's time and bits, its height and the size it declares.
-    if (!ContextualCheckBlockHeader(block, state, chainstate.m_blockman,
-                                    chainstate.m_chainman, pindexPrev,
-                                    adjusted_time_callback())) {
-        return false;
-    }
-    const CTransaction &coinbase = *block.vtx[0];
-    const Consensus::Params &consensus = params.GetConsensus();
-    const int nHeight = pindexPrev->nHeight + 1;
-    TxValidationState tx_state;
-    if (!CheckCoinbase(coinbase, tx_state) ||
-        !ContextualCheckTransaction(consensus, coinbase, tx_state, nHeight,
-                                    pindexPrev->GetMedianTimePast())) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             tx_state.GetRejectReason(),
-                             tx_state.GetDebugMessage());
-    }
-    if (!ContextualCheckCoinbase(coinbase, state, consensus, pindexPrev,
-                                 nHeight)) {
-        return false;
-    }
-    uint64_t dust_limit;
-    try {
-        dust_limit = V2DustLimitAfter(pindexPrev->GetBlockHash(),
-                                      uint64_t(pindexPrev->nHeight));
-    } catch (const std::runtime_error &failure) {
-        return state.Error(failure.what());
-    }
-    if (!CheckNativeOutputMinimum(coinbase, dust_limit, tx_state)) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             tx_state.GetRejectReason(),
-                             strprintf("transaction %s",
-                                       coinbase.GetId().ToString()));
-    }
-    const uint64_t size_limit{
-        chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
-    if (!V2BlockScriptCostWithinBudget(block, size_limit)) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-script-cost",
-                             "the block's scripts cost more than a block may "
-                             "hold");
-    }
-    // The claim, the coinbase's size and the fee floor.
-    const V2IssuanceResult issuance = CheckV2BlockIssuance(
-        block, pindexPrev, nullptr, transactions, tx_linear_costs, size_limit);
-    if (issuance.local_fault) {
-        return state.Error(issuance.debug);
-    }
-    if (issuance.invalid) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             issuance.reject_reason, issuance.debug);
-    }
-    return true;
-}
-
 /* This function is called from the RPC code for pruneblockchain */
 void PruneBlockFilesManual(Chainstate &active_chainstate,
                            int nManualPruneHeight) {
@@ -11858,26 +11604,12 @@ bool Chainstate::DeriveParentBlockState(const CBlockIndex *child,
         return false;
     }
 
-    // The coins of the parent's coinbase entered the tree with this block
-    // and leave it again. They are kept with the parent's record.
-    std::vector<lotus::v2::Coin> parent_pending;
-    if (!GetV2BlockPendingCoinbase(parent->GetBlockHash(), parent_pending)) {
-        error = "The coinbase coins of " + BlockName(parent) +
-                " are no longer recorded, so its UTXO tree state cannot be "
-                "derived from its child's.";
-        return false;
-    }
-
-    // The coins the block's transactions added to the tree. One that the
-    // block itself spent again is in neither tree, and removing it changes
-    // nothing. The block's own coinbase coins are not in its tree.
+    // The coins the block added to the tree. One that the block itself
+    // spent again is in neither tree, and removing it changes nothing.
     std::set<TxId> block_txids;
     std::vector<lotus::v2::Outpoint> created;
     for (const CTransactionRef &tx : block.vtx) {
         block_txids.insert(tx->GetId());
-        if (tx->IsCoinBase()) {
-            continue;
-        }
         lotus::v2::Outpoint outpoint{};
         std::memcpy(outpoint.tx_id.data(), tx->GetId().begin(), 32);
         for (size_t n = 0; n < tx->vout.size(); ++n) {
@@ -11932,8 +11664,7 @@ bool Chainstate::DeriveParentBlockState(const CBlockIndex *child,
     if (!undo_fits ||
         !RecordParentBlockState(child->GetBlockHash(), parent->GetBlockHash(),
                                 uint64_t(parent->nHeight), created, restored,
-                                parent_pending, parent_monetary,
-                                parent_frontier,
+                                parent_monetary, parent_frontier,
                                 parent->nBits,
                                 committed ? &committed_root : nullptr)) {
         error = "The UTXO tree state derived for " + BlockName(parent) +
@@ -12087,15 +11818,6 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
     const std::string remedy =
         " Restart with -reindex to rebuild the chain state from the blocks "
         "on disk, or remove the data directory and synchronise again.";
-    // The tree the next block is built on is the tip's with the tip's
-    // coinbase coins. Every reader of the tip's coins uses it from the first
-    // moment, so a store that cannot give it is refused here, at startup,
-    // and not on whichever thread asks first.
-    const auto read_child_base = [&] {
-        std::shared_ptr<const lotus::v2::SmtNode> base;
-        lotus::v2::MonetaryState monetary{};
-        GetV2ChildBaseState(tip->GetBlockHash(), base, monetary);
-    };
     try {
         const std::string &dir = m_coins_views->m_tree_store_dir;
         const BlockStateStoreInfo before =
@@ -12110,7 +11832,6 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
                         " that does not match the block's header." + remedy;
                 return false;
             }
-            read_child_base();
             LogPrintf("UTXO tree store: tree of tip %s loaded; %d block "
                       "states, %d tree nodes stored\n",
                       BlockName(tip), before.states, before.nodes);
@@ -12130,16 +11851,6 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
                       BlockName(tip));
         }
         if (!EnsureBlockState(tip, error)) {
-            if (before.replaced_schema) {
-                // The tree can only be rebuilt from blocks that are valid
-                // under this version's rules.
-                error += " The tree store was of an older format (schema " +
-                         std::to_string(*before.replaced_schema) +
-                         ") and has been rebuilt from the blocks on disk; if "
-                         "those blocks were made by an older version under "
-                         "older rules, the chain on disk cannot be used by "
-                         "this version.";
-            }
             error += remedy;
             return false;
         }
@@ -12155,7 +11866,6 @@ bool Chainstate::LoadNativeBlockStates(std::string &error) {
                       "states, %d tree nodes stored\n",
                       BlockName(tip), after.states, after.nodes);
         }
-        read_child_base();
         return true;
     } catch (const V2StateCacheError &failure) {
         error = std::string("The UTXO tree store cannot be used: ") +
@@ -14012,8 +13722,7 @@ util::Result<CBlockIndex *> ChainstateManager::ActivateSnapshot(
         pool->Policy().BeginTipSection();
         pool->Policy().EndTipSection(/*changed=*/true,
                                      tip ? tip->GetBlockHash() : BlockHash{},
-                                     tip ? tip->nHeight : -1,
-                                     /*connected=*/nullptr);
+                                     tip ? tip->nHeight : -1);
     }
     // The manager identity is unchanged, but RPC readers must observe the
     // newly active snapshot before loadtxoutset returns.
@@ -14278,13 +13987,7 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         LogPrintf("[snapshot] missing native monetary anchor state\n");
         return false;
     }
-    // The coins database holds every coin that exists after the base block,
-    // its coinbase coins among them, as the snapshot file does. The base
-    // block's tree does not hold those yet: they enter with its child and
-    // are kept beside the tree until then. The snapshot's content hash,
-    // checked above, authenticates them; the header's state root
-    // authenticates the rest.
-    std::vector<lotus::v2::Coin> native_coins, base_pending;
+    std::vector<lotus::v2::Coin> native_coins;
     native_coins.reserve(maybe_stats->coins_count);
     lotus::v2::UtxoSet verified_native;
     std::unique_ptr<CCoinsViewCursor> cursor{snapshot_coinsdb->Cursor()};
@@ -14308,11 +14011,6 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
             native_outpoint, coin.GetTxOut().ToV2Output(), coin.GetHeight(),
             creation->pprev ? uint64_t(creation->pprev->GetMedianTimePast()) : 0,
             coin.IsCoinBase(), coin.GetFeePerOutput(), coin.GetExpirationHeight()};
-        if (V2CoinIsPendingAt(native_coin, uint64_t(base_height))) {
-            base_pending.push_back(std::move(native_coin));
-            cursor->Next();
-            continue;
-        }
         if (!verified_native.Insert(native_coin)) {
             LogPrintf("[snapshot] invalid native anchor coin\n");
             return false;
@@ -14345,7 +14043,7 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
     try {
         if (!ImportV2BlockStateCoinsAndMonetary(
                 base_blockhash, native_coins, anchor_monetary, *base_frontier,
-                base_pending, snapshot_start_block->nBits, true)) {
+                snapshot_start_block->nBits, true)) {
             LogPrintf("[snapshot] the snapshot base has no valid header history\n");
             return false;
         }

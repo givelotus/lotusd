@@ -58,8 +58,6 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "-avalanchestakingpreconsensus=0",
             # Off by default
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
         ]
     ]
 
@@ -199,11 +197,12 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
     def test_block_full(self):
         self.log.info("Check the finalization of tx when the next block is full")
 
-        # A block keeps room for the header, the transaction count and the
-        # largest coinbase, framed: 134 + 4 + 3 + 10,000 bytes. Beside it
-        # this leaves 13,999 bytes for transactions.
-        kept_room = 134 + 4 + 3 + 10_000
-        blockmaxsize = kept_room + 13_999
+        # Anything below 14241 will prevent transaction from being added
+        # to blocks. This is because the block reserves 100 sigchecks
+        # for the coinbase transaction, and max sigchecks is computed as
+        # 141 x block size. So we need at least 101 sigchecks >= 14241
+        # bytes as block size.
+        blockmaxsize = 15000
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
@@ -219,8 +218,9 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         self.generate(self.wallet, 30)
         self.finalize_tip()
 
-        # 13,999 bytes are left for transactions. Let's build 13 txs of size
-        # 1000 and finalize them so we fill 13,039 of them, framed
+        # The block has 1000 bytes reserved for the coinbase tx, and the block
+        # max size is 15000 bytes. Let's build 13 txs of size 1000 and finalize
+        # them so we fill up to 14000/15000
         num_txs = 13
         assert_equal(node.getmempoolinfo()["size"], 0)
         filler_txs = [
@@ -238,7 +238,7 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
 
         # Lets build a chain of 8 txs of size 200 each. Each individual tx would
         # fit the block, but the chain would not. Only 4 txs can make it into
-        # the room left.
+        # the block (size should be < 15000 but not equal).
         chained_txs = self.wallet.send_self_transfer_chain(
             from_node=node, chain_length=8, target_size=200
         )

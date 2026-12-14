@@ -12,7 +12,7 @@
 
 #include <chrono>
 #include <cstdint>
-#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,45 +31,49 @@ enum class PeerMessagingState {
 };
 
 class Sock;
-class TransportDeserializer;
 
-bool SeederGenesisMatches(const CBlockHeader &header,
-                            const BlockHash &expected,
-                            const lotus::v2::ChainId &chain_id);
+namespace {
+class CSeederNodeTest;
+}
 
 class CSeederNode {
+    friend class ::CSeederNodeTest;
+
 private:
     std::unique_ptr<Sock> sock;
     DataStream vSend{};
+    DataStream vRecv{};
     int nVersion{0};
     std::string strSubVer;
     int nStartingHeight{0};
     std::vector<CAddress> *vAddr;
     int ban{0};
+    NodeSeconds doneAfter{NodeSeconds{0s}};
     CService you;
     ServiceFlags yourServices{ServiceFlags(NODE_NETWORK)};
-    const BlockHash m_genesis;
-    const lotus::v2::ChainId m_chain_id;
-    bool m_verack_received{false};
-    bool m_genesis_verified{false};
+    std::optional<std::pair<int, BlockHash>> checkpoint;
+    bool checkpointVerified{false};
+    bool needAddrReply{false};
 
     std::chrono::seconds GetTimeout() { return you.IsTor() ? 120s : 30s; }
 
-    bool Send();
+    void BeginMessage(const char *msg_type);
+
+    void AbortMessage();
+
+    void EndMessage();
+
+    void Send();
 
     void PushVersion();
 
-    PeerMessagingState ProcessMessages(TransportDeserializer &decoder,
-                                       Span<const uint8_t> bytes);
+    bool ProcessMessages();
 
 protected:
-    const DataStream &GetSendBuffer() const { return vSend; }
     PeerMessagingState ProcessMessage(std::string strCommand, DataStream &recv);
 
 public:
     CSeederNode(const CService &ip, std::vector<CAddress> *vAddrIn);
-
-    ~CSeederNode();
 
     bool Run();
 
@@ -83,7 +87,7 @@ public:
 
     uint64_t GetServices() { return yourServices; }
 
-    bool IsCheckpointVerified() const { return m_genesis_verified; }
+    bool IsCheckpointVerified() const { return checkpointVerified; }
 };
 
 #endif // BITCOIN_SEEDER_BITCOIN_H

@@ -10,7 +10,6 @@
 
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -112,55 +111,18 @@ private:
     std::atomic<uint64_t> *m_cells;
 };
 
-/**
- * A counter kept elsewhere, read through a function when scraped. The value is
- * shown divided by divisor (e.g. 1e9 for a count of nanoseconds shown in
- * seconds); with the default 1 it is shown as an integer.
- */
+/** A counter kept elsewhere, read through a function when scraped */
 class FunctionCounter final : public Metric {
 public:
     FunctionCounter(std::string name, std::string help,
-                    std::function<uint64_t()> value, double divisor = 1)
+                    std::function<uint64_t()> value)
         : Metric{std::move(name), std::move(help), {}},
-          m_value{std::move(value)}, m_divisor{divisor} {}
+          m_value{std::move(value)} {}
     MetricType Type() const override { return MetricType::COUNTER; }
     uint64_t Value() const { return m_value(); }
-    double Divisor() const { return m_divisor; }
 
 private:
     const std::function<uint64_t()> m_value;
-    const double m_divisor;
-};
-
-/**
- * Counters kept by a subsystem (e.g. the fields of an RPC report), copied in
- * by a collector before each rendering (Registry::AddCollector). The
- * subsystem's own counter stays the only one: nothing counts twice, and the
- * metric and the RPC read the same variable. Series start at 0, so a
- * subsystem that does not run shows zeros.
- */
-class CollectedCounter final : public Metric {
-public:
-    /**
-     * Values are shown divided by divisor (e.g. 1e9 for nanoseconds shown in
-     * seconds); with the default 1, as integers.
-     */
-    CollectedCounter(std::string name, std::string help,
-                     std::vector<LabelDim> labels = {}, double divisor = 1);
-    MetricType Type() const override { return MetricType::COUNTER; }
-    double Divisor() const { return m_divisor; }
-
-    //! From a collector: the subsystem's current value (never decreasing)
-    void Set(uint64_t v, size_t series = 0) noexcept {
-        m_values[series].store(v, std::memory_order_relaxed);
-    }
-    uint64_t Value(size_t series = 0) const noexcept {
-        return m_values[series].load(std::memory_order_relaxed);
-    }
-
-private:
-    std::unique_ptr<std::atomic<uint64_t>[]> m_values;
-    const double m_divisor;
 };
 
 /** Values set where they change; read at scrape time */
@@ -184,22 +146,9 @@ public:
     double Value(size_t series = 0) const noexcept {
         return m_values[series].load(std::memory_order_relaxed);
     }
-    /**
-     * Start every series at NaN and render only series that are not NaN:
-     * for a value that may be unknown (absent rather than zero).
-     */
-    Gauge &HideWhenNaN() noexcept {
-        m_hide_nan = true;
-        for (size_t i = 0; i < NumSeries(); ++i) {
-            m_values[i].store(NAN, std::memory_order_relaxed);
-        }
-        return *this;
-    }
-    bool HidesNaN() const noexcept { return m_hide_nan; }
 
 private:
     std::unique_ptr<std::atomic<double>[]> m_values;
-    bool m_hide_nan{false};
 };
 
 /** One sample travelling through an event ring */

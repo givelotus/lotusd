@@ -164,16 +164,15 @@ BOOST_AUTO_TEST_CASE(native_wallet_ownership_keeps_canonical_transaction) {
     BOOST_CHECK(m_wallet.IsMine(tx->vout[0]) & ISMINE_SPENDABLE);
     BOOST_CHECK(m_wallet.IsMine(CTxOut(1000 * SATOSHI, script)) & ISMINE_SPENDABLE);
 
-    // The wallet holds the key of this native keyhash coin, and its version
-    // 7 builder spends it: the coin is listed as spendable. The inherited
-    // builder leaves native coins out by their form, not by this flag.
+    // Ownership recognition must not advertise a native coin as spendable by
+    // the ordinary wallet's currently legacy-only funder/signer.
     CCoinControl control;
     control.m_include_unsafe_inputs = true;
     std::vector<COutput> available;
     AvailableCoins(m_wallet, available, &control);
     BOOST_REQUIRE_EQUAL(available.size(), 1U);
-    BOOST_CHECK(available[0].fSpendable);
-    BOOST_CHECK(available[0].fSolvable);
+    BOOST_CHECK(!available[0].fSpendable);
+    BOOST_CHECK(!available[0].fSolvable);
 
     // Legacy bytecode cannot be reinterpreted as native authorization.
     BOOST_CHECK_EQUAL(m_wallet.IsMine(V0LeafOutput(1000 * SATOSHI, script)),

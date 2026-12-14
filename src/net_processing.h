@@ -130,6 +130,8 @@ static constexpr bool DEFAULT_TXRELAY_PUSH_HB{false};
 /** Number of peers to announce a relayed transaction to (see above) */
 size_t TxRelayFanout(size_t relay_peers, size_t fanout_min, double fanout_pct,
                      size_t fanout_max) noexcept;
+/** The number of most recently announced transactions a peer can request. */
+static constexpr unsigned int INVENTORY_MAX_RECENT_RELAY = 350000;
 
 
 /**
@@ -147,8 +149,6 @@ struct CNodeStateStats {
     std::vector<int> vHeightInFlight;
     bool m_relay_txs;
     Amount m_fee_filter_received;
-    uint64_t m_last_inv_seq{0};
-    uint64_t m_inv_to_send{0};
     uint64_t m_addr_processed = 0;
     uint64_t m_addr_rate_limited = 0;
     bool m_addr_relay_enabled{false};
@@ -304,14 +304,6 @@ public:
     virtual void
     AddRelayShortIdAnnouncements(const CNode &node, const uint256 &epoch_id,
                                  const std::vector<uint64_t> &short_ids) {}
-    /**
-     * Keep only the transactions peer_id may fetch from us, by the rule
-     * getdata follows: in the mempool, and entered it before our last
-     * transaction announcement to that peer (CTxMemPool::info_for_relay).
-     * A peer we do not relay transactions to may fetch none.
-     */
-    virtual void FilterFetchableTxs(NodeId peer_id,
-                                    std::vector<CTransactionRef> &txs) const = 0;
     virtual void MarkPeerKnownTxBatch(NodeId peer_id,
                                       std::span<const CTransactionRef> txs) {
         for (const auto &tx : txs) {

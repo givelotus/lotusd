@@ -23,7 +23,10 @@ namespace ow = oracle_wire;
 namespace o = snowstorm_v2_oracle;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K8 = 8, K32 = 32;
+std::function<void(Config &)> sample_32_at_k8() {
+    return [](Config &config) { config.sample_size = K8; };
+}
 constexpr Time FAR = 100000000;
 enum class Form { diff, peel };
 const char *name_of(Form form) { return form == Form::diff ? "diff" : "peel"; }
@@ -34,6 +37,15 @@ void send_frame(Driver &d, const PollRecord &poll, IdSet raw, Form form) {
     const PeerClaim claim{raw, raw, other_root(poll.poll.root)};
     d.send(poll, form == Form::diff ? diff_reply(poll, claim) : fallback_reply(poll.poll, claim, 128));
 }
+/** A body spending `outpoints`, with the lowest key found below or above `than`. */
+TxHandle spender_with_key(std::uint64_t seed, std::vector<OutPointKey> outpoints, const TxHandle &than, bool below) {
+    std::sort(outpoints.begin(), outpoints.end());
+    for (std::uint64_t i = 0; i < 4096; ++i) {
+        auto body = make_spender(seed + i, outpoints);
+        if ((key_of(body) < key_of(than)) == below) return body;
+    }
+    throw std::runtime_error("no such key found");
+}
 /** The output of `parent`, for spending alongside another outpoint. */
 OutPointKey output_of(const TxHandle &parent) { return {parent->txid(), 0}; }
 std::vector<OutPointKey> ordered(std::vector<OutPointKey> outpoints) {
@@ -41,81 +53,34 @@ std::vector<OutPointKey> ordered(std::vector<OutPointKey> outpoints) {
     return outpoints;
 }
 
-/** v5.41: the join route to an emptied W, which §7.1 row 2 leaves: "A body that joins a stored-IN or FINAL-in state is a
- * candidate at once and can change them". W={c} at K=37, and c is FINAL-in. x is the open twin of a Pending item under
- * the collision ID that is FINAL-in, awaiting admission and probation-marked, so it's outside Ref and row 2 joins x to it
- * (v5.40 T27_row_2_joins_a_live_pending_item). c spends x's only input, so the join makes two FINAL-in bodies in direct
- * conflict, and §8.5 keeps neither: W empties within the frame. `y` is open, and `z` is an ID nobody here holds. x's record
- * vetoes a freeze (§7.5), so the epoch can't end first. */
-struct JoinLater {
-    std::array<TxHandle, 2> pair;
-    TxHandle c, x, y, z;
+/** W={c} at K=8, one more peer than K. `x` empties it: x conflicts c, has the lower key at zero counters so it's kept, and
+ * closure then removes it, since its parent q is open. `y` is open, and `z` is an ID nobody here holds. */
+struct Later {
+    TxHandle c, q, x, y, z;
     Scripted s;
     Driver d;
     ShortId idc{}, idx{}, idy{}, idz{};
-    JoinLater(std::uint64_t seed, std::optional<bool> y_below_x, std::function<void(Config &)> configure, bool request_cut = false, LinkOptions link = long_first_round())
-        : pair(snowstorm::v2::test::recovery::collision_bodies()), c(std::make_shared<TestBody>(hash_from_seed(seed), hash_from_seed(seed + 1), std::vector<OutPointKey>{pair[1]->spent_inputs()[0]})),
-          x(pair[1]), z(make_body(seed + 4)),
-          s(seed, K37, 512, {c}, [configure](Config &config) {
-                if (configure) configure(config);
-                config.awaiting_admission_limit = 3600000000;
-            }, link), d(s.host, s.node) {
-        auto tip = tip_with({c}, 1);
-        tip.key = snowstorm::v2::test::recovery::COLLISION_KEY;
-        s.host.change_tip(s.node, tip);
-        if (request_cut) s.host.cut_request(s.node);
+    Later(std::uint64_t seed, bool y_below_x, std::function<void(Config &)> configure, bool request_cut = false, LinkOptions link = {})
+        : c(make_body(seed)), q(make_body(seed + 1)),
+          x(spender_with_key(seed + 100, {c->spent_inputs()[0], output_of(q)}, c, true)),
+          y(pick_y(seed + 6000, x, y_below_x)), z(make_body(seed + 4)), s(seed, K8 + 1, 256, {c}, std::move(configure), link), d(s.host, s.node) {
         idc = s.host.id_of(s.node, c);
         idx = s.host.id_of(s.node, x);
-        BOOST_REQUIRE_EQUAL(idx, snowstorm::v2::test::recovery::COLLISION_ID);
-        y = pick_y(seed + 6000, y_below_x);
         idy = s.host.id_of(s.node, y);
         idz = s.host.id_of(s.node, z);
-        // pair[0] is disclosed by every peer and voted, with c, to FINAL-in in four unanimous rounds. Its first donor's
-        // not_found after that marks probation, and the next donor's admitted outcome, its TxAdmitted withheld, leaves the
-        // record awaiting admission with pair[0]'s hash (§7.3).
-        const IdSet holder{idc, idx};
-        d.await();
-        const auto polls = d.polls();
-        for (const auto &poll : polls) {
-            BodyRule rule;
-            rule.body = pair[0];
-            if (poll.peer == polls[0].peer) {
-                rule.status = BodyStatus::not_found;
-                rule.binding = BodyBinding::unbound;
-                rule.result_delay = 3500;
-            } else {
-                rule.result_delay = 500;
-                rule.deliver_admission = false;
-            }
-            s.host.body_rule(s.node, poll.peer, idx, rule);
-        }
-        for (unsigned round = 0; round < 4; ++round) {
-            if (round) d.await();
-            d.answer_diff(claimed(holder));
-        }
-        BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
-            const auto st = h.stats(s.node);
-            const auto *r = find_record(st, idx);
-            return r != nullptr && r->state == RecordState::awaiting_admission && holds(st.probation, idx);
-        }, s.host.now() + 16000000));
-        const auto ready = s.host.stats(s.node);
-        BOOST_REQUIRE(find_item(ready, idx)->finality == Finality::final_in);
-        BOOST_REQUIRE(find_item(ready, idc)->finality == Finality::final_in);
-        BOOST_REQUIRE(observed(ready, c).effective_in);
+        if (request_cut) s.host.cut_request(s.node);
         d.await(120000000, 0);
-        for (const auto &body : {x, y}) s.host.admit(s.node, body);
-        BOOST_REQUIRE(observed(s.host.stats(s.node), x).body_class == BodyClass::open);
+        for (const auto &body : {q, x, y}) s.host.admit(s.node, body);
         BodyRule stalled;
         stalled.body = z;
         stalled.result_delay = FAR;
         stalled.deliver_admission = false;
         rule_all(s.host, s.node, s.peers, idz, stalled);
     }
-    /** An open y whose ID is below or above x's, or any. */
-    TxHandle pick_y(std::uint64_t seed, std::optional<bool> below) const {
+    TxHandle pick_y(std::uint64_t seed, const TxHandle &x_body, bool below) const {
         for (std::uint64_t i = 0; i < 4096; ++i) {
             auto body = make_body(seed + i);
-            if (!below || (s.host.id_of(s.node, body) < idx) == *below) return body;
+            if ((body->tx_hash() < x_body->tx_hash()) == below) return body;
         }
         throw std::runtime_error("no such body found");
     }
@@ -130,131 +95,52 @@ struct JoinLater {
         BOOST_CHECK(observed(st, y).body_class == BodyClass::active);
         BOOST_REQUIRE(find_item(st, idy) != nullptr);
         BOOST_CHECK(find_item(st, idy)->preference == Preference::out);
-        BOOST_CHECK(find_item(st, idx)->finality == Finality::final_in);
         BOOST_CHECK(!observed(st, y).effective_in);
         BOOST_CHECK(!observed(st, x).effective_in);
         BOOST_CHECK(!observed(st, c).effective_in);
         BOOST_CHECK(st.working_root == oracle_root({}));
-        BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
     }
 };
 
-/** Pending items joined by twins, under the ground collision pairs of recovery_support.h. Before a twin is admitted, each pair's
- * first hash is disclosed by every peer and voted, and its first donor's not_found marks probation, so the next donor's
- * admitted outcome, its TxAdmitted withheld, leaves the record awaiting admission and outside Ref (§7.3, §5.1). Its twin,
- * the pair's second hash with its own TxId and inputs, then sits in U, and a frame naming the ID joins it (§7.1 row 2). */
-struct GroundJoin {
-    TxHandle pending, twin;
-    ShortId id{};
-    GroundJoin(std::size_t pair, std::uint64_t seed, std::vector<OutPointKey> twin_inputs) {
-        const auto &g = snowstorm::v2::test::recovery::GROUND_PAIRS.at(pair);
-        std::sort(twin_inputs.begin(), twin_inputs.end());
-        pending = std::make_shared<TestBody>(hash_from_seed(seed), snowstorm::v2::test::recovery::ground_hash(g.first, g.tag),
-                                             std::vector<OutPointKey>{{hash_from_seed(seed + 1), 0}});
-        twin = std::make_shared<TestBody>(hash_from_seed(seed + 2), snowstorm::v2::test::recovery::ground_hash(g.second, g.tag), std::move(twin_inputs));
-        id = g.id;
-    }
-    /** Every peer's fetch of the pending body: the first donor fails after `delay`, the others admit it unnotified. */
-    void rules(Host &host, NodeId node, const std::vector<PollRecord> &polls) const {
-        for (const auto &poll : polls) {
-            BodyRule rule;
-            rule.body = pending;
-            if (poll.peer == polls[0].peer) {
-                rule.status = BodyStatus::not_found;
-                rule.binding = BodyBinding::unbound;
-                rule.result_delay = 3500;
-            } else {
-                rule.result_delay = 500;
-                rule.deliver_admission = false;
-            }
-            host.body_rule(node, poll.peer, id, rule);
-        }
-    }
-    bool ready(const Stats &st) const {
-        const auto *r = find_record(st, id);
-        return r != nullptr && r->state == RecordState::awaiting_admission && holds(st.probation, id);
-    }
-};
-std::int64_t margin_of(const Stats &st, ShortId id) {
-    const auto *item = find_item(st, id);
-    if (!item) throw std::runtime_error("no item");
-    return static_cast<std::int64_t>(item->count_in) - static_cast<std::int64_t>(item->count_out);
-}
-/** v5.41: W={c, e} at K=37 with a root run of one and an IN run on e. x, joined, conflicts c, and z, joined, conflicts x and has
- * an open parent q. z is admitted before x, so it has the lower incarnation and arrives first in a frame naming both (§8.5):
- * live FINAL-in, it holds x off, so x takes no role, and c keeps its role and its stored IN. By §8.5's order z, FINAL-in, is
- * kept first. x, stored IN, outranks c by margin but conflicts z. c, at margin 0, is kept, and closure then takes z out, so
- * a frame naming both leaves W as it was. x alone outranks c and changes W. With `x_spends_c` false, x spends a fresh
- * outpoint in place of c's, so it conflicts only z, and joined alone it adds to W. Margins outside a set are capped at 2 (§8.2), so the round that gives the root run has 23 MATCH, a's count,
- * and 14 slots asserting e alone: c counts OUT there (23 < t_in) and keeps IN at a tie, and x's item counts OUT too.
- * `w` is an open body for the two-frames case. */
-struct Restore {
-    TxHandle c, e, q, w;
-    GroundJoin jx, jz;
+/** §8.5: c and d stored OUT with c kept, both at negative margins, c the larger. One round of matches gives a root run on W={c},
+ * and c stays below zero, so a new body at zero counters outranks it. `x` conflicts c. `z` conflicts x, has the lower key, and has an open parent. */
+struct Negative {
+    TxHandle c, d_body, q, x, z, other, w;
     Scripted s;
     Driver d;
-    ShortId idc{}, ide{}, idx{}, idz{}, idw{};
-    const TxHandle &x() const { return jx.twin; }
-    const TxHandle &z() const { return jz.twin; }
-    static OutPointKey shared(std::uint64_t seed) { return {hash_from_seed(seed), 0}; }
-    Restore(std::uint64_t seed, TxHandle open_w, bool x_spends_c = true, bool z_first = true)
-        : c(make_body(seed)), e(make_body(seed + 1)), q(make_body(seed + 2)), w(std::move(open_w)),
-          jx(0, seed + 10, {x_spends_c ? c->spent_inputs()[0] : shared(seed + 4), shared(seed + 3)}), jz(1, seed + 20, {shared(seed + 3), output_of(q)}),
-          s(seed, K37, 512, {c, e}, [](Config &config) { config.awaiting_admission_limit = 3600000000; }, long_first_round()), d(s.host, s.node) {
-        auto tip = tip_with({c, e}, 1);
-        tip.key = snowstorm::v2::test::recovery::COLLISION_KEY;
-        s.host.change_tip(s.node, tip);
+    ShortId idc{}, idd{}, idx{}, idz{}, idw{};
+    Negative(std::uint64_t seed, std::vector<TxHandle> extra = {})
+        : c(make_body(seed)), d_body(make_conflict(seed + 1, c)), q(make_body(seed + 2)), other(make_body(seed + 3)), w(make_body(seed + 5)),
+          s(seed, K32 + 1, 512, with(c, d_body, extra), sample_32, long_first_round()), d(s.host, s.node) {
+        const auto o2 = other->spent_inputs()[0];
+        x = make_spender(seed + 10, ordered({c->spent_inputs()[0], o2}));
+        z = spender_with_key(seed + 200, {o2, output_of(q)}, x, true);
         idc = s.host.id_of(s.node, c);
-        ide = s.host.id_of(s.node, e);
-        idx = s.host.id_of(s.node, x());
-        idz = s.host.id_of(s.node, z());
+        idd = s.host.id_of(s.node, d_body);
+        idx = s.host.id_of(s.node, x);
+        idz = s.host.id_of(s.node, z);
         idw = s.host.id_of(s.node, w);
-        BOOST_REQUIRE_EQUAL(idx, jx.id);
-        BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, jx.pending), jx.id);
-        BOOST_REQUIRE_EQUAL(idz, jz.id);
-        BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, jz.pending), jz.id);
-        // §8.2 outside a set: c 1:0, 2:0, 3:1 by the cap, then 15 YES counts OUT, 3:2. x's item counts IN at 26 to 4:2 (or
-        // 3:1), with no run below the gate, and z's reaches FINAL-in. e stays IN at 30 with no run.
-        const std::uint32_t c_yes[4] = {24, 24, 24, 15};
-        for (unsigned round = 0; round < 4; ++round) {
-            d.await();
-            if (round == 0) {
-                jx.rules(s.host, s.node, d.polls());
-                jz.rules(s.host, s.node, d.polls());
-            }
-            vote(d, K37, {{idc, c_yes[round]}, {ide, 30}, {jx.id, 26}, {jz.id, K37}});
-        }
-        BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
-            const auto st = h.stats(s.node);
-            return jx.ready(st) && jz.ready(st);
-        }, s.host.now() + 16000000));
         d.await();
-        const auto polls = d.polls();
-        for (std::size_t i = 0; i < polls.size(); ++i) {
-            if (i < 23) {
-                d.send(polls[i], match_reply(polls[i].poll, {idc, ide}));
-            } else {
-                auto claim = claimed({ide});
-                claim.root = other_root(polls[i].poll.root);
-                d.send(polls[i], diff_reply(polls[i], claim));
-            }
+        for (const auto &body : {q, x, z, w}) s.host.admit(s.node, body);
+        vote(d, K32, {{idc, 15}, {idd, 15}});
+        for (std::uint32_t c_yes : {15U, 15U, 16U}) {
+            d.await();
+            vote(d, K32, {{idc, c_yes}, {idd, 15}});
         }
-        const auto st = s.host.stats(s.node);
-        BOOST_REQUIRE_EQUAL(st.root_run_length, 1U);
-        BOOST_REQUIRE(find_item(st, idc)->preference == Preference::in);
-        BOOST_REQUIRE_GE(find_item(st, ide)->run_length, 1U);
-        BOOST_REQUIRE(find_item(st, jx.id)->preference == Preference::in);
-        BOOST_REQUIRE(find_item(st, jx.id)->finality == Finality::none);
-        BOOST_REQUIRE_GT(margin_of(st, jx.id), margin_of(st, idc));
-        BOOST_REQUIRE(find_item(st, jz.id)->finality == Finality::final_in);
+        const auto kept = s.host.stats(s.node);
+        BOOST_REQUIRE(observed(kept, c).effective_in);
+        BOOST_REQUIRE(find_item(kept, idc)->preference == Preference::out);
+        d.await();
+        d.answer_match({idc});
+        BOOST_REQUIRE_EQUAL(s.host.stats(s.node).root_run_length, 1U);
         d.await(120000000, 0);
-        for (const auto &body : z_first ? std::vector<TxHandle>{q, z(), x(), w} : std::vector<TxHandle>{q, x(), z(), w}) s.host.admit(s.node, body);
-        const auto opened = s.host.stats(s.node);
-        BOOST_REQUIRE(observed(opened, x()).body_class == BodyClass::open);
-        BOOST_REQUIRE(observed(opened, z()).body_class == BodyClass::open);
+    }
+    static std::vector<TxHandle> with(const TxHandle &a, const TxHandle &b, std::vector<TxHandle> extra) {
+        extra.push_back(a);
+        extra.push_back(b);
+        return extra;
     }
 };
-
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
@@ -264,7 +150,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in) {
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
-            JoinLater r(19000 + static_cast<std::uint64_t>(form) * 10000, std::nullopt, {});
+            Later r(19000 + static_cast<std::uint64_t>(form) * 10000, false, sample_32_at_k8());
             const auto cuts = r.cuts();
             send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
             r.expect_end_of_frame();
@@ -286,7 +172,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_order_gives_the_same_classes_w_root_and_due_cut) 
         std::vector<std::tuple<BodyClass, BodyClass, snowstorm::Root>> seen;
         for (const auto form : {Form::diff, Form::peel}) {
             BOOST_TEST_CONTEXT(name_of(form) << " below=" << below) {
-                JoinLater r(19200 + static_cast<std::uint64_t>(below), below, {});
+                Later r(19200 + static_cast<std::uint64_t>(below), below, sample_32_at_k8());
                 const auto cuts = r.cuts();
                 send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
                 r.expect_end_of_frame();
@@ -307,7 +193,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_a_donor_quota_refuses_the_same_ids_in_bo
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
             const auto c = make_body(19300);
-            Scripted s(19300, K37 + 1, 32, {c}, {});
+            Scripted s(19300, K8 + 1, 32, {c}, [](Config &config) { config.sample_size = K8; });
             Driver d(s.host, s.node);
             const auto limit = s.host.stats(s.node).limits.max_donor_claims;
             BOOST_REQUIRE_LE(limit, 64U);
@@ -347,7 +233,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_max_pending_refuses_the_same_ids_in_both
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
             const auto c = make_body(19350);
-            Scripted s(19350, K37 + 1, 1, {c}, {});
+            Scripted s(19350, K8 + 1, 1, {c}, [](Config &config) { config.sample_size = K8; });
             Driver d(s.host, s.node);
             const auto limits = s.host.stats(s.node).limits;
             const auto room = limits.max_pending - 1; // c's ID holds no reservation; one left for the frame below.
@@ -403,7 +289,8 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_max_pending_refuses_the_same_ids_in_both
 // §7.1: "An idle frame stays idle". Mutation: reading the nonempty column activates y or targets z.
 BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) {
     const auto y = make_body(19500), z = make_body(19501);
-    Scripted s(19500, K37 + 1, 256, {}, [](Config &config) {
+    Scripted s(19500, K8 + 1, 256, {}, [](Config &config) {
+        config.sample_size = K8;
         config.min_cut_interval = 60000000;
     });
     s.host.run_for(1000);
@@ -439,7 +326,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) 
 // §7.1: a row 8 ID in the later-IDs frame gets a targeted record and a FetchBody, and the cut makes the record dormant.
 // Mutation: per-ID "idle" makes it dormant at once. A record kept targeted through the cut fails the last check.
 BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) {
-    JoinLater r(19600, false, {});
+    Later r(19600, false, sample_32_at_k8());
     const auto cuts = r.cuts();
     send_frame(r.d, r.d.polls().front(), {r.idx, r.idy, r.idz}, Form::diff);
     r.expect_end_of_frame();
@@ -460,108 +347,40 @@ BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) 
 // §§7.1, 8.6: a frame that changes W and restores it leaves both runs. One that leaves W changed clears them. Mutation: a recompute per
 // ID clears the first. No recompute, or a comparison of nothing, leaves the second.
 BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_it_clears_them) {
-    { // v5.41: z arrives first and holds x off, so c keeps its role; z is kept over x and leaves by closure, so W is {c, e} at
-      // the frame's end.
-        Restore r(19700, make_body(19705));
+    { // x displaces c, and z displaces x and leaves by closure, so W is {c} at the frame's end.
+        Negative r(19700);
         const auto before = r.s.host.stats(r.s.node);
-        const auto run = find_item(before, r.ide)->run_length;
+        const auto run = find_item(before, r.idc)->run_length;
+        BOOST_REQUIRE_GE(run, 1U);
         const auto root = before.working_root;
         send_frame(r.d, r.d.polls().front(), {r.idx, r.idz}, Form::diff);
         const auto after = r.s.host.stats(r.s.node);
         BOOST_CHECK(after.working_root == root);
         BOOST_CHECK(observed(after, r.c).effective_in);
         BOOST_CHECK_EQUAL(after.root_run_length, 1U);
-        BOOST_CHECK_EQUAL(find_item(after, r.ide)->run_length, run);
-        BOOST_CHECK(observed(after, r.z()).body_class == BodyClass::active);
-        BOOST_CHECK(observed(after, r.x()).body_class == BodyClass::active);
-        BOOST_CHECK(!observed(after, r.x()).effective_in);
-        BOOST_CHECK(!observed(after, r.z()).effective_in);
+        BOOST_CHECK_EQUAL(find_item(after, r.idc)->run_length, run);
+        BOOST_CHECK(observed(after, r.z).body_class == BodyClass::active);
+        BOOST_CHECK(observed(after, r.x).body_class == BodyClass::active);
+        BOOST_CHECK(!observed(after, r.x).effective_in);
     }
-    { // x alone: W is {x, e}.
-        Restore r(19710, make_body(19715));
+    { // x alone: W is {x}.
+        Negative r(19710);
         const auto root = r.s.host.stats(r.s.node).working_root;
         send_frame(r.d, r.d.polls().front(), {r.idx}, Form::diff);
         const auto after = r.s.host.stats(r.s.node);
         BOOST_CHECK(after.working_root != root);
-        BOOST_CHECK(observed(after, r.x()).effective_in);
+        BOOST_CHECK(observed(after, r.x).effective_in);
         BOOST_CHECK(!observed(after, r.c).effective_in);
         BOOST_CHECK_EQUAL(after.root_run_length, 0U);
         BOOST_CHECK_EQUAL(find_item(after, r.idc)->run_length, 0U);
     }
 }
 
-// v5.41 §8.5: "the activations of one disclosure frame ... arrive in the order the host admitted them, lower incarnation then
-// lower TxKey". With x admitted before z, a frame naming both activates x first: stored IN, not held off, since z isn't yet
-// a live FINAL-in body, it takes the role from c and from the open z (event 2), and c "is stored OUT". z then arrives
-// FINAL-in and takes the role from x, which stays stored IN, since "the body taking the role is FINAL-in". z is kept over x
-// and leaves by closure, and c is no candidate, so W is {e}. Mutation: activating by key or in frame order, z first, holds
-// x off and leaves c IN and in W; a displacement that doesn't store OUT keeps c in W.
-BOOST_AUTO_TEST_CASE(T19_a_frame_activating_x_before_z_stores_c_out_and_z_then_takes_the_role_from_x) {
-    Restore r(19720, make_body(19725), true, false);
-    const auto before = r.s.host.stats(r.s.node);
-    BOOST_REQUIRE_LT(observed(before, r.x()).incarnation, observed(before, r.z()).incarnation);
-    BOOST_REQUIRE(is_incumbent(observed(before, r.c)));
-    const auto root = before.working_root;
-    send_frame(r.d, r.d.polls().front(), {r.idz, r.idx}, Form::diff);
-    const auto after = r.s.host.stats(r.s.node);
-    BOOST_CHECK(observed(after, r.x()).body_class == BodyClass::active);
-    BOOST_CHECK(observed(after, r.z()).body_class == BodyClass::active);
-    BOOST_CHECK(find_item(after, r.idc)->preference == Preference::out);
-    BOOST_CHECK(!is_incumbent(observed(after, r.c)));
-    BOOST_CHECK(is_incumbent(observed(after, r.z())));
-    BOOST_CHECK(!is_incumbent(observed(after, r.x())));
-    BOOST_CHECK(find_item(after, r.idx)->preference == Preference::in);
-    BOOST_CHECK(!observed(after, r.c).effective_in);
-    BOOST_CHECK(!observed(after, r.x()).effective_in);
-    BOOST_CHECK(!observed(after, r.z()).effective_in);
-    BOOST_CHECK(observed(after, r.e).effective_in);
-    BOOST_CHECK(after.working_root != root);
-    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
-}
-
-// v5.41 §§7.1, 8.5, two frames in separate replies. As in Restore, z has the lower incarnation, so a frame naming both
-// arrives z first and leaves c IN. Here x's frame comes first: "The open bodies row 2 selects are made active at the
-// frame's end", and z, activated by a later frame, "is still open at an earlier one's arrival and holds nothing off then".
-// So x takes the role from c, which is stored OUT, and x is kept. z's frame then makes z active, FINAL-in, and it takes the
-// role from x, which stays stored IN; z leaves by closure, so W is {e}. Mutation: ordering the two frames' activations by
-// incarnation across both, as one batch, holds x off and leaves c IN and in W.
-BOOST_AUTO_TEST_CASE(T19_a_later_frame_activating_z_finds_x_already_holding_the_role) {
-    Restore r(19740, make_body(19745), true, true);
-    const auto before = r.s.host.stats(r.s.node);
-    BOOST_REQUIRE_GT(observed(before, r.x()).incarnation, observed(before, r.z()).incarnation);
-    BOOST_REQUIRE(is_incumbent(observed(before, r.c)));
-    const auto root = before.working_root;
-    const auto polls = r.d.polls();
-    send_frame(r.d, polls[0], {r.idx}, Form::diff);
-    const auto mid = r.s.host.stats(r.s.node);
-    BOOST_CHECK(observed(mid, r.x()).body_class == BodyClass::active);
-    BOOST_CHECK(observed(mid, r.z()).body_class == BodyClass::open);
-    BOOST_CHECK(is_incumbent(observed(mid, r.x())));
-    BOOST_CHECK(!is_incumbent(observed(mid, r.c)));
-    BOOST_CHECK(find_item(mid, r.idc)->preference == Preference::out);
-    BOOST_CHECK(observed(mid, r.x()).effective_in);
-    BOOST_CHECK(!observed(mid, r.c).effective_in);
-    send_frame(r.d, polls[1], {r.idz}, Form::diff);
-    const auto after = r.s.host.stats(r.s.node);
-    BOOST_CHECK(observed(after, r.z()).body_class == BodyClass::active);
-    BOOST_CHECK(is_incumbent(observed(after, r.z())));
-    BOOST_CHECK(!is_incumbent(observed(after, r.x())));
-    BOOST_CHECK(!is_incumbent(observed(after, r.c)));
-    BOOST_CHECK(find_item(after, r.idc)->preference == Preference::out);
-    BOOST_CHECK(find_item(after, r.idx)->preference == Preference::in);
-    BOOST_CHECK(!observed(after, r.c).effective_in);
-    BOOST_CHECK(!observed(after, r.x()).effective_in);
-    BOOST_CHECK(!observed(after, r.z()).effective_in);
-    BOOST_CHECK(observed(after, r.e).effective_in);
-    BOOST_CHECK(after.working_root != root);
-    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
-}
-
-// §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. v5.41: only a row 2 join can do
-// it. The set {b0, b1, d} has one spender that shares only b0's outpoint: x, the twin of a FINAL-in Pending item under a second
-// colliding ID (GroundJoin), joins it and is kept ahead of the bucket, which isn't FINAL, so b0 is blocked, and closure then
-// takes x out through its open parent. Mutation: no comparison at the frame's end keeps the run. A blocked contributor read
-// as ineligible lets b1 take over, and fails the last two checks.
+// §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. Since v5.12 a swap through a frame is
+// reachable only by row 2's join, and this blocks the contributor instead. The set {b0, b1, d} has one spender that
+// shares only b0's outpoint: x, at zero counters, is kept ahead of the bucket, which is below zero, so b0 is blocked, and closure
+// then takes x out through its open parent. Mutation: no comparison at the frame's end keeps the run. A blocked contributor
+// read as ineligible lets b1 take over, and fails the last two checks.
 BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run) {
     using namespace snowstorm::v2::test::recovery;
     const auto [plain0, plain1] = collision_bodies();
@@ -570,46 +389,35 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     const auto &high = first_lower ? plain1 : plain0;
     const auto o_low = low->spent_inputs()[0], o_high = high->spent_inputs()[0];
     const auto q = make_body(19801);
-    const GroundJoin jx(0, 19810, {o_low, output_of(q)});
-    const auto &x = jx.twin;
+    const auto x = make_spender(19810, ordered({o_low, output_of(q)}));
     const auto other = make_spender(19820, ordered({o_low, o_high}));
     Host host(19800);
     auto tip = default_tip();
     tip.key = COLLISION_KEY;
     tip.surviving = {low, high, other};
     auto config = default_config(512, 19800);
-    no_min_time(config);
-    config.awaiting_admission_limit = 3600000000;
+    sample_32(config);
     const auto node = host.add_node(std::move(config), tip);
-    for (std::uint32_t i = 0; i <= K37; ++i) host.connect_wire(node, silent_peer(), long_first_round());
+    for (std::uint32_t i = 0; i <= K32; ++i) host.connect_wire(node, silent_peer(), long_first_round());
     Driver d(host, node);
     const auto idd = host.id_of(node, other), idx = host.id_of(node, x);
-    BOOST_REQUIRE_EQUAL(idx, jx.id);
-    BOOST_REQUIRE_EQUAL(host.id_of(node, jx.pending), jx.id);
-    // §8.2 in a set: 24 YES of 37 keeps the bucket IN with no run, below the gate, so it doesn't reach FINAL. `other` stays
-    // stored OUT. x's item reaches FINAL-in.
-    for (unsigned round = 0; round < 4; ++round) {
+    d.await();
+    host.admit(node, q);
+    host.admit(node, x);
+    vote(d, K32, {{COLLISION_ID, 15}, {idd, 15}});
+    for (std::uint32_t yes : {15U, 15U, 16U}) {
         d.await();
-        if (round == 0) jx.rules(host, node, d.polls());
-        vote(d, K37, {{COLLISION_ID, 24}, {idd, 0}, {jx.id, K37}});
+        vote(d, K32, {{COLLISION_ID, yes}, {idd, 15}});
     }
-    BOOST_REQUIRE(host.run_until([&](const Host &h) { return jx.ready(h.stats(node)); }, host.now() + 16000000));
-    BOOST_REQUIRE(find_item(host.stats(node), jx.id)->finality == Finality::final_in);
-    BOOST_REQUIRE(find_item(host.stats(node), COLLISION_ID)->finality == Finality::none);
     const auto low_root = oracle_root({key_of(low)});
     BOOST_REQUIRE(host.stats(node).working_root == low_root);
     d.await();
     d.answer_match({COLLISION_ID});
     BOOST_REQUIRE_EQUAL(host.stats(node).root_run_length, 1U);
-    BOOST_REQUIRE(find_item(host.stats(node), COLLISION_ID)->finality == Finality::none);
     d.await(120000000, 0);
-    host.admit(node, q);
-    host.admit(node, x);
-    BOOST_REQUIRE(observed(host.stats(node), x).body_class == BodyClass::open);
     send_frame(d, d.polls().front(), {idx}, Form::diff);
     const auto after = host.stats(node);
     BOOST_CHECK(observed(after, x).body_class == BodyClass::active);
-    BOOST_CHECK(!observed(after, x).effective_in);
     BOOST_CHECK(after.working_root != low_root);
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
     // v5.12 §8.5's eligible: the conflict step doesn't change it, so the higher twin doesn't take over and the ID goes to X.
@@ -617,10 +425,13 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     BOOST_CHECK(holds(after.exclusions, COLLISION_ID));
 }
 
-// §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. Mutation: a cut without a request, or a
-// move to IN without a cut, fails the wait.
+// §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. From v5.28 that cut keeps them (§5.4,
+// the owner's decision on Q1): y stays active stored OUT with its tally, and only votes can move it IN.
+// Mutation: a cut without a request fails the count; a move to IN without votes, or a cut that re-selects y, fails the class
+// and preference after the request.
 BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
-    JoinLater r(19900, false, [](Config &config) {
+    Later r(19900, false, [](Config &config) {
+        config.sample_size = K8;
         config.auto_cut = false;
     }, true);
     const auto cuts = r.cuts();
@@ -632,41 +443,56 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
     BOOST_CHECK_EQUAL(r.cuts(), cuts);
     BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
     BOOST_CHECK(find_item(st, r.idy)->preference == Preference::out);
+    const auto tally = find_item(st, r.idy)->count_in + find_item(st, r.idy)->count_out;
     r.s.host.cut_request(r.s.node);
     st = r.s.host.stats(r.s.node);
     BOOST_CHECK_EQUAL(r.cuts(), cuts + 1);
-    BOOST_CHECK(find_item(st, r.idy)->preference == Preference::in);
-    BOOST_CHECK(observed(st, r.y).effective_in);
+    BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
+    BOOST_REQUIRE(find_item(st, r.idy) != nullptr);
+    BOOST_CHECK(find_item(st, r.idy)->preference == Preference::out);
+    BOOST_CHECK_EQUAL(find_item(st, r.idy)->count_in + find_item(st, r.idy)->count_out, tally);
 }
 
-// §5.4: "An item in A with W empty loses its state at the next performed cut". Since v5.12 a cut that returns a body runs at the
-// next TimerFired whatever min_cut_interval is, and the frame's own round can't vote on y, which its polls didn't cover. So with
-// auto_cut on, y can't gain a vote before the cut, and this arm checks that the cut comes first. Votes before a cut need it held
-// back, which auto_cut off does until EpochCutRequest, and that cut discards them. Mutation: keeping the item across the cut keeps
-// the counter. Holding a returning cut to the 1 s interval lets a round open first, and fails the first arm.
-BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
+// §5.4 v5.28, the owner's decision on Q1: an idle cut keeps every active body and its item state,
+// so votes before the cut stay in the counters, and min_cut_interval now delays every automatic
+// idle cut, since no return step returns a body.
+// Mutation: discarding item state at the cut, or returning y to U, fails the kept counters and its
+// class. A returning cut that ignores the 1 s interval fails the first arm's time.
+BOOST_AUTO_TEST_CASE(T19_frame_votes_before_an_idle_cut_are_kept_by_it) {
     // The rest of the frame's round abstains: a vote for c there would put it back in W, and no cut would be due.
-    const auto rest_without_y = [](JoinLater &r, const std::vector<PollRecord> &polls) {
+    const auto rest_without_y = [](Later &r, const std::vector<PollRecord> &polls) {
         for (std::size_t i = 1; i < polls.size(); ++i) r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
     };
-    { // auto_cut on, interval 1 s: the next timer cuts, before any round can vote on y.
-        JoinLater r(19950, false, [](Config &config) {
+    const auto last_cut = [](const Host &host, NodeId node) {
+        const auto &ledger = host.ledger(node);
+        Time at = 0;
+        for (std::size_t i = 0; i < ledger.cuts.size(); ++i) {
+            if (ledger.cuts[i].performed) at = ledger.cut_at[i];
+        }
+        return at;
+    };
+    { // auto_cut on, interval 1 s: the due cut waits for the interval, and keeps y.
+        Later r(19950, false, [](Config &config) {
+            config.sample_size = K8;
             config.min_cut_interval = 1000000;
         });
         const auto cuts = r.cuts();
+        const auto previous = last_cut(r.s.host, r.s.node);
         const auto polls = r.d.polls();
         send_frame(r.d, polls.front(), {r.idx, r.idy}, Form::diff);
         r.expect_end_of_frame();
         rest_without_y(r, polls);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
-        BOOST_CHECK_EQUAL(find_item(r.s.host.stats(r.s.node), r.idy)->count_out, 0U);
-        BOOST_REQUIRE(!r.s.host.stats(r.s.node).round.open);
-        BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return r.cuts() > cuts || h.stats(r.s.node).round.open; }, r.s.host.now() + 60000000));
+        BOOST_REQUIRE(r.s.host.run_until([&](const Host &) { return r.cuts() > cuts; }, r.s.host.now() + 60000000));
         BOOST_CHECK_EQUAL(r.cuts(), cuts + 1);
-        BOOST_CHECK_LT(r.s.host.now(), polls.front().sent + 1000000);
+        BOOST_CHECK_GE(last_cut(r.s.host, r.s.node), previous + 1000000);
+        const auto st = r.s.host.stats(r.s.node);
+        BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
+        BOOST_CHECK(find_item(st, r.idy) != nullptr);
     }
-    { // auto_cut off: y gains votes in later rounds, and the requested cut discards them.
-        JoinLater r(19960, false, [](Config &config) {
+    { // auto_cut off: y gains votes in later rounds, and the requested cut keeps them.
+        Later r(19960, false, [](Config &config) {
+            config.sample_size = K8;
             config.auto_cut = false;
             config.min_cut_interval = 1000000;
         }, true);
@@ -676,17 +502,21 @@ BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
         r.expect_end_of_frame();
         rest_without_y(r, polls);
         r.d.await();
-        vote(r.d, K37, {{r.idy, 0}});
+        vote(r.d, K8, {{r.idy, 0}});
         auto st = r.s.host.stats(r.s.node);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
-        BOOST_REQUIRE_GE(find_item(st, r.idy)->count_out, 1U);
+        const auto *before = find_item(st, r.idy);
+        BOOST_REQUIRE(before != nullptr);
+        BOOST_REQUIRE_GE(before->count_out, 1U);
+        const auto count_in = before->count_in, count_out = before->count_out;
         r.s.host.cut_request(r.s.node);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts + 1);
         st = r.s.host.stats(r.s.node);
-        if (const auto *item = find_item(st, r.idy)) {
-            BOOST_CHECK_EQUAL(item->count_in, 0U);
-            BOOST_CHECK_EQUAL(item->count_out, 0U);
-        }
+        BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
+        const auto *item = find_item(st, r.idy);
+        BOOST_REQUIRE(item != nullptr);
+        BOOST_CHECK_EQUAL(item->count_in, count_in);
+        BOOST_CHECK_EQUAL(item->count_out, count_out);
     }
 }
 
@@ -715,7 +545,8 @@ BOOST_AUTO_TEST_CASE(T19_a_poll_that_abstains_after_peeling_makes_no_frame) {
     for (unsigned i = 0; i < 128; ++i) mine.push_back(make_body(20000 + i));
     for (unsigned i = 0; i < 24; ++i) theirs.push_back(make_body(20200 + i));
     const auto ask = [&](bool rich, std::uint64_t m) {
-        Scripted s(20000, K37 + 1, 512, mine, [rich](Config &config) {
+        Scripted s(20000, K8 + 1, 512, mine, [rich](Config &config) {
+            config.sample_size = K8;
             config.sizing_policy = std::make_shared<WholeRoom>();
             if (!rich) return;
             config.responder_budget.peer_units_per_second = std::uint64_t{1} << 40;
@@ -802,39 +633,35 @@ std::optional<std::uint64_t> cells_for_rescue(const std::set<std::uint64_t> &bot
 // §7.1, two frames. A reply's frame and a rescue's in one apply each apply §§8.5 and 8.6 for themselves. Mutation: taking the two as one
 // frame keeps the run in the first part, and takes the nonempty column in the second.
 BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
-    { // v5.41: the reply's frame joins x, which conflicts only z and adds to W, and the rescue's joins z, which takes the role
-        // from x, is kept over it and leaves by closure, so W is as it was: the run stays cleared. An x spending c's input would
-        // take c's role and store c OUT (§8.5), and W couldn't return.
-        // The rescue decodes z and w only with a w whose ID leaves them alone in some cell, so w is searched for first.
-        const auto key = snowstorm::v2::test::recovery::COLLISION_KEY;
-        const auto idx = snowstorm::v2::test::recovery::GROUND_PAIRS[0].id, idz = snowstorm::v2::test::recovery::GROUND_PAIRS[1].id;
-        std::optional<std::uint64_t> found, cells;
-        for (std::uint64_t seed = 21005; seed < 21005 + 4096 && !found; ++seed) {
-            const auto idw = o::short_id(key.k0, key.k1, make_body(seed)->tx_hash());
-            if ((cells = cells_for_rescue({idx, idz, idw}, idx))) found = seed;
+    { // The reply's frame changes W, and the rescue's restores it: the run stays cleared.
+        bool built = false;
+        for (std::uint64_t seed = 21000; seed < 21000 + 64 * 400 && !built; seed += 400) {
+            Negative r(seed);
+            const auto m = cells_for_rescue({r.idx, r.idz, r.idw}, r.idx);
+            if (!m) continue;
+            built = true;
+            const auto root = r.s.host.stats(r.s.node).working_root;
+            const auto polls = r.d.polls();
+            IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
+            raw.insert(r.idx);
+            raw.insert(r.idz);
+            raw.insert(r.idw);
+            // Undecodable on arrival: neither ID is alone in any cell.
+            r.d.send(polls[1], fallback_reply(polls[1].poll, PeerClaim{raw, raw, other_root(polls[1].poll.root)}, *m));
+            BOOST_REQUIRE(find_item(r.s.host.stats(r.s.node), r.idz) == nullptr);
+            r.s.host.run_for(Config{}.rescue_interval);
+            send_frame(r.d, polls[0], {r.idx}, Form::diff);
+            const auto after = r.s.host.stats(r.s.node);
+            BOOST_REQUIRE(observed(after, r.z).body_class == BodyClass::active); // The rescue ran in this apply.
+            BOOST_CHECK(after.working_root == root);
+            BOOST_CHECK_EQUAL(after.root_run_length, 0U);
         }
-        BOOST_REQUIRE(found.has_value());
-        Restore r(21000, make_body(*found), false);
-        const auto root = r.s.host.stats(r.s.node).working_root;
-        const auto polls = r.d.polls();
-        IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
-        raw.insert(r.idx);
-        raw.insert(r.idz);
-        raw.insert(r.idw);
-        // Undecodable on arrival: neither ID is alone in any cell.
-        r.d.send(polls[1], fallback_reply(polls[1].poll, PeerClaim{raw, raw, other_root(polls[1].poll.root)}, *cells));
-        BOOST_REQUIRE(observed(r.s.host.stats(r.s.node), r.z()).body_class == BodyClass::open);
-        r.s.host.run_for(Config{}.rescue_interval);
-        send_frame(r.d, polls[0], {r.idx}, Form::diff);
-        const auto after = r.s.host.stats(r.s.node);
-        BOOST_REQUIRE(observed(after, r.z()).body_class == BodyClass::active); // The rescue ran in this apply.
-        BOOST_CHECK(after.working_root == root);
-        BOOST_CHECK_EQUAL(after.root_run_length, 0U);
+        BOOST_CHECK(built);
     }
     { // The reply's frame empties W, so the rescue's IDs take the idle column: an open body stays open, and a row 8 ID gets a dormant record.
         bool built = false;
         for (std::uint64_t seed = 31000; seed < 31000 + 64 * 400 && !built; seed += 400) {
-            JoinLater r(seed, false, {});
+            Later r(seed, false, sample_32_at_k8(), false, long_first_round());
             const auto m = cells_for_rescue({r.idx, r.idz, r.idy}, r.idx);
             if (!m) continue;
             built = true;
@@ -858,50 +685,6 @@ BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
         }
         BOOST_CHECK(built);
     }
-}
-
-// v5.41 §§7.1, 8.5, two frames in one apply, where their order moves a role. As T19_two_frames' first part, but x spends c's
-// input. The reply's frame makes x active while z is still open, so x takes the role from c, which "is stored OUT", and the
-// rescue's frame then makes z active, FINAL-in, and it takes the role from x, which stays stored IN; z leaves by closure,
-// so W is {e}. z has the lower incarnation, so one batch of both, by incarnation, would hold x off and leave c IN and in W.
-// Mutation: a rescue applied before the reply's frame, or with it as one frame, leaves c IN.
-BOOST_AUTO_TEST_CASE(T19_a_rescue_after_a_reply_frame_finds_x_holding_the_role_it_took_from_c) {
-    const auto key = snowstorm::v2::test::recovery::COLLISION_KEY;
-    const auto idx = snowstorm::v2::test::recovery::GROUND_PAIRS[0].id, idz = snowstorm::v2::test::recovery::GROUND_PAIRS[1].id;
-    std::optional<std::uint64_t> found, cells;
-    for (std::uint64_t seed = 21405; seed < 21405 + 4096 && !found; ++seed) {
-        const auto idw = o::short_id(key.k0, key.k1, make_body(seed)->tx_hash());
-        if ((cells = cells_for_rescue({idx, idz, idw}, idx))) found = seed;
-    }
-    BOOST_REQUIRE(found.has_value());
-    Restore r(21400, make_body(*found), true);
-    const auto before = r.s.host.stats(r.s.node);
-    BOOST_REQUIRE_GT(observed(before, r.x()).incarnation, observed(before, r.z()).incarnation);
-    BOOST_REQUIRE(is_incumbent(observed(before, r.c)));
-    const auto root = before.working_root;
-    const auto polls = r.d.polls();
-    IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
-    raw.insert(r.idx);
-    raw.insert(r.idz);
-    raw.insert(r.idw);
-    r.d.send(polls[1], fallback_reply(polls[1].poll, PeerClaim{raw, raw, other_root(polls[1].poll.root)}, *cells));
-    BOOST_REQUIRE(observed(r.s.host.stats(r.s.node), r.z()).body_class == BodyClass::open);
-    r.s.host.run_for(Config{}.rescue_interval);
-    send_frame(r.d, polls[0], {r.idx}, Form::diff);
-    const auto after = r.s.host.stats(r.s.node);
-    BOOST_REQUIRE(observed(after, r.z()).body_class == BodyClass::active); // The rescue ran in this apply.
-    BOOST_CHECK(observed(after, r.x()).body_class == BodyClass::active);
-    BOOST_CHECK(is_incumbent(observed(after, r.z())));
-    BOOST_CHECK(!is_incumbent(observed(after, r.x())));
-    BOOST_CHECK(!is_incumbent(observed(after, r.c)));
-    BOOST_CHECK(find_item(after, r.idc)->preference == Preference::out);
-    BOOST_CHECK(find_item(after, r.idx)->preference == Preference::in);
-    BOOST_CHECK(!observed(after, r.c).effective_in);
-    BOOST_CHECK(!observed(after, r.x()).effective_in);
-    BOOST_CHECK(!observed(after, r.z()).effective_in);
-    BOOST_CHECK(observed(after, r.e).effective_in);
-    BOOST_CHECK(after.working_root != root);
-    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

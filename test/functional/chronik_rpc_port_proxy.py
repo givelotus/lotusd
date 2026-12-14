@@ -168,7 +168,7 @@ class ChronikRpcPortProxyTest(BitcoinTestFramework):
         tip = self.generate(node, 1)[0]
         msg = ws.recv()
         assert_equal(msg.block.msg_type, pb.BLK_CONNECTED)
-        assert_equal(msg.block.block_hash.hex(), tip)
+        assert_equal(msg.block.block_hash[::-1].hex(), tip)
         ws.close()
 
         self.log.info("Over TLS too (wss://)")
@@ -189,7 +189,7 @@ class ChronikRpcPortProxyTest(BitcoinTestFramework):
             msg.ParseFromString(tls_ws.recv())
             if msg.HasField("block") and msg.block.msg_type == pb.BLK_CONNECTED:
                 break
-        assert_equal(msg.block.block_hash.hex(), tip)
+        assert_equal(msg.block.block_hash[::-1].hex(), tip)
         tls_ws.close()
 
         self.log.info("Per-IP WebSocket limits see the real client address")
@@ -214,7 +214,7 @@ class ChronikRpcPortProxyTest(BitcoinTestFramework):
         ws = public.ws()
         chronik_sub_to_blocks(ws, node)
         tip = self.generate(node, 1)[0]
-        assert_equal(ws.recv().block.block_hash.hex(), tip)
+        assert_equal(ws.recv().block.block_hash[::-1].hex(), tip)
         ws.close()
 
         self.log.info("-chronikpubliconrpcport=0 disables /chronik on the RPC port")

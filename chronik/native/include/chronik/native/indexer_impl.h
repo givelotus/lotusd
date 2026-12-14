@@ -194,7 +194,6 @@ public:
     void OnBlockInvalidated(const Block &block);
     void OnTxFinalized(const TxId &txid);
     void OnTxInvalidated(TxRef tx);
-    void OnTxsFrozenChanged(const std::vector<TxId> &txids, bool frozen);
     void Close();
 
 private:
@@ -211,7 +210,6 @@ private:
     void FinalizeBlock(const Block &block);
     void InvalidateBlock(const Block &block);
     void FinalizeTx(const TxId &txid);
-    void TxsFrozenChanged(const std::vector<TxId> &txids, bool frozen);
     void InvalidateTx(TxRef tx);
 
     index::BlockHeight RewindIndexer(const BlockInfo &indexer_tip_info,

@@ -6,7 +6,7 @@
 /** @defgroup snowstorm_v2_types Snowstorm contract v4 identity and scalar types
  * CONTRACT ONLY: these are declarations, not an implementation. Section numbers
  * refer to the contract v4 normative span in the parent repository's
- * docs/lotus/snowstorm-core.md. Primitive aliases (Byte, ShortId, PeerId, Time,
+ * docs/lotus-v2/snowstorm.md. Primitive aliases (Byte, ShortId, PeerId, Time,
  * TxId, TxHash, Root, TipContext, ShortIdKey, RemovalReason) are reused from
  * <snowstorm/types.h>, whose semantics for them are unchanged.
  * @{

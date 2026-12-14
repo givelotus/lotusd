@@ -80,7 +80,7 @@ def sender(cfg, peer_index, ready_q, start_ev, stop_ev):
     for u in units:
         for hx in u["txs"]:
             raw = bytes.fromhex(hx)
-            txid = ac.hash256(raw).hex()
+            txid = ac.hash256(raw)[::-1].hex()
             items.append((txid, hx, ac.p2p_frame(b"tx", raw)))
     per_peer_rate = cfg["rate"] / cfg["peers"] if cfg["rate"] else 0.0
     sends = []
@@ -252,7 +252,7 @@ def run(args):
                 break
             expected += len(u["txs"])
             expected_ids.update(
-                ac.hash256(bytes.fromhex(hx)).hex() for hx in u["txs"]
+                ac.hash256(bytes.fromhex(hx))[::-1].hex() for hx in u["txs"]
             )
     if len(expected_ids) != expected:
         raise ValueError("fixture contains duplicate transactions")
@@ -368,7 +368,7 @@ def run(args):
             sent_ids.add(txid)
             t_add = adds.get(txid)
             if t_add is None:
-                t_add = adds.get(bytes.fromhex(txid).hex())
+                t_add = adds.get(bytes.fromhex(txid)[::-1].hex())
             if t_add is not None:
                 if t_add < t_send:
                     negative_latencies += 1

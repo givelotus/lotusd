@@ -4,13 +4,11 @@
 #include "block_cost.h"
 
 #include "address.h"
-#include "multisig.h"
 
 #include <support/cleanse.h>
 
 #include <algorithm>
 #include <limits>
-#include <map>
 
 namespace lotus::v2 {
 namespace {
@@ -136,17 +134,10 @@ namespace {
                         error,
                         "native PSBT paired-output mode has no paired output");
                 }
-                auto &witness = projected.inputs[i].witnesses[slot.witness];
-                const size_t signature_bytes = request.mode == 0 ? 64 : 65;
-                if (const auto multisig =
-                        ParseMultisigProgram(witness.script)) {
-                    // Whichever m keys sign, the witness has this shape.
-                    witness.arguments =
-                        MultisigArgumentShape(*multisig, signature_bytes);
-                } else {
-                    witness.arguments[slot.argument].assign(signature_bytes,
-                                                            0);
-                }
+                projected.inputs[i]
+                    .witnesses[slot.witness]
+                    .arguments[slot.argument]
+                    .assign(request.mode == 0 ? 64 : 65, 0);
             }
         }
         PsbtBytes wire;
@@ -190,9 +181,6 @@ namespace {
         }
         const auto &witness =
             prepared.tx.inputs[input_index].witnesses[slot.witness];
-        // A multisig request: the PSBT schema has tied it to the key of
-        // the script it names.
-        if (ParseMultisigProgram(witness.script)) return true;
         PsbtBytes direct{32};
         direct.insert(direct.end(), request.public_key.begin(),
                       request.public_key.end());
@@ -389,25 +377,8 @@ bool FinalizeNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
             return Fail(error,
                         "legacy bridge PSBT finalization is unsupported");
         }
-        // The signatures of each multisig witness, by key index.
-        std::map<uint16_t, std::map<uint16_t, PsbtBytes>> multisig_signatures;
         for (const auto &[slot, request] : input.requests) {
             auto signature = input.signatures.find(slot);
-            const bool multisig = ParseMultisigProgram(
-                                      final_tx.inputs[i]
-                                          .witnesses[slot.witness]
-                                          .script)
-                                      .has_value();
-            if (multisig) {
-                // Any m of the keys asked may answer.
-                auto &present = multisig_signatures[slot.witness];
-                if (signature == input.signatures.end()) continue;
-                if (!VerifyPartial(prepared, i, slot, request,
-                                   signature->second, error))
-                    return false;
-                present.emplace(slot.argument, signature->second);
-                continue;
-            }
             if (signature == input.signatures.end())
                 return Fail(error,
                             "native PSBT is missing a requested signature");
@@ -417,29 +388,6 @@ bool FinalizeNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
             final_tx.inputs[i]
                 .witnesses[slot.witness]
                 .arguments[slot.argument] = signature->second;
-        }
-        for (auto &[witness, present] : multisig_signatures) {
-            auto &branch = final_tx.inputs[i].witnesses[witness];
-            const auto policy = *ParseMultisigProgram(branch.script);
-            // A PSBT finalized once keeps the signers it was finalized
-            // with, though more have signed since.
-            const auto finalized = input.final_arguments.find(witness);
-            if (finalized != input.final_arguments.end() &&
-                !finalized->second.empty() &&
-                finalized->second[0].size() == (policy.keys.size() + 7) / 8) {
-                std::map<uint16_t, PsbtBytes> kept;
-                for (const auto &[key, signature] : present) {
-                    if ((finalized->second[0][key / 8] >> (key % 8)) & 1)
-                        kept.emplace(key, signature);
-                }
-                if (kept.size() == policy.required) present = std::move(kept);
-            }
-            std::string reason;
-            if (!MultisigArguments(policy, present, branch.arguments,
-                                   reason)) {
-                error = "native PSBT " + reason;
-                return false;
-            }
         }
         for (const auto &[witness, args] : input.final_arguments) {
             if (args != final_tx.inputs[i].witnesses[witness].arguments) {

@@ -21,7 +21,7 @@ static void MerkleRoot(benchmark::Bench &bench) {
     }
 
     const uint256 expected_root{uint256S(
-        "08cb9e17c3b0754d1613f724f17a70a8f3e7a63f66b84139bc33a514d0dfd4d8")};
+        "d8d4dfd014a533bc3941b8663fa6e7f3a8707af124f713164d75b0c3179ecb08")};
     for (bool mutate : {false, true}) {
         bench.name(mutate ? "MerkleRootWithMutation" : "MerkleRoot")
             .batch(hashes.size())

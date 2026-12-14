@@ -444,9 +444,6 @@ static RPCHelpMan createrawtransaction() {
                            "\", \"[{\\\"data\\\":\\\"00010203\\\"}]\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "walletcreatefundednativepsbt, sendtoaddress or sendmany");
             CMutableTransaction rawTx =
                 ConstructTransaction(config.GetChainParams(), request.params[0],
                                      request.params[1], request.params[2]);
@@ -580,9 +577,6 @@ static RPCHelpMan combinerawtransaction() {
                                    R"('["myhex1", "myhex2", "myhex3"]')")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "combinepsbt on native PSBTs");
             const UniValue &txs = request.params[0].get_array();
             std::vector<CMutableTransaction> txVariants(txs.size());
 
@@ -762,9 +756,6 @@ static RPCHelpMan signrawtransactionwithkey() {
                            "\"myhex\", \"[\\\"key1\\\",\\\"key2\\\"]\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "walletprocesspsbt on a native PSBT");
             CMutableTransaction mtx;
             if (!DecodeHexTx(mtx, request.params[0].get_str())) {
                 throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
@@ -1182,9 +1173,6 @@ static RPCHelpMan combinepsbt() {
             if (rpc::IsNativePsbt(txs[0].get_str())) {
                 return rpc::CombineNativePsbtRPC(request);
             }
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "a native PSBT (walletcreatefundednativepsbt)");
             for (size_t i = 0; i < txs.size(); ++i) {
                 PartiallySignedTransaction psbtx;
                 std::string error;
@@ -1247,9 +1235,6 @@ static RPCHelpMan finalizepsbt() {
             if (rpc::IsNativePsbt(request.params[0].get_str())) {
                 return rpc::FinalizeNativePsbtRPC(request);
             }
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "a native PSBT (walletcreatefundednativepsbt)");
             // Unserialize the transactions
             PartiallySignedTransaction psbtx;
             std::string error;
@@ -1367,9 +1352,6 @@ static RPCHelpMan createpsbt() {
                           "\" \"[{\\\"data\\\":\\\"00010203\\\"}]\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "walletcreatefundednativepsbt");
             CMutableTransaction rawTx =
                 ConstructTransaction(config.GetChainParams(), request.params[0],
                                      request.params[1], request.params[2]);
@@ -1437,9 +1419,6 @@ static RPCHelpMan converttopsbt() {
             if (tx.nVersion == 7) {
                 return rpc::ConvertNativePsbtRPC(tx);
             }
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "a version 7 transaction, or walletcreatefundednativepsbt");
             // Remove all scriptSigs from inputs
             for (CTxIn &input : tx.vin) {
                 if (!input.scriptSig.empty() && !permitsigdata) {
@@ -1505,9 +1484,6 @@ RPCHelpMan utxoupdatepsbt() {
             if (rpc::IsNativePsbt(request.params[0].get_str())) {
                 return rpc::UpdateNativePsbtRPC(request);
             }
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "a native PSBT (walletcreatefundednativepsbt)");
             // Parse descriptors, if any.
             FlatSigningProvider provider;
             if (!request.params[1].isNull()) {
@@ -1549,9 +1525,6 @@ RPCHelpMan joinpsbts() {
         RPCExamples{HelpExampleCli("joinpsbts", "\"psbt\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "walletcreatefundednativepsbt, which funds one payment");
             // Unserialize the transactions
             std::vector<PartiallySignedTransaction> psbtxs;
             const UniValue &txs = request.params[0].get_array();
@@ -1725,9 +1698,6 @@ RPCHelpMan analyzepsbt() {
         RPCExamples{HelpExampleCli("analyzepsbt", "\"psbt\"")},
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
-            EnsureInheritedFormat(
-                config.GetChainParams().GetConsensus().allowLegacyTransactions,
-                "decodepsbt and finalizepsbt on a native PSBT");
             // Unserialize the transaction
             PartiallySignedTransaction psbtx;
             std::string error;

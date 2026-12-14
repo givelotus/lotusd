@@ -237,7 +237,7 @@ class HTTP2WebSocketTest(BitcoinTestFramework):
             tip = self.generate(node, 1, sync_fun=self.no_op)[0]
             msg = pb.WsMsg()
             msg.ParseFromString(ws.recv())
-            assert_equal(msg.block.block_hash.hex(), tip)
+            assert_equal(msg.block.block_hash[::-1].hex(), tip)
             # The WebSocket closes cleanly while a sibling request is served.
             ws.close()
             sibling = c.start("GET", "/chronik/blockchain-info")

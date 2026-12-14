@@ -16,7 +16,7 @@ from test_framework.address import (
 )
 from test_framework.blocktools import COINBASE_MATURITY, create_block, create_coinbase
 from test_framework.chronik.alp import alp_genesis, alp_opreturn
-from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, id_order
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -46,7 +46,7 @@ class ChronikPlugins(BitcoinTestFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                 )
             )
 
@@ -271,8 +271,8 @@ class AlpPluginPlugin(Plugin):
         # Mine tx1 and tx2
         block1 = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[-1]
 
-        # The order of the ids as numbers
-        txids = sorted([tx1.txid_hex, tx2.txid_hex], key=id_order)
+        # Lexicographic order
+        txids = sorted([tx1.txid_hex, tx2.txid_hex])
         assert_equal(ws1.recv(), ws_msg(txids[0], pb.TX_CONFIRMED))
         assert_equal(ws1.recv(), ws_msg(txids[1], pb.TX_CONFIRMED))
         assert_equal(ws2.recv(), ws_msg(tx2.txid_hex, pb.TX_CONFIRMED))

@@ -54,7 +54,7 @@ class LaunchFastSyncServingTest(BitcoinTestFramework):
         self.generate(wallet, 120)
         wallet.send_self_transfer(from_node=node)
         tip = self.generate(wallet, 1)[0]
-        block_id = bytes.fromhex(tip)
+        block_id = bytes.fromhex(tip)[::-1]
         peer = node.add_p2p_connection(Asker())
         other = node.add_p2p_connection(Asker())
 

@@ -34,7 +34,7 @@ class DumptxoutsetTest(BitcoinTestFramework):
         # Blockhash should be deterministic based on mocked time.
         assert_equal(
             out["base_hash"],
-            "0f6f489ce95cbc8ce3c4e7259508e4aa0f64449ea329a2004773b5fa8c653669",
+            "189ea123f1c96331acda615ab3a4a5457cb2441cab1a9cdd98128fa7be2235d9",
         )
 
         with open(str(expected_path), "rb") as f:
@@ -42,12 +42,12 @@ class DumptxoutsetTest(BitcoinTestFramework):
             # UTXO snapshot hash should be deterministic based on mocked time.
             assert_equal(
                 digest,
-                "64872c4e3bebf5700e001eac0f53226695b176ce63fb6d7b76851a4745c2c2ec",
+                "10b9ea223b53dc3cb642e2da8f2b24ab131d53e61edb8e1c169a866255c6cda9",
             )
 
         assert_equal(
             out["txoutset_hash"],
-            "73e66e9f926432e28e41af117afb254f748ef515bbd58d84a4e0c6797e187e72",
+            "28a7eedd53009d646c820c657b51f5343c6ab50f48e99cdd1b9b43e0a8d66158",
         )
         assert_equal(out["nchaintx"], 101)
 

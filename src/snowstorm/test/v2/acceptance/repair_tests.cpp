@@ -4,7 +4,6 @@
 // Contract v5 §§6.1, 6.5, 6.12 and 8.5: repair frames, the exchange, and one body per bucket (T47 to T51,
 // and the new obligations of T11, T12 and T23). The XOR comes from hand-written code here, and frames
 // from the independent encoder or hand-written bytes. Starting values are read from Config, not assumed.
-#include "../harness/stats_v537.h"
 #include "../oracle/common.h"
 #include "fixture_v2.h"
 #include "peer_script.h"
@@ -12,7 +11,6 @@
 #include "round_driver.h"
 #include "vote_script.h"
 #include "wire_literals.h"
-#include <stdexcept>
 
 using snowstorm::Byte;
 using snowstorm::PeerId;
@@ -32,14 +30,7 @@ namespace o = snowstorm_v2_oracle;
 namespace ow = oracle_wire;
 
 namespace {
-/** §6.12 (v5.36): Config::repair_serve_interval trails in the contract's headers, so it's detected,
- * and a case that needs it fails with "not declared" until Config has it. */
-template <class C> constexpr bool has_serve_interval = requires(C c) { c.repair_serve_interval; };
-template <class C = Config> Time serve_interval() {
-    if constexpr (has_serve_interval<C>) return C{}.repair_serve_interval;
-    else throw std::runtime_error("§6.12 (v5.36): Config::repair_serve_interval isn't declared");
-}
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K32 = 32;
 /** §6.12: SipHash-2-4 under the nonce of b || LE64(id) || tx_hash, for b in {3,4}. */
 o::Proof16 bucket_xor(const o::Nonce16 &nonce, const std::vector<std::pair<ShortId, TxHash>> &entries) {
     std::uint64_t k0 = 0, k1 = 0;
@@ -107,7 +98,7 @@ WireHandler repair_handler(std::shared_ptr<RepairPeer> peer) {
         return {{ow::encode(ow::Message{peer->answer(*request)}), 100}};
     };
 }
-/** One node with the collision key, `surviving` at the tip and K=37 at K+1 repair peers. */
+/** One node with the collision key, `surviving` at the tip and K=32 at K+1 repair peers. */
 struct Rig {
     Host host;
     NodeId node{};
@@ -118,11 +109,12 @@ struct Rig {
         tip.key = COLLISION_KEY;
         tip.surviving = std::move(surviving);
         auto config = default_config(max_set, seed);
+        config.sample_size = K32;
         if (configure) configure(config);
         node = host.add_node(std::move(config), tip);
         LinkOptions link;
         link.initial_rtt = 4000000;
-        for (std::uint32_t i = 0; i <= K37; ++i) peers.push_back(host.connect_wire(node, repair_handler(repair), link));
+        for (std::uint32_t i = 0; i <= K32; ++i) peers.push_back(host.connect_wire(node, repair_handler(repair), link));
     }
     /** A DIFF from the first `reporters` slots that names the same IDs under another root. */
     void report_same_ids(Driver &d, const IdSet &ids, std::uint32_t reporters, std::optional<Root> root = {}) {
@@ -167,7 +159,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // Mutation: reordering any REPAIR field, or a width other than the table's, breaks the literal.
 // Accepting a frame the structural rules rule out fails its row, against production and the oracle alike.
-BOOST_AUTO_TEST_CASE(T11_repair_frames_goldens_and_malformed_rows) {
+BOOST_AUTO_TEST_CASE(T11_repair_frames_and_mode_two_goldens_and_malformed_rows) {
     using namespace literal;
     const auto request = [](Byte scope, std::vector<std::pair<u64, u64>> ranges, std::optional<u64> count = {}) {
         auto out = header(5);
@@ -203,13 +195,13 @@ BOOST_AUTO_TEST_CASE(T11_repair_frames_goldens_and_malformed_rows) {
         BOOST_CHECK_EQUAL(theirs.verdict == ow::Verdict::ok, valid);
     };
     { // Golden REPAIR_REQ, byte for byte against the independent encoder.
-        const auto bytes = request(0, {{5, 9}, {10, 10}});
+        const auto bytes = request(1, {{5, 9}, {10, 10}});
         BOOST_CHECK_EQUAL(bytes.size(), 82U + 16 + 32 + 1 + 1 + 32);
         const auto parsed = parse(bytes);
         BOOST_REQUIRE(parsed.error == ParseError::ok);
         const auto *message = std::get_if<RepairReq>(&*parsed.message);
         BOOST_REQUIRE(message != nullptr);
-        BOOST_CHECK_EQUAL(message->scope, 0U);
+        BOOST_CHECK_EQUAL(message->scope, 1U);
         BOOST_REQUIRE_EQUAL(message->ranges.size(), 2U);
         BOOST_CHECK_EQUAL(message->ranges[0].lo, 5U);
         BOOST_CHECK_EQUAL(message->ranges[1].hi, 10U);
@@ -234,9 +226,30 @@ BOOST_AUTO_TEST_CASE(T11_repair_frames_goldens_and_malformed_rows) {
         BOOST_CHECK_EQUAL_COLLECTIONS(again.begin(), again.end(), bytes.begin(), bytes.end());
         for (std::size_t n = 83; n < bytes.size(); ++n) parses_alike(Bytes(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(n)), false);
     }
-    // Requests: at least 1 and at most 16 ranges, lo<=hi, strictly ascending and disjoint, scope 0.
+    { // Golden mode-2 POLL, as §6.1's empty prefix poll with mode 2 and one zero cell.
+        auto bytes = header(0);
+        for (unsigned i = 0; i < 16; ++i) bytes.push_back(static_cast<Byte>(i));
+        repeat(bytes, 0xcc, 32);
+        le64(bytes, 0);
+        bytes.push_back(2);
+        le64(bytes, 1);
+        compact(bytes, 1);
+        repeat(bytes, 0, 28);
+        parses_alike(bytes, true);
+        const auto parsed = parse(bytes);
+        BOOST_REQUIRE(parsed.error == ParseError::ok);
+        BOOST_CHECK(std::get<Poll>(*parsed.message).mode == PollMode::cumulative);
+        // n=0 is the probe's form, and malformed in cumulative mode.
+        auto zero = bytes;
+        std::fill_n(zero.begin() + 82 + 16 + 32 + 8 + 1, 8, Byte{0});
+        parses_alike(zero, false);
+        // A mode above 2.
+        auto mode3 = bytes;
+        mode3[82 + 16 + 32 + 8] = 3;
+        parses_alike(mode3, false);
+    }
+    // Requests: at least 1 and at most 16 ranges, lo<=hi, strictly ascending and disjoint, scope 0 or 1.
     parses_alike(request(0, {{1, 1}}), true);
-    parses_alike(request(1, {{1, 1}}), false); // v5.36: v5's cumulative scope is gone.
     parses_alike(request(2, {{1, 1}}), false);
     parses_alike(request(0, {}), false);
     std::vector<std::pair<std::uint64_t, std::uint64_t>> many;
@@ -258,65 +271,11 @@ BOOST_AUTO_TEST_CASE(T11_repair_frames_goldens_and_malformed_rows) {
     }
 }
 
-// §6.1 v5.36: "Any other mode, including v5's cumulative mode 2, is malformed", and REPAIR_REQ's scope is "0, the selected
-// state; any other value is malformed". §6.4 step 1: "A malformed poll draws PeerMisbehaved and no reply", and §6.10 lists
-// malformed grammar among the faults, so the request is reported too. Mutation: a parser keeping v5's mode 2 or scope 1
-// accepts a row here, and a node serving either sends a reply and reports nothing.
-BOOST_AUTO_TEST_CASE(T11_a_poll_with_mode_2_and_a_repair_request_with_scope_1_are_malformed) {
-    using namespace literal;
-    const auto a = make_body(11360);
-    Scripted s(11360, MIN_PEERS, 256, {a});
-    const auto stats = s.host.stats(s.node);
-    ow::Poll poll;
-    poll.header = header_of(stats, 9101);
-    poll.nonce.fill(0x36);
-    poll.root = stats.working_root;
-    poll.set_size = 1;
-    poll.mode = 0;
-    poll.n = 1;
-    poll.cells = snowstorm_oracle::encode(std::set<std::uint64_t>{s.host.id_of(s.node, a)}, 0, 1);
-    auto mode_2 = ow::encode(ow::Message{poll});
-    // The mode byte follows the 82-byte header, the nonce, the root and set_size.
-    BOOST_REQUIRE_EQUAL(mode_2.at(138), 0U);
-    BOOST_REQUIRE(parse(mode_2).error == ParseError::ok);
-    mode_2[138] = 2;
-    // The same from a valid probe-mode poll, so neither mode's rules can make mode 2 parse.
-    poll.mode = 1;
-    poll.n = 0;
-    auto probe_2 = ow::encode(ow::Message{poll});
-    BOOST_REQUIRE_EQUAL(probe_2.at(138), 1U);
-    BOOST_REQUIRE(parse(probe_2).error == ParseError::ok);
-    probe_2[138] = 2;
-    ow::RepairReq request;
-    request.header = header_of(stats, 9102);
-    request.nonce.fill(0x37);
-    request.root = stats.working_root;
-    request.scope = 0;
-    request.ranges = {{1, ~std::uint64_t{0}}};
-    auto scope_1 = ow::encode(ow::Message{request});
-    // The scope byte follows the header, the nonce and the root.
-    BOOST_REQUIRE_EQUAL(scope_1.at(130), 0U);
-    BOOST_REQUIRE(parse(scope_1).error == ParseError::ok);
-    scope_1[130] = 1;
-    std::size_t peer = 0;
-    for (const auto *bytes : {&mode_2, &probe_2, &scope_1}) {
-        BOOST_TEST_CONTEXT((bytes == &mode_2 ? "POLL mode 2" : bytes == &probe_2 ? "probe POLL as mode 2" : "REPAIR_REQ scope 1")) {
-            BOOST_CHECK(parse(*bytes).error != ParseError::ok);
-            BOOST_CHECK(ow::parse(*bytes).verdict == ow::Verdict::malformed);
-            const auto target = s.peers[peer++];
-            const auto before = reports_against(s.host, s.node, target);
-            s.host.inject(s.node, target, *bytes);
-            for (const auto &send : sends_in(s.host.last_actions(s.node))) BOOST_CHECK(send.peer != target);
-            BOOST_CHECK_EQUAL(reports_against(s.host, s.node, target), before + 1);
-        }
-    }
-}
-
 // Mutation: letting kind 6 or an unknown kind satisfy a round slot closes it, or penalizing either
 // fails the report count. A frame of kind 7 must not be parsed.
 BOOST_AUTO_TEST_CASE(T23_unknown_kind_and_repair_reply_leave_the_round_slot_open) {
     const auto c = make_body(23900);
-    Scripted s(23900, K37, 512, {c}, no_min_time, long_first_round());
+    Scripted s(23900, K32, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     d.await();
     const auto polls = d.polls();
@@ -366,11 +325,11 @@ BOOST_AUTO_TEST_CASE(T47_no_repair_frames_or_state_on_ordinary_runs_or_below_the
     Driver d(rig.host, rig.node);
     for (unsigned round = 0; round < 3; ++round) {
         d.await();
-        rig.report_same_ids(d, {COLLISION_ID}, trigger_of(K37) - 1);
+        rig.report_same_ids(d, {COLLISION_ID}, trigger_of(K32) - 1);
         d.end_round();
     }
     const auto after = rig.host.stats(rig.node);
-    BOOST_CHECK_GE(after.counters.same_ids_different_root, trigger_of(K37) - 1);
+    BOOST_CHECK_GE(after.counters.same_ids_different_root, trigger_of(K32) - 1);
     BOOST_CHECK_EQUAL(after.counters.repairs_started, 0U);
     BOOST_CHECK(rig.repair->asked.empty());
 }
@@ -398,7 +357,7 @@ BOOST_AUTO_TEST_CASE(T48_narrowing_finds_one_differing_bucket_at_small_and_large
             rule.body = b1;
             for (const auto peer : rig.peers) rig.host.body_rule(rig.node, peer, COLLISION_ID, rule);
             d.await();
-            rig.report_same_ids(d, ids, K37);
+            rig.report_same_ids(d, ids, K32);
             BOOST_REQUIRE(rig.host.run_until([&](const Host &h) { return find_body(h.stats(rig.node), key_of(b1)) != nullptr; }, rig.host.now() + 120000000));
             const auto after = rig.host.stats(rig.node);
             BOOST_CHECK_EQUAL(after.counters.repairs_started, 1U);
@@ -417,52 +376,6 @@ BOOST_AUTO_TEST_CASE(T48_narrowing_finds_one_differing_bucket_at_small_and_large
                 BOOST_CHECK_LE(request.ranges.size(), 16U);
                 for (std::size_t i = 1; i < request.ranges.size(); ++i) BOOST_CHECK_LT(request.ranges[i - 1].hi, request.ranges[i].lo);
             }
-        }
-    }
-}
-
-// v5.39 §6.12: "A repair-bound record is separate from the ID's discovery record and from §7.2's one record per ID, holds
-// no item, and ends on any outcome but admission: it never waits or becomes `refused`." T48's narrowing fetches b1 by
-// its hash; here every donor refuses it by policy, or has none. The record ends at that outcome: no record or refused
-// ID under the ID, no fetch from the next donor, b1 untracked and b0's item as it was.
-// Mutation: the discovery record's rows make the refusal a refused ID in N, or retry the next donor after not_found.
-BOOST_AUTO_TEST_CASE(T48_a_failed_repair_fetch_ends_its_record_which_never_waits_or_is_refused) {
-    v539::require_body_txid();
-    const auto [b0, b1] = collision_bodies();
-    for (const auto status : {BodyStatus::refused, BodyStatus::not_found}) {
-        BOOST_TEST_CONTEXT("status " << static_cast<int>(status)) {
-            Rig rig(48100 + static_cast<std::uint64_t>(status), {b0});
-            Driver d(rig.host, rig.node);
-            rig.repair->truth.emplace_back(COLLISION_ID, b1->tx_hash());
-            BodyRule rule;
-            rule.status = status;
-            rule.deliver_admission = false;
-            rule.result_delay = 500;
-            if (status == BodyStatus::refused) {
-                rule.binding = BodyBinding::matched;
-                rule.body_tx_hash = b1->tx_hash();
-                rule.refusal = RefusalReason::policy;
-            } else {
-                rule.binding = BodyBinding::unbound;
-            }
-            for (const auto peer : rig.peers) rig.host.body_rule(rig.node, peer, COLLISION_ID, rule);
-            const auto item = *find_item(rig.host.stats(rig.node), COLLISION_ID);
-            d.await();
-            rig.report_same_ids(d, {COLLISION_ID}, K37);
-            BOOST_REQUIRE(rig.host.run_until([&](const Host &h) { return fetches_of(h, rig.node, COLLISION_ID) != 0; }, rig.host.now() + 120000000));
-            const auto &fetch = rig.host.ledger(rig.node).fetches.back();
-            BOOST_REQUIRE(fetch.expected_tx_hash == b1->tx_hash());
-            rig.host.run_for(2000);
-            const auto after = rig.host.stats(rig.node);
-            BOOST_CHECK_EQUAL(fetches_of(rig.host, rig.node, COLLISION_ID), 1U);
-            BOOST_CHECK(find_record(after, COLLISION_ID) == nullptr);
-            if (const auto ids = v537::refused_ids(after)) BOOST_CHECK(!holds(*ids, COLLISION_ID));
-            BOOST_CHECK(find_body(after, key_of(b1)) == nullptr);
-            BOOST_REQUIRE(find_body(after, key_of(b0)) != nullptr);
-            const auto *kept = find_item(after, COLLISION_ID);
-            BOOST_REQUIRE(kept != nullptr);
-            BOOST_CHECK(kept->preference == item.preference);
-            BOOST_CHECK(kept->finality == item.finality);
         }
     }
 }
@@ -490,12 +403,12 @@ BOOST_AUTO_TEST_CASE(T49_one_body_per_bucket_lower_key_then_adoption_at_a_report
             const auto twin_root = oracle_root({key_of(c), key_of(higher)});
             // One short of `a` reports of the substituted root, with the ID still YES.
             d.await();
-            rig.report_with_all_voting_yes(d, {idc, COLLISION_ID}, threshold(K37) - 1, twin_root);
+            rig.report_with_all_voting_yes(d, {idc, COLLISION_ID}, threshold(K32) - 1, twin_root);
             d.end_round();
             BOOST_CHECK(rig.host.stats(rig.node).working_root == oracle_root({key_of(c), key_of(lower)}));
             // Exactly `a` reports: the minority follows, with no new vote type.
             d.await();
-            rig.report_with_all_voting_yes(d, {idc, COLLISION_ID}, threshold(K37), twin_root);
+            rig.report_with_all_voting_yes(d, {idc, COLLISION_ID}, threshold(K32), twin_root);
             d.end_round();
             after = rig.host.stats(rig.node);
             BOOST_CHECK(after.working_root == twin_root);
@@ -524,7 +437,7 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
         });
         Driver d(rig->host, rig->node);
         d.await();
-        rig->report_same_ids(d, {COLLISION_ID}, K37);
+        rig->report_same_ids(d, {COLLISION_ID}, K32);
         d.end_round();
         BOOST_REQUIRE(rig->host.run_until([&](const Host &h) { return !h.ledger(rig->node).reports.empty(); }, rig->host.now() + 120000000));
         BOOST_CHECK(rig->host.ledger(rig->node).fetches.empty());
@@ -535,7 +448,7 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
         });
         Driver d(rig->host, rig->node);
         d.await();
-        rig->report_same_ids(d, {COLLISION_ID}, K37);
+        rig->report_same_ids(d, {COLLISION_ID}, K32);
         d.end_round();
         BOOST_REQUIRE(rig->host.run_until([&](const Host &h) { return h.stats(rig->node).counters.repair_aborted == 1; }, rig->host.now() + 120000000));
         BOOST_CHECK(rig->host.ledger(rig->node).fetches.empty());
@@ -550,7 +463,7 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
         });
         Driver d(rig->host, rig->node);
         d.await();
-        rig->report_same_ids(d, {COLLISION_ID}, K37);
+        rig->report_same_ids(d, {COLLISION_ID}, K32);
         d.end_round();
         rig->host.run_for(30000000);
         BOOST_CHECK(rig->host.ledger(rig->node).fetches.empty());
@@ -564,7 +477,7 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
         Driver d(rig->host, rig->node);
         for (unsigned round = 0; round < 12; ++round) {
             d.await();
-            rig->report_same_ids(d, {COLLISION_ID}, K37);
+            rig->report_same_ids(d, {COLLISION_ID}, K32);
             d.end_round();
             BOOST_CHECK_LE(rig->repair->asked.size(), config.repair_concurrency);
         }
@@ -583,7 +496,7 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
         for (const auto peer : rig->peers) rig->host.body_rule(rig->node, peer, COLLISION_ID, invalid);
         Driver d(rig->host, rig->node);
         d.await();
-        rig->report_same_ids(d, {COLLISION_ID}, K37);
+        rig->report_same_ids(d, {COLLISION_ID}, K32);
         d.end_round();
         BOOST_REQUIRE(rig->host.run_until([&](const Host &h) { return !h.ledger(rig->node).fetches.empty(); }, rig->host.now() + 120000000));
         rig->host.run_for(1000000);
@@ -595,8 +508,8 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
 
 // Mutation: a responder keeping state, or charging nothing, fails the state or budget checks. Hashes
 // listed where lo<hi, or a wrong XOR domain, fail the literal comparison. A second reply inside the
-// interval fails the last check.
-BOOST_AUTO_TEST_CASE(T51_responder_answers_the_selected_state_and_the_frozen_batch_stays) {
+// interval fails the last check. Scope 1 ignoring the frozen prefix gives the wrong count (T51).
+BOOST_AUTO_TEST_CASE(T51_responder_answers_each_scope_and_the_frozen_batch_stays) {
     const auto a = make_body(51000), b = make_body(51001);
     Host host(51000);
     host.add_node(default_config(64, 51000), tip_with({a}));
@@ -628,7 +541,10 @@ BOOST_AUTO_TEST_CASE(T51_responder_answers_the_selected_state_and_the_frozen_bat
                 BOOST_REQUIRE_EQUAL(reply->ranges.size(), 1U);
                 const auto &row = reply->ranges.front();
                 BOOST_CHECK(row.hashes.empty());
-                const std::vector<std::pair<ShortId, TxHash>> expected{{idb, b->tx_hash()}};
+                const std::vector<std::pair<ShortId, TxHash>> expected =
+                    scope == 1 ? (ida < idb ? std::vector<std::pair<ShortId, TxHash>>{{ida, a->tx_hash()}, {idb, b->tx_hash()}}
+                                            : std::vector<std::pair<ShortId, TxHash>>{{idb, b->tx_hash()}, {ida, a->tx_hash()}})
+                               : std::vector<std::pair<ShortId, TxHash>>{{idb, b->tx_hash()}};
                 BOOST_CHECK_EQUAL(row.count, expected.size());
                 BOOST_CHECK(row.xor_value == bucket_xor(request.nonce, expected));
                 return *reply;
@@ -642,61 +558,15 @@ BOOST_AUTO_TEST_CASE(T51_responder_answers_the_selected_state_and_the_frozen_bat
     auto stats = host.stats(0);
     BOOST_CHECK_LT(peer_of(stats, peers[0])->responder_budget, budget);
     BOOST_CHECK_EQUAL(peer_of(stats, peers[0])->state_bytes, state);
+    BOOST_CHECK(ask(1, 9002, peers[1]).has_value());
     // The per-connection interval: a second request at once draws no repair reply.
     BOOST_CHECK(!ask(0, 9003, peers[0]).has_value());
-    host.run_for(serve_interval() + 1);
-    // After the interval the same connection is served again.
-    BOOST_CHECK(ask(0, 9005, peers[0]).has_value());
+    host.run_for(Config{}.catchup_serve_interval + 1);
     // Unchanged on every path: a frozen batch is never rewritten, and serving keeps no record.
     stats = host.stats(0);
     BOOST_REQUIRE_EQUAL(stats.batches.size(), batch_before.size());
     BOOST_CHECK(stats.batches.front().overlay_root == batch_before.front().overlay_root);
     BOOST_CHECK(stats.records.empty());
-    BOOST_CHECK(host.ledger(0).reports.empty());
-}
-
-// §6.12 v5.36: the responder serves "with a per-connection interval of repair_serve_interval, starting value 500 ms, on its
-// own timer" (v5's catchup_serve_interval, renamed). Mutation: a 1 s interval fails the request served at 500 ms; one
-// shared between connections fails the second peer; a refusal that restarts the interval fails the request after it.
-BOOST_AUTO_TEST_CASE(T51_the_repair_responder_interval_is_500ms_per_connection) {
-    BOOST_REQUIRE_EQUAL(serve_interval(), 500000);
-    const auto a = make_body(51100);
-    Host host(51100);
-    host.add_node(default_config(64, 51100), tip_with({a}));
-    auto claim = std::make_shared<PeerClaim>();
-    claim->raw = {host.id_of(0, a)};
-    claim->candidates = claim->raw;
-    claim->root = oracle_root({key_of(a)});
-    std::vector<PeerId> peers;
-    for (unsigned i = 0; i < MIN_PEERS; ++i) peers.push_back(host.connect_wire(0, honest_peer(claim, 500)));
-    BOOST_REQUIRE(host.run_until([](const Host &h) { return !h.ledger(0).frozen.empty(); }, 60000000));
-    std::uint64_t next_id = 51100;
-    const auto served = [&](PeerId peer) {
-        const auto stats = host.stats(0);
-        ow::RepairReq request;
-        request.header = header_of(stats, ++next_id);
-        request.nonce.fill(static_cast<Byte>(next_id));
-        request.root = stats.working_root;
-        request.scope = 0;
-        request.ranges = {{1, ~std::uint64_t{0}}};
-        host.inject(0, peer, ow::encode(ow::Message{request}));
-        for (const auto &send : sends_in(host.last_actions(0))) {
-            const auto parsed = ow::parse(send.bytes);
-            if (send.peer == peer && parsed.verdict == ow::Verdict::ok && std::holds_alternative<ow::RepairReply>(*parsed.message)) return true;
-        }
-        return false;
-    };
-    const auto interval = serve_interval();
-    BOOST_CHECK(served(peers[0]));
-    host.run_for(100000);
-    BOOST_CHECK(!served(peers[0]));
-    BOOST_CHECK(served(peers[1]));
-    host.run_for(interval - 100000 - 1000);
-    BOOST_CHECK(!served(peers[0]));
-    host.run_for(2000);
-    BOOST_CHECK(served(peers[0]));
-    host.run_for(100000);
-    BOOST_CHECK(!served(peers[0]));
     BOOST_CHECK(host.ledger(0).reports.empty());
 }
 
@@ -710,7 +580,7 @@ BOOST_AUTO_TEST_CASE(T12_repair_bounds_and_a_hash_list_over_four_is_malformed) {
     Driver d(rig.host, rig.node);
     rig.repair->silent_from = 0;
     d.await();
-    rig.report_same_ids(d, {COLLISION_ID}, K37);
+    rig.report_same_ids(d, {COLLISION_ID}, K32);
     d.end_round();
     BOOST_REQUIRE(rig.host.run_until([&](const Host &) { return !rig.repair->asked.empty(); }, rig.host.now() + 120000000));
     const auto &request = rig.repair->asked.front();

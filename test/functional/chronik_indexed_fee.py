@@ -128,7 +128,7 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         assert_equal(
             chronik.broadcast_tx(spend(utxo, 100 * fee + 1)).err(400).msg, excessive
         )
-        txid = chronik.broadcast_tx(spend(utxo, fee)).ok().txid.hex()
+        txid = chronik.broadcast_tx(spend(utxo, fee)).ok().txid[::-1].hex()
         assert_equal(node.getrawmempool(), [txid])
         self.log.info(f"Chronik accepted {txid} paying exactly {fee} atoms")
         most = wallet.get_utxo(confirmed_only=True)
@@ -163,7 +163,7 @@ class ChronikIndexedFeeTest(BitcoinTestFramework):
         assert_equal(int(prepared["fee"] * ATOMS), computed)
         signed = funder.walletprocesspsbt(prepared["psbt"], True, "DEFAULT")
         raw = node.finalizepsbt(signed["psbt"])["hex"]
-        payment = chronik.broadcast_tx(bytes.fromhex(raw)).ok().txid.hex()
+        payment = chronik.broadcast_tx(bytes.fromhex(raw)).ok().txid[::-1].hex()
         assert_equal(node.getrawmempool(), [payment])
         self.log.info(
             f"Chronik accepted the wallet's payment {payment} at {computed} atoms "

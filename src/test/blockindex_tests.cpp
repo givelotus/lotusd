@@ -238,7 +238,7 @@ BOOST_AUTO_TEST_CASE(to_string) {
     expectedString = strprintf(
         "CBlockIndex(pprev=%p, nHeight=2147483647, "
         "merkle="
-        "0123456789abcdef000000000000000000000000000000000000000000000000, "
+        "0000000000000000000000000000000000000000000000000123456789abcdef, "
         "hashBlock="
         "0000000000000000000000000000000000000000000000000000000000000000)",
         &indexPrev);
@@ -250,7 +250,7 @@ BOOST_AUTO_TEST_CASE(to_string) {
     expectedString = strprintf(
         "CBlockIndex(pprev=%p, nHeight=2147483647, "
         "merkle="
-        "0123456789abcdef000000000000000000000000000000000000000000000000, "
+        "0000000000000000000000000000000000000000000000000123456789abcdef, "
         "hashBlock="
         "000000000000000000000000000000000000000000000000fedcba9876543210)",
         &indexPrev);

@@ -9,7 +9,7 @@ from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.messages import MSG_TX, AvalancheTxVoteError, CInv, msg_getdata
 from test_framework.p2p import P2PDataStore, P2PTxInvStore, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than_or_equal
+from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
 QUORUM_NODE_COUNT = 16
@@ -32,8 +32,6 @@ class P2PLeakTxTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
         ],
     ]
 
@@ -48,7 +46,6 @@ class P2PLeakTxTest(BitcoinTestFramework):
         self.test_tx_in_block()
         self.test_notfound_on_avalanche_invalidated_tx()
         self.test_notfound_on_unannounced_tx()
-        self.test_last_inv_sequence()
 
     def test_tx_in_block(self):
         self.log.info(
@@ -176,43 +173,6 @@ class P2PLeakTxTest(BitcoinTestFramework):
                 assert int(txid, 16) in [
                     inv.hash for inv in inbound_peer.last_message["inv"].inv
                 ]
-
-    def test_last_inv_sequence(self):
-        self.log.info(
-            "Check getpeerinfo last_inv_sequence and inv_to_send around an inv"
-        )
-        self.gen_node.disconnect_p2ps()
-        inbound_peer = self.gen_node.add_p2p_connection(P2PNode())
-        inbound_peer.sync_with_ping()
-
-        def peer_info():
-            return self.gen_node.getpeerinfo()[-1]
-
-        # Transactions are announced on a tick of the node's monotonic
-        # clock, which mocktime does not stop, so the moment between a
-        # transaction being queued and announced cannot be held still. The
-        # sequence the peer was last announced up to is never ahead of the
-        # mempool's.
-        sequence_before = self.gen_node.getrawmempool(False, True)["mempool_sequence"]
-        assert_greater_than_or_equal(sequence_before, peer_info()["last_inv_sequence"])
-
-        with p2p_lock:
-            inbound_peer.last_message.pop("inv", None)
-        txid = self.miniwallet.send_self_transfer(from_node=self.gen_node)["txid"]
-        inbound_peer.wait_until(
-            lambda: (
-                "inv" in inbound_peer.last_message
-                and inbound_peer.last_message.get("inv").inv[0].hash == int(txid, 16)
-            )
-        )
-
-        rawmp = self.gen_node.getrawmempool(False, True)
-        # our tx caused mempool activity
-        assert_equal(rawmp["mempool_sequence"], sequence_before + 1)
-        # the peer was announced the current mempool
-        self.wait_until(lambda: peer_info()["last_inv_sequence"] == sequence_before + 1)
-        # nothing left in the queue
-        assert_equal(peer_info()["inv_to_send"], 0)
 
 
 if __name__ == "__main__":

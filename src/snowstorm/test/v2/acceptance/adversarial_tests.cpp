@@ -4,7 +4,6 @@
 // T11 and T12: wire grammar, and resource bounds under hostile peers. Scripted frames come from
 // the hand-written builders in wire_literals.h or from the oracle encoder.
 #include "fixture_v2.h"
-#include "../harness/stats_v537.h"
 #include "peer_script.h"
 #include "wire_literals.h"
 #include "../../oracle/schedule.h"
@@ -142,7 +141,7 @@ BOOST_AUTO_TEST_CASE(T11_100000_malformed_messages_per_wire_type) {
     claim->candidates = {id_c, id_x};
     const std::array<TxHandle, 2> held{c, x};
     claim->root = claim_root(held);
-    claim->root[0] ^= 0x01; // No root success, since a freeze would leave these static claims stale.
+    claim->root[0] ^= 0x01; // No root success, since K=7 would freeze and leave these static claims stale.
     std::array<PeerId, MIN_PEERS - 1> honest{};
     for (auto &peer : honest) {
         peer = host.connect_wire(0, honest_peer(claim, 100));
@@ -429,8 +428,7 @@ BOOST_AUTO_TEST_CASE(T12_state_stays_bounded_through_256_admit_and_remove_cycles
 BOOST_AUTO_TEST_CASE(T12_fifty_heights_twenty_nodes_allocated_byte_soak, SNOWSTORM_SIM) {
     // Changed from v1: every body has twelve holders, not one. Single-holder bodies depend on the
     // idle rules under simulation; the byte ratio is the case's obligation, and it stands.
-    // v5.37: 38 nodes in place of 20, so each has the 37 peers §8.1 needs to be on.
-    constexpr std::size_t NODES = MIN_NODES;
+    constexpr std::size_t NODES = 20;
     constexpr std::size_t HOLDERS = 12;
     constexpr std::uint64_t WAVES = 3;
     Host host(0x7125020, light());
@@ -495,15 +493,18 @@ BOOST_AUTO_TEST_CASE(T12_height_failure_tables_exhaust_without_eviction_or_refet
         Host host(0x712fa11 + static_cast<unsigned>(outcome), light());
         const auto c = make_body(120000);
         add_live(host, 1, 0x712fa1 + static_cast<unsigned>(outcome), {c});
+        const auto limits = host.stats(0).limits;
+        BOOST_REQUIRE_EQUAL(limits.max_pending, 34U);
+        BOOST_REQUIRE_EQUAL(limits.max_failure_marks, 136U);
+        BOOST_REQUIRE_EQUAL(limits.max_donor_failure_marks, 16U);
         const auto id_c = host.id_of(0, c);
         enum class Phase { silent_abstain, disclose, match };
         Phase phase = Phase::silent_abstain;
         std::size_t active_donors = 0;
-        // v5.37: 37 peers, so §8.1 has the node on and phase B's MATCHes reach `a`. Only the first `donors` disclose.
-        std::vector<PeerId> peers(MIN_PEERS);
-        std::vector<std::vector<ShortId>> ids(MIN_PEERS);
-        std::vector<std::size_t> next(MIN_PEERS, 0);
-        for (std::size_t d = 0; d < MIN_PEERS; ++d) {
+        std::vector<PeerId> peers(donors);
+        std::vector<std::vector<ShortId>> ids(donors);
+        std::vector<std::size_t> next(donors, 0);
+        for (std::size_t d = 0; d < donors; ++d) {
             peers[d] = host.connect_wire(0, [&, d](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
                 const auto &poll = *input.poll;
@@ -526,10 +527,6 @@ BOOST_AUTO_TEST_CASE(T12_height_failure_tables_exhaust_without_eviction_or_refet
                 host.body_rule(0, peers[d], id, failing_rule(outcome, hash));
             }
         }
-        const auto limits = host.stats(0).limits;
-        BOOST_REQUIRE_EQUAL(limits.max_pending, 34U);
-        BOOST_REQUIRE_EQUAL(limits.max_failure_marks, 136U);
-        BOOST_REQUIRE_EQUAL(limits.max_donor_failure_marks, 16U);
         std::set<ShortId> fetched;
         std::set<ShortId> seen_marks;
         std::uint64_t largest = 0;
@@ -673,15 +670,15 @@ BOOST_AUTO_TEST_CASE(T12_wire_vector_limit_boundaries) {
     expect_malformed(huge);
     // §12: reply_cell_room(X) = min(max_cells, floor((B-140-8|X|)/28)), at least 4.
     Limits small{};
-    BOOST_REQUIRE(v537::derive_at_k37(128, 1024, 0, 0, small) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(128, 32, 1024, 0, 0, small) == ApiError::ok);
     BOOST_CHECK_EQUAL(small.max_cells, 12289U);
     BOOST_CHECK_EQUAL(reply_cell_room(small, 0), 12289U);
     BOOST_CHECK_EQUAL(reply_cell_room(small, 128), 12289U);
     Limits largest{};
     constexpr std::uint64_t MAX_M = 262112; // floor((2^21-256)/8)
-    BOOST_REQUIRE(v537::derive_at_k37(MAX_M, 1024, 0, 0, largest) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(MAX_M, 32, 1024, 0, 0, largest) == ApiError::ok);
     Limits refused{};
-    BOOST_CHECK(v537::derive_at_k37(MAX_M + 1, 1024, 0, 0, refused) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(MAX_M + 1, 32, 1024, 0, 0, refused) == ApiError::invalid_argument);
     BOOST_CHECK_EQUAL(largest.max_cells, 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(largest, 0), 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(largest, MAX_M), 4U); // (2097012-2096896)/28 = 116/28
@@ -701,15 +698,13 @@ BOOST_AUTO_TEST_CASE(T12_wire_vector_limit_boundaries) {
 
 // Mutation: a derived limit that drifts from §12's formula, or an allocation outside it, fails.
 BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
-    // §§8.1, 12 (v5.37): K is 37, so derive_limits takes no sample size and retains K=37 reply sets.
-    constexpr std::uint64_t K = 37;
     struct Inputs {
         std::uint64_t m;
-        std::uint32_t d;
+        std::uint32_t k, d;
     };
-    for (const auto &in : {Inputs{1, 7}, Inputs{1, 1024}, Inputs{128, 1024}, Inputs{112, 9}, Inputs{262112, 1024}}) {
+    for (const auto &in : {Inputs{1, 7, 7}, Inputs{1, 32, 1024}, Inputs{128, 32, 1024}, Inputs{112, 8, 9}, Inputs{262112, 128, 1024}}) {
         Limits l{};
-        BOOST_REQUIRE(v537::derive_at_k37(in.m, in.d, 0, 0, l) == ApiError::ok);
+        BOOST_REQUIRE(derive_limits(in.m, in.k, in.d, 0, 0, l) == ApiError::ok);
         const auto p = 2 * in.m + 32, f = 8 * in.m + 128;
         const auto symbol = std::min<std::uint64_t>((std::uint64_t{1} << 39) - 1, 64 * in.m + 4096);
         const auto cells = std::min<std::uint64_t>(symbol + 1, 74892);
@@ -727,7 +722,7 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
         BOOST_CHECK_EQUAL(l.max_inputs_per_body, 16 * in.m / 16);
         BOOST_CHECK_EQUAL(l.max_symbol_index, symbol);
         BOOST_CHECK_EQUAL(l.max_cells, cells);
-        BOOST_CHECK_EQUAL(l.max_retained_cells, K * cells);
+        BOOST_CHECK_EQUAL(l.max_retained_cells, in.k * cells);
         BOOST_CHECK_EQUAL(l.max_inbound_claims, 2 * in.m);
         BOOST_CHECK_EQUAL(l.max_outbound_claims, 2 * in.m + p);
         BOOST_CHECK_EQUAL(l.max_donors_per_id, donors);
@@ -742,27 +737,29 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
     for (const auto &[m, cached] : std::array<std::pair<std::uint64_t, std::uint64_t>, 6>{
              {{128, 12289}, {1106, 74881}, {1107, 74892}, {131070, 74892}, {131071, 74893}, {262112, 74893}}}) {
         Limits cached_limits{};
-        BOOST_REQUIRE(v537::derive_at_k37(m, 1024, 0, 0, cached_limits) == ApiError::ok);
+        BOOST_REQUIRE(derive_limits(m, 32, 1024, 0, 0, cached_limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached);
         BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached_limits.max_cells + (m >= 131071 ? 1U : 0U));
     }
-    // Literals at M=128, K=37, 1024 peers, worked by hand from §12.
+    // Literals at M=128, sample 32, 1024 peers, worked by hand from §12.
     Limits l{};
-    BOOST_REQUIRE(v537::derive_at_k37(128, 1024, 0, 0, l) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(128, 32, 1024, 0, 0, l) == ApiError::ok);
     BOOST_CHECK_EQUAL(l.max_pending, 288U);
     BOOST_CHECK_EQUAL(l.max_failure_marks, 1152U);
     BOOST_CHECK_EQUAL(l.max_donor_failure_marks, 18U);
     BOOST_CHECK_EQUAL(l.max_donor_claims, 36U);
     BOOST_CHECK_EQUAL(l.max_item_records, 416U);
     BOOST_CHECK_EQUAL(l.max_cells, 12289U);
-    BOOST_CHECK_EQUAL(l.max_retained_cells, 454693U); // 37*12289
+    BOOST_CHECK_EQUAL(l.max_retained_cells, 393248U);
     BOOST_CHECK_EQUAL(l.max_donor_records, 12544U);
     BOOST_CHECK_EQUAL(l.max_actions, 16400U + 49156U + 1152U);
     // Invalid inputs leave the output alone.
     Limits untouched{};
     untouched.max_set_size = 77;
-    BOOST_CHECK(v537::derive_at_k37(0, 1024, 0, 0, untouched) == ApiError::invalid_argument);
-    BOOST_CHECK(v537::derive_at_k37(128, 1025, 0, 0, untouched) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(0, 32, 1024, 0, 0, untouched) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(128, 2, 1024, 0, 0, untouched) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(128, 129, 1024, 0, 0, untouched) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(128, 32, 1025, 0, 0, untouched) == ApiError::invalid_argument);
     BOOST_CHECK_EQUAL(untouched.max_set_size, 77U);
 
     // Actual allocation against those values, in a five-node mesh recovering across nodes.
@@ -778,7 +775,7 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
         BOOST_CHECK_LE(s.bodies.size(), 128U);
         BOOST_CHECK_LE(s.batches.size(), 128U);
         BOOST_CHECK_LE(s.round.captured_records, 128 + 2 * 128 + 32U);
-        BOOST_CHECK_LE(s.round.slots.size(), 37U); // K=37 (§8.1).
+        BOOST_CHECK_LE(s.round.slots.size(), 32U);
         BOOST_CHECK_LE(s.probation.size(), 8 * 128 + 128U);
         BOOST_CHECK_LE(s.rejected.size(), 8 * 128 + 128U);
         BOOST_CHECK_LE(s.local_rejected.size(), 8 * 128 + 128U);
@@ -793,7 +790,7 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
             BOOST_CHECK_LE(p.claims_charged, 36U);
         }
         std::uint64_t retained = s.round.retained_reply_cells;
-        BOOST_CHECK_LE(retained, 37U * 12289U);
+        BOOST_CHECK_LE(retained, 32U * 12289U);
         for (const auto &decode : s.last_call.decodes) BOOST_CHECK_LE(decode.decode.decoded.size, 2U);
         allocation_bounds(s);
     });
@@ -815,6 +812,9 @@ BOOST_AUTO_TEST_CASE(T12_pending_and_fetch_union_capacity) {
         std::vector<TxHandle> surviving;
         if (!idle) surviving.push_back(c);
         add_live(h, 1, 0x712fee, surviving);
+        const auto limits = h.stats(0).limits;
+        BOOST_REQUIRE_EQUAL(limits.max_pending, 34U);
+        BOOST_REQUIRE_EQUAL(limits.max_donor_claims, 16U);
         std::size_t peak = 0;
         h.observe([&](const Observation &o) {
             allocation_bounds(o.after);
@@ -837,10 +837,6 @@ BOOST_AUTO_TEST_CASE(T12_pending_and_fetch_union_capacity) {
             });
             h.body_rule(0, peer, item, held_forever(body));
         }
-        // Read after the 48 peers connect, since a read delivers the tip and §8.1 decides on/off there.
-        const auto limits = h.stats(0).limits;
-        BOOST_REQUIRE_EQUAL(limits.max_pending, 34U);
-        BOOST_REQUIRE_EQUAL(limits.max_donor_claims, 16U);
         BOOST_REQUIRE(h.run_until([&](const Host &) { return peak == 34; }, 500000000));
         h.run_for(5000000);
         BOOST_CHECK_EQUAL(peak, 34U);
@@ -889,11 +885,6 @@ BOOST_AUTO_TEST_CASE(T12_eight_simultaneous_donors_and_ninth_replacement) {
             if (by_failure) rule = failing_rule(BodyStatus::not_found, body->tx_hash()), rule.result_delay = 5000000;
             h.body_rule(0, peer, item, rule);
         }
-        // §8.1: on for the tip. One peer above 37 keeps rounds going after the disconnect below, so each round samples
-        // 37 of 38 and the nine are in most of them. The fillers abstain, since silent slots would double each round's
-        // duration (§6.9) and the ninth donor would register after the window.
-        top_up_abstaining(h, 0);
-        h.connect_wire(0, silent_peer());
         BOOST_REQUIRE(h.run_until(
             [&](const Host &host) {
                 const auto s = host.stats(0);
@@ -1216,19 +1207,22 @@ BOOST_AUTO_TEST_CASE(T12_suspension_preserves_awaiting_admission_and_existing_co
         for (const auto ending : {Ending::tip, Ending::admission, Ending::resync}) {
             ++subcase;
             // Hand count at M=2: P=36, F=144, Q=16. Through not_found that takes 18 donors at two
-            // marks each. A has a real admitted result with no TxAdmitted yet; B is in flight. v5.37: 37
-            // donors, all of §8.1's sample, so A's item gets 37 YES and counts IN, where 18 would be under `a`.
+            // marks each. A has a real admitted result with no TxAdmitted yet; B is in flight.
             Host h(0x712a000 + subcase, light());
             const auto c = make_body(3000000), body_a = make_body(3000001), body_b = make_body(3000002);
             add_live(h, 2, 0x712a00 + subcase, {c});
+            const auto limits = h.stats(0).limits;
+            BOOST_REQUIRE_EQUAL(limits.max_failure_marks, 144U);
+            BOOST_REQUIRE_EQUAL(limits.max_donor_failure_marks, 16U);
+            BOOST_REQUIRE_EQUAL(limits.max_pending, 36U);
             const auto a = h.id_of(0, body_a), b = h.id_of(0, body_b);
             const auto new_claim = h.id_of(0, make_body(3200000));
             bool replies_enabled = true, failures_enabled = false, new_claim_phase = false;
             unsigned new_claim_responses = 0;
-            std::vector<PeerId> peers(MIN_PEERS);
-            std::vector<std::vector<ShortId>> failure_ids(MIN_PEERS);
-            std::vector<std::size_t> next(MIN_PEERS, 0);
-            for (std::size_t d = 0; d < MIN_PEERS; ++d) {
+            std::vector<PeerId> peers(18);
+            std::vector<std::vector<ShortId>> failure_ids(18);
+            std::vector<std::size_t> next(18, 0);
+            for (std::size_t d = 0; d < 18; ++d) {
                 peers[d] = h.connect_wire(0, [&, d](const WireInput &input) -> std::vector<WireReply> {
                     if (!replies_enabled || input.poll == nullptr) return {};
                     IdSet excluded;
@@ -1240,7 +1234,7 @@ BOOST_AUTO_TEST_CASE(T12_suspension_preserves_awaiting_admission_and_existing_co
                     return {{diff_reply(*input.poll, claim_on(*input.poll, {a, b}, excluded, 0x712a)), 1}};
                 });
             }
-            for (std::size_t d = 0; d < MIN_PEERS; ++d) {
+            for (std::size_t d = 0; d < 18; ++d) {
                 BodyRule a_rule;
                 a_rule.body = body_a;
                 a_rule.result_delay = 1;
@@ -1258,11 +1252,6 @@ BOOST_AUTO_TEST_CASE(T12_suspension_preserves_awaiting_admission_and_existing_co
                     h.body_rule(0, peers[d], id, failing_rule(outcome, hash));
                 }
             }
-            // Read once the peers are connected: a read delivers the tip, and §8.1 decides on/off there.
-            const auto limits = h.stats(0).limits;
-            BOOST_REQUIRE_EQUAL(limits.max_failure_marks, 144U);
-            BOOST_REQUIRE_EQUAL(limits.max_donor_failure_marks, 16U);
-            BOOST_REQUIRE_EQUAL(limits.max_pending, 36U);
             // Establish A's evidence and its admitted-result gap, and B's in-flight fetch.
             BOOST_REQUIRE(h.run_until(
                 [&](const Host &host) {

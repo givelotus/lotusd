@@ -14,8 +14,8 @@ constexpr std::uint64_t INDEX_CEILING = (std::uint64_t{1} << 39) - 1;
 }
 ApiError derive_limits(std::uint64_t m, std::uint32_t peers,
                        std::uint64_t max_indexed_inputs, std::uint64_t max_inputs_per_body,
-                       Limits &out, std::uint32_t sample_size) noexcept {
-    if (m == 0 || m > MAX_M || peers > MAX_D || !valid_sample_size(sample_size)) return ApiError::invalid_argument;
+                       Limits &out) noexcept {
+    if (m == 0 || m > MAX_M || peers > MAX_D) return ApiError::invalid_argument;
     Limits l{};
     l.max_set_size = m;
     l.max_peers = peers;
@@ -33,7 +33,7 @@ ApiError derive_limits(std::uint64_t m, std::uint32_t peers,
     l.max_symbol_index = std::min(INDEX_CEILING, 64 * m + 4096);
     l.max_cells = std::min<std::uint64_t>(l.max_symbol_index + 1, WIRE_MAX_CELLS);
     l.max_cached_cells = snowstorm::detail::cached_cell_limit(l.max_cells, m);
-    l.max_retained_cells = sample_size * l.max_cells;
+    l.max_retained_cells = SAMPLE_SIZE * l.max_cells;
     l.max_inbound_claims = 2 * m;
     l.max_outbound_claims = 2 * m + l.max_pending;
     l.max_donors_per_id = std::min<std::uint64_t>(peers, 8);

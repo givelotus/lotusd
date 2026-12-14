@@ -22,7 +22,6 @@ from test_framework.messages import (
     NODE_NETWORK,
     AvalanchePrefilledProof,
     calculate_shortid,
-    id_order,
     msg_avaproofsreq,
     msg_getavaproofs,
 )
@@ -314,7 +313,7 @@ class CompactProofsTest(BitcoinTestFramework):
         assert avaproofs is not None
         expected_shortids = [
             calculate_shortid(avaproofs.key0, avaproofs.key1, proofid)
-            for proofid in sorted(proofids, key=id_order)
+            for proofid in sorted(proofids)
         ]
         assert_equal(expected_shortids, avaproofs.shortids)
 
@@ -347,7 +346,7 @@ class CompactProofsTest(BitcoinTestFramework):
         assert avaproofs is not None
         expected_shortids = [
             calculate_shortid(avaproofs.key0, avaproofs.key1, proofid)
-            for proofid in sorted(proofids, key=id_order)
+            for proofid in sorted(proofids)
         ]
         assert_equal(expected_shortids, avaproofs.shortids)
 
@@ -395,7 +394,7 @@ class CompactProofsTest(BitcoinTestFramework):
         # have the same indices than the `proofs` list.
         proofids = [p.proofid for p in proofs]
         shortid_map = {}
-        for proofid in sorted(proofids, key=id_order):
+        for proofid in sorted(proofids):
             shortid_map[proofid] = calculate_shortid(key0, key1, proofid)
 
         self.log.info("The node ignores unsollicited avaproofs")

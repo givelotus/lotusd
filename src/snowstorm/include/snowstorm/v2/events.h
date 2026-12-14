@@ -100,12 +100,6 @@ struct TipChanged {
     JournalSeq seq{};
     TipChangeKind kind{TipChangeKind::connected};
     std::vector<AdmittedEntry> surviving;
-    /** §11.3 [2026-12-13]: how many of the old tip's frozen batches, from the first, the connected
-     * block holds exactly; 0 for any other block, a disconnect or a reorg. Later batches stay frozen. */
-    std::uint32_t consumed_epochs{};
-    /** §11.3 [2026-12-13]: how many of the batches after those stay frozen, from the first: those the host can
-     * still mine on the new tip together. The core keeps fewer when a member is gone from `surviving`. */
-    std::uint32_t kept_epochs{};
 };
 /** §11.2: the host lost journal entries on this tip. Stale only for a wrong context. */
 struct JournalOverflowed {
@@ -159,14 +153,6 @@ struct Frozen {
     std::vector<FrozenEntry> batch;
     /** §5.5: the host may pin this for block lookup and template construction. */
     CommitmentViewRef overlay_view;
-    /** §10, observation only: rounds opened in the epoch that froze, the time of the cut
-     * that started it and of the freeze, and the number polled by the round that froze. */
-    std::uint64_t rounds{};
-    Time cut{};
-    Time frozen{};
-    std::uint32_t polled{};
-    /** §11.3 [2026-12-13]: a batch the old tip froze, kept frozen on this tip without a vote. */
-    bool carried{};
 };
 /** §1.3: the host picks any penalty; the core disconnects nothing. */
 struct PeerMisbehaved {

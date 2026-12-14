@@ -10,16 +10,6 @@ std::array<PeerId, MIN_PEERS> silent_peers(Host &host, NodeId node) {
     for (auto &peer : peers) peer = host.connect_wire(node, silent_peer());
     return peers;
 }
-std::vector<PeerId> top_up(Host &host, NodeId node) {
-    std::vector<PeerId> added;
-    while (host.pollable_peers(node) < MIN_PEERS) added.push_back(host.connect_wire(node, silent_peer()));
-    return added;
-}
-std::vector<PeerId> top_up_abstaining(Host &host, NodeId node) {
-    std::vector<PeerId> added;
-    while (host.pollable_peers(node) < MIN_PEERS) added.push_back(host.connect_wire(node, abstaining_peer(oracle_wire::RESOURCE_LIMITED)));
-    return added;
-}
 TipSpec tip_with(std::vector<TxHandle> surviving, std::uint64_t height) {
     auto tip = default_tip(height);
     tip.surviving = std::move(surviving);

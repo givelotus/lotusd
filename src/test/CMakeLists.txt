@@ -189,7 +189,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		v2_candidate_state_tests.cpp
 		v2_coin_rent_tests.cpp
 		v2_fee_definition_tests.cpp
-		v2_coinbase_pipeline_tests.cpp
 		v2_state_transition_tests.cpp
 		blockstatus_tests.cpp
 		blockstorage_tests.cpp
@@ -260,17 +259,13 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		merkleblock_tests.cpp
 		miner_tests.cpp
 		mining_pool_tests.cpp
-		money_range_tests.cpp
 		monolith_opcodes_tests.cpp
 		multisig_tests.cpp
 		net_peer_eviction_tests.cpp
-		native_multisig_tests.cpp
 		net_tests.cpp
 		net_websocket_tests.cpp
 		net_webtransport_tests.cpp
 		netbase_tests.cpp
-		netsize_gossip_tests.cpp
-		netsize_tests.cpp
 		op_reversebytes_tests.cpp
 		orphanage_tests.cpp
 		outside_mempool_tests.cpp
@@ -420,7 +415,7 @@ add_boost_test_runners_with_upgrade_activated(bitcoin test_bitcoin)
 
 target_link_libraries(test_bitcoin rpcclient testutil)
 if(ENABLE_SNOWSTORM)
-	target_sources(test_bitcoin PRIVATE snowstorm_holding_tests.cpp snowstorm_host_tests.cpp snowstorm_host_order_tests.cpp)
+	target_sources(test_bitcoin PRIVATE snowstorm_host_tests.cpp)
 endif()
 if(BUILD_CHRONIK)
 	target_link_libraries(test_bitcoin chronik_native_host_abc)

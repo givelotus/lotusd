@@ -12,7 +12,7 @@ from test_framework.address import (
 )
 from test_framework.blocktools import GENESIS_CB_PK, create_block, create_coinbase
 from test_framework.fees import legacy_cost, relay_fee
-from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut, id_order
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -133,7 +133,7 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
                 for tx_idx, entry in enumerate(page_txs):
                     script_tx = script_history.txs[tx_idx]
                     if "txid" in entry:
-                        assert_equal(script_tx.txid.hex(), entry["txid"])
+                        assert_equal(script_tx.txid[::-1].hex(), entry["txid"])
                     if "time_first_seen" in entry:
                         assert_equal(
                             script_tx.time_first_seen, entry["time_first_seen"]
@@ -143,7 +143,7 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
                         assert_equal(
                             script_tx.block,
                             pb.BlockMetadata(
-                                hash=bytes.fromhex(block_hash),
+                                hash=bytes.fromhex(block_hash)[::-1],
                                 height=block_height,
                                 timestamp=script_tx.block.timestamp,
                             ),
@@ -224,8 +224,8 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
             if time_first_seen == 0:
                 time_first_seen = 1 << 64
             if entry.get("is_coinbase", False):
-                return (time_first_seen, -1)
-            return (time_first_seen, id_order(txid))
+                txid = ""
+            return (time_first_seen, txid)
 
         mempooltxs = sorted(
             [

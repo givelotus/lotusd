@@ -24,7 +24,7 @@ if(BUILD_ZMQ)
 endif()
 option(BUILD_CLI "Build lotus-cli" ON)
 option(BUILD_TX "Build lotus-tx" ON)
-option(BUILD_SEEDER "Build lotus-seeder" ON)
+option(BUILD_SEEDER "Build bitcoin-seeder" ON)
 option(BUILD_LIBBITCOINCONSENSUS "Build the bitcoinconsenus shared library" ON)
 option(BUILD_CHAINSTATE "Build lotus-chainstate" OFF)
 option(BUILD_IGUANA "Activate the Iguana debugger" ON)
@@ -907,7 +907,7 @@ add_library(rpcclient
 
 target_link_libraries(rpcclient univalue util)
 
-# lotus-seeder
+# bitcoin-seeder
 if(BUILD_SEEDER)
 	add_subdirectory(seeder)
 endif()
@@ -1144,7 +1144,6 @@ target_link_libraries(common lotus_v2_header)
 
 target_sources(server PRIVATE net/v2_protocol_handler.cpp)
 target_sources(server PRIVATE net/txrelay_index.cpp)
-target_sources(server PRIVATE net/netsize.cpp net/netsize_gossip.cpp)
 
 target_sources(server PRIVATE avalanche/preconsensus.cpp)
 

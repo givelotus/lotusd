@@ -66,7 +66,6 @@ using node::BlockAssembler;
 using node::BlockFitter;
 using node::CBlockTemplate;
 using node::IsCoinbaseVersion;
-using node::MayHandOutBlockTemplate;
 using node::NodeContext;
 using node::UpdateTime;
 using util::ToString;
@@ -707,10 +706,7 @@ static RPCHelpMan getchainconfig() {
             mining.pushKV("pow", MiningProofOfWork(params));
             mining.pushKV("testgeneration", params.MineBlocksOnDemand());
             UniValue features(UniValue::VOBJ);
-            // INHERITED-FORMAT-ONLY: whether this network takes the inherited
-            // transaction versions 1 and 2 at all. Only regtest does.
-            features.pushKV("legacytransactions",
-                            params.GetConsensus().allowLegacyTransactions);
+            features.pushKV("legacytransactions", true);
             features.pushKV("nativetransactions", true);
             features.pushKV("message_signing",
                             "lotus-chain-bound-compact-ecdsa-v1");
@@ -951,233 +947,6 @@ static UniValue TreasuryRewardsToUniv(const std::vector<CTxOut> &treasury) {
     return rewards;
 }
 
-/**
- * The help of the `rtt` object, for every RPC that returns one.
- */
-static RPCResult RTTResultDoc() {
-    return RPCResult{
-        RPCResult::Type::OBJ,
-        "rtt",
-        /* optional */ true,
-        "The real-time target parameters. Only present if -enablertt is set "
-        "(the default). Once avalanche has finalized a block, a block whose "
-        "hash is above the real-time target when this node receives its "
-        "header is parked (policy-bad-rtt), so a miner must meet nexttarget "
-        "and not only the block's own target.",
-        {
-            {RPCResult::Type::ARR,
-             "prevheadertime",
-             "The time the previous block headers were received, "
-             "expressed in " +
-                 UNIX_EPOCH_TIME +
-                 ". Contains 5 values, for the headers at height N-1, N-2, "
-                 "N-5, N-11 and N-17, where N is the height of the block "
-                 "being built.",
-             {
-                 {RPCResult::Type::NUM_TIME, "prevheadertime",
-                  "The time the block header was received, expressed in " +
-                      UNIX_EPOCH_TIME},
-             }},
-            {RPCResult::Type::STR, "prevbits",
-             "The previous block compressed target"},
-            {RPCResult::Type::NUM_TIME, "nodetime",
-             "The node local time in " + UNIX_EPOCH_TIME},
-            {RPCResult::Type::STR_HEX, "nexttarget",
-             "The real-time target in compact format: what the block's hash "
-             "must not exceed if its header reaches the network at nodetime. "
-             "It is never above the block's own target, and rises as time "
-             "passes without a block."},
-        }};
-}
-
-/**
- * The `rtt` object of getblocktemplate and getrawunsolvedblock, added to
- * result when the real-time target is enabled: what the policy will hold a
- * block with these bits and this header time to if its header is received
- * at adjustedTime, and the inputs a miner needs to work it out for a later
- * time. The parent is described by value (its bits, header time and the
- * receive times of its ancestors) so that a caller holding a snapshot and a
- * caller holding the block index build the same object.
- */
-static void
-PushRTT(UniValue &result, const Consensus::Params &consensusParams,
-        uint32_t prevBits, int64_t prevBlockTime,
-        const RTTHeaderReceivedTimes &prevHeaderReceivedTime, uint32_t nBits,
-        int64_t blockTime, int64_t adjustedTime) {
-    // The switch does not depend on the parent.
-    if (!isRTTEnabled(consensusParams, nullptr)) {
-        return;
-    }
-
-    uint32_t nextTarget = nBits;
-    if (RTTAppliesAtBlockTime(consensusParams, blockTime, prevBlockTime)) {
-        auto rttTarget = GetNextRTTWorkRequired(
-            prevBits, prevHeaderReceivedTime, adjustedTime, consensusParams);
-        if (rttTarget && arith_uint256().SetCompact(*rttTarget) <
-                             arith_uint256().SetCompact(nBits)) {
-            nextTarget = *rttTarget;
-        }
-    }
-
-    // Let the miner recompute RTT on their end if they want to do so
-    UniValue rtt(UniValue::VOBJ);
-    UniValue prevHeaderTimes(UniValue::VARR);
-    for (size_t i : {1, 2, 5, 11, 17}) {
-        prevHeaderTimes.push_back(prevHeaderReceivedTime[i]);
-    }
-    rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
-    rtt.pushKV("prevbits", strprintf("%08x", prevBits));
-    rtt.pushKV("nodetime", adjustedTime);
-    rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
-    result.pushKV("rtt", std::move(rtt));
-}
-
-/** The output a template's own coinbase pays: anyone can spend it. */
-static CTxOut DefaultCoinbaseOutput(uint32_t coinbase_version) {
-    return coinbase_version == 7 ? OpTrueOutput(Amount::zero())
-                                 : CTxOut(Amount::zero(), CScript() << OP_TRUE);
-}
-
-/**
- * The template the block assembler built last for getblocktemplate and
- * getrawunsolvedblock, and what it was built from. It is kept while the tip,
- * what a Snowstorm host froze and the coinbase version are those it was
- * built from, and for five seconds after the mempool changes, unless the
- * time of a request would give a block other bits (where the network lets
- * the bits follow the time), as the subsidy and the state root follow the
- * bits. A request takes its own time and coinbase from it
- * (BlockForRequest).
- */
-struct AssembledRpcTemplate {
-    const CTxMemPool *mempool{nullptr};
-    CBlockIndex *prev{nullptr};
-    int64_t built_at{0};
-    unsigned int transactions_updated{0};
-    node::TemplatePolicyState policy;
-    uint32_t coinbase_version{0};
-    //! What the coinbase of `built` pays.
-    CTxOut payout;
-    std::unique_ptr<CBlockTemplate> built;
-    //! The record submitblock finds it by, with the root of its transactions
-    //! after the coinbase (subtree A).
-    std::shared_ptr<const node::MiningTemplateSnapshot> tmpl;
-    //! V2OrdinaryAccounting of each transaction after the coinbase.
-    std::vector<lotus::v2::MonetaryOrdinaryTx> accounting;
-};
-static std::shared_ptr<const AssembledRpcTemplate>
-    g_rpc_template GUARDED_BY(cs_main);
-
-static std::shared_ptr<const AssembledRpcTemplate>
-AssembledRpcTemplateFor(const Config &config, NodeContext &node,
-                        Chainstate &chainstate, const CTxMemPool &mempool,
-                        const BlockAssembler::Options &options,
-                        int64_t adjusted_time)
-    EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-    CBlockIndex *tip{chainstate.m_chain.Tip()};
-    const auto same_bits{[&](const CBlock &built) {
-        CBlockHeader header{built.GetBlockHeader()};
-        UpdateTime(&header, chainstate.m_chainman.GetParams(), tip,
-                   adjusted_time);
-        return header.nBits == built.nBits;
-    }};
-    const node::TemplatePolicyState policy{
-        node::TemplatePolicyStateOn(mempool, tip->GetBlockHash())};
-    const unsigned int transactions_updated{mempool.GetTransactionsUpdated()};
-    if (g_rpc_template && g_rpc_template->mempool == &mempool &&
-        g_rpc_template->prev == tip &&
-        g_rpc_template->policy == policy &&
-        g_rpc_template->coinbase_version == options.coinbase_version &&
-        same_bits(g_rpc_template->built->block) &&
-        (g_rpc_template->transactions_updated == transactions_updated ||
-         GetTime() - g_rpc_template->built_at <= 5)) {
-        return g_rpc_template;
-    }
-    // A failure from here on leaves no template to reuse.
-    g_rpc_template.reset();
-    auto next{std::make_shared<AssembledRpcTemplate>()};
-    next->mempool = &mempool;
-    next->prev = tip;
-    next->built_at = GetTime();
-    next->transactions_updated = transactions_updated;
-    next->policy = policy;
-    next->coinbase_version = options.coinbase_version;
-    next->payout = DefaultCoinbaseOutput(options.coinbase_version);
-    next->built = BlockAssembler{BlockFitter(config), chainstate, &mempool,
-                                 options, node.avalanche.get()}
-                      .CreateNewBlock(next->payout);
-    if (!next->built) {
-        throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
-    }
-    node::SnapshotPublisher &publisher =
-        node.snapshot_publisher ? *node.snapshot_publisher
-                                : node::GetGlobalSnapshotPublisher();
-    auto tmpl{std::make_shared<node::MiningTemplateSnapshot>(
-        node::MiningTemplateOf(*next->built, *tip,
-                               publisher.AllocateTemplateId()))};
-    publisher.RecordMiningTemplate(*tmpl);
-    next->tmpl = std::move(tmpl);
-    const auto &entries{next->built->entries};
-    next->accounting.reserve(entries.size());
-    for (size_t i = 1; i < entries.size(); ++i) {
-        next->accounting.push_back(
-            V2OrdinaryAccounting(*entries[i].tx, entries[i].fees));
-    }
-    g_rpc_template = std::move(next);
-    return g_rpc_template;
-}
-
-/**
- * The block a request is given from a cached template
- * (AssembledRpcTemplateFor, with the same time): the same transactions
- * after the coinbase and the same bits, so the same state root, which does
- * not hold the coinbase; the request's time; and a coinbase paying
- * `payout` and the payees as they are now (`payees`, which a staking reward
- * winner or a treasury slate can change on the same tip). A coinbase other
- * than the template's changes the merkle root, worked out from the root of
- * the other transactions, and the size, and is checked with the header
- * (TestTemplateValidity, which checks the transactions after the coinbase no
- * more).
- */
-static CBlock BlockForRequest(const AssembledRpcTemplate &cached,
-                              const CTxOut &payout, Chainstate &chainstate,
-                              const avalanche::Processor *avalanche,
-                              int64_t adjusted_time,
-                              node::CoinbasePayees &payees)
-    EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-    const CChainParams &params{chainstate.m_chainman.GetParams()};
-    CBlock block{cached.built->block};
-    UpdateTime(&block, params, cached.prev, adjusted_time);
-    CHECK_NONFATAL(block.nBits == cached.built->block.nBits);
-    block.nNonce = 0;
-    // As CreateNewBlock takes them, under the chain lock: the Avalanche
-    // locks they take (the staking rewards and treasury ones) take no other.
-    payees = node::GetCoinbasePayees(avalanche, params.GetConsensus(),
-                                     block.hashPrevBlock, cached.prev->nHeight);
-    CMutableTransaction coinbase{node::CreateCoinbaseShell(
-        cached.coinbase_version, block.hashPrevBlock, int(block.nHeight))};
-    node::PayCoinbaseShares(
-        coinbase, payout, payees,
-        node::SplitCoinbaseClaim(payees, cached.tmpl->block_reward));
-    if (CTransaction{coinbase}.GetHash() == block.vtx[0]->GetHash()) {
-        // The coinbase the template was built and checked with.
-        return block;
-    }
-    const uint64_t other_size{
-        block.GetSize() - BlockFramedTxSize(GetSerializeSize(*block.vtx[0]))};
-    block.vtx[0] = MakeTransactionRef(std::move(coinbase));
-    block.SetSize(other_size +
-                  BlockFramedTxSize(GetSerializeSize(*block.vtx[0])));
-    block.hashMerkleRoot = ComputeV2TxRootFromSubtreeA(
-        *block.vtx[0], cached.tmpl->subtree_a_root);
-    BlockValidationState state;
-    if (!node::TestTemplateValidity(state, chainstate, block, cached.prev,
-                                    cached.accounting)) {
-        throw JSONRPCError(RPC_VERIFY_ERROR,
-                           "block template: " + state.ToString());
-    }
-    return block;
-}
-
 static RPCHelpMan getblocktemplate() {
     return RPCHelpMan{
         "getblocktemplate",
@@ -1289,11 +1058,10 @@ static RPCHelpMan getblocktemplate() {
                                "transaction data encoded in hexadecimal "
                                "(byte-for-byte)"},
                               {RPCResult::Type::STR_HEX, "txid",
-                               "transaction id: the hex of its bytes in "
-                               "digest order"},
+                               "transaction id encoded in little-endian "
+                               "hexadecimal"},
                               {RPCResult::Type::STR_HEX, "hash",
-                               "transaction hash: the hex of its bytes in "
-                               "digest order"},
+                               "hash encoded in little-endian hexadecimal"},
                               {RPCResult::Type::ARR,
                                "depends",
                                "array of numbers",
@@ -1369,9 +1137,7 @@ static RPCHelpMan getblocktemplate() {
                           }},
                          {RPCResult::Type::ELISION, "", ""},
                      }},
-                    {RPCResult::Type::STR, "target",
-                     "The hash target: a number, in hex with its most "
-                     "significant digit first"},
+                    {RPCResult::Type::STR, "target", "The hash target"},
                     {RPCResult::Type::NUM_TIME, "mintime",
                      "The minimum timestamp appropriate for the next block "
                      "time, expressed in " +
@@ -1399,7 +1165,31 @@ static RPCHelpMan getblocktemplate() {
                      "compressed target of next block"},
                     {RPCResult::Type::NUM, "height",
                      "The height of the next block"},
-                    RTTResultDoc(),
+                    {RPCResult::Type::OBJ,
+                     "rtt",
+                     "The real-time target parameters. Only present after the "
+                     "Nov. 15, 2024 upgrade activated and if -enablertt is set",
+                     {
+                         {RPCResult::Type::ARR,
+                          "prevheadertime",
+                          "The time the preview block headers were received, "
+                          "expressed in " +
+                              UNIX_EPOCH_TIME +
+                              ". Contains 4 values for headers at height N-2, "
+                              "N-5, N-11 and N-17.",
+                          {
+                              {RPCResult::Type::NUM_TIME, "prevheadertime",
+                               "The time the block header was received, "
+                               "expressed in " +
+                                   UNIX_EPOCH_TIME},
+                          }},
+                         {RPCResult::Type::STR, "prevbits",
+                          "The previous block compressed target"},
+                         {RPCResult::Type::NUM_TIME, "nodetime",
+                          "The node local time in " + UNIX_EPOCH_TIME},
+                         {RPCResult::Type::STR_HEX, "nexttarget",
+                          "The real-time target in compact format"},
+                     }},
                     {RPCResult::Type::OBJ,
                      "stakingrewards",
                      "information related to the coinbase staking reward "
@@ -1537,7 +1327,9 @@ static RPCHelpMan getblocktemplate() {
             }
             if (!has_custom_miner_address) {
                 coinbase_output =
-                    DefaultCoinbaseOutput(gbt_options.coinbase_version);
+                    gbt_options.coinbase_version == 7
+                        ? OpTrueOutput(Amount::zero())
+                        : CTxOut(Amount::zero(), CScript() << OP_TRUE);
             }
             const bool compact_template = (strMode == "compact_template");
 
@@ -1548,8 +1340,7 @@ static RPCHelpMan getblocktemplate() {
                                    "Bitcoin is not connected!");
             }
 
-            if (!MayHandOutBlockTemplate(config.GetChainParams(),
-                                         chainman.IsInitialBlockDownload())) {
+            if (chainman.IsInitialBlockDownload()) {
                 throw JSONRPCError(
                     RPC_CLIENT_IN_INITIAL_DOWNLOAD, PACKAGE_NAME
                     " is in initial sync and waiting for blocks...");
@@ -1676,41 +1467,22 @@ static RPCHelpMan getblocktemplate() {
                     DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
                 node.avalanche->isPreconsensusActivated(nullptr);
 
-            // While a Snowstorm host runs the published snapshot carries no
-            // template: the block assembler builds it, further down, from
-            // what the host froze (node::AssemblerBuildsTemplates).
-            const bool assembler_templates = node::AssemblerBuildsTemplates();
-
-            // A new tip is announced (g_best_block, which ends a longpoll)
-            // before its snapshot is published, so the latest snapshot can
-            // still be the block before. Its template is not the one to
-            // return: publish the tip's.
-            const BlockHash best_block{WITH_LOCK(
-                g_best_block_mutex, return g_best_block
-                                               ? g_best_block->GetBlockHash()
-                                               : BlockHash{})};
             auto snap = publisher.Load();
             if ((!snap || !snap->chain_valid ||
                  snap->chainman_ptr != &chainman ||
-                 !snap->mining_template.template_valid ||
-                 (!best_block.IsNull() &&
-                  snap->best_block_hash != best_block)) &&
+                 !snap->mining_template.template_valid) &&
                 configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining && !assembler_templates) {
+                !avalanche_preconsensus_mining) {
                 LOCK(cs_main);
                 node::PublishChainTipSnapshot(chainman, &mempool);
                 snap = publisher.Load();
             }
 
-            // Runs once, or again when a block arrived while the template
-            // was put together: the caller asked for a template, not for a
-            // reason to ask again.
-            int stale_templates{0};
-            while (snap && snap->chain_valid &&
-                   snap->chainman_ptr == &chainman &&
-                   snap->mining_template.template_valid &&
-                   configured_block_version == lotus::v2::kHeaderVersion &&
-                   !avalanche_preconsensus_mining && !assembler_templates) {
+            if (snap && snap->chain_valid &&
+                snap->chainman_ptr == &chainman &&
+                snap->mining_template.template_valid &&
+                configured_block_version == lotus::v2::kHeaderVersion &&
+                !avalanche_preconsensus_mining) {
                 snap->EnsureMiningTemplate();
                 const node::MiningTemplateSnapshot &tmpl =
                     snap->mining_template;
@@ -1760,12 +1532,10 @@ static RPCHelpMan getblocktemplate() {
                 std::memcpy(hashSubtreeARoot.begin(),
                             tmpl.subtree_a_root.data(), 32);
 
-                // The state root follows from the template's UTXO tree
-                // and the parent's monetary state. It does not depend on
-                // the coinbase, whose coins enter the tree with the next
-                // block.
+                // Compute state root in ~27 BLAKE3 hashes from pre-computed
+                // UTXO root and effective cost sum.
                 const uint256 hashStateRoot = ComputeV2StateRootFromTemplate(
-                    tmpl.v2_base_state, nBits);
+                    tmpl.v2_base_state, coinbaseConst, nBits);
 
                 const uint64_t blocksize =
                     lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
@@ -1785,7 +1555,6 @@ static RPCHelpMan getblocktemplate() {
                 // Overlay membership authenticates neither scripts nor input
                 // provenance. Validate the pinned selection once; warm reads
                 // retain the native cached-root path without writer locks.
-                bool parent_changed{false};
                 {
                     std::lock_guard<std::mutex> validation_lock(*tmpl.validation_mutex);
                     if (!tmpl.validated) {
@@ -1797,31 +1566,19 @@ static RPCHelpMan getblocktemplate() {
                         auto &chainstate = chainman.ActiveChainstate();
                         auto *tip = chainstate.m_chain.Tip();
                         if (!tip || tip->GetBlockHash() != tmpl.prev_block_hash) {
-                            parent_changed = true;
-                        } else {
-                            BlockValidationState state;
-                            if (!TestBlockValidity(state, chainparams, chainstate, candidate,
-                                    tip, GetAdjustedTime,
-                                    BlockValidationOptions(config).withCheckPoW(false)
-                                                                  .withCheckMerkleRoot(true))) {
-                                throw JSONRPCError(RPC_VERIFY_ERROR, "getblocktemplate: " + state.ToString());
-                            }
-                            tmpl.validated = true;
+                            throw JSONRPCError(RPC_VERIFY_ERROR,
+                                               "Template parent changed during "
+                                               "assembly; retry");
                         }
+                        BlockValidationState state;
+                        if (!TestBlockValidity(state, chainparams, chainstate, candidate,
+                                tip, GetAdjustedTime,
+                                BlockValidationOptions(config).withCheckPoW(false)
+                                                              .withCheckMerkleRoot(true))) {
+                            throw JSONRPCError(RPC_VERIFY_ERROR, "getblocktemplate: " + state.ToString());
+                        }
+                        tmpl.validated = true;
                     }
-                }
-                if (parent_changed) {
-                    // The template's locks are released: the snapshot is let
-                    // go of here. Start again from the new tip's.
-                    if (++stale_templates > 3) {
-                        throw JSONRPCError(RPC_VERIFY_ERROR,
-                                           "Template parent changed during "
-                                           "assembly; retry");
-                    }
-                    LOCK(cs_main);
-                    node::PublishChainTipSnapshot(chainman, &mempool);
-                    snap = publisher.Load();
-                    continue;
                 }
                 DataStream ss_header{};
                 ss_header << candidate_header;
@@ -1915,7 +1672,6 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("longpollid",
                               snap->best_block_hash.GetHex() +
                                   ToString(snap->transactions_updated));
-                // A target is a number: most significant digit first.
                 result.pushKV("target", hashTarget.GetHex());
                 result.pushKV("mintime", tmpl.min_time);
                 result.pushKV("mutable", std::move(aMutable));
@@ -1928,74 +1684,159 @@ static RPCHelpMan getblocktemplate() {
                 result.pushKV("bits", strprintf("%08x", nBits));
                 result.pushKV("height", int64_t(tmpl.next_height));
 
-                // The snapshot holds what the policy reads from the block
-                // index: the tip's nBits, header time and receive times.
-                PushRTT(result, consensusParams, snap->nBits, snap->time,
-                        snap->prev_header_received_time, nBits, curtime,
-                        adjustedTime);
+                if (gArgs.GetBoolArg("-enablertt", DEFAULT_ENABLE_RTT)) {
+                    uint32_t nextTarget = nBits;
+                    if (RTTAppliesAtBlockTime(consensusParams, curtime,
+                                              snap->time)) {
+                        // The snapshot holds what the policy reads from the
+                        // block index: the tip's nBits and receive times.
+                        auto rttTarget = GetNextRTTWorkRequired(
+                            snap->nBits, snap->prev_header_received_time,
+                            adjustedTime, consensusParams);
+                        if (rttTarget &&
+                            arith_uint256().SetCompact(*rttTarget) <
+                                hashTarget) {
+                            nextTarget = *rttTarget;
+                        }
+                    }
+
+                    UniValue rtt(UniValue::VOBJ);
+                    UniValue prevHeaderTimes(UniValue::VARR);
+                    for (size_t i : {1, 2, 5, 11, 17}) {
+                        prevHeaderTimes.push_back(
+                            snap->prev_header_received_time[i]);
+                    }
+                    rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
+                    rtt.pushKV("prevbits", strprintf("%08x", snap->nBits));
+                    rtt.pushKV("nodetime", adjustedTime);
+                    rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
+                    result.pushKV("rtt", std::move(rtt));
+                }
 
                 co_return result;
             }
 
-            const int64_t adjustedTime =
-                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-            std::shared_ptr<const AssembledRpcTemplate> cached;
-            CBlock block;
-            // What the reply says of the parent, read under the chain lock;
-            // the rest of the reply is put together without it.
-            int64_t parent_mtp{0}, parent_time{0};
-            uint32_t parent_bits{0};
-            node::CoinbasePayees payees;
-            RTTHeaderReceivedTimes parent_received_times{};
-            uint64_t size_limit{0};
-            {
-                LOCK(cs_main);
-                Chainstate &active_chainstate = chainman.ActiveChainstate();
-                cached = AssembledRpcTemplateFor(config, node,
-                                                 active_chainstate, mempool,
-                                                 gbt_options, adjustedTime);
-                block = BlockForRequest(*cached, coinbase_output,
-                                        active_chainstate,
-                                        node.avalanche.get(), adjustedTime,
-                                        payees);
-                const CBlockIndex *prev{cached->prev};
-                parent_mtp = prev->GetMedianTimePast();
-                parent_time = prev->GetBlockTime();
-                parent_bits = prev->nBits;
-                parent_received_times = GetRTTHeaderReceivedTimes(prev);
-                size_limit =
-                    chainman.m_blockman.NextBlockSizeLimit(prev).limit;
-                nTransactionsUpdatedLast = cached->transactions_updated;
+            LOCK(cs_main);
+            Chainstate &active_chainstate = chainman.ActiveChainstate();
+            CChain &active_chain = active_chainstate.m_chain;
+
+            // Update block
+            static CBlockIndex *pindexPrev;
+            static int64_t time_start;
+            static std::unique_ptr<CBlockTemplate> pblocktemplate;
+            if (pindexPrev != active_chain.Tip() || has_custom_miner_address ||
+                (pblocktemplate &&
+                 uint32_t(pblocktemplate->block.vtx[0]->nVersion) !=
+                     gbt_options.coinbase_version) ||
+                (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast &&
+                 GetTime() - time_start > 5)) {
+                // Clear pindexPrev so future calls make a new block, despite
+                // any failures from here on
+                pindexPrev = nullptr;
+
+                // Store the pindexBest used before CreateNewBlock, to avoid
+                // races
+                nTransactionsUpdatedLast = mempool.GetTransactionsUpdated();
+                CBlockIndex *pindexPrevNew = active_chain.Tip();
+                time_start = GetTime();
+
+                // Create new block
+                pblocktemplate =
+                    BlockAssembler{BlockFitter(config), active_chainstate,
+                                   &mempool, gbt_options, node.avalanche.get()}
+                        .CreateNewBlock(coinbase_output);
+                if (!pblocktemplate) {
+                    throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
+                }
+
+                // Need to update only after we know CreateNewBlock succeeded
+                pindexPrev = pindexPrevNew;
             }
-            const CBlock *pblock = &block;
-            const node::MiningTemplateSnapshot &tmpl{*cached->tmpl};
+
+            CHECK_NONFATAL(pindexPrev);
+            // pointer for convenience
+            CBlock *pblock = &pblocktemplate->block;
+
+            // Update nTime
+            int64_t adjustedTime =
+                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+            UpdateTime(pblock, chainparams, pindexPrev, adjustedTime);
+            pblock->nNonce = 0;
+            pblock->SetSize(GetSerializeSize(*pblock));
+            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+            pblock->hashStateRoot = ComputeV2BlockStateRoot(
+                *pblock, pindexPrev->GetBlockHash(), pblock->nHeight,
+                uint64_t(pindexPrev->GetMedianTimePast()), false);
+
+            node::MiningTemplateSnapshot fallback_tmpl{};
+            fallback_tmpl.template_id = publisher.AllocateTemplateId();
+            fallback_tmpl.prev_block_hash = pblock->hashPrevBlock;
+            fallback_tmpl.next_height = int(pblock->nHeight);
+            fallback_tmpl.nHeaderVersion = pblock->nHeaderVersion;
+            fallback_tmpl.nBits = pblock->nBits;
+            fallback_tmpl.parent_mtp = pindexPrev->GetMedianTimePast();
+            fallback_tmpl.min_time = fallback_tmpl.parent_mtp + 1;
+            std::vector<lotus::v2::TxIdentityPair> id_pairs;
+            if (pblock->vtx.size() > 1) {
+                id_pairs.reserve(pblock->vtx.size() - 1);
+                fallback_tmpl.non_coinbase_txs.reserve(pblock->vtx.size() - 1);
+                for (size_t i = 1; i < pblock->vtx.size(); ++i) {
+                    fallback_tmpl.non_coinbase_txs.push_back(pblock->vtx[i]);
+                    lotus::v2::TxIdentityPair pair{};
+                    std::memcpy(pair.tx_hash.data(),
+                                pblock->vtx[i]->GetHash().begin(), 32);
+                    std::memcpy(pair.tx_id.data(),
+                                pblock->vtx[i]->GetId().begin(), 32);
+                    id_pairs.push_back(pair);
+                }
+            }
+            fallback_tmpl.subtree_a_root =
+                lotus::v2::TransactionSubtreeARoot(id_pairs);
+            fallback_tmpl.template_valid = true;
+            publisher.RecordMiningTemplate(fallback_tmpl);
             uint256 hashSubtreeARoot;
-            std::memcpy(hashSubtreeARoot.begin(), tmpl.subtree_a_root.data(),
-                        32);
+            std::memcpy(hashSubtreeARoot.begin(),
+                        fallback_tmpl.subtree_a_root.data(), 32);
 
             UniValue aCaps(UniValue::VARR);
             aCaps.push_back("proposal");
 
             Amount coinbasevalue = Amount::zero();
-            for (const auto &o : pblock->vtx[0]->vout) {
-                coinbasevalue += o.nValue;
-            }
 
             UniValue transactions(UniValue::VARR);
-            if (!compact_template) {
-                const auto &tx_hex_vec = tmpl.EnsureTxHex();
-                transactions.reserve(tmpl.non_coinbase_txs.size());
-                for (size_t i = 0; i < tmpl.non_coinbase_txs.size(); ++i) {
-                    const CTransaction &tx = *tmpl.non_coinbase_txs[i];
+            transactions.reserve(pblock->vtx.size());
+            int index_in_template = 0;
+            for (const auto &it : pblock->vtx) {
+                const CTransaction &tx = *it;
+                const TxId txId = tx.GetId();
+
+                if (tx.IsCoinBase()) {
+                    index_in_template++;
+
+                    for (const auto &o : pblock->vtx[0]->vout) {
+                        coinbasevalue += o.nValue;
+                    }
+
+                    continue;
+                }
+
+                if (!compact_template) {
                     UniValue entry(UniValue::VOBJ);
                     entry.reserve(5);
-                    entry.pushKVEnd("data", tx_hex_vec[i]);
-                    entry.pushKVEnd("txid", tx.GetId().GetHex());
+                    entry.pushKVEnd("data", EncodeHexTx(tx));
+                    entry.pushKVEnd("txid", txId.GetHex());
                     entry.pushKVEnd("hash", tx.GetHash().GetHex());
-                    entry.pushKVEnd("fee", tmpl.tx_fees[i] / SATOSHI);
-                    entry.pushKVEnd("sigchecks", tmpl.tx_sigchecks[i]);
+                    entry.pushKVEnd("fee", pblocktemplate
+                                               ->entries[index_in_template]
+                                               .fees /
+                                               SATOSHI);
+                    const int64_t sigChecks =
+                        pblocktemplate->entries[index_in_template].sigChecks;
+                    entry.pushKVEnd("sigchecks", sigChecks);
+
                     transactions.push_back(std::move(entry));
                 }
+                index_in_template++;
             }
 
             const bool simplifyGbt = argsman.GetBoolArg("-simplegbt", false);
@@ -2004,8 +1845,11 @@ static RPCHelpMan getblocktemplate() {
             UniValue aux(UniValue::VOBJ);
             UniValue coinbasetxn(UniValue::VOBJ);
 
-            // The staking reward parameters, of the payees the coinbase pays.
+            // Compute the staking reward parameters
             std::vector<CScript> stakingRewardsPayoutScripts;
+            const node::CoinbasePayees payees = node::GetCoinbasePayees(
+                node.avalanche.get(), consensusParams,
+                pindexPrev->GetBlockHash(), pindexPrev->nHeight);
             const node::CoinbaseShares shares =
                 node::SplitCoinbaseClaim(payees, coinbasevalue);
             if (shares.staking > Amount::zero()) {
@@ -2054,7 +1898,7 @@ static RPCHelpMan getblocktemplate() {
             result.pushKV("version", uint64_t(pblock->nHeaderVersion));
 
             result.pushKV("previousblockhash", pblock->hashPrevBlock.GetHex());
-            result.pushKV("templateid", tmpl.template_id);
+            result.pushKV("templateid", fallback_tmpl.template_id);
             result.pushKV("subtreearoot", hashSubtreeARoot.GetHex());
             result.pushKV("merkleroot", pblock->hashMerkleRoot.GetHex());
             result.pushKV("stateroot", pblock->hashStateRoot.GetHex());
@@ -2073,24 +1917,52 @@ static RPCHelpMan getblocktemplate() {
                           TreasuryRewardsToUniv(shares.treasury));
             result.pushKV("coinbasevalue", int64_t(coinbasevalue / SATOSHI));
             result.pushKV("longpollid",
-                          pblock->hashPrevBlock.GetHex() +
+                          active_chain.Tip()->GetBlockHash().GetHex() +
                               ToString(nTransactionsUpdatedLast));
-            // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
             result.pushKV("mintime",
-                          parent_mtp + 1);
+                          int64_t(pindexPrev->GetMedianTimePast()) + 1);
             result.pushKV("mutable", std::move(aMutable));
             result.pushKV("noncerange", "00000000ffffffff");
+            const uint64_t size_limit{
+                chainman.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
             result.pushKV("sigchecklimit",
                           GetMaxBlockSigChecksCount(size_limit));
             result.pushKV("sizelimit", size_limit);
             result.pushKV("curtime", pblock->GetBlockTime());
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
-            result.pushKV("height", int64_t(pblock->nHeight));
+            result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
 
-            PushRTT(result, consensusParams, parent_bits, parent_time,
-                    parent_received_times, pblock->nBits,
-                    pblock->GetBlockTime(), adjustedTime);
+            if (isRTTEnabled(consensusParams, pindexPrev)) {
+                // Compute the target for RTT
+                uint32_t nextTarget = pblock->nBits;
+                auto rttTarget = GetRTTWorkRequiredForBlock(
+                    consensusParams, pindexPrev, pblock->GetBlockTime(),
+                    adjustedTime);
+                if (rttTarget &&
+                    arith_uint256().SetCompact(*rttTarget) < hashTarget) {
+                    nextTarget = *rttTarget;
+                }
+
+                const RTTHeaderReceivedTimes prevHeaderReceivedTime =
+                    GetRTTHeaderReceivedTimes(pindexPrev);
+
+                // Let the miner recompute RTT on their end if they want to do
+                // so
+                UniValue rtt(UniValue::VOBJ);
+
+                UniValue prevHeaderTimes(UniValue::VARR);
+                for (size_t i : {1, 2, 5, 11, 17}) {
+                    prevHeaderTimes.push_back(prevHeaderReceivedTime[i]);
+                }
+
+                rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
+                rtt.pushKV("prevbits", strprintf("%08x", pindexPrev->nBits));
+                rtt.pushKV("nodetime", adjustedTime);
+                rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
+
+                result.pushKV("rtt", std::move(rtt));
+            }
 
             co_return result;
         },
@@ -2411,11 +2283,7 @@ static RPCHelpMan getrawunsolvedblock() {
             {
                 {RPCResult::Type::STR_HEX, "blockhex",
                  "Serialized block as hex."},
-                {RPCResult::Type::STR_HEX, "target",
-                 "The difficulty target of the block (consensus): a number, "
-                 "in hex with its most significant digit first. See rtt "
-                 "for the target this node's policy holds the block to."},
-                RTTResultDoc(),
+                {RPCResult::Type::STR_HEX, "target", "The difficulty target."},
             },
         },
         RPCExamples{"\nCreate an unsolved block to myaddress\n" +
@@ -2437,53 +2305,52 @@ static RPCHelpMan getrawunsolvedblock() {
             }
 
             ChainstateManager &chainman = EnsureChainman(node);
-            if (!MayHandOutBlockTemplate(chainparams,
-                                         chainman.IsInitialBlockDownload())) {
+            if (!isTestnet && chainman.IsInitialBlockDownload()) {
                 throw JSONRPCError(
                     RPC_CLIENT_IN_INITIAL_DOWNLOAD, PACKAGE_NAME
                     " is in initial sync and waiting for blocks...");
             }
 
+            LOCK(cs_main);
             const CTxMemPool &mempool = EnsureMemPool(node);
+            Chainstate &active_chainstate = chainman.ActiveChainstate();
+            CChain &active_chain = active_chainstate.m_chain;
+
+            CBlockIndex *pindexPrevNew = active_chain.Tip();
+
             const auto options =
                 MiningRpcOptions(NullUniValue, chainman.GetConsensus());
             const CTxOut coinbase_output =
                 CoinbaseDestination(request.params[0].get_str(), chainparams,
                                     options.coinbase_version);
-            const int64_t adjustedTime =
-                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-            // The template getblocktemplate gives, with this coinbase.
-            CBlock block;
-            uint32_t parent_bits{0};
-            int64_t parent_time{0};
-            RTTHeaderReceivedTimes parent_received_times{};
-            {
-                LOCK(cs_main);
-                Chainstate &active_chainstate = chainman.ActiveChainstate();
-                const auto cached{AssembledRpcTemplateFor(
-                    config, node, active_chainstate, mempool, options,
-                    adjustedTime)};
-                node::CoinbasePayees payees;
-                block = BlockForRequest(*cached, coinbase_output,
-                                        active_chainstate,
-                                        node.avalanche.get(), adjustedTime,
-                                        payees);
-                parent_bits = cached->prev->nBits;
-                parent_time = cached->prev->GetBlockTime();
-                parent_received_times =
-                    GetRTTHeaderReceivedTimes(cached->prev);
+            std::unique_ptr<CBlockTemplate> pblocktemplate =
+                BlockAssembler{BlockFitter(config), active_chainstate, &mempool,
+                               options, node.avalanche.get()}
+                    .CreateNewBlock(coinbase_output);
+            if (!pblocktemplate) {
+                throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
             }
 
+            CHECK_NONFATAL(pindexPrevNew);
+
+            CBlock *pblock = &pblocktemplate->block;
+            int64_t adjustedTime =
+                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+            UpdateTime(pblock, chainparams, pindexPrevNew, adjustedTime);
+            pblock->nNonce = 0;
+            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+            pblock->hashStateRoot = ComputeV2BlockStateRoot(
+                *pblock, pindexPrevNew->GetBlockHash(), pblock->nHeight,
+                uint64_t(pindexPrevNew->GetMedianTimePast()), false);
+            pblock->SetSize(GetSerializeSize(*pblock));
+
             DataStream ssBlock{};
-            ssBlock << block;
-            arith_uint256 hashTarget = arith_uint256().SetCompact(block.nBits);
+            ssBlock << *pblock;
+            arith_uint256 hashTarget =
+                arith_uint256().SetCompact(pblock->nBits);
             UniValue result(UniValue::VOBJ);
             result.pushKV("blockhex", HexStr(ssBlock));
-            // A target is a number: most significant digit first.
             result.pushKV("target", hashTarget.GetHex());
-            PushRTT(result, chainparams.GetConsensus(), parent_bits,
-                    parent_time, parent_received_times, block.nBits,
-                    block.GetBlockTime(), adjustedTime);
             return result;
         },
     };
@@ -2673,8 +2540,6 @@ static RPCHelpMan getminingjob() {
 
             try {
                 co_return pool->GetMiningJobJSON(config, node, worker_id);
-            } catch (const lotus::v2::node::MiningInitialSync &e) {
-                throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, e.what());
             } catch (const lotus::v2::node::MiningJobRetry &e) {
                 // Not a failure of the request: the chain moved under the
                 // job. The code tells a client to ask again.

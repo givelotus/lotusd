@@ -156,8 +156,8 @@ namespace {
         result.pushKV("lock", std::to_string(tx.lock));
         for (const auto &input : tx.inputs) {
             UniValue item(UniValue::VOBJ), witnesses(UniValue::VARR);
-            // A hash is written as its bytes in digest order.
-            item.pushKV("txid", HexStr(input.prev_txid));
+            PsbtBytes txid(input.prev_txid.rbegin(), input.prev_txid.rend());
+            item.pushKV("txid", HexStr(txid));
             item.pushKV("vout", input.prev_index);
             item.pushKV("sequence", input.sequence);
             item.pushKV("path_index", input.path_index);
@@ -378,8 +378,10 @@ UniValue DecodeNativePsbtRPC(const JSONRPCRequest &request) {
     if (!ComputeIdentities(data.tx_template, DefaultTxProfile, data.chain_id,
                            identities, error))
         DecodeError(error);
-    tx.pushKV("txid", HexStr(identities.txid));
-    tx.pushKV("hash", HexStr(identities.txhash));
+    PsbtBytes txid(identities.txid.rbegin(), identities.txid.rend());
+    PsbtBytes txhash(identities.txhash.rbegin(), identities.txhash.rend());
+    tx.pushKV("txid", HexStr(txid));
+    tx.pushKV("hash", HexStr(txhash));
     tx.pushKV("hex", HexStr(psbt.global.at(NativePsbtKey(2))));
     result.pushKV("tx", std::move(tx));
     result.pushKV("psbt_version", NATIVE_PSBT_VERSION);

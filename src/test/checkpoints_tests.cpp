@@ -38,9 +38,9 @@ BOOST_AUTO_TEST_CASE(sanity) {
                     .mapCheckpoints.empty());
 
     BlockHash p11111 = *BlockHash::FromHex(
-        "1d7c6eb2fd42f55925e92efad68b61edd22fba29fde8783df744e26900000000");
+        "0000000069e244f73d78e8fd29ba2fd2ed618bd6fa2ee92559f542fdb26e7c1d");
     BlockHash p134444 = *BlockHash::FromHex(
-        "feb0d2420d4a18914c81ac30f494a5d4ff34cd15d34cfd2fb105000000000000");
+        "00000000000005b12ffd4cd315cd34ffd4a594f430ac814c91184a0d42d2b0fe");
     const CCheckpointData checkpoints = {
         .mapCheckpoints = {{11111, p11111}, {134444, p134444}}};
     BOOST_CHECK(Checkpoints::CheckBlock(checkpoints, 11111, p11111));

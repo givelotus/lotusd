@@ -95,12 +95,6 @@ public:
     void OnBlockInvalidated(Block block);
     void OnTxFinalized(const TxId &txid);
     void OnTxInvalidated(TxRef tx);
-    /**
-     * Snowstorm froze these mempool txs, or a new tip dropped the layers of
-     * these (`frozen` false): each still in Chronik's mempool gets a
-     * TX_STATUS_CHANGED event. Nothing is stored; HTTP reads the status.
-     */
-    void OnTxsFrozenChanged(const std::vector<TxId> &txids, bool frozen);
 
     /** Flush and sync the store. */
     void Close();

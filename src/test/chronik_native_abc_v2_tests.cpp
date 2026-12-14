@@ -19,7 +19,6 @@
 #include <node/blockstorage.h>
 #include <primitives/v2_outputs.h>
 #include <streams.h>
-#include <util/strencodings.h>
 #include <validation.h>
 
 #include <test/util/setup_common.h>
@@ -74,12 +73,12 @@ BOOST_FIXTURE_TEST_CASE(test_legacy_facts_preserve_wire_and_coin_kind,
                                         << std::vector<uint8_t>(20, 7)
                                         << OP_EQUALVERIFY << OP_CHECKSIG);
         const CTransaction ctx(mtx);
+        const auto tx = cn::abc::ConvertV2NativeTx(ctx, false, 2, 3, 4);
+        BOOST_CHECK(tx.txid == Bytes(ctx.GetId()));
+        BOOST_CHECK(tx.txhash == Bytes(ctx.GetHash()));
         DataStream ss;
         ss << ctx;
         const auto raw = MakeUCharSpan(ss);
-        const auto tx = cn::abc::ConvertV2NativeTx(ctx, false, 2, 3, 4, raw);
-        BOOST_CHECK(tx.txid == Bytes(ctx.GetId()));
-        BOOST_CHECK(tx.txhash == Bytes(ctx.GetHash()));
         BOOST_CHECK_EQUAL_COLLECTIONS(tx.wire.begin(), tx.wire.end(),
                                       raw.begin(), raw.end());
         BOOST_REQUIRE_EQUAL(tx.full_inputs.size(), 1);
@@ -104,15 +103,8 @@ BOOST_FIXTURE_TEST_CASE(test_v2_native_block_conversion, TestChain100Setup) {
     for (const CBlockIndex *bindex : {&tip, tip.GetAncestor(0)}) {
         CBlock block;
         BOOST_REQUIRE(chainman.m_blockman.ReadBlock(block, *bindex));
-        std::vector<uint8_t> raw;
-        BOOST_REQUIRE(chainman.m_blockman.ReadRawBlock(
-            raw, WITH_LOCK(::cs_main, return FlatFilePos(bindex->nFile,
-                                                         bindex->nDataPos))));
         const ffi::NativeBlock native =
-            cn::abc::ConvertV2NativeBlock(block, *bindex, raw);
-        // The header is the block's own.
-        BOOST_CHECK(std::equal(native.header_wire.begin(),
-                               native.header_wire.end(), raw.begin()));
+            cn::abc::ConvertV2NativeBlock(block, *bindex);
         BOOST_CHECK(native.anchor == AnchorOf(*bindex));
         if (bindex->nHeight == 0) {
             BOOST_CHECK(native.parent == native.anchor);
@@ -139,88 +131,14 @@ BOOST_FIXTURE_TEST_CASE(test_v2_native_block_conversion, TestChain100Setup) {
             BOOST_CHECK_EQUAL(tx.outputs.size(), block.vtx[n]->vout.size());
             BOOST_CHECK(!tx.wire.empty());
         }
-        // The coinbase input spends nothing, and is shown as mined.
+        // The normalized coinbase input spends nothing.
         const ffi::NativeTx &cb = native.transactions[0];
         BOOST_REQUIRE_EQUAL(cb.full_inputs.size(), 1u);
-        if (block.vtx[0]->nVersion == 7) {
-            const CTxIn &in = block.vtx[0]->vin[0];
-            BOOST_CHECK(std::equal(cb.full_inputs[0].prev_txid.begin(),
-                                   cb.full_inputs[0].prev_txid.end(),
-                                   in.prevout.GetTxId().begin()));
-            BOOST_CHECK_EQUAL(cb.full_inputs[0].prev_index,
-                              in.prevout.GetN());
-        }
         BOOST_CHECK_EQUAL(cb.full_inputs[0].flags,
                           block.vtx[0]->nVersion == 7 ? 2 : 5);
         BOOST_CHECK(cb.inputs.empty());
         BOOST_CHECK_EQUAL(cb.lock, 0u);
     }
-}
-
-namespace {
-CMutableTransaction V7Coinbase(const std::vector<uint8_t> &data) {
-    CMutableTransaction mtx;
-    mtx.nVersion = 7;
-    mtx.vin.resize(1);
-    mtx.vin[0].prevout = COutPoint(::TxId(uint256::ONE), 7);
-    mtx.vin[0].nFlags = 2;
-    mtx.vin[0].fHasCoinbaseData = !data.empty();
-    mtx.vin[0].vCoinbaseData = data;
-    lotus::v2::Output out;
-    out.value = 5;
-    out.branches = {lotus::v2::Hash32{}};
-    out.paths = {{0}};
-    mtx.vout.push_back(CTxOut::FromV2Output(out));
-    return mtx;
-}
-} // namespace
-
-// A coinbase is indexed as it is: its parent id and height, its coinbase
-// data (none, or the most the codec allows, 8192 bytes) and its bytes.
-// Bytes that are not the transaction's, or do not parse, are an error that
-// names the transaction.
-BOOST_FIXTURE_TEST_CASE(test_v2_tx_is_its_own_bytes, BasicTestingSetup) {
-    for (const size_t size : {size_t(0), size_t(3), size_t(8192)}) {
-        const CTransaction ctx(V7Coinbase(std::vector<uint8_t>(size, 0x5a)));
-        DataStream ss;
-        ss << ctx;
-        const auto raw = MakeUCharSpan(ss);
-        const auto tx = cn::abc::ConvertV2NativeTx(ctx, true, 0, 0, 0, raw);
-        BOOST_CHECK(tx.txid == Bytes(ctx.GetId()));
-        BOOST_CHECK_EQUAL_COLLECTIONS(tx.wire.begin(), tx.wire.end(),
-                                      raw.begin(), raw.end());
-        BOOST_REQUIRE_EQUAL(tx.full_inputs.size(), 1u);
-        const auto &in = tx.full_inputs[0];
-        BOOST_CHECK(in.prev_txid == Bytes(uint256::ONE));
-        BOOST_CHECK_EQUAL(in.prev_index, 7u);
-        BOOST_CHECK_EQUAL(in.sequence, 0xffffffffu);
-        BOOST_CHECK_EQUAL(in.has_coinbase_data, size > 0);
-        if (size > 0) {
-            BOOST_CHECK_EQUAL(in.coinbase_data.length, size);
-            BOOST_CHECK(std::all_of(raw.begin() + in.coinbase_data.offset,
-                                    raw.begin() + in.coinbase_data.offset +
-                                        size,
-                                    [](uint8_t b) { return b == 0x5a; }));
-        }
-        BOOST_REQUIRE_EQUAL(tx.outputs.size(), 1u);
-        BOOST_CHECK(std::equal(tx.outputs[0].wire.begin(),
-                               tx.outputs[0].wire.end(),
-                               raw.end() - tx.outputs[0].wire.size()));
-    }
-    const CTransaction ctx(V7Coinbase({1, 2, 3}));
-    const CTransaction other(V7Coinbase({1, 2, 4}));
-    DataStream ss;
-    ss << other;
-    const auto names_it = [&](const std::runtime_error &e) {
-        return std::string(e.what()).find(ctx.GetId().GetHex()) !=
-               std::string::npos;
-    };
-    BOOST_CHECK_EXCEPTION(
-        cn::abc::ConvertV2NativeTx(ctx, true, 0, 0, 0, MakeUCharSpan(ss)),
-        std::runtime_error, names_it);
-    const std::vector<uint8_t> junk{7, 0, 0, 0};
-    BOOST_CHECK_EXCEPTION(cn::abc::ConvertV2NativeTx(ctx, true, 0, 0, 0, junk),
-                          std::runtime_error, names_it);
 }
 
 BOOST_FIXTURE_TEST_CASE(test_v2_service_lifecycle, TestChain100Setup) {
@@ -300,7 +218,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_service_routes, TestChain100Setup) {
     const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
     cn::abc::AbcV2ServiceExtension ext(m_node, host);
     cn::Router router;
-    ext.RegisterRoutes(router, /*indexer=*/nullptr);
+    ext.RegisterRoutes(router);
     auto get = [&](const std::string &path,
                    std::vector<cn::HttpHeader> headers = {}) {
         cn::HttpRequest req;
@@ -377,7 +295,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
     const cn::abc::AbcHost host(m_node, cn::HostCapabilities{});
     cn::abc::AbcV2ServiceExtension ext(m_node, host);
     cn::Router router;
-    ext.RegisterRoutes(router, /*indexer=*/nullptr);
+    ext.RegisterRoutes(router);
     auto status = [&](std::vector<cn::HttpHeader> headers = {}) {
         cn::HttpRequest req;
         req.method = "GET";
@@ -417,13 +335,6 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         BOOST_CHECK_EQUAL(pb.fee_rate().floor_atoms_per_kcu(),
                           node_rate.floor_atoms_per_kcu);
         BOOST_CHECK_GT(pb.fee_rate().floor_atoms_per_kcu(), 0U);
-        // The block the quote prices: the tip it was read from.
-        const BlockHash tip_hash =
-            WITH_LOCK(cs_main, return chainman.ActiveTip()->GetBlockHash());
-        BOOST_CHECK(std::equal(host_rate->block_id.begin(),
-                               host_rate->block_id.end(), tip_hash.begin()));
-        BOOST_CHECK(pb.fee_rate().block_id() ==
-                    std::string(tip_hash.begin(), tip_hash.end()));
 
         // The size limit of the next block is the node's own number.
         const lotus::v2::BlockSizeLimitInfo node_limit{
@@ -443,11 +354,9 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
         BOOST_CHECK(
             text.find(strprintf("\"fee_rate\":{\"atoms_per_kcu\":\"%d\","
                                 "\"height\":\"%d\","
-                                "\"floor_atoms_per_kcu\":\"%d\","
-                                "\"block_id\":\"%s\"}",
+                                "\"floor_atoms_per_kcu\":\"%d\"}",
                                 node_rate.atoms_per_kcu, node_rate.height,
-                                node_rate.floor_atoms_per_kcu,
-                                EncodeBase64(tip_hash))) !=
+                                node_rate.floor_atoms_per_kcu)) !=
             std::string::npos);
 
         mineBlocks(1);

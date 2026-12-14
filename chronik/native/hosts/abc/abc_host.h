@@ -12,10 +12,6 @@
 #include <memory>
 #include <vector>
 
-namespace lotus::v2 {
-class UtxoTreeStoreError;
-}
-
 class CBlock;
 class CBlockIndex;
 class CBlockUndo;
@@ -74,9 +70,7 @@ public:
     std::optional<CoinLifespan> GetCoinLifespan() const override;
     std::vector<std::optional<uint64_t>>
     CoinExpiryHeights(std::span<const OutPoint> outpoints) const override;
-    std::optional<Hash32> CoinTokenId(ByteView script) const override;
     std::optional<bool> IsFinalizedPreConsensus(const TxId &) const override;
-    std::vector<bool> AreFrozen(const std::vector<TxId> &txids) const override;
     void SyncWithIndexer() const override;
 
     bool ShutdownRequested() const override;
@@ -94,9 +88,6 @@ public:
     hosts::FlatFileCacheStats FileCacheStats() const;
 
 private:
-    // A failure of the node's tree store stops the node (validation.h).
-    void StopOnTreeStore(const lotus::v2::UtxoTreeStoreError &failure) const;
-
     const node::NodeContext &m_node;
     HostCapabilities m_caps;
     /**

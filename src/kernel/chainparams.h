@@ -127,11 +127,6 @@ public:
     /** Minimum free space (in GB) needed for data directory */
     uint64_t AssumedBlockchainSize() const { return m_assumed_blockchain_size; }
     /**
-     * Snowstorm's sample size on this network unless -snowstormsamplesize
-     * says otherwise: the peers a round polls once the node has that many.
-     */
-    uint32_t SnowstormSampleSize() const { return m_snowstorm_sample_size; }
-    /**
      * Minimum free space (in GB) needed for data directory when pruned; Does
      * not include prune target
      */
@@ -206,7 +201,6 @@ protected:
     uint64_t nPruneAfterHeight;
     uint64_t m_assumed_blockchain_size;
     uint64_t m_assumed_chain_state_size;
-    uint32_t m_snowstorm_sample_size;
     std::vector<std::string> vSeeds;
     std::vector<uint8_t> base58Prefixes[MAX_BASE58_TYPES];
     std::string cashaddrPrefix;

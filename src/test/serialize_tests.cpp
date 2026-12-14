@@ -158,8 +158,8 @@ BOOST_AUTO_TEST_CASE(floats) {
         ss << float(i);
     }
     BOOST_CHECK(Hash(ss) ==
-                uint256S("0cfef3d79950d8327e5e5d49e0613b66bc2ef43ae2e35720338bd"
-                         "fe4f34c8b8e"));
+                uint256S("8e8b4cf3e4df8b332057e3e23af42ebc663b61e0495d5e7e32d85"
+                         "099d7f3fe0c"));
 
     // decode
     for (int i = 0; i < 1000; i++) {
@@ -176,8 +176,8 @@ BOOST_AUTO_TEST_CASE(doubles) {
         ss << double(i);
     }
     BOOST_CHECK(Hash(ss) ==
-                uint256S("963fb278780d7f5533d4255bd28515a07626390d5914e1af4e3c9"
-                         "59125c8d043"));
+                uint256S("43d0c82591953c4eafe114590d392676a01585d25b25d433557f0"
+                         "d7878b23f96"));
 
     // decode
     for (int i = 0; i < 1000; i++) {

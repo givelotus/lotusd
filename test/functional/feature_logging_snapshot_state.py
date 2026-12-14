@@ -30,7 +30,7 @@ class SnapshotStateLoggingTest(BitcoinTestFramework):
         # owned copy's 32-byte base-block hash changes; no fake block is added.
         unknown = "12" * 32
         assert genesis != unknown
-        data[11:43] = bytes.fromhex(unknown)
+        data[11:43] = bytes.fromhex(unknown)[::-1]
         missing.write_bytes(data)
         for snapshot in (original, missing):
             assert_raises_rpc_error(
@@ -49,7 +49,7 @@ class SnapshotStateLoggingTest(BitcoinTestFramework):
         # snapshot contents are supplied or activated.
         staging = node.chain_path / "chainstate_snapshot"
         staging.mkdir()
-        (staging / "base_blockhash").write_bytes(bytes.fromhex(genesis))
+        (staging / "base_blockhash").write_bytes(bytes.fromhex(genesis)[::-1])
         self.start_node(0, ["-logformat=json", "-chronik=0", "-reindex-chainstate"])
         assert_equal(node.getblockcount(), 0)
         assert_equal(node.getbestblockhash(), genesis)

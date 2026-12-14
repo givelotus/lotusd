@@ -4,7 +4,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #if defined(HAVE_CONFIG_H)
-#include <arith_uint256.h>
 #include <config/bitcoin-config.h>
 #endif
 
@@ -47,7 +46,6 @@
 #include <mapport.h>
 #include <mempool_args.h>
 #include <net.h>
-#include <net/netsize_gossip.h>
 #include <net_permissions.h>
 #include <net_processing.h>
 #include <net_websocket_dialer.h>
@@ -57,7 +55,6 @@
 #include <net_quic/node_webtransport.h>
 #endif
 #include <netbase.h>
-#include <netmessagemaker.h>
 #include <node/blockmanager_args.h>
 #include <node/blockprefetch.h>
 #include <node/blockstorage.h>
@@ -252,19 +249,6 @@ void Interrupt(NodeContext &node) {
     InterruptREST();
     InterruptTorControl();
     InterruptMapPort();
-#if ENABLE_CHRONIK
-    // Chronik serves its own HTTP and Electrum interfaces, whose handlers reach
-    // into peerman (to broadcast txs), the mempool and the chainstate: stop
-    // serving them with the other interfaces. Interrupting also resumes a
-    // paused indexer, and it must come before anything below that waits for
-    // the scheduler thread: while Chronik's event queue is full, that thread
-    // waits in a validation callback for the indexer to make room. The
-    // indexer itself keeps running until chronik::Stop() in Shutdown, so it
-    // doesn't miss any validation interface event.
-    if (node.args->GetBoolArg("-chronik", DEFAULT_CHRONIK)) {
-        chronik::Interrupt();
-    }
-#endif
     if (node.avalanche) {
         // Avalanche needs to be stopped before we interrupt the thread group as
         // the scheduler will stop working then.
@@ -319,6 +303,17 @@ void Shutdown(NodeContext &node) {
     StopHTTPMetrics();
     node::StopNodeMetricsCollectors();
 
+#if ENABLE_CHRONIK
+    // Chronik serves its own HTTP and Electrum interfaces, whose handlers reach
+    // into peerman (to broadcast txs), the mempool and the chainstate. Stop
+    // serving requests together with the other interfaces, while all of these
+    // are still alive. The Chronik indexer keeps running until chronik::Stop()
+    // below, so it doesn't miss any validation interface event.
+    if (node.args->GetBoolArg("-chronik", DEFAULT_CHRONIK)) {
+        chronik::Interrupt();
+    }
+#endif
+
     for (const auto &client : node.chain_clients) {
         client->flush();
     }
@@ -340,8 +335,6 @@ void Shutdown(NodeContext &node) {
         node.validation_signals->UnregisterValidationInterface(
             node.peerman.get());
     }
-    // Like Snowstorm's below, the object outlives the network.
-    netsize::SetGossip(nullptr);
     if (node.snowstorm) {
         // Its workers use the network and the chainstate. The object outlives
         // the network, whose last callbacks may still have loaded the pointer.
@@ -384,7 +377,6 @@ void Shutdown(NodeContext &node) {
     // Destroy various global instances
     node.avalanche.reset();
     node.connman.reset();
-    node.netsize.reset();
     node.banman.reset();
     node.addrman.reset();
 
@@ -559,7 +551,6 @@ void SetupServerArgs(NodeContext &node) {
         "-replayprotectionactivationtime",
         "-chronikallowpause",
         "-chronikcors",
-        "-chronikmaxqueuedevents",
         // GUI args. These will be overwritten by SetupUIArgs for the GUI
         "-allowselfsignedrootcertificates",
         "-choosedatadir",
@@ -742,10 +733,8 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-gbtwithoutpeers",
-        "Let getblocktemplate return a template while this node has no "
-        "connected peers. Without it getblocktemplate fails with \"not "
-        "connected\" until a peer connects, on every network, regtest "
-        "included. For tests and standalone benchmark harnesses (default: 0)",
+        "Allow getblocktemplate to succeed without connected P2P peers in "
+        "non-regtest networks for standalone benchmark harnesses (default: 0)",
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-coinstatsindex",
@@ -807,9 +796,8 @@ void SetupServerArgs(NodeContext &node) {
     for (const char *name :
          {"-snowstormmaxset=<n>", "-snowstormcontestedbound=<n>",
           "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
-          "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>",
-          "-snowstormjournalcap=<n>", "-snowstormsamplesize=<n>",
-          "-snowstormminpolled=<n>",
+          "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>", "-snowstormtemplatelagms=<n>",
+          "-snowstormjournalcap=<n>",
           "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormwaittransient",
           "-snowstormholdperdonor=<n>", "-snowstormholdbudgetrate=<n>", "-snowstormexclusive", "-snowstormtrace", "-snowstormcheckmap", "-snowstormholdstepunits=<n>"}) {
         argsman.AddArg(name,
@@ -850,12 +838,8 @@ void SetupServerArgs(NodeContext &node) {
         strprintf(
             "Minimum work assumed to exist on a valid chain in hex "
             "(default: %s, testnet: %s)",
-            UintToArith256(
-                defaultChainParams->GetConsensus().nMinimumChainWork)
-                .GetHex(),
-            UintToArith256(
-                testnetChainParams->GetConsensus().nMinimumChainWork)
-                .GetHex()),
+            defaultChainParams->GetConsensus().nMinimumChainWork.GetHex(),
+            testnetChainParams->GetConsensus().nMinimumChainWork.GetHex()),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::OPTIONS);
     argsman.AddArg(
@@ -2175,10 +2159,8 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumnodes",
         strprintf("Minimum number of connected avalanche nodes required for a "
-                  "usable quorum (default: %u, testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().avalancheMinQuorumNodes,
-                  testnetChainParams->GetConsensus().avalancheMinQuorumNodes,
-                  regtestChainParams->GetConsensus().avalancheMinQuorumNodes),
+                  "usable quorum (default: %u)",
+                  AVALANCHE_DEFAULT_MIN_QUORUM_NODES),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::AVALANCHE);
     argsman.AddArg(
@@ -2626,38 +2608,27 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     const CChainParams &chainparams = config.GetChainParams();
+    const bool snowstorm_explicit{args.IsArgSet("-snowstorm")};
+    const bool snowstorm_requested{
+        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)};
     const bool avalanche_tx_preconsensus{
         args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED) &&
         (args.GetBoolArg("-avalanchepreconsensus",
                          DEFAULT_AVALANCHE_PRECONSENSUS) ||
          args.GetBoolArg("-avalanchepreconsensusmining",
                          DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
-    if (const auto sample_size{node::SnowstormSampleSize(args, chainparams)};
-        !sample_size) {
-        return InitError(util::ErrorString(sample_size));
-    } else if (const auto min_polled{
-                   node::SnowstormMinPolled(args, chainparams, *sample_size)};
-               !min_polled) {
-        return InitError(util::ErrorString(min_polled));
-    }
-    if (args.IsArgSet("-snowstorm") &&
-        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
-        !node::SnowstormCompiled()) {
-        return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
-    }
-    // Snowstorm is on by default: these are refused for the default too.
-    if (node::SnowstormDecidesTransactions(args)) {
+    if (snowstorm_requested && snowstorm_explicit) {
+        if (!node::SnowstormCompiled()) {
+            return InitError(Untranslated("-snowstorm requires ENABLE_SNOWSTORM"));
+        }
         if (avalanche_tx_preconsensus) {
             return InitError(Untranslated(
-                "Avalanche transaction pre-consensus (-avalanchepreconsensus, "
-                "-avalanchepreconsensusmining) cannot run while Snowstorm "
-                "decides transactions on this node (Snowstorm is on by "
-                "default). Pass -snowstorm=0 to use pre-consensus."));
+                "-snowstorm is incompatible with Avalanche transaction "
+                "pre-consensus (-avalanchepreconsensus / "
+                "-avalanchepreconsensusmining)"));
         }
         if (!args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
-            return InitError(Untranslated(
-                "Snowstorm needs -txrelayshortids=1 (Snowstorm is on by "
-                "default). Pass -snowstorm=0 to relay without short ids."));
+            return InitError(Untranslated("-snowstorm requires -txrelayshortids=1"));
         }
     }
 
@@ -2821,7 +2792,9 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     int nBind = std::max(nUserBind, size_t(1));
     // Snowstorm is on by default, and a Snowstorm node has its own default
     // limit. An explicit -maxconnections wins.
-    const bool snowstorm_limits{node::SnowstormDecidesTransactions(args)};
+    const bool snowstorm_limits{
+        args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        node::SnowstormCompiled()};
     nUserMaxConnections = args.GetIntArg(
         "-maxconnections",
         snowstorm_limits ? node::SNOWSTORM_MAX_CONNECTIONS
@@ -3137,21 +3110,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
 
     // Start the lightweight task scheduler thread
     scheduler.m_service_thread =
-        std::thread(&util::TraceThread, "scheduler", [&] {
-            // A task that meets a failure of the tree store stops the node;
-            // the scheduler serves the rest of its queue until it is stopped.
-            while (true) {
-                try {
-                    node.scheduler->serviceQueue();
-                    return;
-                } catch (const V2StateCacheError &failure) {
-                    if (!node.notifications) {
-                        throw;
-                    }
-                    StopOnTreeStoreFailure(*node.notifications, failure);
-                }
-            }
-        });
+        std::thread(&util::TraceThread, "scheduler",
+                    [&] { node.scheduler->serviceQueue(); });
 
     // Gather some entropy once per minute.
     scheduler.scheduleEvery(
@@ -3569,10 +3529,17 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     if (const auto err{ApplyArgsManOptions(args, chainparams, mempool_opts)}) {
         return InitError(*err);
     }
-    // A Snowstorm host binds to its mempool's policy once it is built. The
-    // options it cannot run with were refused at startup.
+    // A Snowstorm host binds to its mempool's policy once it is built.
+    const bool avalanche_tx_preconsensus{
+        args.GetBoolArg("-avalanche", AVALANCHE_DEFAULT_ENABLED) &&
+        (args.GetBoolArg("-avalanchepreconsensus",
+                         DEFAULT_AVALANCHE_PRECONSENSUS) ||
+         args.GetBoolArg("-avalanchepreconsensusmining",
+                         DEFAULT_AVALANCHE_MINING_PRECONSENSUS))};
     std::shared_ptr<node::SnowstormPolicy> snowstorm_policy;
-    if (node::SnowstormDecidesTransactions(args)) {
+    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        node::SnowstormCompiled() && !avalanche_tx_preconsensus &&
+        args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
         snowstorm_policy = std::make_shared<node::SnowstormPolicy>();
         mempool_opts.policy = snowstorm_policy;
     }
@@ -3762,32 +3729,6 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         nLocalServices = ServiceFlags(nLocalServices | NODE_TXRELAY_SHORTIDS);
     }
 
-    // The estimated network size: the node's own key, claims to and from
-    // peers that set NODE_NETWORK_SIZE. A reported number only: a metric,
-    // getnetworkinfo and getsnowstorminfo; nothing reads it to decide. What it
-    // counts is the nodes a Snowstorm node could poll: a node claims only
-    // when it runs Snowstorm and listens; any node relays.
-    {
-        std::string error;
-        auto key{netsize::LoadOrCreateKey(
-            args.GetDataDirNet() / netsize::KEY_FILE_NAME, error)};
-        if (!key) {
-            return InitError(Untranslated(error));
-        }
-        CConnman &connman{*node.connman};
-        node.netsize = std::make_unique<netsize::Gossip>(
-            std::move(*key), [&connman](NodeId id, const netsize::Claim &claim) {
-                connman.ForNode(id, [&](CNode *pnode) {
-                    connman.PushMessage(
-                        pnode, NetMsg::Make(NetMsgType::NETSIZE, claim));
-                    return true;
-                });
-            },
-            /*claims=*/snowstorm_policy && fListen);
-        netsize::SetGossip(node.netsize.get());
-        nLocalServices = ServiceFlags(nLocalServices | NODE_NETWORK_SIZE);
-    }
-
     PeerManager::Options peerman_opts{};
     ApplyArgsManOptions(args, peerman_opts);
 
@@ -3801,11 +3742,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             node.snowstorm = node::MakeSnowstormHost(
                 args, node::SnowstormDependencies{*node.connman, *node.peerman,
                                                   *node.mempool, chainman,
-                                                  *snowstorm_policy,
-                                                  [&node](const BlockHash &tip, int height) -> std::optional<double> {
-                                                      if (!node.netsize) return std::nullopt;
-                                                      return node.netsize->GetEstimate(tip, height).size;
-                                                  }});
+                                                  *snowstorm_policy});
         } catch (const std::invalid_argument &e) {
             return InitError(
                 Untranslated(strprintf("Invalid Snowstorm option: %s", e.what())));
@@ -3968,34 +3905,30 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     avalanche::Processor *const avalanche = node.avalanche.get();
     node.background_init_thread = std::thread(
         &util::TraceThread, "initload", [=, &chainman, &args, &node] {
-            try {
-                // Import blocks
-                ImportBlocks(chainman, avalanche, vImportFiles);
-                if (args.GetBoolArg("-stopafterblockimport",
-                                    DEFAULT_STOPAFTERBLOCKIMPORT)) {
-                    LogInfoEvent(BCLog::ALL, "block_import_stop_requested",
-                                 "Stopping after block import");
-                    StartShutdown();
-                    return;
-                }
-                // Start indexes initial sync
-                if (!StartIndexBackgroundSync(node)) {
-                    bilingual_str err_str =
-                        _("Failed to start indexes, shutting down..");
-                    chainman.GetNotifications().fatalError(err_str.original,
-                                                           err_str);
-                    return;
-                }
-                // Load mempool from disk
-                if (auto *pool{chainman.ActiveChainstate().GetMempool()}) {
-                    LoadMempool(*pool,
-                                ShouldPersistMempool(args) ? MempoolPath(args)
-                                                           : fs::path{},
-                                chainman.ActiveChainstate(), {});
-                    pool->SetLoadTried(!chainman.m_interrupt);
-                }
-            } catch (const V2StateCacheError &failure) {
-                StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
+            // Import blocks
+            ImportBlocks(chainman, avalanche, vImportFiles);
+            if (args.GetBoolArg("-stopafterblockimport",
+                                DEFAULT_STOPAFTERBLOCKIMPORT)) {
+                LogInfoEvent(BCLog::ALL, "block_import_stop_requested",
+                             "Stopping after block import");
+                StartShutdown();
+                return;
+            }
+            // Start indexes initial sync
+            if (!StartIndexBackgroundSync(node)) {
+                bilingual_str err_str =
+                    _("Failed to start indexes, shutting down..");
+                chainman.GetNotifications().fatalError(err_str.original,
+                                                       err_str);
+                return;
+            }
+            // Load mempool from disk
+            if (auto *pool{chainman.ActiveChainstate().GetMempool()}) {
+                LoadMempool(*pool,
+                            ShouldPersistMempool(args) ? MempoolPath(args)
+                                                       : fs::path{},
+                            chainman.ActiveChainstate(), {});
+                pool->SetLoadTried(!chainman.m_interrupt);
             }
         });
 
@@ -4075,9 +4008,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
     if (node.snowstorm) {
-        // Each poll samples -snowstormsamplesize outbound peers (the
-        // network's sample size unless set), or every one with fewer, so
-        // outbound peers are what it needs. Inbound ones are bounded by them.
+        // Each poll samples 37 outbound peers, and Snowstorm is off below 37,
+        // so outbound peers are what it needs. Inbound ones are bounded by them.
         connOptions.m_max_outbound_full_relay =
             node::SnowstormOutboundFullRelay(
                 connOptions.nMaxConnections,

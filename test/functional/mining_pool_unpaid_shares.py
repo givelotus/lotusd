@@ -45,7 +45,7 @@ def find_nonce(job, want_block):
     share = int(job["share_target"], 16)
     for local_nonce in range(1, 10_000):
         header.nNonce = (job["nonce_prefix"] << 40) | local_nonce
-        if header.pow_int <= share and (header.pow_int <= network) == want_block:
+        if header.hash_int <= share and (header.hash_int <= network) == want_block:
             return header.nNonce
     raise AssertionError("No nonce found")
 

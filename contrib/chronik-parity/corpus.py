@@ -87,8 +87,8 @@ def _post(route, path, msg_bytes, pb_type, content_type=PROTOBUF_CT, **kw):
     return _req(route, "POST", path, pb_type, body=msg_bytes, headers=headers, **kw)
 
 
-def sha256_hex(script: bytes) -> str:
-    return hashlib.sha256(script).digest().hex()
+def hex_be_sha256(script: bytes) -> str:
+    return hashlib.sha256(script).digest()[::-1].hex()
 
 
 # --------------------------------------------------------------------------
@@ -227,7 +227,7 @@ def build_requests(record: Dict[str, Any], mode: str = "full",
         reqs += _history_routes("/script/:type/:payload", f"/script/{stype}/{payload}",
                                 SCRIPT_SUBROUTES)
         if record.get("scripthash_index"):
-            sh = sha256_hex(bytes.fromhex(script_hex))
+            sh = hex_be_sha256(bytes.fromhex(script_hex))
             reqs += _history_routes("/script/:type/:payload", f"/script/scripthash/{sh}",
                                     SCRIPT_SUBROUTES)
     bad_scripts = [
@@ -408,8 +408,6 @@ def _b64(h: str) -> str:
 
 
 def _rev(h: str) -> str:
-    """The id with its bytes reversed: a form the index must refuse. The
-    corpus probes it on purpose, beside the real id."""
     return bytes.fromhex(h)[::-1].hex()
 
 
@@ -818,7 +816,7 @@ def build_ws_plans(record: Dict[str, Any], label: str) -> List[Tuple[str, List, 
     groups += [("token_id", t, f"token:{t[:16]}") for t in token_ids]
     groups += [("lokad_id", bytes.fromhex(lk), f"lokad:{lk}") for lk in lokads]
     if record.get("scripthash_index") and record["scripts"]:
-        sh = bytes.fromhex(sha256_hex(bytes.fromhex(record["scripts"][0][2])))
+        sh = bytes.fromhex(hex_be_sha256(bytes.fromhex(record["scripts"][0][2])))
         groups.append(("script", ("scripthash", sh), "scripthash"))
     v2_branches = [bytes.fromhex(b) for b in record.get("v2_branches", [])]
     v2_assets = [bytes.fromhex(a) for a in record.get("v2_assets", [])]

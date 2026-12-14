@@ -20,9 +20,6 @@
 //   u8 has_root || root summary (when has_root) || parent block hash[32]
 //   || u32 n || monetary state (n bytes, committed form)
 //   || u32 m || header history frontier (m bytes)
-//   || u32 difficulty bits
-//   || u32 k || k times (u32 c || coin (c bytes)): the block's coinbase
-//      coins, which enter the tree with the block's child
 //   || first 8 bytes of SHA256 of all of the above
 //
 // The sums of the root are trusted by every reader of the tree and no hash
@@ -70,17 +67,6 @@ std::vector<uint8_t> EncodeState(const StoredBlockState &state) {
     PutLE32(out, uint32_t(frontier.size()));
     out.insert(out.end(), frontier.begin(), frontier.end());
     PutLE32(out, state.bits);
-    PutLE32(out, uint32_t(state.pending_coinbase.size()));
-    for (const lotus::v2::Coin &coin : state.pending_coinbase) {
-        std::vector<uint8_t> encoded;
-        if (!lotus::v2::EncodeCoin(coin, encoded)) {
-            throw UtxoTreeStoreError(
-                "utxo tree store: a coinbase coin of a block state does not "
-                "encode, so the state is not stored");
-        }
-        PutLE32(out, uint32_t(encoded.size()));
-        out.insert(out.end(), encoded.begin(), encoded.end());
-    }
     const auto checksum = Checksum(out);
     out.insert(out.end(), checksum.begin(), checksum.end());
     return out;
@@ -141,17 +127,6 @@ StoredBlockState DecodeState(const BlockHash &block, uint64_t height,
     const std::span<const uint8_t> bits = take(4);
     state.bits = uint32_t(bits[0]) | uint32_t(bits[1]) << 8 |
                  uint32_t(bits[2]) << 16 | uint32_t(bits[3]) << 24;
-    const std::span<const uint8_t> pending = take(4);
-    const uint32_t pending_count =
-        uint32_t(pending[0]) | uint32_t(pending[1]) << 8 |
-        uint32_t(pending[2]) << 16 | uint32_t(pending[3]) << 24;
-    for (uint32_t i = 0; i < pending_count; ++i) {
-        lotus::v2::Coin coin;
-        if (!lotus::v2::DecodeCoinBytes(take_sized(), coin)) {
-            throw corrupt();
-        }
-        state.pending_coinbase.push_back(std::move(coin));
-    }
     if (pos != body.size()) {
         throw corrupt();
     }

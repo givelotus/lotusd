@@ -38,16 +38,7 @@ struct Config {
     std::uint32_t deadline_factor{4};
     /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */
     Time max_round_duration{16000000};
-    /** §8.1: K, the pollable peers a round samples once there are that many; with fewer, a round
-     * polls every one (`polled_peers`) when there are at least `min_polled` (`rounds_may_open`), and
-     * none opens otherwise. Local to this node. Odd, from MIN_SAMPLE_SIZE to the largest K
-     * `run_table` covers. */
-    std::uint32_t sample_size{SAMPLE_SIZE};
-    /** §8.1 [v5.44, the owner's second decision of 2026-12-13]: the fewest peers a round may poll; 0 means
-     * `sample_size`, the value on every real network, where no round polls fewer than K. A test
-     * lowers it, to at least 1, to exercise rounds below K. */
-    std::uint32_t min_polled{};
-    /** §8.3: covers `sample_size` for this beta_max and epsilon. Null selects
+    /** §8.3: covers K=37 for this beta_max and epsilon. Null selects
      * default_run_table(). The constructor never runs the generator. */
     std::shared_ptr<const RunTable> run_table;
     /** §1.6: the host's commitment. Required. */
@@ -127,8 +118,6 @@ public:
     ApiError last_error() const noexcept;
     /** §10: read-only value copy; may allocate; never part of a hot path. */
     Stats stats() const;
-    /** §10: constant time. The monotone counters alone, for a host reading them often. */
-    const Counters &counters() const noexcept;
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;

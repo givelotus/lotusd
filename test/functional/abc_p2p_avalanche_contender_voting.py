@@ -29,9 +29,7 @@ from test_framework.messages import (
     AvalancheVote,
     FromHex,
     hash256,
-    id_order,
     ser_uint256,
-    uint256_from_str,
 )
 from test_framework.p2p import p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
@@ -176,8 +174,9 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
         avakey.set(bytes.fromhex(node.getavalanchekey()))
 
         def make_contender_id(prevblockhash, proofid):
-            return uint256_from_str(
-                hash256(ser_uint256(int(prevblockhash, 16)) + ser_uint256(proofid))
+            return int.from_bytes(
+                hash256(ser_uint256(int(prevblockhash, 16)) + ser_uint256(proofid)),
+                "little",
             )
 
         # Unknown contender
@@ -192,8 +191,7 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
         self.log.info("Check votes after contender promotion")
 
         def proof_reward_rank(contender_id, proof_score):
-            # The rank reads the contender id as a number.
-            return (256.0 - math.log2(id_order(contender_id))) / proof_score
+            return (256.0 - math.log2(contender_id)) / proof_score
 
         def get_all_contender_ids(tip, proofs=None):
             # Determine all possible contenders IDs for the given block.
@@ -659,8 +657,7 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
         # Send proofs to node so they are marked as remote and will be promoted. But skip
         # the last proof so we can test that proofs missing promotion are re-added to the cache.
         prefilled_proofs = sorted(
-            [peer.proof for peer in old_quorum[:-1]],
-            key=lambda p: id_order(p.proofid),
+            [peer.proof for peer in old_quorum[:-1]], key=lambda p: p.proofid
         )
         peer_with_getavaproofs = peer_has_getavaproofs()
         peer_with_getavaproofs.send_without_ping(

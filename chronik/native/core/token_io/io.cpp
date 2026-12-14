@@ -92,11 +92,7 @@ TokenWriter::Insert(WriteTxn &txn, std::span<const IndexTx> txs) const {
     // so here we avoid querying the DB twice.
     std::set<TxNum> all_input_tx_nums;
     for (const IndexTx &tx : txs) {
-        for (const std::optional<TxNum> &input_num : tx.input_nums) {
-            if (input_num) {
-                all_input_tx_nums.insert(*input_num);
-            }
-        }
+        all_input_tx_nums.insert(tx.input_nums.begin(), tx.input_nums.end());
     }
     // Collect all input token txs. Note that we query this for *all* txs,
     // even those that don't look like token txs, so we can account for

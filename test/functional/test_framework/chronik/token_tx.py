@@ -60,7 +60,7 @@ class TokenTx:
         if block_hash is None:
             assert_equal(proto_tx.block, pb.BlockMetadata())
         else:
-            assert_equal(proto_tx.block.hash, bytes.fromhex(block_hash))
+            assert_equal(proto_tx.block.hash, bytes.fromhex(block_hash)[::-1])
         assert_equal(list(proto_tx.token_failed_parsings), self.failed_parsings)
 
     def test_token_info(self, proto_token, block_hash=None):
@@ -70,6 +70,6 @@ class TokenTx:
         assert_equal(proto_token.token_type, self.token_info.token_type)
         assert_equal(proto_token.genesis_info, self.token_info.genesis_info)
         if block_hash is not None:
-            assert_equal(proto_token.block.hash, bytes.fromhex(block_hash))
+            assert_equal(proto_token.block.hash, bytes.fromhex(block_hash)[::-1])
         else:
             assert_equal(proto_token.block, pb.BlockMetadata())

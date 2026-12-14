@@ -33,9 +33,6 @@ class WalletClient;
 namespace avalanche {
 class Processor;
 } // namespace avalanche
-namespace netsize {
-class Gossip;
-} // namespace netsize
 
 namespace lotus::v2 {
 } // namespace lotus::v2
@@ -96,8 +93,6 @@ struct NodeContext {
 
     std::unique_ptr<avalanche::Processor> avalanche;
     std::unique_ptr<SnowstormInterface> snowstorm;
-    //! The estimated network size (net/netsize_gossip.h)
-    std::unique_ptr<netsize::Gossip> netsize;
     // Atomic publication; each handler retains a strong reference until return.
     std::shared_ptr<MiningPoolManager> mining_pool;
 

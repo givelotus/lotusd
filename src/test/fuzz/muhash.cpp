@@ -194,7 +194,7 @@ FUZZ_TARGET(muhash) {
     muhash.Insert(data2);
 
     const uint256 initial_state_hash = uint256S(
-        "c85525462fdcf30a2c18d6f4b92923000974355c2477f59594d2c205a1d25add");
+        "dd5ad2a105c2d29495f577245c357409002329b9f4d6182c0af3dc2f462555c8");
     uint256 out;
     uint256 out2;
     CallOneOf(

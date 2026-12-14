@@ -262,7 +262,7 @@ BOOST_AUTO_TEST_CASE(bloom_match) {
                         "Simple Bloom filter didn't match output address");
 
     const TxId txid(uint256S(
-        "0x0b26e9b7735eb6aabdf358bab62f9816a21ba9ebdb719d5299e88607d722c190"));
+        "0x90c122d70786e899529d71dbeba91ba216982fb6ba58f3bdaab65e73b7e9260b"));
 
     filter = CBloomFilter(10, 0.000001, 0, BLOOM_UPDATE_ALL);
     filter.insert(COutPoint(txid, 0));
@@ -284,7 +284,7 @@ BOOST_AUTO_TEST_CASE(bloom_match) {
 
     filter = CBloomFilter(10, 0.000001, 0, BLOOM_UPDATE_ALL);
     filter.insert(uint256S(
-        "3604112b83ff15b943736458a67be0985bf4d4639784ef622ff384e709000000"));
+        "00000009e784f32f62ef849763d4f45b98e07ba658647343b915ff832b110436"));
     BOOST_CHECK_MESSAGE(!filter.IsRelevantAndUpdate(tx),
                         "Simple Bloom filter matched random tx hash");
 
@@ -300,7 +300,7 @@ BOOST_AUTO_TEST_CASE(bloom_match) {
                         "we didn't care about");
 
     const TxId lowtxid(uint256S(
-        "0x0b26e9b7735eb6aabdf358bab62f9816a21ba9ebdb719d5299e88607d7000000"));
+        "0x000000d70786e899529d71dbeba91ba216982fb6ba58f3bdaab65e73b7e9260b"));
 
     filter = CBloomFilter(10, 0.000001, 0, BLOOM_UPDATE_ALL);
     filter.insert(COutPoint(lowtxid, 0));

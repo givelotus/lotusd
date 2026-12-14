@@ -121,16 +121,8 @@ struct MinerTestingSetup : public AvalancheTestingSetup {
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
             tip->nHeight, frontier));
-        // The tip's own coinbase coins stay beside its tree. They were
-        // created at the height the tip had when it was connected.
-        std::vector<lotus::v2::Coin> pending;
-        BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), pending));
-        for (lotus::v2::Coin &coin : pending) {
-            coin.creation_height = uint64_t(tip->nHeight);
-        }
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-            tip->GetBlockHash(), coins, monetary, frontier, pending,
-            tip->nBits));
+            tip->GetBlockHash(), coins, monetary, frontier, tip->nBits));
     }
 
     void AddUnchecked(CTxMemPoolEntryRef entry)
@@ -157,9 +149,7 @@ struct MinerTestingSetupNoCheckpoints : public MinerTestingSetup {
 
 struct PreconsensusMinerTestingSetupNoCheckpoints : public MinerTestingSetup {
     PreconsensusMinerTestingSetupNoCheckpoints()
-        // Startup refuses pre-consensus while Snowstorm is on.
-        : MinerTestingSetup({"-checkpoints=0", "-snowstorm=0",
-                             "-avalanchepreconsensus=1",
+        : MinerTestingSetup({"-checkpoints=0", "-avalanchepreconsensus=1",
                              "-avalanchepreconsensusmining=1"}) {
         m_preconsensus = true;
     }
@@ -169,8 +159,7 @@ struct PreconsensusAvalancheTestChain100Setup : public AvalancheTestChain100Setu
     PreconsensusAvalancheTestChain100Setup()
         : AvalancheTestChain100Setup(
               ChainType::REGTEST,
-              {"-snowstorm=0", "-avalanchepreconsensus=1",
-               "-avalanchepreconsensusmining=1"}) {}
+              {"-avalanchepreconsensus=1", "-avalanchepreconsensusmining=1"}) {}
 };
 
 } // namespace miner_tests
@@ -412,8 +401,7 @@ void MinerTestingSetup::TestBasicMining(
     const auto install_fake_tip_state = [&] {
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
             m_node.chainman->ActiveTip()->GetBlockHash(), {}, fake_monetary,
-            fake_frontier, {},
-            m_node.chainman->GetParams().GenesisBlock().nBits));
+            fake_frontier, m_node.chainman->GetParams().GenesisBlock().nBits));
     };
     // Create an actual 209999-long block chain (without valid blocks).
     while (m_node.chainman->ActiveHeight() < 209999) {
@@ -923,27 +911,29 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
     const CTxMemPool &mempool = *m_node.mempool;
     Chainstate &active_chainstate = m_node.chainman->ActiveChainstate();
 
-    // A fitter builds up to the chain's floor, a block of the header, the
-    // count and the largest coinbase at least. -blockmaxsize asks for less
-    // and never gets more.
-    const uint64_t least{node::BlockFitter::CoinbaseAndHeaderSize()};
-    BOOST_CHECK_EQUAL(least, 134U + 4U + 3U + 10'000U);
-    CheckBlockMaxSize(config, mempool, active_chainstate, 0, least);
-    CheckBlockMaxSize(config, mempool, active_chainstate, least - 1, least);
-    CheckBlockMaxSize(config, mempool, active_chainstate, least, least);
-    CheckBlockMaxSize(config, mempool, active_chainstate, least + 1, least + 1);
+    // A fitter starts from the chain's floor and keeps COINBASE_RESERVED_SIZE
+    // bytes below it. -blockmaxsize asks for less and never gets more.
+    CheckBlockMaxSize(config, mempool, active_chainstate, 0, 1000);
+    CheckBlockMaxSize(config, mempool, active_chainstate, 1000, 1000);
+    CheckBlockMaxSize(config, mempool, active_chainstate, 1001, 1001);
     CheckBlockMaxSize(config, mempool, active_chainstate, 12345, 12345);
     CheckBlockMaxSize(config, mempool, active_chainstate, ONE_MEGABYTE,
                       ONE_MEGABYTE);
 
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE - 1, DEFAULT_MAX_BLOCK_SIZE - 1);
+                      DEFAULT_MAX_BLOCK_SIZE - 1001,
+                      DEFAULT_MAX_BLOCK_SIZE - 1001);
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE);
+                      DEFAULT_MAX_BLOCK_SIZE - 1000,
+                      DEFAULT_MAX_BLOCK_SIZE - 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      DEFAULT_MAX_BLOCK_SIZE + 1, DEFAULT_MAX_BLOCK_SIZE);
+                      DEFAULT_MAX_BLOCK_SIZE - 999,
+                      DEFAULT_MAX_BLOCK_SIZE - 1000);
     CheckBlockMaxSize(config, mempool, active_chainstate,
-                      100 * DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE);
+                      DEFAULT_MAX_BLOCK_SIZE, DEFAULT_MAX_BLOCK_SIZE - 1000);
+    CheckBlockMaxSize(config, mempool, active_chainstate,
+                      100 * DEFAULT_MAX_BLOCK_SIZE,
+                      DEFAULT_MAX_BLOCK_SIZE - 1000);
 
     // Without -blockmaxsize a block is built up to the limit.
     {
@@ -951,7 +941,7 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
         BlockAssembler ba{config, m_node.chainman->ActiveChainstate(),
                           m_node.mempool.get()};
         BOOST_CHECK_EQUAL(ba.GetMaxGeneratedBlockSize(),
-                          DEFAULT_MAX_BLOCK_SIZE);
+                          DEFAULT_MAX_BLOCK_SIZE - 1000);
     }
 
     // The limit is the one of the block being built.
@@ -959,7 +949,7 @@ BOOST_AUTO_TEST_CASE(BlockAssembler_construction) {
         node::BlockFitter fitter{config};
         fitter.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
         BOOST_CHECK_EQUAL(fitter.getMaxGeneratedBlockSize(),
-                          4 * DEFAULT_MAX_BLOCK_SIZE);
+                          4 * DEFAULT_MAX_BLOCK_SIZE - 1000);
         gArgs.ForceSetArg("-blockmaxsize", "5000000");
         node::BlockFitter small{config};
         small.setBlockSizeLimit(4 * DEFAULT_MAX_BLOCK_SIZE);
@@ -1355,8 +1345,8 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
     const auto t_ov0 = SteadyClock::now();
     const uint256 ov_merkle =
         ComputeV2TxRootFromSubtreeA(*block.vtx[0], spec.GetSubtreeARoot());
-    const uint256 ov_state =
-        ComputeV2StateRootFromOverlay(spec, block.nBits);
+    const uint256 ov_state = ComputeV2StateRootFromOverlay(
+        *block.vtx[0], spec, block.nBits);
     const auto t_ov1 = SteadyClock::now();
     const double overlay_roots_ms = Ticks<MillisecondsDouble>(t_ov1 - t_ov0);
 
@@ -1397,19 +1387,6 @@ BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_miner_and_default_treasury,
         coinbase.vout[1], Params().GetConsensus().defaultPoolFeeScript));
     BOOST_CHECK(coinbase.vout[1].nValue ==
                 GetTreasuryRewardsAmount(coinbase.GetValueOut()));
-}
-
-// One rule says whether a template is handed out during initial sync, for
-// getblocktemplate, getrawunsolvedblock and the pool alike: on a test chain
-// it is, elsewhere only once initial sync is over.
-BOOST_AUTO_TEST_CASE(template_during_initial_sync) {
-    for (const auto &chain : {ChainType::MAIN, ChainType::TESTNET,
-                              ChainType::REGTEST}) {
-        const auto params{CreateChainParams(*m_node.args, chain)};
-        BOOST_CHECK(node::MayHandOutBlockTemplate(*params, false));
-        BOOST_CHECK_EQUAL(node::MayHandOutBlockTemplate(*params, true),
-                          chain != ChainType::MAIN);
-    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -328,8 +328,6 @@ BOOST_AUTO_TEST_CASE(p2p_v2_messages_roundtrip) {
     // Each CConnman message becomes one WebSocket message, whatever the
     // Send() calls: a message split mid-header arrives intact, small ones
     // go raw and large ones compressed (repetitive data shrinks).
-    // The largest is above 2 MiB: as if a reply were outstanding.
-    OutstandingReply outstanding;
     Pair p{C::P2P_V2};
     FastRandomContext rng{/*fDeterministic=*/true};
     std::vector<uint8_t> all;

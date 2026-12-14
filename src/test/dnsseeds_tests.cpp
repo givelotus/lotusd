@@ -12,17 +12,6 @@
 
 BOOST_FIXTURE_TEST_SUITE(dnsseeds_tests, TestingSetup)
 
-BOOST_AUTO_TEST_CASE(testnet_first_peer) {
-    // The testnet names its public node; mainnet and regtest name nobody.
-    const auto testnet = CreateChainParams(*m_node.args, ChainType::TESTNET);
-    BOOST_CHECK(GetRandomizedDNSSeeds(*testnet) ==
-                std::vector<std::string>{{"testnet.lotus.net"}});
-    for (const ChainType chain : {ChainType::MAIN, ChainType::REGTEST}) {
-        const auto params = CreateChainParams(*m_node.args, chain);
-        BOOST_CHECK(GetRandomizedDNSSeeds(*params).empty());
-    }
-}
-
 BOOST_AUTO_TEST_CASE(override_dns_seed) {
     // Lotus V2 mainnet has no DNS seeders yet.
     const auto params = CreateChainParams(*m_node.args, ChainType::MAIN);
@@ -32,7 +21,6 @@ BOOST_AUTO_TEST_CASE(override_dns_seed) {
     gArgs.ForceSetArg("-overridednsseed", "localhost");
     BOOST_CHECK(GetRandomizedDNSSeeds(*params) ==
                 std::vector<std::string>{{"localhost"}});
-    gArgs.ClearForcedArg("-overridednsseed");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

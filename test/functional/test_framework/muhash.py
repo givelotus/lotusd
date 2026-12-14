@@ -116,8 +116,8 @@ class TestFrameworkMuhash(unittest.TestCase):
         finalized = muhash.digest()
         # This mirrors the result in the C++ MuHash3072 unit test
         self.assertEqual(
-            finalized.hex(),
-            "63587d602a00105f62d2683610fffc82340de446664a02da2ad3cb00b112d310",
+            finalized[::-1].hex(),
+            "10d312b100cbd32ada024a6646e40d3482fcff103668d2625f10002a607d5863",
         )
 
     def test_chacha20(self):

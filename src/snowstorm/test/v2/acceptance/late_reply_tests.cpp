@@ -20,7 +20,8 @@ using namespace snowstorm::v2::test::rounds;
 using snowstorm::v2::test::recovery::Held;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K8 = 8;
+void k8(Config &config) { config.sample_size = K8; }
 LinkOptions with_rtt(Time rtt) {
     LinkOptions link;
     link.initial_rtt = rtt;
@@ -90,7 +91,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // Decoding or fetching from it fails the fetch and decode checks. Parsing it fails on the bare frame.
 BOOST_AUTO_TEST_CASE(T52_late_reply_sets_the_estimate_and_does_nothing_else) {
     const auto c = make_body(52000), hidden = make_body(52001);
-    Scripted s(52000, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(52000, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idh = s.host.id_of(s.node, hidden);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
@@ -135,7 +136,7 @@ BOOST_AUTO_TEST_CASE(T52_late_reply_sets_the_estimate_and_does_nothing_else) {
 // ignorable loses §6.5's report. Spending the record fails the frame that follows it.
 BOOST_AUTO_TEST_CASE(T52_a_frame_under_82_bytes_sets_no_estimate_and_is_malformed) {
     const auto c = make_body(52100);
-    Scripted s(52100, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(52100, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
@@ -159,7 +160,7 @@ BOOST_AUTO_TEST_CASE(T52_a_frame_under_82_bytes_sets_no_estimate_and_is_malforme
 // Mutation: letting kind 4 measure moves the estimate, or spends the record, and fails the later reply.
 BOOST_AUTO_TEST_CASE(T52_a_late_abstention_does_not_measure) {
     const auto c = make_body(52100);
-    Scripted s(52100, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(52100, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
@@ -183,7 +184,7 @@ BOOST_AUTO_TEST_CASE(T52_a_late_abstention_does_not_measure) {
 // and fails the first arm. A record that never expires fails the second.
 BOOST_AUTO_TEST_CASE(T52_the_oldest_record_stands_until_it_is_older_than_the_longest_round) {
     const auto c = make_body(52200);
-    Scripted s(52200, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(52200, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
@@ -215,7 +216,7 @@ BOOST_AUTO_TEST_CASE(T52_the_oldest_record_stands_until_it_is_older_than_the_lon
 // Mutation: a record kept past disconnect would keep a peer's bytes, and fail the zero state check.
 BOOST_AUTO_TEST_CASE(T52_a_record_is_released_on_disconnect) {
     const auto c = make_body(52300);
-    Scripted s(52300, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(52300, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
     d.abstain_all();
@@ -229,7 +230,7 @@ BOOST_AUTO_TEST_CASE(T52_a_record_is_released_on_disconnect) {
 // Mutation: a record that grows with each unanswered round, or a queue of them, moves the peer's bytes.
 BOOST_AUTO_TEST_CASE(T12_late_records_stay_in_fixed_peer_bytes) {
     const auto c = make_body(12950);
-    Scripted s(12950, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(12950, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
     d.abstain_all();
@@ -244,7 +245,7 @@ BOOST_AUTO_TEST_CASE(T12_late_records_stay_in_fixed_peer_bytes) {
 // Mutation: letting a record satisfy a later round's slot fails the open slot and the zero votes.
 BOOST_AUTO_TEST_CASE(T21_a_late_reply_never_matches_a_later_round_slot) {
     const auto c = make_body(21600);
-    Scripted s(21600, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(21600, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
@@ -265,10 +266,10 @@ BOOST_AUTO_TEST_CASE(T21_a_late_reply_never_matches_a_later_round_slot) {
 // and fails the exact duration after the late replies.
 BOOST_AUTO_TEST_CASE(T16_rtt_rise_after_connect_raises_the_estimate_through_late_replies) {
     const auto c = make_body(16700);
-    Scripted s(16700, K37, 512, {c}, {}, with_rtt(1000));
+    Scripted s(16700, K8, 512, {c}, k8, with_rtt(1000));
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
-    const auto a = threshold(K37);
+    const auto a = threshold(K8);
     // One honest round at the connect estimate.
     d.await(120000000, 1000);
     d.answer_match({idc});
@@ -282,21 +283,50 @@ BOOST_AUTO_TEST_CASE(T16_rtt_rise_after_connect_raises_the_estimate_through_late
     const auto arrival = s.host.now();
     for (const auto &poll : late) s.host.inject(s.node, poll.peer, match_reply(poll.poll, {idc}));
     const auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.counters.late_replies, K37);
+    BOOST_CHECK_EQUAL(after.counters.late_replies, K8);
     for (const auto &poll : late) BOOST_CHECK_EQUAL(estimate_of(after, poll.peer), arrival - poll.sent);
     // All slots abstain: no growth, so the next duration decays toward the new normal.
     d.abstain_all();
     const auto following = d.await(120000000, 0);
-    const auto normal = ov::normal_duration(std::vector<std::int64_t>(K37, arrival - late.front().sent), a, 4, 16000000);
+    const auto normal = ov::normal_duration(std::vector<std::int64_t>(K8, arrival - late.front().sent), a, 4, 16000000);
     BOOST_CHECK_EQUAL(following.round.duration, ov::next_duration(next.round.duration, normal, false, 0, 0, a, 16000000));
     BOOST_CHECK_GE(following.round.duration, normal);
 }
 
+// Mutation: without the coin, T7 static's seed at delta=1000 trial=12 runs out the wait, on a review's no-coin node with
+// T7's own options. The review's old seed and the fresh ones were K=3 cases, and now only pin settling: no-coin passes them.
+BOOST_AUTO_TEST_CASE(T7_stuck_seeds_settle_at_zero_jitter) {
+    struct Row {
+        std::size_t delta;
+        std::uint64_t trial, seed;
+    };
+    // Each is set up as T7's own trial loop does.
+    for (const Row row : {Row{100, 8, 16003495287348616245ULL}, Row{1000, 12, 11615174064402436006ULL}}) {
+        std::mt19937_64 bodies(row.seed);
+        std::vector<TxHandle> commons;
+        for (unsigned i = 0; i < 8; ++i) commons.push_back(make_body(bodies()));
+        std::vector<std::vector<TxHandle>> held(MIN_NODES, commons);
+        for (std::size_t i = 0; i < row.delta; ++i) held[(i + row.trial) % MIN_NODES].push_back(make_body(bodies()));
+        Held mesh(row.seed, held, 2048, cheap());
+        BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, MIN_NODES, 8 + row.delta); }, 60000000, 20000000));
+    }
+    // Stuck rates were about 8% at delta 100 and 7% at delta 200, so 100 fresh seeds each find many.
+    for (const std::size_t delta : {std::size_t{100}, std::size_t{200}}) {
+        std::mt19937_64 seeds(0x743773747563ULL + delta);
+        for (unsigned trial = 0; trial < 100; ++trial) {
+            const auto seed = seeds();
+            BOOST_TEST_CONTEXT("delta=" << delta << " seed=" << seed) {
+                Held mesh(seed, spread(seed, MIN_NODES, delta), 2048, cheap());
+                BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, MIN_NODES, 8 + delta); }, 60000000, 20000000));
+            }
+        }
+    }
+}
+
 // Mutation: without late replies, the slow group's estimates stay at the 1 ms cap, and the node never
-// hears the slow peers: the wait runs out at K=D.
+// hears the slow peers: the wait runs out at K=D at each size.
 BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
-    // §8.1 (v5.37): K=37 and on only with D>=37, so K=D is a full mesh of 38 nodes alone.
-    for (const std::size_t nodes : {MIN_NODES}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{12}, std::size_t{16}}) {
         for (std::uint64_t trial = 0; trial < 4; ++trial) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " trial=" << trial) {
                 const auto seed = 0x7432677270ULL + nodes * 100 + trial;
@@ -315,8 +345,7 @@ BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
 // Mutation: without late replies a x16 RTT jump on one trial in three stays stuck in epoch 1, past
 // any wait, at K=D with honest caps.
 BOOST_AUTO_TEST_CASE(T52_rtt_jump_of_sixteen_times_settles_at_k_equals_d) {
-    // §8.1 (v5.37): K=37 and on only with D>=37, so K=D is a full mesh of 38 nodes alone.
-    for (const std::size_t nodes : {MIN_NODES}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{12}, std::size_t{16}}) {
         for (std::uint64_t trial = 0; trial < 6; ++trial) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " trial=" << trial) {
                 const auto seed = 0x74526a756d70ULL + nodes * 100 + trial;

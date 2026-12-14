@@ -132,16 +132,6 @@ class UtxoTreeScaleTest(BitcoinTestFramework):
         )
         return [statistics.median(start[column] for start in starts) for column in range(3)]
 
-    def spend(self, coins):
-        """A transaction for each coin, sent to the node directly. The wallet
-        goes through every coin it holds for each transaction it sends, a
-        tenth of a second with 200,000 of them, so it is not told and the
-        test keeps track of what it spent."""
-        for coin in coins:
-            tx = self.wallet.create_self_transfer(utxo_to_spend=coin)
-            self.node.sendrawtransaction(tx["hex"])
-            self.spent.add((coin["txid"], coin["vout"]))
-
     def mine_to(self, height):
         """Mostly empty blocks, and every so often one that moves coins."""
         while self.node.getblockcount() < height:
@@ -200,11 +190,11 @@ class UtxoTreeScaleTest(BitcoinTestFramework):
         spendable = self.wallet.get_utxos(
             mark_as_spent=False, include_immature_coinbase=False
         )
-        self.spent = set()
-        every = max(1, len(spendable) // 100)
-        for first in range(5):
-            self.spend(spendable[first::every][:100])
+        for _ in range(5):
+            for coin in spendable[:: max(1, len(spendable) // 100)][:100]:
+                self.wallet.send_self_transfer(from_node=self.node, utxo_to_spend=coin)
             self.generate(self.node, 1, sync_fun=self.no_op)
+            spendable = spendable[1:]
         after_blocks = self.memory_mib()
         self.log.info(
             f"  {coins} coins, {nodes} tree nodes stored: {before:.0f} MiB before "
@@ -216,23 +206,23 @@ class UtxoTreeScaleTest(BitcoinTestFramework):
         self.log.info("Start with a stored tree that is behind the coins")
         store = os.path.join(self.node.datadir, self.chain, "chainstate", "utxo_tree")
         older = os.path.join(self.options.tmpdir, "older_tree")
-        # The largest coins first: the smallest cannot pay for a transaction.
-        spendable = sorted(
-            (
-                coin
-                for coin in spendable
-                if (coin["txid"], coin["vout"]) not in self.spent
-            ),
-            key=lambda coin: -coin["value"],
-        )
         for blocks in (1, 10, 100):
             self.node.gettxoutsetinfo()
             self.stop_node(0)
             shutil.rmtree(older, ignore_errors=True)
             shutil.copytree(store, older)
             self.start_node(0)
+            spendable = sorted(
+                self.wallet.get_utxos(
+                    mark_as_spent=False, include_immature_coinbase=False
+                ),
+                key=lambda coin: -coin["value"],
+            )
             for _ in range(blocks):
-                self.spend(spendable[:100])
+                for coin in spendable[:100]:
+                    self.wallet.send_self_transfer(
+                        from_node=self.node, utxo_to_spend=coin
+                    )
                 spendable = spendable[100:]
                 self.generate(self.node, 1, sync_fun=self.no_op)
             self.stop_node(0)

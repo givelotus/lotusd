@@ -2,13 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <chainparams.h>
 #include <clientversion.h>
 #include <common/args.h>
 #include <dnsseeds.h>
 #include <logging.h>
-#include <net_websocket_dialer.h>
-#include <netbase.h>
 #include <protocol.h>
 #include <seeder/bitcoin.h>
 #include <seeder/db.h>
@@ -21,7 +18,6 @@
 #include <util/translation.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cinttypes>
 #include <csignal>
@@ -37,12 +33,6 @@ extern "C" {
 }
 
 CAddrDb db;
-
-static std::string SeederFile(const char *suffix) {
-    const auto &params = Params();
-    return "lotus-seeder-" + params.GetConsensus().hashGenesisBlock.GetHex() +
-           "-" + HexStr(params.V2ChainId()) + suffix;
-}
 
 extern "C" void *ThreadCrawler(void *data) {
     int *nThreads = (int *)data;
@@ -114,12 +104,11 @@ public:
     std::set<uint64_t> filterWhitelist;
 
     void cacheHit(uint64_t requestedFlags, bool force = false) {
-        static constexpr auto nets = [] {
-            std::array<bool, NET_MAX> reachable{};
-            reachable[NET_IPV4] = true;
-            reachable[NET_IPV6] = true;
-            return reachable;
-        }();
+        static bool nets[NET_MAX] = {};
+        if (!nets[NET_IPV4]) {
+            nets[NET_IPV4] = true;
+            nets[NET_IPV6] = true;
+        }
         int64_t now = GetTime();
         FlagSpecificData &thisflag = perflag[requestedFlags];
         thisflag.cacheHits++;
@@ -130,7 +119,7 @@ public:
                  thisflag.cache.size() &&
              (now - thisflag.cacheTime > 5))) {
             std::set<CNetAddr> ips;
-            db.GetIPs(ips, requestedFlags, 1000, nets.data());
+            db.GetIPs(ips, requestedFlags, 1000, nets);
             dbQueries++;
             thisflag.cache.clear();
             thisflag.nIPv4 = 0;
@@ -260,17 +249,15 @@ extern "C" void *ThreadDumper(void *data) {
         {
             std::vector<CAddrReport> v = db.GetAll();
             sort(v.begin(), v.end(), StatCompare);
-            const auto filename = SeederFile(".dat");
-            const auto temporary = filename + ".new";
-            FILE *f = fsbridge::fopen(fs::u8path(temporary), "w+");
+            FILE *f = fsbridge::fopen("dnsseed.dat.new", "w+");
             if (f) {
                 {
                     AutoFile cf(f);
                     cf << db;
                 }
-                rename(temporary.c_str(), filename.c_str());
+                rename("dnsseed.dat.new", "dnsseed.dat");
             }
-            std::ofstream d{SeederFile(".dump")};
+            std::ofstream d{"dnsseed.dump"};
             tfm::format(
                 d, "# address                                        good  "
                    "lastSuccess    %%(2h)   %%(8h)   %%(1d)   %%(7d)  "
@@ -294,7 +281,7 @@ extern "C" void *ThreadDumper(void *data) {
                 stat[3] += rep.uptime[3];
                 stat[4] += rep.uptime[4];
             }
-            std::ofstream ff{SeederFile(".stats"), std::ios_base::app};
+            std::ofstream ff{"dnsstats.log", std::ios_base::app};
             tfm::format(ff, "%llu %g %g %g %g %g\n", GetTime(), stat[0],
                         stat[1], stat[2], stat[3], stat[4]);
             // End scope so all streams flush before sleeping
@@ -411,17 +398,16 @@ int main(int argc, char **argv) {
         fDNS = false;
     }
     if (fDNS && opts.host.empty()) {
-        tfm::format(std::cerr, "No hostname set. Please use -host.\n");
+        tfm::format(std::cerr, "No hostname set. Please use -h.\n");
         return EXIT_FAILURE;
     }
     if (fDNS && opts.mbox.empty()) {
-        tfm::format(std::cerr, "No e-mail address set. Please use -mbox.\n");
+        tfm::format(std::cerr, "No e-mail address set. Please use -m.\n");
         return EXIT_FAILURE;
     }
-    const auto filename = SeederFile(".dat");
-    FILE *f = fsbridge::fopen(fs::u8path(filename), "r");
+    FILE *f = fsbridge::fopen("dnsseed.dat", "r");
     if (f) {
-        tfm::format(std::cout, "Loading %s...", filename);
+        tfm::format(std::cout, "Loading dnsseed.dat...");
         AutoFile cf(f);
         cf >> db;
         if (opts.fWipeBan) {
@@ -434,21 +420,6 @@ int main(int argc, char **argv) {
         }
         tfm::format(std::cout, "done\n");
     }
-    for (const auto &entry : gArgs.GetArgs("-seedpeer")) {
-        const CService peer = LookupNumeric(entry, GetDefaultPort());
-        if (!peer.IsValid() || peer.GetPort() == 0) {
-            tfm::format(std::cerr, "Invalid -seedpeer address: %s\n", entry);
-            return EXIT_FAILURE;
-        }
-        // Permit explicit private addresses for isolated qualification. DNS
-        // replies still require routable, verified peers at the default port.
-        db.Add(CAddress(peer, ServiceFlags()), /*fForce=*/true);
-    }
-    if (!StartP2PWebSocketDialer({}, {}, DEFAULT_P2P_WEBSOCKET_OFFER)) {
-        tfm::format(std::cerr, "Unable to start the WebSocket dialer\n");
-        return EXIT_FAILURE;
-    }
-
     pthread_t threadDns, threadSeed, threadDump, threadStats;
     if (fDNS) {
         tfm::format(std::cout,

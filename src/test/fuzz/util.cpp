@@ -208,12 +208,8 @@ ConsumeTxMemPoolEntryRef(FuzzedDataProvider &fuzzed_data_provider,
     const unsigned int sig_checks =
         fuzzed_data_provider.ConsumeIntegralInRange<int64_t>(0,
                                                              MAX_TX_SIGCHECKS);
-    const auto entry_sequence{
-        fuzzed_data_provider.ConsumeIntegral<uint64_t>()};
-    CTxMemPoolEntry entry{MakeTransactionRef(tx), fee,
-                          time,                   entry_height,
-                          entry_sequence,         sig_checks,
-                          {}};
+    CTxMemPoolEntry entry{MakeTransactionRef(tx), fee,        time,
+                          entry_height,           sig_checks, {}};
 
     return CTxMemPoolEntryRef::make(std::move(entry));
 }

@@ -14,7 +14,6 @@
 #include <memory>
 #include <vector>
 
-class CBlock;
 enum class MemPoolRemovalReason;
 
 /**
@@ -99,11 +98,10 @@ public:
     /**
      * The section has ended, after its block removals, re-admissions and
      * post-reorg trim. `changed` says whether the tip differs from the start
-     * of the section. `connected` is the block `tip`, when the section did
-     * nothing but connect it on the start's tip, else null.
+     * of the section.
      */
-    virtual void EndTipSection(bool changed, const BlockHash &tip, int height,
-                               std::shared_ptr<const CBlock> connected) {}
+    virtual void EndTipSection(bool changed, const BlockHash &tip,
+                               int height) {}
 
     /**
      * The mempool's own size limit, given its memory use, when it limits its
@@ -144,7 +142,6 @@ public:
      * Block reconstruction (SnapBlock / SEALEDHEADER). Returns the newest
      * complete frozen overlay on `tip` without template lag so a receiver can
      * search its frozen prefix history (walking `prev`) for a matching root.
-     * Chronik reads the same layers for a transaction's frozen status.
      */
     virtual std::shared_ptr<const TemplateLayer>
     LatestFrozenOverlay(const BlockHash &tip) const {

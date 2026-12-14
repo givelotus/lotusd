@@ -63,7 +63,7 @@ class ChronikSpentByTest(BitcoinTestFramework):
             return [output.spent_by for output in tx.outputs]
 
         def find_tx(txs):
-            return next(tx for tx in txs if tx.txid.hex() == txid)
+            return next(tx for tx in txs if tx.txid[::-1].hex() == txid)
 
         def check_outputs_spent(expected_outpoints, *, has_been_mined):
             assert_equal(
@@ -102,8 +102,8 @@ class ChronikSpentByTest(BitcoinTestFramework):
 
         middle_two_spent = [
             pb.SpentBy(),
-            pb.SpentBy(txid=bytes.fromhex(txid2), input_idx=0),
-            pb.SpentBy(txid=bytes.fromhex(txid2), input_idx=1),
+            pb.SpentBy(txid=bytes.fromhex(txid2)[::-1], input_idx=0),
+            pb.SpentBy(txid=bytes.fromhex(txid2)[::-1], input_idx=1),
             pb.SpentBy(),
         ]
         check_outputs_spent(middle_two_spent, has_been_mined=False)
@@ -126,9 +126,9 @@ class ChronikSpentByTest(BitcoinTestFramework):
         # 2 outputs spent by a mined tx, 1 output spent by a mempool tx
         last_three_spent = [
             pb.SpentBy(),
-            pb.SpentBy(txid=bytes.fromhex(txid2), input_idx=0),
-            pb.SpentBy(txid=bytes.fromhex(txid2), input_idx=1),
-            pb.SpentBy(txid=bytes.fromhex(txid3), input_idx=0),
+            pb.SpentBy(txid=bytes.fromhex(txid2)[::-1], input_idx=0),
+            pb.SpentBy(txid=bytes.fromhex(txid2)[::-1], input_idx=1),
+            pb.SpentBy(txid=bytes.fromhex(txid3)[::-1], input_idx=0),
         ]
         check_outputs_spent(last_three_spent, has_been_mined=True)
 
@@ -161,9 +161,9 @@ class ChronikSpentByTest(BitcoinTestFramework):
 
         conflict_spent = [
             pb.SpentBy(),
-            pb.SpentBy(txid=bytes.fromhex(txid2), input_idx=0),
-            pb.SpentBy(txid=bytes.fromhex(txid2), input_idx=1),
-            pb.SpentBy(txid=bytes.fromhex(tx3_conflict.txid_hex), input_idx=0),
+            pb.SpentBy(txid=bytes.fromhex(txid2)[::-1], input_idx=0),
+            pb.SpentBy(txid=bytes.fromhex(txid2)[::-1], input_idx=1),
+            pb.SpentBy(txid=bytes.fromhex(tx3_conflict.txid_hex)[::-1], input_idx=0),
         ]
         check_outputs_spent(conflict_spent, has_been_mined=True)
 

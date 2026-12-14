@@ -321,10 +321,8 @@ BOOST_AUTO_TEST_CASE(tx_message_types) {
         subs.BroadcastTxMsg(
             tx.txid, TxMsgType::Finalized(TxFinalizationReason::PostConsensus));
         subs.BroadcastTxMsg(tx.txid, TxMsgType::Invalidated());
-        subs.BroadcastTxMsg(tx.txid, TxMsgType::StatusChanged(true));
-        subs.BroadcastTxMsg(tx.txid, TxMsgType::StatusChanged(false));
     });
-    BOOST_REQUIRE_EQUAL(msgs.size(), 6u);
+    BOOST_REQUIRE_EQUAL(msgs.size(), 4u);
     BOOST_CHECK_EQUAL(msgs[0].tx().msg_type(), proto::TX_REMOVED_FROM_MEMPOOL);
     BOOST_CHECK(!msgs[0].tx().has_finalization_reason());
     BOOST_CHECK_EQUAL(msgs[1].tx().msg_type(), proto::TX_FINALIZED);
@@ -333,14 +331,6 @@ BOOST_AUTO_TEST_CASE(tx_message_types) {
     BOOST_CHECK_EQUAL(msgs[2].tx().finalization_reason().finalization_type(),
                       proto::TX_FINALIZATION_REASON_POST_CONSENSUS);
     BOOST_CHECK_EQUAL(msgs[3].tx().msg_type(), proto::TX_INVALIDATED);
-    BOOST_CHECK_EQUAL(msgs[3].tx().tx_status(), proto::TX_STATUS_UNCONFIRMED);
-    // The status change carries the status the tx has now.
-    BOOST_CHECK_EQUAL(msgs[4].tx().msg_type(), proto::TX_STATUS_CHANGED);
-    BOOST_CHECK_EQUAL(msgs[4].tx().tx_status(), proto::TX_STATUS_FROZEN);
-    BOOST_CHECK_EQUAL(msgs[5].tx().msg_type(), proto::TX_STATUS_CHANGED);
-    BOOST_CHECK_EQUAL(msgs[5].tx().tx_status(), proto::TX_STATUS_UNCONFIRMED);
-    BOOST_CHECK(!(TxMsgType::StatusChanged(true) ==
-                  TxMsgType::StatusChanged(false)));
 }
 
 BOOST_AUTO_TEST_CASE(lagged_gives_nothing) {

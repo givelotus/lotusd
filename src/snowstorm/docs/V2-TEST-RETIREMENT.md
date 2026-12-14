@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.40 in `docs/lotus/snowstorm-core.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.40 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -188,7 +188,7 @@ Other dispositions depend on simulation where marked: see the [SIM] rules in Â§Â
 
 ## New cases
 
-Every case below is required. **Test authors must differ from both the implementer and the contract author.**
+Every case below is required before a manifest can be generated. **Test authors must differ from both the implementer and the contract author.**
 
 An **independent oracle** is written from the span alone, in `test/oracle/`. It must not include a production header, as for the existing oracles. Oracles named below do not exist yet, and Stage B writes them. The harness must not derive expected values from the node.
 

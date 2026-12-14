@@ -7,7 +7,6 @@
 
 #include <chronik/native/types.h>
 
-#include <array>
 #include <optional>
 #include <span>
 #include <string>
@@ -38,8 +37,6 @@ struct IndexedFeeRate {
     uint64_t dust_limit_atoms{};
     /** Rent rate of that block: atoms per block times 2^32, in decimal. */
     std::string rent_atoms_per_block_q32;
-    /** Block id (digest bytes) of the tip at `height`, read with the rate. */
-    std::array<uint8_t, 32> block_id{};
 };
 /** The consensus size limit of the block that follows the tip. */
 struct NextBlockSizeLimit {
@@ -167,28 +164,9 @@ public:
     CoinExpiryHeights(std::span<const OutPoint> outpoints) const {
         return std::vector<std::optional<uint64_t>>(outpoints.size());
     }
-    /**
-     * The token a coin carries, read from the script Chronik indexed for it
-     * (Lotus: the output frame, which holds HAS_TOKEN and the token id);
-     * nullopt for a native coin and on hosts without such tokens. The same
-     * rule fills TxOutput::token_id of the host's own outputs. Asked only
-     * for coins that are not legacy.
-     */
-    virtual std::optional<Hash32> CoinTokenId(ByteView script) const {
-        return std::nullopt;
-    }
     /** nullopt <=> capability absent (Core/BCHN); core reports false. */
     virtual std::optional<bool>
     IsFinalizedPreConsensus(const TxId &) const = 0;
-    /**
-     * For each txid, in order, whether the node holds it frozen now: a member
-     * of a complete frozen Snowstorm layer on its current tip. Asked at query
-     * time and never stored, since a freeze changes nothing in the mempool.
-     * All false while Snowstorm is off for the tip, and on hosts without it.
-     */
-    virtual std::vector<bool> AreFrozen(const std::vector<TxId> &txids) const {
-        return std::vector<bool>(txids.size(), false);
-    }
     /**
      * Waits until every event already published by the node has been applied
      * by Chronik.

@@ -30,8 +30,6 @@ inline std::atomic<std::uint64_t> alone_updates{0};
  * 1 reserves the whole claim limit up front; 2 starts at one claim, so honest peels grow too. All
  * three must give the same result, the same committed claims and the same order. */
 inline std::atomic<int> claim_reservation_mode{0};
-/** testing::set_batch_adoption. */
-inline std::atomic<bool> batch_adoption_disabled{false};
 /** Peels rerun after a reservation grew. */
 inline std::atomic<std::uint64_t> claim_reservation_regrowths{0};
 /** Full walks of the conflict sets, which is what a frame's cost has to bound. */

@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <arith_uint256.h>
 #include <config.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/signing.h>
@@ -181,11 +180,11 @@ BOOST_AUTO_TEST_CASE(package_hash_tests) {
 
     // It's easy to see that txids are sorted in lexicographical order:
     TxId txid_1{TxIdFromString(
-        "0x394327bb449ee4934e2c98448e50b24b9bf3158616d54cb7a40b269f3b459c67")};
+        "0x679c453b9f260ba4b74cd5168615f39b4bb2508e44982c4e93e49e44bb274339")};
     TxId txid_2{TxIdFromString(
-        "0x6bff7fcd4f8565ef406dd5d63d4ff94f318fe82027fd4dc451b04474019f74b4")};
+        "0xb4749f017444b051c44dfd2720e88f314ff94f3dd6d56d40ef65854fcd7fff6b")};
     TxId txid_3{TxIdFromString(
-        "0x4c239efb75162128273c6648170ed98b009f7fb08a616a6d0293b4bf893607fc")};
+        "0xfc073689bfb493026d6a618ab07f9f008bd90e1748663c2728211675fb9e234c")};
     BOOST_CHECK_EQUAL(ptx_1->GetId(), txid_1);
     BOOST_CHECK_EQUAL(ptx_2->GetId(), txid_2);
     BOOST_CHECK_EQUAL(ptx_3->GetId(), txid_3);
@@ -197,10 +196,8 @@ BOOST_AUTO_TEST_CASE(package_hash_tests) {
     // uint256 comparison has been fixed to use the correct endianness in our
     // codebase so we don't have to use an expensive string conversion to do
     // the comparison.
-    BOOST_CHECK(UintToArith256(txid_1).GetHex() <
-                UintToArith256(txid_2).GetHex());
-    BOOST_CHECK(UintToArith256(txid_2).GetHex() <
-                UintToArith256(txid_3).GetHex());
+    BOOST_CHECK(txid_1.GetHex() < txid_2.GetHex());
+    BOOST_CHECK(txid_2.GetHex() < txid_3.GetHex());
 
     // All permutations of the package containing ptx_1, ptx_2, ptx_3 have the
     // same package hash

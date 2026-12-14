@@ -38,17 +38,13 @@ class WebSocketBlockLimitsTest(FullBlockTest):
         peer = node.add_p2p_connection(P2PDataStore())
         self.genesis_hash = int(node.getbestblockhash(), 16)
         self.block_heights[self.genesis_hash] = 0
-        # A block of this size owes about twice one block's subsidy in fees,
-        # so it spends three coinbases, and all three must have matured.
-        maturity = [self.next_block(i) for i in range(102)]
+        maturity = [self.next_block(i) for i in range(100)]
         peer.send_blocks_and_test(maturity, node, timeout=120)
         self.log.info("A requested 100 MB block is accepted over WebSocket")
-        coins = [PreviousSpendableOutput(block.vtx[0], 0) for block in maturity[:3]]
         block = self.next_block(
             "requested-100mb",
-            spend=coins[0],
+            spend=PreviousSpendableOutput(maturity[0].vtx[0], 0),
             block_size=100000000,
-            fee_coins=coins[1:],
         )
         assert_equal(len(block.serialize()), 100000000)
         peer.send_blocks_and_test([block], node, timeout=180)

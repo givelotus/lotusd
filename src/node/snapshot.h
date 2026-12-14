@@ -149,9 +149,6 @@ struct ChainAndMempoolSnapshot {
     int headers_height{-1};
     BlockHash best_block_hash{};
     BlockHash finalized_block_hash{};
-    // The actual Avalanche vote boundary on this snapshot's active chain.
-    // Unlike finalized_block_hash, this has no genesis fallback.
-    std::optional<uint64_t> avalanche_finalized_height;
     double difficulty{0.0};
     int64_t time{0};
     int64_t mediantime{0};

@@ -21,8 +21,4 @@ void set_initial_claims(InitialClaims capacity) noexcept;
 InitialClaims initial_claims() noexcept;
 /** How many times a peel in this process has rerun with a larger reservation. Never reset. */
 std::uint64_t claim_regrowths() noexcept;
-/** §8.3 [v5.44]: whether a node may freeze by adoption, for comparing with and without it on the
- * same seeds. Unlike the controls above, turning it off changes what a node decides; on is the
- * contract's. */
-void set_batch_adoption(bool enabled) noexcept;
 } // namespace snowstorm::v2::testing

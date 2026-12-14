@@ -9,18 +9,15 @@
 #include <avalanche/processor.h>
 #include <banman.h>
 #include <feerate.h>
-#include <net/netsize_gossip.h>
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
 #include <node/context.h>
 #include <node/metrics.h>
-#include <node/snowstorm.h>
 #include <sync.h>
 #include <txconflicting.h>
 #include <txmempool.h>
 #include <txorphanage.h>
 
-#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -115,74 +112,6 @@ namespace {
     }
 } // namespace
 
-namespace {
-    void AddNetworkSizeCollector(NodeMetrics &m, netsize::Gossip &gossip) {
-        g_collectors.push_back(m.registry.AddCollector([&m, &gossip] {
-            const auto est{gossip.GetEstimate()};
-            m.estimated_network_size.Set(est.size ? *est.size : NAN);
-            m.estimated_network_size_blocks.Set(double(est.blocks));
-            const auto get{[](const std::atomic<uint64_t> &v) {
-                return v.load(std::memory_order_relaxed);
-            }};
-            m.netsize_claims_sent.Set(get(gossip.m_sent));
-            m.netsize_claims_received.Set(get(gossip.m_unverified), 0);
-            m.netsize_claims_received.Set(get(gossip.m_verified), 1);
-            m.netsize_claims_received.Set(get(gossip.m_bad_proof), 2);
-            m.netsize_minimum_changes.Set(get(gossip.m_minimum_changes));
-            m.netsize_verify_seconds.Set(get(gossip.m_verify_ns));
-            m.netsize_peers.Set(double(get(gossip.m_peers_inbound)), 0);
-            m.netsize_peers.Set(double(get(gossip.m_peers_outbound)), 1);
-            m.netsize_sources.Set(double(gossip.Sources()));
-        }));
-    }
-
-    void AddSnowstormCollector(NodeMetrics &m) {
-        g_collectors.push_back(m.registry.AddCollector([&m] {
-            // The host's leaf mutex, for a copy of what its owner last
-            // published; nothing while no host runs (-snowstorm=0)
-            auto *host{GetSnowstorm()};
-            if (!host) {
-                return;
-            }
-            const SnowstormMetricValues v{host->MetricValues()};
-            m.snowstorm_pollable_peers.Set(double(v.pollable_peers));
-            m.snowstorm_polled_peers.Set(double(v.polled_per_round));
-            m.snowstorm_tips.Set(v.tips_on, 0);
-            m.snowstorm_tips.Set(v.tips - v.tips_on - v.tips_refused, 1);
-            m.snowstorm_tips.Set(v.tips_refused, 2);
-            m.snowstorm_rounds_may_open.Set(v.rounds_may_open ? 1 : 0);
-            m.snowstorm_frozen_batches.Set(v.frozen_batches);
-            m.snowstorm_frozen_transactions.Set(v.frozen_bodies);
-            const size_t buckets{metric_labels::SnowstormPolled().size()};
-            const size_t results{v.rounds.size()};
-            std::vector<uint64_t> rounds(buckets * results, 0);
-            for (size_t r{0}; r < results; ++r) {
-                for (size_t n{1}; n < v.rounds[r].size(); ++n) {
-                    rounds[SnowstormPolledSeries(n) * results + r] +=
-                        v.rounds[r][n];
-                }
-            }
-            for (size_t i{0}; i < rounds.size(); ++i) {
-                m.snowstorm_rounds.Set(rounds[i], i);
-            }
-            m.snowstorm_run_resets.Set(v.run_resets);
-            m.snowstorm_contested_bounds.Set(v.contested_bounds);
-            m.snowstorm_prefix_isolated_rounds.Set(v.prefix_isolated_rounds);
-            m.snowstorm_repairs.Set(v.repairs_started, 0);
-            m.snowstorm_repairs.Set(v.repairs_completed, 1);
-            m.snowstorm_repairs.Set(v.repairs_aborted, 2);
-            m.snowstorm_repairs.Set(v.repairs_short_of_reporters, 3);
-            const size_t kinds{v.frames_sent.size()};
-            for (size_t k{0}; k < kinds; ++k) {
-                m.snowstorm_frames.Set(v.frames_sent[k], k);
-                m.snowstorm_frames.Set(v.frames_received[k], kinds + k);
-                m.snowstorm_bytes.Set(v.bytes_sent[k], k);
-                m.snowstorm_bytes.Set(v.bytes_received[k], kinds + k);
-            }
-        }));
-    }
-} // namespace
-
 void StartNodeMetricsCollectors(NodeContext &node) {
     NodeMetrics *m{GetNodeMetrics()};
     if (!m) {
@@ -201,10 +130,6 @@ void StartNodeMetricsCollectors(NodeContext &node) {
         }
     }
     AddPeersCollector(*m, node.addrman.get(), node.banman.get());
-    if (node.netsize) {
-        AddNetworkSizeCollector(*m, *node.netsize);
-    }
-    AddSnowstormCollector(*m);
 }
 
 void StopNodeMetricsCollectors() {

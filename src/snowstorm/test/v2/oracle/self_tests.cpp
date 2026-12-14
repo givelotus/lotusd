@@ -115,12 +115,12 @@ void wire_cases() {
         const o::Bytes header_only = expected;
         for (int i = 0; i < 16; ++i) expected.push_back(static_cast<u8>(i));
         append({0xcc}, 32);
-        append({0, 2}, 1);                      // scope 0, two ranges.
+        append({1, 2}, 1);                      // scope 1, two ranges.
         append({5, 0, 0, 0, 0, 0, 0, 0}, 1);
         append({5, 0, 0, 0, 0, 0, 0, 0}, 1);
         append({9, 0, 0, 0, 0, 0, 0, 0}, 1);
         append({255, 255, 255, 255, 255, 255, 255, 255}, 1);
-        w::RepairReq request{h, {}, fill(0xcc), 0, {{5, 5}, {9, UINT64_MAX}}};
+        w::RepairReq request{h, {}, fill(0xcc), 1, {{5, 5}, {9, UINT64_MAX}}};
         for (u8 i = 0; i < 16; ++i) request.nonce[i] = i;
         CHECK(w::encode(request) == expected);
         const auto parsed_request = w::parse(expected);
@@ -129,14 +129,6 @@ void wire_cases() {
         auto hostile = request;
         hostile.scope = 2;
         CHECK(repair_rejected(hostile));
-        // §6.1 v5.36: "REPAIR_REQ scope must be 0, and any other value is malformed", 1 included. The byte
-        // follows the 82-byte header, the 16-byte nonce and the 32-byte root.
-        hostile.scope = 1;
-        CHECK(repair_rejected(hostile));
-        auto scope_one = expected;
-        CHECK(scope_one[130] == 0);
-        scope_one[130] = 1;
-        CHECK(w::parse(scope_one).verdict == w::Verdict::malformed);
         hostile = request;
         hostile.ranges.clear();
         CHECK(repair_rejected(hostile));
@@ -183,6 +175,14 @@ void wire_cases() {
         auto unknown = header_only;
         unknown[1] = 7;
         CHECK(w::parse(unknown).verdict == w::Verdict::malformed);
+        // Mode 2: n>=1 and m=n, like prefix mode, and a probe's n=0 is malformed there.
+        w::Poll cumulative{h, {}, fill(0xcc), 0, 2, 1, {snowstorm_oracle::Cell{}}};
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::ok);
+        cumulative.n = 0;
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::malformed);
+        cumulative.n = 1;
+        cumulative.mode = 3;
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::malformed);
     }
     // §6.1 goldens.
     std::string header = "aa";
@@ -224,17 +224,6 @@ void wire_cases() {
     auto extended = encoded_poll;
     extended.push_back(0);
     CHECK(w::parse(extended).verdict == w::Verdict::malformed);
-    // §6.1 v5.36: "any mode other than 0 or 1 is malformed", mode 2 included. The mode byte follows the 82-byte
-    // header, the nonce, the root and set_size.
-    CHECK(encoded_poll[138] == 0);
-    for (const u8 mode : {u8{2}, u8{3}, u8{255}}) {
-        auto other = encoded_poll;
-        other[138] = mode;
-        CHECK(w::parse(other).verdict == w::Verdict::malformed);
-        w::Poll value = p;
-        value.mode = mode;
-        CHECK(w::parse(w::encode(value)).verdict == w::Verdict::malformed);
-    }
     // Wrong version is its own class.
     auto wrong = abstain;
     wrong[0] = 2;
@@ -285,12 +274,6 @@ void wire_cases() {
     probe.set_size = 3;
     probe.cells = {{3, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 0}};
     CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::ok);
-    { // §6.1 v5.36: the same valid probe frame with mode 2 is malformed, whatever probe or prefix rules it meets.
-        auto as_two = w::encode(probe);
-        CHECK(as_two[138] == 1);
-        as_two[138] = 2;
-        CHECK(w::parse(as_two).verdict == w::Verdict::malformed);
-    }
     probe.n = 1;
     CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::malformed);
     probe.n = 0;
@@ -554,6 +537,36 @@ void cut_cases() {
         CHECK(q7.selected.size() == 2 && q7.active_out.size() == 1 && q7.deferred.empty());
         CHECK(std::find(q7.selected.begin(), q7.selected.end(), child_v.key) != q7.selected.end());
         CHECK(d::postconditions_hold(variants, {}, q7));
+        // §5.4 v5.28 condition 1: a conflict with a kept active body gives active stored OUT,
+        // and a conflict with it and the prefix stays deferred.
+        const std::vector<o::Body> kept_left{left};
+        const auto against_kept = d::select(just_right, {}, {}, {}, kept_left);
+        CHECK(against_kept.selected.empty() && against_kept.active_out.size() == 1 && against_kept.deferred.empty());
+        CHECK(d::postconditions_hold(just_right, {}, against_kept, {}, kept_left));
+        const auto both_ways = d::select(just_right, frozen_left, {}, {}, kept_left);
+        CHECK(both_ways.deferred.size() == 1 && both_ways.active_out.empty());
+        CHECK(d::postconditions_hold(just_right, frozen_left, both_ways, {}, kept_left));
+        // A child of a kept active parent waits in U under condition 2.
+        const auto child_left = body(95, {output_of(left)}, 7);
+        const std::vector<o::Body> just_child{child_left};
+        const auto kept_parent = d::select(just_child, {}, {}, {}, kept_left);
+        CHECK(kept_parent.deferred.size() == 1 && kept_parent.selected.empty());
+        CHECK(d::postconditions_hold(just_child, {}, kept_parent, {}, kept_left));
+        // A deferral wrongly given as a selection fails the postconditions.
+        CHECK(!d::postconditions_hold(just_child, {}, d::select(just_child, {}), {}, kept_left));
+        CHECK(!d::postconditions_hold(just_right, {}, d::select(just_right, {}), {}, kept_left));
+        // Condition 4: an ID with a FINAL-out item this epoch is deferred, even when its body
+        // would only fail condition 1, and a rival is then selected.
+        const std::set<u64> out_left{left.id};
+        const auto skipped = d::select(sides, {}, {}, {}, {}, out_left);
+        CHECK(skipped.selected.size() == 1 && skipped.selected[0] == right.key);
+        CHECK(skipped.deferred.size() == 1 && skipped.deferred[0] == left.key && skipped.active_out.empty());
+        CHECK(d::postconditions_hold(sides, {}, skipped, {}, {}, out_left));
+        CHECK(!d::postconditions_hold(sides, {}, both, {}, {}, out_left));
+        const std::set<u64> out_right{right.id};
+        const auto loser_out = d::select(sides, {}, {}, {}, {}, out_right);
+        CHECK(loser_out.selected.size() == 1 && loser_out.active_out.empty() && loser_out.deferred.size() == 1);
+        CHECK(d::postconditions_hold(sides, {}, loser_out, {}, {}, out_right));
     }
     namespace c = o::cut;
     // Chain with child's incarnation below its parent's: topological order wins.
@@ -574,30 +587,6 @@ void cut_cases() {
     CHECK(result.active_out.size() == 1 && result.active_out[0] == b.key);
     CHECK(result.deferred.size() == 1 && result.deferred[0] == kid.key);
     CHECK(c::postconditions_hold(conflict, {}, result));
-    // v5.41 §5.4: the incumbent first, then ascending incarnation; and a rival waits for its incumbent,
-    // even when the incumbent waits on an open parent.
-    {
-        const auto inc_parent = body(20, {confirmed(20)}, 50);
-        const auto incumbent = body(21, {confirmed(21), output_of(inc_parent)}, 60);
-        const auto rival = body(22, {confirmed(21)}, 1);
-        const std::vector<o::Body> set{rival, incumbent, inc_parent};
-        const std::set<o::Key> held{incumbent.key};
-        const auto waited = c::select(set, {}, {}, {}, held);
-        CHECK((waited.visit == std::vector<o::Key>{inc_parent.key, incumbent.key, rival.key}));
-        CHECK((waited.selected == std::vector<o::Key>{inc_parent.key, incumbent.key}));
-        CHECK((waited.active_out == std::vector<o::Key>{rival.key}));
-        CHECK((c::select(set, {}).selected == std::vector<o::Key>{rival.key, inc_parent.key}));
-        // Never released: the incumbent's parent conflicts with it directly, so the incumbent waits on a body that
-        // waits on it. Its rivals go after every other body.
-        const auto p2 = body(30, {confirmed(30)}, 5);
-        const auto inc2 = body(31, {confirmed(30), confirmed(31), output_of(p2)}, 6);
-        const auto r2 = body(32, {confirmed(31)}, 1);
-        const auto other2 = body(33, {confirmed(33)}, 90);
-        const std::vector<o::Body> stuck{r2, inc2, p2, other2};
-        const auto late = c::select(stuck, {}, {}, {}, std::set<o::Key>{inc2.key});
-        CHECK(late.visit.size() == 4 && late.visit[0] == other2.key && late.visit[1] == r2.key);
-        CHECK(c::postconditions_hold(stuck, {}, late));
-    }
     // Conflict with the prefix, and parent in the prefix.
     const std::vector<o::Body> prefix{a};
     const std::vector<o::Body> after{b, body(13, {output_of(a)}, 4)};
@@ -623,32 +612,51 @@ void cut_cases() {
         std::shuffle(shuffled.begin(), shuffled.end(), rng);
         const auto second = c::select(shuffled, {});
         CHECK(first.selected == second.selected);
+        // v5.28: the first selection's active bodies kept, a later arrival set cut against them,
+        // with some IDs FINAL-out.
+        std::vector<o::Body> kept, later;
+        for (const auto &body_ : open) {
+            if (std::find(first.selected.begin(), first.selected.end(), body_.key) != first.selected.end() && rng() % 2) kept.push_back(body_);
+        }
+        std::set<u64> out_ids;
+        const int m = 1 + static_cast<int>(rng() % 12);
+        for (int i = 0; i < m; ++i) {
+            std::vector<o::Outpoint> inputs{confirmed(static_cast<u32>(rng() % 30))};
+            if (!kept.empty() && rng() % 3 == 0) inputs.push_back(output_of(kept[rng() % kept.size()]));
+            if (i != 0 && rng() % 2) inputs.push_back(output_of(later[rng() % later.size()]));
+            std::sort(inputs.begin(), inputs.end());
+            inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+            later.push_back(body(static_cast<u64>(100 + i), inputs, static_cast<u64>(100 + i) * 3 + rng() % 3));
+            if (rng() % 5 == 0) out_ids.insert(later.back().id);
+        }
+        const auto third = c::select(later, {}, {}, {}, kept, out_ids);
+        CHECK(c::postconditions_hold(later, {}, third, {}, kept, out_ids));
     }
 }
 
 void constraint_cases() {
     namespace k = o::constraint;
     {
-        // v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes", so a set whose members are all
-        // stored OUT has none in W, whatever the margins, and every member is blocked.
+        // §8.5: with no retired member, the larger margin among stored-OUT members is preferred.
         const auto m1 = body(70, {confirmed(70)}), m2 = body(71, {confirmed(70)}), lone = body(72, {confirmed(72)});
         std::vector<k::Active> pair{{m1, false, k::Final::none, 1, 3}, {m2, false, k::Final::none, 2, 3}, {lone, false}};
         auto preferred = k::evaluate(pair, {});
-        CHECK(preferred.working.empty());
-        CHECK(preferred.preferred_stored_out.empty() && preferred.kept.empty());
-        CHECK(preferred.blocked_by_conflict.contains(m1.key) && preferred.blocked_by_conflict.contains(m2.key));
+        CHECK((preferred.working == std::set<o::Key>{m2.key}));
+        CHECK((preferred.preferred_stored_out == std::set<o::Key>{m2.key}));
         // A lone stored-OUT body isn't in a set, so it's simply OUT.
-        CHECK(!preferred.working.contains(lone.key) && !preferred.blocked_by_conflict.contains(lone.key));
-        // Stored IN with a smaller margin than a stored-OUT member: the stored-IN one is the only candidate.
+        CHECK(!preferred.working.contains(lone.key));
+        // Stored IN with a smaller margin than a stored-OUT member: the margin decides.
         pair = {{m1, true, k::Final::none, 1, 1}, {m2, false, k::Final::none, 3, 1}};
-        CHECK((k::evaluate(pair, {}).working == std::set<o::Key>{m1.key}));
-        // A retired member changes no candidate.
+        CHECK((k::evaluate(pair, {}).working == std::set<o::Key>{m2.key}));
+        // A retired member removes the stored-OUT candidates, leaving stored IN and FINAL-in.
         const auto m3 = body(73, {confirmed(70)});
+        k::Context retired;
+        retired.retired.insert(m3.key);
         const std::vector<o::Body> gone{m3};
         pair = {{m1, false, k::Final::none, 5, 1}, {m2, true, k::Final::none, 0, 0}};
-        CHECK((k::evaluate(pair, {}, gone).working == std::set<o::Key>{m2.key}));
+        CHECK((k::evaluate(pair, {}, gone, 16, retired).working == std::set<o::Key>{m2.key}));
         pair = {{m1, false, k::Final::none, 5, 1}};
-        CHECK(k::evaluate(pair, {}, gone).working.empty());
+        CHECK(k::evaluate(pair, {}, gone, 16, retired).working.empty());
         // Contested members are all effectively OUT, aren't blocked, and leave the rest of W alone.
         std::vector<k::Active> marked{{m1, true}, {m2, false}, {lone, true}};
         marked[0].contested = marked[1].contested = true;
@@ -920,125 +928,10 @@ void constraint_cases() {
     pair = {{x, true, k::Final::none, 1, 0}, {y, true, k::Final::none, 3, 0}};
     result = k::evaluate(pair, {});
     CHECK(result.working.contains(y.key) && result.blocked_by_conflict.contains(x.key));
-    // v5.41: then the incumbent, then the lower incarnation, whatever the keys. TxKey orders no body.
-    const auto x_late = body(4, {confirmed(4)}, 40), y_early = body(5, {confirmed(4)}, 2);
-    pair = {{x_late, true, k::Final::none, 1, 0}, {y_early, true, k::Final::none, 1, 0}};
+    // Lower key last.
+    pair = {{x, true, k::Final::none, 1, 0}, {y, true, k::Final::none, 1, 0}};
     result = k::evaluate(pair, {});
-    CHECK((result.working == std::set<o::Key>{y_early.key}));
-    {
-        k::Context held;
-        held.incumbents.insert(x_late.key);
-        CHECK((k::evaluate(pair, {}, {}, 16, held).working == std::set<o::Key>{x_late.key}));
-        // The incumbent comes after margin: a larger margin keeps the other.
-        std::vector<k::Active> ahead{{x_late, true, k::Final::none, 1, 0}, {y_early, true, k::Final::none, 2, 0}};
-        CHECK((k::evaluate(ahead, {}, {}, 16, held).working == std::set<o::Key>{y_early.key}));
-        // v5.41 §8.5 incumbency, moved only at events. y is tracked before x, so takes the role at arrival
-        // (event 1); the cut then selects y IN and x active OUT, and x's arrival stored OUT moves nothing.
-        k::Incumbents incumbents;
-        const auto standing = [](std::vector<k::Active> active, std::vector<o::Body> outside = {}, std::vector<o::Body> prefix = {}) {
-            return k::Standing{std::move(active), std::move(prefix), std::move(outside)};
-        };
-        const auto w_of = [](const k::Standing &now, const k::Incumbents &held) {
-            k::Context with;
-            with.incumbents = held.keys();
-            return k::evaluate(now.active, now.prefix, now.outside, 16, with).working;
-        };
-        const std::vector<o::Key> both{y_early.key, x_late.key};
-        incumbents.arrive(standing({}, {x_late, y_early}), both, {}, {x_late.key, y_early.key});
-        CHECK((incumbents.keys() == std::set<o::Key>{y_early.key}));
-        auto now = standing({{x_late, false, k::Final::none, 0, 0}, {y_early, true, k::Final::none, 0, 0}});
-        CHECK(incumbents.arrive(now, both, {x_late.key, y_early.key}).empty());
-        CHECK((incumbents.keys() == std::set<o::Key>{y_early.key}) && (w_of(now, incumbents) == std::set<o::Key>{y_early.key}));
-        // Event 3: a tie never moves the role; a strictly larger margin does, and the displaced body is stored OUT.
-        now = standing({{x_late, true, k::Final::none, 3, 0}, {y_early, true, k::Final::none, 3, 0}});
-        CHECK(incumbents.round_end(now).empty() && (incumbents.keys() == std::set<o::Key>{y_early.key}));
-        CHECK((w_of(now, incumbents) == std::set<o::Key>{y_early.key}));
-        now = standing({{x_late, true, k::Final::none, 4, 0}, {y_early, true, k::Final::none, 3, 0}});
-        CHECK((incumbents.round_end(now) == std::vector<o::Key>{y_early.key}) && (incumbents.keys() == std::set<o::Key>{x_late.key}));
-        // Computing W reads incumbency and moves none of it.
-        CHECK((w_of(now, incumbents) == std::set<o::Key>{x_late.key}) && (incumbents.keys() == std::set<o::Key>{x_late.key}));
-        // y, stored OUT, can't take it back at a larger margin; stored IN again, it ties x's margin and doesn't.
-        now = standing({{x_late, true, k::Final::none, 2, 0}, {y_early, false, k::Final::none, 6, 0}});
-        CHECK(incumbents.round_end(now).empty() && (incumbents.keys() == std::set<o::Key>{x_late.key}));
-        now = standing({{x_late, true, k::Final::none, 2, 0}, {y_early, true, k::Final::none, 2, 0}});
-        CHECK(incumbents.round_end(now).empty() && (incumbents.keys() == std::set<o::Key>{x_late.key}));
-        // "or the incumbent is stored OUT": y stored IN at a lower margin takes from x stored OUT at a larger one.
-        now = standing({{x_late, false, k::Final::none, 6, 0}, {y_early, true, k::Final::none, 1, 0}});
-        CHECK(incumbents.round_end(now).empty() && (incumbents.keys() == std::set<o::Key>{y_early.key}));
-        // A FINAL-in incumbent never yields, and a FINAL-in taker leaves the displaced body's preference alone.
-        now = standing({{x_late, true, k::Final::none, 8, 0}, {y_early, true, k::Final::in, 0, 0}});
-        CHECK(incumbents.round_end(now).empty() && (incumbents.keys() == std::set<o::Key>{y_early.key}));
-        {
-            k::Incumbents held;
-            held.arrive(standing({}, {x_late}), std::vector<o::Key>{x_late.key}, {}, {x_late.key});
-            // Event 3 compares margins with FINAL-in too: y's FINAL-in at 9 beats x's 8.
-            const auto final_taker = standing({{x_late, true, k::Final::none, 8, 0}, {y_early, true, k::Final::in, 9, 0}});
-            CHECK(held.round_end(final_taker).empty() && (held.keys() == std::set<o::Key>{y_early.key}));
-        }
-        // Event 2: an arrival made active stored IN takes the role from an open incumbent, which has no item.
-        {
-            k::Incumbents open_held;
-            open_held.arrive(standing({}, {x_late, y_early}), std::vector<o::Key>{x_late.key}, {}, {x_late.key});
-            CHECK((open_held.keys() == std::set<o::Key>{x_late.key}));
-            const auto y_active = standing({{y_early, true, k::Final::none, 0, 0}}, {x_late});
-            CHECK(open_held.arrive(y_active, std::vector<o::Key>{y_early.key}, {y_early.key}, {y_early.key}).empty());
-            CHECK((open_held.keys() == std::set<o::Key>{y_early.key}));
-            // Reported only against a rival: alone, y holds the role and reports none.
-            CHECK(open_held.reported(y_active).contains(y_early.key) && !open_held.reported(standing({{y_early, true}})).contains(y_early.key));
-            // §10: a frozen rival doesn't count, "a body it conflicts with directly that isn't frozen".
-            CHECK(open_held.reported(standing({{y_early, true}}, {}, {x_late})).empty());
-            // Held off by a frozen rival, a stored-IN arrival takes nothing.
-            k::Incumbents fenced;
-            const auto z = body(6, {confirmed(4)}, 1), frozen_z = body(7, {confirmed(9)});
-            const auto w = body(8, {confirmed(4), confirmed(9)}, 50);
-            fenced.arrive(standing({}, {z}), std::vector<o::Key>{z.key}, {}, {z.key});
-            const auto fenced_now = standing({{w, true, k::Final::none, 0, 0}}, {z}, {frozen_z});
-            CHECK(fenced.arrive(fenced_now, std::vector<o::Key>{w.key}, {w.key}, {w.key}).empty() && (fenced.keys() == std::set<o::Key>{z.key}));
-        }
-        // Per direct conflict: in a chain a-b-c, a and c both take the role from b at a round end.
-        {
-            const auto ca = body(30, {confirmed(30)}, 3), cb = body(31, {confirmed(30), confirmed(31)}, 1), cc = body(32, {confirmed(31)}, 2);
-            k::Incumbents chain;
-            chain.arrive(standing({}, {ca, cb, cc}), std::vector<o::Key>{ca.key, cb.key, cc.key}, {}, {ca.key, cb.key, cc.key});
-            CHECK((chain.keys() == std::set<o::Key>{cb.key}));
-            const auto end = standing({{ca, true, k::Final::none, 2, 0}, {cb, true, k::Final::none, 1, 0}, {cc, true, k::Final::none, 2, 0}});
-            CHECK((chain.round_end(end) == std::vector<o::Key>{cb.key}) && (chain.keys() == std::set<o::Key>{ca.key, cc.key}));
-        }
-        // Twins, bodies of one short ID, aren't rivals for the role, even on one outpoint.
-        {
-            auto t1 = body(40, {confirmed(40)}), t2 = body(41, {confirmed(40)});
-            t2.id = t1.id;
-            k::Incumbents twins;
-            twins.arrive(standing({}, {t1, t2}), std::vector<o::Key>{t1.key, t2.key}, {}, {t1.key, t2.key});
-            CHECK((twins.keys() == std::set<o::Key>{t1.key, t2.key}) && twins.reported(standing({}, {t1, t2})).empty());
-        }
-        // v5.41 §8.5 event 1 again: "A body that gains outpoints arrives again against the rivals they bring ... If it holds
-        // the role and can't take it from them by event 2, it stops holding it."
-        {
-            const auto g = body(50, {confirmed(50)}, 5), h = body(51, {confirmed(51)}, 1);
-            k::Incumbents gain;
-            gain.arrive(standing({}, {g, h}), std::vector<o::Key>{h.key, g.key}, {}, {g.key, h.key});
-            CHECK((gain.keys() == std::set<o::Key>{g.key, h.key}));
-            // g now spends h's outpoint too. Stored OUT, it can't take h's role, so it stops holding its own.
-            const auto g2 = body(50, {confirmed(50), confirmed(51)}, 5);
-            auto after = standing({{g2, false, k::Final::none, 0, 0}, {h, true, k::Final::none, 0, 0}});
-            CHECK(gain.gained_outpoints(after, g2.key, std::vector<o::Key>{h.key}).empty() && (gain.keys() == std::set<o::Key>{h.key}));
-            // Stored IN, not held off, it takes the role from h, which is stored OUT.
-            k::Incumbents take;
-            take.arrive(standing({}, {g, h}), std::vector<o::Key>{h.key, g.key}, {}, {g.key, h.key});
-            after = standing({{g2, true, k::Final::none, 0, 0}, {h, true, k::Final::none, 3, 0}});
-            CHECK((take.gained_outpoints(after, g2.key, std::vector<o::Key>{h.key}) == std::vector<o::Key>{h.key}) && (take.keys() == std::set<o::Key>{g2.key}));
-            // Gaining outpoints with no incumbent among their rivals, a body that doesn't hold the role takes it.
-            k::Incumbents none;
-            none.arrive(standing({}, {g, h}), std::vector<o::Key>{h.key}, {}, {h.key});
-            none.forget({h.key});
-            after = standing({{g2, false}, {h, true}});
-            CHECK(none.gained_outpoints(after, g2.key, std::vector<o::Key>{h.key}).empty() && (none.keys() == std::set<o::Key>{g2.key}));
-        }
-        // It ends with its body: the caller forgets it.
-        incumbents.forget({y_early.key});
-        CHECK(incumbents.keys().empty());
-    }
+    CHECK(result.working.contains(std::min(x.key, y.key)));
     // Double FINAL-in: keep neither, emit once.
     pair = {{x, true, k::Final::in}, {y, true, k::Final::in}};
     result = k::evaluate(pair, {});
@@ -1125,7 +1018,9 @@ void constraint_invariants(const o::scenario::Scenario &model) {
         active.push_back(std::move(value));
     }
     k::Context context;
-    context.incumbents = model.evaluated_with();
+    for (const auto &entry : model.entries()) {
+        if (entry.cls == sc::Class::retired) context.retired.insert(entry.body.key);
+    }
     const auto iterative = k::evaluate(active, {}, outside, 0, context);
     const auto &result = model.result();
     CHECK(iterative.working == result.working);
@@ -1185,7 +1080,7 @@ void constraint_scenario_cases() {
     }
     // Whole scenarios.
     rt::KEntry table;
-    CHECK(rt::build_k(37, {1, 5}, {1, 1000000000}, table) == rt::Build::ok);
+    CHECK(rt::build_k(8, {1, 5}, {1, 1000000000}, table) == rt::Build::ok);
     o::vote::RunLaw law;
     law.a = table.a;
     law.score = [&](u32 y) { return static_cast<u64>(table.e[y - table.a]); };
@@ -1193,7 +1088,7 @@ void constraint_scenario_cases() {
     law.run_max = table.item.run_max;
     const auto everyone = [](const std::vector<o::Body> &bodies) {
         std::map<u64, u32> support;
-        for (const auto &value : bodies) support[value.id] = 37;
+        for (const auto &value : bodies) support[value.id] = 8;
         return support;
     };
     const auto exhaustive = [&](u32 n, bool deps, std::span<const sc::Target> targets) {
@@ -1208,11 +1103,11 @@ void constraint_scenario_cases() {
             for (u64 index = 0; index < combinations; ++index) {
                 u64 digits = index;
                 for (u32 i = 0; i < n; ++i, digits /= targets.size()) chosen[i] = targets[digits % targets.size()];
-                sc::Scenario model(37, law, bodies);
+                sc::Scenario model(8, law, bodies);
                 bool going = model.round(model.settled(everyone(bodies)));
                 for (u32 round = 0; going && round < sc::TARGET_ROUNDS; ++round) {
                     std::map<u64, u32> support;
-                    support[bodies[0].id] = 37;
+                    support[bodies[0].id] = 8;
                     for (u32 i = 0; i < n; ++i) support[bodies[i + 1].id] = sc::support_for(chosen[i], round);
                     going = model.round(model.settled(std::move(support)));
                     constraint_invariants(model);
@@ -1225,27 +1120,25 @@ void constraint_scenario_cases() {
     const auto conflict = exhaustive(3, false, sc::ALL_TARGETS_WITH_LATE);
     CHECK(conflict.won_by_final > 0);
     CHECK(conflict.won_by_margin > 0);
-    CHECK(conflict.won_by_order > 0);
+    CHECK(conflict.won_by_key > 0);
     // Under §8.5 a blocked member can't gain IN confidence, so votes alone never reach a double
     // FINAL-in here. A live case reaches it by a Pending FINAL-in's admission (T27).
     CHECK(conflict.final_in > 0);
     CHECK(conflict.final_out > 0);
     CHECK(conflict.unblocked > 0);
-    // v5.41 §8.5: here an IN run was cleared only when a tie went to the lower incarnation over a set's incumbent.
-    // Held per direct conflict, the incumbent keeps that tie, so the rule is reached with dependencies below.
+    CHECK(conflict.in_run_cleared > 0);
     CHECK(conflict.active_out_at_cut > 0);
-    CHECK(conflict.preferred_stored_out == 0); // v5.41: a stored-OUT member is never kept.
+    CHECK(conflict.preferred_stored_out > 0);
     const auto mixed = exhaustive(3, true, sc::ALL_TARGETS);
     CHECK(mixed.dependency_blocked > 0);
     CHECK(mixed.row_two > 0);
     CHECK(mixed.deferred_at_cut > 0);
-    CHECK(mixed.in_run_cleared > 0);
     CHECK(mixed.stopped == 0); // settled() kept each script to what the text states.
     // Four bodies, all 4096 graphs, with the three targets that keep every body active.
     const std::array<sc::Target, 3> lively{sc::Target::in_strong, sc::Target::in_weak, sc::Target::out};
     const auto four = exhaustive(4, true, lively);
     CHECK(four.won_by_margin > 0);
-    CHECK(four.won_by_order > 0);
+    CHECK(four.won_by_key > 0);
     CHECK(four.dependency_blocked > 0);
     // Random graphs, above and below the brute-force limit.
     o::SplitMix64 rng{2026110};
@@ -1256,16 +1149,16 @@ void constraint_scenario_cases() {
         const auto bodies = sc::materialize(graph, 5000 + i, 1, 2);
         std::vector<sc::Target> mode(bodies.size());
         for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
-        sc::Scenario model(37, law, bodies);
+        sc::Scenario model(8, law, bodies);
         bool going = model.round(model.settled(everyone(bodies)));
         for (u32 round = 0; going && round < 24; ++round) {
-            going = model.round(model.settled(sc::random_support(rng, bodies, mode, 37)));
+            going = model.round(model.settled(sc::random_support(rng, bodies, mode, 8)));
             constraint_invariants(model);
         }
         random.add(model.coverage());
     }
     CHECK(random.stopped == 0);
-    CHECK(random.won_by_order > 0);
+    CHECK(random.won_by_key > 0);
     CHECK(random.dependency_blocked > 0);
 }
 
@@ -1379,6 +1272,8 @@ void vote_cases() {
         const auto t = v::thresholds(k, a);
         return t.t_in == t_in && t.t_out == t_out && t.gate == gate;
     };
+    CHECK(thresholds_are(3, 3, 3, 2, 3));
+    CHECK(thresholds_are(8, 6, 6, 5, 7));
     CHECK(thresholds_are(16, 11, 12, 9, 14));
     CHECK(thresholds_are(32, 20, 21, 17, 27));
     CHECK(thresholds_are(37, 23, 24, 19, 31));
@@ -1401,7 +1296,7 @@ void vote_cases() {
     CHECK(item.count_in == 3 && item.stored_in);
     // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
     // §8.2's plurality floor, and y=n moves nothing at any floor.
-    const v::RoundContext in_a_set{true};
+    const v::RoundContext in_a_set{true, false};
     const auto after_one = [&](u32 k, u32 yes, u32 no, u32 a, v::RoundContext context) {
         v::ItemState item;
         item.update_counters(k, yes, no, a, context);
@@ -1435,7 +1330,7 @@ void vote_cases() {
     capped.update_counters(8, 5, 3, 6);
     CHECK(!capped.stored_in);
     // §8.2 in a conflict set: a strict majority of K, nothing else, cap 8.
-    const v::RoundContext in_set{true};
+    const v::RoundContext in_set{true, false};
     v::ItemState contested_item;
     contested_item.stored_in = true;
     contested_item.update_counters(8, 4, 4, 6, in_set);
@@ -1454,6 +1349,16 @@ void vote_cases() {
     joined.count_out = 0;
     joined.update_counters(8, 7, 1, 6);
     CHECK(joined.count_in == 21 && joined.count_out == 19);
+    // §8.2 D19: the coin skips only where neither side reached a, and leaves runs to §8.3.
+    const v::RoundContext coin{false, true};
+    v::ItemState coined;
+    coined.stored_in = true;
+    coined.update_counters(8, 5, 1, 6, coin);
+    CHECK(coined.count_in == 0 && coined.count_out == 0 && coined.stored_in);
+    coined.update_counters(8, 6, 2, 6, coin); // y reached a, so it isn't skipped.
+    CHECK(coined.count_in == 1 && coined.count_out == 0);
+    coined.update_counters(8, 2, 6, 6, coin); // So did n.
+    CHECK(coined.count_out == 1);
     // §8.3: the IN side's gate. y=6 reaches a but not the gate: a round without success.
     v::ItemState gated;
     gated.stored_in = true;
@@ -1489,6 +1394,38 @@ void vote_cases() {
     CHECK(root.length == 3 && root.score == 15);
     root.round(1, clamp);
     CHECK(root.length == 0 && root.score == 0);
+    // K latch.
+    v::Latch latch{32};
+    CHECK(!latch.at_round_start(40) && latch.k == 32);
+    CHECK(!latch.at_round_start(32) && latch.k == 32); // D at K clears nothing.
+    CHECK(latch.at_round_start(31) && latch.k == 31);  // Below K, K follows D at once.
+    CHECK(latch.sampled() == 31);
+    CHECK(!latch.at_round_start(31) && latch.k == 31);
+    CHECK(!latch.at_round_start(40) && latch.k == 31); // Raised only by reset, so a flap clears once.
+    CHECK(!latch.at_round_start(31) && latch.k == 31);
+    CHECK(latch.at_round_start(24) && latch.k == 24);  // Once per value of K.
+    CHECK(!latch.at_round_start(2) && latch.k == 24);  // D<3 opens no round.
+    latch.reset();
+    CHECK(!latch.at_round_start(40) && latch.k == 32);
+    // §8.1 v5.28: a performed idle cut keeps runs, and the next round sets K to min(D,sample_size).
+    CHECK(latch.at_round_start(20) && latch.k == 20);
+    latch.idle_cut();
+    CHECK(!latch.at_round_start(2) && latch.k == 20); // D<7 opens no round, so the relatch waits.
+    CHECK(latch.at_round_start(40) && latch.k == 32);  // A raise clears nonterminal kept runs.
+    CHECK(!latch.at_round_start(40) && latch.k == 32); // Only at the first round after the cut.
+    latch.idle_cut();
+    CHECK(!latch.at_round_start(32) && latch.k == 32); // The same K clears nothing.
+    latch.idle_cut();
+    CHECK(latch.at_round_start(25) && latch.k == 25);  // A lowering there clears too.
+    latch.reset();
+    latch.idle_cut();
+    CHECK(!latch.at_round_start(40) && latch.k == 32); // Unset K: no run to clear.
+    // §6.11's count: more than K-a.
+    CHECK(!v::past_catchup_trigger(14, 37, 23) && v::past_catchup_trigger(15, 37, 23));
+    // §6.9: catch-up spacing.
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000) == 1100);
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000, 1000) == 2000);
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000, 10000) == 11000);
     // Durations.
     CHECK(v::normal_duration({10, 40, 20, 30}, 2, 4, 1000) == 80);
     CHECK(v::normal_duration({10, 40, 20, 30}, 4, 4, 100) == 100);
@@ -1600,8 +1537,8 @@ void set_class_cases() {
             idle.admit(d);
             idle.cut();
             CHECK(*idle.class_of(d.key) == s::Class::active);
-            // The active contested body lost its state at that cut and is open again.
-            CHECK(*idle.class_of(a.key) == s::Class::open);
+            // §8.5 v5.28: the active contested body keeps its class and item across that cut.
+            CHECK(*idle.class_of(a.key) == s::Class::active && idle.items().contains(a.id));
             s::Model idle2({.auto_cut = true});
             idle2.tip(std::vector<o::Body>{});
             idle2.admit(d);
@@ -1675,8 +1612,9 @@ void set_class_cases() {
         n.discover(c.id, 77);
         const auto freeze = n.freeze();
         CHECK(freeze.batch.size() == 2 && n.epoch() == 2);
-        // The auto-cut after the freeze is empty and performed, so its return step sets 0.
-        CHECK(n.pending().empty() && n.records().at(c.id).recovery_epoch == 0);
+        // The record targeted epoch 1, so after the rollover it is dormant (§7.2); the return step
+        // no longer rewrites it (v5.28).
+        CHECK(n.pending().empty() && n.records().at(c.id).recovery_epoch != n.epoch());
         const auto admitted = n.admit(c);
         CHECK(admitted.entered_u && admitted.record_consumed);
         CHECK(n.batches().front().size() == 2);
@@ -1757,14 +1695,32 @@ void set_class_cases() {
         n.end_record(c.id);
         CHECK(!n.veto());
     }
-    // FINAL-out on Pending ends item and record; a later body enters U.
+    // FINAL-out on Pending ends the record and keeps a marker (§8.4 v5.28); a later body enters
+    // U and isn't selected, a later claim is one for a retired ID, and the freeze ends it.
     {
         s::Model n({});
         n.tip(std::vector<o::Body>{a});
         n.discover(c.id, 7);
         n.final_out(c.id);
-        CHECK(n.records().empty());
+        CHECK(n.records().empty() && n.final_out_markers().contains(c.id));
+        CHECK(!n.pending().contains(c.id) && !n.reference().contains(c.id));
+        CHECK(n.discover(c.id, 8).row == s::Row::one && n.records().empty());
         CHECK(n.admit(c).entered_u);
+        n.freeze();
+        CHECK(n.final_out_markers().empty());
+        // After the rollover the ID is selectable again.
+        CHECK(*n.class_of(c.key) == s::Class::active);
+    }
+    // At the marker cap no marker is kept, which is counted, and a later body may be voted again.
+    {
+        s::Model n({.max_final_out_markers = 1});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        n.discover(d.id, 7);
+        n.final_out(c.id);
+        n.final_out(d.id);
+        CHECK(n.final_out_markers().size() == 1 && n.final_out_markers_refused() == 1);
+        CHECK(n.discover(d.id, 8).row == s::Row::eight);
     }
     // Disconnect: an alternate is refetched; no alternate ends a nonfinal record, with no mark.
     {
@@ -1776,26 +1732,56 @@ void set_class_cases() {
         CHECK(refetched.at(c.id) == 8);
         CHECK(n.disconnect(8).empty() && n.records().empty() && n.probation().empty());
     }
-    // Return step: active-OUT and retired come back, with records dormant, on an idle cut.
+    // Return step, v5.28 (the owner's decision on Q1): an idle cut keeps active-OUT and retired
+    // bodies, their items, and records with their recovery_epoch and item state.
     {
         s::Model n({});
         n.tip(std::vector<o::Body>{a, b});
         n.discover(c.id, 7);
+        n.item(c.id)->count_out = 3;
         n.item(a.id)->stored_in = false;
+        n.item(a.id)->count_out = 5;
         n.final_out(b.id);
         CHECK(n.idle() && n.retired().size() == 1);
         const auto cut = n.cut();
-        CHECK(cut.performed && cut.selected == 2 && n.working().size() == 2);
-        CHECK(n.records().at(c.id).recovery_epoch == 0 && !n.records().at(c.id).item);
+        CHECK(cut.performed && cut.selected == 0 && n.working().empty());
+        CHECK(*n.class_of(a.key) == s::Class::active && n.items().at(a.id).count_out == 5);
+        CHECK(*n.class_of(b.key) == s::Class::retired);
+        CHECK(n.records().at(c.id).recovery_epoch == 1 && n.records().at(c.id).item->count_out == 3);
         CHECK(n.epoch() == 1);
-        // Not idle: declined.
+        // §7.4 row 1 with W empty: the kept tally carries to the admitted body.
+        const auto admitted = n.admit(c);
+        CHECK(admitted.activated && n.items().at(c.id).count_out == 3);
+        // A later body under the retired ID enters U and isn't selected (condition 4). The kept
+        // active conflict of condition 1 is in cut_cases: a rival here makes §8.5 take a into W.
+        auto b2 = b;
+        b2.key.hash = fill(0x77);
+        b2.incarnation = 50;
+        n.admit(b2);
+        const auto again = n.cut();
+        CHECK(again.performed && again.selected == 0 && again.deferred == 1);
+        CHECK(*n.class_of(b2.key) == s::Class::open);
+        // Selected, then not idle: declined.
+        n.admit(d);
+        CHECK(n.cut().selected == 1);
         CHECK(!n.cut().performed);
         // Resync pending: declined and stays due.
-        n.item(a.id)->stored_in = false;
-        n.item(b.id)->stored_in = false;
-        n.admit(d);
+        n.item(d.id)->stored_in = false;
+        n.admit(e);
         n.set_resync_pending(true);
         CHECK(!n.cut().performed && n.cut_due());
+    }
+    // A FINAL-in waiting record and its veto survive an idle cut (§7.5 v5.28).
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        n.final_in(c.id);
+        CHECK(n.outcome(c.id, 7, s::Outcome::refused_matched, c.key.hash).entered_final_wait);
+        n.item(a.id)->stored_in = false;
+        CHECK(n.idle() && n.veto());
+        CHECK(n.cut().performed);
+        CHECK(n.veto() && n.records().at(c.id).state == s::RecordState::final_wait);
     }
     // The idle seam is replaceable: an alternative that fetches nothing changes those paths only.
     {
@@ -2239,175 +2225,144 @@ void test_conflict_sets_match_the_all_pairs_reference() {
                 static_cast<unsigned long long>(reordered), static_cast<unsigned long long>(with_bound_bit),
                 static_cast<unsigned long long>(with_drops));
 }
-/** v5.41 §8.2, "Both.": a stored preference "moves only when a round increments a counter and that counter then exceeds
- * the other". Random items, with a stored preference that needn't follow their counters, as after a replacement stores
- * a body OUT (§8.5), through random rounds in and out of a conflict set. */
-void test_a_preference_moves_only_on_an_increment_that_overtakes() {
-    namespace v = o::vote;
-    o::SplitMix64 rng{0x82b0};
-    u64 moved_wrongly = 0, stuck = 0, rounds = 0;
-    for (u64 trial = 0; trial < 20000; ++trial) {
-        v::ItemState item;
-        item.stored_in = rng.bounded(2);
-        item.count_in = rng.bounded(6);
-        item.count_out = rng.bounded(6);
-        for (u64 r = 0; r < 12; ++r) {
-            const u32 yes = static_cast<u32>(rng.bounded(38));
-            const u32 no = static_cast<u32>(rng.bounded(38 - yes));
-            v::RoundContext context{rng.bounded(2) == 1};
-            const auto before = item;
-            item.update_counters(37, yes, no, 23, context);
-            ++rounds;
-            // The side counted is the one that rose; a cap's clamp raises only the smaller side, below it.
-            const bool in_counted = item.count_in > before.count_in && (item.count_out <= before.count_out || item.count_in > item.count_out);
-            const bool out_counted = item.count_out > before.count_out && (item.count_in <= before.count_in || item.count_out > item.count_in);
-            const bool should = in_counted && item.count_in > item.count_out ? true : out_counted && item.count_out > item.count_in ? false : before.stored_in;
-            moved_wrongly += item.stored_in != should;
-            stuck += item.stored_in == before.stored_in && item.stored_in != should;
-        }
+// §6.11 v5.29/v5.30 "Yielding to the network": the oracles' yield rules, by hand.
+void yield_cases() {
+    namespace y = o::vote::yield;
+    namespace s = o::set_class;
+    // Candidates: at least a decoded listings, eligible only, recomputed from one round's listings.
+    const std::set<u64> eligible{7, 8};
+    std::vector<std::set<u64>> listings(4, std::set<u64>{7});
+    CHECK(y::candidates(listings, 5, eligible).empty());         // Fewer than a listings.
+    listings.push_back({7, 9});
+    CHECK(y::candidates(listings, 5, eligible) == std::set<u64>{7}); // 9 isn't eligible.
+    std::vector<std::set<u64>> poisoned{{7, 8}, {7}, {7}, {7}, {7}};
+    CHECK(y::candidates(poisoned, 5, eligible) == std::set<u64>{7}); // One lister of 8 adds nothing.
+    CHECK(y::candidates({}, 5, eligible).empty());               // Nothing decoded: no candidates.
+    CHECK(!o::capture::round_can_support(4, 5) && o::capture::round_can_support(5, 5));
+    // Trials.
+    CHECK(y::trial_round(true, false, true, false));
+    CHECK(!y::trial_round(false, false, true, false)); // Not in catch-up.
+    CHECK(!y::trial_round(true, true, true, false));   // A live root run.
+    CHECK(!y::trial_round(true, false, false, false)); // Yield root is the working root.
+    CHECK(!y::trial_round(true, false, true, true));   // After a failed trial, an ordinary round.
+    // Counter rules.
+    o::vote::ItemState item;
+    item.count_in = 1;
+    item.count_out = 6;
+    item.final_side = o::vote::Side::out;
+    item.run_side = o::vote::Side::out;
+    item.run_length = 3;
+    y::take_in(item, o::vote::COUNTER_CAP);
+    CHECK(item.stored_in && item.count_out == 6 && item.count_in == 8 && item.run_length == 0 && item.final_side == o::vote::Side::none);
+    o::vote::ItemState rival;
+    rival.stored_in = true;
+    rival.count_in = 9;
+    rival.count_out = 2;
+    rival.final_side = o::vote::Side::in;
+    y::take_out(rival, o::vote::CONFLICT_COUNTER_CAP);
+    CHECK(!rival.stored_in && rival.count_in == 9 && rival.count_out == 17 && rival.final_side == o::vote::Side::none);
+    o::vote::ItemState held_in;
+    held_in.final_side = o::vote::Side::in;
+    held_in.stored_in = true;
+    held_in.count_in = 4;
+    y::take_in(held_in, 2, true);
+    CHECK(held_in.final_side == o::vote::Side::in && held_in.count_in == 4); // S2.
+    y::Directions directions;
+    directions.record(7, y::Direction::in);
+    CHECK(directions.allows(7, y::Direction::in) && !directions.allows(7, y::Direction::out) && directions.allows(8, y::Direction::out));
+    directions.tip();
+    CHECK(directions.allows(7, y::Direction::out));
+    // Trial capture: the proof is over IDs(O ∪ W_y).
+    CHECK(o::capture::trial_proof_ids({3, 1}, {2, 3}) == std::vector<u64>({1, 2, 3}));
+    // The retired child peers froze: W={B}, B0 retired; B0 supported is ready, W_y={B,B0}.
+    {
+        const auto b = body(201, {confirmed(201)});
+        const auto b0 = body(202, {output_of(b), confirmed(202)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{b, b0});
+        n.item(b0.id)->count_out = 4;
+        n.item(b0.id)->stored_in = false;
+        n.final_out(b0.id);
+        CHECK(*n.class_of(b0.key) == s::Class::retired && n.yield_eligible().contains(b0.id));
+        CHECK(n.plan_yield({}).candidates.empty());
+        const auto plan = n.plan_yield({b0.id});
+        CHECK(plan.ready == s::IdSet{b0.id} && plan.yield_working == std::set<o::Key>({b.key, b0.key}) && plan.rivals.empty());
+        n.apply_yield(plan);
+        CHECK(*n.class_of(b0.key) == s::Class::active);
+        const auto &it = n.items().at(b0.id);
+        CHECK(it.stored_in && it.count_out == 4 && it.count_in == 4 + o::vote::COUNTER_CAP && it.finality == s::Final::none);
+        CHECK(n.working() == std::set<o::Key>({b.key, b0.key}));
+        // A second FINAL-out in the tip: eligible again, and a new qualifying run may move it IN again.
+        n.final_out(b0.id);
+        CHECK(n.yield_eligible().contains(b0.id) && n.plan_yield({b0.id}).ready.contains(b0.id));
     }
-    CHECK(moved_wrongly == 0);
-    if (moved_wrongly) std::printf("preference: %llu of %llu rounds moved it other than by an overtaking increment\n", static_cast<unsigned long long>(moved_wrongly), static_cast<unsigned long long>(rounds));
-}
-/** Random bodies for the v5.41 §8.5 properties: three to five over four outpoints, distinct short IDs. */
-std::vector<o::Body> incumbency_bodies(o::SplitMix64 &rng) {
-    std::vector<o::Body> bodies;
-    const u64 count = 3 + rng.bounded(3);
-    for (u64 i = 0; i < count; ++i) {
-        std::vector<o::Outpoint> inputs{confirmed(static_cast<u32>(9200 + rng.bounded(4)))};
-        if (rng.bounded(2)) inputs.push_back(confirmed(static_cast<u32>(9200 + rng.bounded(4))));
-        bodies.push_back(body(9100 + i, inputs, 1 + rng.bounded(1000)));
+    // v5.30: FINAL-in on X, peers froze its rival Y. Y is an in-rival; the yield drops X's FINAL-in
+    // by the mirror rule. No reversal: once Y is moved IN and X OUT, X can't be moved IN by a yield.
+    {
+        const auto x = body(211, {confirmed(211)}, 1), yv = body(212, {confirmed(211)}, 2);
+        s::Model n({});
+        n.tip(std::vector<o::Body>{x, yv});
+        n.final_in(x.id);
+        n.item(x.id)->count_in = 6;
+        CHECK(n.yield_eligible() == s::IdSet{yv.id});
+        const auto plan = n.plan_yield({yv.id, x.id});
+        CHECK(plan.candidates == s::IdSet{yv.id} && plan.ready == s::IdSet{yv.id});
+        CHECK(plan.rivals == std::set<o::Key>{x.key});
+        n.apply_yield(plan);
+        const auto &xi = n.items().at(x.id);
+        CHECK(!xi.stored_in && xi.finality == s::Final::none && xi.count_in == 6 && xi.count_out == 6 + o::vote::CONFLICT_COUNTER_CAP);
+        CHECK(n.items().at(yv.id).stored_in && n.working() == std::set<o::Key>{yv.key});
+        // Y later reaches FINAL-in: X is then an in-rival, but a yield can't move X IN or Y OUT.
+        n.final_in(yv.id);
+        CHECK(n.yield_eligible().contains(x.id));
+        const auto back = n.plan_yield({x.id});
+        CHECK(back.candidates == s::IdSet{x.id} && back.ready.empty() && back.rivals.empty());
+        n.apply_yield(back);
+        CHECK(n.items().at(yv.id).finality == s::Final::in && !n.items().at(x.id).stored_in);
     }
-    return bodies;
-}
-void random_votes(o::SplitMix64 &rng, std::vector<o::constraint::Active> &active) {
-    for (auto &a : active) {
-        a.finality = rng.bounded(12) == 0 ? o::constraint::Final::in : o::constraint::Final::none;
-        a.stored_in = a.finality == o::constraint::Final::in || rng.bounded(10) < 7;
-        a.count_in = rng.bounded(4) + (a.finality == o::constraint::Final::in ? 4 : 0);
-        a.count_out = rng.bounded(4);
+    // S2: a candidate already FINAL-in keeps its FINAL-in and counters when its FINAL-in rival drops.
+    {
+        const auto x = body(221, {confirmed(221)}, 1), yv = body(222, {confirmed(221)}, 2);
+        s::Model n({});
+        n.tip(std::vector<o::Body>{x, yv});
+        n.final_in(x.id);
+        n.final_in(yv.id);
+        n.item(yv.id)->count_in = 5;
+        const auto plan = n.plan_yield({yv.id});
+        CHECK(plan.candidates == s::IdSet{yv.id});
+        n.apply_yield(plan);
+        CHECK(n.items().at(yv.id).finality == s::Final::in && n.items().at(yv.id).count_in == 5);
+        if (plan.ready.contains(yv.id)) CHECK(n.items().at(x.id).finality == s::Final::none && !n.items().at(x.id).stored_in);
     }
-}
-void store_out(std::vector<o::constraint::Active> &active, const std::vector<o::Key> &displaced) {
-    for (auto &a : active) {
-        if (std::find(displaced.begin(), displaced.end(), a.body.key) != displaced.end()) a.stored_in = false;
+    // A marker's ID: no tracked body, so not ready; with its delivered body in U, ready, and the
+    // marker's counters restored.
+    {
+        const auto c = body(231, {confirmed(231)}), m = body(232, {confirmed(232)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{c});
+        n.discover(m.id, 7);
+        n.item(m.id)->count_out = 3;
+        n.final_out(m.id);
+        CHECK(n.final_out_markers().contains(m.id) && n.yield_eligible().contains(m.id));
+        CHECK(n.plan_yield({m.id}).ready.empty());
+        n.admit(m);
+        const auto plan = n.plan_yield({m.id});
+        CHECK(plan.ready == s::IdSet{m.id});
+        n.apply_yield(plan);
+        CHECK(!n.final_out_markers().contains(m.id) && *n.class_of(m.key) == s::Class::active);
+        CHECK(n.items().at(m.id).count_out == 3 && n.items().at(m.id).count_in == 3 + o::vote::COUNTER_CAP);
     }
-}
-/** v5.41 §8.5, "The incumbent": "So one node computing W again with nothing changed keeps the same incumbents, W
- * and root, however many times it computes it". After each arrival and each round end, W is computed twice. The
- * root is a function of W and the buckets, which don't change here, so W stands in for it. */
-void test_computing_w_twice_with_nothing_changed_gives_the_same_w_and_incumbents() {
-    namespace k = o::constraint;
-    o::SplitMix64 rng{0x5e771ed};
-    u64 differed = 0, computations = 0;
-    for (u64 trial = 0; trial < 20000; ++trial) {
-        const auto bodies = incumbency_bodies(rng);
-        k::Standing now;
-        now.outside = bodies;
-        k::Incumbents incumbents;
-        std::vector<o::Key> keys;
-        for (const auto &b : bodies) keys.push_back(b.key);
-        incumbents.arrive(now, keys, {}, std::set<o::Key>(keys.begin(), keys.end()));
-        now.outside.clear();
-        for (const auto &b : bodies) now.active.push_back({b, true});
-        random_votes(rng, now.active);
-        store_out(now.active, incumbents.arrive(now, keys, std::set<o::Key>(keys.begin(), keys.end())));
-        for (u64 step = 0; step < 6; ++step) {
-            const auto compute = [&] {
-                k::Context context;
-                context.incumbents = incumbents.keys();
-                return k::evaluate(now.active, {}, {}, 16, context);
-            };
-            const auto first = compute();
-            const auto held = incumbents.keys();
-            const auto second = compute();
-            ++computations;
-            differed += !(first.working == second.working && first.kept == second.kept && held == incumbents.keys());
-            random_votes(rng, now.active);
-            store_out(now.active, incumbents.round_end(now));
-        }
+    // A contested candidate isn't ready.
+    {
+        const auto b = body(241, {confirmed(241)}), b0 = body(242, {confirmed(242)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{b, b0});
+        CHECK(n.discover(b0.id + 100, 7).row == s::Row::eight);
+        n.final_out(b0.id);
+        const std::vector<o::Outpoint> shared{b0.inputs.front()};
+        n.outcome(b0.id + 100, 7, s::Outcome::refused_hold_limit, o::Hash32{}, shared);
+        if (n.marks().marked(b0.inputs.front())) CHECK(n.plan_yield({b0.id}).ready.empty());
     }
-    CHECK(differed == 0);
-    if (differed) std::printf("idempotence: %llu of %llu computations differed on the second\n", static_cast<unsigned long long>(differed), static_cast<unsigned long long>(computations));
-}
-/** v5.41 §8.5: "Bodies that arrive in one event ... arrive in the order the host admitted them, lower incarnation
- * then lower TxKey, ... and a batch moves the roles that the same admissions one at a time would." Each body is
- * admitted active with an item; one event takes them all, the other one at a time in that order. */
-void test_a_batch_of_arrivals_moves_the_roles_the_same_arrivals_one_at_a_time_would() {
-    namespace k = o::constraint;
-    o::SplitMix64 rng{0xba7c4};
-    u64 differed = 0;
-    for (u64 trial = 0; trial < 20000; ++trial) {
-        const auto bodies = incumbency_bodies(rng);
-        std::vector<k::Active> items;
-        for (const auto &b : bodies) items.push_back({b, true});
-        random_votes(rng, items);
-        // One event.
-        k::Standing all{items, {}, {}};
-        std::vector<o::Key> keys;
-        for (const auto &b : bodies) keys.push_back(b.key);
-        const std::set<o::Key> every(keys.begin(), keys.end());
-        k::Incumbents batch;
-        store_out(all.active, batch.arrive(all, keys, every, every));
-        // One at a time, in admission order.
-        auto order = items;
-        std::sort(order.begin(), order.end(), [](const k::Active &a, const k::Active &b) {
-            return a.body.incarnation != b.body.incarnation ? a.body.incarnation < b.body.incarnation : a.body.key < b.body.key;
-        });
-        k::Standing so_far;
-        k::Incumbents single;
-        for (const auto &a : order) {
-            so_far.active.push_back(a);
-            store_out(so_far.active, single.arrive(so_far, std::vector<o::Key>{a.body.key}, {a.body.key}, {a.body.key}));
-        }
-        std::map<o::Key, bool> batch_stored, single_stored;
-        for (const auto &a : all.active) batch_stored[a.body.key] = a.stored_in;
-        for (const auto &a : so_far.active) single_stored[a.body.key] = a.stored_in;
-        k::Context bc, sc;
-        bc.incumbents = batch.keys();
-        sc.incumbents = single.keys();
-        const bool same = batch.keys() == single.keys() && batch_stored == single_stored &&
-                          k::evaluate(all.active, {}, {}, 16, bc).working == k::evaluate(so_far.active, {}, {}, 16, sc).working;
-        differed += !same;
-    }
-    CHECK(differed == 0);
-    if (differed) std::printf("batched arrivals: %llu of 20000 differed from one at a time\n", static_cast<unsigned long long>(differed));
-}
-/** v5.41 §8.5: "A displaced body is stored OUT at events 2 and 3, unless it is FINAL-out or the body taking the role
- * is FINAL-in". After every event, each active body that lost the role is stored OUT, or a FINAL-in rival took it. */
-void test_a_displaced_incumbent_is_stored_out() {
-    namespace k = o::constraint;
-    o::SplitMix64 rng{0xd15b1ace};
-    u64 kept_in = 0, moves = 0;
-    for (u64 trial = 0; trial < 20000; ++trial) {
-        const auto bodies = incumbency_bodies(rng);
-        k::Standing now;
-        for (const auto &b : bodies) now.active.push_back({b, true});
-        random_votes(rng, now.active);
-        k::Incumbents incumbents;
-        std::vector<o::Key> keys;
-        for (const auto &b : bodies) keys.push_back(b.key);
-        const std::set<o::Key> every(keys.begin(), keys.end());
-        const auto audit = [&](const std::set<o::Key> &held) {
-            for (const auto &a : now.active) {
-                if (!held.contains(a.body.key) || incumbents.keys().contains(a.body.key)) continue;
-                ++moves;
-                const bool final_taker = std::any_of(now.active.begin(), now.active.end(), [&](const k::Active &t) {
-                    return t.finality == k::Final::in && incumbents.keys().contains(t.body.key) && k::Incumbents::rivals(t.body, a.body);
-                });
-                kept_in += a.stored_in && !final_taker;
-            }
-        };
-        store_out(now.active, incumbents.arrive(now, keys, every, every));
-        for (u64 step = 0; step < 6; ++step) {
-            random_votes(rng, now.active);
-            const auto held = incumbents.keys();
-            store_out(now.active, incumbents.round_end(now));
-            audit(held);
-        }
-    }
-    CHECK(kept_in == 0 && moves > 0);
-    if (kept_in) std::printf("displacement: %llu of %llu displaced incumbents kept stored IN\n", static_cast<unsigned long long>(kept_in), static_cast<unsigned long long>(moves));
 }
 
 int main() {
@@ -2422,12 +2377,9 @@ int main() {
     capture_cases();
     vote_cases();
     set_class_cases();
+    yield_cases();
     journal_cases();
     test_conflict_sets_match_the_all_pairs_reference();
-    test_computing_w_twice_with_nothing_changed_gives_the_same_w_and_incumbents();
-    test_a_batch_of_arrivals_moves_the_roles_the_same_arrivals_one_at_a_time_would();
-    test_a_displaced_incumbent_is_stored_out();
-    test_a_preference_moves_only_on_an_increment_that_overtakes();
     std::printf("%llu checks, %llu failures\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(failures));
     return failures == 0 ? 0 : 1;
 }

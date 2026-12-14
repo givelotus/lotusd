@@ -30,17 +30,13 @@ Config validated(Config config) {
     if (!config.commitment) bad("commitment is required");
     // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
     if (config.evidence_gate) bad("evidence_gate isn't built");
-    // §8.1: odd, so that no round can be a tie, and at least MIN_SAMPLE_SIZE.
-    if (!valid_sample_size(config.sample_size)) bad("sample_size must be odd and in [7,128]");
-    if (config.min_polled > config.sample_size) bad("min_polled must be at most sample_size");
-    if (config.min_polled == 0) config.min_polled = config.sample_size;
     Limits limits;
-    if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits, config.sample_size) != ApiError::ok) bad("invalid resource limits");
+    if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
         config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024 ||
         detail::calibration_column(config.sizing.fallback_quantile) == detail::CALIBRATION_COLUMNS) bad("invalid sizing configuration");
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
-    if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
+    if (config.run_table->max_k() < SAMPLE_SIZE || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
     // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
     // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
@@ -57,7 +53,7 @@ Config validated(Config config) {
 }
 Limits limits_of(const Config &config) {
     Limits limits;
-    (void)derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits, config.sample_size);
+    (void)derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits);
     return limits;
 }
 PeelerCapacity peeler_limits(const Limits &limits) {
@@ -160,12 +156,6 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     std::uint32_t count{};
     for (const auto &[peer, state] : peers_) count += state.compatible && state.pollable;
     return count;
-}
-std::uint32_t SnowstormNode::Impl::polled() const noexcept {
-    return polled_peers(pollable_peers(), config_.sample_size);
-}
-bool SnowstormNode::Impl::gate_open() const noexcept {
-    return rounds_may_open(polled(), config_.min_polled);
 }
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
     return has_tip_ && on_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
@@ -298,7 +288,6 @@ Stats SnowstormNode::Impl::stats() const {
     s.last_journal_seq = last_seq_;
     s.root_run_length = root_run_length_;
     s.root_run_score = root_run_score_;
-    s.adoption_run_length = adoption_run_.length;
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);
@@ -427,10 +416,6 @@ Stats SnowstormNode::Impl::stats() const {
     bounded_vector("capture", round_.capture.size(), round_.capture.capacity(), sizeof(detail::CaptureRecord), l.max_capture_records);
     variable("capture_ids", vector_bytes(round_.advertised) + vector_bytes(round_.candidates));
     bounded_vector("slots", round_.slots.size(), round_.slots.capacity(), sizeof(detail::Slot), MAX_SAMPLE_SIZE);
-    {
-        // §8.3 [v5.44]: the run's one S (at most M keys) and its proof polls (at most K).
-        variable("adoption", vector_bytes(adoption_run_.members) + vector_bytes(adoption_run_.proofs));
-    }
     bounded_vector("retained_replies", round_.retained.size(), round_.retained.capacity(), sizeof(detail::RetainedReply), MAX_SAMPLE_SIZE);
     bounded_vector("retained_cells", retained_cells, retained_bytes / sizeof(IndexedCell), sizeof(IndexedCell), l.max_retained_cells);
     bounded_vector("view_members", view_members_.size(), view_members_.capacity(), sizeof(TxKey), l.max_set_size);
@@ -460,5 +445,4 @@ SnowstormNode &SnowstormNode::operator=(SnowstormNode &&) noexcept = default;
 Actions SnowstormNode::apply(const Event &event, Time now) { return impl_->apply(event, now); }
 ApiError SnowstormNode::last_error() const noexcept { return impl_->last_error(); }
 Stats SnowstormNode::stats() const { return impl_->stats(); }
-const Counters &SnowstormNode::counters() const noexcept { return impl_->counters(); }
 } // namespace snowstorm::v2

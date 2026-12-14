@@ -31,11 +31,9 @@ import os
 import random
 import re
 import shutil
-import struct
 
 from p2p_v2_fast_sync_and_reverse_peel import FastSyncPeer, block_hash_to_v2_id
 from test_framework.messages import msg_getutxoroots
-from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import FailedToStartError
 from test_framework.util import assert_equal
@@ -51,17 +49,7 @@ BEHIND = re.compile(
     r"block \w+ \(height (\d+)\); deriving the tree of the tip"
 )
 REFUSAL = "The UTXO tree store cannot be used"
-# What the node logs when it finds a block invalid: the reason of a block
-# found invalid starts with "bad-"; a failure of the node's own storage does
-# not.
-REJECTED = re.compile(r"ConnectBlock \w+ failed, bad-[^\n]*|state=bad-[^\n]*")
 PAGE = 4096
-# The store's record of an interior node: a type byte, the node's depth and
-# the summaries of its two children (digest, key, depth, count, value, earliest
-# expiry). The store keeps it followed by an 8-byte check.
-SUMMARY = 32 + 32 + 2 + 8 + 16 + 4
-INTERIOR_RECORD = 1 + 2 + 2 * SUMMARY
-STORED_INTERIOR = INTERIOR_RECORD + 8
 
 REFUSED = "refused to start"
 STOPPED = "stopped with a store error"
@@ -127,100 +115,6 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert places, "the coin's record is not in the store"
         return places
 
-    def leaf_records(self, coin):
-        """Where the store file holds the leaf record of a coin, excluding
-        interior nodes that also carry its key in a child summary."""
-        txid = bytes.fromhex(coin["txid"])
-        vout = struct.pack("<I", coin["vout"])
-        with open(self.store_file(), "rb") as store:
-            data = store.read()
-        places = []
-        for needle in (txid, txid[::-1]):
-            for m in re.finditer(re.escape(needle), data):
-                pos = m.start()
-                if pos < 41 or data[pos - 1] != 0:
-                    continue
-                if data[pos + 32:pos + 36] != vout:
-                    continue
-                size, flags, key_size = struct.unpack(
-                    "<IHH", data[pos - 41:pos - 33]
-                )
-                if flags == 0 and key_size == 32 and size > 45:
-                    places.append(pos)
-        assert places, "the coin's leaf record is not in the store"
-        return places
-
-    def interior_records(self):
-        """Every copy of an interior node's record in the file: where its
-        value starts, and the value."""
-        with open(self.store_file(), "rb") as store:
-            data = store.read()
-        # MDBX puts an 8-byte header before a node's key: the value's size
-        # (u32), flags (u16), the key's size (u16).
-        header = struct.pack("<IHH", STORED_INTERIOR, 0, 32)
-        for m in re.finditer(re.escape(header), data):
-            value = m.start() + 8 + 32
-            if data[value] == 1:
-                yield value, data[value:value + INTERIOR_RECORD]
-
-    def depth_of_first_child_of_top(self):
-        """The bytes where the top of the tree keeps the depth of its first
-        child, in the top of the tree of every block the file still holds:
-        the stored tree's among them."""
-        offsets = []
-        depths = set()
-        for value, record in self.interior_records():
-            if struct.unpack("<H", record[1:3])[0] != 0:
-                continue
-            at = 3 + 64
-            child_depth = struct.unpack("<H", record[at:at + 2])[0]
-            if child_depth < 128:
-                offsets.append(value + at)
-                depths.add(child_depth)
-        assert offsets, "no top of a tree in the file"
-        return sorted(depths), offsets
-
-    def depth_of_leaf_in_parent(self):
-        """The bytes where interior nodes record, for the leaf of a spendable
-        coin, the depth of that leaf (256). Such a record is a summary of the
-        child: its digest, its key (for output 0 the coin's txid), its depth.
-        A node away from the top of the tree is chosen, so that only the
-        coins below it lead to it."""
-        records = [
-            (value, record)
-            for value, record in self.interior_records()
-            if struct.unpack("<H", record[1:3])[0] >= 4
-        ]
-        # Startup inserts the tip's pending coinbase into the tip's tree; pick
-        # a coin on the opposite half of the tree (bit 0 of the key) so startup
-        # never loads its parent interior node.
-        tip_cb = bytes.fromhex(
-            self.peer.getblock(self.peer.getbestblockhash(), 1)["tx"][0]
-        )
-        for coin in sorted(self.spendable(), key=lambda c: c["txid"]):
-            if coin["vout"] != 0:
-                continue
-            txid = bytes.fromhex(coin["txid"])
-            offsets = []
-            for value, record in records:
-                for child in (0, 1):
-                    at = 3 + SUMMARY * child + 32
-                    key = record[at:at + 32]
-                    if key == txid:
-                        cb_bit = tip_cb[0] & 1
-                    elif key == txid[::-1]:
-                        cb_bit = tip_cb[-1] & 1
-                    else:
-                        continue
-                    if (
-                        (key[0] & 1) != cb_bit
-                        and record[at + 32:at + 34] == b"\x00\x01"
-                    ):
-                        offsets.append(value + at + 32)
-            if offsets:
-                return coin, offsets
-        raise AssertionError("no leaf of a spendable coin is named below the top")
-
     def take_exit(self):
         """Tidy up after the node's process ended by itself."""
         node = self.victim
@@ -236,48 +130,9 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         del node.p2ps[:]
         return code, stderr
 
-    def relay_before_mining(self):
-        """The peer relays a transaction for every coin its wallet may spend,
-        and mines none of them yet: the node gathers them all in its pool
-        before a block makes it read its tree."""
-        coins = self.spendable()
-        # Enough for the pool to price them in one batch on several threads.
-        assert len(coins) >= 64, len(coins)
-        for coin in coins:
-            self.wallet.send_self_transfer(from_node=self.peer, utxo_to_spend=coin)
-        self.wait_until(
-            lambda: self.victim.getmempoolinfo()["size"] >= len(coins)
-        )
-
-    def state_of_block(self, height):
-        """Every copy, in the file, of where the stored state of the block at
-        `height` begins: after its key (the block's hash) and its height."""
-        block = bytes.fromhex(self.peer.getblockhash(height))
-        with open(self.store_file(), "rb") as store:
-            data = store.read()
-        places = [
-            m.start() + 32 + 8
-            for m in re.finditer(re.escape(block + struct.pack("<Q", height)), data)
-        ]
-        assert places, f"the state of block {height} is not in the store"
-        return places
-
-    def relay_one(self, coin):
-        """The peer relays one transaction, spending `coin`, and mines
-        nothing: the node admits it alone, on its admission thread."""
-        self.wallet.send_self_transfer(from_node=self.peer, utxo_to_spend=coin)
-        self.wait_until(lambda: self.victim.getmempoolinfo()["size"] >= 1)
-
-    def start_and_follow(self, relay_first=False):
+    def start_and_follow(self):
         """Start the node on its damaged store; say which of the three
         permitted things happened."""
-        outcome, said = self.start_and_follow_once(relay_first)
-        # Whatever it did, it called no block of the peer invalid.
-        rejected = REJECTED.search(said)
-        assert not rejected, f"{outcome}, after rejecting a block: {rejected.group(0)}"
-        return outcome
-
-    def start_and_follow_once(self, relay_first):
         node = self.victim
         offset = os.path.getsize(node.debug_log_path)
         node.start()
@@ -287,49 +142,31 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
             code, stderr = self.take_exit()
             assert code != 0
             assert REFUSAL in stderr, f"an unclear refusal: {stderr}"
-            return REFUSED, self.log_since(offset)
-        except JSONRPCException as e:
-            # The damage was met answering the first call: that is an answer,
-            # and the node stops as on any other thread.
-            self.log.debug(f"first call answered: {e.error}")
-            return self.stopped(offset)
+            return REFUSED
         try:
             self.connect_nodes(0, 1)
             self.sync_blocks()
-            if callable(relay_first):
-                relay_first()
-            elif relay_first:
-                self.relay_before_mining()
             self.spend_everything()
             self.sync_blocks()
             self.agree_and_mine()
         except Exception:
-            return self.stopped(offset)
+            if node.process.poll() is None:
+                try:
+                    node.process.wait(timeout=30)
+                except Exception:
+                    # Still running: it neither followed the peer nor
+                    # stopped. That is the failure this test is about.
+                    raise AssertionError("the node runs on a damaged store") from None
+            code, stderr = self.take_exit()
+            said = self.log_since(offset)
+            assert code > 0, f"the node crashed (exit code {code}) instead of stopping"
+            assert "utxo tree" in said.lower(), (
+                "the node stopped without naming the store"
+            )
+            assert "A fatal internal error occurred" in stderr, stderr
+            return STOPPED
         self.stop_node(0)
-        return CORRECT, self.log_since(offset)
-
-    def stopped(self, offset):
-        """The node met the damage: it must stop by itself, naming the store."""
-        node = self.victim
-        if node.process.poll() is None:
-            try:
-                node.process.wait(timeout=30)
-            except Exception:
-                # Still running: it neither followed the peer nor stopped.
-                # That is the failure this test is about.
-                rejected = REJECTED.search(self.log_since(offset))
-                raise AssertionError(
-                    "the node runs on a damaged store"
-                    + (f", after rejecting a block: {rejected.group(0)}" if rejected else "")
-                ) from None
-        code, stderr = self.take_exit()
-        said = self.log_since(offset)
-        assert code > 0, f"the node crashed (exit code {code}) instead of stopping"
-        assert "utxo tree" in said.lower(), (
-            "the node stopped without naming the store"
-        )
-        assert "A fatal internal error occurred" in stderr, stderr
-        return STOPPED, said
+        return CORRECT
 
     def agree_and_mine(self):
         best = self.peer.getbestblockhash()
@@ -353,10 +190,6 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         """Without its store the node derives the tree again; leaves it
         stopped, with a sound store, for the next damage."""
         shutil.rmtree(self.store_dir())
-        # What the peer relayed to a node that then stopped is mined, so
-        # that the two pools agree again.
-        if self.peer.getmempoolinfo()["size"]:
-            self.generate(self.peer, 1, sync_fun=self.no_op)
         offset = os.path.getsize(self.victim.debug_log_path)
         self.start_node(0)
         assert REBUILDING.search(self.log_since(offset))
@@ -365,35 +198,14 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.agree_and_mine()
         self.stop_node(0)
 
-    def trial(self, what, damage, relay_first=False):
+    def trial(self, what, damage):
         """`damage` alters the store of the stopped node."""
         damage()
-        outcome = self.start_and_follow(relay_first)
+        outcome = self.start_and_follow()
         self.outcomes.setdefault(outcome, []).append(what)
         self.log.info(f"  {what}: {outcome}")
         self.heal()
         return outcome
-
-    def met_by_call(self, what, damage, call, extra_args=None):
-        """`damage` alters the store of the stopped node; the node is started
-        alone and `call` is the first to read what was damaged. The call must
-        not be answered as if nothing happened: the node stops, naming the
-        store."""
-        damage()
-        offset = os.path.getsize(self.victim.debug_log_path)
-        self.victim.start(extra_args=extra_args)
-        self.victim.wait_for_rpc_connection()
-        try:
-            answer = call()
-        except JSONRPCException as e:
-            self.log.debug(f"{what}: answered {e.error}")
-        else:
-            raise AssertionError(f"{what}: answered over a damaged store: {answer}")
-        outcome, said = self.stopped(offset)
-        assert not REJECTED.search(said)
-        self.outcomes.setdefault(outcome, []).append(what)
-        self.log.info(f"  {what}: {outcome}")
-        self.heal()
 
     def used_bytes(self):
         """Offsets of the bytes MDBX has written beyond its three meta pages."""
@@ -422,68 +234,6 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         self.agree_and_mine()
         self.stop_node(0)
 
-        self.log.info("A damaged summary of a node first met while following blocks")
-        # A node near the top of the tree records its child deeper than it
-        # is. Blocks add coins below that child: the way down is chosen from
-        # the depth its parent recorded, before the child itself is read.
-        depths, offsets = self.depth_of_first_child_of_top()
-        outcome = self.trial(
-            f"depth {depths} of the top's first child recorded as {[d ^ 0xFF for d in depths]}",
-            lambda: self.flip(offsets),
-        )
-        assert outcome in (REFUSED, STOPPED), outcome
-
-        self.log.info("A damaged node first met while the pool prices its transactions")
-        # The depth an interior node records for the leaf of a coin, 256,
-        # becomes 511. The node is read when a transaction spending the coin
-        # is priced: here among many relayed before any block, which the
-        # node prices together, on several threads.
-        coin, offsets = self.depth_of_leaf_in_parent()
-        outcome = self.trial(
-            f"coin {coin['txid'][:12]}, depth of its leaf in its parent",
-            lambda: self.flip(offsets),
-            relay_first=True,
-        )
-        assert_equal(outcome, STOPPED)
-
-        self.log.info("A damaged block state first met pricing one transaction")
-        # The indexed fee is the lowest rate of the last blocks: pricing a
-        # transaction reads the state of each of them. The state of a block
-        # below the tip is damaged, and the peer relays one transaction.
-        height = self.peer.getblockcount() - 3
-        offsets = [place + 4 for place in self.state_of_block(height)]
-        outcome = self.trial(
-            f"state of block {height}, one transaction",
-            lambda: self.flip(offsets),
-            relay_first=lambda: self.relay_one(self.spendable()[0]),
-        )
-        assert_equal(outcome, STOPPED)
-
-        # The same damage, first met by a call that used to answer it as "the
-        # fee cannot be priced" and run on.
-        self.log.info("A damaged block state first met by getfeerateinfo")
-        height = self.peer.getblockcount() - 3
-        offsets = [place + 4 for place in self.state_of_block(height)]
-        self.met_by_call(
-            f"state of block {height}, getfeerateinfo",
-            lambda: self.flip(offsets),
-            lambda: self.victim.getfeerateinfo(),
-        )
-        if self.is_wallet_compiled():
-            self.log.info("A damaged block state first met by a wallet's fee")
-            self.start_node(0)
-            self.victim.createwallet("fees")
-            address = self.victim.getnewaddress()
-            self.stop_node(0)
-            height = self.peer.getblockcount() - 3
-            offsets = [place + 4 for place in self.state_of_block(height)]
-            self.met_by_call(
-                f"state of block {height}, a wallet's send",
-                lambda: self.flip(offsets),
-                lambda: self.victim.sendtoaddress(address, 1),
-                extra_args=self.extra_args[0] + ["-wallet=fees"],
-            )
-
         self.log.info("A byte flipped somewhere in what the store has written")
         for _ in range(10):
             offsets = [rng.choice(self.used_bytes())]
@@ -510,11 +260,7 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
 
         self.log.info("A damaged coin met while answering a peer")
         coin = rng.choice(self.spendable())
-        # Damage only the coin's leaf record, not interior nodes that also
-        # carry its key in a child summary: startup inserts the tip's pending
-        # coinbase and loads interior nodes along that path, never leaves, so
-        # the damage is met only when getutxoroots reads every leaf.
-        self.flip([place + 36 for place in self.leaf_records(coin)])
+        self.flip([place + 36 for place in self.coin_records(coin)])
         offset = os.path.getsize(self.victim.debug_log_path)
         self.start_node(0)
         asker = self.victim.add_p2p_connection(FastSyncPeer())
@@ -531,7 +277,6 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         assert asker.is_connected
         assert_equal(len(self.victim.getpeerinfo()), 1)
         assert_equal(self.victim.getbestblockhash(), self.peer.getbestblockhash())
-        assert not REJECTED.search(self.log_since(offset))
         self.victim.disconnect_p2ps()
         self.stop_node(0)
         self.log.info("  the request went unanswered, the peer was kept, the node ran on")

@@ -272,15 +272,13 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         # units. A transaction costs 2 units per byte and 210 for the coin it
         # spends, so the transactions exhaust the capacity a little before
         # their bytes reach the size limit. What is left is less than one
-        # more transaction and the room kept beside them: the header, the
-        # transaction count and the largest coinbase, framed.
-        kept_room = 134 + 4 + 3 + 10_000
+        # more transaction and the 2,000 bytes kept for the coinbase.
         capacity = 2 * limit
         mined = len(a.getblock(block_hash)["tx"]) - 1
         assert mined > 0
         left = capacity - mined * self.padded_cost
-        assert 0 <= left < self.padded_cost + 2 * kept_room, (mined, left, limit)
-        assert size > limit - kept_room - 5_100 - mined * 210 // 2, (size, limit)
+        assert 0 <= left < self.padded_cost + 2 * 2_000, (mined, left, limit)
+        assert size > limit - 2_000 - 5_100 - mined * 210 // 2, (size, limit)
 
         self.restart_node(
             0,
@@ -292,8 +290,7 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         assert a.getmempoolinfo()["bytes"] > 40_000
         block_hash = self.generate(a, 1, sync_fun=self.no_op)[0]
         size = a.getblockheader(block_hash)["size"]
-        # The room kept beside the transactions and one more of them is left.
-        assert 40_000 - kept_room - 5_100 < size <= 40_000, size
+        assert 30_000 < size <= 40_000, size
 
     def send_padded(self, node):
         """A transaction of about 5,000 bytes into the node's mempool.

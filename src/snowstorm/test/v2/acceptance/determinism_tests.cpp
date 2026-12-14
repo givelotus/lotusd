@@ -3,10 +3,10 @@
 //
 // T15 and the host's transport and body-service behaviour, on typed apply().
 //
-// The v1 Host_* cases ran on two nodes. A node is off below 37 peers (§8.1), so these run on 38 live nodes with the
-// same transport and body assertions. Node 0 holds {c} and nodes 1 to 37 hold {c,x} from their first cut, which gives
-// node 0 one body to recover. Each donor can be tried, so a count that v1 made once per run is made once per fetch
-// token here. A disconnect leaves a node below 37 for the rest of its tip, so no round opens there (§8.1).
+// The v1 Host_* cases ran on two nodes. D<7 idles, so these run on eight live nodes with the same
+// transport and body assertions. Node 0 holds {c} and nodes 1 to 7 hold {c,x} from their first
+// cut, which gives node 0 one body to recover. Seven donors can each be tried, so a count that
+// v1 made once per run is made once per fetch token here.
 #include "fixture_v2.h"
 #include "../../oracle/model.h"
 #include "../oracle/common.h"
@@ -41,7 +41,7 @@ std::set<ShortId> projected(const Host &h, NodeId n) {
     return out;
 }
 
-/** 38 nodes, with node 0 lacking x. Nothing moves until connect(). */
+/** Eight nodes, with node 0 lacking x. Nothing moves until connect(). */
 struct Recovery {
     TxHandle c, x;
     Host h;
@@ -887,6 +887,7 @@ BOOST_AUTO_TEST_CASE(Host_body_payload_and_time_boundaries) {
     for (unsigned scenario = 0; scenario < 9; ++scenario) {
         Recovery r(0x715b0ad + scenario);
         Host &h = r.h;
+        h.advance_to(1);
         h.set_transport_policy([](const TransportInput &) { return TransportDecision{10, false}; });
         auto p = body_policy(1000, 0);
         p.max_payload_bytes = 1;
@@ -905,7 +906,6 @@ BOOST_AUTO_TEST_CASE(Host_body_payload_and_time_boundaries) {
         };
         h.set_body_service_policy(p);
         r.connect();
-        h.advance_to(1); // After the links: advancing time delivers the first tips, and §8.1 decides on/off there.
         if (scenario == 0) {
             BOOST_CHECK_NO_THROW(h.run_for(20000, 1000000));
             BOOST_CHECK_EQUAL(h.truth(0).size(), 2U);

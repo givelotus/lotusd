@@ -82,7 +82,7 @@ class ChronikLokadIdGroup(SetupFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                 )
             )
 

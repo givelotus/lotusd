@@ -63,7 +63,7 @@ def alp_mint(
 
     extend_var_bytes(result, b"MINT")
 
-    result.extend(bytes.fromhex(token_id))
+    result.extend(bytes.fromhex(token_id)[::-1])
 
     result.append(len(mint_amounts))
     for amount in mint_amounts:
@@ -84,7 +84,7 @@ def alp_send(
 
     extend_var_bytes(result, b"SEND")
 
-    result.extend(bytes.fromhex(token_id))
+    result.extend(bytes.fromhex(token_id)[::-1])
 
     result.append(len(output_amounts))
     for amount in output_amounts:
@@ -103,7 +103,7 @@ def alp_burn(
 
     extend_var_bytes(result, b"BURN")
 
-    result.extend(bytes.fromhex(token_id))
+    result.extend(bytes.fromhex(token_id)[::-1])
     result.extend(burn_amount.to_bytes(ALP_INT_SIZE, "little"))
 
     return bytes(result)

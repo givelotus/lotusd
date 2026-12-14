@@ -7,13 +7,11 @@
 #include <chain.h>
 #include <common/args.h>
 #include <logging.h>
-#include <node/metrics.h>
 #include <node/snowstorm_root.h>
 #include <net.h>
 #include <net/snowstorm_net.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
-#include <node/miner.h>
 #include <node/snowstorm_core.h>
 #include <node/snowstorm_holding.h>
 #include <node/snowstorm_journal.h>
@@ -28,7 +26,6 @@
 #include <util/thread.h>
 #include <util/time.h>
 #include <validation.h>
-#include <validationinterface.h>
 
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/node.h>
@@ -43,7 +40,6 @@
 #include <deque>
 #include <future>
 #include <map>
-#include <cmath>
 #include <limits>
 #include <set>
 #include <thread>
@@ -98,6 +94,7 @@ constexpr unsigned MAX_ABSENT_ARRIVED_RETRIES{4};
 //! starting value. A poll is unanswered once the core's longest round has
 //! passed with no reply of any kind; an abstention, for any reason, is one.
 constexpr int64_t DEFAULT_SILENT_POLL_LIMIT{8};
+constexpr int64_t DEFAULT_TEMPLATE_LAG_MS{0};
 
 std::array<uint8_t, 32> Bytes32(const uint256 &v) {
     std::array<uint8_t, 32> out;
@@ -158,14 +155,6 @@ struct ShadowEntry {
     bool held{false};
     //! If held, its first donor.
     NodeId first_donor{-1};
-};
-
-//! Contract §11.3 [2026-12-13]: what a new tip takes of the old one's layers
-struct Carry {
-    //! Layers 1..consumed are exactly the connected block's transactions
-    uint32_t consumed{0};
-    //! The layers after them the new tip keeps frozen
-    uint32_t kept{0};
 };
 
 //! Two bodies of one TxId can be tracked at once when one of them is held.
@@ -428,6 +417,8 @@ struct AdmissionWork {
     NodeId donor{-1};
     //! The tip its fetch token was issued for
     BlockHash tip;
+    //! When it was queued (-snowstormtestadmitdelayms counts from here)
+    std::chrono::steady_clock::time_point queued{std::chrono::steady_clock::now()};
 };
 
 /** The real core. */
@@ -439,7 +430,6 @@ public:
     }
     ss::ApiError last_error() const override { return m_node.last_error(); }
     ss::Stats stats() const override { return m_node.stats(); }
-    ss::Counters counters() const override { return m_node.counters(); }
 
 private:
     ss::SnowstormNode m_node;
@@ -449,13 +439,10 @@ private:
  * The owner of the sans-IO Snowstorm core.
  *
  * One thread owns the core and all state in the "Owner" section below. It holds
- * no daemon lock while it calls the core or executes an action, so a core call
- * can't delay validation or the message handler. It takes cs_main and
- * mempool.cs in one place only: once per tip change, CarryAcross copies what
- * it reads of the tip and of the mempool, linear in the frozen layers, and
- * lets them go before anything else; it holds no Snowstorm mutex then, so it
- * can't take part in a lock cycle. The other threads reach it through a
- * bounded inbox guarded by a strict leaf mutex.
+ * no daemon lock while it calls the core or executes an action, and it never
+ * takes cs_main or mempool.cs, so a core call can't delay validation or the
+ * message handler and can't take part in a lock cycle. The other threads reach
+ * it through a bounded inbox guarded by a strict leaf mutex.
  *
  * Work that needs daemon locks runs on two workers holding no Snowstorm lock:
  * one admits fetched bodies, one takes mempool captures and submits rebuilt
@@ -487,9 +474,7 @@ public:
         return m_snowstorm_on.load(std::memory_order_relaxed);
     }
     bool ReconcilesExclusively() const override {
-        // Not while rounds are paused within a tip: nothing would spread what
-        // is withheld.
-        return m_exclusive && IsOnForTip() && m_rounds_open.load(std::memory_order_relaxed);
+        return m_exclusive && IsOnForTip();
     }
     void OnPeerReady(NodeId peer, std::chrono::microseconds rtt, bool outbound) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
@@ -512,10 +497,6 @@ public:
     bool SpendsFrozenInputLocked(const CTransaction &tx) const
         EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
     void FillInfo(UniValue &out) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
-    SnowstormMetricValues MetricValues() const override {
-        StdLockGuard lock(m_metric_mutex);
-        return m_metric_values;
-    }
 
     // MempoolPolicy, through m_policy, under the mempool lock: the journal
     // records membership in commit order.
@@ -528,9 +509,8 @@ public:
     }
     void OnCleared() override { m_journal->OnCleared(); }
     void BeginTipSection() override { m_journal->BeginTipSection(); }
-    void EndTipSection(bool changed, const BlockHash &tip, int height,
-                       std::shared_ptr<const CBlock> connected) override {
-        m_journal->EndTipSection(changed, tip, height, std::move(connected));
+    void EndTipSection(bool changed, const BlockHash &tip, int height) override {
+        m_journal->EndTipSection(changed, tip, height);
     }
     std::shared_ptr<const TemplateLayer>
     TemplateOverlay(const BlockHash &tip) const override {
@@ -568,16 +548,8 @@ private:
     // Owner.
     ss::ApiError Apply(const ss::Event &event) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    //! On or off for a new tip, from the peer count and the estimate.
+    //! Follow the peer count, and announce what reconciliation can no longer spread.
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    //! Within a tip, follow the peer count: rounds pause or resume, and so does
-    //! exclusive relay.
-    void UpdateRoundsGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    //! Announce what reconciliation no longer spreads, once exclusive relay ends.
-    void AnnounceUnreconciled() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    //! The network-size estimate for a tip at `height`, reported only; 0 with
-    //! none
-    double NetworkSizeNow(const BlockHash &tip, int height) const;
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
@@ -667,10 +639,6 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     /** One hold of the locks for a drop (§1.5 item 12). Returns whether it's done. */
     bool RunDropStep(JobDropLoser &job);
-    //! Move a frozen winner in by replacing its mempool variant in place,
-    //! keeping the variant's children. False if there's no such variant.
-    bool ReplaceVariantLocked(const CTransactionRef &winner, const HeldEntry &held)
-        EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(m_mempool.cs);
     /** One hold of the locks for a named body's room. Returns whether it's done. */
     bool RunMoveRoomStep(JobMoveRoom &job);
     void RunReturnRoom(const JobReturnRoom &job);
@@ -710,21 +678,7 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main);
     void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     std::vector<ss::AdmittedEntry> BuildLiveSet();
-    void ResetTip(const BlockHash &tip, int height, Carry carry = {}) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    /**
-     * Contract §11.3 [2026-12-13], from facts of the mark alone: the block it
-     * connected on this tip, and the mempool at the mark, which the shadow is
-     * once the records it covers are applied. Layers 1..k are consumed when
-     * the block's transactions are exactly their members and the mempool holds
-     * none of them; nothing is for any other block, a disconnect, a reorg or
-     * coalesced marks. The layers after them are kept, from the first, while
-     * every member is in the mempool and they are minable on the new tip
-     * together with every kept layer before them (node::MinableOnTip).
-     */
-    //! Takes the connected block and lets it go before it returns.
-    Carry CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected);
-    //! Marks a frozen layer's members, and the outpoints they spend, frozen
-    void MarkFrozen(const SnowstormFrozenLayer &layer) EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
+    void ResetTip(const BlockHash &tip, int height) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void RepairMembership() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void HandleFrozen(ss::Frozen &frozen) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void HandleMisbehavior(const ss::PeerMisbehaved &action);
@@ -758,9 +712,6 @@ private:
     UniValue BuildInfo() const;
     void SetFrozenView(const BlockHash &tip, int height,
                        std::shared_ptr<const SnowstormFrozenLayer> head);
-    //! Tell validation listeners the frozen set went from `before`'s to the
-    //! current head's, when that changed it.
-    void NotifyFrozenSet(const std::shared_ptr<const SnowstormFrozenLayer> &before);
 
     // Fixed at construction.
     CConnman &m_connman;
@@ -768,14 +719,19 @@ private:
     CTxMemPool &m_mempool;
     ChainstateManager &m_chainman;
     SnowstormPolicy &m_policy;
-    //! The estimate's source, or unset (SnowstormDependencies::network_size)
-    std::function<std::optional<double>(const BlockHash &, int)> m_network_size;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
+    //! -snowstormtestadmitdelayms (regtest only): how long each relayed body
+    //! waits in the admission queue before it is validated, so tests can let a
+    //! freeze overtake an admission. Bodies fetched for frozen absent members
+    //! are not delayed and go ahead of delayed ones, so recovery runs at normal
+    //! speed. Off (0) by default.
+    const std::chrono::milliseconds m_test_admit_delay;
     //! -snowstormsilentpolllimit
     const uint32_t m_silent_poll_limit;
     //! The core's longest round: a poll with no reply after this has timed out.
     snowstorm::Time m_reply_window{0};
+    const snowstorm::Time m_template_lag;
     const uint64_t m_max_set;
     uint64_t m_max_body_inputs{0};
     const bool m_exclusive;
@@ -789,23 +745,12 @@ private:
     //! Answer a child past its waiting deadline as not found from its donor.
     const bool m_waiting_charge_donor;
     //! Write frames to the socket on the owner thread, as other messages are.
-    //! Whether Snowstorm is on for the current tip: ss::rounds_may_open, the
-    //! core's own rule, from the pollable peers when its TipChanged was
-    //! delivered. Off runs the ordinary policy and relay for the whole tip.
+    //! Whether Snowstorm is on for the current tip: at least K pollable peers
+    //! when its TipChanged was delivered, the core's own rule. Off runs the
+    //! ordinary policy and relay for the whole tip.
     std::atomic<bool> m_snowstorm_on{false};
-    //! The network-size estimate sampled for the current tip, as
-    //! getsnowstorminfo reports it. A report only: nothing reads it to decide.
-    std::atomic<double> m_tip_network_size{0};
-    //! On for the tip and ss::rounds_may_open holds now: rounds may open, as
-    //! the core's can_open_round has it. Exclusive relay follows this.
-    std::atomic<bool> m_rounds_open{false};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
-    //! K, the core's Config::sample_size: -snowstormsamplesize or the network's.
-    size_t m_sample_size{ss::SAMPLE_SIZE};
-    //! The fewest peers a round may poll, the core's Config::min_polled as the
-    //! host passed it in: K, or -snowstormminpolled on regtest.
-    size_t m_min_polled{ss::SAMPLE_SIZE};
     //! For a caller that waits on the owner: when its current pass began (0 when
     //! idle), what it is doing, and the core event it is applying (-1 for none).
     std::atomic<int64_t> m_owner_pass_from{0};
@@ -875,10 +820,6 @@ private:
     std::atomic<uint64_t> m_winners_lost_conflict{0};
     //! Trimmed winners not held again, as a parent went with them
     std::atomic<uint64_t> m_winners_lost_parent{0};
-    //! Frozen winners that replaced a mempool variant in place, and the held
-    //! descendants that stayed with it
-    std::atomic<uint64_t> m_variants_relinked{0};
-    std::atomic<uint64_t> m_variant_held_kept{0};
     //! Ancestry steps run, and bodies sent to wait for a bucket with progress kept
     std::atomic<uint64_t> m_hold_steps{0};
     std::atomic<uint64_t> m_hold_budget_waits{0};
@@ -909,10 +850,6 @@ private:
         std::vector<SnowstormHolding::Key> held_descendants;
     };
     std::optional<MovingIn> m_moving_in GUARDED_BY(m_mempool.cs);
-    //! A voted-out mempool body being replaced in place by its frozen variant.
-    //! Its children spend the variant's outputs, the same as its own, so its
-    //! leaving doesn't take its held descendants.
-    std::optional<SnowstormHolding::Key> m_relinking GUARDED_BY(m_mempool.cs);
 
     // Room moved to holding by HeldEvictable namings of mempool bodies (§1.5
     // item 11, holding's room). Each mempool incarnation moves at most once;
@@ -956,11 +893,6 @@ private:
     std::unordered_map<COutPoint, SnowstormHolding::Key, SaltedOutpointHasher>
         m_frozen_spends GUARDED_BY(m_frozen_mutex);
     std::set<SnowstormHolding::Key> m_frozen_keys GUARDED_BY(m_frozen_mutex);
-    //! The counters /metrics shows, published by the owner at the end of each
-    //! pass (with -metrics only). A strict leaf.
-    mutable StdMutex m_metric_mutex;
-    SnowstormMetricValues m_metric_values GUARDED_BY(m_metric_mutex);
-    void PublishMetricValues();
     //! A frozen body wasn't in the mempool, so a conflict with it may be.
     bool m_frozen_outside_mempool GUARDED_BY(m_frozen_mutex){false};
     std::map<SnowstormHolding::Key, uint64_t> m_hold_evictable GUARDED_BY(m_frozen_mutex);
@@ -1053,9 +985,6 @@ private:
     //! Frozen bodies on this tip, whether or not they're still in the mempool
     std::unordered_map<snowstorm::ShortId, CTransactionRef> m_retained;
     std::shared_ptr<const SnowstormFrozenLayer> m_frozen_head;
-    //! In a tip reset: the layers the core keeps are published with the tip,
-    //! not one at a time
-    bool m_resetting{false};
     std::map<uint64_t, Fetch> m_fetches;
     //! This tip's frozen absent members, and the host's own requests for them
     std::map<ss::TxKey, AbsentMember> m_absent;
@@ -1196,17 +1125,11 @@ private:
         uint64_t journal_records{0};
         uint64_t covered_by_mark{0};
         uint64_t tips{0};
-        //! Tip resets Snowstorm was on for (ss::rounds_may_open), and those it
-        //! was off for with a peer to poll: fewer than the minimum
-        uint64_t tips_on{0};
-        uint64_t tips_refused{0};
         uint64_t captures{0};
         uint64_t resyncs{0};
         uint64_t repairs{0};
         uint64_t ghost_removals{0};
         uint64_t frozen_batches{0};
-        //! Contract §11.3 [2026-12-13]: batches kept frozen across a block
-        uint64_t carried_batches{0};
         uint64_t frozen_bodies{0};
         //! Outbound peers disconnected for leaving polls unanswered
         uint64_t silent_peers_replaced{0};
@@ -1229,22 +1152,10 @@ private:
     } m_counters;
 };
 
-ss::Config MakeConfig(const ArgsManager &args, const CChainParams &chainparams,
+ss::Config MakeConfig(const ArgsManager &args,
                       std::shared_ptr<const ss::CommitmentFunction> commitment) {
     ss::Config config;
     config.max_set_size = uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET));
-    // Init refuses a bad value first, so this throws only for a caller that
-    // skipped it.
-    const auto sample_size{SnowstormSampleSize(args, chainparams)};
-    if (!sample_size) {
-        throw std::invalid_argument(util::ErrorString(sample_size).original);
-    }
-    config.sample_size = *sample_size;
-    const auto min_polled{SnowstormMinPolled(args, chainparams, config.sample_size)};
-    if (!min_polled) {
-        throw std::invalid_argument(util::ErrorString(min_polled).original);
-    }
-    config.min_polled = *min_polled;
     config.commitment = std::move(commitment);
     config.rng_seed = FastRandomContext().rand64();
     config.auto_cut = true;
@@ -1263,12 +1174,13 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
                              SnowstormHoldHook hold_hook)
     : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
       m_chainman(deps.chainman), m_policy(deps.policy),
-      m_network_size(std::move(deps.network_size)),
       m_hold_hook(std::move(hold_hook)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
+      m_test_admit_delay(args.GetIntArg("-snowstormtestadmitdelayms", 0)),
       m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
           args.GetIntArg("-snowstormsilentpolllimit", DEFAULT_SILENT_POLL_LIMIT), 1,
           std::numeric_limits<uint32_t>::max()))),
+      m_template_lag(args.GetIntArg("-snowstormtemplatelagms", DEFAULT_TEMPLATE_LAG_MS) * 1000),
       m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
       m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
       m_stalled_relay_s(args.GetIntArg("-snowstormstalledrelaysecs",
@@ -1285,14 +1197,12 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_hold_step_size(size_t(std::clamp<int64_t>(
           args.GetIntArg("-snowstormholdstepunits", int64_t(HOLD_STEP_UNITS)), 1,
           int64_t(HOLD_STEP_UNITS)))) {
-    ss::Config config{MakeConfig(args, m_chainman.GetParams(), m_commitment)};
-    m_sample_size = config.sample_size;
-    m_min_polled = config.min_polled;
+    ss::Config config{MakeConfig(args, m_commitment)};
     m_reply_window = config.max_round_duration;
     ss::Limits limits;
     if (ss::derive_limits(config.max_set_size, 1024,
                           config.max_indexed_inputs, config.max_inputs_per_body,
-                          limits, config.sample_size) == ss::ApiError::ok) {
+                          limits) == ss::ApiError::ok) {
         m_max_body_inputs = limits.max_inputs_per_body;
     }
     m_core = factory(std::move(config));
@@ -1327,23 +1237,12 @@ SnowstormHost::~SnowstormHost() {
 }
 
 void SnowstormHost::Start() {
-    // A failure of the tree store that reaches the top of one of these
-    // threads stops the node, and that thread ends.
-    const auto stopping = [this](void (SnowstormHost::*body)()) {
-        return [this, body] {
-            try {
-                (this->*body)();
-            } catch (const V2StateCacheError &failure) {
-                StopOnTreeStoreFailure(m_chainman.GetNotifications(), failure);
-            }
-        };
-    };
     m_owner_thread = std::thread(&util::TraceThread, "snowstorm",
-                                 stopping(&SnowstormHost::OwnerThread));
+                                 [this] { OwnerThread(); });
     m_admission_thread = std::thread(&util::TraceThread, "ssadmit",
-                                     stopping(&SnowstormHost::AdmissionThread));
+                                     [this] { AdmissionThread(); });
     m_job_thread = std::thread(&util::TraceThread, "ssjob",
-                               stopping(&SnowstormHost::JobThread));
+                               [this] { JobThread(); });
 }
 
 void SnowstormHost::Stop() {
@@ -1481,14 +1380,12 @@ std::shared_ptr<const SnowstormFrozenLayer>
 SnowstormHost::ChooseTemplate(const BlockHash &tip) const {
     const auto view{LoadView()};
     if (!view || view->tip != tip) return nullptr;
-    // An overlay with an absent member, or after one, can't fill a block.
-    auto newest{view->head};
-    while (newest && !newest->complete) newest = newest->Prev();
-    // One behind the newest: a peer that has not yet frozen the newest one
-    // still holds the one before, and rebuilds the block from it. The newest
-    // is taken only while it is the tip's only one.
-    if (newest && newest->Prev()) return newest->Prev();
-    return newest;
+    const snowstorm::Time cutoff{ClockNow() - m_template_lag};
+    for (auto layer{view->head}; layer; layer = layer->Prev()) {
+        // An overlay with an absent member, or after one, can't fill a block.
+        if (layer->frozen_at_us <= cutoff && layer->complete) return layer;
+    }
+    return nullptr;
 }
 
 std::shared_ptr<const SnowstormFrozenLayer>
@@ -1685,45 +1582,9 @@ void SnowstormHost::OwnerThread() {
                       (handled_at - busy_from) / 1000, m_pass_apply_max_us / 1000,
                       m_pass_apply_max_kind);
         }
-        if (GetNodeMetrics()) PublishMetricValues();
         m_owner_pass_from.store(0);
         m_owner_phase.store(0);
     }
-}
-
-void SnowstormHost::PublishMetricValues() {
-    SnowstormMetricValues v;
-    v.pollable_peers = m_pollable;
-    v.polled_per_round =
-        ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size));
-    v.tips = m_counters.tips;
-    v.tips_on = m_counters.tips_on;
-    v.tips_refused = m_counters.tips_refused;
-    v.network_size_at_tip = m_tip_network_size.load();
-    v.rounds_may_open = m_rounds_open.load(std::memory_order_relaxed);
-    v.frozen_batches = m_counters.frozen_batches;
-    v.frozen_bodies = m_counters.frozen_bodies;
-    for (size_t i{0}; i < v.frames_sent.size(); ++i) {
-        v.frames_sent[i] = m_diag.sent.kinds[i].frames;
-        v.bytes_sent[i] = m_diag.sent.kinds[i].bytes;
-        v.frames_received[i] = m_diag.received.kinds[i].frames;
-        v.bytes_received[i] = m_diag.received.kinds[i].bytes;
-    }
-    const ss::Counters c{m_core->counters()};
-    static_assert(SnowstormMetricValues::MAX_POLLED == ss::MAX_POLLED_COUNTED);
-    v.rounds[0] = c.rounds_succeeded;
-    v.rounds[1] = c.rounds_failed_silent;
-    v.rounds[2] = c.rounds_failed_abstained;
-    v.rounds[3] = c.rounds_failed_other;
-    v.run_resets = c.run_resets_polled_change;
-    v.contested_bounds = c.contested_bounds_reached;
-    v.prefix_isolated_rounds = c.prefix_isolated_rounds;
-    v.repairs_started = c.repairs_started;
-    v.repairs_completed = c.repairs_completed;
-    v.repairs_aborted = c.repair_aborted;
-    v.repairs_short_of_reporters = c.repairs_short_of_reporters;
-    StdLockGuard lock(m_metric_mutex);
-    m_metric_values = v;
 }
 
 ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
@@ -1862,54 +1723,24 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     connected.caps.protocol_version = ss::WIRE_VERSION;
     connected.caps.rtt = ev.rtt_us;
     connected.caps.pollable = peer->second.pollable;
-    if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) {
-        ++m_pollable;
-        UpdateRoundsGate();
-    }
-}
-
-double SnowstormHost::NetworkSizeNow(const BlockHash &tip, int height) const {
-    if (!m_network_size) return 0;
-    const auto size{m_network_size(tip, height)};
-    return size && *size > 0 ? *size : 0;
+    if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) ++m_pollable;
 }
 
 void SnowstormHost::UpdateRelayGate() {
     // On or off is fixed for a tip, so this runs only as a TipChanged goes out.
-    // The core decides by the same rule from the same count and the same
-    // minimum, which the host passed in its Config.
-    const bool was{ReconcilesExclusively()};
-    const bool on{ss::rounds_may_open(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
-                                      uint32_t(m_min_polled))};
-    m_snowstorm_on.store(on, std::memory_order_relaxed);
-    m_rounds_open.store(on, std::memory_order_relaxed);
-    if (was && !ReconcilesExclusively()) AnnounceUnreconciled();
-}
-
-void SnowstormHost::UpdateRoundsGate() {
-    const bool was{ReconcilesExclusively()};
-    m_rounds_open.store(m_snowstorm_on.load(std::memory_order_relaxed) &&
-                            ss::rounds_may_open(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size)),
-                                                uint32_t(m_min_polled)),
-                        std::memory_order_relaxed);
-    if (was && !ReconcilesExclusively()) AnnounceUnreconciled();
-}
-
-void SnowstormHost::AnnounceUnreconciled() {
-    // These were left to reconciliation, which no longer runs: off for the new
-    // tip, or paused within this one. What froze has reached the peers that
-    // voted for it, so only the rest needs announcing, and each peer's known
-    // filter stops repeats.
+    const bool on{m_pollable >= ss::SAMPLE_SIZE};
+    const bool had{m_snowstorm_on.exchange(on, std::memory_order_relaxed)};
+    if (!had || on || !m_exclusive) return;
+    // These were left to reconciliation, which is off for the new tip. What
+    // froze has reached the peers that voted for it, so only the rest needs
+    // announcing, and each peer's known filter stops repeats.
     JobRelay relay;
     for (const auto &[_, entry] : m_shadow) {
         // Held bodies only go out in answer to a body request.
         if (entry.held) continue;
         if (m_retained.count(entry.short_id) == 0) relay.txids.push_back(entry.tx->GetId());
     }
-    // Pushed even with nothing to announce: the worker wakes the message
-    // handler, so peers hear at once that this node no longer reconciles
-    // exclusively.
-    if (!PushJob(std::move(relay))) {
+    if (!relay.txids.empty() && !PushJob(std::move(relay))) {
         LogPrintf("snowstorm: job queue full, not announcing after losing peers\n");
     }
 }
@@ -1917,10 +1748,7 @@ void SnowstormHost::AnnounceUnreconciled() {
 void SnowstormHost::Handle(EvPeerGone &ev) {
     const auto gone_peer{m_peers.find(ev.peer)};
     if (gone_peer == m_peers.end()) return;
-    if (gone_peer->second.pollable && m_pollable > 0) {
-        --m_pollable;
-        UpdateRoundsGate();
-    }
+    if (gone_peer->second.pollable && m_pollable > 0) --m_pollable;
     m_peers.erase(gone_peer);
     Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
     std::vector<uint64_t> absent_gone;
@@ -2780,22 +2608,6 @@ std::vector<ss::AdmittedEntry> SnowstormHost::BuildLiveSet() {
     return live;
 }
 
-void SnowstormHost::NotifyFrozenSet(
-    const std::shared_ptr<const SnowstormFrozenLayer> &before) {
-    ValidationSignals *signals{m_mempool.m_opts.signals};
-    if (!signals) return;
-    // The set a reader sees: the members of the newest complete layer and of
-    // every layer below it (LatestFrozen).
-    const auto complete{[](std::shared_ptr<const SnowstormFrozenLayer> layer) {
-        while (layer && !layer->complete) layer = layer->Prev();
-        return layer;
-    }};
-    auto from{complete(before)};
-    auto to{complete(m_frozen_head)};
-    if (from == to) return;
-    signals->FrozenSetChanged(std::move(from), std::move(to));
-}
-
 void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
                                   std::shared_ptr<const SnowstormFrozenLayer> head) {
     auto view{std::make_shared<SnowstormFrozenView>()};
@@ -2806,90 +2618,7 @@ void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
     std::atomic_store(&m_view, std::shared_ptr<const SnowstormFrozenView>{std::move(view)});
 }
 
-Carry SnowstormHost::CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected) {
-    if (!m_have_tip || !connected || connected->hashPrevBlock != m_tip) return {};
-    std::vector<const SnowstormFrozenLayer *> layers;
-    for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) layers.push_back(layer.get());
-    std::reverse(layers.begin(), layers.end());
-    std::vector<uint256> in_block;
-    in_block.reserve(connected->vtx.size());
-    for (size_t i{1}; i < connected->vtx.size(); ++i) in_block.push_back(connected->vtx[i]->GetHash());
-    // Taken here and let go here: nothing after the carry holds the block.
-    connected.reset();
-    std::sort(in_block.begin(), in_block.end());
-    Carry carry;
-    size_t held{0};
-    while (held < in_block.size()) {
-        if (carry.consumed == layers.size() || layers[carry.consumed]->absent != 0) return {};
-        for (const auto &tx : layers[carry.consumed]->batch) {
-            if (!std::binary_search(in_block.begin(), in_block.end(), tx->GetHash()) ||
-                m_shadow.count(KeyOfTx(*tx))) {
-                return {};
-            }
-        }
-        held += layers[carry.consumed++]->batch.size();
-    }
-    if (held != in_block.size() || carry.consumed == 0) return {};
-    // Under the daemon locks only what the check reads of the tip and of
-    // the mempool is copied: the layers after the consumed ones, from the
-    // first, while each member is there. The check runs after.
-    std::optional<node::MinableOnTip> minable;
-    std::vector<node::OfferedTx> offered;
-    std::vector<size_t> layer_ends;
-    {
-        size_t members{0};
-        for (size_t j{carry.consumed}; j < layers.size(); ++j) members += layers[j]->batch.size();
-        offered.reserve(members);
-        layer_ends.reserve(layers.size() - carry.consumed);
-    }
-    {
-        LOCK2(::cs_main, m_mempool.cs);
-        const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(tip_hash)};
-        if (!tip) return carry;
-        try {
-            minable.emplace(m_chainman.m_blockman, tip);
-        } catch (const std::runtime_error &) {
-            return carry;
-        }
-        for (size_t j{carry.consumed}; j < layers.size() && layers[j]->absent == 0; ++j) {
-            bool whole{true};
-            for (const auto &tx : layers[j]->batch) {
-                const auto entry{m_mempool.GetIter(tx->GetId())};
-                if (!entry || (**entry)->GetTx().GetHash() != tx->GetHash()) {
-                    whole = false;
-                    break;
-                }
-                offered.push_back({tx.get(), (**entry)->GetFee(), (**entry)->GetSigChecks()});
-            }
-            if (!whole) break;
-            layer_ends.push_back(offered.size());
-        }
-    }
-    size_t begin{0};
-    for (const size_t end : layer_ends) {
-        try {
-            if (!minable->Add(Span{offered}.subspan(begin, end - begin))) break;
-        } catch (const std::runtime_error &) {
-            break;
-        }
-        ++carry.kept;
-        begin = end;
-    }
-    return carry;
-}
-
-void SnowstormHost::MarkFrozen(const SnowstormFrozenLayer &layer) {
-    for (const CTransactionRef &tx : layer.batch) {
-        const auto key{SnowstormHolding::KeyOf(*tx)};
-        m_frozen_keys.insert(key);
-        m_hold_evictable.erase(key);
-        for (const CTxIn &in : tx->vin) {
-            if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, key);
-        }
-    }
-}
-
-void SnowstormHost::ResetTip(const BlockHash &tip, int height, Carry carry) {
+void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     const bool first{!m_have_tip};
     const ss::TipChangeKind kind{!first && height < m_tip_height
                                      ? ss::TipChangeKind::disconnected
@@ -2901,28 +2630,25 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, Carry carry) {
     m_have_tip = true;
     ++m_counters.tips;
     m_retained.clear();
-    const auto frozen_before{std::exchange(m_frozen_head, nullptr)};
+    m_frozen_head.reset();
     // Absent until the tip: a late answer to one of these finds nothing.
     m_absent.clear();
     m_absent_by_fetch.clear();
     m_absent_waiting.clear();
-    // The estimate is sampled once per tip, for getsnowstorminfo only.
-    m_tip_network_size = NetworkSizeNow(tip, height);
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
-        const uint32_t polled{
-            ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))};
-        if (m_snowstorm_on.load(std::memory_order_relaxed)) {
-            ++m_counters.tips_on;
-        } else if (polled != 0) {
-            // Peers to poll, but fewer than the minimum (rounds_may_open)
-            ++m_counters.tips_refused;
-        }
-        if (auto *metrics{GetNodeMetrics()}) {
-            metrics->snowstorm_tip_polled_peers.Record(polled);
-        }
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        m_frozen_tip = tip;
+        m_frozen_spends.clear();
+        m_frozen_keys.clear();
+        m_frozen_outside_mempool = false;
+        m_hold_evictable.clear();
+        m_withdrawn.clear();
     }
+    // A body the tip unfroze is due again. Age runs from admission, so it may be
+    // due at once.
+    m_stalled_rescan.store(true);
     m_loser_job_lost.store(false);
     m_hold_limit_outstanding = false;
     m_outpoints_wanted.clear();
@@ -2933,6 +2659,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, Carry carry) {
     m_budget_wakes.clear();
     m_space_waits.clear();
     PublishSpaceWaits();
+    SetFrozenView(tip, height, nullptr);
     m_shadow_by_short.clear();
     const snowstorm::ShortIdKey key{m_keys.k0, m_keys.k1};
     for (auto &[txid, entry] : m_shadow) {
@@ -2946,41 +2673,13 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, Carry carry) {
     changed.seq = ++m_core_seq;
     changed.kind = kind;
     changed.surviving = BuildLiveSet();
-    changed.consumed_epochs = carry.consumed;
-    changed.kept_epochs = carry.kept;
     std::vector<uint64_t> stale;
     stale.reserve(m_fetches.size());
     for (const auto &[id, fetch] : m_fetches) {
         stale.push_back(id);
     }
-    // The old tip's frozen state stays out until this one's, with the layers
-    // the core keeps, replaces it whole.
-    m_resetting = true;
     Apply(changed);
-    m_resetting = false;
-    {
-        StdLockGuard frozen_lock(m_frozen_mutex);
-        m_frozen_tip = tip;
-        m_frozen_spends.clear();
-        m_frozen_keys.clear();
-        m_frozen_outside_mempool = false;
-        m_hold_evictable.clear();
-        m_withdrawn.clear();
-        for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) {
-            MarkFrozen(*layer);
-            for (const CTransactionRef &tx : layer->batch) {
-                const auto shadow{m_shadow.find(KeyOfTx(*tx))};
-                if (shadow != m_shadow.end() && shadow->second.held) m_frozen_outside_mempool = true;
-            }
-        }
-    }
-    SetFrozenView(tip, height, m_frozen_head);
-    // A body the tip unfroze is due again. Age runs from admission, so it may be
-    // due at once.
-    m_stalled_rescan.store(true);
     CompleteStale(stale);
-    // Once for the tip, after anything the tip change refroze.
-    NotifyFrozenSet(frozen_before);
     LogDebug(BCLog::NET, "snowstorm: tip %s height %d, %u surviving\n",
              tip.ToString(), height, m_shadow.size());
 }
@@ -3083,8 +2782,7 @@ void SnowstormHost::DrainJournal() {
             ++m_counters.covered_by_mark;
             apply_to_shadow(drained.records[next], /*forward=*/false);
         }
-        const Carry carry{CarryAcross(drained.mark->hash, std::move(drained.mark->connected))};
-        ResetTip(drained.mark->hash, drained.mark->height, carry);
+        ResetTip(drained.mark->hash, drained.mark->height);
     }
     for (; next < drained.records.size(); ++next) {
         apply_to_shadow(drained.records[next], /*forward=*/true);
@@ -3093,21 +2791,8 @@ void SnowstormHost::DrainJournal() {
 
 void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     const snowstorm::Time now{ClockNow()};
-    // A carried batch was frozen, and counted, on the tip before; it took no
-    // rounds on this one.
-    if (frozen.carried) {
-        ++m_counters.carried_batches;
-    } else {
-        ++m_counters.frozen_batches;
-        m_counters.frozen_bodies += frozen.batch.size();
-        if (auto *metrics{GetNodeMetrics()}) {
-            const size_t series{SnowstormPolledSeries(frozen.polled)};
-            metrics->snowstorm_freeze_rounds.Record(frozen.rounds, series);
-            metrics->snowstorm_freeze_seconds.Record(
-                uint64_t(std::max<snowstorm::Time>(0, frozen.frozen - frozen.cut)),
-                series);
-        }
-    }
+    ++m_counters.frozen_batches;
+    m_counters.frozen_bodies += frozen.batch.size();
     const std::array<uint8_t, 32> expected_prefix{
         m_frozen_head ? m_frozen_head->overlay_root
                       : m_commitment->empty()->root()};
@@ -3125,6 +2810,7 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->overlay_root = frozen.overlay_root;
     layer->prefix_root = frozen.prefix_root;
     layer->batch.reserve(frozen.batch.size());
+    layer->frozen_at_us = now;
     if (m_latency.size() < LATENCY_SAMPLES) m_latency.resize(LATENCY_SAMPLES);
     std::vector<CTransactionRef> only_held;
     std::vector<ss::TxKey> absent_keys;
@@ -3144,14 +2830,12 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
         const auto hash{Bytes32(tx->GetHash())};
         m_retained.emplace(snowstorm::short_id({m_keys.k0, m_keys.k1}, hash), tx);
         auto shadow{m_shadow.find(KeyOfTx(*tx))};
-        if (shadow == m_shadow.end()) continue;
-        // A carried batch's members were timed when it first froze.
-        if (!frozen.carried) {
+        if (shadow != m_shadow.end()) {
             m_latency[m_latency_next] = now - shadow->second.admitted_at;
             m_latency_next = (m_latency_next + 1) % LATENCY_SAMPLES;
             ++m_latency_count;
+            if (shadow->second.held) only_held.push_back(tx);
         }
-        if (shadow->second.held) only_held.push_back(tx);
     }
     if (m_loser_job_lost.exchange(false)) {
         // The job for an earlier freeze didn't fit, so make it up from here.
@@ -3164,19 +2848,22 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->cumulative_size =
         (m_frozen_head ? m_frozen_head->cumulative_size : 0) + layer->batch.size();
     layer->complete = layer->absent == 0 && (!m_frozen_head || m_frozen_head->complete);
-    if (!m_resetting) {
+    {
         // Before the view goes out: a miner that sees this overlay must see this.
         StdLockGuard frozen_lock(m_frozen_mutex);
         m_frozen_tip = m_tip;
         if (!only_held.empty()) m_frozen_outside_mempool = true;
-        MarkFrozen(*layer);
+        for (const CTransactionRef &tx : layer->batch) {
+            const auto key{SnowstormHolding::KeyOf(*tx)};
+            m_frozen_keys.insert(key);
+            m_hold_evictable.erase(key);
+            for (const CTxIn &in : tx->vin) {
+                m_frozen_spends.emplace(in.prevout, key);
+            }
+        }
     }
-    const auto frozen_before{std::exchange(m_frozen_head, std::move(layer))};
-    // In a tip reset the reset publishes and notifies once, for every layer.
-    if (!m_resetting) {
-        SetFrozenView(m_tip, m_tip_height, m_frozen_head);
-        NotifyFrozenSet(frozen_before);
-    }
+    m_frozen_head = std::move(layer);
+    SetFrozenView(m_tip, m_tip_height, m_frozen_head);
     for (const auto &key : absent_keys) {
         AbsentMember &member{m_absent[key]};
         for (const auto &[id, peer] : m_peers) {
@@ -3444,6 +3131,7 @@ void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
         copy->epoch = chain[i]->epoch;
         copy->overlay_root = chain[i]->overlay_root;
         copy->prefix_root = chain[i]->prefix_root;
+        copy->frozen_at_us = chain[i]->frozen_at_us;
         copy->batch = chain[i]->batch;
         copy->absent = chain[i]->absent;
         copy->absent_keys = chain[i]->absent_keys;
@@ -3470,13 +3158,12 @@ void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
         m_frozen_keys.insert(frozen_key);
         m_hold_evictable.erase(frozen_key);
         for (const CTxIn &in : tx->vin) {
-            if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, frozen_key);
+            m_frozen_spends.emplace(in.prevout, frozen_key);
         }
         if (entry.held) m_frozen_outside_mempool = true;
     }
-    const auto frozen_before{std::exchange(m_frozen_head, std::move(prev))};
+    m_frozen_head = std::move(prev);
     SetFrozenView(m_tip, m_tip_height, m_frozen_head);
-    NotifyFrozenSet(frozen_before);
     // Its losers are dropped from the mempool now that its inputs are known.
     if (entry.held) {
         ++m_loser_jobs;
@@ -3492,8 +3179,7 @@ void SnowstormHost::HandleHeldEvictable(const ss::HeldEvictable &action) {
     if (it == m_shadow.end() || it->second.entry_id != action.incarnation) return;
     if (!it->second.held) {
         // A mempool body's room moves to holding, under the mempool lock the
-        // owner doesn't take for work, so on the job thread; its descendants'
-        // in steps.
+        // owner never takes, so on the job thread; its descendants' in steps.
         ++m_room_visits;
         {
             StdLockGuard frozen_lock(m_frozen_mutex);
@@ -3629,13 +3315,8 @@ void SnowstormHost::EndHeldBeforeAdmission(const CTransactionRef &tx) {
 void SnowstormHost::OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalReason why) {
     AssertLockHeld(m_mempool.cs);
     const auto key{SnowstormHolding::KeyOf(*tx)};
-    // A moved body's room stays holding's until its record returns; it only
-    // stops being in use. A loser replaced in place leaves its entry id to its
-    // winner, so the record, by TxId and entry id, stays in use for it: one
-    // move per incarnation, across the replacement.
-    const bool replaced{m_relinking && *m_relinking == key};
-    if (const auto live{m_moved_live.find(tx->GetId())};
-        !replaced && live != m_moved_live.end()) {
+    // A moved body's room stops being in use when it leaves.
+    if (const auto live{m_moved_live.find(tx->GetId())}; live != m_moved_live.end()) {
         auto &moved{m_moved.at({live->first, live->second})};
         moved.present = false;
         m_room_present -= moved.bytes;
@@ -3648,10 +3329,7 @@ void SnowstormHost::OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalR
     // find (§1.5 item 11, each member that left is redone). For a block, the
     // tip that follows clears the holding set.
     std::vector<SnowstormHolding::Key> held;
-    if (replaced) {
-        // Replaced by its variant: the descendants are relinked to it.
-        m_variant_held_kept += m_holding->HeldDescendantsOf(key).size();
-    } else if (why != MemPoolRemovalReason::BLOCK) {
+    if (why != MemPoolRemovalReason::BLOCK) {
         held = m_holding->HeldDescendantsOf(key);
         // A winner trimmed as it moves in is held again by the drop step.
         if (m_moving_in && m_moving_in->key == key) {
@@ -3783,7 +3461,6 @@ bool SnowstormHost::SpendsFrozenInput(const CTransaction &tx) const {
 bool SnowstormHost::SpendsFrozenInputLocked(const CTransaction &tx) const {
     const auto key{SnowstormHolding::KeyOf(tx)};
     for (const CTxIn &in : tx.vin) {
-        if (in.nFlags == 3) continue;
         auto frozen{m_frozen_spends.find(in.prevout)};
         if (frozen != m_frozen_spends.end() && !(frozen->second == key)) return true;
     }
@@ -3795,7 +3472,6 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
     std::vector<COutPoint> shared;
     const auto self{SnowstormHolding::KeyOf(tx)};
     for (const CTxIn &in : tx.vin) {
-        if (in.nFlags == 3) continue;
         if (m_holding->SpentByOther(in.prevout, self)) shared.push_back(in.prevout);
     }
     return shared;
@@ -4084,7 +3760,6 @@ std::set<TxId> SnowstormHost::PoolConflictsOf(const CTransaction &tx) const {
     const auto self{SnowstormHolding::KeyOf(tx)};
     std::set<TxId> conflicts;
     for (const CTxIn &in : tx.vin) {
-        if (in.nFlags == 3) continue;
         if (const auto spenders{m_holding->SpendersOf(in.prevout)}) {
             for (const auto &spender : *spenders) {
                 if (!(spender.key == self)) conflicts.insert(spender.key.txid);
@@ -4417,6 +4092,24 @@ void SnowstormHost::AdmissionThread() {
             while (m_admission_queue.empty() && !m_stop.load()) {
                 m_admission_cv.wait(lock);
             }
+            // The test delay holds relayed bodies only: a body fetched for an
+            // absent member goes ahead of them, undelayed.
+            while (!m_stop.load() && m_test_admit_delay.count() > 0) {
+                const auto absent{std::find_if(
+                    m_admission_queue.begin(), m_admission_queue.end(),
+                    [](const AdmissionWork &w) { return w.fetch_id & ABSENT_FETCH_BIT; })};
+                if (absent != m_admission_queue.end()) {
+                    std::rotate(m_admission_queue.begin(), absent, std::next(absent));
+                    break;
+                }
+                if (m_admission_queue.empty()) {
+                    m_admission_cv.wait(lock);
+                    continue;
+                }
+                const auto due{m_admission_queue.front().queued + m_test_admit_delay};
+                if (std::chrono::steady_clock::now() >= due) break;
+                m_admission_cv.wait_until(lock, due);
+            }
             if (m_stop.load()) return;
             work = std::move(m_admission_queue.front());
             m_admission_queue.pop_front();
@@ -4553,7 +4246,6 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
                 for (const CTransactionRef &winner : job.winners) {
                     if (!m_holding->Find(SnowstormHolding::KeyOf(*winner))) continue;
                     for (const CTxIn &in : winner->vin) {
-                        if (in.nFlags == 3) continue;
                         if (const auto spender{m_holding->MempoolSpenderOf(in.prevout)}) {
                             push(*spender);
                         }
@@ -4639,10 +4331,6 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             }
         }
         if (!held) continue;
-        if (ReplaceVariantLocked(winner, *entry)) {
-            job.relay.push_back(winner->GetId());
-            continue;
-        }
         // Entering the mempool ends the held incarnation first, by the journal's
         // hook. If it doesn't enter, it stays held, and mining takes it from there.
         {
@@ -4698,12 +4386,12 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         // could never be mined: each input must still be in the pool or the
         // chain.
         const CCoinsViewCache &chain_coins{m_chainman.ActiveChainstate().CoinsTip()};
-        const bool resolves{HaveInputs(
-            *winner, [&](const COutPoint &prevout)
-                         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main) {
-                             return m_holding->Variants(prevout.GetTxId()) ||
-                                    chain_coins.HaveCoin(prevout);
-                         })};
+        const bool resolves{std::all_of(winner->vin.begin(), winner->vin.end(),
+                                        [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(
+                                            m_mempool.cs, cs_main) {
+                                            return m_holding->Variants(in.prevout.GetTxId()) ||
+                                                   chain_coins.HaveCoin(in.prevout);
+                                        })};
         if (!resolves) {
             lose(m_winners_lost_parent, "a parent went with it");
             continue;
@@ -4721,47 +4409,6 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         m_rehold_walked.store(m_holding->InsertWalked());
     }
     return job.moved >= job.winners.size();
-}
-
-bool SnowstormHost::ReplaceVariantLocked(const CTransactionRef &winner,
-                                         const HeldEntry &held) {
-    AssertLockHeld(cs_main);
-    LOCK(m_mempool.cs);
-    const auto variant{m_mempool.get(winner->GetId())};
-    if (!variant || variant->GetHash() == winner->GetHash()) return false;
-    // It has the loser's TxId, so its inputs, outputs and fee, and was checked
-    // against this tip's chain and the loser's parents when it was held. The
-    // fee floor is the loser's, which the mempool already took. Its children
-    // spend its outputs as they spent the loser's: in the mempool they are
-    // linked to it again, and in holding the loser stands for it in sets built
-    // before (SnowstormHolding::Substitute).
-    const auto loser{SnowstormHolding::KeyOf(*variant)};
-    const uint64_t loser_incarnation{(**m_mempool.GetIter(winner->GetId()))->GetEntryId()};
-    // Subscribers such as Chronik index the addition by the coins it spends,
-    // which are the loser's, read while it is still here.
-    std::shared_ptr<const std::vector<Coin>> spent_coins;
-    if (m_mempool.m_opts.signals && m_mempool.m_opts.signals->HasSpentCoinsSubscribers()) {
-        CCoinsViewMemPool pool_view{&m_chainman.ActiveChainstate().CoinsTip(), m_mempool};
-        CCoinsViewCache view{&pool_view};
-        if (auto coins{GetSpentCoins(winner, view)}) {
-            spent_coins = std::make_shared<const std::vector<Coin>>(std::move(*coins));
-        }
-    }
-    ReturnRoom(loser);
-    m_relinking = loser;
-    const auto replaced{m_mempool.ReplaceVariant(winner, held.sig_checks,
-                                                 m_chainman.ActiveHeight(),
-                                                 std::move(spent_coins))};
-    m_relinking.reset();
-    if (!replaced) return false;
-    m_holding->Substitute(loser, loser_incarnation, SnowstormHolding::KeyOf(*winner),
-                          (**replaced)->GetEntryId());
-    ++m_variants_relinked;
-    ++m_winners_moved;
-    // The winner can be larger than the loser: the mempool keeps to its limit
-    // as after any addition, sparing what's frozen.
-    m_mempool.LimitSize(m_chainman.ActiveChainstate().CoinsTip());
-    return true;
 }
 
 bool SnowstormHost::RunMoveRoomStep(JobMoveRoom &job) {
@@ -4803,7 +4450,6 @@ bool SnowstormHost::RunMoveRoomStep(JobMoveRoom &job) {
         auto [record, fresh]{m_room_records.try_emplace(job.named)};
         if (fresh) {
             for (const CTxIn &in : (**entry)->GetTx().vin) {
-                if (in.nFlags == 3) continue;
                 record->second.spent.push_back(in.prevout);
                 m_room_by_outpoint.emplace(in.prevout, job.named);
             }
@@ -4914,7 +4560,6 @@ void SnowstormHost::ReturnRoomOfLosersTo(const CTransaction &winner) {
     const auto self{SnowstormHolding::KeyOf(winner)};
     std::vector<SnowstormHolding::Key> losers;
     for (const CTxIn &in : winner.vin) {
-        if (in.nFlags == 3) continue;
         auto [first, last]{m_room_by_outpoint.equal_range(in.prevout)};
         for (auto it{first}; it != last; ++it) {
             if (!(it->second == self)) losers.push_back(it->second);
@@ -4939,7 +4584,6 @@ void SnowstormHost::JobThread() {
             RunCapture();
         } else if (const auto *relay{std::get_if<JobRelay>(&job)}) {
             for (const TxId &txid : relay->txids) m_peerman.RelayTransaction(txid);
-            m_connman.WakeMessageHandler();
         } else if (std::holds_alternative<JobStalledRelay>(job)) {
             RunStalledRelay();
             m_stalled_pass_queued.store(false);
@@ -5156,7 +4800,6 @@ UniValue SnowstormHost::BuildInfo() const {
     info.pushKV("prefix_root", Hex(stats.prefix_root));
     info.pushKV("root_run_length", stats.root_run_length);
     info.pushKV("root_run_score", stats.root_run_score);
-    info.pushKV("adoption_run_length", stats.adoption_run_length);
     info.pushKV("snowstorm_on", stats.snowstorm_on);
     info.pushKV("refused_ids", uint64_t(stats.refused_ids.size()));
     info.pushKV("frozen_absent_members", uint64_t(stats.frozen_absent_members.size()));
@@ -5208,38 +4851,10 @@ UniValue SnowstormHost::BuildInfo() const {
     core.pushKV("cuts_declined", c.cuts_declined);
     core.pushKV("root_changes", c.root_changes);
     core.pushKV("same_ids_different_root", c.same_ids_different_root);
-    core.pushKV("batches_adopted", c.batches_adopted);
-    core.pushKV("adoption_proof_polls", c.adoption_proof_polls);
-    core.pushKV("adoption_proofs", c.adoption_proofs);
-    core.pushKV("adoption_retries", c.adoption_retries);
     core.pushKV("responder_budget_abstentions", c.responder_budget_abstentions);
     core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
     core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);
     core.pushKV("prefix_isolated_rounds", c.prefix_isolated_rounds);
-    core.pushKV("run_resets_polled_change", c.run_resets_polled_change);
-    core.pushKV("contested_sets", c.contested_sets);
-    core.pushKV("contested_bounds_reached", c.contested_bounds_reached);
-    core.pushKV("repairs_started", c.repairs_started);
-    core.pushKV("repairs_completed", c.repairs_completed);
-    core.pushKV("repairs_aborted", c.repair_aborted);
-    core.pushKV("repairs_short_of_reporters", c.repairs_short_of_reporters);
-    {
-        // Round ends by number polled: only the numbers that occurred
-        UniValue rounds{UniValue::VARR};
-        for (size_t n{0}; n <= ss::MAX_POLLED_COUNTED; ++n) {
-            const uint64_t total{c.rounds_succeeded[n] + c.rounds_failed_silent[n] +
-                                 c.rounds_failed_abstained[n] + c.rounds_failed_other[n]};
-            if (total == 0) continue;
-            UniValue r{UniValue::VOBJ};
-            r.pushKV("polled", uint64_t(n));
-            r.pushKV("succeeded", c.rounds_succeeded[n]);
-            r.pushKV("failed_silent", c.rounds_failed_silent[n]);
-            r.pushKV("failed_abstained", c.rounds_failed_abstained[n]);
-            r.pushKV("failed_other", c.rounds_failed_other[n]);
-            rounds.push_back(std::move(r));
-        }
-        core.pushKV("rounds", std::move(rounds));
-    }
     info.pushKV("core", std::move(core));
 
     UniValue batches{UniValue::VARR};
@@ -5263,8 +4878,6 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("journal_records", o.journal_records);
     host.pushKV("covered_by_mark", o.covered_by_mark);
     host.pushKV("tips", o.tips);
-    host.pushKV("tips_on", o.tips_on);
-    host.pushKV("tips_refused", o.tips_refused);
     host.pushKV("captures", o.captures);
     host.pushKV("resyncs", o.resyncs);
     host.pushKV("repairs", o.repairs);
@@ -5279,20 +4892,6 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("silent_peers_replaced", o.silent_peers_replaced);
     host.pushKV("in_rounds", m_snowstorm_on.load());
     host.pushKV("pollable_peers", uint64_t(m_pollable));
-    host.pushKV("sample_size", uint64_t(m_sample_size));
-    host.pushKV("polled_per_round",
-                uint64_t(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))));
-    host.pushKV("min_polled", uint64_t(m_min_polled));
-    host.pushKV("network_size_at_tip", m_tip_network_size.load());
-    host.pushKV("rounds_may_open", m_rounds_open.load());
-    {
-        const uint32_t polled{ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))};
-        host.pushKV("rounds_closed",
-                    m_rounds_open.load() ? std::string{}
-                    : !m_snowstorm_on.load() && polled >= m_min_polled
-                        ? std::string{"off for this tip: it arrived with fewer than the minimum polled peers"}
-                        : strprintf("polled %u of minimum %u", polled, m_min_polled));
-    }
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
@@ -5375,8 +4974,6 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("held_reclaimed", m_held_reclaimed.load());
     diag.pushKV("mempool_reclaimed_bytes", m_mempool_reclaimed_bytes.load());
     diag.pushKV("named_mempool_evicted", m_named_mempool_evicted.load());
-    diag.pushKV("variants_relinked", m_variants_relinked.load());
-    diag.pushKV("variant_held_kept", m_variant_held_kept.load());
     diag.pushKV("progress_evicted", m_progress_evicted.load());
     diag.pushKV("named_mempool_evicted_bytes", m_named_mempool_evicted_bytes.load());
     diag.pushKV("room_visits", m_room_visits.load());
@@ -5442,7 +5039,6 @@ UniValue SnowstormHost::BuildInfo() const {
 
     UniValue frozen_info{UniValue::VOBJ};
     frozen_info.pushKV("batches", o.frozen_batches);
-    frozen_info.pushKV("carried", o.carried_batches);
     frozen_info.pushKV("bodies", o.frozen_bodies);
     frozen_info.pushKV("absent", o.frozen_absent);
     frozen_info.pushKV("absent_requests", o.absent_requests);
@@ -5477,15 +5073,8 @@ UniValue SnowstormHost::BuildInfo() const {
 
 } // namespace
 
-static_assert(MIN_SNOWSTORM_SAMPLE_SIZE == ss::MIN_SAMPLE_SIZE &&
-              ss::valid_sample_size(MAX_SNOWSTORM_SAMPLE_SIZE));
-
 bool SnowstormCompiled() {
     return true;
-}
-
-bool SnowstormDecidesTransactions(const ArgsManager &args) {
-    return args.GetBoolArg("-snowstorm", DEFAULT_SNOWSTORM);
 }
 
 std::unique_ptr<SnowstormInterface> MakeSnowstormHost(const ArgsManager &args,

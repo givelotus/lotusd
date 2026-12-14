@@ -472,11 +472,9 @@ BOOST_AUTO_TEST_CASE(T25_restart_is_a_fresh_participant_and_converges) {
         host.disconnect_peer(0, mesh.peer_at(0, other));
         host.disconnect_peer(other, mesh.peer_at(other, 0));
     }
-    // §8.1: its peers connect before its first tip, which stats() delivers. The others drop to 36 within their tip,
-    // which pauses their rounds, and the new links bring them back to 37.
     const auto restarted = host.add_node(default_config(64, 0x7265737461ULL), tip_with(commons));
-    for (NodeId other = 1; other < MIN_NODES; ++other) host.connect(restarted, other);
     BOOST_CHECK(host.stats(restarted).batches.empty());
+    for (NodeId other = 1; other < MIN_NODES; ++other) host.connect(restarted, other);
     BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(restarted).prefix_root == settled_prefix; }, host.now() + 20000000));
     host.audit();
 }
@@ -627,7 +625,7 @@ BOOST_AUTO_TEST_CASE(T25_stale_event_table_for_replies_and_messages) {
 }
 
 BOOST_AUTO_TEST_CASE(T25_timer_with_nothing_due_has_no_effect) {
-    // Mutation: a timer that always opens work defeats §8.1's D<37 rule.
+    // Mutation: a timer that always opens work defeats the D<7 rule.
     Rig r(0x7432350010ULL, 2);
     const auto before = r.st();
     BOOST_REQUIRE(!before.round.open);
@@ -752,8 +750,6 @@ BOOST_AUTO_TEST_CASE(T36_reorg_with_staggered_readmission_and_trim_yields_one_co
     // Mutation: forwarding a section's entries before its mark puts survivors into U as staggered
     // ordinary admissions, after the epoch-1 cut, and they miss it.
     JournalRig rig(64);
-    // §§8.1, 11.3: the epoch-1 cut runs only on a tip that's on, so D=37 before the reorg's TipChanged.
-    for (snowstorm::PeerId p = 1; p <= 37; ++p) (void)rig.node().apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 1);
     const auto a = make_body(0x9101), b = make_body(0x9102), c = make_body(0x9103), d = make_body(0x9104);
     rig.admit(a);
     rig.admit(b);

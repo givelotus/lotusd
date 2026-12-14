@@ -7,7 +7,6 @@
 #pragma once
 #include "../oracle/common.h"
 #include "fixture_v2.h"
-#include "../harness/v539.h"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -30,25 +29,6 @@ inline std::array<TxHandle, 2> collision_bodies() {
     const TxHash b{0x11, 0x57, 0x00, 0xdb, 0xc1, 0xc8, 0x97, 0xc7};
     return {std::make_shared<TestBody>(hash_from_seed(1001), a, std::vector<OutPointKey>{{hash_from_seed(1101), 0}}),
             std::make_shared<TestBody>(hash_from_seed(1002), b, std::vector<OutPointKey>{{hash_from_seed(1102), 0}})};
-}
-/** More hash pairs that collide under COLLISION_KEY, for cases that need two or three colliding IDs at once. Each hash is
- * LE64(prefix) || tag || 24 zero bytes. They were found by Pollard rho on the 64-bit SipHash-2-4 short ID (§3.2), and a
- * case checks each ID with the harness before it relies on it. Only the hashes collide, so a case gives each body its
- * own TxId and inputs. */
-struct GroundPair {
-    std::uint64_t first, second;
-    std::uint8_t tag;
-    ShortId id;
-};
-inline constexpr std::array<GroundPair, 2> GROUND_PAIRS{{
-    {0x7cdeac2be20507d4ULL, 0xe6bade24d27157ddULL, 2, 0x0e71cf5e33db0ce4ULL},
-    {0x84339551e8832254ULL, 0x7907556b29779519ULL, 1, 0x50b362b72bcd5ed7ULL},
-}};
-inline TxHash ground_hash(std::uint64_t prefix, std::uint8_t tag) {
-    TxHash hash{};
-    for (int b = 0; b < 8; ++b) hash[b] = static_cast<std::uint8_t>(prefix >> (8 * b));
-    hash[8] = tag;
-    return hash;
 }
 
 template <typename T> std::vector<T> actions_of(const Actions &actions) {
@@ -310,7 +290,7 @@ public:
         }
         wait_next_round();
     }
-    /** Repeats `round` until `done`, within a bound well above a K=37 root run. */
+    /** Repeats `round` until `done`, within a bound well above a K=7 root run. */
     bool rounds_until(const std::function<bool()> &done, const std::function<void()> &round, unsigned bound = 96) {
         for (unsigned i = 0; i < bound && !done(); ++i) round();
         return done();
@@ -361,8 +341,6 @@ public:
         result.binding = binding;
         result.body_tx_hash = hash;
         result.refusal = refusal;
-        // §7.3 (v5.39): a refused row carries its body's txid, as the daemon fills it from the parsed body.
-        if (status == BodyStatus::refused && hash) v539::set_body_txid(result, refusal_txid(*hash));
         return host.apply(node, Event{result});
     }
     Actions admitted(const FetchBody &fetch, const TxHandle &x) {

@@ -212,16 +212,6 @@ uint64_t Counter::Value(size_t series) const noexcept {
     return sum;
 }
 
-CollectedCounter::CollectedCounter(std::string name, std::string help,
-                                   std::vector<LabelDim> labels, double divisor)
-    : Metric{std::move(name), std::move(help), std::move(labels)},
-      m_values{std::make_unique<std::atomic<uint64_t>[]>(NumSeries())},
-      m_divisor{divisor} {
-    for (size_t i = 0; i < NumSeries(); ++i) {
-        m_values[i].store(0, std::memory_order_relaxed);
-    }
-}
-
 Gauge::Gauge(std::string name, std::string help, std::vector<LabelDim> labels)
     : Metric{std::move(name), std::move(help), std::move(labels)},
       m_values{std::make_unique<std::atomic<double>[]>(NumSeries())} {
@@ -479,21 +469,7 @@ std::string Registry::Render(std::chrono::milliseconds min_interval) {
                         if (const auto *fc{
                                 dynamic_cast<const FunctionCounter *>(
                                     metric.get())}) {
-                            if (fc->Divisor() == 1) {
-                                AppendUInt(out, fc->Value());
-                            } else {
-                                AppendValue(out, double(fc->Value()) /
-                                                     fc->Divisor());
-                            }
-                        } else if (const auto *cc{
-                                       dynamic_cast<const CollectedCounter *>(
-                                           metric.get())}) {
-                            if (cc->Divisor() == 1) {
-                                AppendUInt(out, cc->Value(i));
-                            } else {
-                                AppendValue(out, double(cc->Value(i)) /
-                                                     cc->Divisor());
-                            }
+                            AppendUInt(out, fc->Value());
                         } else {
                             AppendUInt(
                                 out,
@@ -503,10 +479,6 @@ std::string Registry::Render(std::chrono::milliseconds min_interval) {
                         break;
                     }
                     case MetricType::GAUGE: {
-                        const auto &g{static_cast<const Gauge &>(*metric)};
-                        if (g.HidesNaN() && std::isnan(g.Value(i))) {
-                            break;
-                        }
                         out += name;
                         if (AppendLabels(out, m_const_labels, *metric, i)) {
                             out += '}';

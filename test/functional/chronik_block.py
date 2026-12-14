@@ -40,7 +40,7 @@ class ChronikBlockTest(BitcoinTestFramework):
 
         expected_genesis_block = pb.Block(
             block_info=pb.BlockInfo(
-                hash=bytes.fromhex(GENESIS_BLOCK_HASH),
+                hash=bytes.fromhex(GENESIS_BLOCK_HASH)[::-1],
                 prev_hash=bytes(32),
                 height=0,
                 n_bits=0x207FFFFF,
@@ -92,8 +92,8 @@ class ChronikBlockTest(BitcoinTestFramework):
             proto_block = chronik.block(i).ok()
             expected_proto = pb.Block(
                 block_info=pb.BlockInfo(
-                    hash=bytes.fromhex(block_hashes[i]),
-                    prev_hash=bytes.fromhex(block_hashes[i - 1]),
+                    hash=bytes.fromhex(block_hashes[i])[::-1],
+                    prev_hash=bytes.fromhex(block_hashes[i - 1])[::-1],
                     height=i,
                     n_bits=0x207FFFFF,
                     timestamp=proto_block.block_info.timestamp,
@@ -138,8 +138,8 @@ class ChronikBlockTest(BitcoinTestFramework):
             proto_block,
             pb.Block(
                 block_info=pb.BlockInfo(
-                    hash=bytes.fromhex(fork_hash),
-                    prev_hash=bytes.fromhex(block_hashes[49]),
+                    hash=bytes.fromhex(fork_hash)[::-1],
+                    prev_hash=bytes.fromhex(block_hashes[49])[::-1],
                     height=50,
                     n_bits=0x207FFFFF,
                     timestamp=proto_block.block_info.timestamp,

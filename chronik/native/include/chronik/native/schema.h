@@ -19,12 +19,7 @@
  */
 namespace chronik::native::schema {
 
-/**
- * 14 (Lotus): the branch and asset UTXO entries hold each coin's output
- * frame (tables branch_coin and asset_coin), so a token coin is told from a
- * native one; a version 13 index asks for -chronikreindex.
- */
-inline constexpr uint64_t kCurrentIndexerVersion = 14;
+inline constexpr uint64_t kCurrentIndexerVersion = 13;
 
 inline constexpr std::string_view kBlk = "blk";
 inline constexpr std::string_view kBlkByFirstTx = "blk_by_first_tx";

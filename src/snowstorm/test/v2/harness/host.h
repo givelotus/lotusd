@@ -19,8 +19,6 @@
 #include <string_view>
 
 namespace snowstorm::v2::test {
-/** §8.1 (v5.37): K is 37, and a node is on for a tip exactly when D>=37 at its TipChanged. */
-inline constexpr std::uint32_t SNOWSTORM_K = 37;
 namespace oracle_wire = snowstorm_v2_oracle::wire;
 using NodeId = std::size_t;
 struct LinkOptions {
@@ -74,11 +72,6 @@ struct BodyRule {
     TxHandle body;
     /** Overrides the outcome's hash; a missing one defaults to the body's. */
     std::optional<TxHash> body_tx_hash;
-    /** §7.3 (v5.39): overrides the outcome's body_txid. A missing one defaults, on `refused` rows only, to the TxId
-     * of the body with that hash (txid_of_hash), as the daemon fills it from the parsed body. */
-    std::optional<TxId> body_txid;
-    /** True sends no body_txid, even on a `refused` row: a host_contract_error from v5.39. */
-    bool omit_txid{};
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise, as the case wants to send it. */
     std::vector<OutPointKey> conflict_outpoints;
@@ -227,12 +220,7 @@ public:
     Host(const Host &) = delete;
     Host &operator=(const Host &) = delete;
 
-    /** Adds a node with `tip` as its first tip, unless `tip` is null. §8.1 (v5.37): a node is on for a tip only with
-     * D>=37 at that tip's TipChanged, so the tip is delivered once the case has connected its peers: at the first
-     * Host call, outside a callback, that delivers an event, advances time or reads a node's state. add_node,
-     * connect, connect_wire, set_link, body rules, policies, observers, id_of and key_of_tip don't; the last two
-     * answer under the pending tip's key. Pending tips go in node order. A
-     * case that needs the tip before any peer connects calls change_tip itself. */
+    /** Adds a node and delivers its first TipChanged, unless `tip` is null. */
     NodeId add_node(Config config, std::optional<TipSpec> tip = default_tip());
     Connection connect(NodeId, NodeId, LinkOptions = {});
     PeerId connect_wire(NodeId, WireHandler, LinkOptions = {});
@@ -288,8 +276,6 @@ public:
     /** §10: completed latencies and censored ones for one node, from the host's own records. */
     LatencyReport latency_report(NodeId) const;
     std::size_t size() const;
-    /** §8.1's D: node n's connected peers that are pollable at this wire version. Reads no node state. */
-    std::size_t pollable_peers(NodeId) const;
     Stats stats(NodeId) const;
     ApiError last_error(NodeId) const;
     /** IDs of the host's live bodies under the node's tip key. */
@@ -320,8 +306,6 @@ public:
     std::optional<PollRecord> poll_record(NodeId, PeerId, PollId) const;
 
 private:
-    /** Delivers pending first tips (add_node), then checks that the Host may be mutated. */
-    void settle() const;
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -1081,25 +1081,28 @@ BOOST_AUTO_TEST_CASE(template_overlay_and_block_paths_agree_on_the_root) {
 
     const V2TemplateBaseState base =
         BuildV2TemplateBaseState({}, parent, height, parent_mtp);
-    BOOST_CHECK_EQUAL(ComputeV2StateRootFromTemplate(base, block.nBits),
+    BOOST_CHECK_EQUAL(ComputeV2StateRootFromTemplate(base, *block.vtx[0],
+                                                     block.nBits),
                       declared);
 
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
-    BOOST_REQUIRE(GetV2ChildBaseState(parent, root, monetary));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(parent, root, monetary));
     lotus::v2::Hash parent_id{};
     std::copy_n(parent.begin(), 32, parent_id.begin());
     lotus::v2::MempoolOverlayLayer overlay(parent_id, root, monetary, height,
                                            parent_mtp);
-    BOOST_CHECK_EQUAL(ComputeV2StateRootFromOverlay(overlay, block.nBits),
+    BOOST_CHECK_EQUAL(ComputeV2StateRootFromOverlay(
+        *block.vtx[0], overlay, block.nBits),
                       declared);
 
     // A template whose frontier doesn't cover exactly its height's ancestors
     // refuses to produce a root.
     V2TemplateBaseState short_frontier = base;
     short_frontier.history_frontier.count -= 1;
-    BOOST_CHECK(
-        ComputeV2StateRootFromTemplate(short_frontier, block.nBits).IsNull());
+    BOOST_CHECK(ComputeV2StateRootFromTemplate(short_frontier, *block.vtx[0],
+                                               block.nBits)
+                    .IsNull());
 }
 
 BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
@@ -1120,7 +1123,7 @@ BOOST_AUTO_TEST_CASE(stored_state_keeps_its_history_frontier) {
     monetary.ref_work_acc = lotus::v2::ReferenceWork{3};
     const BlockHash hash{uint256::ONE};
     BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier,
-                                                     {}, 0x207fffff));
+                                                     0x207fffff));
     FlushBlockStates(dir.string(), hash, 1, 0);
 
     // What a restart finds: the stored state alone.
@@ -1232,7 +1235,7 @@ BOOST_AUTO_TEST_CASE(state_that_does_not_decode_is_not_imported_or_written) {
             const BlockHash hash{uint256{n++}};
             // The importer refuses it, and holds nothing for the block.
             BOOST_CHECK(!ImportV2BlockStateCoinsAndMonetary(
-                hash, {}, bad, frontier, {}, 0x207fffff));
+                hash, {}, bad, frontier, 0x207fffff));
             std::shared_ptr<const lotus::v2::SmtNode> root;
             lotus::v2::MonetaryState held{};
             BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, held));

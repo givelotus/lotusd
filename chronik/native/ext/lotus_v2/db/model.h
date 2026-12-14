@@ -32,11 +32,8 @@ using Bytes32 = std::array<uint8_t, 32>;
 /**
  * Schema cannot share a legacy Chronik database directory. Version 4 stores
  * node block-file positions instead of transaction and output copies.
- * Version 5: each transaction's stored size and checksum are those of its
- * bytes as they are in the block (version 4 held those of a re-encoding with
- * the coinbase input rewritten), so a version 4 index is not read.
  */
-inline constexpr uint32_t SCHEMA_VERSION = 5;
+inline constexpr uint32_t SCHEMA_VERSION = 4;
 /**
  * Shortest V2 transaction: the native codec rejects anything shorter (a
  * 16-byte header and at least one input).

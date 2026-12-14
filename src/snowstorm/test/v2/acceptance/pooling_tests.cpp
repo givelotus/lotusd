@@ -4,7 +4,6 @@
 // T9 and T10: recovery through peers, ported from the v1 pooling cases under the retirement map.
 // Every expected value here is a hand count from §§6.6, 7.1 and 7.3.
 #include "fixture_v2.h"
-#include "../harness/stats_v537.h"
 #include <algorithm>
 #include <map>
 #include <random>
@@ -118,25 +117,22 @@ BodyRule failed(BodyStatus status, BodyBinding binding, Time delay, std::optiona
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // Mutation: a node that pools by refetching on each disclosure fails the one-fetch-per-ID count; a
-// node deriving K from the population fails K=37 at 100 nodes; one sampling sticky peers fails the
-// sampled-then-absent check.
+// node deriving K from the population fails K=8 at 100 nodes; one sampling sticky peers fails the
+// sampled-then-absent check. Without §8.2's coin, K=D=19 at 20 nodes keeps a 10:10 split forever at zero
+// jitter, and the wait for quiescence runs out.
 BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
     // Zero jitter is the contract's case. The small jitter stays as a second shape, not a workaround, and
     // at 100 nodes K<D anyway, so that size runs once for its cost.
     for (const Time jitter : {Time{0}, Time{100}})
-    // §8.1 (v5.37): K is 37 and a node is on only with D>=37, so the smallest mesh is 38 nodes (D=K) and 100 has K<D.
-    for (const std::size_t nodes : {MIN_NODES, std::size_t{100}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{20}, std::size_t{100}}) {
         if (nodes == 100 && jitter != 0) continue;
         BOOST_TEST_CONTEXT("T9 nodes=" << nodes << " jitter=" << jitter) {
             // Full audit on every call, without retaining quadratic histories.
             Host host(0x74396d657368ULL + nodes, {false, false});
             for (NodeId n = 0; n < nodes; ++n) {
                 auto config = default_config(256, 0x7439ULL * 1000003 + n);
+                if (nodes == 100) config.sample_size = 8;
                 host.add_node(std::move(config), tip_with({}));
-            }
-            // §8.1: the mesh connects before the tips, which the first admission delivers.
-            for (NodeId a = 0; a < nodes; ++a) {
-                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b, LinkOptions{500, jitter, 0, 1000});
             }
             std::mt19937_64 assignment(0x7439706f6f6cULL + nodes);
             std::uint64_t admissions = 0;
@@ -160,11 +156,12 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
             std::map<std::tuple<NodeId, std::uint64_t, ShortId>, std::size_t> positives;
             std::uint64_t positive_count = 0;
             host.observe([&](const Observation &o) {
+                const auto expected_k = nodes == 100 ? 8U : static_cast<std::uint32_t>(nodes - 1);
                 if (o.after.round.open) {
-                    BOOST_CHECK_EQUAL(o.after.round.k, SNOWSTORM_K);
-                    if (nodes == 100 && o.after.round.population == 99 && o.after.round.k == SNOWSTORM_K) saw_rare_sample = true;
+                    BOOST_CHECK_EQUAL(o.after.round.k, expected_k);
+                    if (nodes == 100 && o.after.round.population == 99 && o.after.round.k == 8) saw_rare_sample = true;
                     if (nodes == 100 && o.node == 0 && o.after.round.start != last_start && samples.size() < 8 &&
-                        o.after.round.population == 99 && o.after.round.slots.size() == SNOWSTORM_K) {
+                        o.after.round.population == 99 && o.after.round.slots.size() == 8) {
                         last_start = o.after.round.start;
                         std::set<PeerId> sampled;
                         for (const auto &slot : o.after.round.slots) sampled.insert(slot.peer);
@@ -199,6 +196,9 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
                     }
                 }
             });
+            for (NodeId a = 0; a < nodes; ++a) {
+                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b, LinkOptions{500, jitter, 0, 1000});
+            }
             const auto quiescent = [&] {
                 if (nodes == 100 && samples.size() < 4) return false;
                 const auto root = cumulative_set(host.stats(0));
@@ -246,21 +246,20 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
     }
 }
 
-// Mutation: a node counting a peer's silence about a Pending x as an abstention, not NO, has 18+2 votes, under a=23,
-// so no round counts and the OUT count stays zero; a node reading -x from a DIFF fails the check that -x comes only
-// from a scripted REPLY.
+// Mutation: a node counting a peer's silence about a Pending x as an abstention, not NO, turns the
+// 4:4 tie into IN support and fails the preference; a node reading -x from a DIFF fails the check that
+// -x comes only from a scripted REPLY.
 BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
     for (const bool fifth_holds : {false, true}) {
-        BOOST_TEST_CONTEXT("node 19 holds x: " << fifth_holds) {
+        BOOST_TEST_CONTEXT("node 5 holds x: " << fifth_holds) {
             const auto c = make_body(770);
             const auto x = make_body(777);
-            // §8.1 (v5.37): K=37 and D=37 at node 0, so every peer is in each sample: 35 nodes and two scripted peers.
-            // Holders 1..18, plus 19 when it holds. Node 0 is the recovering node, and 19..35 are otherwise absent.
-            std::vector<std::vector<TxHandle>> sets(36, std::vector<TxHandle>{c});
-            for (NodeId n = 1; n <= (fifth_holds ? 19U : 18U); ++n) sets[n] = {c, x};
-            Live f(0x743970656e64ULL + fifth_holds, sets);
+            // Holders 1,2,3,4, plus 5 when it holds. Node 0 is the recovering node, and 5 and 6 are otherwise absent.
+            Live f(0x743970656e64ULL + fifth_holds,
+                   {{c}, {c, x}, {c, x}, {c, x}, {c, x}, fifth_holds ? std::vector<TxHandle>{c, x} : std::vector<TxHandle>{c}, {c}});
             const auto id = f.host.id_of(0, x);
             const auto c_id = f.host.id_of(0, c);
+            BOOST_CHECK(holds(f.host.stats(0).advertised_ids, c_id)); // c was cut first, at the tip.
             f.mesh();
             BodyRule delayed;
             delayed.body = x;
@@ -269,12 +268,13 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             // An absent peer stays absent: its own fetch of x never completes in this window.
             BodyRule slow = delayed;
             slow.result_delay = 100000000;
-            for (NodeId n = fifth_holds ? 20 : 19; n < 36; ++n) {
-                for (const auto &[remote, peer] : f.peers_of(n)) f.host.body_rule(n, peer, id, slow);
+            if (!fifth_holds) {
+                for (const auto &[remote, peer] : f.peers_of(5)) f.host.body_rule(5, peer, id, slow);
             }
+            for (const auto &[remote, peer] : f.peers_of(6)) f.host.body_rule(6, peer, id, slow);
             // Two scripted absent peers. Each answers only with a fallback REPLY of its raw set {c}, so
-            // peeling it against Ref={c,x} yields -x. With K=37 and holders 1..18 the absent side is 18:19, under
-            // t_out=19, so x stays OUT. With node 19 holding, it is 19:18, which reaches t_out (§8.2).
+            // peeling it against Ref={c,x} yields -x. With K=8 and holders 1,2,3,4 the absent run is a
+            // 4:4 tie, under t_out=5, so it stays OUT. With node 5 holding, it is 5:3, which reaches t_out.
             auto absent = claim_of({c_id});
             const auto absent_handler = [absent](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
@@ -282,8 +282,6 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             };
             const auto scripted_a = f.host.connect_wire(0, absent_handler);
             const auto scripted_b = f.host.connect_wire(0, absent_handler);
-            for (NodeId n = 1; n < 36; ++n) top_up(f.host, n);
-            BOOST_CHECK(holds(f.host.stats(0).advertised_ids, c_id)); // c was cut first, at the tip.
             std::uint64_t negative = 0;
             f.host.observe([&](const Observation &o) {
                 if (o.node != 0) return;
@@ -305,27 +303,23 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             f.host.run_for(50000);
             const auto s = f.host.stats(0);
             BOOST_CHECK(!f.host.truth(0).contains(id));
+            BOOST_CHECK_EQUAL(s.latched_k, 8U);
             const auto *item = find_item(s, id);
-            // §7.2: once holders shed x, every root is {c} and a freeze can roll the epoch over, which leaves the
-            // record dormant: out of P and Ref, with no item.
-            const auto *record = find_record(s, id);
-            const bool current = record != nullptr && record->recovery_epoch == s.epoch;
             if (fifth_holds) {
-                // §8.2: x can be shed or end by FINAL-out, depending on the replies. While the record stands in this
-                // epoch, it stays in Ref, and the IN count is pinned.
-                if (current) {
+                // §8.2: x can be shed or end by FINAL-out, depending on the replies. While the record stands, it stays
+                // in Ref, and the IN count is pinned.
+                if (find_record(s, id) != nullptr) {
                     BOOST_CHECK(holds(s.reference, id));
                     BOOST_REQUIRE(item != nullptr);
                     BOOST_CHECK_GT(item->count_in, 0U);
                 }
             } else if (item != nullptr) {
                 BOOST_CHECK_LE(item->count_in, item->count_out);
-                BOOST_CHECK_GT(item->count_out, 0U);
                 BOOST_CHECK(item->preference == Preference::out);
             } else {
-                // 18 holders of 36 nodes fall short of t_in=24 at the holders, who can shed x. Then a unanimous
+                // Four holders of eight fall short of t_in=6 at the holders, who can shed x. Then a unanimous
                 // NO at this node reaches FINAL-out, which ends a Pending item with its record (§8.4).
-                BOOST_CHECK(!current);
+                BOOST_CHECK(find_record(s, id) == nullptr);
             }
             BOOST_CHECK_GT(negative, 0U);
             f.host.audit();
@@ -350,8 +344,7 @@ BOOST_AUTO_TEST_CASE(T10_fake_failures_cleanup_all_references_and_repeated_sourc
             const auto claimed = std::set<ShortId>{c_id, real_id, fake_id};
             const auto malicious = f.host.connect_wire(0, honest_peer(claim_of(claimed), 500));
             const auto is_invalid = status == BodyStatus::invalid;
-            // §8.4: 37 NO votes take the fake ID FINAL-out near t=4000, which ends its record, so the outcome lands first.
-            const auto first = failed(status, is_invalid ? BodyBinding::matched : BodyBinding::unbound, 2000,
+            const auto first = failed(status, is_invalid ? BodyBinding::matched : BodyBinding::unbound, 4000,
                                       is_invalid ? std::optional<TxHash>{fake->tx_hash()} : std::nullopt);
             f.host.body_rule(0, malicious, fake_id, first);
             BodyRule valid;
@@ -428,12 +421,11 @@ BOOST_AUTO_TEST_CASE(T10_done_honest_donor_survives_false_not_found) {
     const auto hostile = std::set<ShortId>{c_id, id};
     const auto bad = f.host.connect_wire(0, honest_peer(claim_of(hostile), 500));
     f.host.body_rule(0, bad, id, failed(BodyStatus::not_found, BodyBinding::unbound, 4000));
-    // §8.1: the mesh connects before the tip, which stats() delivers. The bad donor is first, by construction: it
-    // discloses before any honest peer has replied, since no time has passed.
-    f.mesh();
+    // The bad donor is first, by construction: it discloses before any honest peer exists.
     f.host.inject(0, bad, disclosure_poll(f.host.stats(0), 1, hostile));
     BOOST_REQUIRE(find_record(f.host.stats(0), id) != nullptr);
     BOOST_CHECK(holds(f.host.stats(0).reference, id));
+    f.mesh();
     const auto honest = f.peers_of(0);
     bool checked_failure_call = false;
     f.host.observe([&](const Observation &o) {
@@ -474,17 +466,10 @@ BOOST_AUTO_TEST_CASE(T10_failed_donor_slots_released_for_honest_ninth) {
     Live f(0x743a6e696e65ULL, {{c}, {c, x}}, 64);
     const auto id = f.host.id_of(0, x);
     const auto claimed = std::set<ShortId>{f.host.id_of(0, c), id};
-    // §8.1 (v5.37): both nodes are on for the tip, which needs 37 pollable peers at each before it's delivered. Each
-    // bad donor abstains on a poll and only discloses, through its own POLL. Three more silent peers keep node 0 at
-    // D>=37 after three of them disconnect, so it polls the honest peer when that connects.
-    std::vector<PeerId> bad_peers;
-    for (unsigned source = 0; source < 9; ++source) bad_peers.push_back(f.host.connect_wire(0, abstaining_peer(oracle_wire::PREFIX_MISMATCH, 500)));
-    top_up(f.host, 0);
-    for (unsigned extra = 0; extra < 3; ++extra) f.host.connect_wire(0, silent_peer());
-    top_up(f.host, 1);
     for (unsigned source = 0; source < 9; ++source) {
         BOOST_TEST_CONTEXT("donor " << source) {
-            const auto bad = bad_peers[source];
+            // Each abstains on a poll. It only discloses, through its own POLL.
+            const auto bad = f.host.connect_wire(0, abstaining_peer(oracle_wire::PREFIX_MISMATCH, 500));
             f.host.body_rule(0, bad, id, failed(BodyStatus::not_found, BodyBinding::unbound, 500));
             f.host.inject(0, bad, disclosure_poll(f.host.stats(0), source + 1, claimed));
             BOOST_REQUIRE(f.host.run_until([&](const Host &h) { return reported(h, 0, bad, Misbehavior::body_not_found); },
@@ -493,7 +478,7 @@ BOOST_AUTO_TEST_CASE(T10_failed_donor_slots_released_for_honest_ninth) {
             const auto s = f.host.stats(0);
             require_absent_everywhere(s, id);
             BOOST_CHECK(holds(s.probation, id));
-            // Three disconnect and six stay connected, so failure alone has to release their slots.
+            // Six stay connected, so that the honest peer brings D to 7 and the node polls it.
             if (source < 3) f.host.disconnect_peer(0, bad);
         }
     }
@@ -508,7 +493,7 @@ BOOST_AUTO_TEST_CASE(T10_failed_donor_slots_released_for_honest_ninth) {
 
 // Mutation: treating a refusal as fraud fails the empty reports; treating an unbound body as a global
 // rejection fails honest recovery; branching on RefusalReason fails the equal signatures; counting a
-// refusal as a fault mark fails the charges; letting a refusal block host admission fails the tracked body.
+// refusal as a fault mark fails the charges; letting a refusal block host admission fails the open body.
 BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fraud) {
     const auto c = make_body(9100);
     const auto x = make_body(9101);
@@ -520,8 +505,8 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
         const auto claimed = std::set<ShortId>{f.host.id_of(0, c), id};
         const auto bad = f.host.connect_wire(0, honest_peer(claim_of(claimed), 500));
         f.host.body_rule(0, bad, id, failed(BodyStatus::invalid, BodyBinding::unbound, 500));
-        f.mesh(); // §8.1: the peers connect before the tip, which stats() below delivers.
         f.host.inject(0, bad, disclosure_poll(f.host.stats(0), 1, claimed));
+        f.mesh();
         BOOST_REQUIRE(f.host.run_until([&](const Host &h) { return holds(h.stats(0).probation, id); }, 1000000));
         BOOST_CHECK(!holds(f.host.stats(0).rejected, id));
         BOOST_CHECK(reported(f.host, 0, bad, Misbehavior::wrong_body_binding));
@@ -538,13 +523,10 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
             auto refusal = failed(BodyStatus::refused, BodyBinding::matched, 500, x->tx_hash());
             refusal.refusal = reason;
             f.host.body_rule(0, bad, id, refusal);
-            f.mesh();
             f.host.inject(0, bad, disclosure_poll(f.host.stats(0), 1, claimed));
+            f.mesh();
             BOOST_REQUIRE(f.host.run_until([&](const Host &h) { return holds(h.stats(0).local_rejected, id); }, 1000000));
             auto s = f.host.stats(0);
-            // §7.3 (v5.37): the live record becomes `refused`, and the ID is in Ref: a refusing node follows the majority.
-            BOOST_CHECK(v537::has_refused_record(s, id));
-            BOOST_CHECK(holds(s.reference, id));
             BOOST_CHECK(!holds(s.rejected, id));
             BOOST_CHECK(!holds(s.probation, id));
             BOOST_CHECK(f.host.ledger(0).reports.empty());
@@ -554,24 +536,22 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
             BOOST_CHECK_EQUAL(peer_entry->fault_marks_charged, 0U);
             const auto requests = fetch_count(f.host, 0, id);
             BOOST_CHECK_EQUAL(requests, 1U);
-            // Honest peers keep claiming it: §7.1 row 1 registers them, and a locally rejected ID isn't fetched again
-            // within the tip (§7.3). Its item votes with theirs, so it may freeze as an absent member (§5.5).
+            // Honest peers keep claiming it: §7.1 row 4, no fetch and no state change.
             f.host.run_for(20000);
             BOOST_CHECK_EQUAL(fetch_count(f.host, 0, id), requests);
             s = f.host.stats(0);
-            BOOST_CHECK(holds(s.local_rejected, id));
+            require_absent_everywhere(s, id);
             BOOST_CHECK(f.host.ledger(0).reports.empty());
             signatures.emplace_back(f.host.ledger(0).fetches.size(), f.host.ledger(0).sends, s.local_rejected, s.probation, s.rejected, s.round.start);
-            // An independent admission is the host's fact, and the body is tracked: §7.4 row 1 makes a refused
-            // ID's body active with its item, and a frozen absent member's body is frozen (§5.5).
+            // An independent admission is the host's fact. The body is tracked, and §7.1 row 2 (which
+            // precedes row 4) makes it active on the next disclosure.
             f.host.admit(0, x);
             BOOST_CHECK(f.host.truth(0).contains(id));
-            const auto admitted = f.host.stats(0);
-            const auto *tracked = find_body(admitted, key_of(x));
-            BOOST_REQUIRE(tracked != nullptr);
-            BOOST_CHECK(tracked->body_class == BodyClass::active || tracked->body_class == BodyClass::frozen);
-            BOOST_CHECK(find_record(admitted, id) == nullptr);
-            if (tracked->body_class == BodyClass::active) BOOST_CHECK(holds(admitted.advertised_ids, id));
+            const auto open_stats = f.host.stats(0);
+            const auto *open = find_body(open_stats, key_of(x));
+            BOOST_REQUIRE(open != nullptr);
+            BOOST_CHECK(open->body_class == BodyClass::open);
+            BOOST_REQUIRE(f.host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, id); }, f.host.now() + 1000000));
             BOOST_CHECK_EQUAL(fetch_count(f.host, 0, id), requests);
         }
     }
@@ -589,11 +569,10 @@ BOOST_AUTO_TEST_CASE(T10_late_failed_token_cannot_poison_reconnected_honest_admi
     const auto claimed = std::set<ShortId>{f.host.id_of(0, c), id};
     const auto old_peer = f.host.connect_wire(0, silent_peer());
     f.host.body_rule(0, old_peer, id, failed(BodyStatus::invalid, BodyBinding::matched, 30000, x->tx_hash()));
-    // §8.1: the mesh connects before the tip, which stats() delivers, and the old peer still discloses first.
-    f.mesh();
     f.host.inject(0, old_peer, disclosure_poll(f.host.stats(0), 1, claimed));
     BOOST_REQUIRE_EQUAL(fetch_count(f.host, 0, id), 1U);
     f.host.disconnect_peer(0, old_peer);
+    f.mesh();
     const auto honest = f.peers_of(0);
     for (const auto &[remote, peer] : honest) BOOST_CHECK_NE(peer, old_peer);
     // An independent valid admission, then removal and readmission as a new incarnation, all before

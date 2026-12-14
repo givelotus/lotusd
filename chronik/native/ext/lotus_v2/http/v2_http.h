@@ -15,14 +15,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <vector>
-
-namespace chronik::native {
-class GroupDef;
-namespace mem {
-class Mempool;
-} // namespace mem
-} // namespace chronik::native
 
 /**
  * The unified confirmed Lotus index API (Protobuf + canonical Proto3 JSON)
@@ -70,8 +62,6 @@ struct RelayFeeRate {
     uint64_t dust_limit_atoms = 0;
     /** Rent rate of that block: atoms per block times 2^32, in decimal. */
     std::string rent_atoms_per_block_q32;
-    /** Block id (digest bytes) of the tip at `height`, read with the rate. */
-    std::array<uint8_t, 32> block_id{};
 };
 
 /** The consensus size limit of the block that follows the tip. */
@@ -94,14 +84,6 @@ struct CoinLifespan {
     uint32_t target_block_interval_seconds = 0;
     uint64_t min_blocks = 0;
     uint64_t max_blocks = 0;
-};
-
-/** The node's Avalanche finality boundary on its active chain. */
-struct ChainFinality {
-    /** The tip of the chain the boundary was read on. */
-    Anchor tip;
-    /** Height of the last finalized block; nullopt when none is. */
-    std::optional<uint64_t> finalized_height;
 };
 
 /**
@@ -129,24 +111,6 @@ struct NodeSources {
     std::function<std::vector<std::optional<uint64_t>>(
         const std::vector<OutPoint> &)>
         coin_expiry_heights;
-    /**
-     * The Avalanche finality boundary; empty when the node does not run
-     * Avalanche, a nullopt answer when it has no chain view. Unlike the
-     * others it takes no lock, and is read while the database is held so a
-     * response describes one boundary.
-     */
-    std::function<std::optional<ChainFinality>()> chain_finality;
-    /**
-     * Runs `read` on Chronik's mempool and the branch group that indexes it
-     * (the data /script/branch serves), under the indexer's lock; false when
-     * the indexer cannot be read. Empty when the service has no indexer, and
-     * then /branches/* report nothing unconfirmed.
-     */
-    std::function<bool(
-        const std::function<void(const mem::Mempool &, const GroupDef &)> &)>
-        mempool;
-    /** Host::AreFrozen: for each txid, in order, whether it is frozen now. */
-    std::function<std::vector<bool>(const std::vector<TxId> &)> frozen;
 };
 
 /** Confirmed-index HTTP state shared across requests. */

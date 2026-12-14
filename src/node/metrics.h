@@ -18,8 +18,6 @@
 #include <utility>
 #include <vector>
 
-struct BoundedTaskQueueStats;
-
 //! Serve /metrics (to -rpcallowip clients, without authentication)
 static constexpr bool DEFAULT_METRICS{true};
 //! Repeated scrapes within this interval get the previous rendering
@@ -111,11 +109,6 @@ namespace metric_labels {
     const std::vector<std::string> &MisbehaviorReasons();
     //! Index = DiscourageOutcome
     const std::vector<std::string> &DiscourageOutcomes();
-    //! Snowstorm's number polled, bucketed: 1 to 6, 7-14, 15-36, 37+
-    //! (index = SnowstormPolledSeries)
-    const std::vector<std::string> &SnowstormPolled();
-    //! Index = BlockRebuildSource
-    const std::vector<std::string> &BlockRebuildSources();
     //! Chronik HTTP endpoints, index = ChronikEndpointIndex()
     const std::vector<std::string> &ChronikEndpoints();
     //! 0 = 2xx, 1 = 4xx, 2 = 5xx, 3 = other
@@ -305,65 +298,6 @@ struct NodeMetrics {
     metrics::Gauge &addrman_addresses;
     metrics::Counter &p2p_bans;
     metrics::Gauge &p2p_banned;
-    //! Estimated network size (net/netsize_gossip.h); absent until known
-    metrics::Gauge &estimated_network_size;
-    //! Settled blocks behind it
-    metrics::Gauge &estimated_network_size_blocks;
-    // netsize claims, copied from netsize::Gossip's counters at scrape time
-    metrics::CollectedCounter &netsize_claims_sent;
-    //! By check: 0 = unverified, 1 = verified, 2 = bad_proof
-    metrics::CollectedCounter &netsize_claims_received;
-    metrics::CollectedCounter &netsize_minimum_changes;
-    metrics::CollectedCounter &netsize_verify_seconds;
-    //! By direction (Directions)
-    metrics::Gauge &netsize_peers;
-    //! getnetworksizeinfo sources
-    metrics::Gauge &netsize_sources;
-    // Snowstorm (node/snowstorm.h): gauges and counters copied from the
-    // host's published SnowstormMetricValues at scrape time; histograms
-    // recorded by the host's owner thread where the event happens
-    metrics::Gauge &snowstorm_pollable_peers;
-    metrics::Gauge &snowstorm_polled_peers;
-    //! Number polled at each tip reset (0: no pollable peer)
-    metrics::EventHistogram &snowstorm_tip_polled_peers;
-    //! By state: 0 = on, 1 = no_peer, 2 = refused
-    metrics::CollectedCounter &snowstorm_tips;
-    metrics::Gauge &snowstorm_rounds_may_open;
-    //! By SnowstormPolled: rounds opened in the epoch that froze, and the
-    //! time from its cut to the freeze (microseconds)
-    metrics::EventHistogram &snowstorm_freeze_rounds;
-    metrics::EventHistogram &snowstorm_freeze_seconds;
-    metrics::CollectedCounter &snowstorm_frozen_batches;
-    metrics::CollectedCounter &snowstorm_frozen_transactions;
-    //! By SnowstormPolled x result (succeeded, failed_silent,
-    //! failed_abstained, failed_other)
-    metrics::CollectedCounter &snowstorm_rounds;
-    metrics::CollectedCounter &snowstorm_run_resets;
-    metrics::CollectedCounter &snowstorm_contested_bounds;
-    metrics::CollectedCounter &snowstorm_prefix_isolated_rounds;
-    //! By outcome: started, completed, aborted, short_of_reporters
-    metrics::CollectedCounter &snowstorm_repairs;
-    //! By direction (0 = sent, 1 = received) x wire kind
-    metrics::CollectedCounter &snowstorm_frames;
-    metrics::CollectedCounter &snowstorm_bytes;
-
-    // Block rebuilds from sealed headers (net/v2_protocol_handler.h)
-    //! By BlockRebuildSource x parent_frozen (0 = false, 1 = true)
-    metrics::Counter &block_rebuilds;
-    //! Frozen layers below the newest complete one, per frozen rebuild
-    metrics::EventHistogram &block_rebuild_layers_back;
-    //! By BlockRebuildSource: sealed header to the block's connection
-    metrics::EventHistogram &block_relay_seconds;
-    //! By BlockRebuildSource: payload bytes received for the block's relay
-    metrics::EventHistogram &block_relay_received_bytes;
-    //! By BlockRebuildSource: the blocks' declared sizes
-    metrics::Counter &block_relay_block_bytes;
-    //! Fallbacks by what was fetched: compact_block, missing_transactions,
-    //! full_block, none
-    metrics::Counter &block_rebuild_fallback_fetches;
-    //! Per fallback block: transactions asked for by getblocktxn
-    metrics::EventHistogram &block_rebuild_missing_transactions;
-
     //! By DiscourageOutcome
     metrics::Counter &p2p_discouragements;
     //! By MisbehaviorReason
@@ -571,33 +505,6 @@ enum class SealedHeaderOutcome : size_t {
 };
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
 
-/** Series of a Snowstorm metric labelled by the number polled */
-inline size_t SnowstormPolledSeries(uint64_t polled) noexcept {
-    if (polled <= 6) return polled == 0 ? 0 : size_t(polled - 1);
-    if (polled <= 14) return 6;
-    if (polled <= 36) return 7;
-    return 8;
-}
-
-/**
- * How a block announced by a sealed header was rebuilt: from this node's
- * newest complete frozen Snowstorm overlay on its parent, an older one, a
- * frozen Avalanche pre-consensus epoch layer, a set a peer announced, the
- * whole mempool (its speculative overlay or a scan), as the empty set; or
- * not rebuilt: the compact block was requested (fallback), or the block was
- * left to the block downloader (not_requested).
- */
-enum class BlockRebuildSource : size_t {
-    FROZEN_NEWEST,
-    FROZEN_OLDER,
-    AVALANCHE_EPOCH,
-    ANNOUNCED,
-    MEMPOOL,
-    EMPTY,
-    FALLBACK,
-    NOT_REQUESTED,
-};
-
 inline void CountSealedHeader(SealedHeaderOutcome outcome) noexcept {
     if (auto *m{GetNodeMetrics()}) {
         m->sealed_headers.Add(size_t(outcome));
@@ -631,8 +538,6 @@ enum class MisbehaviorReason : size_t {
     BLOOM_FILTER,
     AVALANCHE,
     AVALANCHE_PROOF,
-    //! A netsize claim with a bad proof (net/netsize_gossip.h)
-    NETSIZE,
     OTHER,
 };
 enum class DiscourageOutcome : size_t {
@@ -666,15 +571,6 @@ inline void SetChronikIndexedHeight(int height) noexcept {
         m->chronik_indexed_height_known.store(true, std::memory_order_relaxed);
     }
 }
-
-/**
- * Counters of Chronik's event queue: how long the validation event thread
- * waits to hand events to Chronik, how deep the queue gets and how long
- * Chronik takes per event. Chronik's queue updates them (with relaxed atomics)
- * and /metrics reads them. They live as long as the process, so they are
- * zero without Chronik and stay valid while Chronik stops.
- */
-BoundedTaskQueueStats &ChronikQueueStats() noexcept;
 
 /** Count a transaction pool's (orphans, conflicting) removals */
 void RecordTxPoolRemovals(std::string_view pool_kind, unsigned expired,

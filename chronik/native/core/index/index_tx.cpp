@@ -49,9 +49,6 @@ std::vector<IndexTx> PrepareIndexedTxsCached(const KvStore &store,
     std::map<TxId, size_t> db_txid_idx;
     for (const Tx *tx : txs) {
         for (const TxInput &tx_input : tx->inputs) {
-            if (tx_input.is_mint) {
-                continue;
-            }
             const TxId &prev_txid = tx_input.prev_out.txid;
             if (tx_nums_by_txid.count(prev_txid)) {
                 continue;
@@ -87,10 +84,6 @@ std::vector<IndexTx> PrepareIndexedTxsCached(const KvStore &store,
         if (!index_tx.is_coinbase) {
             index_tx.input_nums.reserve(tx->inputs.size());
             for (const TxInput &input : tx->inputs) {
-                if (input.is_mint) {
-                    index_tx.input_nums.push_back(std::nullopt);
-                    continue;
-                }
                 auto it = tx_nums_by_txid.find(input.prev_out.txid);
                 if (it != tx_nums_by_txid.end()) {
                     index_tx.input_nums.push_back(it->second);

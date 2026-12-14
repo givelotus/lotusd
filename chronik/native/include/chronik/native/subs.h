@@ -56,8 +56,6 @@
  */
 namespace chronik::native {
 
-class GroupDef;
-
 /** Height type used by Chronik (chronik-db io::BlockHeight = i32). */
 using SubsBlockHeight = int32_t;
 
@@ -398,14 +396,10 @@ struct TxMsgType {
         Finalized,
         /** Tx was invalidated by Avalanche. */
         Invalidated,
-        /** Tx, still in the mempool, became frozen or stopped being so. */
-        StatusChanged,
     };
     Kind kind = Kind::AddedToMempool;
     /** Only meaningful for Kind::Finalized. */
     TxFinalizationReason reason = TxFinalizationReason::PostConsensus;
-    /** Only meaningful for Kind::StatusChanged: frozen now. */
-    bool frozen = false;
 
     static constexpr TxMsgType AddedToMempool() { return {Kind::AddedToMempool}; }
     static constexpr TxMsgType RemovedFromMempool() {
@@ -416,15 +410,9 @@ struct TxMsgType {
         return {Kind::Finalized, reason};
     }
     static constexpr TxMsgType Invalidated() { return {Kind::Invalidated}; }
-    static constexpr TxMsgType StatusChanged(bool frozen) {
-        return {Kind::StatusChanged, TxFinalizationReason::PostConsensus,
-                frozen};
-    }
 
     constexpr bool operator==(const TxMsgType &o) const {
-        return kind == o.kind &&
-               (kind != Kind::Finalized || reason == o.reason) &&
-               (kind != Kind::StatusChanged || frozen == o.frozen);
+        return kind == o.kind && (kind != Kind::Finalized || reason == o.reason);
     }
 };
 
@@ -615,10 +603,8 @@ private:
 };
 
 /**
- * A script type served by an extension group instead of the core script
- * group (Rust: a ws.rs WsSubType added by a tier): WsSub script
- * subscriptions, and the HTTP /script/:type/:payload routes when the type
- * names an indexed group.
+ * A WsSub script subscription type served by an extension group instead of
+ * the core script group (Rust: a ws.rs WsSubType added by a tier).
  */
 struct WsScriptType {
     /** WsSubScript.script_type, e.g. "branch". */
@@ -629,11 +615,6 @@ struct WsScriptType {
     size_t group = 0;
     /** Used in debug logs: "WS subscribe to <log_name> <payload hex>". */
     std::string log_name;
-    /**
-     * The extension group the core indexes for this type (history, UTXOs,
-     * and their mempool parts), or nullptr: subscriptions only.
-     */
-    const GroupDef *indexed_group = nullptr;
 };
 
 /**

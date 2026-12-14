@@ -5,7 +5,6 @@
 
 #include <rpc/blockchain.h>
 
-#include <arith_uint256.h>
 #include <avalanche/processor.h>
 #include <blockfilter.h>
 #include <chain.h>
@@ -32,7 +31,6 @@
 #include <node/utxo_snapshot.h>
 #include <primitives/transaction.h>
 #include <rpc/async_waiter.h>
-#include <rpc/rawtransaction_util.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -173,8 +171,6 @@ UniValue blockheaderToJSON(const CBlockIndex &tip, const CBlockIndex &blockindex
     result.pushKV("nonce", blockindex.nNonce);
     result.pushKV("bits", strprintf("%08x", blockindex.nBits));
     result.pushKV("difficulty", GetDifficulty(blockindex));
-    // Chain work is a number: arith_uint256 writes it most significant
-    // digit first. It is not a hash and is never written as one.
     result.pushKV("chainwork", blockindex.nChainWork.GetHex());
     result.pushKV("nTx", tx_count ? *tx_count : blockindex.nTx);
 
@@ -1241,7 +1237,6 @@ RPCHelpMan gettxout() {
                      }},
                     {RPCResult::Type::STR_HEX, "stateRoot", /*optional=*/true,
                      "HAS_STATE output state root (only if present)"},
-                    OutputFieldsDoc(/*optional=*/false),
                     {RPCResult::Type::BOOL, "coinbase", "Coinbase or not"},
                     {RPCResult::Type::NUM, "expiryheight", /*optional=*/true,
                      "Height from which anyone may spend this coin (only for "
@@ -1332,7 +1327,6 @@ RPCHelpMan gettxout() {
                     v2out.HasState()) {
                     ret.pushKV("stateRoot", HexStr(v2out.state_root));
                 }
-                ret.pushKV("output", OutputFieldsToUniv(snap_coin->GetTxOut()));
                 ret.pushKV("coinbase", snap_coin->IsCoinBase());
                 if (snap_coin->GetHeight() != MEMPOOL_HEIGHT) {
                     ret.pushKV("expiryheight",
@@ -1379,7 +1373,6 @@ RPCHelpMan gettxout() {
                 v2out.HasState()) {
                 ret.pushKV("stateRoot", HexStr(v2out.state_root));
             }
-            ret.pushKV("output", OutputFieldsToUniv(coin->GetTxOut()));
             ret.pushKV("coinbase", coin->IsCoinBase());
             if (coin->GetHeight() != MEMPOOL_HEIGHT) {
                 ret.pushKV("expiryheight", coin->GetExpirationHeight());
@@ -1535,8 +1528,7 @@ RPCHelpMan getblockchaininfo() {
                        snap.next_block_size_limit.window_blocks);
             obj.pushKV("verificationprogress", snap.verification_progress);
             obj.pushKV("initialblockdownload", snap.initial_block_download);
-            // A number, written most significant digit first.
-            obj.pushKV("chainwork", UintToArith256(snap.chainwork).GetHex());
+            obj.pushKV("chainwork", snap.chainwork.GetHex());
             obj.pushKV("size_on_disk", snap.size_on_disk);
             obj.pushKV("pruned", snap.pruned);
 
@@ -2148,13 +2140,6 @@ static RPCHelpMan getblockmonetarystate() {
                  "bytes on such a network)"},
                 {RPCResult::Type::STR_HEX, "history_root",
                  "The header history root the block commits with the record"},
-                {RPCResult::Type::STR_HEX, "utxo_root", /*optional=*/true,
-                 "The root of the coin tree the block commits in its state "
-                 "root, when this node still holds the block's record. The "
-                 "tree holds the coins of the parent's coinbase and not "
-                 "those of the block's own, which enter with the next "
-                 "block, so it is the same whatever the block's coinbase "
-                 "pays"},
                 {RPCResult::Type::STR, "bootstrap_reserve",
                  "Remaining bootstrap reserve in atoms"},
                 {RPCResult::Type::STR, "tail_subsidy",
@@ -2208,10 +2193,6 @@ static RPCHelpMan getblockmonetarystate() {
             result.pushKV("core", HexStr(Span<const uint8_t>(record.data(),
                                                              record.size())));
             result.pushKV("history_root", HexStr(monetary.history_root));
-            lotus::v2::Hash utxo_root;
-            if (GetRecordedBlockUtxoRoot(hash, utxo_root)) {
-                result.pushKV("utxo_root", HexStr(utxo_root));
-            }
             result.pushKV(
                 "bootstrap_reserve",
                 lotus::v2::MonetaryInteger(
@@ -2386,7 +2367,7 @@ static RPCHelpMan getblockstats() {
                 Amount tx_total_out = Amount::zero();
                 if (loop_outputs) {
                     for (const CTxOut &out : tx->vout) {
-                        tx_total_out += out.NativeValue();
+                        tx_total_out += out.nValue;
                         utxo_size_inc +=
                             GetSerializeSize(out) + PER_UTXO_OVERHEAD;
                     }
@@ -2428,7 +2409,7 @@ static RPCHelpMan getblockstats() {
                         const CTxOut &prevoutput =
                             txundo.vprevout[j].GetTxOut();
 
-                        tx_total_in += prevoutput.NativeValue();
+                        tx_total_in += prevoutput.nValue;
                         utxo_size_inc -=
                             GetSerializeSize(prevoutput) + PER_UTXO_OVERHEAD;
                     }
@@ -3518,10 +3499,6 @@ static RPCHelpMan setfastsyncpivot() {
                  {"utxoshard_hex", RPCArg::Type::STR_HEX,
                   RPCArg::Optional::OMITTED, "Hex-encoded UTXOSHARD message"},
              }},
-            {"block_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
-             "The serialized pivot block, needed with shards when this node "
-             "has not stored it: the pivot's own coinbase coins are not in "
-             "its coin tree and come from the block"},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
@@ -3610,21 +3587,9 @@ static RPCHelpMan setfastsyncpivot() {
                             strprintf("Fast-sync shard verification failed: %s",
                                       err));
                     }
-                    std::optional<CBlock> pivot_block;
-                    if (!request.params[3].isNull()) {
-                        pivot_block.emplace();
-                        if (!DecodeHexBlk(*pivot_block,
-                                          request.params[3].get_str()) ||
-                            pivot_block->GetHash() != block_hash) {
-                            throw JSONRPCError(
-                                RPC_DESERIALIZATION_ERROR,
-                                "block_hex is not the pivot block");
-                        }
-                    }
                     if (!active_chainstate.ActivateVerifiedFastSyncPivot(
                             pindex_pivot, assembled_utxo.Coins(),
-                            assembled_monetary, err,
-                            pivot_block ? &*pivot_block : nullptr)) {
+                            assembled_monetary, err)) {
                         throw JSONRPCError(RPC_VERIFY_ERROR, err);
                     }
                     coins_imported = assembled_utxo.Coins().size();

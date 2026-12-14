@@ -62,7 +62,6 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
         node.add_p2p_connection(P2PInterface())
 
         node.setmocktime(now)
-        address = node.get_deterministic_priv_key().address
 
         self.log.info("Check the block template is updated with the relevant RTT info")
 
@@ -75,26 +74,8 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
             assert_equal(gbt["rtt"]["prevbits"], tip_verbose["bits"])
             assert_equal(gbt["rtt"]["nodetime"], node.gettime()["adjusted"])
             assert "nexttarget" in gbt["rtt"]
-            check_solo_rtt(gbt)
-
-        def check_solo_rtt(gbt):
-            # A solo miner asks getrawunsolvedblock: for the same tip at the
-            # same time it is told the same real time target as a pool.
-            raw = node.getrawunsolvedblock(address)
-            assert_equal(
-                sorted(raw["rtt"]),
-                ["nexttarget", "nodetime", "prevbits", "prevheadertime"],
-            )
-            assert_equal(raw["rtt"], gbt["rtt"])
-            assert_equal(raw["target"], gbt["target"])
 
         self.generate(node, 20)
-
-        # The help counts the entries the template returns
-        assert "5 values, for the headers at height N-1, N-2, N-5, N-11 and N-17" in (
-            node.help("getblocktemplate")
-        )
-        assert_equal(len(node.getblocktemplate()["rtt"]["prevheadertime"]), 5)
 
         node.bumpmocktime(2)
         check_gbt_rtt(node.getblocktemplate(), [now] * 5)
@@ -148,7 +129,6 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
                 last_target,
             )
             assert_greater_than_or_equal(int(gbt["target"], 16), target)
-            check_solo_rtt(gbt)
 
             last_target = target
 
@@ -166,7 +146,6 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
                 last_target,
             )
             assert_equal(int(gbt["target"], 16), target)
-            check_solo_rtt(gbt)
 
             last_target = target
 
@@ -220,13 +199,6 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
             uint256_from_compact(int(thr.longpoll_template["rtt"]["nexttarget"], 16)),
             uint256_from_compact(int(gbt["rtt"]["nexttarget"], 16)),
         )
-
-        self.log.info("Neither RPC returns the object when -enablertt is off")
-        self.restart_node(0, extra_args=self.extra_args[0] + ["-enablertt=0"])
-        node.add_p2p_connection(P2PInterface())
-        assert "rtt" not in node.getblocktemplate()
-        assert "rtt" not in node.getrawunsolvedblock(address)
-        assert "rtt" in node.help("getrawunsolvedblock")
 
     def run_test(self):
         self.check_rtt()

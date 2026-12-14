@@ -62,7 +62,7 @@ def witness(script: bytes) -> bytes:
 
 
 def outpoint(txid: str, vout: int) -> bytes:
-    return bytes.fromhex(txid) + struct.pack("<I", vout)
+    return bytes.fromhex(txid)[::-1] + struct.pack("<I", vout)
 
 
 def spend_input(txid: str, vout: int, script: bytes = OP_TRUE) -> bytes:

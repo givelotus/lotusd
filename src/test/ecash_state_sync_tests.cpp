@@ -57,9 +57,7 @@ BOOST_AUTO_TEST_CASE(state_index_matches_native_coins_and_rejects_corrupt_transf
     auto &cs = m_node.chainman->ActiveChainstate();
     auto *tip = cs.m_chain.Tip();
     auto state = ReadState(tip);
-    // The tip's own coinbase coin is not in its tree: it enters with the
-    // next block. The coin view holds it.
-    BOOST_CHECK_EQUAL(state.coins.size(), 99);
+    BOOST_CHECK_EQUAL(state.coins.size(), 100);
     for (const auto &coin : state.coins) {
         uint256 id; std::copy(coin.outpoint.tx_id.begin(), coin.outpoint.tx_id.end(), id.begin());
         const auto &stored = cs.CoinsTip().AccessCoin(COutPoint(TxId(id), coin.outpoint.index));
@@ -239,9 +237,7 @@ BOOST_AUTO_TEST_CASE(reverse_peel_rejects_native_coinbase_context_before_publica
                        block.nHeight, parent->GetMedianTimePast());
     auto pivot = ReadState(index);
     std::string error;
-    // The block is not stored, so it is handed over: the pivot's own
-    // coinbase coins come from it.
-    BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(index, pivot.coins, pivot.monetary, error, &block), error);
+    BOOST_REQUIRE(cs.ActivateVerifiedFastSyncPivot(index, pivot.coins, pivot.monetary, error));
     auto undo = CoinbaseUndo(index);
     Chainstate::FastSyncPeelResult result;
     BOOST_CHECK(!cs.PeelFastSyncBlock(block.GetHash(), undo, &block, result, error));

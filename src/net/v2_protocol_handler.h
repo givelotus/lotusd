@@ -20,7 +20,6 @@
 #include <uint256.h>
 
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -191,10 +190,6 @@ enum class FastSyncSwarmState : uint8_t {
     PIVOT_ACTIVE_PEELING = 3,
     COMPLETED = 4,
     FAILED = 5,
-    //! The shards are verified, and activation waits for the pivot block:
-    //! the pivot's own coinbase coins, which its child's tree takes in, are
-    //! not in the pivot's tree and come only from the block.
-    FETCHING_PIVOT_BLOCK = 6,
 };
 
 const char *FastSyncSwarmStateToString(FastSyncSwarmState state) noexcept;
@@ -277,75 +272,6 @@ public:
  *   ("getutxoroots", "utxoroots", "getutxoshard", "utxoshard",
  *   "getblockundo", "blockundo").
  */
-/** Where MatchCandidateOverlay found a sealed header's transactions */
-struct RebuildMatch {
-    enum class Source {
-        //! A complete frozen Snowstorm overlay on the parent
-        FROZEN,
-        //! A frozen Avalanche pre-consensus (Merklix) epoch layer
-        AVALANCHE_EPOCH,
-        //! A set a peer announced (candidate overlays, scoped sets)
-        ANNOUNCED,
-        //! The whole mempool: its speculative Merklix overlay, or a scan
-        MEMPOOL,
-    };
-    Source source{Source::FROZEN};
-    //! FROZEN: layers below the newest complete one (0 = the newest)
-    size_t layers_back{0};
-    //! The matched set holds no transaction but the coinbase
-    bool empty{false};
-    //! This node had a complete frozen overlay on the parent (hit or miss)
-    bool parent_frozen{false};
-};
-
-/**
- * For metrics only: the blocks whose sealed header reached a rebuild, from
- * then to their connection, with the bytes received for them. At most
- * MAX_BLOCKS, the oldest dropped first (a header whose block never
- * connects). Cheap when empty: one relaxed load per block message.
- */
-class BlockRelayTracker {
-public:
-    static constexpr size_t MAX_BLOCKS{16};
-    enum class Part { COMPACT, TXNS, FULL };
-    struct Done {
-        size_t source{0};
-        std::chrono::steady_clock::duration elapsed{};
-        uint64_t bytes{0};
-        uint64_t block_size{0};
-        bool compact{false};
-        bool txns{false};
-        bool full{false};
-        uint64_t missing{0};
-    };
-    /** A sealed header for `hash`: the first one sets the source and time */
-    void Start(const BlockHash &hash, size_t source,
-               std::chrono::steady_clock::time_point at, uint64_t bytes,
-               uint64_t block_size) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    /** A block-relay message for `hash`, if tracked */
-    void AddPart(const BlockHash &hash, Part part, uint64_t bytes)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    /** Transactions asked for by getblocktxn, if tracked */
-    void AddMissing(const BlockHash &hash, uint64_t count)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    /** The block connected: what was tracked, which is forgotten */
-    std::optional<Done> Connected(const BlockHash &hash,
-                                  std::chrono::steady_clock::time_point at)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    size_t Size() const { return m_size.load(std::memory_order_relaxed); }
-
-private:
-    struct Entry {
-        BlockHash hash;
-        std::chrono::steady_clock::time_point start;
-        Done done;
-    };
-    Entry *Find(const BlockHash &hash) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    mutable Mutex m_mutex;
-    std::deque<Entry> m_entries GUARDED_BY(m_mutex);
-    std::atomic<size_t> m_size{0};
-};
-
 class V2PeerProtocolHandler {
 public:
     static constexpr size_t MAX_SYNC_MESSAGES_PER_WINDOW = 32;
@@ -518,21 +444,8 @@ public:
     std::shared_ptr<const CBlock>
     MatchCandidateOverlay(const CBlockHeader &header,
                           const CTransactionRef &coinbase_tx,
-                          bool include_mempool = true,
-                          RebuildMatch *match = nullptr) const
+                          bool include_mempool = true) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-
-    /**
-     * For metrics: a block-relay message (cmpctblock, blocktxn, block) for
-     * `hash` with a payload of `bytes`, or a getblocktxn asking for
-     * `missing` transactions of it; and the block's connection. No-ops
-     * without -metrics or when the block's sealed header did not reach a
-     * rebuild.
-     */
-    void NoteBlockRelayPart(const BlockHash &hash, BlockRelayTracker::Part part,
-                            uint64_t bytes);
-    void NoteBlockRelayMissing(const BlockHash &hash, uint64_t missing);
-    void NoteBlockConnected(const BlockHash &hash);
 
     /**
      * Register or update the local transaction set for a specific
@@ -546,14 +459,9 @@ public:
 
     /**
      * Retrieve the current local transactions for (scope, context_id).
-     * When answering a peer (for_peer), a set read from the mempool holds
-     * only the transactions that peer may fetch by getdata
-     * (PeerManager::FilterFetchableTxs). Registered sets
-     * (SetScopedTransactions) are returned as they are.
      */
     std::vector<CTransactionRef>
-    GetScopedTransactions(ReconScope scope, const uint256 &context_id,
-                          std::optional<NodeId> for_peer = std::nullopt) const
+    GetScopedTransactions(ReconScope scope, const uint256 &context_id) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -563,8 +471,7 @@ public:
     std::vector<CTransactionRef>
     ResolveShortIds(ReconScope scope, const uint256 &context_id,
                     uint64_t salt_k0, uint64_t salt_k1,
-                    const std::vector<uint64_t> &short_ids,
-                    std::optional<NodeId> for_peer = std::nullopt) const
+                    const std::vector<uint64_t> &short_ids) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -707,10 +614,6 @@ private:
         bool need_peel_block{false};
         std::shared_ptr<const CBlock> pending_peel_block;
         std::optional<lotus::v2::BlockUndoMessage> pending_peel_undo;
-        //! The verified pivot state, held while the pivot block is fetched.
-        std::optional<lotus::v2::UtxoSet> pending_pivot_utxo;
-        lotus::v2::MonetaryState pending_pivot_monetary{};
-        NodeId pivot_block_peer{-1};
     };
 
     bool SendRawPayloadToPeerLocked(NodeId peer_id, const char *msg_type,
@@ -728,15 +631,6 @@ private:
     bool RequestNextReversePeelBlockLocked(
         int target_height, const BlockHash &target_hash, uint64_t target_size,
         std::optional<uint64_t> spent_coins) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    /** Ask the next healthy swarm peer for the pivot block. */
-    bool RequestPivotBlockLocked() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    /**
-     * Activate a verified pivot state, or, while the pivot block is not
-     * stored, hold the state and fetch the block first.
-     */
-    void ActivateAssembledPivot(lotus::v2::UtxoSet utxo,
-                                const lotus::v2::MonetaryState &monetary)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** Note, for a peer this node asks about the block, the size its header
      * commits to (and the coins it spends, if known): they bound the replies
      * (SolicitedReplies). */
@@ -766,7 +660,6 @@ private:
     std::optional<bool> m_snapsync_enabled_override GUARDED_BY(m_mutex);
     std::optional<bool> m_reversesync_enabled_override GUARDED_BY(m_mutex);
     bool PeerSupportsUtxoShardsLocked(NodeId peer_id) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    BlockRelayTracker m_relay_tracker;
     mutable Mutex m_mutex;
     std::unordered_map<NodeId, CNode *> m_peer_nodes GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, ServiceFlags> m_peer_services GUARDED_BY(m_mutex);

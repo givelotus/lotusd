@@ -4,7 +4,6 @@
 // T18: the epoch cut of §5.4, checked against the independent selection model over random graphs
 // and by hand on the named cases. Cases depending on the return step and on idle disclosure [D9,D10]
 // carry the simulation label.
-#include "../oracle/constraint_model.h"
 #include "../oracle/cut_model.h"
 #include "fixture_v2.h"
 #include <algorithm>
@@ -117,7 +116,6 @@ BOOST_AUTO_TEST_CASE(T18_selection_matches_model_over_random_dags_and_conflicts)
             auto config = default_config(256, 1 + static_cast<std::uint64_t>(trial));
             config.auto_cut = false;
             host.add_node(std::move(config), tip_with({}));
-            top_up(host, 0); // §8.1: on for the tip, so cuts run.
             for (const auto &body : bodies) host.admit(0, body);
             host.cut_request(0);
             const auto s = host.stats(0);
@@ -129,15 +127,7 @@ BOOST_AUTO_TEST_CASE(T18_selection_matches_model_over_random_dags_and_conflicts)
                 open.push_back(to_model(host, 0, body, by_key[body.key]));
             }
             std::sort(open.begin(), open.end(), [](const auto &a, const auto &b) { return a.incarnation < b.incarnation; });
-            // v5.41 §8.5 event 1: each admission arrives, in incarnation order, and takes the role where no rival holds
-            // it. §5.4: the cut then visits each incumbent ahead of its rivals.
-            o::constraint::Incumbents held;
-            o::constraint::Standing tracked;
-            for (const auto &body : open) {
-                tracked.outside.push_back(body);
-                held.arrive(tracked, std::vector<o::Key>{body.key}, {}, {body.key});
-            }
-            const auto expected = o::cut::select(open, {}, {}, {}, held.keys());
+            const auto expected = o::cut::select(open, {});
             BOOST_CHECK(o::cut::postconditions_hold(open, {}, expected));
             std::set<o::Key> selected(expected.selected.begin(), expected.selected.end());
             selected.insert(expected.active_out.begin(), expected.active_out.end());
@@ -161,7 +151,6 @@ BOOST_AUTO_TEST_CASE(T18_completeness_with_no_age_filter_or_count_limit) {
     auto config = default_config(4096);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({}));
-    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     for (std::uint64_t i = 0; i < 3000; ++i) {
         host.admit(0, make_body(0x1810000ULL + i));
         host.run_for(10);
@@ -192,7 +181,6 @@ BOOST_AUTO_TEST_CASE(T18_conflicts_deferred_children_and_parent_chains) {
             auto config = default_config(64);
             config.auto_cut = false;
             host.add_node(std::move(config), tip_with({}));
-            top_up(host, 0); // §8.1: on for the tip, so cuts run.
             // Children first, so topological order is not arrival order.
             host.admit(0, grandchild_q);
             host.admit(0, child_q);
@@ -230,7 +218,6 @@ BOOST_AUTO_TEST_CASE(T18_conflicts_deferred_children_and_parent_chains) {
     auto config = default_config(256);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({}));
-    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) host.admit(0, *it);
     host.cut_request(0);
     const auto reports = reports_in(host.last_actions(0));
@@ -451,8 +438,8 @@ BOOST_AUTO_TEST_CASE(T18_a_u_change_and_a_tip_restart_the_hold_and_later_rounds_
     BOOST_CHECK_LT(rounds[rounds.size() - 1] - rounds[rounds.size() - 2], 2000000);
 }
 
-/** 37 silent peers, so D=37 and the node is on (§8.1), with rounds that stay open until a case ends them. */
-void silent_quorum(Host &host, NodeId node) {
+/** Seven silent peers, so D=7, with rounds that stay open until a case ends them. */
+void seven_silent_peers(Host &host, NodeId node) {
     LinkOptions link;
     link.initial_rtt = 100000;
     for (unsigned i = 0; i < MIN_PEERS; ++i) host.connect_wire(node, silent_peer(), link);
@@ -460,13 +447,13 @@ void silent_quorum(Host &host, NodeId node) {
 std::uint64_t cuts_of(const Host &host) { return host.stats(0).counters.cuts_performed; }
 
 // Mutation: no window lets a second cut run at once and fails the count straight after the removal. A
-// window never cleared by a round end leaves the body open. Counting a cut at D<37 stops the second arm,
+// window never cleared by a round end leaves the body open. Counting a cut at D<7 stops the second arm,
 // which has no round end to clear it. A tip reset that leaves the window fails the third.
 BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
-    { // D=37: a real cut, then a removal and a new body. The second cut waits for a round end.
+    { // D=7: a real cut, then a removal and a new body. The second cut waits for a round end.
         Host host(0x7418e0ULL);
         host.add_node(default_config(64), tip_with({}));
-        silent_quorum(host, 0);
+        seven_silent_peers(host, 0);
         const auto x = make_body(0x18e0001), y = make_body(0x18e0002);
         host.run_for(1);
         host.admit(0, x);
@@ -482,12 +469,9 @@ BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return class_of(h.stats(0), y) == BodyClass::active; }, host.now() + 120000000));
         BOOST_CHECK_EQUAL(cuts_of(host), before + 2);
     }
-    { // D<37 within a tip that's on (§§5.4, 8.1): no round ends here, so these cuts don't count, and each runs at once.
+    { // D<7: no round ends here, so these cuts don't count, and each runs at once.
         Host host(0x7418e1ULL);
         host.add_node(default_config(64), tip_with({}));
-        const auto quorum = silent_peers(host, 0);
-        host.run_for(1);
-        host.disconnect_peer(0, quorum[0]);
         std::uint64_t seed = 0x18e1000;
         for (unsigned i = 0; i < 4; ++i) {
             const auto body = make_body(++seed);
@@ -504,7 +488,7 @@ BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
     { // A tip reset clears the count, and its own cut doesn't count.
         Host host(0x7418e2ULL);
         host.add_node(default_config(64), tip_with({}));
-        silent_quorum(host, 0);
+        seven_silent_peers(host, 0);
         const auto x = make_body(0x18e2001), y = make_body(0x18e2002);
         host.run_for(1);
         host.admit(0, x);
@@ -553,7 +537,6 @@ BOOST_AUTO_TEST_CASE(T18_empty_cut_counts_as_performed) {
     auto config = default_config(64);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({}));
-    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     const auto before = host.stats(0);
     host.cut_request(0);
     const auto reports = reports_in(host.last_actions(0));
@@ -577,7 +560,6 @@ BOOST_AUTO_TEST_CASE(T18_nonidle_request_declined_and_arrivals_after_a_cut_stay_
     const auto arrival = make_body(0x1840002);
     Host host(0x7418c5ULL);
     host.add_node(default_config(64), tip_with({a}));
-    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     BOOST_CHECK(class_of(host.stats(0), a) == BodyClass::active);
     host.admit(0, arrival);
     BOOST_CHECK(class_of(host.stats(0), arrival) == BodyClass::open);
@@ -608,7 +590,6 @@ BOOST_AUTO_TEST_CASE(T18_auto_cut_off_only_a_request_cuts) {
     auto config = default_config(64);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({survivor}));
-    top_up(host, 0); // §8.1: on for the tip, so a requested cut can run.
     BOOST_CHECK(class_of(host.stats(0), survivor) == BodyClass::open);
     BOOST_CHECK(reports_in(host.last_actions(0)).empty());
     host.admit(0, arrival);
@@ -641,19 +622,15 @@ BOOST_AUTO_TEST_CASE(T18_min_cut_interval_spaces_automatic_cuts_and_not_requests
     auto config = default_config(64);
     config.min_cut_interval = interval;
     host.add_node(std::move(config), tip_with({})); // The tip cut is performed at time 0.
-    top_up(host, 0); // §8.1: on for the tip, so automatic cuts run.
     host.run_for(1000);
     const auto first = make_body(0x1860001);
-    // §8.7 step 7: the cut's time goes in the next ScheduleTimer, which may follow a round timer already pending.
-    bool scheduled = false;
-    host.observe_actions([&](NodeId, Time, std::string_view, std::span<const Action> actions) {
-        for (const auto &action : actions) {
-            if (const auto *timer = std::get_if<ScheduleTimer>(&action); timer && timer->at == interval) scheduled = true;
-        }
-    });
     host.admit(0, first);
-    host.advance_to(interval - 1);
+    bool scheduled = false;
+    for (const auto &action : host.last_actions(0)) {
+        if (const auto *timer = std::get_if<ScheduleTimer>(&action); timer && timer->at == interval) scheduled = true;
+    }
     BOOST_CHECK(scheduled);
+    host.advance_to(interval - 1);
     BOOST_CHECK(class_of(host.stats(0), first) == BodyClass::open);
     host.advance_to(interval);
     BOOST_CHECK(class_of(host.stats(0), first) == BodyClass::active);
@@ -670,7 +647,6 @@ BOOST_AUTO_TEST_CASE(T18_min_cut_interval_spaces_automatic_cuts_and_not_requests
 BOOST_AUTO_TEST_CASE(T18_no_assignment_by_admission_itself) {
     Host host(0x7418c8ULL);
     host.add_node(default_config(64), tip_with({}));
-    top_up(host, 0); // §8.1: on for the tip, so the due cut runs.
     const auto cuts = host.stats(0).counters.cuts_performed;
     const auto body = make_body(0x1870001);
     host.admit(0, body);
@@ -690,10 +666,14 @@ BOOST_AUTO_TEST_CASE(T18_no_assignment_by_admission_itself) {
     BOOST_CHECK(class_of(host.stats(0), body) == BodyClass::active);
 }
 
-// Mutation: leaving retired bodies out of the return step strands them; keeping item counters keeps
-// old evidence; advancing the epoch fails the number; clearing a record's token or donors, or leaving
-// it in Ref, fails the dormant record; keeping a FINAL-in wait fails its ending.
-BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, SNOWSTORM_SIM) {
+// §5.4 v5.28, the owner's decision on Q1: at a performed idle cut every active and retired body
+// keeps its class and item state, every live record keeps its recovery_epoch, item state and
+// final_in_waiting state, the epoch doesn't advance, and only the root run clears.
+// Mutation: returning the retired body to U re-selects it and fails its class and selected count;
+// discarding item state fails its FINAL-out and the waiting record's FINAL-in; advancing the epoch
+// fails the number; making the ordinary record dormant fails its recovery_epoch and Ref; clearing its
+// token or donors fails them; ending the FINAL-in wait fails the waiting record.
+BOOST_AUTO_TEST_CASE(T18_return_step_keeps_classes_item_state_and_records, SNOWSTORM_SIM) {
     const auto c = make_body(0x1880001);
     const auto r = make_body(0x1880002);
     const auto y = make_body(0x1880003);
@@ -720,22 +700,20 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
         }));
     }
     const auto donor = scripted.peers[0];
-    // §7.5 (v5.37): a refusal makes a refused ID, not a wait, so every donor's not_found leaves FINAL-in y waiting.
     for (const auto peer : scripted.peers) {
-        BodyRule lost;
-        lost.status = BodyStatus::not_found;
-        // §§7.1 row 7, 7.3: new disclosures keep registering donors, and the record tries each in turn, so a
-        // short delay lets all 37 fail inside the window.
-        lost.result_delay = 100000;
-        lost.deliver_admission = false;
-        host.body_rule(0, peer, y_id, lost);
+        BodyRule refusal;
+        refusal.status = BodyStatus::refused;
+        refusal.body_tx_hash = y->tx_hash();
+        refusal.result_delay = 400000;
+        refusal.deliver_admission = false;
+        host.body_rule(0, peer, y_id, refusal);
     }
     BOOST_REQUIRE(host.run_until([&](const Host &h) {
         const auto s = h.stats(0);
         const auto *record = find_record(s, y_id);
         const auto *body = find_body(s, key_of(r));
         return record != nullptr && record->state == RecordState::final_in_waiting && body != nullptr && body->body_class == BodyClass::retired;
-    }, 10000000));
+    }, 5000000));
     // §7.5 retries a waiting record at each round end, and a retry leaves that state. So the peers
     // fall silent, and the case proceeds from a waiting record inside a round with nothing in
     // flight, whose deadline lies after the cut's timer.
@@ -770,28 +748,29 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
     const auto s = host.stats(0);
     BOOST_REQUIRE(!host.ledger(0).cuts.empty());
     BOOST_CHECK(host.ledger(0).cuts.back().performed);
-    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 1U);
+    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 0U);
     BOOST_CHECK_EQUAL(s.epoch, 1U);
     BOOST_CHECK(host.ledger(0).frozen.empty());
-    // The retired body returned to U and was selected again, IN, with fresh counters.
-    BOOST_CHECK(class_of(s, r) == BodyClass::active);
-    const auto *r_item = find_item(s, r_id);
-    BOOST_REQUIRE(r_item != nullptr);
-    BOOST_CHECK(r_item->preference == Preference::in);
-    BOOST_CHECK(r_item->finality == Finality::none);
-    BOOST_CHECK_EQUAL(r_item->count_in + r_item->count_out, 0U);
+    // The retired body stays retired: it isn't returned to U or voted again.
+    BOOST_CHECK(class_of(s, r) == BodyClass::retired);
+    BOOST_CHECK(!holds(s.advertised_ids, r_id));
+    if (const auto *r_item = find_item(s, r_id)) BOOST_CHECK(r_item->finality == Finality::final_out);
     BOOST_CHECK_EQUAL(s.root_run_length, 0U);
-    // The FINAL-in wait ended with its item.
-    BOOST_CHECK(find_record(s, y_id) == nullptr);
-    BOOST_CHECK(find_item(s, y_id) == nullptr);
-    // The ordinary record is dormant, keeping token and donors.
+    // The FINAL-in wait and its item are kept.
+    const auto *y_after = find_record(s, y_id);
+    BOOST_REQUIRE(y_after != nullptr);
+    BOOST_CHECK(y_after->state == RecordState::final_in_waiting);
+    BOOST_CHECK_EQUAL(y_after->recovery_epoch, s.epoch);
+    const auto *y_item = find_item(s, y_id);
+    BOOST_REQUIRE(y_item != nullptr);
+    BOOST_CHECK(y_item->finality == Finality::final_in);
+    // The ordinary record still targets this epoch, keeping token, donors, Ref and item.
     const auto *z_after = find_record(s, z_id);
     BOOST_REQUIRE(z_after != nullptr);
-    BOOST_CHECK_EQUAL(z_after->recovery_epoch, 0U);
+    BOOST_CHECK_EQUAL(z_after->recovery_epoch, s.epoch);
     BOOST_CHECK(z_after->fetch_id == token);
     BOOST_CHECK(z_after->donors == donors);
-    BOOST_CHECK(!holds(s.reference, z_id));
-    BOOST_CHECK(find_item(s, z_id) == nullptr);
+    BOOST_CHECK(holds(s.reference, z_id));
 }
 
 // Mutation: a missing trigger leaves the epoch uncut, and fails the rising count on that path; a
@@ -802,23 +781,22 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
         // U changes.
         Host host(0x7418d0ULL);
         host.add_node(default_config(64), tip_with({}));
-        top_up(host, 0); // §8.1: on for the tip.
         const auto cuts = host.stats(0).counters.cuts_performed;
         host.admit(0, make_body(0x1890001));
         host.run_for(1);
         BOOST_CHECK_EQUAL(host.stats(0).counters.cuts_performed, cuts + 1);
     }
     {
-        // W becomes empty with an active body present: 37 NO votes move the only candidate OUT.
+        // W becomes empty with an active body present: seven NO votes move the only candidate OUT.
         Host host(0x7418d1ULL);
         const auto c = make_body(0x1890002);
         host.add_node(default_config(64), tip_with({c}));
-        const auto scripted = honest_peers(host, 0, {});
         const auto cuts = host.stats(0).counters.cuts_performed;
+        const auto scripted = honest_peers(host, 0, {});
         (void)scripted;
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.cuts_performed > cuts; }, 5000000));
         BOOST_CHECK(host.stats(0).epoch == 1);
-        BOOST_CHECK(class_of(host.stats(0), c) == BodyClass::active); // Selected again by the return step.
+        BOOST_CHECK(class_of(host.stats(0), c) == BodyClass::active); // Kept by the return step (§5.4 v5.28).
     }
     {
         // Discovery while idle, rows 2, 5 and 8, on a node idle in epoch 2 with a deferred body in U.
@@ -869,7 +847,6 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
 BOOST_AUTO_TEST_CASE(T18_declined_cut_stays_due_and_resync_reschedules_it) {
     Host host(0x7418d4ULL);
     host.add_node(default_config(64), tip_with({}));
-    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     const auto body = make_body(0x18a0001);
     host.admit(0, body); // A cut is due and a timer is scheduled.
     host.overflow_journal(0);
@@ -914,7 +891,7 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
         host.add_node(default_config(64), tip_with({c}));
         auto claim = std::make_shared<PeerClaim>();
         claim->root = filled(0xa7);
-        // 37 peers holding nothing: 36 NO replies, past a=23, empty W at the first round's end,
+        // Seven peers holding nothing, so K=7 and a=5: six NO replies empty W at the first round's end,
         // however the seventh slot resolves.
         std::vector<PeerId> peers;
         for (std::size_t i = 0; i < MIN_PEERS; ++i) {
@@ -947,21 +924,17 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
     const auto deadline_run = run(End::deadline);
     BOOST_REQUIRE(!reply_run.cuts.empty());
     BOOST_REQUIRE(!deadline_run.cuts.empty());
-    // §11.3: the first cut runs at TipChanged, which the harness delivers after the peers connect (§8.1). Every
-    // later one comes from the timer.
     for (const auto *each : {&reply_run, &malformed_run, &deadline_run}) {
-        BOOST_REQUIRE_GE(each->cuts.size(), 2U);
-        BOOST_CHECK_EQUAL(std::get<1>(each->cuts.front()), "tip");
-        BOOST_CHECK_EQUAL(std::get<0>(each->cuts.front()), 0);
-        for (std::size_t i = 1; i < each->cuts.size(); ++i) BOOST_CHECK_EQUAL(std::get<1>(each->cuts[i]), "timer");
+        for (const auto &cut : each->cuts) BOOST_CHECK_EQUAL(std::get<1>(cut), "timer");
     }
     // Which event ended the round changes nothing about cuts or polls. PeerMisbehaved aside, these
     // two runs have the same transcript.
     BOOST_CHECK(reply_run.cuts == malformed_run.cuts);
     BOOST_CHECK(reply_run.polls == malformed_run.polls);
-    // Whatever ended the round, the body is reselected, and the next round advertises it again.
-    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts[1]), 1U);
-    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts[1]), 1U);
+    // Whatever ended the round, the cut keeps the body active stored OUT and selects nothing new (§5.4 v5.28, the owner's
+    // decision on Q1). Before v5.28 it was reselected.
+    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts.front()), 0U);
+    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts.front()), 0U);
 }
 
 // Mutation: a node that cuts more than once per disclosure, or coalesces disclosures, fails the exact

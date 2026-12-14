@@ -18,7 +18,7 @@ using namespace snowstorm::v2::test::rounds;
 namespace o = snowstorm_v2_oracle;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K32 = 32;
 std::set<TxKey> keys_of(const std::vector<TxHandle> &bodies) {
     std::set<TxKey> out;
     for (const auto &body : bodies) out.insert(key_of(body));
@@ -30,7 +30,7 @@ IdSet ids_of(const Host &host, NodeId node, const std::vector<TxHandle> &bodies)
     return out;
 }
 std::vector<std::uint64_t> listed(const IdSet &ids) { return std::vector<std::uint64_t>(ids.begin(), ids.end()); }
-/** Three unanimous MATCH rounds on the current W, the shortest run that qualifies at K=37 (§8.3). `next` is
+/** Three unanimous MATCH rounds on the current W, which is T_3's shortest run at K=32. `next` is
  * admitted before the last, so the rollover's cut selects it. Returns the batch's event. */
 Frozen freeze_epoch(Scripted &s, Driver &d, const IdSet &candidates, const std::vector<TxHandle> &next = {}) {
     const auto before = frozen_count(s.host, s.node);
@@ -112,7 +112,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // letting removal free the conflict it blocked fails the roots, the class or the open conflict.
 BOOST_AUTO_TEST_CASE(T20_batches_immutable_under_removal_and_later_voting) {
     const auto a = make_body(20001), b = make_body(200011), n = make_body(200012);
-    Scripted s(20001, K37, 512, {a, b}, no_min_time, long_first_round());
+    Scripted s(20001, K32, 512, {a, b}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idn = s.host.id_of(s.node, n);
     const auto first = freeze_epoch(s, d, {ida, idb}, {n});
@@ -174,7 +174,7 @@ BOOST_AUTO_TEST_CASE(T20_cumulative_and_prefix_roots_equal_independent_oracle) {
         {make_body(200024), make_body(200025)},
         {make_body(200026)},
     };
-    Scripted s(20002, K37, 512, batches[0], no_min_time, long_first_round());
+    Scripted s(20002, K32, 512, batches[0], sample_32, long_first_round());
     Driver d(s.host, s.node);
     std::set<TxKey> overlay;
     BOOST_CHECK(s.host.stats(s.node).prefix_root == oracle_root({}));
@@ -219,7 +219,7 @@ BOOST_AUTO_TEST_CASE(T20_cumulative_and_prefix_roots_equal_independent_oracle) {
 // lists and the basis check; a fetch of `wanted` or any retained state fails the read-only comparison.
 BOOST_AUTO_TEST_CASE(T20_historical_polls_answer_batches_read_only) {
     const auto a = make_body(20003), b = make_body(200031), n = make_body(200032), z = make_body(200033), u = make_body(200034);
-    Scripted s(20003, K37, 512, {a, b}, no_min_time, long_first_round());
+    Scripted s(20003, K32, 512, {a, b}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idn = s.host.id_of(s.node, n), idz = s.host.id_of(s.node, z),
                idu = s.host.id_of(s.node, u);
@@ -227,7 +227,7 @@ BOOST_AUTO_TEST_CASE(T20_historical_polls_answer_batches_read_only) {
     freeze_epoch(s, d, {idn}, {z});
     // Epoch 3 is working, with z active and a round open that holds evidence.
     d.await();
-    d.answer_match({idz}, threshold(K37));
+    d.answer_match({idz}, threshold(K32));
     const auto o0 = oracle_root({}), o1 = oracle_root(keys_of({a, b})), o2 = oracle_root(keys_of({a, b, n}));
     const auto start = s.host.stats(s.node);
     BOOST_REQUIRE_EQUAL(start.epoch, 3U);
@@ -286,7 +286,7 @@ BOOST_AUTO_TEST_CASE(T20_memory_excludes_per_epoch_copies) {
         for (std::size_t i = 0; i < PER_EPOCH; ++i) out.push_back(make_body(200400 + 10 * epoch + i));
         return out;
     };
-    Scripted s(20004, K37, 4096, batch_of(1), no_min_time, long_first_round());
+    Scripted s(20004, K32, 4096, batch_of(1), sample_32, long_first_round());
     Driver d(s.host, s.node);
     struct Snapshot {
         std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> resources;
@@ -331,7 +331,7 @@ BOOST_AUTO_TEST_CASE(T20_memory_excludes_per_epoch_copies) {
 // last overlay root, carrying item state over a rollover, or surviving a tip fails its check here.
 BOOST_AUTO_TEST_CASE(T20_frozen_chain_checks) {
     const auto c = make_body(20005), out = make_body(200051), n = make_body(200052), m = make_body(200053);
-    Scripted s(20005, K37, 512, {c, out}, no_min_time, long_first_round());
+    Scripted s(20005, K32, 512, {c, out}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), ido = s.host.id_of(s.node, out), idn = s.host.id_of(s.node, n), idm = s.host.id_of(s.node, m);
     const auto generation = s.host.stats(s.node).tip_generation;
@@ -431,13 +431,13 @@ BOOST_AUTO_TEST_CASE(T20_a_historical_fallback_reply_decodes_and_votes_at_the_po
     auto a_bodies = shared;
     a_bodies.insert(a_bodies.end(), only_a.begin(), only_a.end());
     // B, the responder: epoch 1 freezes all of its bodies, and B moves on to epoch 2.
-    Scripted b(20500, K37, 512, b_bodies, no_min_time, long_first_round());
+    Scripted b(20500, K32, 512, b_bodies, sample_32, long_first_round());
     Driver db(b.host, b.node);
     freeze_epoch(b, db, ids_of(b.host, b.node, b_bodies));
     const auto b_view = b.host.stats(b.node);
     BOOST_REQUIRE_EQUAL(b_view.epoch, 2U);
     // A, the poller, at epoch 1 under the same default tip, so short IDs agree.
-    Scripted a(20501, K37, 512, a_bodies, no_min_time, long_first_round());
+    Scripted a(20501, K32, 512, a_bodies, sample_32, long_first_round());
     Driver da(a.host, a.node);
     BOOST_REQUIRE(a.host.stats(a.node).tip_context == b_view.tip_context);
     BOOST_REQUIRE(ids_of(a.host, a.node, shared) == ids_of(b.host, b.node, shared));

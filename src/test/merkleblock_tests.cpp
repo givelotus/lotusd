@@ -73,7 +73,7 @@ BOOST_AUTO_TEST_CASE(merkleblock_construct_from_txids_not_found) {
 
     std::set<TxId> txids2;
     txids2.insert(TxId(uint256S(
-        "0x201f4587ec86b58297edc2dd32d6fcd998aa794308aac802a8af3b0000eeffc0")));
+        "0xc0ffee00003bafa802c8aa084379aa98d9fcd632ddc2ed9782b586ec87451f20")));
     CMerkleBlock merkleBlock(block, txids2);
 
     BOOST_CHECK_EQUAL(merkleBlock.header.GetHash().GetHex(),
@@ -127,7 +127,7 @@ BOOST_AUTO_TEST_CASE(merkleblock_verify_native_body_authentication) {
     // 3. Forged 1-tx proof claiming an arbitrary fake TxId with authentic header
     // and matching nTransactions=1 must be rejected.
     const uint256 fake_txid = uint256S(
-        "0x01000000000000000000000000000000000000000000000000000000efbeadde");
+        "0xdeadbeef00000000000000000000000000000000000000000000000000000001");
     CMerkleBlock forged_fake_leaf;
     forged_fake_leaf.header = single_header;
     forged_fake_leaf.txn = CPartialMerkleTree({fake_txid}, {true});

@@ -39,7 +39,8 @@ void accepts(Rational beta, Rational epsilon) {
     auto config = valid_config();
     config.beta_max = beta;
     config.epsilon = epsilon;
-    config.run_table = table_for(beta, epsilon, 37);
+    config.sample_size = 7;
+    config.run_table = table_for(beta, epsilon, 7);
     BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
 }
 BodyOutcome outcome_of(FetchId token, BodyStatus status, BodyBinding binding, std::optional<TxHash> hash) {
@@ -48,8 +49,6 @@ BodyOutcome outcome_of(FetchId token, BodyStatus status, BodyBinding binding, st
     result.status = status;
     result.binding = binding;
     result.body_tx_hash = hash;
-    // §7.3 (v5.39): a refused row carries its body's txid, so a malformed one is malformed for its other field.
-    if (status == BodyStatus::refused && hash) v539::set_body_txid(result, refusal_txid(*hash));
     return result;
 }
 /** The bodies in W at this observation. */
@@ -75,6 +74,9 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     for (const std::uint64_t size : {std::uint64_t{0}, largest + 1, top}) {
         rejects([&](Config &c) { c.max_set_size = size; });
     }
+    for (const std::uint32_t k : {0U, 1U, 2U, 129U, std::numeric_limits<std::uint32_t>::max()}) {
+        rejects([&](Config &c) { c.sample_size = k; });
+    }
     rejects([](Config &c) { c.deadline_factor = 0; });
     for (const Time limit : {Time{0}, Time{-1}}) {
         rejects([&](Config &c) { c.max_round_duration = limit; });
@@ -82,16 +84,18 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
         rejects([&](Config &c) { c.awaiting_admission_limit = limit; });
     }
     rejects([](Config &c) { c.commitment = {}; });
-    // A run table's K range must include 37 for exactly this beta_max and epsilon (§1.4, v5.37). Taken over from
+    // A run table must cover 3..sample_size for exactly this beta_max and epsilon. Taken over from
     // the retired T13_explicit_infinities_saturation_and_stable_epsilon.
+    rejects([](Config &c) { c.sample_size = 65; });  // The built-in table covers up to 64 only.
+    rejects([](Config &c) { c.sample_size = 128; });
     rejects([](Config &c) { c.run_table = std::make_shared<const RunTable>(); });
     const Rational default_beta{1, 5}, default_epsilon{1, 1000000000};
-    const auto small = table_for(default_beta, default_epsilon, 36);
-    rejects([&](Config &c) { c.run_table = small; });
-    const auto other_beta = table_for(Rational{1, 4}, default_epsilon, 37);
-    rejects([&](Config &c) { c.run_table = other_beta; });
-    const auto other_epsilon = table_for(default_beta, Rational{1, 1000}, 37);
-    rejects([&](Config &c) { c.run_table = other_epsilon; });
+    const auto small = table_for(default_beta, default_epsilon, 8);
+    rejects([&](Config &c) { c.sample_size = 9; c.run_table = small; });
+    const auto other_beta = table_for(Rational{1, 4}, default_epsilon, 7);
+    rejects([&](Config &c) { c.sample_size = 7; c.run_table = other_beta; });
+    const auto other_epsilon = table_for(default_beta, Rational{1, 1000}, 7);
+    rejects([&](Config &c) { c.sample_size = 7; c.run_table = other_epsilon; });
     // A non-default parameter with a null table selects a table that does not match it.
     rejects([](Config &c) { c.beta_max = Rational{1, 4}; });
     rejects([](Config &c) { c.epsilon = Rational{1, 1000}; });
@@ -107,6 +111,16 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     }
     {
         auto config = default_config(largest);
+        BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
+    }
+    {
+        auto config = valid_config();
+        config.sample_size = 7;
+        BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
+    }
+    {
+        auto config = valid_config();
+        config.sample_size = 64;
         BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
     }
     {
@@ -189,51 +203,6 @@ BOOST_AUTO_TEST_CASE(T8_live_body_result_validation_and_stale_precedence) {
             if (phase == 1) r.host.change_tip(r.node, tip_with({r.c, x}, 1));
         }
     }
-    r.host.audit();
-}
-
-// v5.39 §7.3: "A txid, the refused body's TxId, is required on the `refused` rows, ignored on `not_found` with its other
-// fields, and illegal on all others", each breach "a `host_contract_error`" (events.h) with no change, like T8's
-// other malformed outcomes. So a refused/matched row with the right hash and no txid, and an admitted, held or
-// invalid/matched row with the right hash and a txid, each leave the live record as it was, while a not_found row
-// with a txid is the ordinary donor failure: probation, not an error.
-// Mutation: a core that ignores the field accepts all four malformed rows. Requiring it on not_found turns that
-// failure into a contract error, and checking it before the token is classified fails T8's stale phases.
-BOOST_AUTO_TEST_CASE(T8_body_txid_is_required_on_refused_rows_ignored_on_not_found_and_illegal_elsewhere) {
-    v539::require_body_txid();
-    Rig r(0x7438747869ULL);
-    const auto x = make_body(0x743874786978ULL);
-    const auto fetch = r.disclose(r.peer(0), x);
-    BOOST_REQUIRE_EQUAL(fetch.short_id, r.id(x));
-    std::vector<std::pair<std::string, BodyOutcome>> malformed;
-    {
-        auto refused = outcome_of(fetch.fetch_id, BodyStatus::refused, BodyBinding::matched, x->tx_hash());
-        refused.refusal = RefusalReason::policy;
-        v539::set_body_txid(refused, std::nullopt);
-        malformed.emplace_back("refused with no txid", refused);
-    }
-    for (const auto status : {BodyStatus::admitted, BodyStatus::held, BodyStatus::invalid}) {
-        auto extra = outcome_of(fetch.fetch_id, status, BodyBinding::matched, x->tx_hash());
-        v539::set_body_txid(extra, x->txid());
-        malformed.emplace_back("status " + std::to_string(static_cast<int>(status)) + " with a txid", extra);
-    }
-    for (const auto &[name, result] : malformed) {
-        BOOST_TEST_CONTEXT(name) {
-            const auto before = r.st();
-            BOOST_CHECK(r.host.apply(r.node, Event{result}).empty());
-            BOOST_CHECK(r.host.last_error(r.node) == ApiError::host_contract_error);
-            check_state_unchanged(before, r.st());
-            const auto now = r.st();
-            const auto *record = find_record(now, fetch.short_id);
-            BOOST_REQUIRE(record != nullptr);
-            BOOST_CHECK(record->fetch_id == fetch.fetch_id);
-        }
-    }
-    auto failed = outcome_of(fetch.fetch_id, BodyStatus::not_found, BodyBinding::unbound, std::nullopt);
-    v539::set_body_txid(failed, make_body(0x743874786979ULL)->txid());
-    r.host.apply(r.node, Event{failed});
-    BOOST_CHECK(r.host.last_error(r.node) != ApiError::host_contract_error);
-    BOOST_CHECK(holds(r.st().probation, fetch.short_id));
     r.host.audit();
 }
 
@@ -846,7 +815,7 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
         },
         host.now() + 1000000));
     const auto first_incarnation = *host.incarnation_of(0, key_of(x));
-    // K=37 freezes in three unanimous rounds, so a journal overflow's veto now holds node 0's epoch still.
+    // K=7 freezes quickly, so a journal overflow's veto now holds node 0's epoch still.
     host.overflow_journal(0);
     // A round whose capture holds this lifetime of x, at the instant it opens.
     BOOST_REQUIRE(host.run_until(
@@ -1052,10 +1021,7 @@ BOOST_AUTO_TEST_CASE(T8_pending_depends_on_current_fetch_or_live_decode_provenan
                 BOOST_CHECK(!holds(stats.advertised_ids, id));
                 BOOST_CHECK(!host.truth(0).contains(id));
             }
-            // §7.4: each disconnect retries a known alternate, and at 38 nodes others may have recovered x and
-            // registered, so every donor goes. The last finds no alternate, and the record ends.
-            const auto donors = find_record(host.stats(0), id)->donors;
-            for (const auto peer : donors) host.disconnect_peer(0, peer);
+            host.disconnect_peer(0, donor);
             const auto stats = host.stats(0);
             BOOST_CHECK(find_record(stats, id) == nullptr);
             BOOST_CHECK(!holds(stats.reference, id));

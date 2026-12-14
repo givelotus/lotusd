@@ -174,7 +174,7 @@ class RESTTest(BitcoinTestFramework):
         )
         output = BytesIO(bin_response)
         (chain_height,) = unpack("<i", output.read(4))
-        response_hash = output.read(32).hex()
+        response_hash = output.read(32)[::-1].hex()
 
         # Check if getutxo's chaintip during calculation was fine
         assert_equal(bb_hash, response_hash)
@@ -360,7 +360,7 @@ class RESTTest(BitcoinTestFramework):
             req_type=ReqType.BIN,
             ret_type=RetType.BYTES,
         )
-        blockhash = resp_bytes.hex()
+        blockhash = resp_bytes[::-1].hex()
         assert_equal(blockhash, bb_hash)
 
         # Check invalid blockhashbyheight requests

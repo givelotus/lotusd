@@ -34,8 +34,6 @@ class AvalancheCooldownTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
             # Keep rejection checks inside the cooldown on loaded hosts.
             # Expiry is checked separately after restarting with 100 ms.
             "-avacooldown=600000",

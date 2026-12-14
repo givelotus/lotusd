@@ -59,8 +59,6 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "-avastalevotethreshold=256",
             # Off by default
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
             # Announce each transaction to every peer: the test waits for
             # the whole quorum to hear of one, and by default only a subset
             # of the peers is told.

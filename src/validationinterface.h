@@ -27,7 +27,6 @@ class CBlockIndex;
 struct CBlockLocator;
 class Coin;
 enum class MemPoolRemovalReason;
-struct TemplateLayer;
 
 /**
  * Implement this to subscribe to events generated in validation
@@ -211,16 +210,6 @@ protected:
     virtual void TransactionInvalidated(
         const CTransactionRef &tx,
         std::shared_ptr<const std::vector<Coin>> spent_coins) {};
-    /**
-     * The transactions Snowstorm holds frozen on the tip changed, from the
-     * members of `before` to those of `after`: each is the newest complete
-     * frozen layer (null for none), its members those of its batch and of
-     * every layer below it. A freeze extends the chain; a new tip replaces
-     * it. The layers are immutable, so a listener may walk them at leisure.
-     */
-    virtual void FrozenSetChanged(std::shared_ptr<const TemplateLayer> before,
-                                  std::shared_ptr<const TemplateLayer> after) {
-    };
 
     friend class ValidationSignals;
     friend class ValidationSignalsImpl;
@@ -343,8 +332,6 @@ public:
     void TransactionInvalidated(
         const CTransactionRef &tx,
         std::shared_ptr<const std::vector<Coin>> spent_coins);
-    void FrozenSetChanged(std::shared_ptr<const TemplateLayer> before,
-                          std::shared_ptr<const TemplateLayer> after);
 };
 
 #endif // BITCOIN_VALIDATIONINTERFACE_H

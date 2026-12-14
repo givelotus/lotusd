@@ -78,14 +78,7 @@ class FastSyncLateBlockTest(BitcoinTestFramework):
         self.log.info("Join from headers and the snapshot")
         for height in range(1, PIVOT + 1):
             joiner.submitheader(source.getblockheader(source.getblockhash(height), False))
-        # The pivot's own coinbase coins are not in its coin tree: they
-        # come from the pivot block.
-        joined = joiner.setfastsyncpivot(
-            pivot_hash,
-            roots.raw_payload.hex(),
-            shard_hex,
-            source.getblock(pivot_hash, 0),
-        )
+        joined = joiner.setfastsyncpivot(pivot_hash, roots.raw_payload.hex(), shard_hex)
         assert_equal(joined["earliest_verified_height"], PIVOT)
 
         def follow(height):

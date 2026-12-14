@@ -18,7 +18,6 @@ from test_framework.blocktools import (
 )
 from test_framework.fees import legacy_cost, quiet_relay_fee
 from test_framework.messages import (
-    id_order,
     COutPoint,
     CTransaction,
     CTxIn,
@@ -229,7 +228,7 @@ class TransactionOrderingTest(BitcoinTestFramework):
         assert_equal(len(replay_tx_block.vtx), 16)
         replay_tx_block.vtx.append(proper_block.vtx[5])
         replay_tx_block.vtx = [replay_tx_block.vtx[0]] + sorted(
-            replay_tx_block.vtx[1:], key=lambda tx: id_order(tx.txid_hex)
+            replay_tx_block.vtx[1:], key=lambda tx: tx.txid_hex
         )
         update_block(4449)
         peer.send_blocks_and_test(

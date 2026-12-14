@@ -6,7 +6,6 @@
 #include "commitment.h"
 #include "vendor/blake3/blake3.h"
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 

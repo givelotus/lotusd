@@ -60,22 +60,12 @@ class LaunchStalledChainTest(BitcoinTestFramework):
 
 
         def relayed():
-            # The clock is fixed by -mocktime, and the peer asks for the
-            # payment only once its clock has moved. Its request is good for
-            # two seconds of that clock: a reply that arrives later is
-            # dropped as unasked for, and nobody announces the payment again.
-            # So move the clock one second at a time, and give the reply
-            # real time to arrive before moving it again.
+            # The clock is fixed by -mocktime; relay timers need it to move.
             nonlocal clock
-            clock += 1
+            clock += 5
             node.setmocktime(clock)
             peer.setmocktime(clock)
-            deadline = time.time() + 2
-            while time.time() < deadline:
-                if txid in peer.getrawmempool():
-                    return True
-                time.sleep(0.05)
-            return False
+            return txid in peer.getrawmempool()
 
         self.wait_until(relayed)
         block = self.generatetoaddress(peer, 1, address, sync_fun=lambda: self.sync_blocks([node, peer]))[0]

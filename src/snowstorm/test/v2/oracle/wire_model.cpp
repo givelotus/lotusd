@@ -258,8 +258,8 @@ Parsed parse(ByteView bytes) {
         m.mode = r.byte();
         m.n = r.le(8);
         const u64 count = r.compact();
-        if (!r.ok || m.mode > 1) return bad;
-        if (m.mode == 0) {
+        if (!r.ok || m.mode > 2) return bad;
+        if (m.mode == 0 || m.mode == 2) {
             if (m.n < 1 || count != m.n) return bad;
         } else {
             if (m.n != 0 || count < 1 || count > probe_list(m.set_size).size()) return bad;
@@ -311,7 +311,7 @@ Parsed parse(ByteView bytes) {
         m.root = r.array<32>();
         m.scope = r.byte();
         const u64 count = r.compact();
-        if (!r.ok || m.scope != 0 || count < 1 || count > MAX_REPAIR_RANGES) return bad;
+        if (!r.ok || m.scope > 1 || count < 1 || count > MAX_REPAIR_RANGES) return bad;
         for (u64 i = 0; i < count; ++i) {
             RepairRange range;
             range.lo = r.le(8);

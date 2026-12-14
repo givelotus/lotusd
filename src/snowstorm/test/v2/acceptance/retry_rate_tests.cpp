@@ -17,7 +17,7 @@ using namespace snowstorm::v2::test;
 using namespace snowstorm::v2::test::rounds;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K32 = 32;
 struct Fall {
     Time at{};
     std::uint64_t cells{};
@@ -33,7 +33,7 @@ struct Stuck {
     IdSet raw;
     std::vector<PollRecord> polls;
     static constexpr std::array<std::uint64_t, 4> CELLS{1, 2, 3, 4};
-    explicit Stuck(std::uint64_t seed) : c(make_body(seed)), s(seed, K37 + 1, 512, {c}, no_min_time, long_first_round()), d(s.host, s.node) {
+    explicit Stuck(std::uint64_t seed) : c(make_body(seed)), s(seed, K32 + 1, 512, {c}, sample_32, long_first_round()), d(s.host, s.node) {
         idc = s.host.id_of(s.node, c);
         raw.insert(idc);
         BodyRule hold;

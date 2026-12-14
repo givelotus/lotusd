@@ -119,13 +119,6 @@ static const bool DEFAULT_DISABLE_WALLET = false;
 //! -wallettxversion default: the version of the transactions the send RPCs
 //! build. Regtest alone accepts another, 2, the inherited format.
 constexpr int DEFAULT_WALLET_TX_VERSION{7};
-/**
- * Whether the wallets of this node send in the inherited format (version 2)
- * instead of version 7, and hand out addresses of the inherited form by
- * default. Only regtest can say so, with -wallettxversion=2: it is the one
- * network that accepts that format.
- */
-bool WalletBuildsInheritedFormat();
 //! -maxtxfee default
 constexpr Amount DEFAULT_TRANSACTION_MAXFEE{10 * COIN}; // 10 XPI
 //! Discourage users to set fees higher than this amount (in satoshis) per kB
@@ -812,18 +805,6 @@ public:
      * entry. */
     util::Result<CTxDestination>
     GetNewNativeDestination(const std::string &label);
-    /** A native keyhash change address: a new internal key's keyhash
-     * address, with no address book entry. */
-    util::Result<CTxDestination> GetNewNativeChangeDestination();
-    /** The native keyhash address of the key behind a legacy key address,
-     * when the wallet knows that key and it is compressed. */
-    std::optional<CTxDestination>
-    NativeDestinationForWalletKey(const CTxDestination &legacy) const
-        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    /** The addresses of a key on this wallet's chain, the default form
-     * first: its native keyhash address when the key is compressed, preceded
-     * by its legacy address where the chain accepts legacy transactions. */
-    std::vector<CTxDestination> GetKeyAddresses(const CPubKey &pubkey) const;
     /** Resolve the destination of canonical output bytes, without rewriting
      * them. */
     bool GetDestinationForOutput(const CTxOut &out, CTxDestination &dest) const

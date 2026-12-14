@@ -26,12 +26,12 @@ chronik::native::ByteView AsBytes(const std::string &s) {
 
 namespace chronik::native::query {
 
-std::optional<Hash32> ParseHashHex(std::string_view hex) {
+std::optional<Hash32> ParseHashBeHex(std::string_view hex) {
     std::optional<Bytes> bytes = HexDecode(hex);
     if (!bytes || bytes->size() != 32) {
         return std::nullopt;
     }
-    return Hash32::FromBytes(*bytes);
+    return Hash32::FromReversed(*bytes);
 }
 
 namespace {
@@ -67,7 +67,7 @@ std::optional<int32_t> ParseI32(std::string_view s) {
 
 HashOrHeight ParseHashOrHeight(std::string_view hash_or_height) {
     HashOrHeight result;
-    if (std::optional<Hash32> hash = ParseHashHex(hash_or_height)) {
+    if (std::optional<Hash32> hash = ParseHashBeHex(hash_or_height)) {
         result.is_hash = true;
         result.hash = *hash;
         return result;
@@ -454,12 +454,11 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
         p->set_input_script(BytesStr(input.script));
         if (input.coin) {
             p->set_output_script(BytesStr(input.coin->output.script));
-            SetOutputValue(*p, input.coin->output);
+            p->set_sats(input.coin->output.sats);
             p->set_is_legacy(input.coin->is_legacy);
         }
         p->set_sequence_no(input.sequence);
         p->set_expired_spend(input.expired_spend);
-        p->set_is_mint(input.is_mint);
         if (params.token) {
             if (auto token = params.token->InputTokenProto(input_idx)) {
                 *p->mutable_token() = std::move(*token);
@@ -470,7 +469,7 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
         const TxOutput &output = tx.outputs[output_idx];
         proto::TxOutput *p = result.add_outputs();
         p->set_is_legacy(tx.version < 7);
-        SetOutputValue(*p, output);
+        p->set_sats(output.sats);
         p->set_output_script(BytesStr(output.script));
         if (!output.state_root.empty()) {
             p->set_state_root(BytesStr(output.state_root));
@@ -522,24 +521,11 @@ proto::Tx MakeTxProto(const MakeTxProtoParams &params) {
     result.set_is_final(
         params.is_final_preconsensus ||
         (params.block && params.avalanche.IsFinalHeight(params.block->height)));
-    result.set_tx_status(TxStatusOf(params.block != nullptr, params.is_frozen));
     return result;
 }
 
 bool IsFinalPreconsensus(const Host &host, const TxId &txid) {
     return host.IsFinalizedPreConsensus(txid).value_or(false);
-}
-
-proto::TxStatus TxStatusOf(bool confirmed, bool frozen) {
-    if (confirmed) {
-        return proto::TX_STATUS_CONFIRMED;
-    }
-    return frozen ? proto::TX_STATUS_FROZEN : proto::TX_STATUS_UNCONFIRMED;
-}
-
-bool IsFrozen(const Host &host, const TxId &txid) {
-    const std::vector<bool> frozen = host.AreFrozen({txid});
-    return !frozen.empty() && frozen[0];
 }
 
 // -------------------------------------------------------- tx rendering ----
@@ -568,7 +554,7 @@ proto::Tx RenderTx(const RenderCtx &ctx, const TxJob &job,
         return MakeTxProto(MakeTxProtoParams{
             *mjob->tx, outputs_spent, mjob->time_first_seen, false, nullptr,
             ctx.avalanche, mjob->token ? &*mjob->token : nullptr,
-            is_final_preconsensus, IsFrozen(ctx.host, mjob->tx->txid)});
+            is_final_preconsensus});
     }
     const DbTxJob &djob = std::get<DbTxJob>(job);
     Tx tx;

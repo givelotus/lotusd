@@ -5,7 +5,7 @@
 
 import random
 import threading
-import time
+from decimal import Decimal
 
 from test_framework.avatools import (
     AvalancheVoteError,
@@ -13,13 +13,10 @@ from test_framework.avatools import (
     get_ava_p2p_interface,
 )
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, get_rpc_proxy
+from test_framework.util import get_rpc_proxy
 from test_framework.wallet import MiniWallet
 
 QUORUM_NODE_COUNT = 16
-# Seconds between starting a block and asking for the template after it,
-# times 0 to 4
-LONGPOLL_RACE_DELAY = 0.001
 
 
 class LongpollThread(threading.Thread):
@@ -97,36 +94,16 @@ class GetBlockTemplateLPTest(BitcoinTestFramework):
         assert not thr.is_alive()
 
         self.log.info(
-            "Test that a longpoll a new block ends returns a template on that block"
-        )
-        # A block is announced a moment before the template that builds on it
-        # is published. A longpoll that arrives in that moment must wait for
-        # the new template: not answer with the old one, and not fail. The
-        # request races the block here; the moment itself is microseconds.
-        for i in range(25):
-            longpollid = self.nodes[0].getblocktemplate()["longpollid"]
-            mined = []
-            miner = threading.Thread(
-                target=lambda: mined.extend(
-                    self.generate(miniwallets[1], 1, sync_fun=self.no_op)
-                )
-            )
-            miner.start()
-            time.sleep(LONGPOLL_RACE_DELAY * (i % 5))
-            template = self.nodes[0].getblocktemplate({"longpollid": longpollid})
-            miner.join()
-            assert_equal(template["previousblockhash"], mined[0])
-        self.sync_all()
-
-        self.log.info(
             "Test that introducing a new transaction into the mempool will terminate"
             " the longpoll"
         )
         thr = LongpollThread(self.nodes[0])
         thr.start()
-        # Submit a transaction that pays what the node asks. A random rate,
-        # as this test used, is refused whenever it falls below that.
-        miniwallets[0].send_self_transfer(from_node=random.choice(self.nodes))
+        # generate a random transaction and submit it
+        fee_rate = Decimal("0.10") * random.randint(0, 20)
+        miniwallets[0].send_self_transfer(
+            from_node=random.choice(self.nodes), fee_rate=fee_rate
+        )
         # after 5 seconds (1 minute on mainnet and testnet), every second (10s
         # on mainnet and testnet) the mempool is probed, so in 7 seconds it
         # should have returned

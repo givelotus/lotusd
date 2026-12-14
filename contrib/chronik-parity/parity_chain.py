@@ -237,7 +237,7 @@ class V2Tx:
                         + len(self.vin).to_bytes(2, "little")
                         + len(self.vout).to_bytes(2, "little"))
         for txid, n in self.vin:
-            raw += bytes.fromhex(txid) + n.to_bytes(4, "little")
+            raw += bytes.fromhex(txid)[::-1] + n.to_bytes(4, "little")
             raw += (0xFFFFFFFF).to_bytes(4, "little") + b"\x01"
             raw += _cs(0) + _cs(1) + _cs(len(V2_OP1)) + V2_OP1 + _cs(0) + _cs(0)
         for o in self.vout:
@@ -1191,7 +1191,7 @@ class ParityChain(BitcoinTestFramework):
             return None
         info = compare.load_pb().BlockchainInfo()
         info.ParseFromString(resp["body_bytes"])
-        return info.tip_hash.hex(), info.tip_height
+        return info.tip_hash[::-1].hex(), info.tip_height
 
     def sync_both(self, timeout=120):
         for n in self.nodes:
@@ -1233,7 +1233,7 @@ class ParityChain(BitcoinTestFramework):
 
         tip_b64_set = {
             base64.b64encode(bytes.fromhex(tip)).decode("ascii"),
-            base64.b64encode(bytes.fromhex(tip)).decode("ascii"),
+            base64.b64encode(bytes.fromhex(tip)[::-1]).decode("ascii"),
         }
         while True:
             resp = ep.request({

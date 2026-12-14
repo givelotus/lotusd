@@ -255,39 +255,6 @@ FeeFloor FeeFloorFor(const MonetaryProfile &profile,
     return floor;
 }
 
-namespace {
-// Fee per cost unit, compared exactly: fee_a / cost_a > fee_b / cost_b when
-// fee_a * cost_b > fee_b * cost_a.
-bool PaysMorePerCost(const FeeFloorCandidate &a, const FeeFloorCandidate &b) {
-    using Wide = unsigned __int128;
-    return Wide(a.fee) * b.cost > Wide(b.fee) * a.cost;
-}
-
-// Whether a run of candidates whose costs total `total` can form a block,
-// given `least`, the member paying the least per cost unit: the others pay a
-// rate at least as high, so they meet the floor if it does.
-bool RunMeetsFeeFloor(const MonetaryProfile &profile,
-                      const MonetaryState &parent, uint64_t block_size_limit,
-                      const Int &total, const FeeFloorCandidate &least) {
-    return FeeFloorFor(profile, parent, block_size_limit, total)
-        .Meets(least.cost, least.fee);
-}
-} // namespace
-
-void FeeFloorSet::Add(const FeeFloorCandidate &candidate) {
-    m_total += candidate.cost;
-    if (!m_least || PaysMorePerCost(*m_least, candidate)) {
-        m_least = candidate;
-    }
-}
-
-bool FeeFloorSet::AllKept(const MonetaryProfile &profile,
-                          const MonetaryState &parent,
-                          uint64_t block_size_limit) const {
-    return !m_least || RunMeetsFeeFloor(profile, parent, block_size_limit,
-                                        m_total, *m_least);
-}
-
 std::vector<bool> SelectAtFeeFloor(
     const MonetaryProfile &profile, const MonetaryState &parent,
     uint64_t block_size_limit,
@@ -296,9 +263,12 @@ std::vector<bool> SelectAtFeeFloor(
     for (size_t i = 0; i < order.size(); ++i) {
         order[i] = i;
     }
-    // Descending fee per cost unit.
+    // Descending fee per cost unit, compared exactly: fee_a / cost_a >
+    // fee_b / cost_b when fee_a * cost_b > fee_b * cost_a.
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-        return PaysMorePerCost(candidates[a], candidates[b]);
+        using Wide = unsigned __int128;
+        return Wide(candidates[a].fee) * candidates[b].cost >
+               Wide(candidates[b].fee) * candidates[a].cost;
     });
     // Total cost of the first k in that order.
     std::vector<Int> total(order.size() + 1);
@@ -314,8 +284,9 @@ std::vector<bool> SelectAtFeeFloor(
         if (k == 0) {
             return true;
         }
-        return RunMeetsFeeFloor(profile, parent, block_size_limit, total[k],
-                                candidates[order[k - 1]]);
+        const FeeFloorCandidate &last = candidates[order[k - 1]];
+        return FeeFloorFor(profile, parent, block_size_limit, total[k])
+            .Meets(last.cost, last.fee);
     };
     size_t low = 0, high = order.size();
     while (low < high) {

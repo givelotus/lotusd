@@ -66,7 +66,6 @@ add_executable(bitcoin-bench
 	metrics.cpp
 	metrics_overhead.cpp
 	nanobench.cpp
-	netsize.cpp
 	pool.cpp
 	peer_eviction.cpp
 	poly1305.cpp
@@ -74,7 +73,6 @@ add_executable(bitcoin-bench
 	readwriteblock.cpp
 	rollingbloom.cpp
 	txrelay_index.cpp
-	utxo_tree_store.cpp
 	rpc_blockchain.cpp
 	rpc_mempool.cpp
 	streams_findbyte.cpp
@@ -124,17 +122,4 @@ set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY ADDITIONAL_CLEAN_FI
 if(UNIX)
 	add_executable(p2p-load EXCLUDE_FROM_ALL p2p_load.cpp)
 	target_link_libraries(p2p-load server bitcoinconsensus)
-
-	if(ENABLE_SNOWSTORM)
-		# Fixture and load tool for contrib/bench/snowstorm-sustained.
-		add_executable(snowstorm-sustained EXCLUDE_FROM_ALL snowstorm_sustained.cpp)
-		target_link_libraries(snowstorm-sustained server bitcoinconsensus)
-
-		# Synthetic Snowstorm peers for contrib/bench/snowstorm-sustained/peers.py.
-		# It reads per-thread CPU and RSS through Mach, so it is macOS-only.
-		if(APPLE)
-			add_executable(snowstorm-peers EXCLUDE_FROM_ALL snowstorm_peers.cpp)
-			target_link_libraries(snowstorm-peers server bitcoinconsensus)
-		endif()
-	endif()
 endif()

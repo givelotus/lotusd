@@ -4,7 +4,6 @@
 
 #include <node/chainstate.h>
 
-#include <arith_uint256.h>
 #include <chainparams.h>
 #include <config.h>
 #include <consensus/params.h>
@@ -215,8 +214,7 @@ ChainstateLoadResult LoadChainstate(ChainstateManager &chainman,
             BCLog::ALL, "chainstate_minimum_work_below_default",
             "Warning: nMinimumChainWork set below default value of {expected_minimum_chain_work_hex}")
             .Field(BCLog::LogField::ExpectedMinimumChainWorkHex,
-                   UintToArith256(chainman.GetConsensus().nMinimumChainWork)
-                       .GetHex());
+                   chainman.GetConsensus().nMinimumChainWork.GetHex());
     }
     if (chainman.m_blockman.GetPruneTarget() ==
         BlockManager::PRUNE_TARGET_MANUAL) {

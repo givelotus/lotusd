@@ -8,7 +8,7 @@ import json
 import socket
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, p2p_port
 
 
 class SocketFailureLoggingTest(BitcoinTestFramework):
@@ -20,13 +20,11 @@ class SocketFailureLoggingTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         assert_equal(node.getblockcount(), 0)
-        # A bound, non-listening TCP port times out on macOS. Take a port the
-        # kernel says is free and close it before connecting, so the kernel
-        # refuses the connection instead. A port derived from the test's seed
-        # can be in use by a test with many nodes running at the same time.
+        # A bound, non-listening TCP port times out on macOS. Close this
+        # seed-owned port before connecting so the kernel refuses it instead.
+        port = p2p_port(40)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
-            reserved.bind(("127.0.0.1", 0))
-            port = reserved.getsockname()[1]
+            reserved.bind(("127.0.0.1", port))
         destination = f"127.0.0.1:{port}"
         node.addnode(destination, "onetry")
         self.wait_until(

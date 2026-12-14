@@ -22,7 +22,7 @@ namespace snowstorm::v2 {
 inline constexpr std::uint32_t SCORE_FRACTION_BITS{4};
 /** §8.3: fractional bits of the integer mass recursion, so Q=2^120. */
 inline constexpr std::uint32_t MASS_FRACTION_BITS{120};
-/** §8.3: the largest K the run table generator supports. The core samples Config::sample_size. */
+/** §8.3: the largest K the run table generator supports. The core samples SAMPLE_SIZE. */
 inline constexpr std::uint32_t MAX_SAMPLE_SIZE{128};
 /** §8.3: a table with any longer required run is infeasible. */
 inline constexpr std::uint32_t MAX_RUN_LENGTH{4096};
@@ -33,42 +33,10 @@ inline constexpr std::uint64_t NO_RUN_THRESHOLD{UINT64_MAX};
 /** §8.3: min{y : Pr[Binomial(K,(1+beta)/2) >= y] < 1/2}. Requires 3<=K<=MAX_SAMPLE_SIZE and
  * 0<=beta<1/3. Returns invalid_argument otherwise, with `threshold` unchanged. */
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept;
-/** §8.1: the default K. K is the node's own `Config::sample_size`: no message carries it, so
- * nodes with different K poll each other. */
+/** §8.1: K. Every round samples exactly this many pollable peers. */
 inline constexpr std::uint32_t SAMPLE_SIZE{37};
-/** §8.1: the smallest K. Below it t_in=a+1 exceeds K-1, so one silent peer moves an item out. */
-inline constexpr std::uint32_t MIN_SAMPLE_SIZE{7};
-/** §8.1 [v5.44, the owner's decision of 2026-12-13]: the peers one round polls, from the D
- * pollable peers present at its start and the node's K. With D at or above K a round samples K of
- * them; with fewer it polls every one, when `rounds_may_open` lets the round open. */
-constexpr std::uint32_t polled_peers(std::uint32_t d, std::uint32_t k) noexcept { return d < k ? d : k; }
-/** §8.1 [v5.44, the owner's second decision of 2026-12-13, "let's just not turn on snowstorm < 15 nodes on
- * testnet, and <37 on mainnet"]: whether a round that polls `n` peers (`polled_peers(D, K)`) may
- * open: when n is at least `minimum`, the node's Config::min_polled. That is K itself on every real
- * network (37 on mainnet, 15 on testnet), so there no round polls fewer than K; only a test lowers
- * it. A round that may not open polls nothing, moves no preference and freezes nothing; the node
- * still answers polls. At a tip's arrival this is the on or off decision; within a tip it pauses
- * rounds. No estimate of the network's size enters it. The one rule for "enough peers": the core
- * and the host both read it, with the one minimum the host passes in. */
-constexpr bool rounds_may_open(std::uint32_t n, std::uint32_t minimum) noexcept { return n != 0 && n >= minimum; }
-/** §8.1 [v5.44]: a round that polls fewer peers than this needs every one of them: the root
- * succeeds and an item side wins only when all of them answer and agree, and a run qualifies
- * after `UNANIMOUS_RUN_LENGTH` such rounds in a row. From this many up, the table's row for the
- * number polled decides, as it does for K. */
-inline constexpr std::uint32_t UNANIMOUS_BELOW{MIN_SAMPLE_SIZE};
-/** §8.3 [v5.44, the owner's decision of 2026-12-13, superseding a length formula]: below
- * UNANIMOUS_BELOW polled, the root run and an item run alike qualify after this many unanimous
- * rounds in a row. The table's lengths are for fresh random samples; polling the same fixed
- * peers again adds no new evidence, and safety there rests on unanimity. */
-inline constexpr std::uint32_t UNANIMOUS_RUN_LENGTH{3};
-/** §8.1: whether a node may sample K peers. K is odd, so that no round can be a tie. A node also
- * needs its run table to cover K. */
-constexpr bool valid_sample_size(std::uint32_t k) noexcept {
-    return k >= MIN_SAMPLE_SIZE && k <= MAX_SAMPLE_SIZE && k % 2 == 1;
-}
-/** §§8.2,8.3: provisional v5.40 vote thresholds, derived from K and a. The default K of 37 (§8.1)
- * gives t_in=a+1=24, t_out=19 and a FINAL-in gate of 31. `k` is the number a round polled, and
- * t_in is at most k: below UNANIMOUS_BELOW, where a=k, staying IN takes every peer. */
+/** §§8.2,8.3: provisional v5.40 vote thresholds, derived from K and a. K is 37 (§8.1), giving
+ * t_in=a+1=24, t_out=19 and a FINAL-in gate of 31. */
 struct VoteThresholds {
     std::uint32_t t_in{};
     std::uint32_t t_out{};
@@ -76,7 +44,7 @@ struct VoteThresholds {
 };
 constexpr VoteThresholds vote_thresholds(std::uint32_t k, std::uint32_t a) noexcept {
     const std::uint32_t five_sixths = (5 * k + 5) / 6;
-    return {a + 1 < k ? a + 1 : k, k / 2 + 1, a > five_sixths ? a : five_sixths};
+    return {a + 1, k / 2 + 1, a > five_sixths ? a : five_sixths};
 }
 /** §8.2: the plurality floor when `conflict_plurality_floor` is zero. */
 constexpr std::uint32_t default_plurality_floor(std::uint32_t k) noexcept { return k - k / 5; }
@@ -111,15 +79,6 @@ private:
 /** §8.3: the built-in table, for K in 3..64 at beta=1/5 and epsilon=10^-9. Its digest is
  * recorded only when two independently written generators agree (Stage B). */
 const RunTable &default_run_table() noexcept;
-/** §§8.3, 8.6 [v5.44]: the evidence of a round that polled n peers. From UNANIMOUS_BELOW up, the
- * table's row for n (`threshold`, `score`, `max_run_length`, `run_qualifies`). Below it, the
- * success threshold is n, a success scores 1, and a run qualifies at UNANIMOUS_RUN_LENGTH, for
- * the root and an item side alike; zero polled scores nothing and never qualifies. */
-std::uint32_t round_threshold(const RunTable &table, std::uint32_t n) noexcept;
-std::uint64_t round_score(const RunTable &table, std::uint32_t n, std::uint32_t y) noexcept;
-std::uint32_t round_max_run_length(const RunTable &table, std::uint32_t n, RunScope scope) noexcept;
-bool round_run_qualifies(const RunTable &table, std::uint32_t n, RunScope scope, std::uint64_t run_length,
-                         std::uint64_t run_score) noexcept;
 /** §8.3: run the integer procedure. Offline or at startup only; it may allocate and take
  * minutes. Returns invalid_argument, or infeasible beyond MAX_RUN_LENGTH or
  * MAX_RUN_TABLE_WORK, with `out` unchanged. Never called by the core. */

@@ -151,7 +151,6 @@ std::vector<Bytes> TxMembersForGroup(const GroupDef &group,
  */
 std::vector<TableSpec> GroupTableSpecs(const GroupDef &group);
 
-class IndexerImpl;
 class Router;
 class SubscriptionHub;
 
@@ -177,12 +176,7 @@ public:
     /** same_env_txn is the core's txn for SameEnv, nullptr for OwnEnv. */
     virtual void Connect(const Block &block, WriteTxn *same_env_txn) = 0;
     virtual void Disconnect(const Block &block, WriteTxn *same_env_txn) = 0;
-    /**
-     * `indexer` is the core indexer the routes may read (its mempool and the
-     * groups indexed for extensions); nullptr where there is none.
-     */
-    virtual void RegisterRoutes(Router & /*router*/,
-                                const IndexerImpl * /*indexer*/) {}
+    virtual void RegisterRoutes(Router & /*router*/) {}
     /**
      * Called once at indexer startup, before any subscription: add the
      * extension's subscription groups and the WsSub script types they serve

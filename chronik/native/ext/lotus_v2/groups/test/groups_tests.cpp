@@ -225,8 +225,7 @@ BOOST_AUTO_TEST_CASE(test_v2_three_branch_and_asset_indexing) {
     host.Extend(block2);
     ix->OnBlockConnected(block2);
 
-    // Each entry holds the coin's sats and its output frame.
-    const index::UtxoEntry utxo{{2, 0}, 5000, v2_script};
+    const index::UtxoEntry utxo{{2, 0}, 5000, {}};
     {
         auto snap = ix->Impl().Snapshot();
         index::GroupHistoryReader branches(snap.Store(), snap.Txn(),

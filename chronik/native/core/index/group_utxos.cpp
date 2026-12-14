@@ -160,8 +160,7 @@ UtxoEntry GroupUtxoWriter::OutputUtxo(const IndexTx &index_tx,
 UtxoEntry GroupUtxoWriter::InputUtxo(const IndexTx &index_tx,
                                      size_t idx) const {
     const TxInput &input = index_tx.tx->inputs.at(idx);
-    // Group members are inputs that spend a coin, so the tx num is set.
-    const DbOutpoint outpoint{index_tx.input_nums.at(idx).value(),
+    const DbOutpoint outpoint{index_tx.input_nums.at(idx),
                               input.prev_out.out_idx};
     if (!input.coin) {
         // UtxoData::default()

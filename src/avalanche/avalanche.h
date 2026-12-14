@@ -45,6 +45,11 @@ static constexpr double AVALANCHE_DEFAULT_MIN_QUORUM_CONNECTED_STAKE_RATIO =
  */
 static constexpr double AVALANCHE_DEFAULT_MIN_AVAPROOFS_NODE_COUNT = 8;
 
+/**
+ * Default minimum number of connected Avalanche nodes required for quorum.
+ */
+static constexpr size_t AVALANCHE_DEFAULT_MIN_QUORUM_NODES = 8;
+
 /** Default for -persistavapeers */
 static constexpr bool DEFAULT_PERSIST_AVAPEERS{true};
 

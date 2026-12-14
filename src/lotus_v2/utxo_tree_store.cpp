@@ -6,29 +6,17 @@
 
 #include "vendor/libmdbx/mdbx.h"
 
-#include <crypto/siphash.h>
-#include <span.h>
-
 #include <algorithm>
-#include <cstdarg>
-#include <cstdio>
 #include <cstring>
-#include <string_view>
 #include <system_error>
 #include <utility>
 
 // On-disk layout. Integers are little-endian.
 //
-//   nodes         hash[32]   -> record || check[8]
-//   block_states  block[32]  -> u64 height || state || check[8]
+//   nodes         hash[32]   -> record
+//   block_states  block[32]  -> u64 height || state
 //   meta          "store"    -> magic[8] || u32 schema || chain id[32]
-//                 "flushed"  -> block[32] || check[8]  (absent in a new store)
-//
-// `check` is SipHash-2-4 of the table's name, the key and everything before
-// it in the value. Every value is checked when it is read, before any of it
-// is used: a record the tree's own hashes do not cover (the depths, keys and
-// sums an interior node keeps of its children, which are used before the
-// child is read) is covered by this. The "store" record is compared whole.
+//                 "flushed"  -> block[32]   (absent in a new store)
 
 namespace lotus::v2 {
 
@@ -41,10 +29,7 @@ constexpr char META_KEY[] = "store";
 constexpr uint8_t META_MAGIC[8] = {'U', 'T', 'X', 'O', 'T', 'R', 'E', 'E'};
 constexpr char FLUSHED_KEY[] = "flushed";
 // 3: a block's state ends with the block's difficulty bits.
-// 4: every value but the "store" record ends with its check.
-// 5: a block's coinbase coins enter the tree with the block's child, and a
-//    block's state ends with those coins, which are not in its tree.
-constexpr uint32_t SCHEMA_VERSION = 5;
+constexpr uint32_t SCHEMA_VERSION = 3;
 constexpr size_t META_SIZE = sizeof(META_MAGIC) + 4 + HASH_SIZE;
 
 constexpr size_t MAX_POOLED_READ_TXNS = 64;
@@ -85,14 +70,6 @@ void PutLE64(uint8_t *out, uint64_t value) {
     for (int i = 0; i < 8; ++i) {
         out[i] = uint8_t(value >> (8 * i));
     }
-}
-
-uint32_t GetLE32(const uint8_t *in) {
-    uint32_t value = 0;
-    for (int i = 0; i < 4; ++i) {
-        value |= uint32_t{in[i]} << (8 * i);
-    }
-    return value;
 }
 
 uint64_t GetLE64(const uint8_t *in) {
@@ -175,68 +152,6 @@ struct Cursor {
     }
 };
 
-// What a value is checked against. Not a secret: it finds damage, it does
-// not stop anyone who can write the file.
-constexpr size_t CHECK_SIZE = 8;
-constexpr uint64_t CHECK_K0 = 0x6c6f7475732d7574; // "lotus-ut"
-constexpr uint64_t CHECK_K1 = 0x786f2d747265652e; // "xo-tree."
-
-uint64_t CheckOf(std::string_view table, std::span<const uint8_t> key,
-                 std::span<const uint8_t> body) {
-    // Whole words first: CSipHasher takes them only before any bytes.
-    return CSipHasher(CHECK_K0, CHECK_K1)
-        .Write(uint64_t{table.size()})
-        .Write(uint64_t{key.size()})
-        .Write(MakeUCharSpan(table))
-        .Write(key)
-        .Write(body)
-        .Finalize();
-}
-
-std::span<const uint8_t> SpanOf(const MDBX_val &val) {
-    return {Bytes(val), val.iov_len};
-}
-
-// The value to store: `body` followed by its check.
-std::vector<uint8_t> Sealed(std::string_view table,
-                            std::span<const uint8_t> key,
-                            std::span<const uint8_t> body) {
-    std::vector<uint8_t> value(body.size() + CHECK_SIZE);
-    std::copy(body.begin(), body.end(), value.begin());
-    PutLE64(value.data() + body.size(), CheckOf(table, key, body));
-    return value;
-}
-
-constexpr char NODES[] = "nodes";
-constexpr char BLOCK_STATES[] = "block_states";
-constexpr char META[] = "meta";
-
-// The record an error names.
-std::string RecordName(std::string_view table, const MDBX_val &key) {
-    if (key.iov_len == HASH_SIZE) {
-        const std::string hash = HexStr(HashAt(Bytes(key)));
-        return table == NODES ? "node " + hash : "the state of block " + hash;
-    }
-    return "the " + std::string(static_cast<const char *>(key.iov_base),
-                                key.iov_len) +
-           " record";
-}
-
-// The body of a stored value, once its check holds.
-std::span<const uint8_t> Opened(std::string_view table, const MDBX_val &key,
-                                const MDBX_val &value) {
-    if (value.iov_len < CHECK_SIZE) {
-        ThrowCorrupt(RecordName(table, key) + " is truncated");
-    }
-    const std::span<const uint8_t> body(Bytes(value),
-                                        value.iov_len - CHECK_SIZE);
-    if (GetLE64(Bytes(value) + body.size()) !=
-        CheckOf(table, SpanOf(key), body)) {
-        ThrowCorrupt(RecordName(table, key) + " does not match its check");
-    }
-    return body;
-}
-
 MDBX_dbi OpenTable(MDBX_txn *txn, const char *name, bool create, bool &found) {
     MDBX_dbi dbi = 0;
     const int rc = mdbx_dbi_open(
@@ -248,76 +163,6 @@ MDBX_dbi OpenTable(MDBX_txn *txn, const char *name, bool create, bool &found) {
     Check(rc, "open table");
     found = true;
     return dbi;
-}
-
-// Structural check of every page and B-tree entry in the MDBX environment.
-// Called only when opening a store after an unclean shutdown (non-empty
-// mdbx.lck): clean closes truncate mdbx.lck to 0 bytes in libmdbx's
-// lck_destroy(), so a clean open skips this check completely.
-void CheckStructure(MDBX_env *env, const std::string &dir_name) {
-    struct ChkContext {
-        MDBX_chk_context_t base{};
-        std::string first_issue;
-        size_t issues{0};
-    };
-    ChkContext chk;
-    MDBX_chk_callbacks_t cb{};
-    cb.issue = [](MDBX_chk_context_t *c, const char *object,
-                  uint64_t entry_number, const char *issue,
-                  const char *extra_fmt, va_list extra_args) {
-        auto *self = reinterpret_cast<ChkContext *>(c);
-        ++self->issues;
-        if (!self->first_issue.empty()) {
-            return;
-        }
-        std::string msg;
-        if (object) {
-            msg += object;
-            if (entry_number != UINT64_MAX) {
-                msg += " #" + std::to_string(entry_number);
-            }
-            if (issue) {
-                msg += ": ";
-                msg += issue;
-            }
-        } else if (issue) {
-            msg += issue;
-        }
-        if (extra_fmt) {
-            char buf[256];
-            va_list args_copy;
-            va_copy(args_copy, extra_args);
-            const int n =
-                std::vsnprintf(buf, sizeof(buf), extra_fmt, args_copy);
-            va_end(args_copy);
-            if (n > 0) {
-                if (!msg.empty()) {
-                    msg += " (";
-                    msg += buf;
-                    msg += ")";
-                } else {
-                    msg = buf;
-                }
-            }
-        }
-        self->first_issue = std::move(msg);
-    };
-    cb.check_break = [](MDBX_chk_context_t *c) -> bool {
-        return reinterpret_cast<ChkContext *>(c)->issues != 0;
-    };
-
-    const int rc = mdbx_env_chk(env, &cb, &chk.base, MDBX_CHK_DEFAULTS,
-                                MDBX_chk_error, 0);
-    if (chk.issues != 0 || chk.base.result.total_problems != 0) {
-        throw UtxoTreeStoreError(
-            "utxo tree store in " + dir_name +
-            " failed structural check after unclean shutdown" +
-            (chk.first_issue.empty() ? "" : ": " + chk.first_issue));
-    }
-    if (rc != MDBX_SUCCESS) {
-        ThrowMdbx(rc, "structural check of " + dir_name +
-                          " after unclean shutdown");
-    }
 }
 
 } // namespace
@@ -355,7 +200,6 @@ UtxoTreeStore::~UtxoTreeStore() {
 void UtxoTreeStore::Open(const std::filesystem::path &dir,
                          const Hash &chain_id) {
     const std::string dir_name = dir.string();
-    m_checked_on_open = false;
 
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -363,17 +207,6 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
         throw UtxoTreeStoreError("utxo tree store: cannot create " + dir_name +
                                  ": " + ec.message());
     }
-
-    // libmdbx truncates mdbx.lck to 0 bytes on a clean close (lck_destroy) and
-    // leaves it non-empty while open or after an unclean shutdown. Probe it
-    // before mdbx_env_open() reinitializes the lock region.
-    const std::filesystem::path lck_path = dir / "mdbx.lck";
-    const std::filesystem::path dat_path = dir / "mdbx.dat";
-    std::error_code probe_ec;
-    const bool has_dat = std::filesystem::exists(dat_path, probe_ec);
-    const auto lck_size =
-        has_dat ? std::filesystem::file_size(lck_path, probe_ec) : 0;
-    const bool unclean_shutdown = has_dat && !probe_ec && lck_size > 0;
 
     Check(mdbx_env_create(&m_env), "mdbx_env_create");
     Check(mdbx_env_set_maxreaders(m_env, 256), "mdbx_env_set_maxreaders");
@@ -410,29 +243,14 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
         ThrowMdbx(open_rc, "open " + dir_name);
     }
 
-    if (unclean_shutdown) {
-        m_checked_on_open = true;
-        try {
-            CheckStructure(m_env, dir_name);
-        } catch (...) {
-            // Closing cleanly truncates mdbx.lck to 0 bytes, which would mask
-            // the unclean-shutdown state on a retry against the same damaged
-            // store. Restore mdbx.lck to non-empty so retries keep checking.
-            Close();
-            std::error_code restore_ec;
-            std::filesystem::resize_file(lck_path, lck_size, restore_ec);
-            throw;
-        }
-    }
-
     struct Table {
         const char *name;
         uint32_t *dbi;
     };
     const Table tables[] = {
-        {NODES, &m_nodes},
-        {BLOCK_STATES, &m_block_states},
-        {META, &m_meta},
+        {"nodes", &m_nodes},
+        {"block_states", &m_block_states},
+        {"meta", &m_meta},
     };
 
     MDBX_txn *txn = nullptr;
@@ -464,61 +282,30 @@ void UtxoTreeStore::Open(const std::filesystem::path &dir,
                 Val(expected_meta.data(), expected_meta.size()), "write meta");
         } else {
             MDBX_val meta;
-            // Every schema so far keeps this record in this layout; a store
-            // of another layout need not have this layout's tables.
+            // A store of another layout need not have this layout's tables.
             if (!m_meta || !Get(txn, m_meta, KeyVal(META_KEY), meta,
                                 "read meta") ||
                 meta.iov_len != META_SIZE ||
-                std::memcmp(Bytes(meta), META_MAGIC, sizeof(META_MAGIC)) !=
-                    0) {
+                std::memcmp(Bytes(meta), expected_meta.data(),
+                            sizeof(META_MAGIC) + 4) != 0) {
                 throw UtxoTreeStoreError(
                     "utxo tree store in " + dir_name +
-                    " was written by another version of this program and "
-                    "cannot be read by this one");
-            }
-            // A store of another chain is never this node's to remove,
-            // whatever its schema.
-            if (std::memcmp(Bytes(meta) + sizeof(META_MAGIC) + 4,
-                            chain_id.data(), HASH_SIZE) != 0) {
-                throw UtxoTreeStoreError("utxo tree store in " + dir_name +
-                                         " belongs to a different chain");
-            }
-            const uint32_t schema = GetLE32(Bytes(meta) + sizeof(META_MAGIC));
-            if (schema > SCHEMA_VERSION) {
-                throw UtxoTreeStoreError(
-                    "utxo tree store in " + dir_name +
-                    " was written by a newer version of this program (schema " +
-                    std::to_string(schema) + "; this version reads schema " +
-                    std::to_string(SCHEMA_VERSION) +
-                    " and older) and is left as it is");
-            }
-            if (schema < SCHEMA_VERSION) {
-                // An older format holds nothing the node cannot derive again
-                // from its blocks: it is removed, and the store starts empty.
-                mdbx_txn_abort(txn);
-                txn = nullptr;
-                Close();
-                std::filesystem::remove_all(dir, ec);
-                if (ec) {
-                    throw UtxoTreeStoreError(
-                        "utxo tree store in " + dir_name + " has schema " +
-                        std::to_string(schema) +
-                        " and cannot be removed: " + ec.message());
-                }
-                Open(dir, chain_id);
-                m_replaced_schema = schema;
-                return;
+                    " has an unknown schema; remove the directory to "
+                    "rebuild it");
             }
             if (found_count != std::size(tables)) {
                 throw UtxoTreeStoreError(
                     "utxo tree store in " + dir_name +
                     " is corrupt: some of its tables are missing");
             }
+            if (std::memcmp(Bytes(meta), expected_meta.data(), META_SIZE) !=
+                0) {
+                throw UtxoTreeStoreError("utxo tree store in " + dir_name +
+                                         " belongs to a different chain");
+            }
         }
     } catch (...) {
-        if (txn) {
-            mdbx_txn_abort(txn);
-        }
+        mdbx_txn_abort(txn);
         throw;
     }
     Check(mdbx_txn_commit(txn), "commit open transaction");
@@ -577,22 +364,18 @@ void UtxoTreeStore::ReleaseReadTxn(MDBX_txn *txn) const noexcept {
 std::optional<std::vector<uint8_t>>
 UtxoTreeStore::ReadNode(const Hash &hash) const {
     MDBX_val value;
-    const auto record = [&] {
-        const auto body =
-            Opened(NODES, Val(hash), value);
-        return std::vector<uint8_t>(body.begin(), body.end());
-    };
     {
         ReadTxn read(*this);
         if (Get(read.get(), m_nodes, Val(hash), value, "read node")) {
-            return record();
+            return std::vector<uint8_t>(Bytes(value),
+                                        Bytes(value) + value.iov_len);
         }
     }
     // A tree from before the last flush may name a node that flush deleted.
     std::lock_guard<std::mutex> lock(m_previous_view_mutex);
     if (m_previous_view &&
         Get(m_previous_view, m_nodes, Val(hash), value, "read node")) {
-        return record();
+        return std::vector<uint8_t>(Bytes(value), Bytes(value) + value.iov_len);
     }
     return std::nullopt;
 }
@@ -604,11 +387,10 @@ std::optional<Hash> UtxoTreeStore::FlushedBlock() const {
              "read flushed block")) {
         return std::nullopt;
     }
-    const auto body = Opened(META, KeyVal(FLUSHED_KEY), value);
-    if (body.size() != HASH_SIZE) {
+    if (value.iov_len != HASH_SIZE) {
         ThrowCorrupt("the flushed block record has a bad size");
     }
-    return HashAt(body.data());
+    return HashAt(Bytes(value));
 }
 
 std::optional<UtxoTreeBlockState>
@@ -619,13 +401,12 @@ UtxoTreeStore::ReadBlockState(const Hash &block) const {
              "read block state")) {
         return std::nullopt;
     }
-    const auto body = Opened(BLOCK_STATES, Val(block), value);
-    if (body.size() < HEIGHT_SIZE) {
+    if (value.iov_len < HEIGHT_SIZE) {
         ThrowCorrupt("the state of block " + HexStr(block) + " is truncated");
     }
     UtxoTreeBlockState out;
-    out.height = GetLE64(body.data());
-    out.state.assign(body.begin() + HEIGHT_SIZE, body.end());
+    out.height = GetLE64(Bytes(value));
+    out.state.assign(Bytes(value) + HEIGHT_SIZE, Bytes(value) + value.iov_len);
     return out;
 }
 
@@ -664,12 +445,11 @@ void UtxoTreeStore::Flush::NextNodeKey(const Hash &hash) {
 void UtxoTreeStore::Flush::PutNode(const Hash &hash,
                                    std::span<const uint8_t> record) {
     NextNodeKey(hash);
-    const std::vector<uint8_t> sealed = Sealed(NODES, hash, record);
     MDBX_val key = Val(hash);
-    MDBX_val value = Val(sealed);
+    MDBX_val value = Val(record);
     Check(mdbx_cursor_put(m_nodes, &key, &value, MDBX_UPSERT), "write node");
     ++m_puts;
-    m_bytes += HASH_SIZE + sealed.size();
+    m_bytes += HASH_SIZE + record.size();
 }
 
 void UtxoTreeStore::Flush::DeleteNode(const Hash &hash) {
@@ -691,11 +471,11 @@ void UtxoTreeStore::Flush::PutBlockState(const Hash &block, uint64_t height,
     if (!m_txn) {
         throw UtxoTreeStoreError("utxo tree store: the flush has ended");
     }
-    std::vector<uint8_t> body(HEIGHT_SIZE + state.size());
-    PutLE64(body.data(), height);
-    std::copy(state.begin(), state.end(), body.begin() + HEIGHT_SIZE);
-    Put(m_txn, m_store.m_block_states, Val(block),
-        Val(Sealed(BLOCK_STATES, block, body)), "write block state");
+    std::vector<uint8_t> value(HEIGHT_SIZE + state.size());
+    PutLE64(value.data(), height);
+    std::copy(state.begin(), state.end(), value.begin() + HEIGHT_SIZE);
+    Put(m_txn, m_store.m_block_states, Val(block), Val(value),
+        "write block state");
 }
 
 void UtxoTreeStore::Flush::PruneBlockStates(uint64_t below_height) {
@@ -709,14 +489,10 @@ void UtxoTreeStore::Flush::PruneBlockStates(uint64_t below_height) {
     MDBX_val value;
     bool more = cursor.Get(key, value, MDBX_FIRST, "read block states");
     while (more) {
-        if (key.iov_len != HASH_SIZE) {
+        if (key.iov_len != HASH_SIZE || value.iov_len < HEIGHT_SIZE) {
             ThrowCorrupt("a block state record has a bad size");
         }
-        const auto body = Opened(BLOCK_STATES, key, value);
-        if (body.size() < HEIGHT_SIZE) {
-            ThrowCorrupt("a block state record has a bad size");
-        }
-        if (GetLE64(body.data()) < below_height) {
+        if (GetLE64(Bytes(value)) < below_height) {
             Check(mdbx_cursor_del(cursor.cursor, MDBX_CURRENT),
                   "delete block state");
         }
@@ -734,8 +510,7 @@ void UtxoTreeStore::Flush::Commit(const Hash &block) {
         throw UtxoTreeStoreError("utxo tree store: block " + HexStr(block) +
                                  " is flushed without its state");
     }
-    Put(m_txn, m_store.m_meta, KeyVal(FLUSHED_KEY),
-        Val(Sealed(META, SpanOf(KeyVal(FLUSHED_KEY)), block)),
+    Put(m_txn, m_store.m_meta, KeyVal(FLUSHED_KEY), Val(block),
         "write flushed block");
     mdbx_cursor_close(m_nodes);
     m_nodes = nullptr;
@@ -791,8 +566,8 @@ void UtxoTreeStore::ForEachNode(
         if (key.iov_len != HASH_SIZE) {
             ThrowCorrupt("node key has a bad size");
         }
-        const Hash hash = HashAt(Bytes(key));
-        fn(hash, Opened(NODES, key, value));
+        fn(HashAt(Bytes(key)),
+           std::span<const uint8_t>(Bytes(value), value.iov_len));
         more = cursor.Get(key, value, MDBX_NEXT, "read nodes");
     }
 }

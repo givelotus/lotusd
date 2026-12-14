@@ -130,14 +130,8 @@ BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependenci
     verbose_params.push_back(true);
     const auto verbose = rpc("getrawmempool", std::move(verbose_params));
     auto check_edges = [&](const CTransactionRef &tx, const std::string &field,
-                           std::vector<TxId> expected_ids) {
-        // The node lists ids in their numeric order, not in the order of
-        // their hex.
-        std::sort(expected_ids.begin(), expected_ids.end());
-        std::vector<std::string> expected;
-        for (const TxId &id : expected_ids) {
-            expected.push_back(id.ToString());
-        }
+                           std::vector<std::string> expected) {
+        std::sort(expected.begin(), expected.end());
         UniValue params(UniValue::VARR);
         params.push_back(tx->GetId().ToString());
         const auto entry = rpc("getmempoolentry", std::move(params));
@@ -150,8 +144,8 @@ BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependenci
             BOOST_CHECK_EQUAL(verbose_edges[i].get_str(), expected[i]);
         }
     };
-    check_edges(join, "depends", {a->GetId(), b->GetId()});
-    check_edges(b, "spentby", {join->GetId(), other->GetId()});
+    check_edges(join, "depends", {a->GetId().ToString(), b->GetId().ToString()});
+    check_edges(b, "spentby", {join->GetId().ToString(), other->GetId().ToString()});
     check_edges(a, "depends", {});
     check_edges(other, "spentby", {});
 

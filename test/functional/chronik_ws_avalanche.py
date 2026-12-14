@@ -203,7 +203,7 @@ class AvatestPlugin(Plugin):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                        txid=bytes.fromhex(txid0),
+                        txid=bytes.fromhex(txid0)[::-1],
                     )
                 ),
             )
@@ -246,7 +246,7 @@ class AvatestPlugin(Plugin):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_REMOVED_FROM_MEMPOOL,
-                        txid=bytes.fromhex(txid0),
+                        txid=bytes.fromhex(txid0)[::-1],
                     )
                 ),
             )
@@ -257,7 +257,7 @@ class AvatestPlugin(Plugin):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                        txid=bytes.fromhex(txid1),
+                        txid=bytes.fromhex(txid1)[::-1],
                     )
                 ),
             )
@@ -268,7 +268,7 @@ class AvatestPlugin(Plugin):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_INVALIDATED,
-                        txid=bytes.fromhex(txid0),
+                        txid=bytes.fromhex(txid0)[::-1],
                     )
                 ),
             )
@@ -293,7 +293,7 @@ class AvatestPlugin(Plugin):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_FINALIZED,
-                        txid=bytes.fromhex(txid1),
+                        txid=bytes.fromhex(txid1)[::-1],
                         finalization_reason=pb.TxFinalizationReason(
                             finalization_type=pb.TX_FINALIZATION_REASON_PRE_CONSENSUS
                         ),

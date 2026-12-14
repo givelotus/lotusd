@@ -1,6 +1,5 @@
 #include "monetary.h"
 
-#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -451,18 +450,6 @@ void SubsidyIndexRules() {
             }
             Check(all_meet, "every chosen transaction meets the floor of the block");
             Check(!one_more, "the choice is the longest run");
-            // Grown a few at a time, the set says it is kept whole exactly
-            // when the choice from the start keeps every one of it.
-            FeeFloorSet grown;
-            for (size_t k = 0; k < offered.size(); ++k) {
-                grown.Add(offered[k]);
-                if (next() % 3 != 0 && k + 1 != offered.size()) continue;
-                const std::vector<FeeFloorCandidate> so_far(offered.begin(), offered.begin() + k + 1);
-                const std::vector<bool> choice = SelectAtFeeFloor(launch, genesis, size, so_far);
-                Check(grown.AllKept(launch, genesis, size) ==
-                          (std::find(choice.begin(), choice.end(), false) == choice.end()),
-                      "a grown set is kept whole as the choice from the start keeps it");
-            }
             AdvanceMonetary(launch, genesis, work, block, 0, 0, 300, size);
         }
         Check(SelectAtFeeFloor(launch, genesis, limit, {}).empty(), "no transaction, no choice");

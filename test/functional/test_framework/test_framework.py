@@ -112,9 +112,6 @@ def validate_declarations(cls):
         unknown = set(extended) - set(variants)
         if unknown:
             raise ValueError(f"{name}.extended: unknown variants {sorted(unknown)}")
-    job_slots = cls.job_slots
-    if isinstance(job_slots, bool) or not isinstance(job_slots, int) or job_slots < 1:
-        raise TypeError(f"{name}.job_slots must be a whole number, 1 or more")
     topology = cls.topology
     if isinstance(topology, str):
         if topology not in ("chain", "none"):
@@ -222,12 +219,6 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     # A long test that test_runner.py runs only with --extended, or when it is
     # named on the command line: True, or the names of the extended variants.
     extended: Union[bool, AbstractSet[str]] = False
-    # How many of test_runner.py's job slots (--jobs) the test takes while it
-    # runs. The runner starts a test only when that many are free, so a test
-    # that loads the machine like several ordinary ones (dozens of nodes) says
-    # so here and is not started beside a full set of other tests. A test that
-    # asks for more slots than the runner has runs alone.
-    job_slots: int = 1
     # A test inherited from eCash that states its RPC amounts in XEC (100
     # atoms) rather than XPI (1,000,000 atoms). Its nodes run with -ecash=1,
     # which lotusd accepts on regtest only, and the framework's unit constants
@@ -1893,7 +1884,6 @@ class TestDeclarations(unittest.TestCase):
             variants={"default": {}, "cli": {"usecli": True}},
             topology=((0, 1),),
             extended={"cli"},
-            job_slots=8,
         )
         self.define(extended=True)
 
@@ -1908,9 +1898,6 @@ class TestDeclarations(unittest.TestCase):
             {"topology": ((0, 1, 2),)},
             {"extended": "default"},
             {"extended": {"no_such_variant"}},
-            {"job_slots": 0},
-            {"job_slots": True},
-            {"job_slots": 1.5},
         ):
             with self.assertRaises((TypeError, ValueError), msg=str(attributes)):
                 self.define(**attributes)
