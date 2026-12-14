@@ -9,8 +9,10 @@
 #include <common/args.h>
 #include <consensus/amount.h>
 #include <kernel/mempool_entry.h>
+#include <lotus_v2/monetary.h>
 #include <node/blockfitter.h>
 #include <primitives/block.h>
+#include <span.h>
 #include <txmempool.h>
 
 #include <boost/multi_index/ordered_index.hpp>
@@ -244,18 +246,34 @@ struct OfferedTx {
 };
 
 /**
- * Whether a block built on pindexPrev can hold all of these transactions
- * together by the rules of that tip alone: within the block size limit
- * blockman gives and the signature-check and script-cost budgets that follow
- * from it, with the coinbase's room reserved, and with SelectAtFeeFloor
- * keeping every one. A frozen overlay that fails gives way to the one before
- * it, and a frozen layer that fails on a new tip is not kept across it.
- * Options of this node alone (-blockmaxsize, -blockmintxfee, priorities)
- * don't enter: what a node keeps must be what every node keeps, so the miner
- * applies those on its own.
+ * Whether a block built on pindexPrev can hold a set of transactions together
+ * by the rules of that tip alone: within the block size limit blockman gives
+ * and the signature-check and script-cost budgets that follow from it, with
+ * the coinbase's room reserved, and with SelectAtFeeFloor keeping every one.
+ * A frozen overlay that fails gives way to the one before it, and a frozen
+ * layer that fails on a new tip is not kept across it. Options of this node
+ * alone (-blockmaxsize, -blockmintxfee, priorities) don't enter: what a node
+ * keeps must be what every node keeps, so the miner applies those on its own.
+ *
+ * The set grows by Add, a layer at a time, and each Add answers for all the
+ * set so far in time linear in what it adds. The constructor reads the tip,
+ * with cs_main held; Add reads nothing else and needs no lock. Both throw
+ * std::runtime_error when the tip's monetary state is unavailable.
  */
-bool MinableOnTip(const BlockManager &blockman, const CBlockIndex *pindexPrev,
-                  const std::vector<OfferedTx> &txs);
+class MinableOnTip {
+public:
+    MinableOnTip(const BlockManager &blockman, const CBlockIndex *pindexPrev);
+    //! Whether the set so far, with these, is minable. Once no, always no.
+    bool Add(Span<const OfferedTx> txs);
+
+private:
+    BlockFitter m_fitter;
+    lotus::v2::MonetaryState m_parent;
+    uint64_t m_block_size_limit;
+    uint64_t m_dust_limit;
+    lotus::v2::FeeFloorSet m_floor;
+    bool m_minable{true};
+};
 
 class BlockAssembler {
 private:
