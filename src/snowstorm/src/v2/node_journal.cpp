@@ -146,6 +146,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     const std::uint64_t previous_size = sketch_.size();
     release_round();
     round_ = detail::Round{};
+    adoption_run_ = {};
     memory_ = detail::RoundMemory{};
     next_shape_.reset();
     prefix_cells_ = 0;
