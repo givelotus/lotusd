@@ -8,6 +8,8 @@
 #include <primitives/v2_outputs.h>
 #include <net/snowstorm_net.h>
 #include <lotus_v2/address.h>
+#include <lotus_v2/header.h>
+#include <lotus_v2/node_profile.h>
 #include <node/miner.h>
 #include <node/mining_pool.h>
 #include <node/snapshot.h>
@@ -36,6 +38,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -4935,9 +4938,11 @@ BOOST_AUTO_TEST_CASE(a_set_past_the_tips_sigcheck_budget_is_not_minable) {
     const Amount fee{(**entry)->GetFee()};
     const auto kept{node::SelectAtFeeFloor(blockman, tip, {{t1.get(), fee}})};
     BOOST_REQUIRE(kept == std::vector<bool>{true});
-    BOOST_CHECK(node::MinableOnTip(blockman, tip, {{t1.get(), fee, (**entry)->GetSigChecks()}}));
+    const node::OfferedTx real{t1.get(), fee, (**entry)->GetSigChecks()};
+    BOOST_CHECK(node::MinableOnTip(blockman, tip).Add(Span{&real, 1}));
     const int64_t budget{int64_t(GetMaxBlockSigChecksCount(blockman.NextBlockSizeLimit(tip).limit))};
-    BOOST_CHECK(!node::MinableOnTip(blockman, tip, {{t1.get(), fee, budget}}));
+    const node::OfferedTx past{t1.get(), fee, budget};
+    BOOST_CHECK(!node::MinableOnTip(blockman, tip).Add(Span{&past, 1}));
 }
 
 namespace {
@@ -4982,6 +4987,7 @@ BOOST_FIXTURE_TEST_CASE(a_layer_the_new_tips_fee_floor_trims_is_not_kept, SmallB
     BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
 }
 
+
 // The connected block's one holder after validation is the tip mark, and the
 // carry lets it go: once the tip change is taken, the chainstate holds no
 // block and nothing else keeps this one.
@@ -5004,6 +5010,145 @@ BOOST_AUTO_TEST_CASE(nothing_holds_the_connected_block_once_the_tip_is_taken) {
     BOOST_CHECK_EQUAL(NextTipChanged(*this, tips).consumed_epochs, 1U);
     m_node.validation_signals->SyncWithValidationInterfaceQueue();
     BOOST_CHECK(held.expired());
+}
+
+namespace {
+//! A signed spend of `in` into `n` equal outputs of the wallet, paying `fee`.
+CTransactionRef Spend(const admission_test::Wallet &wallet, const admission_test::SpendableOutput &in, size_t n,
+                      Amount fee) {
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    tx.vin.emplace_back(in.outpoint);
+    const Amount each{(in.amount - fee) / int64_t(n)};
+    for (size_t i{0}; i < n; ++i) tx.vout.emplace_back(each, wallet.script_pub_key);
+    admission_test::SignP2PKH(tx, wallet, {in.amount}, true);
+    return MakeTransactionRef(std::move(tx));
+}
+
+/**
+ * Spends of `inputs`, each into its count of outputs, that pay the fee floor
+ * of a block on the tip holding all of them, with a tenth to spare: a set the
+ * floor keeps whole, so what else limits it shows. Sizes don't depend on fees.
+ */
+std::vector<CTransactionRef> PayingTheFloor(const admission_test::Wallet &wallet,
+                                            const std::vector<std::pair<admission_test::SpendableOutput, size_t>> &inputs,
+                                            const CBlockIndex *tip, uint64_t limit) {
+    lotus::v2::MonetaryInteger total{0};
+    std::vector<uint64_t> costs;
+    for (const auto &[in, n] : inputs) {
+        costs.push_back(*V2TransactionLinearCost(*Spend(wallet, in, n, Amount::zero())));
+        total += costs.back();
+    }
+    lotus::v2::MonetaryState parent;
+    BOOST_REQUIRE(GetV2CommittedMonetaryState(tip->GetBlockHash(), uint64_t(tip->nHeight), parent));
+    const auto floor{lotus::v2::FeeFloorFor(lotus::v2::GetDefaultV2MonetaryProfile(), parent, limit, total * 11 / 10)};
+    std::vector<CTransactionRef> out;
+    for (size_t i{0}; i < inputs.size(); ++i) {
+        const Amount fee{(floor.Fee(costs[i]) * 11 / 10 + 1'000).convert_to<int64_t>() * SATOSHI};
+        BOOST_REQUIRE(fee < inputs[i].first.amount / 2);
+        out.push_back(Spend(wallet, inputs[i].first, inputs[i].second, fee));
+    }
+    return out;
+}
+} // namespace
+
+namespace {
+//! 50,000 more confirmed outputs, from coinbases as they mature.
+struct LargeCarrySetup : OrderSetup {
+    static constexpr size_t TXS{50'000};
+    admission_test::Wallet large{admission_test::MakeWallet()};
+    LargeCarrySetup() {
+        for (size_t coinbase{1}; large.outputs.size() < TXS; ++coinbase) {
+            admission_test::FundWallet(*this, large, 2'500, coinbase);
+        }
+    }
+};
+} // namespace
+
+// Times the carry of 50,000 frozen transactions in 1, 4 and 16 layers behind a
+// block of one: the longest any other thread waits for cs_main once the block
+// is connected, and how long until the tip change is out. Run by name; it
+// funds and admits 50,000 transactions.
+BOOST_FIXTURE_TEST_CASE(time_the_carry_of_50000_frozen_transactions, LargeCarrySetup,
+                        *boost::unit_test::disabled()) {
+    StartHost();
+    std::vector<std::pair<admission_test::SpendableOutput, size_t>> shape;
+    for (size_t i{0}; i < TXS; ++i) shape.emplace_back(large.outputs[i], 1);
+    const std::vector<CTransactionRef> all{PayingTheFloor(
+        large, shape, WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()),
+        WITH_LOCK(cs_main, return m_node.chainman->m_blockman.NextBlockSizeLimit(m_node.chainman->ActiveTip()).limit))};
+    for (const auto &tx : all) AdmitDirectly(tx);
+    for (const size_t layers : {size_t{1}, size_t{4}, size_t{16}}) {
+        const auto t1{NewTx()};
+        AdmitDirectly(t1);
+        // The scripted core refreezes nothing on a tip, so every run freezes
+        // the same 50,000 again behind a new first layer.
+        const size_t count{TXS};
+        std::vector<std::vector<CTransactionRef>> frozen{{t1}};
+        for (size_t j{0}; j < layers; ++j) {
+            frozen.emplace_back(all.begin() + count * j / layers, all.begin() + count * (j + 1) / layers);
+        }
+        Settle();
+        const int64_t batches_before{FrozenCounter("batches")};
+        {
+            // FreezeLayers counts from a fresh tip.
+            std::array<uint8_t, 32> prefix{node::MakeSnowstormCommitment()->empty()->root()};
+            for (size_t j{0}; j < frozen.size(); ++j) {
+                ss::Frozen f;
+                f.epoch = j + 1;
+                f.prefix_root = prefix;
+                f.overlay_root.fill(uint8_t(j + 1));
+                for (const auto &tx : frozen[j]) {
+                    ss::FrozenEntry entry;
+                    entry.key = ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())};
+                    entry.incarnation = 1;
+                    entry.tx = std::make_shared<const node::SnowstormTxBody>(tx);
+                    f.batch.push_back(std::move(entry));
+                }
+                std::sort(f.batch.begin(), f.batch.end(), [](const auto &a, const auto &b) { return a.key < b.key; });
+                prefix = f.overlay_root;
+                {
+                    std::lock_guard lock{state->mutex};
+                    state->script.push_back(std::move(f));
+                }
+                SendCore(OrderSetup::PEER_A);
+                Settle();
+            }
+        }
+        BOOST_REQUIRE_EQUAL(FrozenCounter("batches"), batches_before + int64_t(frozen.size()));
+        const size_t tips{state->Count(Index<ss::TipChanged>())};
+        const CBlock block{CreateBlock(Mutables({t1}), GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())),
+                                       m_node.chainman->ActiveChainstate())};
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
+        const auto connected{std::chrono::steady_clock::now()};
+        // The longest any thread but the owner waits for cs_main while the
+        // tip change is taken.
+        std::atomic<bool> sampling{true};
+        std::atomic<int64_t> longest_wait_us{0};
+        std::thread sampler{[&] {
+            while (sampling) {
+                const auto asked{std::chrono::steady_clock::now()};
+                {
+                    LOCK(cs_main);
+                }
+                const int64_t waited{std::chrono::duration_cast<std::chrono::microseconds>(
+                                         std::chrono::steady_clock::now() - asked)
+                                         .count()};
+                if (waited > longest_wait_us) longest_wait_us = waited;
+                std::this_thread::sleep_for(std::chrono::microseconds{50});
+            }
+        }};
+        const auto changed{NextTipChanged(*this, tips)};
+        const auto taken{std::chrono::steady_clock::now()};
+        sampling = false;
+        sampler.join();
+        BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+        BOOST_CHECK_EQUAL(changed.kept_epochs, layers);
+        BOOST_TEST_MESSAGE("carry of " << count << " in " << layers << " layers: longest cs_main wait "
+                           << longest_wait_us.load() / 1000.0 << " ms, tip change out after "
+                           << std::chrono::duration_cast<std::chrono::microseconds>(taken - connected).count() / 1000.0
+                           << " ms");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
