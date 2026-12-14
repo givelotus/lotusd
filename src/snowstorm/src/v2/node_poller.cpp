@@ -242,11 +242,10 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     slot.state = SlotState::voted;
     vote_all(slot, asserted);
     if (excluded.empty()) {
-        slot.reported_set = true;
-        slot.reported_absent.assign(reply.wanted.begin(), reply.wanted.end());
-        slot.reported_extra.assign(reply.missing.begin(), reply.missing.end());
-        std::sort(slot.reported_absent.begin(), slot.reported_absent.end());
-        std::sort(slot.reported_extra.begin(), slot.reported_extra.end());
+        std::vector<ShortId> absent(reply.wanted.begin(), reply.wanted.end()), extra(reply.missing.begin(), reply.missing.end());
+        std::sort(absent.begin(), absent.end());
+        std::sort(extra.begin(), extra.end());
+        record_reported(slot, absent, extra);
     }
     ++round_.sizing.match_or_diff_replies;
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
@@ -332,11 +331,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
                 std::vector<ShortId> absent, extra;
                 std::set_difference(a_cap.begin(), a_cap.end(), reported.begin(), reported.end(), std::back_inserter(absent));
                 std::set_difference(reported.begin(), reported.end(), a_cap.begin(), a_cap.end(), std::back_inserter(extra));
-                if (absent.size() + extra.size() <= limits_.max_outbound_claims) {
-                    slot.reported_set = true;
-                    slot.reported_absent = std::move(absent);
-                    slot.reported_extra = std::move(extra);
-                }
+                if (absent.size() + extra.size() <= limits_.max_outbound_claims) record_reported(slot, absent, extra);
             }
             ++round_.sizing.decoded_replies;
             const std::uint64_t count = plus.size() + minus.size();
