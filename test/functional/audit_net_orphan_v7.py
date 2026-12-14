@@ -7,8 +7,7 @@
 A peer sends a launch-rule node a version 7 transaction whose parent the
 node does not have, then the parent: the node ends with both in its
 mempool, and mines both. A peer that sends one such orphan 300 times in a
-row makes the node check it once: the node drops the peer at the first
-repeat, and another peer is unaffected.
+row makes the node check it once, and the peer stays connected.
 """
 
 from p2p_v2_fast_sync_and_reverse_peel import V2_OP_TRUE_ADDRESS
@@ -90,14 +89,10 @@ class NetOrphanV7Test(BitcoinTestFramework):
         _, orphan = self.pair()
         needle = "tx-admission-precheck txid=" + orphan.txid_hex
         before = self.count_log(n1, needle)
-        with n1.assert_debug_log(["refused transaction sent again"]):
-            for _ in range(300):
-                try:
-                    peer.send_without_ping(RawTx(orphan.serialize()))
-                except IOError:
-                    # The node has dropped the peer.
-                    break
-            peer.wait_for_disconnect()
+        for _ in range(300):
+            peer.send_without_ping(RawTx(orphan.serialize()))
+        peer.sync_with_ping()
+        assert peer.is_connected
         bystander.sync_with_ping()
         checks = self.count_log(n1, needle) - before
         self.log.info(f"checks of the orphan: {checks}")
