@@ -6441,6 +6441,15 @@ void PeerManagerImpl::ProcessGetCFCheckPt(CNode &node, Peer &peer,
                        stop_index->GetBlockHash(), headers);
 }
 
+/**
+ * A peer whose network-size claims are heard and that is sent ours: a
+ * full-relay peer that advertised NODE_NETWORK_SIZE. The one rule for both.
+ */
+static bool IsNetsizePeer(const CNode &node, const Peer &peer) {
+    return (peer.m_their_services & NODE_NETWORK_SIZE) &&
+           !node.IsBlockOnlyConn() && !node.IsFeelerConn();
+}
+
 bool IsAvalancheMessageType(const std::string &msg_type) {
     return msg_type == NetMsgType::AVAHELLO ||
            msg_type == NetMsgType::AVAPOLL ||
@@ -7351,8 +7360,7 @@ void PeerManagerImpl::ProcessMessage(
         pfrom.fSuccessfullyConnected = true;
         // Network-size claims, to full-relay peers that understand them
         if (auto *gossip{netsize::GetGossip()};
-            gossip && (peer->m_their_services & NODE_NETWORK_SIZE) &&
-            !pfrom.IsBlockOnlyConn() && !pfrom.IsFeelerConn()) {
+            gossip && IsNetsizePeer(pfrom, *peer)) {
             gossip->AddPeer(pfrom.GetId());
         }
         return;
@@ -7388,7 +7396,13 @@ void PeerManagerImpl::ProcessMessage(
     }
     if (msg_type == NetMsgType::NETSIZE) {
         auto *gossip{netsize::GetGossip()};
-        if (!gossip || pfrom.IsBlockOnlyConn()) {
+        if (!gossip) return;
+        // From a peer that didn't advertise the service: ignored, as an
+        // invshort from a peer that didn't negotiate it is (the gossip, which
+        // added only the peers this rule admits, ignores it too).
+        if (!IsNetsizePeer(pfrom, *peer)) {
+            LogDebug(BCLog::NET, "unexpected netsize from peer=%d\n",
+                     pfrom.GetId());
             return;
         }
         netsize::Claim claim;
