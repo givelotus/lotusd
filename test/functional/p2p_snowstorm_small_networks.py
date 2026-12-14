@@ -109,6 +109,20 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
         Snowstorm is on for the tip"""
         self.mine_until_on(indices)
 
+    def mine_covered(self, indices, polled):
+        """Mine until Snowstorm is on, at a tip whose estimate `polled` peers
+        cover: below K the gate opens rounds only when (polled + 1) * 3/2
+        reaches the estimate, and the estimate is the tip's, sampled when it
+        arrives"""
+        estimates = []
+        for _ in range(30):
+            self.mine(indices)
+            estimates = [self.estimate(i) for i in indices]
+            if all((polled + 1) * 3 >= 2 * e for e in estimates):
+                return
+        raise AssertionError(f"30 tips, none whose estimate {polled} peers cover; "
+                             f"the last: {estimates}")
+
     def wait_frozen(self, indices, n):
         self.wait_until(lambda: all(self.frozen(i) >= 1 for i in indices), timeout=120)
         for i in indices:
@@ -175,7 +189,13 @@ class SnowstormSmallNetworksTest(SnowstormMesh, BitcoinTestFramework):
             extra = [self.add_outbound_snowstorm_peer(self.nodes[i], peer()) for i in four]
             for i in four:
                 self.wait_until(lambda: self.info(self.nodes[i])["host"]["pollable_peers"] == 4)
-            self.mine(four)
+            # Coverage must hold for the case's last peer count, three, not
+            # the four polled now: a tip has one estimate, fixed when it
+            # arrives, and the case drops the extra peer within this tip. With
+            # three peers the gate opens rounds only for an estimate up to 6,
+            # and four nodes give an estimate near 4 whose noise can pass 6;
+            # then it holds the payment at the nodes that read more.
+            self.mine_covered(four, 3)
             for i in four:
                 assert_equal(self.info(self.nodes[i])["host"]["polled_per_round"], 4)
             self.pay(four)
