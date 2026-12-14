@@ -19,7 +19,7 @@ void SnowstormNode::Impl::open_set_changed() {
 }
 /** §5.4 [D10]: at most one automatic idle cut between round ends, except that a cut which selected
  * nothing doesn't hold back one made due by U changing. The limit is off while no round opens
- * (§8.1: `may_freeze` closed). Rollover, tip and requested cuts neither count nor clear the window. */
+ * (§8.1: `rounds_may_open` closed). Rollover, tip and requested cuts neither count nor clear the window. */
 bool SnowstormNode::Impl::cut_rate_allows() const noexcept {
     if (!round_window_cut_) return true;
     if (!gate_open()) return true;
