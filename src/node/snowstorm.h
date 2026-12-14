@@ -46,9 +46,9 @@ static constexpr bool DEFAULT_SNOWSTORM{true};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
 //! -snowstormsamplesize: K, the outbound Snowstorm peers a node polls each
 //! round once it has that many; with fewer it polls every one it has
-//! (snowstorm::v2::polled_peers) when the network-size estimate says they
-//! and the node are about the whole network (snowstorm::v2::may_freeze), and
-//! opens no round otherwise. It is this node's own: no message carries
+//! (snowstorm::v2::polled_peers) when they are at least the minimum
+//! (snowstorm::v2::rounds_may_open, SnowstormMinPolled), and opens no round
+//! otherwise. It is this node's own: no message carries
 //! it, so nodes may differ. Odd values only, so that no round of K can be a
 //! tie. The largest is the last odd size the built-in run table covers. The
 //! default is the network's, CChainParams::SnowstormSampleSize.
@@ -77,6 +77,29 @@ inline util::Result<uint32_t> SnowstormSampleSize(const ArgsManager &args,
                                                   const CChainParams &params) {
     return SnowstormSampleSize(args.GetIntArg(
         "-snowstormsamplesize", int64_t(params.SnowstormSampleSize())));
+}
+//! The fewest peers a round may poll (snowstorm::v2::Config::min_polled): K on
+//! every network, so on mainnet (37) and testnet (15) no round polls fewer than
+//! K (the owner's second decision of 2026-12-13, "let's just not turn on snowstorm
+//! < 15 nodes on testnet, and <37 on mainnet"). -snowstormminpolled lowers it,
+//! on regtest only, so tests exercise rounds below K; or why it is refused.
+inline util::Result<uint32_t> SnowstormMinPolled(const ArgsManager &args,
+                                                 const CChainParams &params,
+                                                 uint32_t sample_size) {
+    if (!args.IsArgSet("-snowstormminpolled")) return sample_size;
+    if (params.GetChainType() != ChainType::REGTEST) {
+        return util::Error{Untranslated(
+            "-snowstormminpolled is for regtest only: on other networks the "
+            "minimum is the sample size")};
+    }
+    const int64_t value{args.GetIntArg("-snowstormminpolled", int64_t(sample_size))};
+    if (value < 1 || value > int64_t(sample_size)) {
+        return util::Error{Untranslated(strprintf(
+            "-snowstormminpolled=%d is out of range: it must be from 1 to the "
+            "sample size, %u",
+            value, sample_size))};
+    }
+    return uint32_t(value);
 }
 //! A Snowstorm node's connection limit, the default for -maxconnections.
 static constexpr int SNOWSTORM_MAX_CONNECTIONS{500};
@@ -169,7 +192,7 @@ struct SnowstormMetricValues {
     uint64_t tips{0};
     uint64_t tips_on{0};
     uint64_t tips_refused{0};
-    //! host.network_size_at_tip, host.rounds_may_open
+    //! host.network_size_at_tip (a report only), host.rounds_may_open
     double network_size_at_tip{0};
     bool rounds_may_open{false};
     //! frozen.batches, frozen.bodies
@@ -362,14 +385,9 @@ struct SnowstormDependencies {
     //! The policy `mempool` was built with
     SnowstormPolicy &policy;
     //! The network-size estimate (net/netsize_gossip.h) for the given tip at
-    //! its height, read as that tip arrives; unset, or no estimate, closes
-    //! rounds below the sample size
+    //! its height, read as that tip arrives. Reported in getsnowstorminfo
+    //! only: nothing reads it to decide anything.
     std::function<std::optional<double>(const BlockHash &tip, int height)> network_size;
-    //! Whether this node makes network-size claims, so is one of the nodes
-    //! the estimate counts. The gate's `(n + 1) * F >= E` counts the node as
-    //! one of E; a node that is not compares its n peers alone, n * F >= E,
-    //! which is the same rule with E + F.
-    bool counted_in_estimate{true};
 };
 
 /** Whether this binary contains the Snowstorm host. */

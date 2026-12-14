@@ -328,7 +328,6 @@ struct NodeMetrics {
     metrics::EventHistogram &snowstorm_tip_polled_peers;
     //! By state: 0 = on, 1 = no_peer, 2 = refused
     metrics::CollectedCounter &snowstorm_tips;
-    metrics::Gauge &snowstorm_network_size_at_tip;
     metrics::Gauge &snowstorm_rounds_may_open;
     //! By SnowstormPolled: rounds opened in the epoch that froze, and the
     //! time from its cut to the freeze (microseconds)

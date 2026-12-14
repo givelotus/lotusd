@@ -28,7 +28,9 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_greater_than
 from test_framework.wallet import MiniWallet
 
-ARGS = ["-metrics", "-highbandwidthtx=1", "-testdisablehighbandwidthshorttx=0"]
+# Two nodes, each polling the other: the minimum lowered to one (regtest only).
+ARGS = ["-metrics", "-highbandwidthtx=1", "-testdisablehighbandwidthshorttx=0",
+        "-snowstormminpolled=1"]
 KINDS = ("poll", "match", "reply", "diff", "abstain", "other")
 REBUILT = (
     "frozen_newest",
@@ -57,8 +59,7 @@ class SnowstormMetricsTest(SnowstormMesh, BitcoinTestFramework):
 
     def setup_network(self):
         self.setup_nodes()
-        # Each node has the other as an outbound peer, so both poll: a pair
-        # with one outbound link has no estimate that covers it.
+        # Each node has the other as an outbound peer, so both poll.
         self.connect_nodes(0, 1)
         self.connect_nodes(1, 0)
 
@@ -228,12 +229,6 @@ class SnowstormMetricsTest(SnowstormMesh, BitcoinTestFramework):
              info["host"]["tips"], later["host"]["tips"]),
             (s.value(m("snowstorm_tips_total"), state="refused"),
              info["host"]["tips_refused"], later["host"]["tips_refused"]),
-            # The RPC prints the estimate to 16 digits
-            (s.value(m("snowstorm_network_size_at_tip")),
-             float(min(info["host"]["network_size_at_tip"],
-                       later["host"]["network_size_at_tip"])) - 1e-9,
-             float(max(info["host"]["network_size_at_tip"],
-                       later["host"]["network_size_at_tip"])) + 1e-9),
             (s.value(m("snowstorm_tip_polled_peers_count")),
              info["host"]["tips"], later["host"]["tips"]),
             (s.value(m("snowstorm_frozen_batches_total")),
@@ -299,8 +294,8 @@ class SnowstormMetricsTest(SnowstormMesh, BitcoinTestFramework):
 
     def test_snowstorm(self):
         self.log.info("Snowstorm: each node polls its one outbound peer")
-        # Below the sample size a node is on for a tip only once the
-        # network-size estimate covers its peers and itself.
+        # Below the sample size a node is on for a tip only with at least the
+        # minimum polled peers, here one.
         self.turn_snowstorm_on(count=1)
         for node in self.nodes:
             # The scrape copies the owner's last pass, a second's cache at most
@@ -308,14 +303,11 @@ class SnowstormMetricsTest(SnowstormMesh, BitcoinTestFramework):
             s = self.wait_scrape(
                 node,
                 lambda s: s.value(m("snowstorm_polled_peers")) == 1
-                and s.value(m("snowstorm_rounds_may_open")) == 1
-                and close(
-                    s.value(m("snowstorm_network_size_at_tip")),
-                    node.getsnowstorminfo()["host"]["network_size_at_tip"],
-                ),
+                and s.value(m("snowstorm_rounds_may_open")) == 1,
             )
             assert node.getsnowstorminfo()["host"]["rounds_may_open"]
-            assert_greater_than(s.value(m("snowstorm_network_size_at_tip")), 0)
+            # One reported estimate, the gossip's own: the Snowstorm copy is gone.
+            assert not s.series(m("snowstorm_network_size_at_tip"))
             assert_equal(s.value(m("snowstorm_pollable_peers")), 1)
             assert_greater_than(s.value(m("snowstorm_tips_total"), state="on"), 0)
             # Initial download and the tips before the peers came had no peer

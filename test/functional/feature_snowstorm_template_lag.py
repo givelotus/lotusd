@@ -72,7 +72,7 @@ class SnowstormTemplateLagTest(SnowstormMesh, BitcoinTestFramework):
         wallet = MiniWallet(node0)
         self.generate(wallet, 110)
         self.turn_snowstorm_on(count=SIZE)
-        # With its full sample a node freezes whatever the network-size estimate.
+        # With its full sample a node is at its minimum, the sample size.
         assert all(self.info(n)["host"]["rounds_may_open"] for n in self.nodes)
 
         self.log.info("Every node freezes batch A, then batch B")
