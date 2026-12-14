@@ -5013,6 +5013,7 @@ UniValue SnowstormHost::BuildInfo() const {
     core.pushKV("batches_adopted", c.batches_adopted);
     core.pushKV("adoption_proof_polls", c.adoption_proof_polls);
     core.pushKV("adoption_proofs", c.adoption_proofs);
+    core.pushKV("adoption_retries", c.adoption_retries);
     core.pushKV("responder_budget_abstentions", c.responder_budget_abstentions);
     core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
     core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);

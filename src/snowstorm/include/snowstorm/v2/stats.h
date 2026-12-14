@@ -160,6 +160,9 @@ struct Counters {
      * answers that confirmed (a vote there, not an abstention). */
     std::uint64_t adoption_proof_polls{};
     std::uint64_t adoption_proofs{};
+    /** §8.3 [v5.44]: proof attempts that adopted nothing by the next round end, each ending the run's
+     * attempt so a whole qualifying run comes before the next. */
+    std::uint64_t adoption_retries{};
     std::uint64_t responder_budget_abstentions{};
     std::uint64_t recovery_records_refused{};
     std::uint64_t prefix_isolated_rounds{};

@@ -7125,7 +7125,8 @@ Actions answer_proofs(SnowstormNode &node, Time now, const Actions &actions, con
     return results;
 }
 Actions yield_round(SnowstormNode &node, Time &now, std::size_t historical, const std::vector<ShortId> &batch,
-                    const Root &batch_root, const std::vector<ShortId> &rest, bool answer = true) {
+                    const Root &batch_root, const std::vector<ShortId> &rest, bool answer = true,
+                    const std::function<void(std::size_t)> &before_reply = {}) {
     now += 1000000;
     Actions results;
     std::set<PeerId> frozen_peers;
@@ -7158,6 +7159,7 @@ Actions yield_round(SnowstormNode &node, Time &now, std::size_t historical, cons
             reply = frame(diff);
         }
         if (from_batch) frozen_peers.insert(send->peer);
+        if (before_reply) before_reply(index - 1);
         for (auto &result : node.apply(WireMessage{send->peer, reply}, now)) results.push_back(std::move(result));
     }
     BOOST_REQUIRE(!node.stats().round.open);
@@ -7529,7 +7531,8 @@ SnowstormNode frozen_responder(const std::vector<TxHandle> &bodies, const std::v
  * idle at k and with a resync pending at k: behind_epoch; at k+1 on another prefix: prefix_mismatch;
  * off for the tip: resource_limited; paused within the tip by the gate: as its state, behind_epoch;
  * another tip: tip_mismatch. `a` answers that voted, each peer once, adopt; `a - 1` don't, and the
- * polls are not sent again within the run. */
+ * next round end ends the attempt: a late answer counts for nothing, and the polls go again only
+ * after a whole qualifying run. */
 BOOST_AUTO_TEST_CASE(a_proof_poll_is_answered_only_by_a_peer_that_froze_the_batch) {
     const auto a = tx(1), b = tx(2), x = tx(3), c = tx(4), y = tx(5);
     const auto batch_root = root_of({a, b});
@@ -7614,15 +7617,35 @@ BOOST_AUTO_TEST_CASE(a_proof_poll_is_answered_only_by_a_peer_that_froze_the_batc
         if (i == 0) node.apply(WireMessage{proofs[next].first, answer}, now);
     }
     BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, threshold - 1);
-    for (int round = 0; round < 5; ++round) {
+    // The next round end adopts nothing and ends the attempt: the run starts afresh on R.
+    {
         const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
         BOOST_CHECK(!froze_in(actions));
         BOOST_CHECK(proof_sends(node, actions).empty());
+        BOOST_CHECK_EQUAL(node.stats().counters.adoption_retries, 1U);
+        BOOST_CHECK_EQUAL(node.stats().adoption_run_length, 0U);
     }
-    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, std::uint64_t{PEERS});
-    // The `a`th peer that froze: the next round end adopts.
+    // The `a`th answer, late, counts for nothing: its attempt is over.
     node.apply(WireMessage{proofs[next].first, answer_of(idle_frozen, proofs[next].first, proofs[next].second, ++responder_time)}, now);
-    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, threshold);
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, threshold - 1);
+    // A whole qualifying run before the next attempt: as many rounds as the first took from a run of 0.
+    std::vector<std::pair<PeerId, Bytes>> again;
+    int waited = 0;
+    while (again.empty()) {
+        BOOST_REQUIRE_LT(++waited, 20);
+        const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
+        BOOST_REQUIRE(!froze_in(actions));
+        again = proof_sends(node, actions);
+    }
+    BOOST_TEST_MESSAGE("second proof attempt after " << waited << " rounds");
+    BOOST_CHECK_GE(waited, 2);
+    BOOST_CHECK_EQUAL(again.size(), std::size_t{PEERS});
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, 2 * std::uint64_t{PEERS});
+    // `a` peers that froze answer this one: the next round end adopts.
+    for (std::uint32_t i = 0; i < threshold; ++i) {
+        node.apply(WireMessage{again[i].first, answer_of(idle_frozen, again[i].first, again[i].second, ++responder_time)}, now);
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, 2 * threshold - 1);
     const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
     BOOST_CHECK(froze_in(actions));
     const auto stats = node.stats();
@@ -8161,6 +8184,405 @@ BOOST_AUTO_TEST_CASE(a_final_in_pending_item_vetoes_adoption) {
     BOOST_CHECK_EQUAL(node.stats().counters.adoption_proof_polls, 0U);
 }
 
+namespace {
+/** Rounds of `yield_round` until one sends proof polls; returns them, and the round count in `rounds`. */
+std::vector<std::pair<PeerId, Bytes>> until_proofs(SnowstormNode &node, Time &now, const std::vector<ShortId> &batch, const Root &batch_root,
+                                                   int &rounds) {
+    std::vector<std::pair<PeerId, Bytes>> proofs;
+    rounds = 0;
+    while (proofs.empty()) {
+        BOOST_REQUIRE_LT(++rounds, 30);
+        const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
+        BOOST_REQUIRE(!froze_in(actions));
+        proofs = proof_sends(node, actions);
+    }
+    return proofs;
+}
+/** A node whose x is FINAL-in outside the batch {a, b} its peers report. */
+SnowstormNode behind_node(const TxHandle &a, const TxHandle &b, const TxHandle &x, Time &now) {
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{a, 1}, {b, 2}, {x, 3}}), 0);
+    reach_final_in(node, now, x, sorted_ids({a, b, x}));
+    return node;
+}
+bool misbehaved_in(const Actions &actions, PeerId peer, Misbehavior reason) {
+    return std::any_of(actions.begin(), actions.end(), [&](const Action &action) {
+        const auto *m = std::get_if<PeerMisbehaved>(&action);
+        return m != nullptr && m->peer == peer && m->reason == reason;
+    });
+}
+} // namespace
+/** §8.3 [v5.44] (the adoption re-review's tests 2 and 7): peers that report R with W = S before they
+ * freeze it qualify the run while they are still at k, so the first proof gets only abstentions
+ * (behind_epoch). The next round end ends that attempt; once the peers have frozen, a whole run
+ * later the proof goes again and adopts. Before, the one attempt per run left the node behind for
+ * the block. */
+BOOST_AUTO_TEST_CASE(peers_that_freeze_after_the_first_proof_still_bring_the_node_along) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    Time now = 0;
+    auto node = behind_node(a, b, x, now);
+    int rounds = 0;
+    const auto first = until_proofs(node, now, batch, batch_root, rounds);
+    // Still at k: every peer abstains.
+    for (const auto &[peer, poll] : first) {
+        ReplyAbstain abstain;
+        abstain.header = std::get<Poll>(*parse(poll).message).header;
+        abstain.reason = AbstainReason::behind_epoch;
+        node.apply(WireMessage{peer, frame(abstain)}, now);
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, 0U);
+    // Now every peer has frozen R and answers the proof from it.
+    bool frozen = false;
+    int after = 0;
+    for (; after < 50 && !frozen; ++after) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    BOOST_REQUIRE(frozen);
+    const auto stats = node.stats();
+    BOOST_TEST_MESSAGE("first proof after " << rounds << " rounds; adopted " << after << " rounds after it");
+    BOOST_CHECK_EQUAL(stats.counters.adoption_retries, 1U);
+    BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 1U);
+    BOOST_CHECK_EQUAL(stats.counters.adoption_proof_polls, 2 * std::uint64_t{PEERS});
+    // One round to end the attempt, a whole run (the first took `rounds`), and the round the proof is
+    // answered in.
+    BOOST_CHECK_EQUAL(after, rounds + 2);
+    BOOST_REQUIRE_EQUAL(stats.batches.size(), 1U);
+    BOOST_CHECK(stats.batches[0].overlay_root == batch_root);
+}
+/** §8.3 [v5.44] (the re-review's test 3): exactly `a` peers confirm the batch is frozen, and one answer
+ * is lost: a - 1 confirm. The next round end ends the attempt, and the next one adopts. */
+BOOST_AUTO_TEST_CASE(a_lost_proof_answer_costs_a_run_not_the_adoption) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    Time now = 0;
+    auto node = behind_node(a, b, x, now);
+    const auto threshold = node.stats().round.threshold;
+    int rounds = 0;
+    const auto first = until_proofs(node, now, batch, batch_root, rounds);
+    for (std::uint32_t i = 0; i + 1 < threshold; ++i) {
+        ReplyMatch match;
+        const auto poll = std::get<Poll>(*parse(first[i].second).message);
+        match.header = poll.header;
+        match.proof = candidate_proof(poll.nonce, {});
+        node.apply(WireMessage{first[i].first, frame(match)}, now);
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, threshold - 1);
+    bool frozen = false;
+    int after = 0;
+    for (; after < 50 && !frozen; ++after) frozen = froze_in(yield_round(node, now, PEERS, batch, batch_root, {}));
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_retries, 1U);
+    BOOST_CHECK_EQUAL(node.stats().counters.batches_adopted, 1U);
+    BOOST_CHECK_EQUAL(after, rounds + 2);
+}
+/** §8.3 [v5.44]: however long a quorum reports R and nobody confirms it (the re-review's schedule:
+ * peers never frozen), the node sends one set of proof polls per qualifying run: at most K, and the
+ * next only after the attempt's round end and a whole run. */
+BOOST_AUTO_TEST_CASE(proof_attempts_are_one_set_per_qualifying_run) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    Time now = 0;
+    auto node = behind_node(a, b, x, now);
+    std::vector<int> sent_in;
+    for (int round = 1; round <= 60; ++round) {
+        const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false);
+        BOOST_REQUIRE(!froze_in(actions));
+        const auto proofs = proof_sends(node, actions);
+        if (proofs.empty()) continue;
+        BOOST_CHECK_EQUAL(proofs.size(), std::size_t{PEERS});
+        sent_in.push_back(round);
+        answer_proofs(node, now, actions, [](PeerId) { return false; });
+    }
+    BOOST_REQUIRE_GE(sent_in.size(), 2U);
+    for (std::size_t i = 1; i < sent_in.size(); ++i) BOOST_CHECK_EQUAL(sent_in[i] - sent_in[i - 1], sent_in[0] + 1);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.adoption_proof_polls, sent_in.size() * std::uint64_t{PEERS});
+    // Each attempt but perhaps the last has ended by the last round.
+    BOOST_CHECK_LE(stats.counters.adoption_retries, sent_in.size());
+    BOOST_CHECK_GE(stats.counters.adoption_retries + 1, sent_in.size());
+    BOOST_CHECK_EQUAL(stats.counters.batches_adopted, 0U);
+}
+/** §8.3 [v5.44] (the re-review's test 4): a peer that reported R and is gone by the round end gets no
+ * proof poll. */
+BOOST_AUTO_TEST_CASE(no_proof_poll_goes_to_a_peer_gone_since_it_replied) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    int rounds = 0;
+    {
+        Time now = 0;
+        auto probe = behind_node(a, b, x, now);
+        until_proofs(probe, now, batch, batch_root, rounds);
+    }
+    Time now = 0;
+    auto node = behind_node(a, b, x, now);
+    for (int round = 1; round < rounds; ++round) BOOST_REQUIRE(proof_sends(node, yield_round(node, now, PEERS, batch, batch_root, {}, false)).empty());
+    PeerId gone = 0;
+    const auto actions = yield_round(node, now, PEERS, batch, batch_root, {}, false, [&](std::size_t index) {
+        // The first peer replied; it goes before the second reply.
+        if (index != 1) return;
+        gone = node.stats().round.slots.at(0).peer;
+        node.apply(PeerDisconnected{gone}, now);
+    });
+    const auto proofs = proof_sends(node, actions);
+    BOOST_REQUIRE_NE(gone, 0U);
+    BOOST_CHECK_EQUAL(proofs.size(), std::size_t{PEERS} - 1);
+    BOOST_CHECK(std::none_of(proofs.begin(), proofs.end(), [&](const auto &proof) { return proof.first == gone; }));
+}
+/** §8.3 [v5.44]: an answer to a proof poll that votes, but not consistently with the poll, is
+ * misbehaviour, as a MATCH without the empty set's proof is: a difference from the poll's set B (the
+ * node's A_cap without S, here {x}) whose set size or basis check doesn't follow from B, what it
+ * wants and what it reports missing, or that votes R itself, and a REPLY that votes R. Consistent
+ * ones confirm. */
+BOOST_AUTO_TEST_CASE(an_inconsistent_proof_answer_is_misbehaviour) {
+    const auto a = tx(1), b = tx(2), x = tx(3), y = tx(4);
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    Time now = 0;
+    auto node = behind_node(a, b, x, now);
+    int rounds = 0;
+    const auto proofs = until_proofs(node, now, batch, batch_root, rounds);
+    const auto poll_of = [&](std::size_t i) { return std::get<Poll>(*parse(proofs[i].second).message); };
+    Root other{};
+    other.fill(0x55);
+    BOOST_REQUIRE_EQUAL(poll_of(0).set_size, 1U);  // B = {x}.
+    const auto diff = [&](std::size_t i, const Root &vote, std::vector<ShortId> missing, std::vector<ShortId> wanted, bool good_check) {
+        const auto poll = poll_of(i);
+        std::vector<ShortId> kept, raw;
+        const auto beyond = sorted_ids({x});
+        std::set_difference(beyond.begin(), beyond.end(), wanted.begin(), wanted.end(), std::back_inserter(kept));
+        std::set_union(kept.begin(), kept.end(), missing.begin(), missing.end(), std::back_inserter(raw));
+        ReplyDiff reply;
+        reply.header = poll.header;
+        reply.root_vote = vote;
+        reply.set_size = raw.size();
+        reply.basis_check = basis_check(poll.nonce, raw) + (good_check ? 0 : 1);
+        reply.missing = std::move(missing);
+        reply.wanted = std::move(wanted);
+        return frame(reply);
+    };
+    std::size_t next = 0;
+    const auto bad = [&](const Bytes &bytes) {
+        const auto peer = proofs[next++].first;
+        BOOST_CHECK(misbehaved_in(node.apply(WireMessage{peer, bytes}, now), peer, Misbehavior::inconsistent_reply));
+    };
+    bad(diff(next, batch_root, {id_of(y)}, {}, true));
+    bad(diff(next, other, {id_of(y)}, {id_of(a)}, true));  // Wants what B lacks: its size doesn't follow.
+    bad(diff(next, other, {id_of(y)}, {}, false));
+    {
+        Reply reply;
+        reply.header = poll_of(next).header;
+        reply.root_vote = batch_root;
+        reply.set_size = 0;
+        reply.cells.assign(1, Cell{});
+        bad(frame(reply));
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, 0U);
+    BOOST_CHECK(node.apply(WireMessage{proofs[next].first, diff(next, other, {id_of(y)}, {}, true)}, now).empty());
+    ++next;
+    BOOST_CHECK(node.apply(WireMessage{proofs[next].first, diff(next, other, {id_of(y)}, {id_of(x)}, true)}, now).empty());
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, 2U);
+}
+/** §§6.8, 8.3 [v5.44]: the proof poll's one cell encodes B, the node's A_cap without S. A peer that
+ * froze S with a W of its own at k+1 near B answers with a small difference from B, not a fallback
+ * sized to its whole set; one whose W is far from B, with a fallback at about the floor. A poll of
+ * the empty set would have drawn a fallback sized to the peer's set. */
+BOOST_AUTO_TEST_CASE(a_proof_polls_answer_is_small_from_a_peer_with_a_set_of_its_own) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    std::vector<TxHandle> later, shifted;
+    for (std::uint64_t i = 0; i < 200; ++i) later.push_back(tx(1000 + i));
+    for (std::uint64_t i = 50; i < 250; ++i) shifted.push_back(tx(1000 + i));
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    auto node = connected_node(PEERS);
+    std::vector<AdmittedEntry> surviving{{a, 1}, {b, 2}, {x, 3}};
+    Incarnation incarnation = 4;
+    for (const auto &body : later) surviving.push_back({body, incarnation++});
+    node.apply(tip_event(surviving), 0);
+    Time now = 0;
+    std::vector<ShortId> all_ids{id_of(a), id_of(b), id_of(x)};
+    for (const auto &body : later) all_ids.push_back(id_of(body));
+    std::sort(all_ids.begin(), all_ids.end());
+    reach_final_in(node, now, x, all_ids);
+    int rounds = 0;
+    const auto proofs = until_proofs(node, now, batch, batch_root, rounds);
+    BOOST_CHECK_EQUAL(std::get<Poll>(*parse(proofs[0].second).message).set_size, later.size() + 1);
+    auto near = frozen_responder({a, b}, batch, later);
+    auto far = frozen_responder({a, b}, batch, shifted);
+    const auto small = answer_of(near, proofs[0].first, proofs[0].second, 4000000000);
+    const auto floor = answer_of(far, proofs[1].first, proofs[1].second, 4000000001);
+    auto empty_poll = std::get<Poll>(*parse(proofs[2].second).message);
+    empty_poll.set_size = 0;
+    empty_poll.cells.assign(1, Cell{});
+    auto near_again = frozen_responder({a, b}, batch, later);
+    const auto sized = answer_of(near_again, proofs[2].first, frame(empty_poll), 4000000002);
+    BOOST_TEST_MESSAGE("proof answers: " << small.size() << " bytes near B, " << floor.size() << " far from B, " << sized.size()
+                       << " to a poll of the empty set");
+    BOOST_CHECK(std::holds_alternative<ReplyDiff>(*parse(small).message));
+    BOOST_CHECK_LT(small.size(), 200U);
+    const auto parsed = parse(floor);
+    const auto *reply = std::get_if<Reply>(&*parsed.message);
+    BOOST_REQUIRE(reply != nullptr);
+    BOOST_CHECK_EQUAL(reply->cells.size(), 128U);
+    BOOST_CHECK_LT(floor.size(), sized.size());
+    for (std::size_t i = 0; i < 2; ++i) BOOST_CHECK(node.apply(WireMessage{proofs[i].first, i == 0 ? small : floor}, now).empty());
+    BOOST_CHECK_EQUAL(node.stats().counters.adoption_proofs, 2U);
+}
+/** §12 [v5.44]: the reported sets are not kept per slot: a slot record is back to its size before
+ * adoption, and the node keeps one S. */
+BOOST_AUTO_TEST_CASE(adoption_keeps_one_set_not_one_per_slot) {
+    const auto a = tx(1), b = tx(2), x = tx(3);
+    const auto batch = sorted_ids({a, b});
+    const auto batch_root = root_of({a, b});
+    Time now = 0;
+    auto node = behind_node(a, b, x, now);
+    int rounds = 0;
+    until_proofs(node, now, batch, batch_root, rounds);
+    std::uint64_t adoption_bytes = 0;
+    const auto stats = node.stats();
+    for (const auto &resource : stats.allocations) {
+        if (std::string{resource.resource} == "slots") {
+            BOOST_TEST_MESSAGE("slot record " << resource.record_bytes << " bytes");
+            BOOST_CHECK_LE(resource.record_bytes, 96U);
+        }
+        if (std::string{resource.resource} == "fixed_node") BOOST_TEST_MESSAGE("fixed node " << resource.variable_bytes << " bytes");
+        if (std::string{resource.resource} == "adoption") adoption_bytes = resource.variable_bytes;
+    }
+    // S of two keys and K proofs.
+    BOOST_TEST_MESSAGE("adoption bytes with the proof polls out: " << adoption_bytes);
+    BOOST_CHECK_LE(adoption_bytes, 2 * sizeof(TxKey) + PEERS * 64);
+}
+/** §8.3 [v5.44] (the re-review's test 7, its network kept): an honest live mesh at K = 15. A core of
+ * 14 lacks X1 and freezes {A} after some rounds; 6 extras hold X1 FINAL-in and poll the whole core,
+ * so their run on {A} qualifies before the core has frozen and their first proof gets abstentions.
+ * Every extra still adopts {A}, a run after the core froze. */
+BOOST_AUTO_TEST_CASE(an_honest_mesh_whose_core_freezes_late_brings_its_extras_along) {
+    const int N = 35;  // 0..13 core, 14..19 extras, 20..34 the extras' first peers.
+    const auto txA = tx(1), txX1 = tx(3);
+    std::vector<TxHandle> txZ1(15);
+    for (int i = 0; i < 15; ++i) txZ1[i] = tx(100 + i);
+    struct NodeHost {
+        std::unique_ptr<SnowstormNode> core;
+        std::set<TxKey> admitted;
+        JournalSeq seq{1};
+        Incarnation next_inc{10};
+        bool froze_a{false};
+        std::set<int> out;
+    };
+    std::vector<NodeHost> nodes(N);
+    std::map<ShortId, TxHandle> global_tx;
+    global_tx[id_of(txA)] = txA;
+    global_tx[id_of(txX1)] = txX1;
+    for (const auto &z : txZ1) global_tx[id_of(z)] = z;
+    for (int u = 0; u < N; ++u) {
+        auto config = base_config(2000 + u);
+        config.sample_size = 15;
+        nodes[u].core = std::make_unique<SnowstormNode>(config);
+    }
+    enum class Kind { timer, wire, fetch };
+    struct Ev {
+        Time at; std::uint64_t seq; Kind kind; int u; PeerId peer; Bytes bytes; FetchId fid; ShortId sid;
+        bool operator>(const Ev &o) const { return at != o.at ? at > o.at : seq > o.seq; }
+    };
+    std::priority_queue<Ev, std::vector<Ev>, std::greater<Ev>> pq;
+    std::uint64_t ev_seq = 0;
+    const auto proc = [&](int u, const Actions &acts, Time now) {
+        for (const auto &act : acts) {
+            if (const auto *t = std::get_if<ScheduleTimer>(&act)) pq.push({t->at, ++ev_seq, Kind::timer, u, 0, {}, 0, 0});
+            else if (const auto *s = std::get_if<Send>(&act)) pq.push({now + 8000, ++ev_seq, Kind::wire, static_cast<int>(s->peer) - 1, static_cast<PeerId>(u + 1), s->bytes, 0, 0});
+            else if (const auto *f = std::get_if<FetchBody>(&act)) pq.push({now + 60000, ++ev_seq, Kind::fetch, u, f->peer, {}, f->fetch_id, f->short_id});
+            else if (const auto *fr = std::get_if<Frozen>(&act)) {
+                for (const auto &m : fr->batch) if (m.key.txid == txA->txid()) nodes[u].froze_a = true;
+            }
+        }
+    };
+    const auto wire_out = [&](const std::vector<std::set<int>> &g, Time now) {
+        for (int u = 0; u < N; ++u) for (int v : g[u]) {
+            nodes[u].out.insert(v);
+            proc(u, nodes[u].core->apply(PeerConnected{static_cast<PeerId>(v + 1), {WIRE_VERSION, 10000, true}}, now), now);
+            if (!g[v].count(u)) proc(v, nodes[v].core->apply(PeerConnected{static_cast<PeerId>(u + 1), {WIRE_VERSION, 10000, false}}, now), now);
+        }
+    };
+    const auto disc = [&](int u, int v, Time now) {
+        if (nodes[u].out.erase(v)) {
+            proc(u, nodes[u].core->apply(PeerDisconnected{static_cast<PeerId>(v + 1)}, now), now);
+            if (!nodes[v].out.count(u)) proc(v, nodes[v].core->apply(PeerDisconnected{static_cast<PeerId>(u + 1)}, now), now);
+        }
+    };
+    const auto start_tip = [&](int u, const std::vector<TxHandle> &init, Time now) {
+        auto &nh = nodes[u];
+        std::vector<AdmittedEntry> surv;
+        for (const auto &h : init) { nh.admitted.insert({h->txid(), h->tx_hash()}); surv.push_back({h, nh.next_inc++}); }
+        proc(u, nh.core->apply(tip_event(surv, nh.seq++), now), now);
+    };
+    const auto run_until = [&](Time limit) {
+        while (!pq.empty() && pq.top().at <= limit) {
+            auto ev = pq.top();
+            pq.pop();
+            auto &nh = nodes[ev.u];
+            if (ev.kind == Kind::timer) proc(ev.u, nh.core->apply(TimerFired{}, ev.at), ev.at);
+            else if (ev.kind == Kind::wire) proc(ev.u, nh.core->apply(WireMessage{ev.peer, ev.bytes}, ev.at), ev.at);
+            else {
+                const auto body = global_tx.at(ev.sid);
+                const TxKey k{body->txid(), body->tx_hash()};
+                // The core refuses X1 locally, so its W stays {A}, excluding nothing, until it freezes.
+                if (ev.u <= 13 && body->txid() == txX1->txid()) {
+                    proc(ev.u, nh.core->apply(outcome_of(ev.fid, BodyStatus::not_found, BodyBinding::unbound), ev.at), ev.at);
+                } else {
+                    proc(ev.u, nh.core->apply(outcome_of(ev.fid, BodyStatus::admitted, BodyBinding::matched, body->tx_hash()), ev.at), ev.at);
+                    if (!nh.admitted.count(k)) {
+                        nh.admitted.insert(k);
+                        proc(ev.u, nh.core->apply(TxAdmitted{{body, nh.next_inc++}, nh.seq++}, ev.at), ev.at);
+                    }
+                }
+            }
+        }
+    };
+    const Time T_SWITCH = 58000, T_END = 6000000;
+    std::vector<std::set<int>> out1(N);
+    for (int u = 14; u <= 19; ++u) for (int v = 20; v <= 34; ++v) out1[u].insert(v);
+    for (int u = 20; u <= 34; ++u) { out1[u].insert(14); for (int v = 20; v <= 34; ++v) if (v != u) out1[u].insert(v); }
+    wire_out(out1, 0);
+    for (int u = 14; u <= 19; ++u) start_tip(u, {txA, txX1}, 0);
+    for (int u = 20; u <= 34; ++u) start_tip(u, {txA, txX1, txZ1[u - 20]}, 0);
+    run_until(T_SWITCH);
+    for (int u = 14; u <= 19; ++u) {
+        BOOST_REQUIRE(item_of(nodes[u].core->stats(), id_of(txX1)).finality == Finality::final_in);
+        BOOST_REQUIRE(!nodes[u].froze_a);
+    }
+    for (int u = 14; u <= 19; ++u) for (int v = 20; v <= 34; ++v) disc(u, v, T_SWITCH);
+    std::vector<std::set<int>> out2(N);
+    for (int idx = 0; idx < 14; ++idx) {
+        for (int j = 1; j <= 10; ++j) out2[idx].insert((idx + j) % 14);
+        for (int j = 0; j < 5; ++j) out2[idx].insert(14 + ((idx + j) % 6));
+    }
+    for (int idx = 0; idx < 6; ++idx) {
+        for (int v = 0; v <= 13; ++v) out2[14 + idx].insert(v);
+        out2[14 + idx].insert(14 + ((idx + 1) % 6));
+    }
+    wire_out(out2, T_SWITCH);
+    for (int u = 0; u <= 13; ++u) start_tip(u, {txA}, T_SWITCH + 1000);
+    run_until(T_END);
+    int core_froze = 0, extra_froze = 0;
+    std::uint64_t retries = 0, adopted = 0, polls = 0;
+    for (int u = 0; u <= 13; ++u) core_froze += nodes[u].froze_a;
+    for (int u = 14; u <= 19; ++u) {
+        extra_froze += nodes[u].froze_a;
+        const auto counters = nodes[u].core->stats().counters;
+        retries += counters.adoption_retries;
+        adopted += counters.batches_adopted;
+        polls += counters.adoption_proof_polls;
+    }
+    BOOST_TEST_MESSAGE("honest mesh: core froze " << core_froze << "/14, extras froze " << extra_froze << "/6, adopted " << adopted
+                       << ", proof polls " << polls << ", retries " << retries);
+    BOOST_CHECK_EQUAL(core_froze, 14);
+    BOOST_CHECK_EQUAL(extra_froze, 6);
+    BOOST_CHECK_EQUAL(adopted, 6U);
+    // The first proof came too early at every extra.
+    BOOST_CHECK_GE(retries, 6U);
+}
 /** §8.3 [v5.44]: a model study of the freeze by adoption on clustered meshes at or above K. Two
  * communities of N/2, each node linked to every node of its own and to `inter` of the other's. Counts
  * the runs where both spends of a coin froze somewhere (two-sided) and where nodes' first batches

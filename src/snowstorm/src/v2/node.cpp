@@ -426,10 +426,8 @@ Stats SnowstormNode::Impl::stats() const {
     variable("capture_ids", vector_bytes(round_.advertised) + vector_bytes(round_.candidates));
     bounded_vector("slots", round_.slots.size(), round_.slots.capacity(), sizeof(detail::Slot), MAX_SAMPLE_SIZE);
     {
-        // §8.3 [v5.44]: reported sets, each within the claim limit, and the run's S and proof polls.
-        std::uint64_t adoption = vector_bytes(adoption_run_.members) + vector_bytes(adoption_run_.proofs);
-        for (const auto &slot : round_.slots) adoption += vector_bytes(slot.reported_absent) + vector_bytes(slot.reported_extra);
-        variable("adoption", adoption);
+        // §8.3 [v5.44]: the run's one S (at most M keys) and its proof polls (at most K).
+        variable("adoption", vector_bytes(adoption_run_.members) + vector_bytes(adoption_run_.proofs));
     }
     bounded_vector("retained_replies", round_.retained.size(), round_.retained.capacity(), sizeof(detail::RetainedReply), MAX_SAMPLE_SIZE);
     bounded_vector("retained_cells", retained_cells, retained_bytes / sizeof(IndexedCell), sizeof(IndexedCell), l.max_retained_cells);
