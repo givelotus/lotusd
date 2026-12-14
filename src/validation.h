@@ -1464,6 +1464,11 @@ public:
     //! @see CChain, CBlockIndex.
     CChain m_chain;
 
+    //! The block ConnectTip last made the tip in the running tip section,
+    //! which the section takes at its end and, if it did nothing else,
+    //! reports to the mempool's policy
+    std::shared_ptr<const CBlock> m_last_connected GUARDED_BY(::cs_main);
+
     //! Full header history commitment tree for the active chain. It is derived
     //! entirely from m_chain, so it is kept in memory and never written to disk.
     lotus::v2::HeaderHistoryTree m_header_history_tree GUARDED_BY(::cs_main);
