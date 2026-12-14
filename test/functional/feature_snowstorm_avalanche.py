@@ -20,7 +20,8 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
-SNOWSTORM = ["-snowstorm=1"]
+# Two nodes: the minimum polled peers lowered to one (regtest only).
+SNOWSTORM = ["-snowstorm=1", "-snowstormminpolled=1"]
 
 
 class SnowstormAvalancheTest(BitcoinTestFramework):
@@ -59,16 +60,11 @@ class SnowstormAvalancheTest(BitcoinTestFramework):
 
         wallet = MiniWallet(self.nodes[0])
         self.generate(wallet, 110)
-        # A tip once node 1 is out of initial download and can be polled.
+        # A tip once node 1 is out of initial download and can be polled: with
+        # the minimum at one, node 0 is on for it.
         self.wait_until(lambda: self.nodes[0].getsnowstorminfo()["host"]["pollable_peers"] == 1)
-        # Below its sample size node 0 needs a network-size estimate, which
-        # counts only blocks it saw arrive at its tip, one at a time with
-        # node 1 connected: mined one by one until it is on.
-        for _ in range(60):
-            tip = self.generate(self.nodes[0], 1)[0]
-            self.wait_until(lambda: self.nodes[0].getsnowstorminfo()["tip"] == tip)
-            if self.nodes[0].getsnowstorminfo()["snowstorm_on"]:
-                break
+        tip = self.generate(self.nodes[0], 1)[0]
+        self.wait_until(lambda: self.nodes[0].getsnowstorminfo()["tip"] == tip)
         txid = wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
 
         self.log.info("With Avalanche on beside Snowstorm, it relays and mines it")
