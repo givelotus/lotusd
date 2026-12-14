@@ -331,9 +331,9 @@ public:
         if (auto *host{Bound()}) host->BeginTipSection();
     }
     void EndTipSection(bool changed, const BlockHash &tip, int height,
-                       const BlockHash &connected_on, uint64_t block_txs) override {
+                       std::shared_ptr<const CBlock> connected) override {
         if (auto *host{Bound()}) {
-            host->EndTipSection(changed, tip, height, connected_on, block_txs);
+            host->EndTipSection(changed, tip, height, std::move(connected));
         }
     }
     size_t SizeLimit(size_t max_size, size_t usage) override {
