@@ -62,6 +62,8 @@ enum class ClaimResult {
     NOT_IMPROVED,
     //! For a block not in the window: dropped silently, not checked
     UNKNOWN_BLOCK,
+    //! From a peer that was never added (AddPeer): ignored, not checked
+    UNKNOWN_PEER,
     //! Its proof is bad: the sender misbehaves
     BAD_PROOF,
 };
@@ -109,7 +111,8 @@ public:
     void OnTip(const CBlockIndex &tip, bool at_front)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
-    /** A claim from a peer */
+    /** A claim from a peer. Only a peer added with AddPeer is heard: from
+     * any other the claim is ignored before anything, its proof included. */
     ClaimResult OnClaim(NodeId from, const Claim &claim)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
@@ -144,9 +147,11 @@ public:
 
     const Point &PubKey() const { return m_pubkey; }
 
-    //! Claims sent and received, for tests and benchmarks
+    //! Claims sent, received from known peers, and checked (a proof
+    //! verified), for tests and benchmarks
     std::atomic<uint64_t> m_sent{0};
     std::atomic<uint64_t> m_received{0};
+    std::atomic<uint64_t> m_checked{0};
 
 private:
     struct Slot {
