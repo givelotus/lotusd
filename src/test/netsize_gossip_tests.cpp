@@ -73,6 +73,7 @@ BOOST_AUTO_TEST_CASE(claim_validation) {
     Sent sent;
     Gossip gossip{NewKey(), sent.Fn()};
     gossip.OnTip(chain.Tip(), true);
+    gossip.AddPeer(1);
 
     const BlockHash tip{chain.Tip().GetBlockHash()};
     const auto own{gossip.GetMinima().front()};
@@ -528,6 +529,38 @@ BOOST_AUTO_TEST_CASE(a_node_that_does_not_claim) {
     // Passed on to the other peer
     BOOST_REQUIRE_EQUAL(sent.claims.size(), 1U);
     BOOST_CHECK_EQUAL(sent.claims[0].first, 2);
+}
+
+// R2c: replaying one valid claim that improves nothing has its proof checked
+// at most once: never from a peer that was not added (one that did not
+// advertise the service), once from one that was, which it makes a source.
+BOOST_AUTO_TEST_CASE(a_replayed_claim_is_checked_at_most_once) {
+    FastRandomContext rng{true};
+    Chain chain{WINDOW_BLOCKS, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn()};
+    gossip.OnTip(chain.Tip(), true);
+    const auto deep{gossip.GetMinima().back()};
+    Claim worse{*MakeClaim(NewKey(), deep.block)};
+    while (ClaimId(worse.gamma) < *deep.min_id) worse = *MakeClaim(NewKey(), deep.block);
+    constexpr int N{50};
+    // (a) Not added: ignored, nothing checked, not even counted as received.
+    for (int i = 0; i < N; ++i) BOOST_CHECK(gossip.OnClaim(7, worse) == ClaimResult::UNKNOWN_PEER);
+    // A broken proof from it is not checked either, so not the sender's fault.
+    Claim broken{worse};
+    broken.s[31] ^= 1;
+    BOOST_CHECK(gossip.OnClaim(7, broken) == ClaimResult::UNKNOWN_PEER);
+    BOOST_CHECK_EQUAL(gossip.m_checked.load(), 0U);
+    BOOST_CHECK_EQUAL(gossip.m_received.load(), 0U);
+    // (b) Added: checked once, then it is a source and the rest are not.
+    gossip.AddPeer(1);
+    for (int i = 0; i < N; ++i) BOOST_CHECK(gossip.OnClaim(1, worse) == ClaimResult::NOT_IMPROVED);
+    BOOST_CHECK_EQUAL(gossip.m_checked.load(), 1U);
+    BOOST_CHECK_EQUAL(gossip.m_received.load(), uint64_t(N));
+    // A gone peer is not heard again.
+    gossip.RemovePeer(1);
+    BOOST_CHECK(gossip.OnClaim(1, worse) == ClaimResult::UNKNOWN_PEER);
+    BOOST_CHECK_EQUAL(gossip.m_checked.load(), 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
