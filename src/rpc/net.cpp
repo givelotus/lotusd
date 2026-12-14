@@ -1183,7 +1183,7 @@ static RPCHelpMan getnetworksizeinfo() {
                   {
                       {RPCResult::Type::STR_HEX, "pubkey", "This node's key"},
                       {RPCResult::Type::NUM, "sent", "Claims sent"},
-                      {RPCResult::Type::NUM, "received", "Claims received"},
+                      {RPCResult::Type::NUM, "received", "Claims received from peers that advertise the service (from any other a claim is ignored)"},
                       {RPCResult::Type::ARR,
                        "blocks",
                        "The window, newest first",
