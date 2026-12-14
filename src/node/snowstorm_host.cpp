@@ -716,7 +716,8 @@ private:
      * every member is in the mempool and they meet the new tip's fee floor
      * together with every kept layer before them.
      */
-    Carry CarryAcross(const SnowstormJournal::TipMark &mark);
+    //! Takes the connected block and lets it go before it returns.
+    Carry CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected);
     //! Marks a frozen layer's members, and the outpoints they spend, frozen
     void MarkFrozen(const SnowstormFrozenLayer &layer) EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
     void RepairMembership() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -2756,13 +2757,15 @@ void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
     std::atomic_store(&m_view, std::shared_ptr<const SnowstormFrozenView>{std::move(view)});
 }
 
-Carry SnowstormHost::CarryAcross(const SnowstormJournal::TipMark &mark) {
-    if (!m_have_tip || !mark.connected || mark.connected->hashPrevBlock != m_tip) return {};
+Carry SnowstormHost::CarryAcross(const BlockHash &tip_hash, std::shared_ptr<const CBlock> connected) {
+    if (!m_have_tip || !connected || connected->hashPrevBlock != m_tip) return {};
     std::vector<const SnowstormFrozenLayer *> layers;
     for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) layers.push_back(layer.get());
     std::reverse(layers.begin(), layers.end());
     std::set<uint256> in_block;
-    for (size_t i{1}; i < mark.connected->vtx.size(); ++i) in_block.insert(mark.connected->vtx[i]->GetHash());
+    for (size_t i{1}; i < connected->vtx.size(); ++i) in_block.insert(connected->vtx[i]->GetHash());
+    // Taken here and let go here: nothing after the carry holds the block.
+    connected.reset();
     Carry carry;
     size_t held{0};
     while (held < in_block.size()) {
@@ -2774,7 +2777,7 @@ Carry SnowstormHost::CarryAcross(const SnowstormJournal::TipMark &mark) {
     }
     if (held != in_block.size() || carry.consumed == 0) return {};
     LOCK2(::cs_main, m_mempool.cs);
-    const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(mark.hash)};
+    const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(tip_hash)};
     if (!tip) return carry;
     std::vector<node::OfferedTx> offered;
     for (size_t j{carry.consumed}; j < layers.size() && layers[j]->absent == 0; ++j) {
@@ -2987,7 +2990,8 @@ void SnowstormHost::DrainJournal() {
             ++m_counters.covered_by_mark;
             apply_to_shadow(drained.records[next], /*forward=*/false);
         }
-        ResetTip(drained.mark->hash, drained.mark->height, CarryAcross(*drained.mark));
+        const Carry carry{CarryAcross(drained.mark->hash, std::move(drained.mark->connected))};
+        ResetTip(drained.mark->hash, drained.mark->height, carry);
     }
     for (; next < drained.records.size(); ++next) {
         apply_to_shadow(drained.records[next], /*forward=*/true);
