@@ -12,8 +12,9 @@ no vote. Any other block, a disconnect or a reorg starts every batch over.
 Nine nodes in a full mesh with a sample size of 7, so each node polls 7 of its
 8 peers and is on for every tip whatever the network-size estimate.
 
-- Two batches frozen, a block of the first: every node keeps the second frozen
-  (the carried counter rises, the frozen counter doesn't, so nothing froze it
+- Two batches frozen, the node's own miner builds on the one behind the newest,
+  so its block holds the first: every node keeps the second frozen (the
+  carried counter rises, the frozen counter doesn't, so nothing froze it
   again), the next block holds it, and receivers rebuild that block from the
   sealed header with no fallback.
 - A block that is not a prefix of the batch chain starts over: a block of the
@@ -22,10 +23,17 @@ Nine nodes in a full mesh with a sample size of 7, so each node polls 7 of its
 - A reorg starts over.
 - A node that froze one batch fewer (it was cut off when the second froze)
   keeps nothing at the block, and reaches its peers' batch chain on the new tip.
+- The block of the first batch reaches a node first from a peer, once as a
+  compact block and once as a whole block: it keeps the second batch as every
+  node does.
 """
 
+import time
+
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
+from test_framework.messages import CBlock, FromHex, HeaderAndShortIDs, msg_block, msg_cmpctblock
 from test_framework.metrics import m, scrape
+from test_framework.p2p import P2PInterface
 from test_framework.snowstorm import MESH_ARGS, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -137,11 +145,14 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
         self.connect_mesh()
         self.turn_snowstorm_on(count=NODES - 1)
 
-        self.log.info("Two batches, a block of the first: the second stays frozen")
+        self.log.info("Two batches, the miner's block of the first: the second stays frozen")
         first, second = self.layers(2)
         before = self.counters(self.everyone())
         root_two = self.batch_chain(0)[1][3]
-        self.mine([first])
+        # The miner builds on the batch one behind the newest: the first.
+        block, window_ms = self.mine_and_time_the_view(self.nodes[0])
+        assert_equal(self.nodes[0].getblock(block)["tx"][1:], [first])
+        self.wait_on_tip(tip=block)
         for i in self.everyone():
             info = self.info(self.nodes[i])
             batches, carried = before[i]
@@ -256,6 +267,44 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
         assert_equal(self.frozen(BEHIND)["carried"], behind_before[1])
         assert_equal(self.frozen(BEHIND)["batches"], behind_before[0] + 1)
         assert second in self.nodes[BEHIND].getrawmempool()
+
+        self.log.info("The block of the first batch from a peer, compact or whole: the same carry")
+        self.mine(self.nodes[0].getrawmempool())
+
+        def compact(block):
+            cmpct = HeaderAndShortIDs()
+            cmpct.initialize_from_block(block)
+            return msg_cmpctblock(cmpct.to_p2p())
+        self.carry_from_peer(1, compact)
+        self.carry_from_peer(2, msg_block)
+
+    def carry_from_peer(self, receiver, message):
+        """node 0 mines the block of the first of two batches cut off from every
+        node, and a peer hands it to `receiver` first, as `message(block)`"""
+        first, second = self.layers(2)
+        before = self.counters(self.everyone())
+        others = [i for i in self.everyone() if i != 0]
+        self.disconnect_between([0], others)
+        block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
+        assert_equal(self.nodes[0].getblock(block)["tx"][1:], [first])
+        peer = self.nodes[receiver].add_p2p_connection(P2PInterface())
+        peer.send_and_ping(message(FromHex(CBlock(), self.nodes[0].getblock(block, 0))))
+        # No node had it but the cut-off miner, so this copy is the one it took.
+        assert_equal(self.nodes[receiver].getbestblockhash(), block)
+        self.wait_on_tip(others, tip=block)
+        for i in others:
+            batches, carried = before[i]
+            assert_equal(self.frozen(i)["carried"], carried + 1)
+            assert_equal(self.frozen(i)["batches"], batches)
+            assert_equal([(b[0], b[1]) for b in self.batch_chain(i)], [(1, 1)])
+            assert second in self.nodes[i].getrawmempool()
+        assert_equal(len({tuple(self.batch_chain(i)) for i in others}), 1)
+        self.nodes[receiver].disconnect_p2ps()
+        # node 0 took its own block cut off, so it is off for it: it rejoins
+        # and a block of the rest puts every node on one tip again.
+        self.connect_mesh()
+        self.wait_for_pollable([0], NODES - 1)
+        self.mine(self.nodes[1].getrawmempool())
 
 
 if __name__ == "__main__":
