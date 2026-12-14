@@ -125,14 +125,19 @@ bool Gossip::TakeChecked(NodeId from, const Claim &claim,
 }
 
 ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
-    ++m_received;
     // The id gamma carries, before any curve operation: a claim that would
     // not improve anything is not checked, once its sender has delivered a
     // checked claim. Until then every claim it sends is checked, and a bad
-    // one is the sender's fault. Nothing changes before the check.
+    // one is the sender's fault; a good one makes it a source at once, so a
+    // peer replaying one claim has it checked once. Nothing changes before
+    // the check. A peer never added is not heard at all.
     const arith_uint256 id{ClaimId(claim.gamma)};
     {
         LOCK(m_mutex);
+        if (!m_peer_known.count(from)) {
+            return ClaimResult::UNKNOWN_PEER;
+        }
+        ++m_received;
         const auto slot{m_window.find(claim.block)};
         if (slot == m_window.end()) {
             return ClaimResult::UNKNOWN_BLOCK;
@@ -142,12 +147,14 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
             return ClaimResult::NOT_IMPROVED;
         }
     }
+    ++m_checked;
     if (!VerifyClaim(claim)) {
         return ClaimResult::BAD_PROOF;
     }
     std::vector<std::pair<NodeId, Claim>> out;
     {
         LOCK(m_mutex);
+        // (Unless it disconnected meanwhile.)
         if (m_peer_known.count(from)) m_sources.insert(from);
         // The window may have moved, or a better claim come, meanwhile.
         if (!m_window.count(claim.block)) {

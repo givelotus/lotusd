@@ -19,7 +19,7 @@ that arrived since it started are settled, never one from its own claims;
 a peer sending a claim with a bad proof is disconnected, even one that
 would improve nothing, until it has sent a valid claim; one sending a valid
 claim that improves nothing is not; a peer that does not advertise
-NODE_NETWORK_SIZE is never sent a claim.
+NODE_NETWORK_SIZE is never sent a claim, and its claims are ignored unchecked.
 """
 
 import random
@@ -216,6 +216,17 @@ class NetworkSizeEstimateTest(BitcoinTestFramework):
         self.generate(node, 3)
         stock.sync_with_ping()
         assert_equal(len(stock.claims), 0)
+
+        self.log.info("A peer without the feature is not heard: its claims are ignored unchecked")
+        received = node.getnetworksizeinfo()["received"]
+        valid = capable.claims[2].claim()
+        for _ in range(20):
+            stock.send_without_ping(msg_netsize(valid))
+        broken = dict(valid)
+        broken["s"] = ((int.from_bytes(valid["s"], "big") + 1) % netsize.N or 1).to_bytes(32, "big")
+        stock.send_and_ping(msg_netsize(broken))
+        assert stock.is_connected
+        assert_equal(node.getnetworksizeinfo()["received"], received)
 
         self.log.info("A claim with a bad proof is misbehaviour")
         # The block with the largest minimum, and a key whose id beats it,
