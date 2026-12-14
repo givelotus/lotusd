@@ -28,8 +28,9 @@ from test_framework.util import assert_equal
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
-# The node's network-size estimate (net/netsize_gossip.h): a block counts once
-# this deep, and with fewer such blocks than MIN_ESTIMATE_BLOCKS there is none.
+# The node's network-size estimate (net/netsize_gossip.h), reported only: a
+# block counts once this deep, and with fewer such blocks than
+# MIN_ESTIMATE_BLOCKS there is none.
 NETSIZE_SETTLED_DEPTH = 3
 NETSIZE_MIN_ESTIMATE_BLOCKS = 16
 #: The test runner's job slots a test of a whole mesh takes (`job_slots`):
@@ -312,18 +313,15 @@ class SnowstormMesh:
         self.wait_until(lambda: all(answered(i) for i in indices), timeout=timeout)
 
     def mine_until_on(self, indices=None, *, miner=None, timeout=120,
-                      max_blocks=NETSIZE_MIN_ESTIMATE_BLOCKS + NETSIZE_SETTLED_DEPTH + 60,
-                      address=None):
+                      max_blocks=3, address=None):
         """Mine one block at a time until Snowstorm is on for the tip at each node of `indices`
 
-        With its sample size of peers a node is on for the first tip. Below it a
-        node opens rounds only for a tip whose network-size estimate its peers
-        and itself cover (snowstorm::v2::may_freeze), so this first mines the
-        blocks the estimate needs: NETSIZE_MIN_ESTIMATE_BLOCKS settled
-        NETSIZE_SETTLED_DEPTH deep, with another node's id among their minima.
-        A whole small network's estimate exceeds what its nodes cover on a few
-        tips in a hundred, so a few more blocks may be needed. Pass `address`
-        for nodes whose coinbase must pay a native address. Returns the tip.
+        A node is on for a tip that arrives while it can poll at least its
+        minimum (snowstorm::v2::rounds_may_open): its sample size, or
+        -snowstormminpolled, so the first tip mined once the peers are there
+        is enough; a peer finishing its handshake as a block arrives may take
+        one more. Pass `address` for nodes whose coinbase must pay a native
+        address. Returns the tip.
         """
         indices = list(range(self.num_nodes) if indices is None else indices)
         miner = self.nodes[indices[0] if miner is None else miner]
@@ -336,10 +334,6 @@ class SnowstormMesh:
                 self.nodes[i].getbestblockhash() == tip and self.info(self.nodes[i])["tip"] == tip
                 for i in indices), timeout=timeout)
             if all(self.info(self.nodes[i])["snowstorm_on"] for i in indices):
-                if mined > 1:
-                    self.log.debug("Snowstorm on after %d blocks, estimates %s", mined,
-                                   [self.info(self.nodes[i])["host"]["network_size_at_tip"]
-                                    for i in indices])
                 return tip
         self.wait_on_tip(indices, tip=tip, timeout=1)
 
