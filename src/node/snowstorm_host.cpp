@@ -2825,15 +2825,15 @@ Carry SnowstormHost::CarryAcross(const BlockHash &tip_hash, std::shared_ptr<cons
     LOCK2(::cs_main, m_mempool.cs);
     const CBlockIndex *tip{m_chainman.m_blockman.LookupBlockIndex(tip_hash)};
     if (!tip) return carry;
-    std::vector<std::pair<const CTransaction *, Amount>> offered;
+    std::vector<node::OfferedTx> offered;
     for (size_t j{carry.consumed}; j < layers.size() && layers[j]->absent == 0; ++j) {
         for (const auto &tx : layers[j]->batch) {
             const auto entry{m_mempool.GetIter(tx->GetId())};
             if (!entry || (**entry)->GetTx().GetHash() != tx->GetHash()) return carry;
-            offered.emplace_back(tx.get(), (**entry)->GetFee());
+            offered.push_back({tx.get(), (**entry)->GetFee(), (**entry)->GetSigChecks()});
         }
         try {
-            if (!node::PassesFeeFloor(m_chainman.m_blockman, tip, offered)) return carry;
+            if (!node::MinableOnTip(m_chainman.m_blockman, tip, offered)) return carry;
         } catch (const std::runtime_error &) {
             return carry;
         }

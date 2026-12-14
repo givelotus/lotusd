@@ -236,14 +236,26 @@ std::vector<bool> SelectAtFeeFloor(
     const BlockManager &blockman, const CBlockIndex *pindexPrev,
     const std::vector<std::pair<const CTransaction *, Amount>> &txs);
 
+/** A transaction offered for a block, with its fee and signature checks. */
+struct OfferedTx {
+    const CTransaction *tx;
+    Amount fee;
+    int64_t sig_checks;
+};
+
 /**
  * Whether a block built on pindexPrev can hold all of these transactions
- * together at its fee floor: SelectAtFeeFloor keeps every one. A frozen
- * overlay that does not gives way to the one before it.
+ * together by the rules of that tip alone: within the block size limit
+ * blockman gives and the signature-check and script-cost budgets that follow
+ * from it, with the coinbase's room reserved, and with SelectAtFeeFloor
+ * keeping every one. A frozen overlay that fails gives way to the one before
+ * it, and a frozen layer that fails on a new tip is not kept across it.
+ * Options of this node alone (-blockmaxsize, -blockmintxfee, priorities)
+ * don't enter: what a node keeps must be what every node keeps, so the miner
+ * applies those on its own.
  */
-bool PassesFeeFloor(
-    const BlockManager &blockman, const CBlockIndex *pindexPrev,
-    const std::vector<std::pair<const CTransaction *, Amount>> &txs);
+bool MinableOnTip(const BlockManager &blockman, const CBlockIndex *pindexPrev,
+                  const std::vector<OfferedTx> &txs);
 
 class BlockAssembler {
 private:
