@@ -77,6 +77,8 @@ void SnowstormNode::Impl::withdraw_discarded_names() {
 /** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
  * item state. Refused IDs end and other records go dormant. W is empty here, so no root run is lost. */
 void SnowstormNode::Impl::return_step() {
+    // §8.3 [v5.44]: a cut ends the adoption run, as it ends the root run.
+    adoption_run_ = {};
     withdraw_discarded_names();
     invalidate_reference();
     clear_repairs();

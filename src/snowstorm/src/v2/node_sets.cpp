@@ -4,6 +4,9 @@
 // Bodies and sets: admission (§§5.2, 7.4), removal (§5.3), effective preference (§8.5), the
 // epoch cut (§5.4) and freeze (§5.5). Ordinary admission only ever reaches U.
 #include "node_impl.h"
+#include "node_vote_rules.h"
+#include "reference_check.h"
+#include "rng.h"
 #include <map>
 #include <snowstorm/short_id.h>
 #include <algorithm>
@@ -1807,6 +1810,225 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
     deferred = open_bodies_;
     recompute_candidate();
 }
+/** §8.3 [v5.44, the owner's decision of 2026-12-13, "majority votes for a different overlay tip root
+ * should pull the node forward"]: the evidence of a freeze by adoption. Adoption never creates a
+ * freeze: it takes a batch at least `a` polled peers have already frozen, proven by their answering at
+ * its prefix. A round in which at least `a` replies report one root R other than this node's, each
+ * decoded in full and excluding nothing (as a peer answering from its frozen batch does, §5.6), extends
+ * a run on R, scored as a root run is; any other round ends it, and so do a new tip, epoch or number
+ * polled and every cut (`return_step`). The run's proof polls end with it. */
+void SnowstormNode::Impl::tally_adoption() {
+    auto &run = adoption_run_;
+    const auto fresh = [&](const Root &root) {
+        run = AdoptionRun{};
+        run.root = root;
+        run.generation = generation_;
+        run.epoch = epoch_;
+        run.k = round_.k;
+        run.threshold = round_.threshold;
+    };
+    if (run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) fresh({});
+    std::optional<Root> reached;
+    std::uint32_t y{};
+    if (!detail::batch_adoption_disabled.load(std::memory_order_relaxed) && round_.threshold != 0) {
+        const auto &own = working_root();
+        std::vector<Root> votes;
+        for (const auto &slot : round_.slots) {
+            if (slot.state == SlotState::voted && slot.reported_set && slot.root_vote != own) votes.push_back(slot.root_vote);
+        }
+        std::sort(votes.begin(), votes.end());
+        for (std::size_t i = 0; i < votes.size();) {
+            auto j = i;
+            while (j < votes.size() && votes[j] == votes[i]) ++j;
+            // At most one root reaches `a`: `a` is more than half of k (§8.2).
+            if (j - i >= round_.threshold) reached = votes[i], y = static_cast<std::uint32_t>(j - i);
+            i = j;
+        }
+    }
+    if (!reached || run.root != *reached) fresh(reached.value_or(Root{}));
+    if (!reached) return;
+    if (run.length < round_max_run_length(*table_, round_.k, RunScope::root)) {
+        ++run.length;
+        run.score += round_score(*table_, round_.k, y);
+    }
+}
+/** §8.3 [v5.44]: the bodies a reply's reported set names: for each ID the node's one active or retired
+ * body. False when an ID has none, two, or only a key. */
+bool SnowstormNode::Impl::adoption_members(const detail::Slot &slot, std::vector<BodyPtr> &members) {
+    members.clear();
+    const auto &a_cap = round_.advertised;
+    std::vector<ShortId> kept, ids;
+    std::set_difference(a_cap.begin(), a_cap.end(), slot.reported_absent.begin(), slot.reported_absent.end(), std::back_inserter(kept));
+    std::set_union(kept.begin(), kept.end(), slot.reported_extra.begin(), slot.reported_extra.end(), std::back_inserter(ids));
+    if (ids.empty()) return false;
+    for (const auto id : ids) {
+        BodyPtr only = nullptr;
+        for (auto it = by_id_.lower_bound(id); it != by_id_.end() && it->first == id; ++it) {
+            if (it->second->cls != BodyClass::active && it->second->cls != BodyClass::retired) continue;
+            if (only != nullptr) return false;  // Two bodies for one ID: not this node's to choose.
+            only = it->second;
+        }
+        if (only == nullptr || only->key_only()) return false;
+        members.push_back(only);
+    }
+    std::sort(members.begin(), members.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
+    return true;
+}
+/** §8.3 [v5.44]: whether the node could freeze `members` as its batch: no two spend one outpoint, none
+ * conflicts with an earlier batch, every tracked parent is frozen or a member, and their overlay root,
+ * computed from the node's own bodies, is `root`. */
+bool SnowstormNode::Impl::adoptable(std::vector<BodyPtr> &members, const Root &root) {
+    std::set<TxId> txids;
+    for (const auto body : members) txids.insert(body->tx->txid());
+    std::set<OutPointKey> spent;
+    for (const auto body : members) {
+        const auto inputs = body->tx->spent_inputs();
+        if (conflicts_frozen(body->tx->txid(), inputs, body)) return false;
+        for (const auto &input : inputs) {
+            if (!spent.insert(input).second) return false;
+            if (txids.count(input.txid) != 0) continue;
+            bool tracked = false, frozen = false;
+            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid; ++it) {
+                tracked = true;
+                frozen = frozen || it->cls == BodyClass::frozen;
+            }
+            if (tracked && !frozen) return false;
+        }
+    }
+    ensure_working_view();
+    std::vector<TxKey> desired, inserted, erased;
+    for (const auto body : members) desired.push_back(body->key());
+    std::set_difference(desired.begin(), desired.end(), view_members_.begin(), view_members_.end(), std::back_inserter(inserted));
+    std::set_difference(view_members_.begin(), view_members_.end(), desired.begin(), desired.end(), std::back_inserter(erased));
+    return commitment_->apply(working_view_, inserted, erased)->root() == root;
+}
+/** §8.3 [v5.44]: once the run on R qualifies by the root thresholds, and only once in the run, the
+ * proof: S, the set one of this round's replies reported, as the node's own bodies, must be a batch it
+ * could freeze with root R; then one poll at prefix R and epoch k+1 goes to each peer that reported R
+ * this round. Same guards as a freeze. */
+void SnowstormNode::Impl::send_adoption_proofs() {
+    auto &run = adoption_run_;
+    if (run.length == 0 || !run.proofs.empty() || run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) return;
+    if (is_idle() || resync_pending_ || final_in_pending()) return;
+    if (!round_run_qualifies(*table_, round_.k, RunScope::root, run.length, run.score)) return;
+    if (next_poll_id_ > UINT64_MAX - MAX_SAMPLE_SIZE) return;
+    std::vector<BodyPtr> members;
+    bool found = false;
+    for (const auto &slot : round_.slots) {
+        if (slot.state != SlotState::voted || !slot.reported_set || slot.root_vote != run.root) continue;
+        if (adoption_members(slot, members) && adoptable(members, run.root)) { found = true; break; }
+    }
+    if (!found) return;
+    run.members.clear();
+    for (const auto body : members) run.members.push_back(body->key());
+    const auto put_le = [](Byte *at, std::uint64_t value) {
+        for (int i = 0; i < 8; ++i) at[i] = static_cast<Byte>(value >> (8 * i));
+    };
+    for (const auto &slot : round_.slots) {
+        if (slot.state != SlotState::voted || !slot.reported_set || slot.root_vote != run.root) continue;
+        AdoptionProof proof;
+        proof.peer = slot.peer;
+        proof.poll_id = next_poll_id_++;
+        put_le(proof.nonce.data(), detail::splitmix64(rng_state_));
+        put_le(proof.nonce.data() + 8, detail::splitmix64(rng_state_));
+        Poll poll;
+        poll.header = {tip_, run.epoch + 1, run.root, proof.poll_id};
+        poll.nonce = proof.nonce;
+        poll.root = run.root;  // An empty working set on prefix R.
+        poll.set_size = 0;
+        poll.mode = PollMode::prefix;
+        poll.n = 1;
+        poll.cells.assign(1, Cell{});
+        send_message(proof.peer, poll);
+        run.proofs.push_back(proof);
+        ++counters_.adoption_proof_polls;
+    }
+}
+/** §8.3 [v5.44]: the answer to a proof poll, once per peer. It confirms only as a vote at prefix R and
+ * epoch k+1, the header as sent, consistent with the poll: a match carries the proof of the empty set,
+ * a difference reports nothing the poll didn't have as wanted and its basis check holds over what it
+ * reports missing, and neither reports R itself (the poll's root). An abstention, of any reason,
+ * confirms nothing. Returns false for a frame that isn't one. */
+bool SnowstormNode::Impl::handle_adoption_proof(PeerId peer, const Correlation &correlation, ByteSpan bytes) {
+    auto &run = adoption_run_;
+    const auto found = std::find_if(run.proofs.begin(), run.proofs.end(), [&](const auto &proof) {
+        return proof.peer == peer && proof.poll_id == correlation.poll_id;
+    });
+    if (found == run.proofs.end()) return false;
+    if (found->answered) {
+        ++counters_.duplicate_replies;
+        return true;
+    }
+    found->answered = true;
+    const auto parsed = parse(bytes);
+    switch (parsed.error) {
+    case ParseError::ok: break;
+    case ParseError::resource_limit: return true;
+    case ParseError::count_overflow: misbehaved(peer, Misbehavior::count_overflow); return true;
+    case ParseError::oversize: misbehaved(peer, Misbehavior::oversize_or_limit); return true;
+    default: misbehaved(peer, Misbehavior::malformed_message); return true;
+    }
+    const auto &header = std::visit([](const auto &message) -> const Header & { return message.header; }, *parsed.message);
+    if (header.tip_context != tip_ || header.epoch != run.epoch + 1 || header.prefix_root != run.root || header.poll_id != found->poll_id) {
+        misbehaved(peer, Misbehavior::inconsistent_reply);
+        return true;
+    }
+    bool confirms = false;
+    if (const auto *match = std::get_if<ReplyMatch>(&*parsed.message)) {
+        confirms = match->proof == candidate_proof(found->nonce, {});
+        if (!confirms) misbehaved(peer, Misbehavior::inconsistent_reply);
+    } else if (const auto *diff = std::get_if<ReplyDiff>(&*parsed.message)) {
+        std::vector<ShortId> missing(diff->missing.begin(), diff->missing.end());
+        std::sort(missing.begin(), missing.end());
+        confirms = diff->root_vote != run.root && diff->wanted.empty() && missing.size() <= limits_.max_outbound_claims &&
+            diff->set_size == missing.size() && basis_check(found->nonce, missing) == diff->basis_check;
+    } else if (const auto *reply = std::get_if<Reply>(&*parsed.message)) {
+        confirms = reply->root_vote != run.root;
+    }
+    if (confirms) {
+        ++run.confirmed;
+        ++counters_.adoption_proofs;
+    }
+    return true;
+}
+/** §8.3 [v5.44]: a freeze by adoption. When at least `a` (of the number polled the run is at) of the
+ * peers sent a proof poll answered it, S, as recorded when the polls were sent, freezes in place of W,
+ * if it is still a batch the node could freeze with root R from its own bodies. S then becomes W and is
+ * frozen by `freeze()` as any batch is: members outside S return to open for the next epoch, FINAL-in
+ * ones among them, as item state is per epoch. A retired member returns to active, and a name of it as
+ * HeldEvictable is withdrawn. Same guards as a freeze. No item's finality changes. */
+bool SnowstormNode::Impl::adopt_batch() {
+    const auto &run = adoption_run_;
+    if (run.members.empty() || run.confirmed < run.threshold || run.threshold == 0) return false;
+    if (run.generation != generation_ || run.epoch != epoch_ || run.k != round_.k) return false;
+    if (is_idle() || resync_pending_ || final_in_pending()) return false;
+    std::vector<BodyPtr> members;
+    for (const auto &key : run.members) {
+        const auto body = bodies_.find(key);
+        if (body == bodies_.end() || (body->cls != BodyClass::active && body->cls != BodyClass::retired) || body->key_only()) return false;
+        members.push_back(&*body);
+    }
+    const auto root = run.root;
+    if (!adoptable(members, root)) return false;
+    std::vector<TxKey> desired(run.members);
+    bool changed = false;
+    for (const auto &body : bodies_) {
+        if (body.in_w && !std::binary_search(desired.begin(), desired.end(), body.key())) set_in_w(&body, false, changed);
+    }
+    for (const auto body : members) {
+        if (body->cls == BodyClass::retired) {
+            withdraw_evictable(body);
+            --retired_bodies_;
+            ++active_bodies_;
+            body->cls = BodyClass::active;
+        }
+        set_in_w(body, true, changed);
+    }
+    working_dirty_ = true;
+    ++counters_.batches_adopted;
+    freeze();
+    return true;
+}
 /** §5.5: atomic within one call. */
 void SnowstormNode::Impl::freeze() {
     ensure_working_view();
@@ -1869,6 +2091,7 @@ void SnowstormNode::Impl::freeze() {
     items_.clear();
     clear_sketch();
     clear_root_run();
+    adoption_run_ = {};
     prefix_view_ = working_view_;
     prefix_root_ = working_root_;
     view_members_.clear();

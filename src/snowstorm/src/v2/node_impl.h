@@ -218,6 +218,12 @@ struct Slot {
     bool observed{};
     bool same_ids{};  // §6.6: this reply showed equal IDs under a different root.
     Root root_vote{}; // §8.5: the reported root, read when the slot ends as voted.
+    /** §8.3 [v5.44]: for a reply that decoded fully, excluded nothing and reported another root, the
+     * set it reported against A_cap: the IDs of A_cap it lacked and those it had beyond A_cap, both
+     * ascending and within the reply's claim limit. A peer that froze answers this way, from the
+     * batch (§5.6, historical service excludes nothing). Freed at round end. */
+    bool reported_set{};
+    std::vector<ShortId> reported_absent, reported_extra;
 };
 /** §6.7: an incomplete fallback reply: its cells and one invariant residual per index. */
 struct RetainedReply {
@@ -534,6 +540,12 @@ private:
     void score_items(std::vector<TxKey> &seeds);
     void apply_final_out(ShortId id);
     void evaluate_freeze();
+    void tally_adoption();
+    bool adoption_members(const detail::Slot &slot, std::vector<BodyPtr> &members);
+    bool adoptable(std::vector<BodyPtr> &members, const Root &root);
+    void send_adoption_proofs();
+    bool handle_adoption_proof(PeerId peer, const Correlation &correlation, ByteSpan bytes);
+    bool adopt_batch();
     void release_round();
 
     // --- node_journal.cpp.
@@ -612,6 +624,28 @@ private:
     mutable bool working_dirty_{};
     std::uint32_t root_run_length_{};
     std::uint64_t root_run_score_{};
+    /** §8.3 [v5.44]: the run of rounds in which `a` replies that voted reported one root R other than
+     * this node's, at one tip, epoch, cut and number polled, and the proof that R is a batch its peers
+     * froze: once the run qualifies, one poll at prefix R to each peer that reported R that round. A
+     * peer that froze R answers it; one that didn't abstains. Cleared with the run. */
+    struct AdoptionProof {
+        PeerId peer{};
+        PollId poll_id{};
+        Nonce nonce{};
+        bool answered{};
+    };
+    struct AdoptionRun {
+        Root root{};
+        TipGeneration generation{};
+        EpochNumber epoch{};
+        std::uint32_t k{};
+        std::uint32_t threshold{};
+        std::uint32_t length{};
+        std::uint64_t score{};
+        std::vector<TxKey> members;  // S, ascending, once the proof polls are sent.
+        std::vector<AdoptionProof> proofs;
+        std::uint32_t confirmed{};
+    } adoption_run_;
     /** §8.6 [v5.44]: the number polled that the root and item runs were scored at. A round that
      * polls another number clears them: a run's scores and thresholds are one row's. */
     std::uint32_t runs_k_{};
