@@ -7287,8 +7287,8 @@ BOOST_AUTO_TEST_CASE(a_kept_batch_missing_a_member_starts_over_with_every_later_
 }
 /** §11.3 [2026-12-13], §5.4: a carry that keeps every survivor ends with the cut a tip makes, over an empty
  * open set, as a freeze with nothing open ends with one. It changes nothing a peer reads: the node is
- * idle, polls no one, and answers from the same epoch, prefix and root as a node that froze the batch on
- * the tip by votes and then cut. */
+ * idle, has no round open, and answers from the same epoch, prefix and root as a node that froze the batch
+ * on the tip by votes and then cut. Its idle polls go on at the idle interval, as after that freeze. */
 BOOST_AUTO_TEST_CASE(a_carry_that_keeps_everything_shows_peers_what_a_freeze_does) {
     const std::vector<TxHandle> l1{tx(1)}, l2{tx(2), tx(3)};
     Net fresh(9);

@@ -1812,7 +1812,8 @@ void SnowstormNode::Impl::record_batch(std::vector<ShortId> ids, std::uint64_t s
     batch.epoch = epoch_;
     batch.overlay_root = overlay_root;
     batch.prefix_root = prefix_root_;
-    std::sort(ids.begin(), ids.end());
+    // A carry hands them sorted already.
+    if (!std::is_sorted(ids.begin(), ids.end())) std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     ids.shrink_to_fit();
     batch.ids = std::move(ids);

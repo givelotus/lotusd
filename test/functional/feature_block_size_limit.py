@@ -272,13 +272,15 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         # units. A transaction costs 2 units per byte and 210 for the coin it
         # spends, so the transactions exhaust the capacity a little before
         # their bytes reach the size limit. What is left is less than one
-        # more transaction and the 2,000 bytes kept for the coinbase.
+        # more transaction and the room kept beside them: the header, the
+        # transaction count and the largest coinbase, framed.
+        kept_room = 134 + 4 + 3 + 10_000
         capacity = 2 * limit
         mined = len(a.getblock(block_hash)["tx"]) - 1
         assert mined > 0
         left = capacity - mined * self.padded_cost
-        assert 0 <= left < self.padded_cost + 2 * 2_000, (mined, left, limit)
-        assert size > limit - 2_000 - 5_100 - mined * 210 // 2, (size, limit)
+        assert 0 <= left < self.padded_cost + 2 * kept_room, (mined, left, limit)
+        assert size > limit - kept_room - 5_100 - mined * 210 // 2, (size, limit)
 
         self.restart_node(
             0,
