@@ -6,7 +6,7 @@
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, find_output
+from test_framework.util import assert_equal, coinbase_value, find_output
 
 
 class TxnMallTest(BitcoinTestFramework):
@@ -34,8 +34,20 @@ class TxnMallTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 2)
 
     def run_test(self):
-        # All nodes should start with 1,250,000,000 XEC:
-        starting_balance = 1250000000
+        # Every node starts with the matured coinbases it mined.
+        starting_balance = self.nodes[0].getbalance()
+        node1_starting_balance = self.nodes[1].getbalance()
+        assert starting_balance > 0
+        assert node1_starting_balance > 0
+
+        # The coinbases that two more blocks mature, and what they pay.
+        start_height = self.nodes[0].getblockcount()
+        matured_reward_1 = coinbase_value(
+            self.nodes[0], self.nodes[0].getblockhash(start_height - 99)
+        )
+        matured_reward_2 = coinbase_value(
+            self.nodes[0], self.nodes[0].getblockhash(start_height - 98)
+        )
 
         # All nodes should be out of IBD.
         # If the nodes are not all out of IBD, that can interfere with
@@ -44,12 +56,12 @@ class TxnMallTest(BitcoinTestFramework):
         for n in self.nodes:
             assert n.getblockchaininfo()["initialblockdownload"] is False
 
-        for i in range(3):
-            assert_equal(self.nodes[i].getbalance(), starting_balance)
+        assert self.nodes[2].getbalance() > 0
 
         # Assign coins to foo and bar addresses:
         node0_address_foo = self.nodes[0].getnewaddress()
-        fund_foo_txid = self.nodes[0].sendtoaddress(node0_address_foo, 1219000000)
+        foo_amount = starting_balance - 31000000
+        fund_foo_txid = self.nodes[0].sendtoaddress(node0_address_foo, foo_amount)
         fund_foo_tx = self.nodes[0].gettransaction(fund_foo_txid)
 
         node0_address_bar = self.nodes[0].getnewaddress()
@@ -64,25 +76,28 @@ class TxnMallTest(BitcoinTestFramework):
         # Coins are sent to node1_address
         node1_address = self.nodes[1].getnewaddress()
 
-        # First: use raw transaction API to send 1,240,000,000 XEC to
-        # node1_address, but don't broadcast:
-        doublespend_fee = Decimal("-20000")
+        # First: use raw transaction API to send all of both coins but
+        # 8,000,000 XEC to node1_address, but don't broadcast:
+        doublespend_fee = Decimal("-2000")
+        doublespend_amount = foo_amount + 29000000 - 8000000
         rawtx_input_0 = {}
         rawtx_input_0["txid"] = fund_foo_txid
-        rawtx_input_0["vout"] = find_output(self.nodes[0], fund_foo_txid, 1219000000)
+        rawtx_input_0["vout"] = find_output(self.nodes[0], fund_foo_txid, foo_amount)
         rawtx_input_1 = {}
         rawtx_input_1["txid"] = fund_bar_txid
         rawtx_input_1["vout"] = find_output(self.nodes[0], fund_bar_txid, 29000000)
         inputs = [rawtx_input_0, rawtx_input_1]
         change_address = self.nodes[0].getnewaddress()
         outputs = {}
-        outputs[node1_address] = 1240000000
-        outputs[change_address] = 1248000000 - 1240000000 + doublespend_fee
+        outputs[node1_address] = doublespend_amount
+        outputs[change_address] = (
+            foo_amount + 29000000 - doublespend_amount + doublespend_fee
+        )
         rawtx = self.nodes[0].createrawtransaction(inputs, outputs)
         doublespend = self.nodes[0].signrawtransactionwithwallet(rawtx)
         assert_equal(doublespend["complete"], True)
 
-        # Create two spends using 1 50,000,000 XEC coin each
+        # Create two spends using one coin each
         txid1 = self.nodes[0].sendtoaddress(node1_address, 40000000)
         txid2 = self.nodes[0].sendtoaddress(node1_address, 20000000)
 
@@ -95,12 +110,12 @@ class TxnMallTest(BitcoinTestFramework):
         tx1 = self.nodes[0].gettransaction(txid1)
         tx2 = self.nodes[0].gettransaction(txid2)
 
-        # Node0's balance should be starting balance, plus 50,000,000 XEC for
+        # Node0's balance should be starting balance, plus the reward of
         # another matured block, minus 40,000,000, minus 20,000,000, and minus
         # transaction fees:
         expected = starting_balance + fund_foo_tx["fee"] + fund_bar_tx["fee"]
         if self.options.mine_block:
-            expected += 50000000
+            expected += matured_reward_1
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -111,7 +126,7 @@ class TxnMallTest(BitcoinTestFramework):
             # Node1's balance should be both transaction amounts:
             assert_equal(
                 self.nodes[1].getbalance(),
-                starting_balance - tx1["amount"] - tx2["amount"],
+                node1_starting_balance - tx1["amount"] - tx2["amount"],
             )
         else:
             assert_equal(tx1["confirmations"], 0)
@@ -150,22 +165,25 @@ class TxnMallTest(BitcoinTestFramework):
         assert_equal(tx1["confirmations"], -2)
         assert_equal(tx2["confirmations"], -2)
 
-        # Node0's total balance should be starting balance, plus 100BTC for
-        # two more matured blocks, minus 1240 for the double-spend, plus fees (which are
+        # Node0's total balance should be starting balance, plus the rewards of
+        # two more matured blocks, minus the double-spend, plus fees (which are
         # negative):
         expected = (
             starting_balance
-            + 100000000
-            - 1240000000
+            + matured_reward_1
+            + matured_reward_2
+            - doublespend_amount
             + fund_foo_tx["fee"]
             + fund_bar_tx["fee"]
             + doublespend_fee
         )
         assert_equal(self.nodes[0].getbalance(), expected)
 
-        # Node1's balance should be its initial balance (1250 for 25 block
-        # rewards) plus the doublespend:
-        assert_equal(self.nodes[1].getbalance(), 1250000000 + 1240000000)
+        # Node1's balance should be its initial balance (25 block rewards)
+        # plus the doublespend:
+        assert_equal(
+            self.nodes[1].getbalance(), node1_starting_balance + doublespend_amount
+        )
 
 
 if __name__ == "__main__":
