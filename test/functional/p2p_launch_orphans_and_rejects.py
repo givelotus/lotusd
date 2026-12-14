@@ -126,7 +126,7 @@ class LaunchOrphansAndRejectsTest(BitcoinTestFramework):
         assert other.is_connected
 
         self.log.info("A peer that sends it again is disconnected")
-        with node.assert_debug_log(["refused transaction sent again"]):
+        with node.assert_debug_log([f"refused transaction {cheap_id} sent again"]):
             peer.send_without_ping(RawTx(cheap.serialize()))
             peer.wait_for_disconnect()
         assert_equal(self.validations(cheap_id), 1)

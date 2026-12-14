@@ -77,8 +77,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <set>
@@ -192,6 +194,49 @@ static constexpr DataRequestParameters SHORTID_REQUEST_PARAMS{
  */
 static constexpr auto SHORTID_SOLE_ANNOUNCER_INTERVAL{
     node::TX_REQUEST_PARAMS.getdata_interval};
+/**
+ * Unanswered requests remembered per peer (Peer::m_asked_txs): as many as may
+ * be in flight to it at once, transactions and short ids.
+ */
+static constexpr size_t MAX_ASKED_TXS{
+    node::TX_REQUEST_PARAMS.max_peer_request_in_flight +
+    SHORTID_REQUEST_PARAMS.max_peer_request_in_flight};
+
+/**
+ * Whether a refusal holds for the same bytes until the tip changes (when the
+ * reject filter is reset), so that a peer sending them again unasked meanwhile
+ * is not relaying (Peer::m_refused_txs). A refusal this node may reverse on
+ * the same tip is not one: a missing parent, which an orphan waits for; a
+ * conflict, which a vote may settle (a conflict with a finalized transaction
+ * is left out with them, as is a duplicate: neither needs the punishment); a
+ * package or a child that may carry it; a full mempool, its fee floor, or a
+ * fee floor this node could not compute. Consensus, standardness, a premature
+ * spend and a fee below this tip's indexed floor hold.
+ */
+static bool RefusalHoldsForTip(TxValidationResult result,
+                               const std::string &reason) {
+    switch (result) {
+        case TxValidationResult::TX_CONSENSUS:
+        case TxValidationResult::TX_INPUTS_NOT_STANDARD:
+        case TxValidationResult::TX_NOT_STANDARD:
+        case TxValidationResult::TX_PREMATURE_SPEND:
+            return true;
+        case TxValidationResult::TX_MEMPOOL_POLICY:
+            return reason != "mempool full" &&
+                   reason != "indexed fee floor unavailable";
+        case TxValidationResult::TX_RESULT_UNSET:
+        case TxValidationResult::TX_MISSING_INPUTS:
+        case TxValidationResult::TX_DUPLICATE:
+        case TxValidationResult::TX_CONFLICT:
+        case TxValidationResult::TX_CHILD_BEFORE_PARENT:
+        case TxValidationResult::TX_NO_MEMPOOL:
+        case TxValidationResult::TX_PACKAGE_RECONSIDERABLE:
+        case TxValidationResult::TX_AVALANCHE_RECONSIDERABLE:
+        case TxValidationResult::TX_UNKNOWN:
+            return false;
+    }
+    return false;
+}
 
 static constexpr DataRequestParameters PROOF_REQUEST_PARAMS{
     .max_peer_request_in_flight = 100,
@@ -742,6 +787,39 @@ struct Peer {
         NetEventsInterface::g_msgproc_mutex){};
     size_t m_refused_txs_next GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
         0};
+
+    /**
+     * What this node asked the peer for and has had no answer to: the ids in
+     * its getdata messages for transactions and the keys of the short ids in
+     * its getshorttx messages. A transaction or a notfound from the peer
+     * answers one. Only this peer's own messages change it, unlike the request
+     * trackers, which any peer's copy of a transaction can clear. Beyond
+     * MAX_ASKED_TXS the oldest is dropped.
+     */
+    std::map<uint256, uint64_t>
+        m_asked_txs GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    std::deque<std::pair<uint64_t, uint256>>
+        m_asked_txs_order GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    uint64_t m_asked_txs_seq GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
+
+    void NoteAskedTx(const uint256 &key)
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        m_asked_txs[key] = ++m_asked_txs_seq;
+        m_asked_txs_order.emplace_back(m_asked_txs_seq, key);
+        while (m_asked_txs_order.size() > MAX_ASKED_TXS) {
+            const auto &[seq, oldest]{m_asked_txs_order.front()};
+            if (auto it{m_asked_txs.find(oldest)};
+                it != m_asked_txs.end() && it->second == seq) {
+                m_asked_txs.erase(it);
+            }
+            m_asked_txs_order.pop_front();
+        }
+    }
+    /** Whether `key` was asked of this peer and not yet answered; it is now */
+    bool TakeAskedTx(const uint256 &key)
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        return m_asked_txs.erase(key) > 0;
+    }
 
     size_t m_tx_admission_pending
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
@@ -5883,7 +5961,8 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         return std::nullopt;
     }
 
-    if (peer && first_time_failure) {
+    if (peer && first_time_failure &&
+        RefusalHoldsForTip(state.GetResult(), state.GetRejectReason())) {
         peer->m_refused_txs[peer->m_refused_txs_next++ %
                             peer->m_refused_txs.size()] =
             node::TxRejectKey(*ptx);
@@ -5967,17 +6046,19 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // Whichever way it came, it answers this peer's announcements of its short
     // id. Other peers' stay registered until the transaction is accepted: this
     // copy may never get a verdict, or may fail where another would not.
-    const auto now{GetTime<std::chrono::microseconds>()};
-    bool solicited{
-        m_txdownloadman.GetTxRequestRef().IsRequested(pfrom.GetId(), txid, now)};
+    // Whether it answers a request this node sent the peer: by its id or by
+    // one of its short ids. Either way the request is answered now.
+    const PeerRef peer{GetPeerRef(pfrom.GetId())};
+    bool asked{peer && peer->TakeAskedTx(txid)};
     {
         LOCK(m_shortid_request_mutex);
         ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
                               EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
             const uint256 key{txrelay::ShortIdRequestKey(
                 epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid))};
-            solicited |=
-                m_shortid_request.IsRequested(pfrom.GetId(), key, now);
+            if (peer && peer->TakeAskedTx(key)) {
+                asked = true;
+            }
             m_shortid_request.ReceivedResponse(pfrom.GetId(), key);
         });
     }
@@ -5994,15 +6075,18 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     }
     if (!should_validate) {
         // A peer sends a transaction once, or when asked. One that sends
-        // again, unasked, the bytes this node refused from it is not
-        // relaying. A peer the operator trusted to force relay is left to
-        // the handling of that permission below.
-        if (const PeerRef peer{GetPeerRef(pfrom.GetId())};
-            peer && !solicited && !m_mempool.exists(txid) &&
+        // again the bytes this node refused from it, when this node had not
+        // asked it for them since (no getdata or getshorttx for them left
+        // unanswered), is not relaying. Whether it was asked is the peer's own
+        // record, which no other peer's copy can clear. A peer the operator
+        // trusted to force relay is left to the handling of that permission
+        // below.
+        if (peer && !asked && !m_mempool.exists(txid) &&
             !pfrom.HasPermission(NetPermissionFlags::ForceRelay) &&
             std::find(peer->m_refused_txs.begin(), peer->m_refused_txs.end(),
                       node::TxRejectKey(tx)) != peer->m_refused_txs.end()) {
-            Misbehaving(*peer, "refused transaction sent again");
+            Misbehaving(*peer, strprintf("refused transaction %s sent again",
+                                         txid.ToString()));
         }
         if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
             // Always relay transactions received from peers with
@@ -10316,6 +10400,9 @@ void PeerManagerImpl::ProcessMessage(
             for (CInv &inv : vInv) {
                 if (inv.IsMsgTx()) {
                     tx_invs.emplace_back(inv.hash);
+                    if (peer) {
+                        peer->TakeAskedTx(inv.hash);
+                    }
                     continue;
                 }
                 if (inv.IsMsgProof()) {
@@ -12248,6 +12335,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         return m_txdownloadman.GetRequestsToSend(pto->GetId(), current_time));
     for (const TxId &txid : tx_requests) {
         addGetDataAndMaybeFlush(MSG_TX, txid);
+        peer->NoteAskedTx(txid);
     }
     if (!vGetData.empty()) {
         MakeAndPushMessage(*pto, NetMsgType::GETDATA, vGetData);
@@ -12295,6 +12383,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             // The short interval when another announcer can be asked.
             announcers.clear();
             m_shortid_request.GetCandidatePeers(key, announcers);
+            peer->NoteAskedTx(key);
             m_shortid_request.RequestedData(
                 pto->GetId(), key,
                 current_time + (announcers.size() > 1
