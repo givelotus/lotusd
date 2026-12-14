@@ -42,7 +42,11 @@ Source: `src/net/netsize.*` (key, id, proof), `src/net/netsize_gossip.*`
   nodes a Snowstorm node could poll, not wallets or nodes behind -listen=0.
   A listening node behind a NAT is still counted.
 - Bounds: 64 claims; at most 64 ids per peer. Claims are accepted from
-  inbound and outbound full-relay peers.
+  inbound and outbound full-relay peers that advertise NODE_NETWORK_SIZE,
+  the peers claims are sent to; from any other (a block-relay-only or
+  feeler connection, a peer without the bit) a claim is ignored unchecked,
+  as an unnegotiated invshort is. A replayed claim is checked at most once:
+  a valid one makes its sender a source.
 
 ## Purpose and use
 
