@@ -28,6 +28,8 @@ Nine nodes in a full mesh with a sample size of 7, so each node polls 7 of its
   node does.
 """
 
+from datetime import datetime
+
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.messages import CBlock, FromHex, HeaderAndShortIDs, msg_block, msg_cmpctblock
 from test_framework.metrics import m, scrape
@@ -116,6 +118,26 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_on_tip(indices, tip=block)
         return block
 
+    def publish_lag_ms(self, block):
+        """For each node, the ms from connecting `block` (UpdateTip) to its
+        Snowstorm host publishing the new tip's frozen view (the tip reset's
+        last line): the window in which a miner sees no overlay on it."""
+        def at(line):
+            return datetime.strptime(line[:27], "%Y-%m-%dT%H:%M:%S.%fZ")
+        lags = []
+        for node in self.nodes:
+            connected = published = None
+            with open(node.debug_log_path, encoding="utf-8") as log:
+                for line in log:
+                    if connected is None and f"UpdateTip: new best={block}" in line:
+                        connected = at(line)
+                    elif connected is not None and f"snowstorm: tip {block}" in line:
+                        published = at(line)
+                        break
+            assert connected is not None and published is not None
+            lags.append((published - connected).total_seconds() * 1000)
+        return lags
+
     def assert_started_over(self, before, refrozen_sizes):
         """No batch was carried, and what the block left is frozen again by votes"""
         self.wait_chain(refrozen_sizes)
@@ -155,6 +177,8 @@ class SnowstormLayerCarryTest(SnowstormMesh, BitcoinTestFramework):
             assert_equal(info["bodies"]["frozen"], 1)
             assert second in self.nodes[i].getrawmempool()
         assert_equal(len({tuple(self.batch_chain(i)) for i in self.everyone()}), 1)
+        lags = self.publish_lag_ms(block)
+        self.log.info(f"Carried view published {min(lags):.2f} to {max(lags):.2f} ms after the block connected")
 
         self.log.info("The next block holds it, and receivers rebuild it from the sealed header")
         scrapes = {i: scrape(self.nodes[i]) for i in range(1, NODES)}
