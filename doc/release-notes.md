@@ -397,3 +397,5 @@ Lotus:
   against the block's budget, and every output against the dust limit, with
   the code that connecting a block uses. Before, a peeled block was not
   held to either rule.
+- A fast-sync pivot with less work than the active chain's tip, or one
+  marked invalid, is refused before the node's coins are replaced.
