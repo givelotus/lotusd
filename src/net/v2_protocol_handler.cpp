@@ -10,6 +10,7 @@
 #include <consensus/validation.h>
 #include <crypto/siphash.h>
 #include <logging.h>
+#include <lotus_v2/fast_sync_serve.h>
 #include <lotus_v2/tagged_hash.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
@@ -2503,48 +2504,53 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     uint256 raw_hash;
     std::memcpy(raw_hash.begin(), req.pivot_block_id.data(), 32);
     const BlockHash block_hash{raw_hash};
+    // The tree of a block below the tip is derived from the tip's on
+    // request. The node keeps what that takes for the last
+    // BLOCK_STATE_RETENTION blocks.
+    const auto served_block = [&]() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+        -> const CBlockIndex * {
+        const CBlockIndex *pindex =
+            m_chainman.m_blockman.LookupBlockIndex(block_hash);
+        if (!pindex || !m_chainman.ActiveChain().Contains(pindex) ||
+            uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+                BLOCK_STATE_RETENTION) {
+            return nullptr;
+        }
+        return pindex;
+    };
+    if (WITH_LOCK(cs_main, return served_block()) == nullptr) {
+        return;
+    }
+    // A kept reply is sent before the state is looked for.
+    if (SendServedReply(pfrom, NetMsgType::UTXOROOTS, block_hash)) {
+        return;
+    }
     CBlockHeader hdr;
     uint64_t height = 0;
     {
         LOCK(cs_main);
-        const CBlockIndex *pindex =
-            m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
-            return;
-        }
-        // The tree of a block below the tip is derived from the tip's on
-        // request. The node keeps what that takes for the last
-        // BLOCK_STATE_RETENTION blocks.
+        const CBlockIndex *pindex = served_block();
         std::string state_error;
-        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
-                BLOCK_STATE_RETENTION ||
-            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
-                                                            state_error)) {
+        if (!pindex || !m_chainman.ActiveChainstate().EnsureBlockState(
+                           pindex, state_error)) {
             return;
         }
         hdr = pindex->GetBlockHeader();
         height = static_cast<uint64_t>(pindex->nHeight);
     }
-    if (SendServedReply(pfrom, NetMsgType::UTXOROOTS, block_hash)) {
-        return;
-    }
 
-    std::vector<lotus::v2::Coin> coins;
-    lotus::v2::MonetaryState mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(block_hash, height, coins,
-                                         mon_state)) {
-        return;
-    }
-    lotus::v2::UtxoSet utxo_set;
-    for (const auto &c : coins) {
-        if (!utxo_set.Insert(c)) {
-            return;
-        }
-    }
+    // 256 short walks down the block's tree, not a copy of its coins.
     lotus::v2::UtxoRootsMessage roots_msg{};
-    if (!lotus::v2::ExportUtxoRoots(utxo_set, GetActiveV2ChainId(),
-                                    hdr.ToV2Header(), mon_state, roots_msg,
-                                    err)) {
+    bool exported = false;
+    if (!ReadBlockStateTree(
+            block_hash, height,
+            [&](const std::shared_ptr<const lotus::v2::SmtNode> &root,
+                const lotus::v2::MonetaryState &mon_state) {
+                exported = lotus::v2::ExportUtxoRootsFromTree(
+                    root, GetActiveV2ChainId(), hdr.ToV2Header(), mon_state,
+                    roots_msg, err);
+            }) ||
+        !exported) {
         return;
     }
     const std::vector<uint8_t> payload =
@@ -2705,22 +2711,19 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         height = static_cast<uint64_t>(pindex->nHeight);
     }
 
-    std::vector<lotus::v2::Coin> coins;
-    lotus::v2::MonetaryState mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(block_hash, height, coins,
-                                         mon_state)) {
-        return;
-    }
-    lotus::v2::UtxoSet utxo_set;
-    for (const auto &c : coins) {
-        if (!utxo_set.Insert(c)) {
-            return;
-        }
-    }
+    // The walk to the shard and its siblings, and the shard's own coins:
+    // not a copy of every coin of the block's state.
     lotus::v2::UtxoShardMessage shard_msg{};
-    if (!lotus::v2::ExportUtxoShard(utxo_set, req.pivot_block_id,
-                                    req.prefix_depth, req.prefix_bits,
-                                    shard_msg, err)) {
+    bool exported = false;
+    if (!ReadBlockStateTree(
+            block_hash, height,
+            [&](const std::shared_ptr<const lotus::v2::SmtNode> &root,
+                const lotus::v2::MonetaryState &) {
+                exported = lotus::v2::ExportUtxoShardFromTree(
+                    root, req.pivot_block_id, req.prefix_depth,
+                    req.prefix_bits, shard_msg, err);
+            }) ||
+        !exported) {
         return;
     }
     std::vector<uint8_t> payload;
@@ -2896,19 +2899,17 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     if (SendServedReply(pfrom, NetMsgType::BLOCKUNDO, block_hash)) {
         return;
     }
+    const CBlockIndex *served{nullptr};
     {
         LOCK(cs_main);
         const CBlockIndex *pindex =
             m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        if (!pindex || !pindex->pprev ||
-            !m_chainman.m_blockman.ReadBlock(block, *pindex)) {
-            return;
-        }
         // The tree of a block below the tip is derived from the tip's on
         // request. The node keeps what that takes for the last
         // BLOCK_STATE_RETENTION blocks.
         std::string state_error;
-        if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
+        if (!pindex || !pindex->pprev ||
+            uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
                 BLOCK_STATE_RETENTION ||
             !m_chainman.ActiveChainstate().EnsureBlockState(pindex->pprev,
                                                             state_error)) {
@@ -2916,12 +2917,11 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         }
         parent_hash = pindex->pprev->GetBlockHash();
         parent_height = static_cast<uint64_t>(pindex->pprev->nHeight);
+        served = pindex;
     }
-
-    std::vector<lotus::v2::Coin> parent_coins;
-    lotus::v2::MonetaryState parent_mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(parent_hash, parent_height,
-                                         parent_coins, parent_mon_state)) {
+    // Read from disk without holding cs_main, as a block is for getdata. A
+    // block index entry lives as long as the node.
+    if (!m_chainman.m_blockman.ReadBlock(block, *served)) {
         return;
     }
     struct V2OutpointLess {
@@ -2933,10 +2933,6 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             return a.index < b.index;
         }
     };
-    std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> parent_view;
-    for (const auto &c : parent_coins) {
-        parent_view.emplace(c.outpoint, c);
-    }
 
     std::set<lotus::v2::Outpoint, V2OutpointLess> created_outpoints;
     for (const auto &ptx : block.vtx) {
@@ -2957,30 +2953,45 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
 
     lotus::v2::BlockUndoMessage undo_msg{};
     undo_msg.block_id = req.block_id;
-    undo_msg.parent_monetary_state =
-        lotus::v2::EncodeMonetaryState(parent_mon_state);
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
-        if (tx.IsCoinBase()) {
-            continue;
-        }
-        for (const auto &txin : tx.vin) {
-            if (txin.nFlags == 3) {
-                continue;
-            }
-            lotus::v2::Outpoint op{};
-            std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
-            op.index = txin.prevout.GetN();
-            if (created_outpoints.count(op) > 0) {
-                // Intra-block spend (I_h^intra): excluded from BlockUndo
-                continue;
-            }
-            const auto it = parent_view.find(op);
-            if (it == parent_view.end()) {
-                return;
-            }
-            undo_msg.prior_spent_coins.push_back(it->second);
-        }
+    // Each spent coin is looked up in the parent's tree: a walk per input,
+    // not a copy of every coin of the parent's state.
+    bool complete = true;
+    if (!ReadBlockStateTree(
+            parent_hash, parent_height,
+            [&](const std::shared_ptr<const lotus::v2::SmtNode> &parent_root,
+                const lotus::v2::MonetaryState &parent_mon_state) {
+                undo_msg.parent_monetary_state =
+                    lotus::v2::EncodeMonetaryState(parent_mon_state);
+                for (const auto &ptx : block.vtx) {
+                    const CTransaction &tx = *ptx;
+                    if (tx.IsCoinBase()) {
+                        continue;
+                    }
+                    for (const auto &txin : tx.vin) {
+                        if (txin.nFlags == 3) {
+                            continue;
+                        }
+                        lotus::v2::Outpoint op{};
+                        std::memcpy(op.tx_id.data(),
+                                    txin.prevout.GetTxId().begin(), 32);
+                        op.index = txin.prevout.GetN();
+                        if (created_outpoints.count(op) > 0) {
+                            // Intra-block spend (I_h^intra): excluded from
+                            // BlockUndo
+                            continue;
+                        }
+                        const auto coin =
+                            lotus::v2::SmtFind(parent_root, op);
+                        if (!coin) {
+                            complete = false;
+                            return;
+                        }
+                        undo_msg.prior_spent_coins.push_back(*coin);
+                    }
+                }
+            }) ||
+        !complete) {
+        return;
     }
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(
