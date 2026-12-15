@@ -12,21 +12,23 @@
 
 BOOST_FIXTURE_TEST_SUITE(dnsseeds_tests, TestingSetup)
 
-BOOST_AUTO_TEST_CASE(testnet_first_peer) {
-    // The testnet names its public node; mainnet and regtest name nobody.
+BOOST_AUTO_TEST_CASE(public_first_peers) {
+    // Mainnet and the testnet each name their public node; regtest names
+    // nobody.
+    const auto mainnet = CreateChainParams(*m_node.args, ChainType::MAIN);
+    BOOST_CHECK(GetRandomizedDNSSeeds(*mainnet) ==
+                std::vector<std::string>{{"mainnet.lotus.net"}});
     const auto testnet = CreateChainParams(*m_node.args, ChainType::TESTNET);
     BOOST_CHECK(GetRandomizedDNSSeeds(*testnet) ==
                 std::vector<std::string>{{"testnet.lotus.net"}});
-    for (const ChainType chain : {ChainType::MAIN, ChainType::REGTEST}) {
-        const auto params = CreateChainParams(*m_node.args, chain);
-        BOOST_CHECK(GetRandomizedDNSSeeds(*params).empty());
-    }
+    const auto regtest = CreateChainParams(*m_node.args, ChainType::REGTEST);
+    BOOST_CHECK(GetRandomizedDNSSeeds(*regtest).empty());
 }
 
 BOOST_AUTO_TEST_CASE(override_dns_seed) {
-    // Lotus V2 mainnet has no DNS seeders yet.
     const auto params = CreateChainParams(*m_node.args, ChainType::MAIN);
-    BOOST_CHECK(GetRandomizedDNSSeeds(*params).empty());
+    BOOST_CHECK(GetRandomizedDNSSeeds(*params) ==
+                std::vector<std::string>{{"mainnet.lotus.net"}});
 
     // Overriding should only return that DNS seed
     gArgs.ForceSetArg("-overridednsseed", "localhost");
