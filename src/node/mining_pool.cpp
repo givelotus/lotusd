@@ -39,7 +39,7 @@
 #include <policy/block/treasury.h>
 #include <pow/pow.h>
 #include <random.h>
-#include <scheduler.h>
+#include <node/kernel_notifications.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <addresstype.h>
@@ -50,6 +50,7 @@
 #include <txmempool.h>
 #include <util/strencodings.h>
 #include <util/string.h>
+#include <util/thread.h>
 #include <util/time.h>
 #include <validation.h>
 #include <validationinterface.h>
@@ -112,6 +113,15 @@ UniValue ShareSubmissionResult::ToUniValue() const {
 
 MiningPoolManager::MiningPoolManager()
     : m_coinbase_salt(FastRandomContext().rand64()) {}
+
+MiningPoolManager::~MiningPoolManager() {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stopping = true;
+    }
+    m_release_wake.notify_all();
+    if (m_releaser.joinable()) m_releaser.join();
+}
 
 Amount MiningPoolManager::OperatorCommission(Amount miner_slice, uint16_t bps) {
     if (miner_slice < Amount::zero() || bps > 10000)
@@ -333,15 +343,37 @@ bool MiningPoolManager::IsEnabled() const {
 }
 
 void MiningPoolManager::Interrupt() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_stopping = true;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stopping = true;
+    }
+    m_release_wake.notify_all();
 }
 
 void MiningPoolManager::Stop() {
+    Interrupt();
+    if (m_releaser.joinable()) m_releaser.join();
     std::unique_lock<std::mutex> lock(m_mutex);
-    m_stopping = true;
     m_drained.wait(lock, [this] { return m_active_operations == 0; });
     SaveUnpaidLocked();
+}
+
+void MiningPoolManager::StartReleasing(::node::NodeContext &node) {
+    m_releaser = std::thread(&util::TraceThread, "poolheld", [this, &node] {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        while (!m_release_wake.wait_for(lock, std::chrono::seconds{1},
+                                        [this] { return m_stopping; })) {
+            lock.unlock();
+            try {
+                ReleaseHeldBlock(node);
+            } catch (const V2StateCacheError &failure) {
+                // As on any thread that reads the tree: the node stops.
+                if (!node.notifications) throw;
+                StopOnTreeStoreFailure(*node.notifications, failure);
+            }
+            lock.lock();
+        }
+    });
 }
 
 void MiningPoolManager::SetTargetSpacingSec(int64_t spacing_sec) {
@@ -1593,18 +1625,7 @@ void StartMiningPool(NodeContext &node, const Config &config) {
     std::atomic_store(&node.mining_pool, std::move(pool));
     // The real time target changes by the second: a held block is looked at
     // as often.
-    if (node.scheduler) {
-        node.scheduler->scheduleEvery(
-            [&node] {
-                const auto running = GetMiningPool(node);
-                if (!running) {
-                    return false;
-                }
-                running->ReleaseHeldBlock(node);
-                return true;
-            },
-            std::chrono::seconds{1});
-    }
+    GetMiningPool(node)->StartReleasing(node);
 }
 
 void InterruptMiningPool(NodeContext &node) {
