@@ -209,17 +209,8 @@ WebSocketCodec::FinishMessage(std::vector<uint8_t> &plain) {
                 return strprintf("independent zstd: %s", e.what());
             }
         } else if (m_message_compressed) {
-            size_t produced{0};
             try {
-                m_zstd->DecompressFrame(
-                    m_message, [&](Span<const uint8_t> chunk) {
-                        if (chunk.size() > plain_limit - produced) {
-                            throw std::runtime_error(
-                                "decompressed message too large");
-                        }
-                        produced += chunk.size();
-                        plain.insert(plain.end(), chunk.begin(), chunk.end());
-                    });
+                m_zstd->DecompressFrame(m_message, plain, plain_limit);
             } catch (const std::exception &e) {
                 return strprintf("zstd: %s", e.what());
             }
@@ -258,15 +249,8 @@ WebSocketCodec::FinishMessage(std::vector<uint8_t> &plain) {
         ++m_independent_recv;
         return std::nullopt;
     }
-    size_t produced{0};
     try {
-        m_zstd->DecompressFrame(m_message, [&](Span<const uint8_t> chunk) {
-            if (chunk.size() > plain_limit - produced) {
-                throw std::runtime_error("decompressed message too large");
-            }
-            produced += chunk.size();
-            plain.insert(plain.end(), chunk.begin(), chunk.end());
-        });
+        m_zstd->DecompressFrame(m_message, plain, plain_limit);
     } catch (const std::exception &e) {
         return strprintf("zstd: %s", e.what());
     }
