@@ -37,6 +37,9 @@ static constexpr size_t MIN_ESTIMATE_BLOCKS{16};
  * each improvement it learns: the window's minima when it connects, then a
  * few per block (about ln T). A peer that makes keys and sends its claims
  * largest id first could have every one checked and passed on to all peers.
+ * Inbound peers share their network group's budget, which outlasts them
+ * until the tip changes, so that reconnecting or connecting again from the
+ * same group does not renew it.
  */
 static constexpr uint32_t MAX_PEER_CHECKS_PER_TIP{2 * WINDOW_BLOCKS};
 
@@ -111,9 +114,11 @@ public:
 
     /**
      * A peer that understands the message: it is sent the current minima.
-     * inbound: the connection's direction, for the peer counts.
+     * inbound: the connection's direction, for the peer counts. netgroup:
+     * the peer's network group (CNode::nKeyedNetGroup), whose budget an
+     * inbound peer's checked claims count against.
      */
-    void AddPeer(NodeId peer, bool inbound = false)
+    void AddPeer(NodeId peer, bool inbound = false, uint64_t netgroup = 0)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void RemovePeer(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
@@ -230,8 +235,13 @@ private:
     std::set<NodeId> m_sources GUARDED_BY(m_mutex);
     //! The peers of m_peer_known that connected to us
     std::set<NodeId> m_peer_inbound GUARDED_BY(m_mutex);
-    //! Claims checked per peer since the tip changed
-    std::map<NodeId, uint32_t> m_peer_checks GUARDED_BY(m_mutex);
+    //! Whose budget a peer's checks count against: an inbound peer's
+    //! network group (true, group) or an outbound peer itself (false, id)
+    using BudgetKey = std::pair<bool, uint64_t>;
+    std::map<NodeId, BudgetKey> m_peer_budget GUARDED_BY(m_mutex);
+    //! Claims checked per budget since the tip changed, kept when its
+    //! peers disconnect
+    std::map<BudgetKey, uint32_t> m_checks GUARDED_BY(m_mutex);
 };
 
 namespace detail {
