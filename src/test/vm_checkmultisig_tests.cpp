@@ -47,7 +47,7 @@ namespace {
 constexpr uint8_t VM_CHECKMULTISIG = 0xc4;
 constexpr uint8_t VM_CHECKMULTISIGVERIFY = 0xc5;
 constexpr uint64_t SIG_PRICE = 210;
-constexpr uint64_t VERIFY_SIG_PRICE = 150;
+constexpr uint64_t VERIFY_SIG_PRICE = 210;
 constexpr size_t MAX_KEYS = 64;
 // The node's launch limits and the approved schedule.
 constexpr VmProfile VM{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
