@@ -191,6 +191,8 @@ struct HTTPRequestImpl {
     BeastResponse beast_res;
     CService peer_address;
     bool is_tls{false};
+    //! Whether the client used TLS (ClientUsedTLS): to us, or to a trusted
+    //! proxy that says so
     bool client_tls{false};
     std::string client_cert_fingerprint_hex;
     uint64_t max_body_size{0};
@@ -814,6 +816,15 @@ struct HTTPConnectionInfo {
 static bool ClientUsedTLS(const BeastRequest &req,
                           const HTTPConnectionInfo &conn);
 
+/** What a request knows of its connection (after impl.beast_req is set) */
+static void SetRequestTransport(HTTPRequestImpl &impl,
+                                const HTTPConnectionInfo &conn) {
+    impl.peer_address = conn.peer;
+    impl.is_tls = conn.is_tls;
+    impl.client_tls = ClientUsedTLS(impl.beast_req, conn);
+    impl.client_cert_fingerprint_hex = conn.client_cert_fingerprint_hex;
+}
+
 /**
  * Route a parsed request (the logic of the former libevent http_request_cb)
  * and wait for its reply.
@@ -838,10 +849,7 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn,
     auto slot{std::make_shared<ReplySlot>(executor)};
     auto impl{std::make_unique<HTTPRequestImpl>()};
     impl->beast_req = std::move(beast_req);
-    impl->peer_address = conn.peer;
-    impl->is_tls = conn.is_tls;
-    impl->client_tls = ClientUsedTLS(impl->beast_req, conn);
-    impl->client_cert_fingerprint_hex = conn.client_cert_fingerprint_hex;
+    SetRequestTransport(*impl, conn);
     // Only credentials the server checked for the body limit (an RPC
     // request on an RPC listener) raise it; the RPC server checks any
     // others itself (AuthorizedUser).
@@ -4431,7 +4439,10 @@ bool HTTPRequest::IsTLS() const {
 }
 
 std::string HTTPRequest::GetScheme() const {
-    return m_impl && m_impl->client_tls ? "https" : "http";
+    if (!m_impl) {
+        return "http";
+    }
+    return m_impl->client_tls ? "https" : "http";
 }
 
 std::string HTTPRequest::GetClientCertFingerprint() const {
@@ -4481,6 +4492,27 @@ ParseHTTPRequestForTesting(const std::string &raw) {
     impl->max_body_size =
         HTTPBodyLimit(impl->credentials && impl->credentials->has_value());
     return std::make_unique<HTTPRequest>(std::move(impl), /*replySent=*/true);
+}
+
+std::string HTTPSchemeForTesting(const std::string &raw, bool is_tls,
+                                 bool tcp_peer_trusted, bool proxy_tls,
+                                 bool from_trusted_proxy) {
+    http::request_parser<http::string_body> parser;
+    parser.eager(true);
+    boost::system::error_code ec;
+    parser.put(asio::buffer(raw), ec);
+    if (ec || !parser.is_done()) {
+        return "";
+    }
+    HTTPConnectionInfo conn;
+    conn.is_tls = is_tls;
+    conn.tcp_peer_trusted = tcp_peer_trusted;
+    conn.proxy_tls = proxy_tls;
+    conn.from_trusted_proxy = from_trusted_proxy;
+    auto impl{std::make_unique<HTTPRequestImpl>()};
+    impl->beast_req = parser.release();
+    SetRequestTransport(*impl, conn);
+    return HTTPRequest(std::move(impl), /*replySent=*/true).GetScheme();
 }
 
 namespace {
