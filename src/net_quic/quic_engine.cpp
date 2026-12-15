@@ -792,6 +792,7 @@ public:
             h3.origin = options.origin;
             h3.protocol_token = options.protocol_token;
             h3.offer = options.offer;
+            h3.hold_without_connect = options.hold_without_connect;
             h3.authority = target.ToStringAddrPort();
             conn->SetApp(std::make_unique<H3Session>(
                 h3, std::make_unique<ProbeHandler>(options.second_connect,
@@ -1292,6 +1293,9 @@ private:
             case QuicApplication::WEBTRANSPORT: {
                 H3Options h3;
                 h3.server = true;
+                h3.setup_timeout_ns =
+                    static_cast<uint64_t>(m_opts.handshake_timeout.count()) *
+                    NGTCP2_MILLISECONDS;
                 h3.path = m_opts.wt_path;
                 h3.origins = m_opts.wt_origins;
                 h3.token = m_opts.wt_token;
