@@ -227,6 +227,13 @@ std::unique_ptr<HTTPRequest> ParseHTTPRequestForTesting(const std::string &raw);
  * request, possibly incomplete), for tests.
  */
 uint64_t HTTPBodyCapacityForTesting(const std::string &raw);
+/**
+ * The scheme (HTTPRequest::GetScheme) of the raw request `raw` received on a
+ * connection with these properties (see HTTPConnectionInfo), for tests.
+ */
+std::string HTTPSchemeForTesting(const std::string &raw, bool is_tls,
+                                 bool tcp_peer_trusted, bool proxy_tls,
+                                 bool from_trusted_proxy);
 
 namespace http2 {
 class ServerSession;
@@ -276,8 +283,8 @@ public:
 
     /**
      * The scheme the client used: "https" over TLS, or when a -trustedproxy
-     * TCP peer says so in the right-most X-Forwarded-Proto value; otherwise
-     * "http".
+     * says so, in its PROXY header or, when it is the peer speaking HTTP,
+     * in the right-most X-Forwarded-Proto value; otherwise "http".
      */
     std::string GetScheme() const;
 
