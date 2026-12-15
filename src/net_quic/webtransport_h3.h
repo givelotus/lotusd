@@ -91,6 +91,13 @@ struct H3Options {
     bool echo{false};
     //! Client: how long to wait for the server's SETTINGS
     uint64_t settings_timeout_ns{500 * NGTCP2_MILLISECONDS};
+    //! Server: how long after the TLS handshake the peer has to open its
+    //! session (CONNECT, then the five class streams; in echo mode the
+    //! CONNECT) before the connection is closed
+    uint64_t setup_timeout_ns{10 * NGTCP2_SECONDS};
+    //! Client (tests): after the server's SETTINGS, send no CONNECT and keep
+    //! the connection (the handler's OnConnectResponse gets status 0)
+    bool hold_without_connect{false};
 };
 
 /** HTTP/3 + WebTransport on one QUIC connection */
@@ -187,6 +194,8 @@ private:
     void OpenClassStreams();
     void ParseCapsules();
     void SessionEnded(uint32_t code, const std::string &reason);
+    //! Server: the peer has done all it must to keep the connection
+    bool SetUp() const { return m_ready || (m_opts.echo && m_accepted); }
     void QueueConnectBody(std::vector<uint8_t> &&data, bool fin);
     void RejectStream(int64_t stream_id);
 
@@ -202,6 +211,8 @@ private:
     int m_peer_draft_rank{0};
     uint64_t m_peer_draft_setting{0};
     uint64_t m_settings_deadline{UINT64_MAX};
+    //! Server: close the connection then unless the session is set up
+    uint64_t m_setup_deadline{UINT64_MAX};
 
     int64_t m_session_id{-1};
     bool m_connect_sent{false};

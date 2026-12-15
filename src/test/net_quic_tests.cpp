@@ -1105,4 +1105,47 @@ BOOST_AUTO_TEST_CASE(webtransport_browser_capture_server) {
     BOOST_CHECK_GT(client_hellos, 0);
 }
 
+// A connection that completes QUIC and HTTP/3 but never opens a WebTransport
+// session holds an inbound slot only until the setup deadline (the
+// handshake timeout, counted from the end of the TLS handshake); PINGs do
+// not keep it.
+BOOST_AUTO_TEST_CASE(webtransport_setup_has_a_deadline) {
+    auto options{ServerOptions()};
+    options.application = QuicApplication::WEBTRANSPORT;
+    options.wt_echo = true;
+    options.max_inbound = 1;
+    options.handshake_timeout = 1s;
+    auto server{StartEngine(options)};
+    QuicEngineOptions client_options;
+    client_options.keep_alive = 200ms;
+    auto holder{StartEngine(client_options)};
+    auto client{StartEngine(QuicEngineOptions{})};
+    const CService addr{server->BoundAddresses().at(0)};
+
+    WtProbeOptions hold;
+    hold.hold_without_connect = true;
+    auto r{holder->WebTransportProbeForTest(addr, hold, 10s)};
+    BOOST_REQUIRE(r);
+    BOOST_CHECK_EQUAL(r->status, 0);
+    // The one slot is taken.
+    const auto capacity{[&] {
+        return server->Stats().rejected[size_t(QuicRejectReason::CAPACITY)];
+    }};
+    const uint64_t refused{capacity()};
+    BOOST_CHECK(!client->WebTransportProbeForTest(addr, WtProbeOptions{}, 300ms));
+    BOOST_CHECK_GT(capacity(), refused);
+    // Freed once the deadline passes, though the holder keeps pinging.
+    std::optional<WtProbeResult> later;
+    const auto give_up{std::chrono::steady_clock::now() + 6s};
+    while (!later && std::chrono::steady_clock::now() < give_up) {
+        later = client->WebTransportProbeForTest(addr, WtProbeOptions{}, 500ms);
+    }
+    BOOST_REQUIRE(later);
+    BOOST_CHECK_EQUAL(later->status, 200);
+    BOOST_CHECK(later->classes_echoed);
+    holder->Stop();
+    client->Stop();
+    server->Stop();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
