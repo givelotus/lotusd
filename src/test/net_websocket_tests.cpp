@@ -1727,4 +1727,56 @@ BOOST_AUTO_TEST_CASE(decode_stops_once_a_message_is_ready) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(ping_flood_without_reading_is_bounded) {
+    // The peer pings without reading our answers. One pong at a time may
+    // wait to be sent: the latest ping's answer stands for the others
+    // (RFC 6455 section 5.5.3), so queued pongs cannot grow without bound.
+    int sv[2];
+    BOOST_REQUIRE_EQUAL(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    const int small{16 * 1024};
+    for (int fd : sv) {
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    }
+    const int raw{sv[1]};
+    auto server{std::make_unique<WebSocketSock>(
+        SOCKET(sv[0]), Role::SERVER, Info(C::NONE),
+        std::make_unique<PlainByteLayer>())};
+    constexpr size_t BATCHES{1000}, PER_BATCH{32};
+    std::vector<uint8_t> payload(125, 0x70);
+    for (size_t b = 0; b < BATCHES; ++b) {
+        std::vector<uint8_t> batch;
+        for (size_t i = 0; i < PER_BATCH; ++i) {
+            WriteLE32(payload.data(), uint32_t(b * PER_BATCH + i));
+            const auto frame{Frame(0x89, payload, true)};
+            batch.insert(batch.end(), frame.begin(), frame.end());
+        }
+        WriteRaw(raw, batch);
+        uint8_t buf[64];
+        BOOST_CHECK_EQUAL(server->Recv(buf, sizeof(buf), 0), -1);
+        BOOST_CHECK_EQUAL(errno, EAGAIN);
+    }
+    // ~4 MiB of pings; what was answered is what the socket took, plus one.
+    BOOST_CHECK_LT(server->Info()->wire_bytes_sent.load(), 256U * 1024);
+
+    // Once the peer reads, the latest ping is answered.
+    std::vector<uint8_t> got;
+    const auto deadline{std::chrono::steady_clock::now() +
+                        std::chrono::seconds{20}};
+    std::vector<uint8_t> last{Frame(0x8A, payload, false)};
+    while (got.size() < last.size() ||
+           !std::equal(last.begin(), last.end(), got.end() - last.size())) {
+        BOOST_REQUIRE(std::chrono::steady_clock::now() < deadline);
+        if (server->PendingEvents()) {
+            BOOST_REQUIRE(server->FlushPending());
+        }
+        uint8_t buf[4096];
+        const ssize_t n{::recv(raw, buf, sizeof(buf), MSG_DONTWAIT)};
+        if (n > 0) {
+            got.insert(got.end(), buf, buf + n);
+        }
+    }
+    close(raw);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
