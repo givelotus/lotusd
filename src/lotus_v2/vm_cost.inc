@@ -627,6 +627,11 @@ class SizePass {
                 pop();
                 push(16);
                 push(16);
+            } else if (op == 0xed) { // STATEVERIFY: Hash32 ->
+                // Pops the expected root (charged at its slot's bound) and
+                // pushes nothing; every other item keeps its bound. It fails
+                // unless that root is exactly 32 bytes.
+                pop();
             } else if (op == 0xdb || op == 0xdc || op == 0xe6 || op == 0xe7 ||
                        op == 0xf0) {
                 const auto literal = LiteralValue(previous);
@@ -698,6 +703,28 @@ class SizePass {
         }
         return {std::move(state), charged};
     }
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+    // Record the entry bounds of instruction `i`, merged with earlier visits.
+    void ProbeEntry(size_t i, const SizeState &entry) const {
+        if (!vm_size_probe) return;
+        auto &bounds = vm_size_probe->bounds;
+        if (bounds.size() < code.size()) bounds.resize(code.size());
+        std::optional<SizeState> previous;
+        if (bounds[i])
+            previous = SizeState{bounds[i]->known, bounds[i]->main,
+                                 bounds[i]->alt};
+        const auto merged = MergeSizes(previous, entry);
+        bounds[i] = VmSizeProbe::Bounds{merged->known, merged->main,
+                                        merged->alt};
+    }
+    // A loop body charged in the unknown state makes no claim about sizes.
+    void ProbeForget(size_t begin, size_t end) const {
+        if (!vm_size_probe) return;
+        auto &bounds = vm_size_probe->bounds;
+        for (size_t i = begin; i < end && i < bounds.size(); ++i)
+            bounds[i] = VmSizeProbe::Bounds{};
+    }
+#endif
     SizeCharge Analyze(size_t begin, size_t end, SizeState state,
                        const std::vector<SizeState> &entries) const {
         SizeCharge out;
@@ -707,6 +734,9 @@ class SizePass {
             const auto &ins = code[i];
             const VmOpcode op = ins.op;
             SizeState starting = out.state ? *out.state : UnknownSizes();
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+            ProbeEntry(i, starting);
+#endif
             VmCostUnits part = 0, worst = 0;
             if (op == 0x61 || op == 0x62) {
                 SizeState arm_start = starting;
@@ -788,6 +818,9 @@ class SizePass {
                         body.cost = second.worst;
                         for (auto &exit_state : body.exits)
                             if (exit_state) exit_state = UnknownSizes();
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+                        ProbeForget(i + 1, ins.peer);
+#endif
                     }
                 } else if (!joined) {
                     auto merged = MergeSizes(entry, body.exits[1]);
@@ -796,6 +829,9 @@ class SizePass {
                     body.cost = body.worst;
                     for (auto &exit_state : body.exits)
                         if (exit_state) exit_state = UnknownSizes();
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+                    ProbeForget(i + 1, ins.peer);
+#endif
                 }
                 const size_t bound = LoopBound(previous);
                 const std::array<size_t, 1> loop_operand{16};
