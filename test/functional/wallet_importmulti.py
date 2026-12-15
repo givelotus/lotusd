@@ -101,6 +101,22 @@ class ImportMultiTest(BitcoinTestFramework):
             error_message='Invalid address "not valid address"',
         )
 
+        self.log.info("A native address is refused as an address, not as a fault")
+        native = self.nodes[0].getnewaddress("", "native")
+        self.test_importmulti(
+            {"scriptPubKey": {"address": native}, "timestamp": "now"},
+            success=False,
+            error_code=-5,
+            error_message=f'Native address "{native}" cannot be imported as a script',
+        )
+        assert_raises_rpc_error(
+            -5,
+            f'Native address "{native}" cannot be imported as a script',
+            self.nodes[1].importaddress,
+            native,
+        )
+        assert_equal(self.nodes[1].getaddressinfo(native)["iswatchonly"], False)
+
         # ScriptPubKey + internal
         self.log.info("Should import a scriptPubKey with internal flag")
         key = get_key(self.nodes[0])
