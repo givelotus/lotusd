@@ -10,6 +10,7 @@
 #include <span.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -357,7 +358,7 @@ struct UtxoTreeStore::Generation {
         if (txn) {
             mdbx_txn_abort(txn);
         }
-        if (dropped) {
+        if (dropped.load(std::memory_order_relaxed)) {
             --views->dropped_held;
         }
     }
@@ -370,7 +371,12 @@ struct UtxoTreeStore::Generation {
     // The nodes as they were when the generation ended; nullptr while it
     // lasts, and once it is let go of. Guarded by views->mutex.
     MDBX_txn *txn{nullptr};
-    bool dropped{false};
+    std::atomic<bool> dropped{false};
+};
+
+struct UtxoTreeStore::HeldView {
+    std::shared_ptr<Generation> generation;
+    std::shared_ptr<Generation> previous;
 };
 
 UtxoTreeStore::UtxoTreeStore(const std::filesystem::path &dir,
@@ -644,15 +650,23 @@ UtxoTreeStore::ReadNode(const Hash &hash) const {
 }
 
 std::shared_ptr<const void> UtxoTreeStore::Hold() const {
-    struct Held {
-        std::shared_ptr<Generation> generation;
-        std::shared_ptr<Generation> previous;
-    };
-    auto held = std::make_shared<Held>();
+    auto held = std::make_shared<HeldView>();
     std::lock_guard<std::mutex> lock(m_views->mutex);
     held->generation = m_generation;
     held->previous = m_previous;
     return held;
+}
+
+bool UtxoTreeStore::IsHoldDropped(
+    const std::shared_ptr<const void> &hold) noexcept {
+    if (!hold) {
+        return false;
+    }
+    const auto *held = static_cast<const HeldView *>(hold.get());
+    return (held->generation &&
+            held->generation->dropped.load(std::memory_order_acquire)) ||
+           (held->previous &&
+            held->previous->dropped.load(std::memory_order_acquire));
 }
 
 bool UtxoTreeStore::DroppedHeldView() const {
@@ -857,7 +871,7 @@ void UtxoTreeStore::Flush::Commit(const Hash &block) {
             views.ended.erase(views.ended.begin());
             mdbx_txn_abort(oldest->txn);
             oldest->txn = nullptr;
-            oldest->dropped = true;
+            oldest->dropped.store(true, std::memory_order_release);
             ++views.dropped_held;
         }
     }
