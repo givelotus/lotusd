@@ -1261,6 +1261,7 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
             ++it;
         }
     }
+    m_shorttx_replies.erase(peer_id);
     m_high_bandwidth_shorttx_peers.erase(peer_id);
     m_sealed_header_peers.erase(peer_id);
     m_peer_rates.erase(peer_id);
@@ -1390,11 +1391,8 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         std::vector<CTransactionRef> resolved{
             m_relay_epochs->ResolveRelayShortIds(pfrom.GetId(), req.context_id,
                                                  req.short_ids)};
-        for (const ShortTxResponse &resp : SplitShortTxReply(
-                 req.scope, req.context_id, std::move(resolved))) {
-            m_connman.PushMessage(&pfrom,
-                                  NetMsg::Make(NetMsgType::SHORTTX, resp));
-        }
+        QueueShortTxReplies(pfrom, SplitShortTxReply(req.scope, req.context_id,
+                                                     std::move(resolved)));
         return;
     }
 
@@ -1419,8 +1417,45 @@ void V2PeerProtocolHandler::HandleGetShortTx(
     std::vector<CTransactionRef> resolved =
         ResolveShortIds(scope, req.context_id, req.salt_k0, req.salt_k1,
                         req.short_ids, pfrom.GetId());
-    for (const ShortTxResponse &resp :
-         SplitShortTxReply(req.scope, req.context_id, std::move(resolved))) {
+    QueueShortTxReplies(pfrom, SplitShortTxReply(req.scope, req.context_id,
+                                                 std::move(resolved)));
+}
+
+void V2PeerProtocolHandler::QueueShortTxReplies(
+    CNode &pfrom, std::vector<ShortTxResponse> replies) {
+    if (replies.empty()) {
+        return;
+    }
+    {
+        LOCK(m_mutex);
+        auto &owed{m_shorttx_replies[pfrom.GetId()]};
+        owed.insert(owed.end(), std::make_move_iterator(replies.begin()),
+                    std::make_move_iterator(replies.end()));
+    }
+    SendPendingShortTx(pfrom);
+}
+
+bool V2PeerProtocolHandler::SendPendingShortTx(CNode &pfrom) {
+    // A request of up to 4096 short ids can name hundreds of megabytes of
+    // transactions: they are queued as the peer reads, a reply at a time,
+    // so its send buffer holds at most one reply past its limit.
+    while (true) {
+        ShortTxResponse resp;
+        {
+            LOCK(m_mutex);
+            const auto it{m_shorttx_replies.find(pfrom.GetId())};
+            if (it == m_shorttx_replies.end()) {
+                return false;
+            }
+            if (pfrom.fPauseSend) {
+                return true;
+            }
+            resp = std::move(it->second.front());
+            it->second.pop_front();
+            if (it->second.empty()) {
+                m_shorttx_replies.erase(it);
+            }
+        }
         m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::SHORTTX, resp));
     }
 }
