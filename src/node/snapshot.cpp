@@ -17,6 +17,7 @@
 #include <lotus_v2/node_profile.h>
 #include <consensus/validation.h>
 #include <lotus_v2/commitment.h>
+#include <lotus_v2/utxo_tree_cache.h>
 #include <node/blockfitter.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
