@@ -236,3 +236,7 @@ Lotus:
   pong waiting to be sent, not one per ping: the answer to its latest ping
   goes out once the previous pong has (RFC 6455 allows this). Before, each
   ping queued a pong without limit.
+- A `getshorttx` request that names the same short id more than once is
+  answered with that transaction once. Before, one small request repeating
+  a short id could make the node serialize and queue the same transaction
+  thousands of times.

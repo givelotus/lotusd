@@ -1490,6 +1490,55 @@ BOOST_AUTO_TEST_CASE(shorttx_fetch_publishes_unbroadcast_batch) {
     chainman.ResetIbd();
 }
 
+BOOST_AUTO_TEST_CASE(getshorttx_sends_each_transaction_once) {
+    // A request that names the same short id many times gets the body once:
+    // otherwise one small message makes the node serialize and queue the
+    // same (possibly large) transaction thousands of times.
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    MockTick clock{5'600'000ms};
+    auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
+    chainman.JumpOutOfIbd();
+    RelayHarness h{m_node, PeerManager::Options{}};
+    CNode &peer = h.AddPeer();
+    std::atomic<bool> interrupt{false};
+    DataStream offer{};
+    offer << txrelay::SENDINVSHORT_VERSION << uint64_t{txrelay::TXRELAY_INVSHORT};
+    h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
+                              offer, NodeClock::time_point{}, interrupt);
+    h.SendAll();
+
+    FastRandomContext rng{true};
+    std::vector<CTransactionRef> txs;
+    for (size_t i = 0; i < 2; ++i) {
+        txs.push_back(MakeTx(rng));
+        AddToMempool(m_node, txs.back());
+        h.peerman->RelayTransaction(txs.back()->GetId());
+    }
+    clock.Set(5'600'010ms);
+    h.SendAll();
+    const auto tip{WITH_LOCK(::cs_main, return m_node.chainman->ActiveTip())};
+    const auto key{txrelay::MakeEpochKey(tip->GetBlockHash(), tip->nHeight)};
+    lotus::v2::net::ShortTxRequest ask;
+    ask.scope = uint8_t(lotus::v2::net::ReconScope::LIVE_MEMPOOL);
+    ask.context_id = key.epoch_id;
+    ask.salt_k0 = key.k0;
+    ask.salt_k1 = key.k1;
+    while (ask.short_ids.size() < lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS) {
+        const auto &tx{txs[ask.short_ids.size() % txs.size()]};
+        ask.short_ids.push_back(
+            txrelay::ComputeShortId(key.k0, key.k1, tx->GetId()));
+    }
+    DataStream request{};
+    request << ask;
+    h.peerman->ProcessMessage(h.config, peer, NetMsgType::GETSHORTTX, request,
+                              NodeClock::time_point{}, interrupt);
+    const auto fetched{h.Drain(peer).shorttx_txids};
+    BOOST_REQUIRE_EQUAL(fetched.size(), txs.size());
+    BOOST_CHECK(fetched[0] == txs[0]->GetId());
+    BOOST_CHECK(fetched[1] == txs[1]->GetId());
+    chainman.ResetIbd();
+}
+
 BOOST_AUTO_TEST_CASE(stock_peer_does_not_support_private_relay) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockTick clock{8'000'000ms};
