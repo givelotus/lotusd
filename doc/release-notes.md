@@ -340,3 +340,7 @@ Lotus:
   can wait for that thread to deliver the node's queued notifications: with
   more than ten queued, the node stopped there for good, with `cs_main` free
   but no block or transaction notification delivered again.
+- Fast sync's reverse peel checks the coinbase coins waiting with the state
+  of the block it peels against that block's coinbase. Before, it checked
+  them only when it peeled the next block up and the block below was stored
+  on disk, so a node that had not stored it took them unchecked.
