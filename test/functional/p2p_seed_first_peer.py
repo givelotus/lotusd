@@ -4,13 +4,12 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A node with no configured peers finds the network from its seed list.
 
-The testnet's seed list names one public node that is not a seeder. A fresh
-node connects to the seed itself to fetch addresses (the DNS seeding thread's
-path for a seed that returns no seeder records; here the seed is given as an
-address with -overridednsseed, which takes the same path without a lookup),
-learns another node's address from it by address gossip, and connects to that
-node on its own. Restarted with the seed gone and no seed configured, it
-reaches that node again from the addresses it saved.
+A seed given as an address, as here with -overridednsseed, is connected to
+only to fetch addresses. A fresh node learns another node's address from it
+by address gossip, and connects to that node on its own. (A seed given as a
+name with no seeder records, as testnet.lotus.net, is instead dialed as an
+outbound peer: p2p_seed_sync.py.) Restarted with the seed gone and no seed
+configured, it reaches that node again from the addresses it saved.
 
 - node0 (S): the seed.
 - node2 (A): no -connect, -addnode or -seednode; only the seed. It starts

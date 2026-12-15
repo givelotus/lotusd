@@ -2054,6 +2054,24 @@ BOOST_AUTO_TEST_CASE(p2p_websocket_negotiation) {
     BOOST_CHECK_EQUAL(WebSocketFrameHeaderSize(65536, true), 14U);
 }
 
+BOOST_AUTO_TEST_CASE(seed_node_service) {
+    // A seed name with no seeder records is the node it names, dialed over
+    // WebSocket on the network's port unless the name gives one.
+    const auto seed{SeedNodeService("Testnet.Lotus.net", 11605)};
+    BOOST_REQUIRE(seed);
+    BOOST_CHECK(seed->IsDialableWSS());
+    BOOST_CHECK(seed->IsRoutable());
+    BOOST_CHECK_EQUAL(WebSocketURLForAddress(*seed),
+                      "wss://testnet.lotus.net:11605/p2p/ws");
+    const auto ported{SeedNodeService("localhost:20001", 11605)};
+    BOOST_REQUIRE(ported);
+    BOOST_CHECK_EQUAL(ported->ToStringAddrPort(), "localhost:20001");
+
+    for (const char *bad : {"", "a b", "node.example.com:99999", "x.y/z"}) {
+        BOOST_CHECK_MESSAGE(!SeedNodeService(bad, 11605), bad);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(net_wss_address) {
     CNetAddr addr;
     BOOST_CHECK(addr.SetWSSDomain("Node.Example.COM"));
