@@ -140,19 +140,7 @@ bool StreamFramer::Decode(StreamClass cls, uint8_t flags,
             return true;
         case quic_frame::FLAG_STREAM:
             try {
-                bool over{false};
-                Session(m_rx, cls).DecompressFrame(
-                    body, [&](Span<const uint8_t> chunk) {
-                        if (over || out.size() + chunk.size() > limit) {
-                            over = true;
-                            return;
-                        }
-                        out.insert(out.end(), chunk.begin(), chunk.end());
-                    });
-                if (over) {
-                    error = "decompressed message over the size limit";
-                    return false;
-                }
+                Session(m_rx, cls).DecompressFrame(body, out, limit);
             } catch (const std::exception &e) {
                 error = std::string{"zstd: "} + e.what();
                 return false;
