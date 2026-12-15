@@ -5,6 +5,7 @@
 
 #include <crypto/hmac_sha256.h>
 #include <random.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -30,6 +31,16 @@ inline std::vector<unsigned char> GenerateBatchRandomizers(
             .Finalize(weights.data() + 32 * i);
     }
     return weights;
+}
+
+// Map a zero draw to 2^128 in big-endian form. All 2^128 possible
+// coefficients remain distinct and every signature contributes.
+inline auto Ed25519BatchWeight(const uint8_t *draw) {
+    std::array<uint8_t, 17> weight{};
+    std::copy_n(draw, 16, weight.begin() + 1);
+    weight.front() = std::all_of(draw, draw + 16,
+                                 [](uint8_t byte) { return byte == 0; });
+    return weight;
 }
 } // namespace lotus::v2
 #endif
