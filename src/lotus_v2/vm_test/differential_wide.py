@@ -14,6 +14,11 @@ Valid cases compare all result bytes with EQUALVERIFY; invalid cases drop the
 results and push ONE, so an operation that wrongly accepts becomes success.
 With a reference root, static charges under the illustrative 1+operand+result
 schedule are compared as well. Profile 2 is strict prime-subgroup Ed25519.
+
+CHECKDATASIG follows P03's profile rule: a wrong size (an empty signature
+included) or a malformed key is a script error, and a correctly sized
+signature that fails pushes false. Every divergence is listed before the tool
+exits nonzero, so one run shows them all.
 """
 
 import hashlib
@@ -56,6 +61,7 @@ MAX = (1 << 127) - 1
 U_MAX = (1 << 128) - 1
 rng = random.Random(0xB0B42026)
 counts: dict[str, int] = {}
+divergences: list[str] = []
 
 
 def n(value):
@@ -106,14 +112,13 @@ def check(group, op, args, results, *, status=None, result_count=1, bigint=False
         text=True).strip()
     actual, _, cost_text = output.partition(" ")
     if actual != expected:
-        raise SystemExit(f"{group} {op:02x} {[a.hex() for a in args]}: "
-                         f"oracle {expected}, native {output}")
+        divergences.append(f"{group} {op:02x} {[a.hex() for a in args]}: "
+                           f"oracle {expected}, native {output}")
     if reference is not None:
         python = run_reference(script, args, bigint=bigint)
-        expected_py = "I" if expected == "E" else expected
-        if python != expected_py and not (python == "U" and group in ("BIP340", "SELECTOR")):
-            raise SystemExit(f"{group} {op:02x} {[a.hex() for a in args]}: "
-                             f"oracle {expected_py}, Python reference {python}")
+        if python != expected and not (python == "U" and group in ("BIP340", "SELECTOR")):
+            divergences.append(f"{group} {op:02x} {[a.hex() for a in args]}: "
+                               f"oracle {expected}, Python reference {python}")
         cp = charge_profile_bigint if bigint else charge_profile
         try:
             if (len(script) > cp.max_script_bytes or
@@ -134,8 +139,8 @@ def check(group, op, args, results, *, status=None, result_count=1, bigint=False
             expected_cost = None
         actual_cost = None if cost_text == "-" else int(cost_text)
         if actual_cost != expected_cost:
-            raise SystemExit(f"{group} {op:02x} {[a.hex() for a in args]}: "
-                             f"cost Python {expected_cost}, native {output}")
+            divergences.append(f"{group} {op:02x} {[a.hex() for a in args]}: "
+                               f"cost Python {expected_cost}, native {output}")
     counts[group] = counts.get(group, 0) + 1
 
 
@@ -355,11 +360,10 @@ SECP = Curve("secp256k1", 2**256 - 2**32 - 977, 0, 7,
 
 
 def datasig(group, sig, msg, key, algorithm, verdict, status=None):
+    """verdict None: a script error. A malformed P-256 key, off the curve or
+    not below p, is one too, as for every profile (not an operational error)."""
     args = (sig, msg, key, n(algorithm))
     if verdict is None:
-        if (status is None and algorithm == 1 and len(msg) == 32 and
-                len(key) == 33 and key[0] in (2, 3) and len(sig) == 64):
-            status = "E"
         check(group, 0xbd, args, None, status=status)
     else:
         check(group, 0xbd, args, (n(int(verdict)),))
@@ -607,6 +611,12 @@ for sig, msg, key in ((b"", b"", b""), (bytes(64), bytes(31), bytes(32))):
     datasig("SELECTOR", sig, msg, key, 2, None)
 check("SELECTOR", 0xbd, (bytes(64), bytes(32), any_key, n(0)[:15]), None)
 check("SELECTOR", 0xbd, (bytes(32), any_key, n(3)), None)
+# P03: an empty signature is a wrong size for every profile, so a script error,
+# never false, with a valid key and message.
+ED_BASE = (4 * pow(5, -1, ED_P) % ED_P).to_bytes(32, "little")
+for algorithm, key in ((0, SECP.g[0].to_bytes(32, "big")), (1, rfc_key),
+                       (2, ED_BASE), (3, any_key)):
+    datasig("EMPTY-SIGNATURE", b"", bytes(32), key, algorithm, None)
 
 # Big-int wide vectors across 32B, 64B, 256B, 1024B
 for w in (32, 64, 256, 1024):
@@ -628,6 +638,9 @@ for e_test, w_test in ((128, 32), (256, 64), (1024, 256)):
         c_bytes = candidate.to_bytes(w_test, "little", signed=True)
         check("LOG", 0xb3, (c_bytes,), (n(log2_q64(candidate)),), bigint=True)
 
+if divergences:
+    print("\n".join(divergences))
+    raise SystemExit(f"{len(divergences)} divergences")
 total = sum(counts.values())
 print(f"{total} independent wide-math/CHECKDATASIG vectors agree "
       f"({'native + Python reference' if reference else 'native'}): "
