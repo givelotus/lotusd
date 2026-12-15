@@ -304,14 +304,6 @@ public:
     virtual void
     AddRelayShortIdAnnouncements(const CNode &node, const uint256 &epoch_id,
                                  const std::vector<uint64_t> &short_ids) {}
-    /**
-     * Keep only the transactions peer_id may fetch from us, by the rule
-     * getdata follows: in the mempool, and entered it before our last
-     * transaction announcement to that peer (CTxMemPool::info_for_relay).
-     * A peer we do not relay transactions to may fetch none.
-     */
-    virtual void FilterFetchableTxs(NodeId peer_id,
-                                    std::vector<CTransactionRef> &txs) const = 0;
     virtual void MarkPeerKnownTxBatch(NodeId peer_id,
                                       std::span<const CTransactionRef> txs) {
         for (const auto &tx : txs) {
