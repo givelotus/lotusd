@@ -112,6 +112,9 @@ struct WtProbeOptions {
     std::vector<std::string> offer{"p2p-v1"};
     //! After a 200, send a second CONNECT on the same connection
     bool second_connect{false};
+    //! Complete HTTP/3 setup but send no CONNECT, and keep the connection
+    //! open: the result (status 0) comes once the server's SETTINGS arrive
+    bool hold_without_connect{false};
 };
 
 struct WtProbeResult {
