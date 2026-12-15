@@ -350,3 +350,7 @@ Lotus:
   own with an error saying its tree is older than the node keeps, and the
   node runs on. A node missing from a tree nobody holds is still a store
   failure, and the node still stops.
+- `dumpwallet` now writes the native multisig addresses a wallet watches
+  (`addmultisigaddress` with the native type), and `importwallet` watches
+  them again. A wallet restored from a dump used to lose them: it showed none
+  of their coins and could not sign for them.
